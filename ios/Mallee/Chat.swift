@@ -73,6 +73,7 @@ final class Chat {
     private var write: Task<Void, Never>?
     private var requestID = 0
     private var requests: [Int: Method] = [:]
+    private var waiting: [Int: CheckedContinuation<Outcome, any Error>] = [:]
     private var writtenAnswer: WriteIn?
     private var answeredQuestion: Question?
     private var greeted = false
@@ -194,6 +195,9 @@ final class Chat {
         verification = nil
         session = nil
         requests.removeAll()
+        let unanswered = waiting.values
+        waiting = [:]
+        for caller in unanswered { caller.resume(throwing: ConnectionError.closed) }
         stopAfterSend = false
         writtenAnswer = nil
         answeredQuestion = nil
@@ -521,7 +525,15 @@ final class Chat {
                 sending = nil
                 interruptedSend = nil
             }
+        case .result(let id, let outcome):
+            requests[id] = nil
+            waiting.removeValue(forKey: id)?.resume(returning: outcome)
         case .reply(let id, let error, let withdrawn, let code, let through):
+            if let caller = waiting.removeValue(forKey: id) {
+                requests[id] = nil
+                if let error { caller.resume(throwing: Refused(message: error, code: code)) } else { caller.resume(returning: .done) }
+                return
+            }
             guard let method = requests.removeValue(forKey: id) else { return }
             if method == .read || method == .watch { return }
             if let error {
@@ -649,6 +661,15 @@ final class Chat {
             return
         }
         request(.interrupt, Selection(target: target, thread: thread))
+    }
+
+    // Ask for something and wait. A lost link answers every caller, so none waits forever.
+    func call(_ method: Method, _ params: some Encodable) async throws -> Outcome {
+        guard hasHome, connected else { throw ConnectionError.closed }
+        return try await withCheckedThrowingContinuation { caller in
+            guard let id = request(method, params) else { return caller.resume(throwing: ConnectionError.closed) }
+            waiting[id] = caller
+        }
     }
 
     @discardableResult

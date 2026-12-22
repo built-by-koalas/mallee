@@ -40,7 +40,7 @@ struct Machine: Codable, Equatable {
 }
 
 enum ConnectionError: LocalizedError, Equatable {
-    case verify(String), hostChanged, keychain(OSStatus), unauthorized, incompatible, tooLong, closed, remote(String)
+    case verify(String), hostChanged, keychain(OSStatus), unauthorized, incompatible, tooLong, closed, unreadable, remote(String)
 
     var errorDescription: String? {
         switch self {
@@ -53,6 +53,7 @@ enum ConnectionError: LocalizedError, Equatable {
         case .incompatible: "Update Mallee on the machine to a version with connect --koala --sessions."
         case .tooLong: "Mallee sent a line too large to read."
         case .closed: "Connection closed. Check the machine and reconnect."
+        case .unreadable: "The machine sent something this app can’t read. Update the app or Mallee."
         case .remote(let message): message
         }
     }

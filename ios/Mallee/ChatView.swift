@@ -8,6 +8,8 @@ struct ChatView: View {
     @State private var port = "22"
     @State private var forgetting = false
     @State private var copied = false
+    @State private var starting = false
+    @State private var newThread = NewThread()
     @State private var asking: Question?
     @State private var seen: String?
     @FocusState private var typing: Bool
@@ -15,9 +17,65 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if starting {
+                NewThreadView(chat: chat, draft: $newThread) { starting = false }
+            } else {
+                screen
+            }
+        }
+        .background(Color.page)
+        .onChange(of: chat.session?.asks, initial: true) { _, question in
+            // A question that changes under an open sheet is told there, not swapped under the finger.
+            guard chat.hasHome, let question, asking == nil else { return }
+            typing = false
+            asking = question
+        }
+        .sheet(item: $asking) {
+            // The next question can arrive while this one is still closing.
+            if let next = chat.session?.asks, next.id != seen { asking = next }
+        } content: { AskSheet(chat: chat, question: $0, seen: $seen) }
+        .sheet(isPresented: $chat.choosing) { NewKoalaPicker(chat: chat) }
+        .alert("Connect over SSH", isPresented: $settingUp) {
+            TextField("Host or Tailscale address", text: $editing.host).keyboardType(.URL).textInputAutocapitalization(.never)
+            TextField("User", text: $editing.user).textInputAutocapitalization(.never)
+            TextField("Port", text: $port).keyboardType(.numberPad)
+            TextField("Project (~/src/project)", text: $editing.project).textInputAutocapitalization(.never)
+            Button("Connect") {
+                editing.port = Int(port) ?? 0
+                if editing.valid { chat.connect(to: editing, newKoala: newAfterSetup) }
+                else { chat.notice = "Enter a host, user and valid SSH port." }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Add this phone’s public key to ~/.ssh/authorized_keys on your machine. Copy it from the menu.")
+        }
+        .alert("Verify \(chat.verification?.host ?? "host")", isPresented: Binding(
+            get: { chat.verification != nil }, set: { _ in }
+        )) {
+            Button("Trust and connect") { chat.confirmHost() }
+            Button("Cancel", role: .cancel) { chat.suspend() }
+        } message: {
+            let key = chat.verification?.fingerprint ?? ""
+            Text("Check the SSH host fingerprint on the machine before trusting it.\n\n\(key.prefix(25))\n\(key.dropFirst(25))")
+        }
+        .alert("Forget this connection?", isPresented: $forgetting) {
+            Button("Forget", role: .destructive) { chat.forget() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes the saved host key and conversation address from this phone. The agent keeps running.")
+        }
+        .alert("SSH public key copied", isPresented: $copied) {
+            Button("OK") {}
+        } message: {
+            Text("Add the entire line, including restrict, to ~/.ssh/authorized_keys on the machine, then choose Connect over SSH.")
+        }
+    }
+
+    private var screen: some View {
+        VStack(spacing: 0) {
             if !showsHome { header.padding(.bottom, 8) }
             if showsHome {
-                HomeView(chat: chat, start: newChat, newKoala: newChat) { connectionMenu }
+                HomeView(chat: chat, start: newChat, newKoala: { chat.choosing = true }) { connectionMenu }
             } else if chat.loadingList || chat.opening || chat.connecting {
                 VStack(spacing: 12) {
                     Grove(size: 54, animated: true)
@@ -67,52 +125,6 @@ struct ChatView: View {
             } else if !showsHome && !chat.onHome && !chat.opening && !chat.loadingList && !chat.connecting {
                 Composer(chat: chat, typing: $typing, configure: configure)
             }
-        }
-        .background(Color.page)
-        .onChange(of: chat.session?.asks, initial: true) { _, question in
-            // A question that changes under an open sheet is told there, not swapped under the finger.
-            guard chat.hasHome, let question, asking == nil else { return }
-            typing = false
-            asking = question
-        }
-        .sheet(item: $asking) {
-            // The next question can arrive while this one is still closing.
-            if let next = chat.session?.asks, next.id != seen { asking = next }
-        } content: { AskSheet(chat: chat, question: $0, seen: $seen) }
-        .sheet(isPresented: $chat.choosing) { NewKoalaPicker(chat: chat) }
-        .alert("Connect over SSH", isPresented: $settingUp) {
-            TextField("Host or Tailscale address", text: $editing.host).keyboardType(.URL).textInputAutocapitalization(.never)
-            TextField("User", text: $editing.user).textInputAutocapitalization(.never)
-            TextField("Port", text: $port).keyboardType(.numberPad)
-            TextField("Project (~/src/project)", text: $editing.project).textInputAutocapitalization(.never)
-            Button("Connect") {
-                editing.port = Int(port) ?? 0
-                if editing.valid { chat.connect(to: editing, newKoala: newAfterSetup) }
-                else { chat.notice = "Enter a host, user and valid SSH port." }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Add this phone’s public key to ~/.ssh/authorized_keys on your machine. Copy it from the menu.")
-        }
-        .alert("Verify \(chat.verification?.host ?? "host")", isPresented: Binding(
-            get: { chat.verification != nil }, set: { _ in }
-        )) {
-            Button("Trust and connect") { chat.confirmHost() }
-            Button("Cancel", role: .cancel) { chat.suspend() }
-        } message: {
-            let key = chat.verification?.fingerprint ?? ""
-            Text("Check the SSH host fingerprint on the machine before trusting it.\n\n\(key.prefix(25))\n\(key.dropFirst(25))")
-        }
-        .alert("Forget this connection?", isPresented: $forgetting) {
-            Button("Forget", role: .destructive) { chat.forget() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Removes the saved host key and conversation address from this phone. The agent keeps running.")
-        }
-        .alert("SSH public key copied", isPresented: $copied) {
-            Button("OK") {}
-        } message: {
-            Text("Add the entire line, including restrict, to ~/.ssh/authorized_keys on the machine, then choose Connect over SSH.")
         }
     }
 
@@ -216,7 +228,8 @@ struct ChatView: View {
 
     private func newChat() {
         typing = false
-        if chat.connected { chat.choosing = true }
+        if chat.hasHome { starting = true }
+        else if chat.connected { chat.choosing = true }
         else if chat.machine == nil {
             configure()
             newAfterSetup = true

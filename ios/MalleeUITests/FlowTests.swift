@@ -193,6 +193,43 @@ final class FlowTests: XCTestCase {
         }
     }
 
+    private func openNewThread(codex: Bool = true) {
+        see(app.buttons["Ask koala, or start a thread"])
+        app.buttons["Ask koala, or start a thread"].tap()
+        see(app.buttons["Machine: MacBook"])
+        guard codex else { return }
+        button("Agent:").tap()
+        app.buttons["codex"].tap()
+        see(app.buttons["Project: mallee"])
+        button("Model and effort").tap()
+        app.buttons["High"].tap()
+        see(app.buttons["Model and effort: High"])
+    }
+
+    func testANewThreadStartsWhereItWasToldAndKeepsAnUnsentDraft() {
+        launch()
+        openNewThread()
+        XCTAssertFalse(app.buttons["Start"].isEnabled)
+        button("Worktree:").tap()
+        app.buttons["New worktree"].tap()
+        see(app.buttons["Worktree: New worktree"])
+        let field = app.descendants(matching: .any).matching(identifier: "work").firstMatch
+        field.tap()
+        field.typeText("Make saving atomic")
+        app.buttons["Close"].tap()
+        app.buttons["Ask koala, or start a thread"].tap()
+        see(app.buttons["Worktree: New worktree"])
+        XCTAssertEqual(field.value as? String, "Make saving atomic")
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: app.buttons["Start"])
+        waitForExpectations(timeout: 10)
+        app.buttons["Start"].tap()
+        see(button("Read 4 files, wrote 1"))
+    }
+
+    func testShotsOfANewThread() {
+        looks("new") { openNewThread() }
+    }
+
     func testShotsOfAThread() {
         looks("thread") {
             see(button("Build the factory core"))
