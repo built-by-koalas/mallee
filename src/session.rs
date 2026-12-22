@@ -1542,7 +1542,7 @@ impl Session {
                 && asks::on_pane(&target.pane, &self.agent, screen).is_none()
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
-        let screen = mux::capture(&target.pane);
+        let screen = tmux::screen(&target.pane, &self.agent);
         if (self.busy && !steer) || self.stopping.is_some() || self.state.asks.is_some() || self.state.sign_in || self.first.is_some() || !ready(&screen) {
             return Err(CHECK.into());
         }
@@ -1565,7 +1565,7 @@ impl Session {
             mux::under().paste(&target.pane, words)?;
             thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
             target.check_input()?;
-            let shown = mux::capture(&target.pane);
+            let shown = tmux::screen(&target.pane, &self.agent);
             if !tmux::after_paste(&self.agent, &screen, &shown, words, canonical).is_some_and(|ui| ready(&ui)) {
                 return Err("The prompt changed after paste. Check the draft in Terminal.".into());
             }
@@ -2315,7 +2315,7 @@ impl Session {
                     return crate::headless::interrupt(Path::new(&p.stream), &format!("mallee-{}", now()));
                 }
                 if t.observing.is_some() {
-                    let screen = mux::capture(&t.pane);
+                    let screen = tmux::screen(&t.pane, &t.agent);
                     let detail = detail_of(&t.agent, &screen);
                     if detail.sign_in || detail.asks.is_some() || screen.trim().is_empty()
                         || (!detail.working && mux::tagged(&t.pane, "state") != "busy") {

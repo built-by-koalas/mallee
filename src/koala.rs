@@ -35,7 +35,7 @@ pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
     let panes = mux::panes(&root);
     if threads.iter().any(|c| c.id != cached && c.active >= current.active && !other_owns(&panes, t, &c.id)) { return false; }
     // A hookless /new can replace the editor before there is a second file.
-    visible_exchange(&t.agent, &mux::capture(&t.pane), &readers::read_end(current, 32 * 1024))
+    visible_exchange(&t.agent, &crate::tmux::screen(&t.pane, &t.agent), &readers::read_end(current, 32 * 1024))
 }
 
 fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool {

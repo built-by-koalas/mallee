@@ -174,6 +174,64 @@ fn plain_start(mut line: &str) -> &str {
     line
 }
 
+/// A pane's screen, to look for its agent's editor on. pi's notices stand between rules as wide as its
+/// editor's, which its colours alone tell from one typed in a draft: those are left out (see unnoticed).
+pub(crate) fn screen(pane: &str, agent: &str) -> String {
+    if agent == "pi" && crate::mux::under() == mallee_mux::Mux::Tmux
+        && let Ok(styled) = run(&["capture-pane", "-p", "-e", "-J", "-t", pane]) { return unnoticed(&styled); }
+    crate::mux::capture(pane)
+}
+
+/// A styled capture as plain text, without the rules of pi's notices: above its editor, whose two borders have one
+/// colour, those of another colour. A rule of the borders' colour, or of none as in a draft or a reply, stays.
+fn unnoticed(styled: &str) -> String {
+    let (mut colour, mut rows) = (None, Vec::new());
+    for line in styled.lines() {
+        let (mut text, mut rule, mut rest) = (String::new(), None, line);
+        while let Some(c) = rest.chars().next() {
+            if let Some(tail) = rest.strip_prefix("\x1b[") {
+                let Some(end) = tail.find(|c: char| ('@'..='~').contains(&c)) else { break };
+                if tail[end..].starts_with('m') { foreground(&tail[..end], &mut colour); }
+                rest = &tail[end + 1..];
+            } else if let Some(tail) = rest.strip_prefix("\x1b]") {
+                // a link
+                let Some(end) = tail.find("\x1b\\") else { break };
+                rest = &tail[end + 2..];
+            } else {
+                if c == '─' && text.is_empty() { rule = Some(colour.clone()); }
+                text.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        let rule = rule.filter(|_| text.trim_end().chars().all(|c| c == '─'));
+        rows.push((text, rule));
+    }
+    let mut rules = rows.iter().enumerate().rev().filter_map(|(i, (_, rule))| Some((i, rule.clone()?)));
+    if let (Some((_, Some(bottom))), Some((top, Some(colour)))) = (rules.next(), rules.next()) && colour == bottom {
+        for (text, rule) in &mut rows[..top] {
+            if matches!(rule, Some(Some(other)) if *other != bottom) { text.clear(); }
+        }
+    }
+    rows.into_iter().map(|(text, _)| text + "\n").collect()
+}
+
+/// The text colour after these SGR parameters; tmux says it only where it changes, also from row to row.
+fn foreground(sgr: &str, colour: &mut Option<String>) {
+    let mut codes = sgr.split(';');
+    while let Some(code) = codes.next() {
+        match code {
+            "" | "0" | "39" => *colour = None,
+            "38" | "48" | "58" => {
+                let kind = codes.next().unwrap_or("");
+                let value: Vec<&str> = codes.by_ref().take(if kind == "2" { 3 } else { 1 }).collect();
+                if code == "38" { *colour = Some(format!("{kind};{}", value.join(";"))); }
+            }
+            _ if code.starts_with("38:") || matches!(code.parse(), Ok(30..=37 | 90..=97)) => *colour = Some(code.into()),
+            _ => {}
+        }
+    }
+}
+
 // The first visible row may already be inside a clipped editor.
 pub(crate) fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usize>> {
     if agent == "opencode" {
@@ -334,6 +392,31 @@ mod tests {
         assert_eq!(draft("› unfinished\n────────"), Some(true));
         assert_eq!(draft("❯ private\n  more\n────────\n? for shortcuts"), Some(true));
         assert!(check_phone_prompt("codex", "› \n────────").is_err());
+    }
+
+    #[test]
+    fn pis_notices_are_told_from_a_rule_in_a_draft_by_colour_alone() {
+        const RULE: &str = "────────────";
+        const EDGE: &str = "\x1b[38;2;90;100;200m";
+        // as tmux writes it: a colour at its change, and back at the next row's start
+        let notice = format!("\x1b[33m{RULE}\n\x1b[39m \x1b[1m\x1b[33mUpdate Available\n\x1b[0m \x1b]8;;https://x.example\x1b\\Changelog\x1b]8;;\x1b\\\n\x1b[33m{RULE}\n\x1b[39m\n");
+        let editor = |draft: &str| format!("{EDGE}{RULE}\n\x1b[39m{draft}\n{EDGE}{RULE}\n\x1b[39m~/src (main)\n");
+        let ready = |styled: String| check_phone_prompt("pi", &unnoticed(&styled)).is_ok();
+        assert!(ready(editor("")));
+        assert!(ready(format!("{notice}{notice} READY\n{}", editor(""))));
+        assert!(!ready(format!("{notice}{}", editor("private"))));
+        // a rule in the draft, alone or with a notice above; and one in a reply, which has no colour either
+        assert!(!ready(editor(&format!("private\n{RULE}\n "))));
+        assert!(!ready(format!("{notice}{}", editor(&format!("private\n{RULE}\n ")))));
+        assert!(!ready(format!("{RULE}\n{}", editor(""))));
+        // its top scrolled away under a notice; a notice of the editor's own colour; no colours at all
+        assert!(!ready(format!("{notice}{EDGE}─── ↑ 3 more\n\x1b[39mprivate\n{EDGE}{RULE}\n")));
+        assert!(!ready(format!("{}{}", notice.replace("\x1b[33m", EDGE), editor(""))));
+        assert!(!ready(format!("{RULE}\n Update Available\n{RULE}\n\n{RULE}\n\n{RULE}\n")));
+        // what was pasted is found again under the notice, and only that
+        let (before, after) = (unnoticed(&format!("{notice}{}", editor(""))), unnoticed(&format!("{notice}{}", editor("Go on"))));
+        assert!(after_paste("pi", &before, &after, "Go on", false).is_some());
+        assert!(after_paste("pi", &before, &after, "Go", false).is_none());
     }
 
     #[test]
