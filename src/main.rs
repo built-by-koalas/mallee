@@ -2319,6 +2319,8 @@ impl App {
         self.close_right();
         self.input.clear();
         let draft = self.draft.take().map(|d| d.path().to_path_buf());
+        // (back here before the next one's conversation was known, its words are put back as after any other)
+        self.kept_for = None;
         self.outgoing = None;
         self.question = Question { met: true, ..Default::default() };
         self.sub_card = None;
