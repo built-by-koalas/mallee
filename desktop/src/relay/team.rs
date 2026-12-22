@@ -199,7 +199,7 @@ impl Team {
                 {
                     this.update(cx, |v, cx| {
                         if v.link == Link::Live {
-                            v.here = peers;
+                            v.came(peers);
                             cx.notify();
                         }
                     })
@@ -209,6 +209,11 @@ impl Team {
         });
         self.tasks = vec![task, around];
         cx.notify();
+    }
+
+    fn came(&mut self, peers: Vec<PresencePeer>) {
+        self.names.learn(peers.iter().map(|p| (p.account.clone(), None)));
+        self.here = peers;
     }
 
     fn stopped(&mut self, why: String, cx: &mut Context<Self>) {
@@ -221,16 +226,22 @@ impl Team {
             LiveUpdate::Snapshot { reader, row } => {
                 self.list.reset(reader.posts.len() + 1);
                 self.list.set_follow_mode(FollowMode::Tail);
-                self.names.learn(reader.posts.iter().map(|p| (p.author.clone(), String::new())));
+                self.names.learn(reader.posts.iter().map(|p| (p.author.clone(), None)));
                 (self.reader, self.row) = (Some(reader), Some(row));
             }
             LiveUpdate::Connected { .. } => {
+                // Who is in it could not be read without a connection, and may have changed since.
+                let back = matches!(self.link, Link::Lost(_));
                 self.link = Link::Live;
+                if back || self.people.is_none() && self.looking.is_none() {
+                    self.look(cx);
+                }
                 if self.row.as_ref().is_some_and(ready) {
                     self.sync(cx);
                 }
             }
             LiveUpdate::Post { post, row, .. } => {
+                self.names.learn([(post.author.clone(), None)]);
                 if let Some(reader) = &mut self.reader {
                     (reader.seq, reader.epoch) = (post.seq, row.epoch);
                     let at = reader.posts.len();
@@ -240,7 +251,7 @@ impl Team {
                 self.changed(row, cx);
             }
             LiveUpdate::StateChanged { row, .. } => self.changed(row, cx),
-            LiveUpdate::Presence { peers, .. } => self.here = peers,
+            LiveUpdate::Presence { peers, .. } => self.came(peers),
             LiveUpdate::Disconnected { reason, .. } => (self.link, self.here) = (Link::Lost(reason), vec![]),
             LiveUpdate::Stopped { reason, fatal, .. } => {
                 if fatal {
@@ -271,7 +282,7 @@ impl Team {
         self.marked = row.seq;
         let reader = reader.clone();
         let through = reader.read_through();
-        let done = self.me.ask(move |api| api.mark_read(&reader));
+        let done = self.me.act(move |api| api.mark_read(&reader));
         cx.spawn(async move |this, cx| {
             if let Some(Ok(())) = done.get().await {
                 this.update(cx, |v, cx| {
@@ -291,7 +302,7 @@ impl Team {
     /// Sends the drafts that are ready. A held one fails it, and is shown for the person to decide.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let log = self.log.clone();
-        let done = self.me.ask(move |api| api.sync(&log));
+        let done = self.me.act(move |api| api.sync(&log));
         cx.spawn(async move |this, cx| {
             if let Some(Ok(row)) = done.get().await {
                 this.update(cx, |v, cx| {
@@ -311,23 +322,23 @@ impl Team {
         self.looking = Some(cx.spawn(async move |this, cx| {
             let Some((people, invite, org, names)) = read.get().await else { return };
             this.update(cx, |v, cx| {
+                v.looking = None;
                 // Offline, what was read before stays.
                 let fresh = people.is_some();
-                v.names.learn(names.unwrap_or_default());
+                v.names.learn(names.unwrap_or_default().into_iter().map(|(id, name)| (id, Some(name))));
                 if let Some(people) = people {
-                    v.names.learn(people.members.iter().map(|m| (m.account.clone(), String::new())));
-                    let joining = people.invited.iter().filter(|i| !i.device.account.is_empty());
-                    v.names.learn(joining.map(|i| (i.device.account.clone(), i.name.clone())));
+                    v.names.learn(people.members.iter().map(|m| (m.account.clone(), None)));
+                    v.names.learn(people.invited.iter().map(|i| (i.device.account.clone(), i.name.clone())));
                     v.people = Some(people);
                 }
                 if let Ok(invite) = invite {
-                    v.names.learn(invite.iter().map(|i| (i.issuer.account.clone(), String::new())));
+                    v.names.learn(invite.iter().map(|i| (i.issuer.account.clone(), None)));
                     v.invite = invite;
                 }
                 v.org = org.ok().or(v.org.take());
                 // A new key was refused: offer it again to whoever it would be for now.
                 let refused = v.refused.take().filter(|_| fresh);
-                if refused.is_some_and(|old| old != v.new_key()) {
+                if refused.is_some_and(|old| old != v.new_key()) && v.can_rotate() {
                     let why = v.steps.read(cx).note.clone();
                     v.rotate(cx);
                     v.steps.update(cx, |s, _| s.note = why);
@@ -399,10 +410,9 @@ impl Team {
         let offer = Offer {
             step: Step::Thread(self.log.clone(), ThreadStep::Invite(account.clone(), device.clone())),
             ask: format!("Invite this device of {account}?").into(),
-            about: if self.names.taken(&account) {
-                format!("Someone called {account} is in this thread, so this must be one more device of theirs. Compare every digit with what the device itself shows. They have 15 minutes to accept, then you let it in.").into()
-            } else {
-                "Compare every digit with what the device itself shows. They have 15 minutes to accept, then you let it in.".into()
+            about: {
+                let taken = if self.names.taken(&account) { format!("Someone called {account} is in this thread, so this must be one more device of theirs. ") } else { String::new() };
+                format!("{taken}Compare every digit with what the device itself shows. They have 15 minutes to accept, then you let it in. {UNSIGNED}").into()
             },
             fingerprint: Some(device),
             yes: "It matches: invite",
@@ -414,6 +424,14 @@ impl Team {
     fn step(&mut self, step: ThreadStep, said: &'static str, cx: &mut Context<Self>) {
         let step = Step::Thread(self.log.clone(), step);
         self.steps.update(cx, |s, cx| s.run(step, said, cx));
+    }
+
+    /// Someone waits for a new key, and this device can make one.
+    fn can_rotate(&self) -> bool {
+        self.people.as_ref().is_some_and(|p| {
+            (p.frozen || p.invited.iter().any(|i| i.accepted))
+                && p.members.iter().any(|m| m.you && !p.leaving.contains(&m.fingerprint))
+        })
     }
 
     /// Whom a new key would be for, as last read.
@@ -572,20 +590,20 @@ impl Team {
             }))
             .children(people.invited.iter().map(|i| {
                 let state = if i.accepted { "Accepted, not let in yet" } else { "Invited" };
-                let who = match (&*i.device.account, &*i.name) {
-                    ("", "") => "No name".into(),
-                    ("", name) => name.into(),
+                let who = match (&*i.device.account, &i.name) {
+                    ("", None) => "No name".into(),
+                    ("", Some(name)) => name.to_string(),
                     (id, _) => self.names.who(id),
                 };
                 one(who, &i.device.fingerprint, state.into())
             }))
             .children(outside.into_iter().map(|d| {
-                let (account, device) = (d.name.clone(), d.fingerprint.clone().unwrap_or_default());
+                let (account, device) = (d.name.to_string(), d.fingerprint.clone().unwrap_or_default());
                 div()
                     .flex()
                     .items_start()
                     .gap(px(12.))
-                    .child(div().w(px(130.)).flex_none().truncate().child(d.name.clone()))
+                    .child(div().w(px(130.)).flex_none().truncate().child(d.name.to_string()))
                     .child(div().w(px(420.)).flex_none().child(hex(&device, mono, t)))
                     .child(div().flex_1())
                     .child(
@@ -626,7 +644,7 @@ impl Team {
 
     fn post(&self, p: &Post, t: &Theme) -> Div {
         let who = if p.author == self.me.info.account { "You".to_owned() } else { self.names.who(&p.author) };
-        let face = if p.author == self.me.info.account { &self.me.info.name } else { &who };
+        let face = if p.author == self.me.info.account { &*self.me.info.name } else { &who };
         let body = match (&p.body, &p.rejected) {
             (_, Some(why)) => div().text_color(t.delt).child(format!("Not shown: it failed verification ({why}).")),
             (None, None) => div().text_color(t.t3).child("Locked: written before this device joined."),

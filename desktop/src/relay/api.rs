@@ -1,6 +1,6 @@
 //! What the relay screens ask of `mallee::relay::ui`. Every call may block on ssh, SQLite or the keychain, so it
 //! only ever runs in the background. Tests answer these themselves.
-use mallee::relay::ui::{self, AccountInfo, AuditRow, Org, OrgAction, OwnDevice, Index, LiveUpdate, PresencePeer, Reader, Refreshed, RemoteInfo, ThreadInvite, ThreadPeople, ThreadRow, Zeroizing};
+use mallee::relay::ui::{self, AccountInfo, AuditRow, Org, Name, OrgAction, OwnDevice, Index, LiveUpdate, PresencePeer, Reader, Refreshed, RemoteInfo, ThreadInvite, ThreadPeople, ThreadRow, Zeroizing};
 use mallee::relay::{Membership, Prompt, Roster, client::Session};
 use std::{
     collections::BTreeMap,
@@ -128,7 +128,7 @@ pub(crate) trait Api: Send + Sync {
     fn sync(&self, log: &str) -> Result<ThreadRow, String>;
     fn people(&self, log: &str) -> Result<ThreadPeople, String>;
     /// The relay's names for the people in it, by account ID.
-    fn names(&self, log: &str) -> Result<BTreeMap<String, String>, String>;
+    fn names(&self, log: &str) -> Result<BTreeMap<String, Name>, String>;
     fn invite(&self, log: &str) -> Result<Option<ThreadInvite>, String>;
     fn act(&self, step: &Step, ask: Ask) -> Result<(), String>;
 }
@@ -208,7 +208,7 @@ impl Api for SignedIn {
     fn presence(&self, log: &str) -> Result<Vec<PresencePeer>, String> {
         self.session.presence_peers(&self.root, log, self.session.remote(&self.root)?.as_deref())
     }
-    fn names(&self, log: &str) -> Result<BTreeMap<String, String>, String> {
+    fn names(&self, log: &str) -> Result<BTreeMap<String, Name>, String> {
         self.session.thread_names(&self.root, log)
     }
     fn mark_read(&self, reader: &Reader) -> Result<(), String> {

@@ -249,7 +249,7 @@ impl Account {
 
     fn org(&self, o: &OrgRow, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let (name, org) = (o.org.clone(), o.org.clone());
+        let (name, org) = (o.org.to_string(), o.org.to_string());
         let state = match (o.role, o.approved) {
             (None, _) => "invited you",
             (Some(_), false) => "waits for an administrator to approve this device",
@@ -302,7 +302,7 @@ impl Render for Account {
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .child(div().text_size(px(19.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(self.info.name.clone()))
+                .child(div().text_size(px(19.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(self.info.name.to_string()))
                 .child(small(format!("Signed in to {at} until {until}"), t))
                 .child(div().flex().child(
                     button("sign-out", if idle { "Sign out" } else { "Signing out…" }, Look::Plain, idle, t)

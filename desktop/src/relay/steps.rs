@@ -57,8 +57,7 @@ impl Steps {
         let said = said.into();
         let ask = self.prompter.update(cx, |p, cx| p.ask(cx));
         let sent = step.clone();
-        // Asked for, so it goes on when the page closes.
-        let answer = self.me.ask(move |api| api.act(&sent, ask)).kept();
+        let answer = self.me.act(move |api| api.act(&sent, ask));
         self.busy = Some(cx.spawn(async move |this, cx| {
             let Some(done) = answer.get().await else { return };
             this.update(cx, |s, cx| {

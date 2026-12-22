@@ -39,7 +39,7 @@ pub(crate) fn slug(title: &str) -> String {
 
 impl Share {
     pub fn new(relay: &Entity<Relay>, me: Me, title: &str, cx: &mut Context<Self>) -> Self {
-        let orgs = relay.read(cx).orgs().iter().filter(|o| o.approved).map(|o| o.org.clone()).collect();
+        let orgs = relay.read(cx).orgs().iter().filter(|o| o.approved).map(|o| o.org.to_string()).collect();
         let steps = cx.new(|cx| Steps::new(me, cx));
         let relay = relay.clone();
         cx.subscribe(&steps, move |_, _, Done(step): &Done, cx| {

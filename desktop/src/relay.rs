@@ -57,7 +57,7 @@ pub(crate) struct TeamRow {
 pub(crate) struct Me {
     api: Arc<dyn Api>,
     pub info: AccountInfo,
-    /// What it still asks the relay. None once signed out.
+    /// What it still reads from the relay. None once signed out.
     open: Arc<Mutex<Option<Vec<Weak<Calls>>>>>,
 }
 
@@ -71,18 +71,29 @@ impl Me {
         self.open.lock().unwrap().is_some()
     }
 
-    /// Asks off the UI thread. Everything the relay or this machine's copy answers an account comes back this way.
+    /// Reads off the UI thread. Everything the relay or this machine's copy answers an account comes back this way.
     fn ask<T: Send + 'static>(&self, job: impl FnOnce(&dyn Api) -> T + Send + 'static) -> Late<T> {
+        self.start(false, job)
+    }
+
+    /// The same for a change. Cut off half-way it could leave the relay and this machine disagreeing, so it runs to
+    /// its end whether its page closes or the session does. Its answer still goes to nobody else.
+    fn act<T: Send + 'static>(&self, job: impl FnOnce(&dyn Api) -> T + Send + 'static) -> Late<T> {
+        self.start(true, job)
+    }
+
+    fn start<T: Send + 'static>(&self, kept: bool, job: impl FnOnce(&dyn Api) -> T + Send + 'static) -> Late<T> {
         let (api, calls) = (self.api.clone(), Arc::new(Calls::default()));
         match &mut *self.open.lock().unwrap() {
-            Some(open) => {
+            Some(open) if !kept => {
                 open.retain(|c| c.strong_count() > 0);
                 open.push(Arc::downgrade(&calls));
             }
+            Some(_) => {}
             None => calls.end(),
         }
         let own = calls.clone();
-        Late { answer: blocking(move || own.within(|| job(&*api))), me: self.clone(), calls, kept: false }
+        Late { answer: blocking(move || own.within(|| job(&*api))), me: self.clone(), calls, kept }
     }
 }
 
@@ -105,12 +116,6 @@ impl<T> Drop for Late<T> {
 }
 
 impl<T> Late<T> {
-    /// It changes something, so it goes on without anyone waiting for it, until the account is signed out.
-    fn kept(mut self) -> Self {
-        self.kept = true;
-        self
-    }
-
     /// None once that account is signed out: nobody else gets its answer.
     async fn get(self) -> Option<T> {
         self.answer.recv().await.ok().filter(|_| self.me.here())
@@ -170,7 +175,7 @@ impl Relay {
         cx.notify();
     }
 
-    /// The account before `next` is over, and so is all it still waits for.
+    /// The account before `next` is over, and so is all it still reads.
     fn end(&mut self, next: Option<Me>) {
         if let Some(old) = std::mem::replace(&mut self.me, next) {
             let calls = old.open.lock().unwrap().take();
@@ -431,7 +436,7 @@ impl Shell {
     /// The organizations this device may act in, over the sidebar. Nothing without one.
     pub(crate) fn org_row(&self, row: Div, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
         let t = cx.global::<Theme>();
-        let orgs: Vec<_> = self.relay.as_ref()?.read(cx).orgs().iter().filter(|o| o.approved).map(|o| o.org.clone()).collect();
+        let orgs: Vec<_> = self.relay.as_ref()?.read(cx).orgs().iter().filter(|o| o.approved).map(|o| o.org.to_string()).collect();
         let open = match &self.page {
             Some(Page::Org(page)) => Some(page.read(cx).org.clone()),
             _ => None,
@@ -601,7 +606,7 @@ impl Shell {
         let me = self.relay.as_ref().and_then(|r| r.read(cx).me.as_ref());
         let hover = t.hov;
         let open = !self.in_notes && matches!(self.page, Some(Page::Account(_) | Page::SignIn(_) | Page::Org(_)));
-        let name = me.map_or("Sign in…", |m| &m.info.name).to_owned();
+        let name = me.map_or("Sign in…", |m| &*m.info.name).to_owned();
         row.id("account-row")
             .debug_selector(|| "account-row".into())
             .role(Role::Button)
