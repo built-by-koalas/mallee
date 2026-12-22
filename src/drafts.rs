@@ -66,7 +66,7 @@ pub fn checkpoint(active: &mut Option<Draft>, scope: &Path, input: &Composer) ->
     if input.text.trim_start().starts_with('/') { return Ok(()); }
     let current = active.as_ref().filter(|d| d.scope == scope);
     if input.text.is_empty() && input.images.is_empty() {
-        if let Some(d) = current {
+        if let Some(d) = active {
             fs::remove_file(&d.path)?;
             *active = None;
         }
@@ -86,7 +86,10 @@ pub fn checkpoint(active: &mut Option<Draft>, scope: &Path, input: &Composer) ->
         let lock = file.persist_noclobber(&path)?;
         (path, lock)
     };
-    *active = Some(Draft { scope: scope.into(), path, file: lock });
+    // begun before the conversation had an id: left under the old name too, it was offered again once sent
+    if let Some(old) = active.replace(Draft { scope: scope.into(), path, file: lock }) && old.scope != scope {
+        fs::remove_file(&old.path)?;
+    }
     Ok(())
 }
 
@@ -173,6 +176,20 @@ mod tests {
         let paths = available(&scope)?;
         assert_eq!(paths.len(), 1);
         assert_eq!(read(&scope, &paths[0])?.1.text, "unconfirmed");
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_goes_with_the_words_when_the_conversation_is_found() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (unknown, found) = (dir.path().join("unknown"), dir.path().join("found"));
+        let mut draft = None;
+        let mut input = Composer::default();
+        input.set("water the beans");
+        checkpoint(&mut draft, &unknown, &input)?;
+        checkpoint(&mut draft, &found, &input)?;
+        draft.unwrap().delivered()?;
+        assert!(available(&unknown)?.is_empty() && available(&found)?.is_empty());
         Ok(())
     }
 
