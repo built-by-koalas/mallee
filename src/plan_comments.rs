@@ -721,6 +721,13 @@ fn a_question_only_the_terminal_answers_says_so_at_once() {
                 assert!(!app.question.sending && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{keys}: {:?}", app.question.error);
                 app.question.error = None;
             }
+            // words are the message box's, and no enter among them opens that terminal
+            app.session.note.clear();
+            types(&mut app, "hello there\n\n");
+            assert!(!app.question.sending && app.session.note.is_empty() && app.input.text == "hello there", "{:?}", app.session.note);
+            app.input.clear();
+            app.question = super::Question { given: true, ..Default::default() };
+            screen(&mut app);
             // enter goes to its terminal, which this one doesn't have, and answers nothing
             app.session.note.clear();
             types(&mut app, "\n");
@@ -863,6 +870,28 @@ fn a_number_said_gives_no_leave_and_comes_back() {
             app.session.state.asks = Some(asks);
             app.session.say(n);
             assert!(!up(&app), "{n}");
+        }
+    });
+}
+
+#[test]
+fn words_typed_at_an_approval_never_answer_it() {
+    alone("words_typed_at_an_approval_never_answer_it", || {
+        for given in [false, true] {
+            let (mut app, _tx) = app();
+            app.session.state.asks = Some(runs("npm test"));
+            app.question.given = given;
+            screen(&mut app);
+            assert!(app.session.own_key().is_none() && !app.box_has_keys());
+            for c in "please add 2 tests".chars() { app.key(KeyCode::Char(c).into()); }
+            app.key(KeyCode::Enter.into());
+            assert!(!app.question.sending && app.question.error.is_some());
+            assert_eq!(app.input.text, "please add 2 tests");
+            // an arrow gives the card the keys back: a number answers again
+            app.key(KeyCode::Down.into());
+            app.key(KeyCode::Char('1').into());
+            assert!(app.question.sending);
+            assert_eq!(app.input.text, "please add 2 tests");
         }
     });
 }

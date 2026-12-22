@@ -228,6 +228,8 @@ fn own_row(agent: &str, q: &sub::Question) -> Option<usize> {
     Some(key.and_then(|k| k.parse::<usize>().ok()).filter(|k| (1..=n).contains(k)).map_or(n, |k| k - 1))
 }
 
+const STRAY: &str = "Words aren't taken here: ↑↓ choose an answer";
+
 #[derive(Default)]
 struct Inbox {
     items: Vec<Item>,
@@ -240,6 +242,8 @@ struct Inbox {
     /// the question drawn last, whose, and how far it was shown (its cells)
     shown: Option<(String, sub::Question)>,
     pick: Option<usize>,
+    /// letters were typed, which nothing here takes: no digit and no ↵ among them answers, till an arrow or ⌃L
+    stray: bool,
     ticks: Vec<bool>,
     /// the pick or the words are yours, not only what the agent's cursor stood on
     mine: bool,
@@ -923,7 +927,7 @@ impl Page for Inbox {
         // answered, it can still be read, and left
         let going = self.on_its_way();
         match key.code {
-            KeyCode::Char('l') if ctrl => { self.next(app); return Did::Kept; }
+            KeyCode::Char('l') if ctrl => { self.stray = false; self.next(app); return Did::Kept; }
             KeyCode::Char('\\' | '4') if ctrl && self.gone.is_none() => return self.terminal(),
             KeyCode::Char('u') if ctrl && typing && !going => { self.edit(app, Composer::clear); return Did::Kept; }
             KeyCode::Char('w') if ctrl && typing && !going => { self.edit(app, Composer::kill_word); return Did::Kept; }
@@ -935,6 +939,13 @@ impl Page for Inbox {
                 return Did::Kept;
             }
             _ => {}
+        }
+        if self.stray && !typing && !going {
+            if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown) {
+                app.session.note = STRAY.into();
+                return Did::Kept;
+            }
+            self.stray &= matches!(key.code, KeyCode::PageUp | KeyCode::PageDown);
         }
         // a letter is the field's while it has the keys, whatever it does elsewhere
         let does = app.keys.questions.action(key.code).filter(|_| !typing || !matches!(key.code, KeyCode::Char(_)));
@@ -949,6 +960,10 @@ impl Page for Inbox {
                 KeyCode::Char('o') => return self.opens(),
                 KeyCode::Char('r') => app.refresh_inbox(),
                 KeyCode::Char(c @ '1'..='9') => self.choose(app, c as usize - '1' as usize),
+                KeyCode::Char(c) if c.is_alphabetic() && self.shown.is_some() => {
+                    (self.stray, self.pick) = (true, None);
+                    app.session.note = STRAY.into();
+                }
                 _ => return Did::Passed,
             },
         }
@@ -962,6 +977,8 @@ impl Page for Inbox {
             self.pick = self.own;
             return self.edit(app, |words| words.insert(text));
         }
+        // nor does an ↵ after it answer
+        if self.shown.is_some() { (self.stray, self.pick) = (true, None); }
         app.session.note = "Nothing here takes a paste".into();
     }
 
@@ -985,6 +1002,7 @@ impl Page for Inbox {
         // (one on what was drawn before the other went is for neither)
         if self.gone.is_some() && !self.gone_seen { return Did::Kept; }
         self.heard(app);
+        self.stray = false;
         // it may have been aimed at a row of the other: it only turns to this one, or goes to the one clicked
         if self.gone.take().is_some() && !matches!(self.clicks.get(n as usize), Some(Click::Item(_))) { return Did::Kept; }
         match self.clicks.get(n as usize) {
@@ -1095,6 +1113,25 @@ mod tests {
                 types(&mut p, &mut app, "2\n");
                 assert!(p.sending.as_ref().is_some_and(|(_, q, _)| q.asks.prompt.as_deref() == Some("two")));
             }
+        });
+    }
+
+    #[test]
+    fn words_typed_at_a_question_never_answer_it() {
+        alone("pages::inbox::tests::words_typed_at_a_question_never_answer_it", || {
+            let (mut app, _tx) = app();
+            let mut p = page(asked("one", "Which suite?", SUITE));
+            assert!(draw(&mut p, &mut app, 80, 24).contains("Send “Unit” to claude"));
+            for words in ["hello\n", "please add 2 tests\n"] {
+                types(&mut p, &mut app, words);
+                draw(&mut p, &mut app, 80, 24);
+                types(&mut p, &mut app, "\n");
+                assert!(p.sending.is_none() && p.pick.is_none() && app.session.note == STRAY, "{words:?}: {}", app.session.note);
+            }
+            p.key(&mut app, KeyCode::Down.into());
+            draw(&mut p, &mut app, 80, 24);
+            types(&mut p, &mut app, "2\n");
+            assert!(p.sending.is_some(), "an arrow, and it answers again");
         });
     }
 

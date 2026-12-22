@@ -3264,6 +3264,14 @@ impl App {
         self.edited();
     }
 
+    /// Words begun at a question that takes none: the message box has the keys from here, till an arrow gives them back.
+    fn words_beside(&mut self, text: &str) {
+        self.question.given = false;
+        self.question.typing = true;
+        self.input.insert(text);
+        self.edited();
+    }
+
     fn question_key(&mut self, key: KeyCode) {
         if self.question.sending || self.session.state.asks.is_none() || !self.question_shown() { return; }
         let Some(a) = self.session.state.asks.as_ref() else { return };
@@ -3286,6 +3294,7 @@ impl App {
                 KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
                 KeyCode::Enter => self.submit_question(),
                 KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
+                _ if let KeyCode::Char(c) = key && !c.is_whitespace() && !c.is_ascii_digit() => self.words_beside(&c.to_string()),
                 // no number: one meant for the agent's own list would be another answer here
                 _ => self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered")),
             }
@@ -3323,6 +3332,8 @@ impl App {
                     } else { self.answer(n.into()); }
                 }
                 else if own { self.question.type_words(&c.to_string()); }
+                // no field for words here: they are the message box's, and no digit or ↵ among them answers
+                else if !c.is_whitespace() { self.words_beside(&c.to_string()); }
             }
         }
     }
@@ -8211,7 +8222,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     } else if app.session.own_key().is_some() {
                         app.question.type_words(&text);
                     } else {
-                        app.question.error = Some("Choose one of the listed options".into());
+                        app.words_beside(&text);
                     }
                 }
                 // a terminal pastes an image as nothing
