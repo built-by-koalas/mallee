@@ -233,6 +233,157 @@ fn draw_checklist(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     }
 }
 
+/// One line of the parts table, strictly clamped to `w` columns.
+fn part_row_line(pi: usize, p: &mallee::review_parts::Part, w: usize, on: bool) -> Line<'static> {
+    let fg = Color::Indexed(255);
+    let num = format!("{} ", pi + 1);
+    let nfiles = files(p.files.len());
+    let mut tail_spans = vec![Span::styled(nfiles, if on { Style::new().fg(fg) } else { dim() })];
+    if p.added > 0 {
+        tail_spans.push(Span::styled(format!("  +{}", p.added), Style::new().fg(Color::Green)));
+    }
+    if p.removed > 0 {
+        tail_spans.push(Span::styled(format!(" \u{2212}{}", p.removed), Style::new().fg(Color::Red)));
+    }
+    if p.open_findings > 0 {
+        tail_spans.push(Span::styled(format!("  ◆{}", p.open_findings), Style::new().fg(Color::Yellow)));
+    } else if on && p.read > 0 {
+        tail_spans.push(Span::styled(format!("  {} of {} read", p.read, p.files.len()), dim()));
+    }
+    let tail_w: usize = tail_spans.iter().map(Span::width).sum();
+    let keep_tail = w > tail_w + 16;
+    let left_w = if keep_tail { w - tail_w - 2 } else { w };
+    let name_w = left_w.saturating_sub(num.len()).min(24);
+    let name = cut(&p.name, name_w);
+    let folder_w = left_w.saturating_sub(num.len() + name_w + 2);
+    let mut spans = vec![
+        Span::styled(num, if on { Style::new().fg(Color::Cyan).bold() } else { dim() }),
+        Span::styled(format!("{name:<name_w$}"), if on { Style::new().fg(fg).bold() } else { Style::new().fg(fg) }),
+    ];
+    if folder_w >= 6 {
+        let f = cut(&p.folder, folder_w);
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(format!("{f:<folder_w$}"), dim()));
+    }
+    if keep_tail {
+        let used: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::raw(" ".repeat(w.saturating_sub(used + tail_w))));
+        spans.extend(tail_spans);
+    }
+    Line::from(spans)
+}
+
+/// Draws named reading parts (compact 1-2 lines when narrow/low, full list from 88x30,
+/// plus the active part's files beside it from 170 cols). Returns rows consumed.
+#[allow(clippy::too_many_arguments)]
+fn draw_parts(
+    r: &Review,
+    frame: &mut Frame,
+    parts: &[mallee::review_parts::Part],
+    under: u16,
+    reviews: u16,
+    h: u16,
+    parts_room: bool,
+    focused: bool,
+    hits: &mut Vec<(Rect, Hit)>,
+) -> u16 {
+    let inner = reviews.saturating_sub(MARGIN * 2) as usize;
+    let pi = parts.iter().position(|p| p.files.contains(&r.file)).unwrap_or(0);
+    let active = &parts[pi];
+    let fi = active.files.iter().position(|&i| i == r.file).unwrap_or(0);
+    let key = |k: &'static str| Span::styled(k, Style::new().fg(Color::Cyan).bold());
+    if !parts_room || r.parts_hidden {
+        let right = format!("file {} of {}", fi + 1, active.files.len());
+        let rw = right.len();
+        let lead = format!("Part {} of {}  ", pi + 1, parts.len());
+        let name = cut(&active.name, inner.saturating_sub(lead.len() + if inner > rw + lead.len() + 6 { rw + 2 } else { 0 }));
+        let mut l = vec![key("Part "), Span::styled(format!("{} of {}  ", pi + 1, parts.len()), dim()), Span::styled(name, Style::new().bold())];
+        let used: usize = l.iter().map(Span::width).sum();
+        if used + 2 + rw <= inner {
+            l.push(Span::raw(" ".repeat(inner - used - rw)));
+            l.push(Span::styled(right, dim()));
+        }
+        put(frame, MARGIN, under, inner as u16, Line::from(l));
+        if h >= 18 && inner >= 20 {
+            let tail = "W all parts";
+            let mut l = Vec::new();
+            if let Some(next) = r.next_read(parts, true) {
+                let label = match next {
+                    NextRead::Stop(j) => format!("line {}", r.path[j].line),
+                    NextRead::File(idx) => r.files[idx].path.rsplit('/').next().unwrap_or(&r.files[idx].path).to_string(),
+                };
+                let shown = cut(&label, inner.saturating_sub(3 + 2 + tail.len()));
+                l.extend([key("]p"), Span::styled(format!(" {shown}  "), dim())]);
+            }
+            l.extend([key("W"), Span::styled(" all parts", dim())]);
+            put(frame, MARGIN, under + 1, inner as u16, Line::from(l));
+            return 2;
+        }
+        return 1;
+    }
+    // Full panel: cap height so the diff keeps at least 10 rows.
+    let max_body = h.saturating_sub(16) as usize;
+    let body_rows = parts.len().min(max_body).max(1);
+    let head = Line::from(vec![
+        Span::styled("Reading order  ", Style::new().bold()),
+        Span::styled(format!("{} parts   ", parts.len()), dim()),
+        key("]p"), Span::styled(" next file  ", dim()),
+        key("[p"), Span::styled(" back  ", dim()),
+        key("W"), Span::styled(" hide", dim()),
+    ]);
+    put(frame, MARGIN, under, inner as u16, head);
+    let wide = reviews >= 170;
+    let lw = if wide { (inner / 2).clamp(58, 86) } else { inner };
+    let lit = Style::new().bg(if focused { TREE_SELECTED } else { Color::Indexed(236) });
+    let start = pi.saturating_sub(body_rows / 2).min(parts.len().saturating_sub(body_rows));
+    for (row_i, (k, p)) in parts.iter().enumerate().skip(start).take(body_rows).enumerate() {
+        let y = under + 1 + row_i as u16;
+        let on = k == pi;
+        let line = part_row_line(k, p, lw, on);
+        let line = if on { line.style(lit) } else { line };
+        if on && focused {
+            put(frame, MARGIN - 1, y, 1, Line::styled("▌", Style::new().fg(crate::view::accent()).bg(TREE_SELECTED)));
+        }
+        put(frame, MARGIN, y, lw as u16, line);
+        hits.push((Rect { x: 0, y, width: MARGIN + lw as u16, height: 1 }, Hit::Part(k)));
+    }
+    if wide {
+        let rx = MARGIN + lw as u16 + 2;
+        let rw = inner.saturating_sub(lw + 2);
+        let right_head = format!("{}  file {} of {}", cut(&active.name, rw.saturating_sub(18)), fi + 1, active.files.len());
+        put(frame, rx, under, rw as u16, Line::styled(right_head, Style::new().bold()));
+        let fstart = fi.saturating_sub(body_rows / 2).min(active.files.len().saturating_sub(body_rows));
+        for (row_i, (idx, &file_i)) in active.files.iter().enumerate().skip(fstart).take(body_rows).enumerate() {
+            let y = under + 1 + row_i as u16;
+            let f = &r.files[file_i];
+            let on = file_i == r.file;
+            let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+            let why = r.path.iter().find(|s| s.file == f.path).map(|s| s.why.as_str()).unwrap_or("");
+            let mark = if f.read { "✓" } else { " " };
+            let name_style = if on {
+                Style::new().bold()
+            } else if f.read {
+                dim()
+            } else {
+                Style::new()
+            };
+            let mut spans = vec![
+                Span::styled(format!("{mark} {:>2} ", idx + 1), dim()),
+                Span::styled(cut(name, rw.saturating_sub(18).min(24)), name_style),
+            ];
+            if f.added > 0 { spans.push(Span::styled(format!(" +{}", f.added), Style::new().fg(Color::Green))); }
+            if f.removed > 0 { spans.push(Span::styled(format!(" \u{2212}{}", f.removed), Style::new().fg(Color::Red))); }
+            let used: usize = spans.iter().map(Span::width).sum();
+            if !why.is_empty() && used + 4 < rw {
+                spans.push(Span::styled(format!("  {}", cut(why, rw - used - 2)), dim()));
+            }
+            let line = if on { Line::from(spans).style(lit) } else { Line::from(spans) };
+            put(frame, rx, y, rw as u16, line);
+        }
+    }
+    1 + body_rows as u16 + 1
+}
+
 /// The tour's head while the walk is on a stop: which stop of how many and its part, a dot
 /// for each, then the stops around it (those passed ticked, it lit), each with why it is one.
 fn tour_lines(path: &[Stop], k: usize, w: usize) -> Vec<Line<'static>> {
@@ -318,6 +469,7 @@ pub const SEVERITIES: [&str; 5] = ["", "blocker", "major", "minor", "nit"];
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
     Stop(usize),
+    Part(usize),
     Tree(usize),
     Item(usize),
     Preview(usize, Item),
@@ -968,6 +1120,11 @@ pub enum Out {
     Edit(String, u64),
 }
 
+enum NextRead {
+    Stop(usize),
+    File(usize),
+}
+
 /// What an agent asked to be shown, waiting on the review's answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Want {
@@ -1058,8 +1215,14 @@ pub struct Review {
     pub split: bool,
     /// the reading path (the review's, else drafted), the stop the walk is at, and its map while open
     pub path: Vec<Stop>,
+    /// whether `path` came from the review store (treated as written by an agent) rather than drafted
+    pub path_by_agent: bool,
     pub stop: Option<usize>,
     pub map: Option<usize>,
+    /// whether the review is tall and wide enough for the full parts panel (>= 88 cols and >= 30 rows)
+    parts_room: std::cell::Cell<bool>,
+    /// whether the person hid the parts panel with `W` where there is room for it
+    pub parts_hidden: bool,
     /// the review a path was drafted for once it opened, so a refresh does not draft again
     drafted: String,
     /// what an agent asked to be shown before the review had answered (mallee show): shown once it has
@@ -1107,7 +1270,7 @@ impl Review {
         let (done_tx, done) = channel();
         let (r, d) = (root.clone(), done_tx.clone());
         std::thread::spawn(move || work(r, rx, d));
-        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_room: std::cell::Cell::new(true), tree_hidden: false, tree_over: false, tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false, named: false }
+        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_room: std::cell::Cell::new(true), tree_hidden: false, tree_over: false, tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false, named: false, path_by_agent: false, parts_room: std::cell::Cell::new(false), parts_hidden: false }
     }
 
     fn ask(&mut self, job: Job) {
@@ -1340,7 +1503,7 @@ impl Review {
                     match r {
                         Ok(v) => {
                             if v.slug != self.slug {
-                                (self.path, self.stop) = (vec![], None);
+                                (self.path, self.path_by_agent, self.stop) = (vec![], false, None);
                                 self.picking = None;
                             }
                             // one put aside is the other review's, kept under it
@@ -1394,6 +1557,7 @@ impl Review {
                         let path: Vec<Stop> = path.into_iter().filter(|s| self.files.iter().any(|f| f.path == s.file)).collect();
                         if self.path.is_empty() && !path.is_empty() {
                             self.path = path;
+                            self.path_by_agent = false;
                             self.lay_out();
                             self.home_at = 0;
                         }
@@ -1462,6 +1626,7 @@ impl Review {
         let kept = stops(&state.path);
         if !kept.is_empty() {
             self.path = kept;
+            self.path_by_agent = true;
         }
         self.files.sort_by_cached_key(|f| (first_stop(&self.path, &f.path), filetree::order(&f.path)));
         // a change with no path of its own is drafted one, to be read in its order
@@ -1693,8 +1858,151 @@ impl Review {
         }
     }
 
+    /// Named reading parts for this review (empty when fewer than 8 files or only one part).
+    pub(super) fn parts(&self) -> Vec<mallee::review_parts::Part> {
+        if self.browse || self.slug == "picture" || self.files.len() < 8 {
+            return vec![];
+        }
+        let open_by_file: HashMap<&str, u64> = self
+            .findings
+            .iter()
+            .filter(|f| f.state == "open")
+            .fold(HashMap::new(), |mut m, f| {
+                *m.entry(f.file.as_str()).or_default() += 1;
+                m
+            });
+        let files: Vec<mallee::review_parts::File> = self
+            .files
+            .iter()
+            .map(|f| mallee::review_parts::File {
+                path: f.path.clone(),
+                status: f.status.clone(),
+                added: f.added,
+                removed: f.removed,
+                read: f.read,
+                open_findings: open_by_file.get(f.path.as_str()).copied().unwrap_or(0),
+            })
+            .collect();
+        let stops: Vec<mallee::review_parts::Stop> = self
+            .path
+            .iter()
+            .map(|s| mallee::review_parts::Stop { file: s.file.clone(), part: s.part.clone(), why: s.why.clone() })
+            .collect();
+        let desc = self.description.as_ref().map(|d| format!("{}\n{}", d.title, d.body)).unwrap_or_default();
+        let parts = mallee::review_parts::parts(&files, &stops, self.path_by_agent, &format!("{}\n{desc}", self.summary));
+        if parts.len() <= 1 { vec![] } else { parts }
+    }
+
+    fn go_file(&mut self, idx: usize) {
+        let Some(path) = self.files.get(idx).map(|f| f.path.clone()) else { return };
+        self.file = idx;
+        self.dir = None;
+        self.at = 0;
+        self.tree_over = false;
+        self.side = Side::Diff;
+        if let Some(si) = self.path.iter().position(|s| s.file == path) {
+            self.stop = Some(si);
+            let st = &self.path[si];
+            self.land = Some(Land::Line(st.line, st.old));
+        } else {
+            self.stop = None;
+        }
+        self.open_file();
+    }
+
+    /// Goes to the first unread file in part `pi`, or its first file when all are read.
+    fn go_part(&mut self, pi: usize) {
+        let parts = self.parts();
+        let Some(part) = parts.get(pi) else { return };
+        let target = part
+            .files
+            .iter()
+            .copied()
+            .find(|&i| self.files.get(i).is_some_and(|f| !f.read))
+            .or_else(|| part.files.first().copied());
+        if let Some(i) = target {
+            self.map = None;
+            self.go_file(i);
+        }
+    }
+
+    /// What `]p` (or `[p` when `!forward`) moves to next in the reading order.
+    fn next_read(&self, parts: &[mallee::review_parts::Part], forward: bool) -> Option<NextRead> {
+        if let (Some(k), Some(cur)) = (self.stop, self.files.get(self.file))
+            && self.path.get(k).is_some_and(|s| s.file == cur.path)
+        {
+            let next_stop = if forward {
+                (k + 1..self.path.len()).find(|&j| self.path[j].file == cur.path)
+            } else {
+                (0..k).rev().find(|&j| self.path[j].file == cur.path)
+            };
+            if let Some(j) = next_stop {
+                return Some(NextRead::Stop(j));
+            }
+        }
+        let order: Vec<usize> = parts.iter().flat_map(|p| p.files.iter().copied()).collect();
+        let pos = order.iter().position(|&i| i == self.file);
+        if forward {
+            order.get(pos.map_or(0, |p| p + 1)).copied().map(NextRead::File)
+        } else if let Some(p) = pos && p > 0 {
+            Some(NextRead::File(order[p - 1]))
+        } else {
+            None
+        }
+    }
+
+    /// `]p` / `[p`: steps through stops inside the file in hand first, then the next/previous file
+    /// of the reading order across part boundaries.
+    fn step_reading(&mut self, forward: bool) {
+        let parts = self.parts();
+        if parts.is_empty() {
+            if forward {
+                match self.stop {
+                    _ if self.path.is_empty() => self.walk(),
+                    Some(k) if k + 1 < self.path.len() => self.go(k + 1),
+                    Some(_) => self.note = "the walk's last stop".into(),
+                    None => self.go(0),
+                }
+            } else {
+                match self.stop {
+                    Some(k) if k > 0 => self.go(k - 1),
+                    _ => self.note = "the walk's first stop".into(),
+                }
+            }
+            return;
+        }
+        match self.next_read(&parts, forward) {
+            Some(NextRead::Stop(j)) => self.go(j),
+            Some(NextRead::File(idx)) => {
+                self.go_file(idx);
+                if !forward
+                    && let Some(path) = self.files.get(idx).map(|f| f.path.clone())
+                    && let Some(last_s) = self.path.iter().rposition(|s| s.file == path)
+                {
+                    self.go(last_s);
+                }
+            }
+            None => {
+                self.note = if forward { "the last file in reading order" } else { "the first file in reading order" }.into();
+            }
+        }
+    }
+
     /// The walk's map: the review's path when it has one, else one drafted from the change (asked).
     fn walk(&mut self) {
+        let parts = self.parts();
+        if !parts.is_empty() {
+            if self.parts_room.get() {
+                self.parts_hidden = !self.parts_hidden;
+                self.map = None;
+            } else if self.map.is_some() {
+                self.map = None;
+            } else {
+                let pi = parts.iter().position(|p| p.files.contains(&self.file)).unwrap_or(0);
+                self.map = Some(pi);
+            }
+            return;
+        }
         if self.path.is_empty() {
             self.note = "drafting a path through the change…".into();
             let slug = self.slug.clone();
@@ -2350,14 +2658,15 @@ impl Review {
             }
             return Out::Stay;
         }
-        // the walk's map: j k, enter goes to the stop, esc (or W) puts it away
-        if let Some(at) = self.map.as_mut() {
+        // the walk's map (or parts overlay): j k, enter opens the part/stop, esc (or W) puts it away
+        if let Some(at) = self.map {
+            let parts = self.parts();
+            let max = if parts.is_empty() { self.path.len() } else { parts.len() };
             match key.code {
-                KeyCode::Char('j') | KeyCode::Down => *at = (*at + 1).min(self.path.len().saturating_sub(1)),
-                KeyCode::Char('k') | KeyCode::Up => *at = at.saturating_sub(1),
+                KeyCode::Char('j') | KeyCode::Down => self.map = Some((at + 1).min(max.saturating_sub(1))),
+                KeyCode::Char('k') | KeyCode::Up => self.map = Some(at.saturating_sub(1)),
                 KeyCode::Enter | KeyCode::Char('l') => {
-                    let k = *at;
-                    self.go(k);
+                    if parts.is_empty() { self.go(at); } else { self.go_part(at); }
                 }
                 KeyCode::Esc | KeyCode::Char('q' | 'W') => self.map = None,
                 _ => {}
@@ -2394,16 +2703,8 @@ impl Review {
             (_, Some('['), KeyCode::Char('f')) => self.step_file(-1),
             (_, Some(']'), KeyCode::Char('t')) => self.next_finding(true),
             (_, Some('['), KeyCode::Char('t')) => self.next_finding(false),
-            (_, Some(']'), KeyCode::Char('p')) => match self.stop {
-                _ if self.path.is_empty() => self.walk(),
-                Some(k) if k + 1 < self.path.len() => self.go(k + 1),
-                Some(_) => self.note = "the walk's last stop".into(),
-                None => self.go(0),
-            },
-            (_, Some('['), KeyCode::Char('p')) => match self.stop {
-                Some(k) if k > 0 => self.go(k - 1),
-                _ => self.note = "the walk's first stop".into(),
-            },
+            (_, Some(']'), KeyCode::Char('p')) => self.step_reading(true),
+            (_, Some('['), KeyCode::Char('p')) => self.step_reading(false),
             (_, _, KeyCode::Char(c @ (']' | '['))) => {
                 self.pending = Some(c);
                 return Out::Stay;
@@ -2671,6 +2972,7 @@ impl Review {
         let hit = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(at)).map(|(_, h)| h.clone());
         match hit {
             Some(Hit::Stop(k)) => self.go(k),
+            Some(Hit::Part(pi)) => self.go_part(pi),
             Some(Hit::Home(k)) => {
                 self.home_at = k;
                 self.home_go();
@@ -3426,24 +3728,30 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     }
     // a file's own view has a blank row there
     let under = 1 + u16::from(!picture);
-    // under it: the tree's filter only when the list's own filter row isn't shown, else the walk's stop
+    // under it: the tree's filter when the list's own filter row isn't shown, else parts or the walk's stop
     let list_filter_shown = tw > 0 && !r.issues && h > 5;
     let walking = r.stop.filter(|k| *k < r.path.len());
     let filtering = r.filtering || !r.filter.is_empty();
     let diff_filter = filtering && !list_filter_shown;
-    let tour = match walking {
-        Some(k) if !diff_filter => tour_lines(&r.path, k, reviews as usize),
-        _ => vec![],
-    };
+    let parts = if picture || r.browse { vec![] } else { r.parts() };
+    let parts_room = !parts.is_empty() && reviews >= 88 && h >= 30;
+    r.parts_room.set(parts_room);
+    let mut used = 0u16;
     if diff_filter {
         let cursor = if r.filtering { "▍" } else { "" };
         put(frame, MARGIN, under, reviews.saturating_sub(MARGIN), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
-    }
-    for (i, l) in tour.iter().enumerate() {
-        frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: under + i as u16, width: reviews, height: 1 });
+        used = 1;
+    } else if !parts.is_empty() {
+        used = draw_parts(r, frame, &parts, under, reviews, h, parts_room, focused, &mut hits);
+    } else if let Some(k) = walking {
+        let tour = tour_lines(&r.path, k, reviews as usize);
+        for (i, l) in tour.iter().enumerate() {
+            frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: under + i as u16, width: reviews, height: 1 });
+        }
+        used = tour.len() as u16;
     }
     // the file in hand heads the stream and stays there as it scrolls, as Zed's multibuffer does
-    let head_y = under + if diff_filter { 1 } else { tour.len() as u16 };
+    let head_y = under + used;
     if let Some(f) = r.files.get(r.file) {
         let head = if picture {
             Line::default()
@@ -3939,34 +4247,56 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     } else if !picture && h > 1 {
         put(frame, MARGIN, h.saturating_sub(1), foot_avail, diff_hint(foot_avail as usize, r.browse, tw > 0 || (alone && r.tree_over)));
     }
-    // the walk's map: the change in its parts, each stop with why it is one
+    // the walk's map: named reading parts (with the active part's stops and their why), else flat stops
     if let Some(at) = r.map {
         let pw = (w * 3 / 4).max(40).min(w);
         let px = (w - pw) / 2;
-        let mut lines: Vec<(Option<usize>, Line)> = Vec::new();
-        let mut part = String::new();
-        for (k, st) in r.path.iter().enumerate() {
-            if st.part != part {
-                part = st.part.clone();
-                lines.push((None, Line::styled(format!(" {part}"), Style::new().fg(Color::Blue).bold())));
+        let inner = pw.saturating_sub(4) as usize;
+        let mut lines: Vec<(Option<Hit>, bool, Line)> = Vec::new();
+        let title = if parts.is_empty() {
+            let mut part = String::new();
+            for (k, st) in r.path.iter().enumerate() {
+                if st.part != part {
+                    part = st.part.clone();
+                    lines.push((None, false, Line::styled(cut(&format!(" {part}"), inner), Style::new().fg(Color::Blue).bold())));
+                }
+                let read = r.files.iter().any(|f| f.path == st.file && f.read);
+                lines.push((Some(Hit::Stop(k)), k == at, Line::from(vec![Span::styled(if read { "   ✓ " } else { "   • " }, Style::new().fg(if read { Color::Green } else { Color::DarkGray })), Span::raw(cut(&st.why, inner.saturating_sub(28))), Span::styled(cut(&format!("  {}", st.where_()), 24), dim())])));
             }
-            let read = r.files.iter().any(|f| f.path == st.file && f.read);
-            lines.push((Some(k), Line::from(vec![Span::styled(if read { "   ✓ " } else { "   • " }, Style::new().fg(if read { Color::Green } else { Color::DarkGray })), Span::raw(cut(&st.why, (pw as usize).saturating_sub(36))), Span::styled(format!("  {}", st.where_()), dim())])));
-        }
-        let ph = (lines.len() as u16 + 3).min(h.saturating_sub(4));
-        let py = (h.saturating_sub(ph)) / 2;
+            format!(" the walk · {} stops · enter goes ", r.path.len())
+        } else {
+            for (pi, p) in parts.iter().enumerate() {
+                let on = pi == at;
+                lines.push((Some(Hit::Part(pi)), on, part_row_line(pi, p, inner, on)));
+                if on {
+                    for (k, st) in r.path.iter().enumerate().filter(|(_, s)| p.files.iter().any(|&i| r.files[i].path == s.file)) {
+                        let read = r.files.iter().any(|f| f.path == st.file && f.read);
+                        let tail = format!("  {}", st.where_());
+                        let room = inner.saturating_sub(6 + tail.chars().count());
+                        lines.push((Some(Hit::Stop(k)), false, Line::from(vec![
+                            Span::styled(if read { "   ✓ " } else { "   • " }, Style::new().fg(if read { Color::Green } else { Color::DarkGray })),
+                            Span::raw(cut(&st.why, room)),
+                            Span::styled(cut(&tail, inner.saturating_sub(5)), dim()),
+                        ])));
+                    }
+                }
+            }
+            format!(" Reading order · {} parts · enter opens ", parts.len())
+        };
+        let ph = (lines.len() as u16 + 3).min(h.saturating_sub(4)).max(3);
+        let py = h.saturating_sub(ph) / 2;
         frame.render_widget(ratatui::widgets::Clear, Rect { x: px, y: py, width: pw, height: ph });
-        frame.render_widget(ratatui::widgets::Block::bordered().title(format!(" the walk · {} stops · enter goes ", r.path.len())), Rect { x: px, y: py, width: pw, height: ph });
-        let held = lines.iter().position(|(k, _)| *k == Some(at)).unwrap_or(0);
+        frame.render_widget(ratatui::widgets::Block::bordered().title(cut(&title, pw.saturating_sub(2) as usize)), Rect { x: px, y: py, width: pw, height: ph });
+        let held = lines.iter().position(|(_, on, _)| *on).unwrap_or(0);
         let room = ph.saturating_sub(2) as usize;
         let top = held.saturating_sub(room / 2).min(lines.len().saturating_sub(room));
-        for (n, (k, l)) in lines.into_iter().enumerate().skip(top).take(room) {
+        for (n, (hit, on, l)) in lines.into_iter().enumerate().skip(top).take(room) {
             let y = py + 1 + (n - top) as u16;
-            let l = if k == Some(at) { l.style(lit) } else { l };
-            if let Some(k) = k {
-                hits.push((Rect { x: px + 1, y, width: pw - 2, height: 1 }, Hit::Stop(k)));
+            let l = if on { l.style(lit) } else { l };
+            if let Some(h) = hit {
+                hits.push((Rect { x: px + 1, y, width: pw.saturating_sub(2), height: 1 }, h));
             }
-            put(frame, px + 2, y, pw - 4, l);
+            put(frame, px + 2, y, pw.saturating_sub(4), l);
         }
     }
     // what to review, or who should give it a first pass
@@ -4944,5 +5274,91 @@ mod tests {
         t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
         assert_eq!(r.click(4, 4), Out::Stay);
         assert_eq!((r.file, r.tree_over, r.side), (1, false, Side::Diff));
+    }
+
+    #[test]
+    fn reading_order_steps_across_parts_and_keeps_ten_diff_rows() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.label = "Shop changes".into();
+        for i in 0..4 {
+            r.files.push(File { path: format!("src/cart/c{i}.ts"), status: "M".into(), added: 5, removed: 1, read: i == 0, ..Default::default() });
+        }
+        for i in 0..4 {
+            r.files.push(File { path: format!("src/catalog/p{i}.ts"), status: "A".into(), added: 3, ..Default::default() });
+        }
+        r.rows = vec![Row { kind: "add".into(), new: Some(1), text: "export const ok = true;".into(), ..Default::default() }];
+        let parts = r.parts();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].name, "cart");
+        assert_eq!(parts[1].name, "catalog");
+
+        // ]p from the last file of part 1 goes to the first file of part 2, and [p back.
+        r.file = *parts[0].files.last().unwrap();
+        let mut t80 = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let line1: String = (0..80).map(|x| t80.backend().buffer()[(x, 3)].symbol().to_string()).collect();
+        assert!(line1.contains("]p p0.ts") && line1.contains("W all parts"), "narrow next-file hint wrong: {line1:?}");
+        r.key(KeyEvent::from(KeyCode::Char(']')));
+        r.key(KeyEvent::from(KeyCode::Char('p')));
+        assert_eq!(r.file, parts[1].files[0]);
+        assert_eq!(r.files[r.file].path.rsplit('/').next(), Some("p0.ts"));
+        r.key(KeyEvent::from(KeyCode::Char('[')));
+        r.key(KeyEvent::from(KeyCode::Char('p')));
+        assert_eq!(r.file, *parts[0].files.last().unwrap());
+
+        // At the very last file there is no ]p hint.
+        r.file = *parts[1].files.last().unwrap();
+        t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let last_hint: String = (0..80).map(|x| t80.backend().buffer()[(x, 3)].symbol().to_string()).collect();
+        assert!(!last_hint.contains("]p") && last_hint.contains("W all parts"), "last file should omit ]p: {last_hint:?}");
+
+        // Next stop inside the same file is shown before stepping to the next file.
+        r.file = parts[0].files[0];
+        r.path = vec![
+            Stop { file: r.files[r.file].path.clone(), line: 10, why: "first".into(), ..Default::default() },
+            Stop { file: r.files[r.file].path.clone(), line: 25, why: "second".into(), ..Default::default() },
+        ];
+        r.stop = Some(0);
+        t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let stop_hint: String = (0..80).map(|x| t80.backend().buffer()[(x, 3)].symbol().to_string()).collect();
+        assert!(stop_hint.contains("]p line 25"), "expected next stop hint: {stop_hint:?}");
+        r.path.clear();
+        r.stop = None;
+
+        // Enter on a part in the overlay goes to its first unread file.
+        r.map = Some(0);
+        r.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!((r.map, r.file), (None, parts[0].files[1]));
+
+        // At 80x24, 100x30, 160x48 and 240x50 the diff keeps at least 10 rows and no part row overflows.
+        for w in [40usize, 58, 76, 86, 121] {
+            assert!(part_row_line(0, &parts[0], w, true).width() <= w, "part row wider than {w}");
+            assert!(part_row_line(1, &parts[1], w, false).width() <= w, "part row wider than {w}");
+        }
+        for (cols, rows) in [(80, 24), (100, 30), (160, 48), (240, 50)] {
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(cols, rows)).unwrap();
+            term.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+            assert!(r.page.get() >= 10, "diff kept only {} rows at {cols}x{rows}", r.page.get());
+            if cols == 240 {
+                // Read file c0.ts in the wide right column is dimmed.
+                let read_cell = (0..205u16)
+                    .find(|&x| term.backend().buffer()[(x, 3)].symbol() == "c" && term.backend().buffer()[(x + 1, 3)].symbol() == "0")
+                    .expect("c0.ts should be drawn in wide parts list");
+                assert_eq!(term.backend().buffer()[(read_cell, 3)].fg, Color::DarkGray);
+            }
+        }
+
+        // Typed W and p in a comment or filter remain letters.
+        r.filtering = true;
+        r.filter.clear();
+        r.key(KeyEvent::from(KeyCode::Char('W')));
+        r.key(KeyEvent::from(KeyCode::Char('p')));
+        assert_eq!(r.filter, "Wp");
+        r.filtering = false;
+        r.mode = Mode::Comment;
+        r.writing = Some(String::new());
+        r.key(KeyEvent::from(KeyCode::Char('W')));
+        r.key(KeyEvent::from(KeyCode::Char('p')));
+        assert_eq!(r.writing.as_deref(), Some("Wp"));
     }
 }

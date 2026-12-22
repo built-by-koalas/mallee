@@ -54,6 +54,7 @@ pub mod offered;
 pub mod patch;
 pub mod recap;
 pub mod relay;
+pub mod review_parts;
 pub mod session;
 pub mod removal;
 pub mod remote;

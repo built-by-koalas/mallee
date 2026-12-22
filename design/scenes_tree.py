@@ -136,6 +136,32 @@ def run_one_size() -> None:
                 # (a) review alone in its tab
                 time.sleep(0.8)
                 s.shot(f"tree-alone-{tag}")
+                # Parts by folder
+                if screens.COLS >= 160:
+                    s.wait("Reading order")
+                    s.shot(f"tree-parts-folder-{tag}")
+                # Write an agent-named path and reopen the review to show agent parts.
+                agent_stops = [
+                    {"file": FINDING_FILE, "line": 2, "part": "Totals first", "why": "Product details totals header"},
+                    {"file": DELETED, "line": 1, "part": "Removed banner", "why": "Legacy discount banner removed"},
+                ]
+                import json
+                subprocess.run(
+                    [screens.BIN, "review", "path", "set"],
+                    input=json.dumps(agent_stops),
+                    cwd=repo,
+                    env=screens.env(),
+                    text=True,
+                    check=True,
+                )
+                s.close()
+                s = screens.Screen(repo, "claude", "--thread", "a1b2c3d4-fix-empty")
+                s.wait("Both tests pass")
+                s.keys("C-r")
+                s.wait("FILES")
+                s.keys("t")
+                time.sleep(0.8)
+                s.shot(f"tree-parts-agent-{tag}")
             finally:
                 s.close()
         finally:
