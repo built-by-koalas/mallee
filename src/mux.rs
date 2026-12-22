@@ -606,8 +606,22 @@ pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
 
 /// The turn to start an agent, until dropped: held till its pane is there and says its conversation, whoever asks next
 /// sees it.
+/// Not waited for long: threads are opened on the screen's thread.
 pub(crate) fn start_turn() -> Result<std::fs::File, String> {
-    crate::files::turn(&crate::config_file("locks/start"))
+    // (the lock files::turn takes for that folder, as a mallee before this does)
+    let lock = crate::config_file("locks").join(".mallee.lock");
+    let failed = |e: std::io::Error| format!("{}: {e}", lock.display());
+    std::fs::create_dir_all(crate::config_file("locks")).map_err(failed)?;
+    let file = std::fs::File::options().write(true).create(true).truncate(false).open(&lock).map_err(failed)?;
+    let began = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
+            Err(std::fs::TryLockError::WouldBlock) if began.elapsed().as_secs() >= 3 => return Err("Another Mallee is starting an agent · try again".into()),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
 }
 
 /// The turn for a new conversation: only where the agent alone will say which it is.

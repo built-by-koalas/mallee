@@ -481,6 +481,19 @@ fn an_agent_that_never_said_it_was_up_is_waited_for_no_longer_than_it_has() {
     });
 }
 
+/// A mallee that hangs as it starts an agent doesn't hold up the others for good.
+#[test]
+fn the_turn_to_start_an_agent_is_not_waited_for_for_ever() {
+    alone("the_turn_to_start_an_agent_is_not_waited_for_for_ever", || {
+        let held = mallee::files::turn(&mallee::session::config_file("locks/start")).unwrap();
+        let began = std::time::Instant::now();
+        let why = mallee::mux::resuming("claude", "old", "/x", |_| false).unwrap_err();
+        assert_eq!(why, "Another Mallee is starting an agent · try again");
+        assert!((3..10).contains(&began.elapsed().as_secs()), "{:?}", began.elapsed());
+        drop(held);
+    });
+}
+
 /// Another mallee's agent in a pane here, asked for twice: words typed after the first time still hold the change back.
 /// And a sub that could not be gone to is not kept from the others, but for one this mallee had.
 #[test]
