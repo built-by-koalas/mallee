@@ -473,6 +473,9 @@ pub struct DashRow {
     pub foreign: bool,
 }
 
+/// What `place_command` does.
+const PLACE_COMMANDS: [&str; 7] = ["places", "go", "dash", "remove", "all", "next", "auto"];
+
 fn inbox_key(machine: &str, path: &str, pane: &str) -> String {
     format!("{machine}:{path}#{pane}")
 }
@@ -904,8 +907,10 @@ struct App {
     pub queued: Vec<Queued>,
     /// what waited before was looked for
     next_read: bool,
-    /// the file of one taken back into the field
-    next_taken: Option<drafts::Draft>,
+    /// one taken back into the field
+    next_taken: Option<Queued>,
+    /// the worktree mallee itself wrote after /next in the field, while that still begins with it
+    next_for: Option<String>,
     place_pick: PlaceRow,
     drawn_places: std::cell::RefCell<Vec<PlaceRow>>,
     pub place_height: std::cell::Cell<usize>,
@@ -1089,6 +1094,7 @@ impl App {
             queued: Vec::new(),
             next_read: false,
             next_taken: None,
+            next_for: None,
             place_pick: PlaceRow::Machine("local".into(), 0),
             drawn_places: Default::default(),
             place_height: std::cell::Cell::new(1),
@@ -1833,7 +1839,7 @@ impl App {
                     return self.session.note = "Finish the current draft or question first".into();
                 }
                 self.dash_card = true;
-                self.input.set(match c {
+                self.fill(match c {
                     'x' => format!("/remove {}", r.target),
                     _ => format!("/next {} ", r.target),
                 });
@@ -1976,21 +1982,32 @@ impl App {
         self.open_remote(target, &root)
     }
 
+    /// Whether what is in the field is for mallee to do now, and never waits as words for this thread's agent: its
+    /// places' commands, and any while words taken back are there (`submit` refuses those that would lose them).
+    fn own_command(&self) -> bool {
+        let Some(typed) = self.input.text.trim_start().strip_prefix('/') else { return false };
+        let words: Vec<&str> = typed.split_whitespace().collect();
+        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd))
+    }
+
     /// The worktree commands: /places, /go, /dash, /remove, /all, /next, /auto. None when the words are not one of them.
-    fn place_command(&mut self, words: &[&str]) -> Option<()> {
+    /// `typed` is the same with its line breaks, after the /.
+    fn place_command(&mut self, typed: &str, words: &[&str]) -> Option<()> {
+        const USAGE: &str = "/go <worktree>[@<machine>] · /places · /dash · /all <words> · /next <worktree> <words> · /remove · /auto";
+        let past = |n: usize| (0..n).fold(typed.trim_start(), |rest, _| rest.find(char::is_whitespace).map_or("", |i| rest[i..].trim_start()));
         let cmd = *words.first()?;
         // the agents and their subagents
         if words == ["subs"] {
             self.open_subs();
             return Some(());
         }
-        if !matches!(cmd, "places" | "go" | "dash" | "remove" | "all" | "next" | "auto") {
+        if !PLACE_COMMANDS.contains(&cmd) {
             return None;
         }
         let says = matches!(cmd, "all" | "next");
         if self.world.is_none() || says && !self.next_read {
             // its words are not lost
-            if says { self.input.set(format!("/{}", words.join(" "))); }
+            if says { self.input.set(format!("/{typed}")); }
             self.session.note = format!("/{cmd}: the worktrees are still being read");
             return Some(());
         }
@@ -2017,18 +2034,33 @@ impl App {
             ["all", said @ ..] if !said.is_empty() => {
                 let to: Vec<DashRow> = self.dash_rows().into_iter().filter(|r| !r.here && !r.foreign && r.up && !r.window.is_empty()).collect();
                 if to.is_empty() {
-                    self.input.set(format!("/{}", words.join(" ")));
+                    self.input.set(format!("/{typed}"));
                     self.session.note = "no other agent to tell".into();
                     return Some(());
                 }
-                self.say_all(to, &said.join(" "));
+                self.say_all(to, past(1));
             }
             // said to one agent once it has stopped working
-            ["next", target, said @ ..] if !said.is_empty() => self.say_next(target, said.join(" ")),
+            ["next", first, said @ ..] if !said.is_empty() => {
+                // the one mallee wrote there, else the longest name it begins with, as one can hold spaces: "my side" is
+                // not "my", also with no agent there, with nothing said to it, or gone since its words were taken back
+                let known = self.place_rows().into_iter().map(|(name, _)| name).chain(self.next_taken.as_ref().map(|q| q.target.clone()));
+                let longest = known.filter(|name| words[1..].starts_with(&name.split_whitespace().collect::<Vec<_>>()))
+                    .chain([first.to_string()]).max_by_key(String::len)?;
+                let target = self.next_for.clone().unwrap_or(longest);
+                let said = past(1 + target.split_whitespace().count());
+                if said.is_empty() {
+                    self.input.set(format!("/{typed}"));
+                    self.session.note = USAGE.into();
+                } else {
+                    self.next_for = None;
+                    self.say_next(&target, said.into());
+                }
+            }
             ["go", target] => self.go_there(target),
             _ => {
-                if says { self.input.set(format!("/{}", words.join(" "))); }
-                self.session.note = "/go <worktree>[@<machine>] · /places · /dash · /all <words> · /next <worktree> <words> · /remove · /auto".into();
+                if says { self.input.set(format!("/{typed}")); }
+                self.session.note = USAGE.into();
             }
         }
         Some(())
@@ -2569,7 +2601,7 @@ impl App {
                 return self.open_ribbon();
             }
             // the places, and doing things there
-            if let Some(done) = self.place_command(&words) {
+            if let Some(done) = self.place_command(cmd, &words) {
                 return done;
             }
             // /recap: the whole conversation so far, said by the mallee, opened under its line
@@ -4016,6 +4048,7 @@ impl App {
         self.menu_shut = false;
         self.pick = 0;
         self.quit_armed = None;
+        self.check_next_for();
     }
 
     /// ⌃\ and ⌃Z o: the agent's own window takes mallee's pane, exactly as
@@ -6442,6 +6475,7 @@ impl App {
             KeyCode::Char('j') if ctrl => self.input.insert("\n"),
             KeyCode::Char('v') if ctrl => self.paste_image(),
             KeyCode::Up if alt => self.take_back(),
+            KeyCode::Enter if alt && self.own_command() => self.submit(),
             KeyCode::Enter if alt => {
                 let text = std::mem::take(&mut self.input).sent().trim().to_string();
                 if !text.is_empty() {
@@ -6517,13 +6551,13 @@ impl App {
             KeyCode::Up if !menu.is_empty() => self.pick = self.pick.checked_sub(1).unwrap_or(menu.len() - 1),
             KeyCode::Down if !menu.is_empty() => self.pick = (self.pick + 1) % menu.len(),
             KeyCode::Tab if !menu.is_empty() => {
-                self.input.set(menu[self.pick.min(menu.len() - 1)].insert.clone());
+                self.fill(menu[self.pick.min(menu.len() - 1)].insert.clone());
                 self.pick = 0;
             }
             KeyCode::Enter => {
                 if let Some(item) = menu.get(self.pick.min(menu.len().saturating_sub(1)))
                     && item.insert.trim_end() != self.input.text.trim_end() {
-                        self.input.set(item.insert.clone());
+                        self.fill(item.insert.clone());
                         self.pick = 0;
                         if !item.run {
                             return;

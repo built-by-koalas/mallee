@@ -974,13 +974,13 @@ fn words_for_every_agent_are_each_a_message_of_its_own() {
         assert!(for_side(&app).contains(&("hi", true)));
         rests(&mut app, "t2");
         assert_eq!(for_side(&app), [("hi", false), ("hi", false)]);
-        // killed at any step, every one begun is there, and none goes by itself that may have been said
+        // killed at any step, every one begun is there, and none goes by itself
         at_every_step(set_up, |app| tells_all(app, "hi"), |n, app| {
             let kept = app.queued.len();
             drop(app);
             let app = beside("t1");
             assert!(app.queued.len() >= kept, "step {n}");
-            assert!(app.queued.iter().all(|q| q.target == "side" || q.telling == Telling::Look), "step {n}");
+            assert!(app.queued.iter().all(|q| q.telling == Telling::Look), "step {n}");
         });
 
         // the same words twice to one agent: the second is refused first
@@ -1021,6 +1021,106 @@ fn a_worktree_with_a_space_in_its_name_is_found_again() {
         assert_eq!(there, [("side", "three", true), ("my side", "four", true), ("side", "five", false), ("my side", "one\ntwo", true)]);
         rests(&mut app, "t1");
         assert!(app.queued[1].telling == Telling::Now);
+    });
+}
+
+#[test]
+fn a_command_of_mallees_own_never_waits_for_this_threads_agent() {
+    alone("killed::a_command_of_mallees_own_never_waits_for_this_threads_agent", || {
+        let mut app = beside("t1");
+        app.session.busy = true;
+        app.say_next("side", "one".into());
+        takes_it_back(&mut app);
+        let queues = |app: &mut App, typed: &str| {
+            app.input.set(typed);
+            key(app, KeyCode::Enter, KeyModifiers::ALT);
+            app.session.queue.iter().map(|q| q.words.clone()).collect::<Vec<_>>()
+        };
+        // made into no command of these, words taken back stay in the field and on disk
+        assert!(app.session.working() && queues(&mut app, "/nxt side one").is_empty());
+        assert_eq!((app.input.text.as_str(), app.next_taken.is_some()), ("/nxt side one", true));
+        assert!(queues(&mut app, "/next side one").is_empty() && app.next_taken.is_none() && app.input.text.is_empty());
+        assert_eq!((app.queued.len(), app.queued[0].target.as_str(), app.queued[0].words.as_str()), (1, "side", "one"));
+        assert!(queues(&mut app, "/all two").is_empty() && app.queued.len() == 2);
+        // the agent's own, and an image's path first, wait for it as before
+        assert_eq!(queues(&mut app, "/compact"), ["/compact"]);
+        app.input.images = vec!["/all/a.png".into()];
+        assert_eq!(queues(&mut app, "[Image #1] look"), ["/compact", "'/all/a.png' look"]);
+        assert_eq!(queues(&mut app, "/places").len(), 2);
+        assert!(app.overlay == Overlay::Places);
+    });
+}
+
+#[test]
+fn next_is_for_the_longest_name_it_begins_with() {
+    alone("killed::next_is_for_the_longest_name_it_begins_with", || {
+        let mut app = beside("t1");
+        let trees = &mut app.world.as_mut().unwrap().worktrees;
+        let mut my = trees[1].clone();
+        trees[1].name = "my side".into();
+        (my.name, my.path, my.windows[0].pane) = ("my".into(), format!("{}.my", trees[0].path), "%8".into());
+        // one with no agent
+        trees.push(places::Worktree { name: "my other".into(), path: format!("{}.other", trees[0].path), ..Default::default() });
+        trees.push(my);
+        let mut says = |typed: &str| {
+            app.input.set(typed);
+            app.submit();
+            app.queued.drain(..).map(|q| (q.target, q.words)).collect::<Vec<_>>()
+        };
+        for (typed, target, words) in [
+            ("/next my side words  here", "my side", "words  here"), ("/next my side\none\ntwo", "my side", "one\ntwo"),
+            ("/next my other words", "my other", "words"), ("/next my sides words", "my", "sides words"), ("/next none words", "none", "words"),
+        ] {
+            assert_eq!(says(typed), [(target.to_string(), words.to_string())], "{typed}");
+        }
+        // nothing said: not "side" to `my`
+        assert!(says("/next my side").is_empty());
+        assert_eq!(app.input.text, "/next my side");
+        // the one mallee wrote there stays, whatever follows: `t` on its row, picked in the menu, or taken back
+        let sent = |app: &mut App| {
+            app.submit();
+            app.queued.drain(..).map(|q| (q.target, q.words)).collect::<Vec<_>>()
+        };
+        let to = |target: &str, words: &str| [(target.to_string(), words.to_string())];
+        let on_its_row = |app: &mut App| {
+            app.input.clear();
+            app.dash = true;
+            let row = app.dash_rows().into_iter().find(|r| r.target == "my").unwrap();
+            app.hold(Some(&row));
+            app.dash_key(KeyCode::Char('t').into());
+            assert_eq!(app.input.text, "/next my ");
+        };
+        on_its_row(&mut app);
+        app.input.insert("side words");
+        app.edited();
+        assert_eq!(sent(&mut app), to("my", "side words"));
+        // sent with nothing said first
+        on_its_row(&mut app);
+        assert!(sent(&mut app).is_empty());
+        app.input.insert(" side words");
+        app.edited();
+        assert_eq!(sent(&mut app), to("my", "side words"));
+        app.dash = false;
+        app.input.set("/next my");
+        app.pick = app.menu().iter().position(|item| item.insert == "/next my ").unwrap();
+        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        app.input.insert("side words");
+        assert_eq!(sent(&mut app), to("my", "side words"));
+        app.say_next("my", "side one".into());
+        takes_it_back(&mut app);
+        assert_eq!(sent(&mut app), to("my", "side one"));
+        // cleared, and typed by you
+        on_its_row(&mut app);
+        app.input.clear();
+        app.edited();
+        app.input.set("/next my side words");
+        assert_eq!(sent(&mut app), to("my side", "words"));
+        // gone since its words were taken back: not "side one" to `my`
+        app.say_next("my side", "one".into());
+        takes_it_back(&mut app);
+        app.world.as_mut().unwrap().worktrees.retain(|w| w.name != "my side");
+        app.submit();
+        assert_eq!((app.queued.len(), app.queued[0].target.as_str(), app.queued[0].words.as_str()), (1, "my side", "one"));
     });
 }
 
