@@ -364,7 +364,7 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     cx.simulate_keystrokes("2");
     assert!(received("parent").is_empty(), "a choice stays staged until Send");
     cx.simulate_keystrokes("enter");
-    expect("parent", b"2\r");
+    expect("parent", b"2");
     until(cx, &view, |i| i.sending.is_none() && i.sent.is_some());
     assert!(received("tests").is_empty());
     // The sub's question closes while a choice is staged: nothing is typed into what comes next.
@@ -383,8 +383,8 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     seen(cx);
     click(cx, "inbox-answer-1");
     click(cx, "inbox-send");
-    expect("tests", b"1\r");
-    assert_eq!(received("parent"), b"2\r");
+    expect("tests", b"1");
+    assert_eq!(received("parent"), b"2");
     // An agent that ended keeps its question on its screen: the list, read before that, does not answer it.
     show(repo, &parent, "busy");
     view.update(cx, |s, cx| s.sync_inbox(cx));

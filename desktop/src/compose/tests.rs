@@ -214,7 +214,7 @@ fn keyboard_to_private_agent() {
     doc.read_with(cx, |v, _| assert!(v.compose.stage.selected(2)));
     assert_eq!(received("parent"), b"hi\rab\rreview\r");
     click(cx, "send-answer");
-    expect("parent", b"hi\rab\rreview\r2\r");
+    expect("parent", b"hi\rab\rreview\r2");
     assert!(cx.debug_bounds("working").is_none());
     show(parent, "busy");
     tick(cx);
@@ -224,7 +224,7 @@ fn keyboard_to_private_agent() {
     cx.simulate_keystrokes("escape");
     tick(cx);
     cx.simulate_keystrokes("escape");
-    expect("parent", b"hi\rab\rreview\r2\r\x03");
+    expect("parent", b"hi\rab\rreview\r2\x03");
     show(parent, "done");
     show(child, "asks");
     tick(cx);
@@ -232,8 +232,9 @@ fn keyboard_to_private_agent() {
     click(cx, "answer-2");
     assert!(received("tests").is_empty());
     click(cx, "send-answer");
-    expect("tests", b"2\r");
-    // The fake leaves the question open. A retry needs a fresh pick and another Send.
+    expect("tests", b"2");
+    // The same question stands there again. A retry needs a fresh pick and another Send.
+    show(child, "asks");
     click(cx, "send-answer");
     cx.executor().advance_clock(Duration::from_secs(6));
     cx.run_until_parked();
@@ -243,10 +244,10 @@ fn keyboard_to_private_agent() {
     });
     cx.simulate_keystrokes("enter");
     click(cx, "answer-2");
-    assert_eq!(received("tests"), b"2\r");
+    assert_eq!(received("tests"), b"2");
     click(cx, "send-answer");
-    expect("tests", b"2\r2\r");
-    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
+    expect("tests", b"22");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\x03");
     show(child, "done");
     show(parent, "asks");
     tick(cx);
@@ -255,21 +256,21 @@ fn keyboard_to_private_agent() {
     mux::tag(&parent.id, "permission", "another");
     click(cx, "send-answer");
     doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("changed")));
-    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\x03");
     tick(cx);
     seen(cx);
     click(cx, "answer-3");
     cx.simulate_keystrokes("y e s");
-    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\x03");
     click(cx, "send-answer");
-    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r");
+    expect("parent", b"hi\rab\rreview\r2\x033yes\r");
 
     show(parent, "busy");
     show(child, "asks");
     tick(cx);
     click(cx, "send-or-stop");
-    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03");
-    assert_eq!(received("tests"), b"2\r2\r");
+    expect("parent", b"hi\rab\rreview\r2\x033yes\r\x03");
+    assert_eq!(received("tests"), b"22");
     show(child, "done");
     show(parent, "draft");
     tick(cx);
@@ -285,7 +286,7 @@ fn keyboard_to_private_agent() {
     show(parent, "done");
     tick(cx);
     click(cx, "send-or-stop");
-    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\r");
+    expect("parent", b"hi\rab\rreview\r2\x033yes\r\x03next\r");
 
     // ⌥⏎ while it works queues: shown, removable, and sent as each turn ends, one at a time.
     show(parent, "busy");
@@ -299,10 +300,10 @@ fn keyboard_to_private_agent() {
     click(cx, "unqueue-1");
     doc.read_with(cx, |v, _| assert_eq!(v.compose.queue, ["later", "last"]));
     tick(cx);
-    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x033yes\r\x03next\r");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\x033yes\r\x03next\r");
     show(parent, "done");
     tick(cx);
-    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\r");
+    expect("parent", b"hi\rab\rreview\r2\x033yes\r\x03next\rlater\r");
     doc.read_with(cx, |v, _| assert_eq!(v.compose.queue, ["last"]));
     // A turn that asks holds the queue, and its end sends it.
     show(parent, "busy");
@@ -313,7 +314,7 @@ fn keyboard_to_private_agent() {
     assert!(cx.debug_bounds("queued-0").is_some(), "still there to take back");
     show(parent, "done");
     tick(cx);
-    expect("parent", b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\rlast\r");
+    expect("parent", b"hi\rab\rreview\r2\x033yes\r\x03next\rlater\rlast\r");
     doc.read_with(cx, |v, _| assert!(v.compose.queue.is_empty()));
     cx.simulate_keystrokes("tab");
 
@@ -332,8 +333,8 @@ fn keyboard_to_private_agent() {
     assert!(!mux::alive(&child.id));
     click(cx, "send-answer");
     doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("offline")));
-    assert_eq!(received("tests"), b"2\r2\r");
-    assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\rlast\r");
+    assert_eq!(received("tests"), b"22");
+    assert_eq!(received("parent"), b"hi\rab\rreview\r2\x033yes\r\x03next\rlater\rlast\r");
 
     let mut conv = thread.head.conv;
     conv.id = "dormant".into();
@@ -422,7 +423,7 @@ fn keyboard_to_private_agent() {
     // The agent replaces the chat field with a question as soon as it sees the paste.
     let error = mux::say(&parent.id, "claude", "yes!").unwrap_err();
     assert!(error.contains("already be in Terminal"), "{error}");
-    let paste_only = b"hi\rab\rreview\r2\r\x033yes\r\x03next\rlater\rlast\ryes!";
+    let paste_only = b"hi\rab\rreview\r2\x033yes\r\x03next\rlater\rlast\ryes!";
     assert_eq!(received("parent"), paste_only);
 
     // A new request can reuse every word and even highlight the requested option.
