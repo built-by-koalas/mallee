@@ -324,7 +324,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     enter(cx);
     view.read_with(cx, |s, _| {
         let Test::Failed(why) = &s.machines.as_ref().unwrap().test else { panic!("gone answered") };
-        assert!(why.contains("gone cannot be reached"), "{why}");
+        assert!(why.contains("gone cannot be reached") && why.matches("ssh:").count() == 1, "{why}");
     });
     cx.simulate_keystrokes("backspace backspace backspace backspace");
     cx.simulate_input("lab");
@@ -522,4 +522,20 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
         assert!(s.machines.is_none());
         assert_eq!(s.thread().unwrap().title(), "Start the phone app");
     });
+}
+
+#[test]
+fn a_worktree_read_again_takes_its_new_branch() {
+    let mut there = There::default();
+    there.projects.insert("/a".into(), there::Followed::default());
+    let machine = |branch: &str| Machine {
+        name: "box".into(),
+        answers: Some(true),
+        worktrees: vec![Worktree { path: "/h/mallee".into(), branch: branch.into(), ..Default::default() }],
+        ..Default::default()
+    };
+    assert!(there.hear("/a", machine("main")));
+    assert!(!there.hear("/a", machine("main")));
+    assert!(there.hear("/a", machine("other")));
+    assert_eq!(there.projects["/a"].machines[0].worktrees[0].branch, "other");
 }
