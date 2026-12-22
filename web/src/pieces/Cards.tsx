@@ -8,7 +8,7 @@ import "./cards.css";
 const DIFF_PREVIEW = 24;
 const TERM_PREVIEW = 8;
 
-const extOf = (path: string): string => {
+export const extOf = (path: string): string => {
   const base = path.split("/").at(-1) ?? path;
   const dot = base.lastIndexOf(".");
   return dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";
@@ -34,7 +34,7 @@ const tokenClass = (token: Token): string | undefined => {
   }
 };
 
-function FileIcon(): JSX.Element {
+export function FileIcon(): JSX.Element {
   return (
     <svg class="mc-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
       <path

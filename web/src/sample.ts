@@ -1,6 +1,6 @@
 // A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
 import type { Connect, Hears } from "./link.ts";
-import type { Calls, Method, OpenState, Row, Told, Turn } from "./wire.ts";
+import type { Calls, Changes, Method, OpenState, Row, Told, Turn } from "./wire.ts";
 
 export const KINDS = ["shop", "empty", "many", "long", "slow", "lost", "off", "key", "taken", "gone", "quiet"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -76,6 +76,100 @@ const words = (id: string): Turn[] => [
   turn(2, "tool", "Ran ls", { note: "ls -la\nwc -l *", status: "error", output: "ls: beds: no such folder", lines: 1 }),
   turn(3, "said", "There is no folder of that name here. Nothing was changed."),
 ];
+
+function reviewOf(thread: string | undefined): Changes {
+  if (thread === "shed") {
+    return { added: 0, removed: 0, files: 0, cut: false, stops: [] };
+  }
+  if (thread === "till") {
+    return {
+      added: 6,
+      removed: 2,
+      files: 3,
+      cut: true,
+      stops: [
+        {
+          title: "The whole change",
+          why: "Round receipt totals once at the end instead of per row.",
+          file: "",
+          added: 0,
+          removed: 0,
+          rows: [],
+        },
+        {
+          title: "Round till totals once",
+          why: "Avoids losing half a cent on each row of a long receipt.",
+          file: "src/till.ts",
+          added: 2,
+          removed: 1,
+          rows: [
+            { kind: "same", old: 11, new: 11, text: "export function total(rows: Row[]): Cents {" },
+            { kind: "del", old: 12, text: "\treturn rows.reduce((sum, r) => sum + round(r.price * r.count), 0);" },
+            { kind: "add", new: 12, text: "\t// Rounded once: a cent lost on each row is a till that never agrees with the drawer." },
+            { kind: "add", new: 13, text: "\treturn round(rows.reduce((sum, r) => sum + r.price * r.count, 0));" },
+            { kind: "same", old: 13, new: 14, text: "}" },
+            { kind: "skip", text: "25 lines without a change" },
+          ],
+        },
+        {
+          title: "Guard empty receipts",
+          why: "Keeps zero-item baskets at zero cents.",
+          file: "src/till.ts",
+          added: 1,
+          removed: 0,
+          rows: [
+            { kind: "same", old: 40, new: 41, text: "export function change(paid: Cents, due: Cents): Cents {" },
+            { kind: "add", new: 42, text: "  if (paid === 0 && due === 0) return 0;" },
+            { kind: "same", old: 41, new: 43, text: "  return paid - due;" },
+            { kind: "same", old: 42, new: 44, text: "}" },
+          ],
+        },
+        {
+          title: "till.test.ts",
+          why: "",
+          file: "src/till.test.ts",
+          added: 3,
+          removed: 1,
+          rows: [
+            { kind: "same", old: 40, new: 40, text: 'test("three at 0.335", () => {' },
+            { kind: "del", old: 41, text: "  expect(total([row(0.335, 3)])).toBe(1.02);" },
+            { kind: "add", new: 41, text: "  expect(total([row(0.335, 3)])).toBe(1.01);" },
+            { kind: "add", new: 42, text: "  expect(total([])).toBe(0);" },
+            { kind: "add", new: 43, text: "  expect(change(0, 0)).toBe(0);" },
+            { kind: "same", old: 42, new: 44, text: "});" },
+          ],
+        },
+        {
+          title: "receipt.png",
+          why: "",
+          file: "docs/receipt.png",
+          added: 0,
+          removed: 0,
+          rows: [],
+        },
+      ],
+    };
+  }
+  return {
+    added: 1,
+    removed: 0,
+    files: 1,
+    cut: false,
+    stops: [
+      {
+        title: "notes.md",
+        why: "",
+        file: "notes.md",
+        added: 1,
+        removed: 0,
+        rows: [
+          { kind: "same", old: 1, new: 1, text: "# Shop notes" },
+          { kind: "add", new: 2, text: "Keep the seed packets dry." },
+        ],
+      },
+    ],
+  };
+}
 
 function long(): Turn[] {
   return Array.from({ length: 5000 }, (_, i) => {
@@ -193,6 +287,9 @@ class Host {
     if (method === "open" && thread !== undefined) {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
       this.after(this.kind === "slow" ? 2500 : 60, () => this.tell(thread));
+    }
+    if (method === "review") {
+      return { result: reviewOf(thread) } as Told<M>;
     }
     return { result: true } as Told<M>;
   }

@@ -36,6 +36,11 @@
   grid-template-columns: minmax(0, 1fr) 300px;
 }
 
+.ch-split > .scroll {
+  grid-column: 1;
+  grid-row: 1;
+}
+
 .ch-wide {
   max-width: 900px;
   margin: 0 auto;
@@ -83,11 +88,6 @@
   min-width: 0;
 }
 
-.ch-icon {
-  flex: none;
-  color: var(--t3);
-}
-
 .ch-card-title {
   flex: 1;
   margin: 0;
@@ -110,6 +110,14 @@
   padding: 6px 12px;
   border-bottom: 1px solid var(--line);
   font-size: 12.5px;
+  line-height: 18px;
+  color: var(--t3);
+}
+
+.ch-card-empty {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 13px;
   line-height: 18px;
   color: var(--t3);
 }
@@ -154,6 +162,8 @@
 }
 
 .ch-files {
+  grid-column: 2;
+  grid-row: 1;
   border-left: 1px solid var(--line);
   background: var(--side);
   overflow-y: auto;
@@ -226,16 +236,6 @@
   margin: 12px 0 0;
 }
 
-.ch-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  user-select: none;
-}
-
 @media (max-width: 1000px) {
   .ch-split {
     display: flex;
@@ -250,7 +250,6 @@
   }
 
   .ch-files {
-    order: -1;
     border-left: 0;
     border-bottom: 1px solid var(--line);
     flex: none;

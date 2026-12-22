@@ -2,14 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Changes } from "../wire.ts";
 import {
-  beginChanges,
   diffRowNumber,
   diffRowSign,
-  extOfPath,
-  failChanges,
   fileEntries,
+  fileList,
   fileParts,
-  finishChanges,
+  scrollDelta,
+  showNote,
 } from "./changes.ts";
 
 const sampleChanges: Changes = {
@@ -34,38 +33,55 @@ const sampleChanges: Changes = {
   ],
 };
 
-test("splits file paths into name, folder and extension", () => {
+test("splits file paths into name and folder", () => {
   assert.deepEqual(fileParts("src/pages/BasketRow.jsx"), { base: "BasketRow.jsx", dir: "src/pages" });
   assert.deepEqual(fileParts("README.md"), { base: "README.md", dir: "" });
-  assert.equal(extOfPath("src/till.TS"), "ts");
-  assert.equal(extOfPath("Makefile"), "");
 });
 
-test("maps review stops to stable entries, line numbers and signs", () => {
+test("maps review stops to file-based ids, line numbers and signs", () => {
   const [entry] = fileEntries(sampleChanges);
-  assert.equal(entry?.id, "ch-file-0");
+  assert.equal(entry?.id, "ch-file-src_2f_till_2e_ts");
   assert.equal(entry?.base, "till.ts");
   assert.equal(entry?.dir, "src");
   assert.deepEqual(entry?.rows.map(diffRowNumber), [9, 10, 10, undefined]);
   assert.deepEqual(entry?.rows.map(diffRowSign), [" ", "-", "+", ""]);
 });
 
-test("keeps previous changes when refreshing the same thread and clears them on another", () => {
-  const loaded = finishChanges(beginChanges(undefined, "a"), "a", sampleChanges);
-  const refreshing = beginChanges(loaded, "a");
-  assert.equal(refreshing.loading, true);
-  assert.equal(refreshing.changes, sampleChanges);
+test("skips non-file stops and groups multiple stops for the same file", () => {
+  const changes: Changes = {
+    added: 5,
+    removed: 1,
+    files: 2,
+    cut: false,
+    stops: [
+      { title: "The whole change", why: "General remarks", file: "", added: 0, removed: 0, rows: [] },
+      { title: "First edit", why: "", file: "src/till.ts", added: 2, removed: 1, rows: [] },
+      { title: "Second edit", why: "", file: "src/till.ts", added: 1, removed: 0, rows: [] },
+      { title: "till_a.ts", why: "", file: "src/till_a.ts", added: 2, removed: 0, rows: [] },
+    ],
+  };
+  const entries = fileEntries(changes);
+  assert.deepEqual(entries.map((e) => e.id), [
+    "ch-file-src_2f_till_2e_ts",
+    "ch-file-src_2f_till_2e_ts--2",
+    "ch-file-src_2f_till__a_2e_ts",
+  ]);
+  assert.equal(entries[0]?.id === entries[2]?.id, false);
+  const list = fileList(entries);
+  assert.deepEqual(list, [
+    { id: "ch-file-src_2f_till_2e_ts", path: "src/till.ts", base: "till.ts", dir: "src", added: 3, removed: 1 },
+    { id: "ch-file-src_2f_till__a_2e_ts", path: "src/till_a.ts", base: "till_a.ts", dir: "src", added: 2, removed: 0 },
+  ]);
+});
 
-  const failedRefresh = failChanges(refreshing, "a", "Lost connection");
-  assert.equal(failedRefresh.changes, sampleChanges);
-  assert.equal(failedRefresh.error, "Lost connection");
-  assert.equal(failedRefresh.loading, false);
+test("hides stop notes that only repeat the filename or path", () => {
+  assert.equal(showNote({ title: "till.ts", path: "src/shop/till.ts", base: "till.ts" }), false);
+  assert.equal(showNote({ title: "src/shop/till.ts", path: "src/shop/till.ts", base: "till.ts" }), false);
+  assert.equal(showNote({ title: "", path: "src/shop/till.ts", base: "till.ts" }), false);
+  assert.equal(showNote({ title: "Round till totals", path: "src/shop/till.ts", base: "till.ts" }), true);
+});
 
-  const switched = beginChanges(failedRefresh, "b");
-  assert.equal(switched.thread, "b");
-  assert.equal(switched.changes, undefined);
-  assert.equal(switched.error, undefined);
-
-  assert.equal(finishChanges(switched, "a", sampleChanges), switched);
-  assert.equal(failChanges(switched, "a", "Old error"), switched);
+test("computes scroll adjustment to keep the anchored card in place", () => {
+  assert.equal(scrollDelta(693, 40, 0), 653);
+  assert.equal(scrollDelta(52, 40, 12), 0);
 });

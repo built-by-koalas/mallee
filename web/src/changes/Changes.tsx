@@ -1,20 +1,19 @@
 import type { JSX } from "preact";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { memo } from "preact/compat";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Go } from "../Go.tsx";
 import type { Link } from "../link.ts";
-import { DiffGap, DiffLine, useScrollable } from "../pieces/Cards.tsx";
+import { DiffGap, DiffLine, extOf, FileIcon, useScrollable } from "../pieces/Cards.tsx";
 import { Empty, Rows } from "../pieces/Empty.tsx";
 import { Top } from "../Top.tsx";
-import type { ThreadId } from "../wire.ts";
+import type { Changes as ChangesData, ThreadId } from "../wire.ts";
 import {
-  beginChanges,
   diffRowNumber,
   diffRowSign,
-  extOfPath,
-  failChanges,
   fileEntries,
-  finishChanges,
-  type ChangesState,
+  fileList,
+  scrollDelta,
+  showNote,
   type FileEntry,
 } from "./changes.ts";
 import "./changes.css";
@@ -31,13 +30,9 @@ export interface ChangesProps {
 
 const FILES_PAGE = 40;
 
-function FileIcon(): JSX.Element {
-  return (
-    <svg class="ch-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-      <path d="M2.5 1.5h4.5l2.5 2.5v6.5h-7z" stroke="currentColor" stroke-width="1" stroke-linejoin="round" />
-      <path d="M7 1.5v2.5h2.5" stroke="currentColor" stroke-width="1" stroke-linejoin="round" />
-    </svg>
-  );
+interface ScrollAnchor {
+  id: string;
+  offset: number;
 }
 
 function CloseIcon(): JSX.Element {
@@ -62,11 +57,11 @@ function Counts(props: { added: number; removed: number }): JSX.Element {
   );
 }
 
-function FileCard(props: { entry: FileEntry }): JSX.Element {
+const FileCard = memo(function FileCard(props: { entry: FileEntry }): JSX.Element {
   const { entry } = props;
   const { ref: scrollRef, scrollable } = useScrollable();
-  const lang = extOfPath(entry.path);
-  const hasNote = entry.title !== "" && entry.title !== entry.path;
+  const lang = extOf(entry.path);
+  const hasNote = showNote(entry);
 
   return (
     <div class="ch-card" id={entry.id} role="group" aria-label={entry.path}>
@@ -81,70 +76,136 @@ function FileCard(props: { entry: FileEntry }): JSX.Element {
           {entry.why !== "" && ` \u2014 ${entry.why}`}
         </p>
       )}
-      <div
-        class="ch-scroll"
-        ref={scrollRef}
-        tabIndex={scrollable ? 0 : undefined}
-        role={scrollable ? "group" : undefined}
-        aria-label={scrollable ? `Lines in ${entry.path}` : undefined}
-      >
-        <div class="ch-rows">
-          {entry.rows.map((row, i) => {
-            if (row.kind === "skip") {
-              return <DiffGap key={i} text={row.text} />;
-            }
-            const n = diffRowNumber(row);
-            return (
-              <DiffLine
-                key={i}
-                sign={diffRowSign(row)}
-                text={row.text}
-                lang={lang}
-                {...(n !== undefined && { n })}
-              />
-            );
-          })}
+      {entry.rows.length === 0 ? (
+        <p class="ch-card-empty">Its lines aren’t shown here.</p>
+      ) : (
+        <div
+          class="ch-scroll"
+          ref={scrollRef}
+          tabIndex={scrollable ? 0 : undefined}
+          role={scrollable ? "group" : undefined}
+          aria-label={scrollable ? `Lines in ${entry.path}` : undefined}
+        >
+          <div class="ch-rows">
+            {entry.rows.map((row, i) => {
+              if (row.kind === "skip") {
+                return <DiffGap key={i} text={row.text} />;
+              }
+              const n = diffRowNumber(row);
+              return (
+                <DiffLine
+                  key={i}
+                  sign={diffRowSign(row)}
+                  text={row.text}
+                  lang={lang}
+                  {...(n !== undefined && { n })}
+                />
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
-}
+});
 
-/** What a thread changed, read only. Refreshes when `mark` changes while keeping the reader's scroll place. */
-export function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Element {
-  const [state, setState] = useState<ChangesState>(() => ({ thread, loading: true }));
+/** What a thread changed, read only. Refreshes one request at a time when `mark` changes, keeping the reader's place. */
+export const Changes = memo(function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Element {
+  const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; error?: string }>({ thread });
   const [limit, setLimit] = useState(FILES_PAGE);
-  const seq = useRef(0);
-  const lastThread = useRef(thread);
+  const inFlight = useRef(false);
+  const dirty = useRef(false);
+  const gen = useRef(0);
+  const upRef = useRef(up);
+  const hasChangesRef = useRef(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const anchor = useRef<ScrollAnchor | undefined>(undefined);
+  upRef.current = up;
+
+  const captureAnchor = (): void => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const top = scroller.getBoundingClientRect().top;
+    const cards = scroller.querySelectorAll<HTMLElement>(".ch-card[id]");
+    for (const card of cards) {
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom > top) {
+        anchor.current = { id: card.id, offset: rect.top - top };
+        return;
+      }
+    }
+    anchor.current = undefined;
+  };
 
   const load = useCallback((): void => {
-    const id = seq.current + 1;
-    seq.current = id;
-    setState((prev) => beginChanges(prev, thread));
+    if (inFlight.current) {
+      dirty.current = true;
+      return;
+    }
+    const currentGen = gen.current;
+    inFlight.current = true;
+    dirty.current = false;
     void ask("review", { thread }).then((told) => {
-      if (seq.current !== id) return;
+      if (gen.current !== currentGen) return;
+      inFlight.current = false;
       if ("error" in told) {
-        setState((prev) => failChanges(prev, thread, told.error));
+        setView((prev) => ({
+          thread,
+          ...(prev.thread === thread && prev.changes !== undefined && { changes: prev.changes }),
+          error: told.error,
+        }));
       } else {
-        setState((prev) => finishChanges(prev, thread, told.result));
+        if (hasChangesRef.current) captureAnchor();
+        hasChangesRef.current = true;
+        setView({ thread, changes: told.result });
       }
+      if (dirty.current && upRef.current) load();
     });
   }, [ask, thread]);
 
   useEffect(() => {
-    if (lastThread.current !== thread) {
-      lastThread.current = thread;
-      setLimit(FILES_PAGE);
-    }
+    gen.current += 1;
+    inFlight.current = false;
+    dirty.current = false;
+    hasChangesRef.current = false;
+    anchor.current = undefined;
+    setView((prev) => (prev.thread === thread ? prev : { thread }));
+    setLimit(FILES_PAGE);
+    return () => {
+      gen.current += 1;
+      inFlight.current = false;
+      dirty.current = false;
+    };
+  }, [thread]);
+
+  useEffect(() => {
     if (!up) return;
     load();
-  }, [load, thread, up, mark]);
+  }, [load, up, mark]);
+
+  const current = view.thread === thread ? view : { thread };
+  const changes = current.changes;
+
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    anchor.current = undefined;
+    const scroller = scrollRef.current;
+    if (!saved || !scroller) return;
+    const el = document.getElementById(saved.id);
+    if (!el) return;
+    const top = scroller.getBoundingClientRect().top;
+    const delta = scrollDelta(el.getBoundingClientRect().top, top, saved.offset);
+    if (delta !== 0) scroller.scrollTop += delta;
+  }, [changes]);
+
+  const entries = useMemo(() => (changes === undefined ? [] : fileEntries(changes)), [changes]);
+  const files = useMemo(() => fileList(entries), [entries]);
 
   const jumpTo = (id: string): void => {
-    const section = document.getElementById(id);
-    if (!section) return;
-    section.scrollIntoView({ block: "start" });
-    section.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+    const card = document.getElementById(id);
+    if (!card) return;
+    card.scrollIntoView({ block: "start" });
+    card.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
   };
 
   const head = (
@@ -152,13 +213,12 @@ export function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Ele
       <Go class="ch-close" to={{ at: "thread", thread }}>
         <CloseIcon />
         <span class="ch-close-word">Close</span>
-        <span class="ch-sr"> the changes, back to the thread</span>
+        <span class="hidden"> the changes, back to the thread</span>
       </Go>
     </Top>
   );
 
-  const current = state.thread === thread ? state : { thread, loading: true };
-  if (current.changes === undefined) {
+  if (changes === undefined) {
     if (current.error !== undefined) {
       return (
         <>
@@ -185,14 +245,12 @@ export function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Ele
     );
   }
 
-  const { changes } = current;
-  const entries = fileEntries(changes);
   if (entries.length === 0 && changes.files === 0) {
     return (
       <>
         {head}
-        <Empty title="No changes yet">
-          <p>No file has been changed in this thread yet. When it does, you see each line here.</p>
+        <Empty title="No changes to show">
+          <p>Nothing to show: no changes that aren’t committed.</p>
           <p class="ch-empty-act">
             <Go class="plain" to={{ at: "thread", thread }}>Back to the thread</Go>
           </p>
@@ -203,13 +261,41 @@ export function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Ele
 
   const visible = entries.slice(0, limit);
   const remaining = entries.length - visible.length;
-  const fileCount = changes.files > 0 ? changes.files : entries.length;
+  const fileCount = changes.files > 0 ? changes.files : files.length;
 
   return (
     <>
       {head}
       <div class="ch-split">
-        <div class="scroll" tabIndex={0} role="region" aria-label="Changed lines">
+        <nav class="ch-files" aria-label="Changed files">
+          <p class="ch-files-head">
+            {`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}
+            <Counts added={changes.added} removed={changes.removed} />
+          </p>
+          <ul class="ch-files-list">
+            {files.map((file) => (
+              <li key={file.path}>
+                <button
+                  type="button"
+                  class="ch-file-btn"
+                  onClick={() => {
+                    const idx = entries.findIndex((e) => e.id === file.id);
+                    if (idx >= limit) setLimit(idx + 1);
+                    requestAnimationFrame(() => jumpTo(file.id));
+                  }}
+                >
+                  <FileIcon />
+                  <span class="ch-file-label">
+                    <span class="ch-file-base">{file.base}</span>
+                    {file.dir !== "" && <span class="ch-file-dir">{file.dir}</span>}
+                  </span>
+                  <Counts added={file.added} removed={file.removed} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <div class="scroll" ref={scrollRef} tabIndex={0} role="region" aria-label="Changed lines">
           <div class="ch-wide">
             {current.error !== undefined && (
               <div class="ch-band" role="status">
@@ -236,34 +322,7 @@ export function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Ele
             )}
           </div>
         </div>
-        <nav class="ch-files" aria-label="Changed files">
-          <p class="ch-files-head">
-            {`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}
-            <Counts added={changes.added} removed={changes.removed} />
-          </p>
-          <ul class="ch-files-list">
-            {entries.map((entry, i) => (
-              <li key={entry.id}>
-                <button
-                  type="button"
-                  class="ch-file-btn"
-                  onClick={() => {
-                    if (i >= limit) setLimit(i + 1);
-                    requestAnimationFrame(() => jumpTo(entry.id));
-                  }}
-                >
-                  <FileIcon />
-                  <span class="ch-file-label">
-                    <span class="ch-file-base">{entry.base}</span>
-                    {entry.dir !== "" && <span class="ch-file-dir">{entry.dir}</span>}
-                  </span>
-                  <Counts added={entry.added} removed={entry.removed} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
       </div>
     </>
   );
-}
+});
