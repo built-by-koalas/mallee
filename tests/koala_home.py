@@ -373,9 +373,10 @@ tmux set -p -t "$TMUX_PANE" @mallee_session "$2"
 echo "? for shortcuts"
 exec sleep 60
 ''')
-    titles = ["Review #[bg=red] #3", "Fix empty results"]
-    for i, title in enumerate(titles):
-        record = dict(type="user", cwd=str(checkout), message=dict(content=title + "\nMore detail"))
+    # A tab is named by the whole request on one line, without the "#[" that begins a style for tmux.
+    titles = ["Review [bg=red] #3", "Fix empty results"]
+    for i, (asked, title) in enumerate(zip(["Review #[bg=red] #3", "Fix empty results"], titles)):
+        record = dict(type="user", cwd=str(checkout), message=dict(content=asked + "\nMore detail"))
         (history / f"thread-{i}.jsonl").write_text(json.dumps(record) + "\n")
         host("new-window", "-c", str(checkout), tui_terminal.BIN, "claude", "--thread", f"thread-{i}")
         t.expect("More detail")
@@ -387,7 +388,7 @@ exec sleep 60
         else:
             raise AssertionError(strip)
         tab = info("#{@mallee_tab}")
-        assert tab == title, (tab, strip, info("#{window_index} #{pane_id} #{pane_title}"), t.tmux("capture-pane", "-pt", t.target))
+        assert tab == f"{title} More detail", (tab, strip, info("#{window_index} #{pane_id} #{pane_title}"), t.tmux("capture-pane", "-pt", t.target))
     assert all(title in strip for title in titles) and strip.count("×") == 1, strip
     assert strip.index(titles[1]) - strip.index(titles[0]) == 31, strip
     print("PASS  two saved tasks in one checkout stay distinct, literal and aligned")
