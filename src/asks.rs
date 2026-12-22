@@ -300,14 +300,19 @@ fn seen_gone(pane: &str, agent: &str, screen: &str, now: Option<&Asks>) {
         if *mark != was { (*mark, *since) = (was.clone(), Instant::now()); }
         if since.elapsed() < Duration::from_secs(1) { return; }
     }
-    forget(pane, &was, || true);
+    forget(pane, agent, &was);
 }
 
-/// The question the pane was answered at is gone. Never the mark of an answer since; and while someone answers it is left, for
-/// the next look.
-fn forget(pane: &str, was: &str, still_gone: impl FnOnce() -> bool) {
+/// Whether the question that `was` marks stands on this screen, or may: a blank one is being drawn.
+fn shows(pane: &str, agent: &str, was: &str, screen: &str) -> bool {
+    screen.trim().is_empty() || parse(pane, agent, screen).is_some_and(|a| still_answered(was, &answered_at(pane, agent, &a)))
+}
+
+/// The question the pane was answered at is gone, by one more look. Never the mark of an answer since; and while someone
+/// answers it is left, for the next look.
+fn forget(pane: &str, agent: &str, was: &str) {
     let Ok(_input) = crate::mux::input_known(pane) else { return };
-    if all_read(pane) && crate::mux::tagged(pane, "tried") == was && still_gone() { crate::mux::untag(pane, "tried"); }
+    if all_read(pane) && crate::mux::tagged(pane, "tried") == was && !shows(pane, agent, was, &crate::mux::capture(pane)) { crate::mux::untag(pane, "tried"); }
 }
 
 /// Under the pane's input lock, before a key that only goes to another tab: not from a box that has its answer. Another there
@@ -323,12 +328,11 @@ pub(crate) fn leaves(pane: &str, agent: &str, a: &Asks) -> Result<(), String> {
 fn look_gone(pane: &str, agent: &str, was: &str) {
     if was.is_empty() || was.starts_with('@') { return; }
     let screen = || crate::mux::capture(pane);
-    let there = |screen: &str| screen.trim().is_empty()
-        || parse(pane, agent, screen).is_some_and(|a| still_answered(was, &answered_at(pane, agent, &a)));
+    let there = |screen: &str| shows(pane, agent, was, screen);
     if there(&screen()) { return; }
     std::thread::sleep(Duration::from_millis(500));
     // (and at each look for half a second more)
-    if !there(&crate::session::settled(screen, there)) { forget(pane, was, || !there(&screen())); }
+    if !there(&crate::session::settled(screen, there)) { forget(pane, agent, was); }
 }
 
 struct Prompt<'a> {

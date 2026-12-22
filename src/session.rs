@@ -2018,7 +2018,14 @@ impl Session {
         let Some(a) = &self.state.asks else { return Ok(()) };
         if i > a.tabs.len() || i == a.tab { return Ok(()); }
         let t = self.target();
-        let _input = mux::input_known(&t.pane)?;
+        // (whoever looks whether an answered one is gone has the lock for a moment)
+        let mut input = mux::input_known(&t.pane);
+        for _ in 0..4 {
+            if input.is_ok() { break; }
+            thread::sleep(Duration::from_millis(50));
+            input = mux::input_known(&t.pane);
+        }
+        let _input = input?;
         t.check_input()?;
         asks::current(&t.pane, &t.agent, a)?;
         asks::leaves(&t.pane, &t.agent, a)?;
