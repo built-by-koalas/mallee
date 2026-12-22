@@ -256,22 +256,51 @@ fn add(
     if !super::auth::name_ok(name) || !target_ok(target) || command.is_some_and(|c| !command_ok(c)) {
         return Err(super::HELP.into());
     }
-    let exists = || format!("relay remote {name} exists. Remove it before pinning a new origin");
     if load(root)?.contains_key(name) {
-        return Err(exists());
+        return Err(exists(name));
     }
     let mut remote = Remote { target: target.into(), origin: String::new(), command: command.map(Into::into) };
     remote.origin = pin(cmd(&remote))?;
     let message = format!("pinned {name} at {target} to relay origin {}", remote.origin);
     // No lock is held across the network, so another process may have pinned this name meanwhile.
+    insert(root, name, remote)?;
+    Ok(message)
+}
+
+fn exists(name: &str) -> String {
+    format!("relay remote {name} exists. Remove it before pinning a new origin")
+}
+
+fn insert(root: &Path, name: &str, remote: Remote) -> Result<(), String> {
     update(root, |remotes| {
         if remotes.contains_key(name) {
-            return Err(exists());
+            return Err(exists(name));
         }
         remotes.insert(name.into(), remote);
         Ok(())
-    })?;
-    Ok(message)
+    })
+}
+
+/// The command that reaches `target` before it is pinned, to read its origin.
+pub(super) fn unpinned(target: &str) -> Result<Command, String> {
+    if !target_ok(target) {
+        return Err("a relay's address is an SSH destination, such as relay@box, without spaces".into());
+    }
+    Ok(ssh(&Remote { target: target.into(), origin: String::new(), command: None }))
+}
+
+/// Pin `target` to an origin the person has compared. Contacts nothing: every later connection checks it.
+pub(super) fn pin_as(root: &Path, name: &str, target: &str, origin: &str) -> Result<(), String> {
+    if !super::auth::name_ok(name) || !target_ok(target) || !super::client::hex(origin, 32) {
+        return Err("invalid relay name, address or origin".into());
+    }
+    insert(root, name, Remote { target: target.into(), origin: origin.into(), command: None })
+}
+
+pub(super) fn remove(root: &Path, name: &str) -> Result<(), String> {
+    // Check first, so a mistyped name creates nothing.
+    find(root, name)?;
+    update(root, |remotes| remotes.remove(name).map(|_| ()).ok_or_else(|| missing(name)))
 }
 
 pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
@@ -283,11 +312,7 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
                 println!("{name}\t{}\t{}", r.target, r.origin);
             }
         }
-        ["remove", name] => {
-            // Check first, so a mistyped name creates nothing.
-            find(root, name)?;
-            update(root, |remotes| remotes.remove(*name).map(|_| ()).ok_or_else(|| missing(name)))?;
-        }
+        ["remove", name] => remove(root, name)?,
         _ => return Err(super::HELP.into()),
     }
     Ok(())

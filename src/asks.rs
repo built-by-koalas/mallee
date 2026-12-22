@@ -110,7 +110,22 @@ impl Appearance {
     }
 }
 
-fn appearance(pane: &str) -> Option<Appearance> {
+fn appearance(pane: &str, a: &Asks) -> Option<Appearance> {
+    Some(steady(redraws(pane)?, a))
+}
+
+/// Whether grok's review has its prompt in hand, where a letter is a letter: no other question, nor its keys.
+fn takes_words(now: Option<&Asks>) -> bool {
+    now.is_some_and(|a| a.text == mallee_driver::asks::GROK_PLAN && a.own.is_empty())
+}
+
+/// grok draws its review of a plan anew many times a second: its pane, agent and words are what it is.
+/// That it is of the plan that was seen, plan::deliver checks; another machine is not offered it (pane_prompt).
+fn steady(now: Appearance, a: &Asks) -> Appearance {
+    if a.text == mallee_driver::asks::GROK_PLAN { Appearance { generation: None, ..now } } else { now }
+}
+
+fn redraws(pane: &str) -> Option<Appearance> {
     use crate::mux;
     if mux::under() != mallee_mux::Mux::Tmux {
         let request = mux::tagged(pane, "permission");
@@ -137,19 +152,20 @@ const CHANGED: &str = "The question or agent changed. Check Terminal before answ
 
 struct Prompt<'a> {
     pane: &'a str,
+    asks: Asks,
     stamp: std::cell::RefCell<Appearance>,
 }
 
 impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
-        let stamp = appearance(pane).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
-        Ok(Self { pane, stamp: std::cell::RefCell::new(stamp) })
+        let stamp = appearance(pane, expected).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
+        Ok(Self { pane, asks: expected.clone(), stamp: std::cell::RefCell::new(stamp) })
     }
 
     fn check(&self, redraw: bool) -> Result<(), String> {
         let mut stamp = self.stamp.borrow_mut();
-        *stamp = appearance(self.pane).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
+        *stamp = appearance(self.pane, &self.asks).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
         Ok(())
     }
 
@@ -166,15 +182,15 @@ impl<'a> Prompt<'a> {
 
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
 pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane)?.generation.is_none() { return None; }
+    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane, a)?.generation.is_none() { return None; }
     identity(pane, agent, a)
 }
 
 /// The person can still answer an ambiguous tab locally, where the screen is in front of them.
 fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    let nonce = appearance(pane)?;
+    let nonce = appearance(pane, a)?;
     parse(pane, agent, &crate::mux::capture(pane)).filter(|now| same_content(a, now))?;
-    (appearance(pane)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
+    (appearance(pane, a)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
 }
 
 fn prompt_id(a: &Asks, agent: &str, nonce: &str) -> String {
@@ -218,6 +234,8 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                 prompt.keys(&[&key], false)?;
                 std::thread::sleep(Duration::from_millis(400));
                 prompt.check(true)?;
+                // redraws say nothing of grok's review (steady): see that its keys are off before typing a letter
+                if a.text == mallee_driver::asks::GROK_PLAN && !takes_words(parse(pane, agent, &crate::mux::capture(pane)).as_ref()) { return Err(CHANGED.into()); }
                 return crate::mux::under().say(pane, agent, text);
             }
             let n = key.parse::<u64>().map_err(|_| "Open this write-in field in Terminal.")?;
@@ -333,6 +351,19 @@ fn only_an_expected_redraw_can_advance_a_pane_counter() {
     assert!(!old.accepts(&stamp("pane", Some(14)), true));
     assert!(!old.accepts(&stamp("other", Some(13)), true));
     assert!(!stamp("one", None).accepts(&stamp("two", None), true));
+}
+
+#[test]
+fn groks_review_is_the_same_question_however_often_it_is_drawn() {
+    let at = |n| Appearance { owner: "p:grok".into(), generation: Some(n) };
+    let review = Asks { text: mallee_driver::asks::GROK_PLAN.into(), ..Default::default() };
+    let other = Asks { text: "Allow this?".into(), ..Default::default() };
+    assert_eq!(steady(at(1), &review), steady(at(9), &review));
+    assert_ne!(steady(at(1), &other), steady(at(9), &other));
+    // words go in only once its prompt is in hand
+    assert!(takes_words(Some(&review)));
+    assert!(!takes_words(Some(&Asks { own: "s".into(), ..review })), "a would approve");
+    assert!(!takes_words(Some(&other)) && !takes_words(None));
 }
 
 #[test]
@@ -469,7 +500,26 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
             });
         }
     }
-    on(screen)
+    let a = on(screen)?;
+    // agy's question takes its prompt box's place, under the last rule; a numbered list over one is a
+    // message, or a draft in the box
+    if agent == "agy" && a.numbered {
+        let lines: Vec<_> = screen.lines().collect();
+        let under = lines.iter().rposition(|l| l.trim_start().starts_with("────")).map_or(0, |i| i + 1);
+        on(&lines[under..].join("\n"))?;
+    }
+    Some(a)
+}
+
+#[test]
+fn a_numbered_list_said_to_agy_is_no_question() {
+    let rule = "─".repeat(40);
+    let list = "> 1. A first point long enough to wrap over the\n  end of its line\n  2. A second point\n";
+    let draft = format!("  Done.\n{rule}\n{list}{rule}\n   auto · Gemini Neon · high\n");
+    let sent = format!("{rule}\n{list}⣯  Running command... 10s\n{rule}\n>\n{rule}\nesc to cancel   auto · Gemini Neon · high\n");
+    for screen in [draft, sent] { assert_eq!(on_screen("agy", &screen), None, "{screen}"); }
+    let asked = format!("{rule}\n{list}Question\n{rule}\nQuestion 1/1: Which fruit do you like?\n\n> 1. apple\n  2. pear\n  3. Write-in...\n\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel   auto · Gemini Neon · high\n");
+    assert_eq!(on_screen("agy", &asked).unwrap().options, ["apple", "pear", "Write-in..."]);
 }
 
 /// What a pane's screen asks; claude's own question as it asked it, where its transcript has it.

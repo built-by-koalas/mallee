@@ -188,7 +188,7 @@ impl Shell {
     }
 
     pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.in_notes = false;
+        (self.in_notes, self.page) = (false, None);
         if let Some(key) = self.selected.clone() {
             // Asked for again, a page in a window of its own comes forward. Only showing its tab leaves it where it is.
             #[cfg(not(target_os = "macos"))]
