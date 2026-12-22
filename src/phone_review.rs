@@ -1,0 +1,234 @@
+//! The changes of an open thread's checkout as a phone reads them, and its findings handed to the agent. The stops
+//! are the reading path of the review kept there, else one drafted from it; with no review, the changed files.
+use crate::{alone, serve::Refusal};
+use mallee_review::{Reviews, Row, Stop, Thread, folds};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// A phone is sent no more rows than this of a stop, and of all of them.
+const STOP_ROWS: usize = 400;
+const ALL_ROWS: usize = 3000;
+/// Of more files than this only the names and counts are told.
+const FILES: usize = 200;
+/// A row longer than this is cut: a minified file is one line.
+const WIDE: usize = 400;
+
+/// A changed file: its lines, all of them, or None when there were too many files or bytes to read.
+struct File { path: String, added: u64, removed: u64, rows: Option<Vec<Row>> }
+
+/// Whether a review is kept of this checkout.
+pub(crate) fn kept(folder: &str) -> bool {
+    Reviews::at(folder).checkout_state().is_ok_and(|s| s.is_some())
+}
+
+pub(crate) fn read(folder: &str) -> Result<Value, String> {
+    let tree = alone::checkout_status(folder, folder).ok_or("This thread's folder is not a git checkout.")?;
+    let root = PathBuf::from(&tree.path);
+    let count = |rows: &[Row], kind: &str| rows.iter().filter(|r| r.kind == kind).count() as u64;
+    let load = |i: usize, path: String, (added, removed): (u64, u64), at: &Path, rows: &dyn Fn(&str) -> Result<Vec<Row>, String>| {
+        // one file that cannot be read leaves the others: `cut` says rows are missing
+        let read = if i >= FILES || alone::too_large(&at.join(&path)).is_some() { None } else { rows(&path).ok() };
+        match read {
+            Some(rows) => File { added: count(&rows, "add"), removed: count(&rows, "del"), path, rows: Some(rows) },
+            None => File { path, added, removed, rows: None },
+        }
+    };
+    let Some(state) = Reviews::at(&root).checkout_state().map_err(|e| e.to_string())? else {
+        let mut files = BTreeMap::new();
+        for f in alone::checkout_changes(&tree)?.into_iter().chain(alone::checkout_edits(&root)?) {
+            files.insert(f.path.to_string_lossy().into_owned(), (f.added, f.deleted));
+        }
+        // the main checkout has its uncommitted edits only, also before its first commit
+        let rows = |path: &str| if tree.main { alone::uncommitted_diff(&root, path) } else { alone::checkout_diff(&root, path) };
+        let files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &root, &rows)).collect();
+        return Ok(told(&files, &[], &[]));
+    };
+    let reviews = Reviews::at(&root).on(&state.slug);
+    let path = if state.path.is_empty() { reviews.propose_path().unwrap_or_default() } else { state.path };
+    let at = if state.checkout.is_empty() { root.clone() } else { PathBuf::from(&state.checkout) };
+    let mut names: Vec<(String, (u64, u64))> = state.files.into_iter().map(|f| (f.path, (f.added, f.removed))).collect();
+    // a stop or a finding can be on a file the change leaves as it is
+    for file in path.iter().map(|s| &s.file).chain(state.threads.iter().map(|t| &t.file)) {
+        if !file.is_empty() && !names.iter().any(|(n, _)| n == file) { names.push((file.clone(), (0, 0))); }
+    }
+    let rows = |path: &str| reviews.file(path).map_err(|e| e.to_string());
+    let files: Vec<File> = names.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &at, &rows)).collect();
+    Ok(told(&files, &path, &state.threads))
+}
+
+/// Every changed line is under one stop: a file's stops share its rows, each from its own line to the next one's.
+fn told(files: &[File], path: &[Stop], threads: &[Thread]) -> Value {
+    let name = |file: &str| file.rsplit('/').next().unwrap_or(file).to_string();
+    let (mut left, mut cut) = (ALL_ROWS, false);
+    let finding = |t: &Thread| {
+        let agent = crate::agents::AGENTS.iter().find(|a| **a == t.sender);
+        let mut severity = t.severity.clone();
+        if let Some(first) = severity.get_mut(..1) { first.make_ascii_uppercase(); }
+        json!({"id": t.id, "by": t.sender, "agent": agent, "severity": severity, "line": t.line,
+            "text": t.posts.first().map_or(t.first.as_str(), |p| p.body.as_str()),
+            // one that lost its line is still open; one that will not be fixed is settled
+            "state": match t.state.as_str() { "addressed" => "addressed", "resolved" | "wontfix" => "resolved", _ => "open" }})
+    };
+    let mut stops: Vec<Value> = Vec::new();
+    let general: Vec<Value> = threads.iter().filter(|t| t.file.is_empty()).map(finding).collect();
+    if !general.is_empty() { stops.push(json!({"title": "The whole change", "why": "", "file": "", "added": 0, "removed": 0, "rows": [], "findings": general})); }
+    let none = Stop::default();
+    let mut order: Vec<(&File, usize, &Stop)> = path.iter().enumerate().filter_map(|(n, s)| Some((files.iter().find(|f| f.path == s.file)?, n, s))).collect();
+    order.extend(files.iter().filter(|f| !path.iter().any(|s| s.file == f.path)).map(|f| (f, usize::MAX, &none)));
+    for (f, n, stop) in order {
+        let all = f.rows.as_deref().unwrap_or_default();
+        let at = |line: u64, side: &str| all.iter().position(|r| line > 0 && (if side == "old" { r.old } else { r.new }) == Some(line)).unwrap_or(0);
+        // where each stop of this file begins: what its line replaces, and a little above it, goes with it
+        let mut begins: Vec<(usize, usize)> = path.iter().enumerate().filter(|(_, s)| s.file == f.path).map(|(n, s)| (at(s.line, &s.side), n)).collect();
+        begins.sort();
+        for i in 1..begins.len() {
+            let (above, mut from) = (begins[i - 1].0, begins[i].0);
+            while from > above + 1 && all[from - 1].kind == "del" { from -= 1; }
+            for _ in 0..3 { if from > above + 1 && all[from - 1].kind == "context" { from -= 1; } }
+            begins[i].0 = from;
+        }
+        let mine = begins.iter().position(|(_, m)| *m == n).unwrap_or(0);
+        let from = if mine == 0 { 0 } else { begins[mine].0 };
+        let to = begins.get(mine + 1).map_or(all.len(), |b| b.0).max(from);
+        let place = |t: &Thread| all.iter().position(|r| r.threads.contains(&t.id)).unwrap_or_else(|| at(t.line, &t.side));
+        let found: Vec<&Thread> = threads.iter().filter(|t| t.file == f.path)
+            .filter(|t| { let p = place(t); (from..to).contains(&p) || (mine == 0 && p == 0) }).collect();
+        let part = &all[from..to];
+        // nothing changed here: the lines around it
+        let quiet = part.iter().all(|r| r.kind == "context" && r.threads.is_empty());
+        let near = found.first().map_or_else(|| at(stop.line, &stop.side), |t| place(t)).saturating_sub(from);
+        let mut rows = Vec::new();
+        let mut row = |r: &Row| {
+            if rows.len() >= STOP_ROWS || left == 0 { cut = true; return; }
+            left -= 1;
+            let mut text: String = r.text.chars().take(WIDE).collect();
+            if text.len() < r.text.len() { text.push('…'); }
+            // a notice ("binary: not shown") has no number
+            let kind = match r.kind.as_str() { "add" => "add", "del" => "del", "skip" => "skip", _ if r.old.is_none() && r.new.is_none() => "skip", _ => "same" };
+            rows.push(json!({"kind": kind, "old": r.old, "new": r.new, "text": text}));
+        };
+        if quiet && !part.is_empty() {
+            for r in &part[near.saturating_sub(5).min(part.len())..(near + 6).min(part.len())] { row(r); }
+        } else {
+            let folded = folds(part, &HashSet::new(), false);
+            for (i, r) in part.iter().enumerate() {
+                match folded.iter().find(|(a, b)| (*a..*b).contains(&i)) {
+                    None => row(r),
+                    Some((a, b)) if i == *a && *a > 0 && *b < part.len() =>
+                        row(&Row { kind: "skip".into(), text: format!("{} unchanged lines", b - a), threads: vec![], ..r.clone() }),
+                    _ => {}
+                }
+            }
+        }
+        cut |= f.rows.is_none();
+        let count = |kind: &str| part.iter().filter(|r| r.kind == kind).count() as u64;
+        let (added, removed) = if f.rows.is_some() { (count("add"), count("del")) } else if mine == 0 { (f.added, f.removed) } else { (0, 0) };
+        stops.push(json!({"title": if stop.part.is_empty() { name(&f.path) } else { stop.part.clone() }, "why": stop.why, "file": f.path,
+            "added": added, "removed": removed, "rows": rows, "findings": found.into_iter().map(finding).collect::<Vec<_>>()}));
+    }
+    let changed = files.iter().filter(|f| f.rows.is_none() || f.added + f.removed > 0 || f.rows.as_ref().is_some_and(|r| r.iter().any(|r| r.old.is_none() && r.new.is_none()))).count();
+    json!({"added": files.iter().map(|f| f.added).sum::<u64>(), "removed": files.iter().map(|f| f.removed).sum::<u64>(), "files": changed, "stops": stops, "cut": cut})
+}
+
+/// What the agent is told to fix: these findings, each still open in the review kept of its checkout.
+pub(crate) fn fix(folder: &str, p: &Value) -> Result<String, Refusal> {
+    let ids: Vec<&str> = p["findings"].as_array().and_then(|ids| ids.iter().map(Value::as_str).collect()).filter(|ids: &Vec<_>| !ids.is_empty()).ok_or("Choose a finding.")?;
+    let more = if p["text"].as_str().is_none_or(|t| t.trim().is_empty()) { None } else { Some(crate::start::words(p)?) };
+    let state = Reviews::at(folder).checkout_state().map_err(|e| e.to_string())?.ok_or(Refusal::ReviewChanged)?;
+    for id in &ids {
+        let t = state.threads.iter().find(|t| t.id == *id && t.state == "open").ok_or(Refusal::ReviewChanged)?;
+        if !t.fixable { return Err("Only an issue or a suggestion on a file can be fixed. Nothing was sent.".into()); }
+    }
+    let words = Reviews::at(folder).on(&state.slug).fix(&ids).map_err(|e| e.to_string())?;
+    Ok(match more { Some(more) => format!("{words}\n\n{more}"), None => words })
+}
+
+/// Made-up changes, as `read` tells them.
+#[cfg(test)]
+pub(crate) fn sample() -> Value {
+    let row = |kind: &str, old: u64, new: u64, text: &str| Row { kind: kind.into(), old: Some(old).filter(|n| *n > 0), new: Some(new).filter(|n| *n > 0), text: text.into(), threads: vec![] };
+    let mut store: Vec<Row> = (1..=20).map(|n| row("context", n, n, &format!("// line {n}"))).collect();
+    store.splice(3..4, [row("del", 4, 0, "fn save(run: &Run) {"), row("add", 0, 4, "fn save(run: &Run) -> io::Result<()> {")]);
+    store.insert(20, row("add", 0, 20, "    file.sync_all()?;"));
+    store[20].threads = vec!["t1".into()];
+    for r in &mut store[21..] { r.new = r.new.map(|n| n + 1); }
+    let files = [
+        File { path: "src/store.rs".into(), added: 2, removed: 1, rows: Some(store) },
+        File { path: "assets/logo.png".into(), added: 0, removed: 0, rows: Some(vec![Row::notice("binary: not shown")]) },
+    ];
+    let path = [Stop { file: "src/store.rs".into(), line: 4, side: "new".into(), part: "Keep each run".into(), why: "A failed write is told now.".into(), ..Default::default() }];
+    let t = |id: &str, state: &str, line, text: &str| Thread { id: id.into(), file: "src/store.rs".into(), line, side: "new".into(), state: state.into(), kind: "issue".into(), severity: "major".into(), first: text.into(), sender: "codex".into(), ..Default::default() };
+    told(&files, &path, &[t("t1", "open", 20, "Sync the folder as well."), t("t2", "addressed", 4, "Say which file failed.")])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(kind: &str, old: u64, new: u64) -> Row {
+        Row { kind: kind.into(), old: Some(old).filter(|n| *n > 0), new: Some(new).filter(|n| *n > 0), text: format!("{kind} {old} {new}"), threads: vec![] }
+    }
+    fn file(path: &str, rows: Vec<Row>) -> File {
+        let count = |kind: &str| rows.iter().filter(|r| r.kind == kind).count() as u64;
+        File { path: path.into(), added: count("add"), removed: count("del"), rows: Some(rows) }
+    }
+    fn stop(file: &str, line: u64) -> Stop { Stop { file: file.into(), line, side: "new".into(), why: "why".into(), ..Default::default() } }
+    fn on(id: &str, file: &str, line: u64) -> Thread { Thread { id: id.into(), file: file.into(), line, side: "new".into(), state: "open".into(), ..Default::default() } }
+
+    #[test]
+    fn every_changed_line_and_finding_is_under_one_stop() {
+        // two stops in one new file, out of order; one in the middle of an old one; a file on no path
+        let new = file("a.rs", (1..=30).map(|n| row("add", 0, n)).collect());
+        let mut old: Vec<Row> = (1..=60).map(|n| row("context", n, n)).collect();
+        old.splice(29..30, [row("del", 30, 0), row("add", 0, 30)]);
+        let v = told(&[new, file("b.rs", old), file("c.rs", vec![row("add", 0, 1)])], &[stop("a.rs", 20), stop("b.rs", 30), stop("a.rs", 1)],
+            &[on("t1", "a.rs", 25), on("t2", "a.rs", 2), on("t3", "b.rs", 30), on("t4", "", 0), on("t5", "c.rs", 99)]);
+        let stops = v["stops"].as_array().unwrap();
+        let brief: Vec<_> = stops.iter().map(|s| (s["file"].as_str().unwrap(), s["added"].as_u64().unwrap(), s["findings"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect::<Vec<_>>())).collect();
+        assert_eq!(brief, [("", 0, vec!["t4"]), ("a.rs", 11, vec!["t1"]), ("b.rs", 1, vec!["t3"]), ("a.rs", 19, vec!["t2"]), ("c.rs", 1, vec!["t5"])]);
+        assert_eq!((v["added"].as_u64(), v["removed"].as_u64(), v["files"].as_u64(), v["cut"].as_bool()), (Some(32), Some(1), Some(3), Some(false)));
+        // three lines each side of the change, and nothing said of what is above and below
+        let rows = stops[2]["rows"].as_array().unwrap();
+        assert_eq!((rows.len(), rows[0]["new"].as_u64(), rows[3]["kind"].as_str()), (8, Some(27), Some("del")));
+    }
+
+    #[test]
+    fn a_checkout_is_read_before_its_first_commit_and_only_open_findings_are_fixed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, folder) = (tmp.path(), tmp.path().to_str().unwrap());
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=A", "-c", "user.email=a@example.com"]).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("shed.txt"), "rake\nspade\n").unwrap();
+        let v = read(folder).unwrap();
+        assert_eq!((v["added"].as_u64(), v["stops"][0]["rows"][1]["text"].as_str(), v["cut"].as_bool()), (Some(2), Some("spade"), Some(false)), "{v}");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "A shed"]);
+        assert!(!kept(folder) && matches!(fix(folder, &json!({"findings": ["t1"]})), Err(Refusal::ReviewChanged)));
+        std::fs::write(dir.join("shed.txt"), "rake\nspade\nhoe\n").unwrap();
+        let reviews = Reviews::at(dir);
+        reviews.open(&mallee_review::Open::Worktree).unwrap();
+        reviews.add(&mallee_review::Add { file: "shed.txt".into(), line: 3, kind: Some("issue".into()), severity: Some("major".into()), body: "Two hoes.".into(), ..Default::default() }).unwrap();
+        assert!(kept(folder));
+        let v = read(folder).unwrap();
+        let id = v["stops"][0]["findings"][0]["id"].as_str().unwrap().to_owned();
+        // the person's own words come after the task, whole
+        let words = fix(folder, &json!({"findings": [id], "text": "Mind the rake.\nIt is old."})).unwrap();
+        assert!(words.contains(&id) && words.ends_with("\n\nMind the rake.\nIt is old."), "{words}");
+        for p in [json!({"findings": []}), json!({"findings": [1]}), json!({"findings": [id], "text": "\u{1b}[31m"})] { assert!(fix(folder, &p).is_err(), "{p}"); }
+        reviews.address(&id, "Bought").unwrap();
+        assert!(matches!(fix(folder, &json!({"findings": [id]})), Err(Refusal::ReviewChanged)));
+    }
+
+    #[test]
+    fn rows_left_out_are_said_to_be() {
+        let long = file("a.rs", (1..=1000).map(|n| row("add", 0, n)).collect());
+        let v = told(&[long, File { path: "big.bin".into(), added: 7, removed: 2, rows: None }], &[], &[]);
+        assert_eq!((v["stops"][0]["rows"].as_array().unwrap().len(), v["stops"][0]["added"].as_u64(), v["cut"].as_bool()), (STOP_ROWS, Some(1000), Some(true)));
+        assert_eq!((v["stops"][1]["added"].as_u64(), v["stops"][1]["rows"].as_array().unwrap().len()), (Some(7), 0));
+        assert_eq!(told(&[file("a.rs", vec![Row { text: "é".repeat(900), ..row("add", 0, 1) }])], &[], &[])["stops"][0]["rows"][0]["text"].as_str().unwrap().chars().count(), WIDE + 1);
+        let all = (0..20).map(|i| file(&format!("{i}.rs"), (1..=300).map(|n| row("add", 0, n)).collect())).collect::<Vec<_>>();
+        let v = told(&all, &[], &[]);
+        assert_eq!((v["stops"].as_array().unwrap().iter().map(|s| s["rows"].as_array().unwrap().len()).sum::<usize>(), v["cut"].as_bool()), (ALL_ROWS, Some(true)));
+    }
+}

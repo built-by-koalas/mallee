@@ -46,6 +46,7 @@ pub(crate) enum Refusal {
     Occupied,
     Changed,
     PlanChanged,
+    ReviewChanged,
     Unsupported(String),
     Message(String),
 }
@@ -61,6 +62,7 @@ impl Refusal {
             Self::Occupied => json!({"id": id, "code": "occupied", "error": "This chat is open on another connection. Retry after it disconnects."}),
             Self::Changed => json!({"id": id, "code": "changed", "error": "The question changed or closed. Nothing was sent."}),
             Self::PlanChanged => json!({"id": id, "code": "changed", "error": crate::plan::CHANGED}),
+            Self::ReviewChanged => json!({"id": id, "code": "changed", "error": "The review changed. Look at it again first. Nothing was sent."}),
             Self::Unsupported(error) => json!({"id": id, "code": "unsupported", "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
@@ -280,6 +282,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
         let checked = Instant::now();
         if out.deadline.is_some_and(|at| checked >= at) { break; }
         s.settle();
+        if !elsewhere && s.rests().is_some_and(|at| at <= checked) { s.dirty = true; }
         if !elsewhere && std::mem::take(&mut s.dirty) {
             if !watching && !s.home() {
                 s.watch(false);
@@ -327,7 +330,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
                     Err(e) => say(&mut out, &json!({"id": null, "error": format!("not a request: {e}")}))?,
                 }
             }
-            _ => next = match s.next_settle(checked).into_iter().chain(out.deadline).min() {
+            _ => next = match s.next_settle(checked).into_iter().chain(out.deadline).chain(s.rests().filter(|_| !elsewhere)).min() {
                 Some(at) => s.rx.recv_timeout(at.saturating_duration_since(Instant::now())).ok(),
                 None => s.rx.recv().ok(),
             },
@@ -531,6 +534,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
 
 /// The session as an interface shows it, besides its turns.
 pub(crate) fn state(s: &Session) -> Value {
+    if s.state.asks.is_none() { s.rested(None, &Default::default()); }
     let asks = s.state.asks.as_ref().filter(|a| !a.options.is_empty()).map(|a| {
         let mut shown = crate::asks::describe(a, &s.agent);
         if s.phone_lease.is_some() {
@@ -542,7 +546,7 @@ pub(crate) fn state(s: &Session) -> Value {
             let stable = crate::asks::permission(&s.pane()).is_some();
             if !stable || (!a.own.is_empty() && !crate::asks::takes_note(a)) { shown["custom"] = json!(false); }
             if (stable || a.ticked.is_empty()) && matches!(crate::tmux::line_input(&s.pane()), Ok(false)) {
-                shown["request"] = json!(crate::asks::pane_prompt(&s.pane(), &s.agent, a));
+                shown["request"] = json!(s.rested(crate::asks::pane_prompt(&s.pane(), &s.agent, a), a));
             } else {
                 shown["custom"] = json!(false);
             }
@@ -749,6 +753,10 @@ mod tests {
             let t = Turn { n, kind: "asked".into(), text, at: "2026-11-30T10:31:00Z".into(), ..Default::default() };
             say(&mut out, &TurnEvent { turn: &told(&s, &t), before: None }).unwrap();
         }
+        // its changes with their findings, a fix sent, and one for a finding settled since
+        say(&mut out, &Answer { id: json!(15), result: crate::phone_review::sample() }).unwrap();
+        say(&mut out, &Answer { id: json!(16), result: json!({"through": 5}) }).unwrap();
+        say(&mut out, &Refusal::ReviewChanged.reply(json!(17))).unwrap();
         let fixture = "ios/MalleeTests/home.jsonl";
         if std::env::var("UPDATE_PHONE_FIXTURE").as_deref() == Ok("1") {
             std::fs::write(fixture, &out).unwrap();

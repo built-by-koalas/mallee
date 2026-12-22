@@ -55,7 +55,7 @@ Run `mallee connect --koala --sessions` over SSH to browse the host’s running 
 
 - Send `{"id":2,"method":"select","params":{"target":{"pane":"%3","pid":401,"agent":"claude","conv":"example"}}}` with the exact target from the list. This observes a desktop koala without taking its follower or sending any input. The iPhone selects the foreground desktop koala on the first list only.
 - Send `{"id":3,"method":"new","params":{"agent":"claude","model":"opus","effort":"medium"}}` to start a separate koala in the default checkout supplied by the SSH command. Use the IDs the host sent. An empty model or effort uses the agent’s default.
-- Send `say`, `answer` and `interrupt` with the **current** `state.target` in `params.target`. Wait for state after a selection. A successful `say` returns `{"through":9}` with the last live turn number before submission, or zero for a new chat. Match only newer live requests to confirm delivery, including during the initial replay. An answer also needs the entire displayed `question`, including its `request`. Without a request ID the question needs the desktop. Input is serialized with the desktop. Close a direct Terminal attachment before typing on the phone.
+- Send `say`, `answer` and `interrupt` with the **current** `state.target` in `params.target`. Wait for state after a selection. A successful `say` returns `{"through":9}` with the last live turn number before submission, or zero for a new chat. Match only newer live requests to confirm delivery, including during the initial replay. An answer also needs the entire displayed `question`, including its `request`. Without a request ID the question needs the desktop, or is still being drawn: the ID follows once its screen has stood still for 0.3 seconds. Input is serialized with the desktop. Close a direct Terminal attachment before typing on the phone.
 - Send `{"id":4,"method":"home"}` to stop following without ending the conversation. A second phone receives `occupied` until the first lets go. Use the ping and retry rules below.
 
 #### Every thread
@@ -81,6 +81,13 @@ When `state.plan` is true the open thread gave a plan that waits for you. A ques
 - Send `{"id":8,"method":"plan-comment","params":{"thread":"…","version":"…","line":"…","text":"…"}}` to comment on one of the plan’s lines, a step or any other, also while the agent works on an earlier comment.
 - Send `{"id":9,"method":"plan-start","params":{"thread":"…","version":"…"}}` to start it. At the agent’s own approval this chooses the option that still asks before each edit. At rest the conversation is taken up first.
 - Both are for the `version` you were given. If the plan changed since, the answer is `"code":"changed"` and nothing is sent: read it again. The turn and `pending` that follow hold only what you said, without what mallee tells the agent with it. A change of the file alone sends no event.
+
+When `state.review` is true the open thread has changes to read, its own edits or a review kept of its checkout:
+
+- Send `{"id":10,"method":"review","params":{"thread":"…"}}` for the checkout’s changes: `added`, `removed`, `files` and `stops`, in reading order. The stops are the review’s path, else one drafted from it. Without a review each changed file is a stop. Each has a `title`, `why`, `file`, counts, `rows` (`kind` is `same`, `add`, `del` or `skip`, `old` and `new` are line numbers) and `findings`. A `skip` row stands for lines not sent, its `text` says which. `cut` means more rows were left out than that: a stop holds 400 at most, all of them 3,000, and a file over 4 MB none.
+- A finding has an `id`, who it is `by`, that `agent` when known, `severity`, `text`, `line` and `state`: `open`, `addressed` or `resolved`.
+- Send `{"id":11,"method":"fix","params":{"thread":"…","findings":["…"],"text":"…"}}` to have the thread’s agent fix open issues and suggestions. `text` is optional and is added to the task. It is sent as `say` is, `steer` included. If one of them was settled since, the answer is `"code":"changed"` and nothing is sent.
+- For a thread whose agent runs on another machine from a pane here, both answer `"code":"unsupported"`: open it on that machine.
 
 To start a thread:
 

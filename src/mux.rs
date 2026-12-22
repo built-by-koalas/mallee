@@ -524,11 +524,8 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
         ready()?;
         let Some(typed) = typed.filter(|_| !lines) else { return Ok(()) };
         // a slow agent draws the words late: Enter before that would be part of them
-        for _ in 0..20 {
-            if tmux::pasted(agent, &tmux::screen(pane, agent), typed) != Some(false) { return ready(); }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            ready()?;
-        }
+        let look = || ready().map(|()| tmux::screen(pane, agent));
+        if tmux::arrived(agent, typed, look, |screen| tmux::pasted(agent, screen, typed) != Some(false))? { return ready(); }
         Err("The prompt changed after paste.".into())
     })
 }

@@ -23,16 +23,40 @@ pub(crate) struct Opened {
     helpers: Vec<Row>,
     /// what was said to it at rest, while its agent starts
     starting: Option<String>,
+    /// whether a review is kept of its checkout, and when that was looked for
+    review: std::cell::Cell<Option<(Instant, bool)>>,
 }
 
 impl Opened {
     fn is(&self, id: &str) -> bool { self.asked == id || self.t.row.is(id) }
 
+    /// The machine its agent works on, run from a pane here.
+    fn elsewhere(&self) -> Option<&str> { self.t.pane.as_ref().map(|p| p.machine.as_str()).filter(|m| !m.is_empty()) }
+
+    /// Where it works: on another machine, the folder its pane was given there.
+    fn folder(&self) -> &str {
+        self.t.pane.as_ref().filter(|p| !p.machine.is_empty()).map_or(self.t.head.cwd.as_str(), |p| p.folder())
+    }
+
+    /// Whether there are changes to read: its own edits, or a review kept of its checkout.
+    // ponytail: a changed checkout with neither is not known here
+    fn reviewed(&self, edited: bool) -> bool {
+        if self.elsewhere().is_some() || self.folder().is_empty() { return false; }
+        edited || self.kept()
+    }
+
+    /// Looked for every 10 s.
+    fn kept(&self) -> bool {
+        if let Some((at, kept)) = self.review.get() && at.elapsed() < Duration::from_secs(10) { return kept; }
+        let kept = crate::phone_review::kept(self.folder());
+        self.review.set(Some((Instant::now(), kept)));
+        kept
+    }
+
     /// What the session's state says more of a thread off the list.
     pub(crate) fn tell(&self, s: &Session, state: &mut Value) {
         let row = &self.t.row;
-        // an agent on another machine works in the folder its pane was given there
-        let folder = self.t.pane.as_ref().filter(|p| !p.machine.is_empty()).map_or(self.t.head.cwd.as_str(), |p| p.folder());
+        let folder = self.folder();
         state["thread"] = json!(row.thread);
         if self.asked != row.thread { state["was"] = json!(self.asked); }
         for (key, value) in [("title", &row.title), ("machine", &row.machine), ("project", &row.project), ("worktree", &row.worktree)] {
@@ -41,14 +65,14 @@ impl Opened {
         state["cwd"] = json!(tilde(folder));
         state["helpers"] = json!(self.helpers);
         // run on another machine from a pane here: its conversation is kept there
-        if self.t.pane.as_ref().is_some_and(|p| !p.machine.is_empty()) { state["transcript"] = json!(false); }
+        if self.elsewhere().is_some() { state["transcript"] = json!(false); }
         // ponytail: counted again at each change; kept per turn if a thread of many thousand edits is slow to tell
         let files = transcript::files_changed(s.live.values().map(|t| &**t), folder);
         if !files.is_empty() { state["files"] = json!(files); }
         if s.busy && let Some(at) = s.live.values().rev().find(|t| t.kind == "asked").and_then(|t| types::seconds(&t.at)) {
             state["since"] = json!(at);
         }
-        (state["plan"], state["review"]) = (json!(s.plan().is_some()), json!(false));
+        (state["plan"], state["review"]) = (json!(s.plan().is_some()), json!(self.reviewed(!files.is_empty())));
         if !state["target"].is_null() { state["target"]["machine"] = json!(row.machine); }
         if state["asks"].is_object() { self.tell_leave(s, &mut state["asks"], folder); }
         if let Some(words) = &self.starting { (state["starting"], state["pending"]) = (json!(true), json!(crate::plan::shown(words))); }
@@ -229,7 +253,7 @@ impl Home {
                 return self.pass(&machine, method, json!({}), id).err().map(Err);
             }
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
-            "plan" | "plan-comment" | "plan-start" => return self.to_open(s, method, p, id),
+            "plan" | "plan-comment" | "plan-start" | "review" | "fix" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
     }
@@ -245,8 +269,25 @@ impl Home {
         }
         let Some(o) = s.opened.as_ref().filter(|o| o.is(thread)) else { return Some(Err(Refusal::Gone)) };
         if method == "plan" { return Some(plan(s)); }
+        if matches!(method, "review" | "fix") && let Some(machine) = o.elsewhere() {
+            return Some(Err(Refusal::Unsupported(format!("Its changes are on {machine}. Open the thread there."))));
+        }
+        if method == "review" {
+            let (folder, tx, id) = (o.folder().to_owned(), s.tx.clone(), id.clone());
+            self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::read(&folder)))); });
+            return None;
+        }
         if o.starting.is_some() { return Some(Err("Its agent is starting. Nothing was sent.".into())); }
         if method.starts_with("plan-") { return Some(self.reply_plan(s, method, p)); }
+        if method == "fix" {
+            let through = s.live.keys().next_back().copied().unwrap_or(0);
+            return Some(crate::phone_review::fix(o.folder(), p).and_then(|words| {
+                if s.home() { return self.resume(s, words, None); }
+                s.target().check_input()?;
+                s.phone_prompt(&words, p["steer"] == true)?;
+                Ok(json!({"through": through}))
+            }));
+        }
         if p["target"].is_null() {
             if method != "say" || !s.home() { return Some(Err(Refusal::Gone)); }
             return Some(crate::start::words(p).and_then(|words| self.resume(s, words, None)));
@@ -330,7 +371,7 @@ impl Home {
             }
         }
         s.opened = Some(Box::new(Opened { asked: asked.into(), t: t.clone(), helpers: self.helpers(&t.row.thread),
-            starting: self.phone.resuming.get(&t.row.thread).cloned() }));
+            starting: self.phone.resuming.get(&t.row.thread).cloned(), review: Default::default() }));
         s.dirty = true;
         Ok(())
     }
@@ -339,7 +380,7 @@ impl Home {
     #[cfg(test)]
     pub(crate) fn sample_open(&self, s: &mut Session) {
         let t = self.threads[0].clone();
-        s.opened = Some(Box::new(Opened { asked: "pane:7:%2".into(), helpers: self.helpers(&t.row.thread), t, starting: None }));
+        s.opened = Some(Box::new(Opened { asked: "pane:7:%2".into(), helpers: self.helpers(&t.row.thread), t, starting: None, review: Default::default() }));
     }
 
     /// A codex helper's approval, of a command longer than a screen.
@@ -392,7 +433,9 @@ impl Home {
         let Some(o) = &mut s.opened else { return };
         let Some(t) = self.threads.iter().find(|t| t.row.is(&o.t.row.thread)) else { return };
         let helpers = self.helpers(&t.row.thread);
-        if t.row != o.t.row || helpers != o.helpers { s.dirty = true; }
+        // a review can come while its thread does nothing
+        let review = o.review.get().is_some_and(|(_, was)| o.kept() != was);
+        if t.row != o.t.row || helpers != o.helpers || review { s.dirty = true; }
         (o.t, o.helpers) = (t.clone(), helpers);
         if o.starting.is_none() && s.home() && let Some(p) = running(t) && let Ok(lease) = lease(&p) {
             attach(s, lease, p, t);
@@ -423,6 +466,13 @@ impl Home {
                 if let (Ok(thread), Some(e)) = (thread, unsaid) {
                     self.phone.out.push(json!({"event": "send_failed", "thread": thread, "error": e, "disconnected": false}));
                 }
+                return;
+            }
+            News::Reviewed(id, read) => {
+                self.phone.out.push(match read {
+                    Ok(review) => json!({"id": id, "result": review}),
+                    Err(e) => json!({"id": id, "error": e}),
+                });
                 return;
             }
             News::There(name, Word::Up(..)) => link = Some((name.clone(), true)),
@@ -784,7 +834,7 @@ mod tests {
             (s.agent, s.state.asks) = (agent.into(), Some(a.clone()));
             let mut asks = asks::describe(a, agent);
             let before = asks.clone();
-            Opened { asked: "claude:a".into(), t: at_rest("a", &dir), helpers: vec![], starting: None }.tell_leave(&s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", &dir), helpers: vec![], starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert!(asks::unchanged(&asks, &before) && asks::unchanged(&before, &asks), "echoed with or without it");
             asks.get("plan").cloned()
         };
@@ -830,7 +880,7 @@ mod tests {
         s.state.asks = Some(types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], prompt: Some("r1".into()), numbered: true, ..Default::default() });
         let told = |s: &Session| {
             let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude");
-            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], starting: None }.tell_leave(s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], starting: None, review: Default::default() }.tell_leave(s, &mut asks, "/srv/shop");
             asks
         };
         let lost = told(&s);
@@ -853,7 +903,7 @@ mod tests {
         for a in boxes {
             let mut asks = asks::describe(&a, "claude");
             s.state.asks = Some(a);
-            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], starting: None }.tell_leave(&s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert_eq!((asks["kind"].as_str(), asks.get("once")), (Some("permission"), None), "{asks}");
         }
     }
@@ -921,5 +971,19 @@ mod tests {
         hears(&mut home, &mut s, "attic", json!({"id": 1, "result": true}));
         assert_eq!(hears(&mut home, &mut s, "box", failed), [told]);
         assert!(hears(&mut home, &mut s, "box", json!({"event": "note", "text": "x"})).is_empty());
+    }
+
+    #[test]
+    fn a_review_kept_since_is_told_of_a_thread_that_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        home.threads = vec![at_rest("a", dir.path())];
+        let looked = |ago, kept| std::cell::Cell::new(Some((Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), kept)));
+        for (ago, kept, told) in [(11, true, true), (11, false, false), (1, true, false)] {
+            s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: home.threads[0].clone(), helpers: vec![], starting: None, review: looked(ago, kept) }));
+            s.dirty = false;
+            home.refresh(&mut s);
+            assert_eq!(s.dirty, told, "{ago} {kept}");
+        }
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """opencode's own box, made up: a long paste is drawn folded, and only Enter sends what is in it.
 opencode_box.py <file>: what is sent, a JSON string a line. For the tests of every way words are sent."""
-import json, os, sys, textwrap, tty
+import json, os, select, sys, textwrap, time, tty
 
 out = open(sys.argv[1], "a", buffering=1)
 tty.setraw(0)
@@ -43,7 +43,20 @@ def main(sent=lambda words: None):
                 if count >= 3 or len(words.strip()) > 150:
                     folds.append((words.strip(), f"[Pasted ~{count} lines]"))
                     words = words.strip()
+                if words.startswith(("slowly", "half way")):
+                    # drawn in pieces over 4 seconds, or never the rest; Enter meanwhile sends what is there
+                    whole, words = words, ""
+                    for i in range(1, 9 if whole.startswith("slowly") else 5):
+                        words = whole[:len(whole) * i // 8]
+                        box += words
+                        draw()
+                        if select.select([0], [], [], .5)[0]: break
+                        box = box[:len(box) - len(words)]
+                    else: box += words
+                    continue
                 box += words
+            elif typed[:1] == b"\x15":
+                box, typed = "", typed[1:]
             elif typed[:1] == b"\r":
                 typed = typed[1:]
                 if box.strip():
@@ -52,7 +65,7 @@ def main(sent=lambda words: None):
                 box = ""
                 folds.clear()
             else:
-                n = next((i for i, c in enumerate(typed) if c in (13, 27)), len(typed)) or 1
+                n = next((i for i, c in enumerate(typed) if c in (13, 21, 27)), len(typed)) or 1
                 try: words = typed[:n].decode()
                 except UnicodeDecodeError: break
                 box, typed = box + words, typed[n:]

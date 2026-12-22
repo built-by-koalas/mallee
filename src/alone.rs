@@ -149,7 +149,7 @@ pub fn checkout_status(root: &str, cwd: &str) -> Option<places::Worktree> {
 /// Files larger than this show a notice instead of their lines.
 const LARGEST: u64 = 4 << 20;
 
-fn too_large(file: &std::path::Path) -> Option<Row> {
+pub(crate) fn too_large(file: &std::path::Path) -> Option<Row> {
     let len = std::fs::metadata(file).ok()?.len();
     (len > LARGEST).then(|| Row::notice(&format!("too large to show: {:.1} MB", len as f64 / (1 << 20) as f64)))
 }
