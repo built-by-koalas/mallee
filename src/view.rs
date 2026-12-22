@@ -5953,21 +5953,14 @@ static LOGO: std::sync::LazyLock<Logo> = std::sync::LazyLock::new(|| {
     Logo { interval: raw.interval, palette, sizes: raw.sizes }
 });
 
-/// Whether this computer asks for less motion (macOS's Reduce Motion, GNOME's animations off). Asked once,
-/// in the background: the first frames do not wait for it.
+/// Whether this computer asks for less motion. Asked once, in the background: the first frames do not wait for it.
 fn reduced_motion() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static ASKED: std::sync::Once = std::sync::Once::new();
     static REDUCED: AtomicBool = AtomicBool::new(false);
     ASKED.call_once(|| {
         std::thread::spawn(|| {
-            let (ask, yes): (&[&str], _) = if cfg!(target_os = "macos") {
-                (&["defaults", "read", "com.apple.universalaccess", "reduceMotion"], "1")
-            } else {
-                (&["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], "false")
-            };
-            let said = std::process::Command::new(ask[0]).args(&ask[1..]).stdin(std::process::Stdio::null()).output();
-            REDUCED.store(said.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == yes), Ordering::Relaxed);
+            REDUCED.store(mallee::icons::less_motion(), Ordering::Relaxed);
         });
     });
     REDUCED.load(Ordering::Relaxed)

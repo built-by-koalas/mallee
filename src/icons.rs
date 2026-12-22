@@ -29,6 +29,17 @@ pub fn of(agent: &str) -> Icon {
     Icon { png, mark, ansi }
 }
 
+/// Whether this computer asks for less motion (macOS's Reduce Motion, GNOME's animations off). Waits for a command.
+pub fn less_motion() -> bool {
+    let (ask, yes): (&[&str], _) = if cfg!(target_os = "macos") {
+        (&["defaults", "read", "com.apple.universalaccess", "reduceMotion"], "1")
+    } else {
+        (&["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], "false")
+    };
+    let said = std::process::Command::new(ask[0]).args(&ask[1..]).stdin(std::process::Stdio::null()).output();
+    said.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == yes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
