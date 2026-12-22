@@ -1659,6 +1659,7 @@ impl Session {
             target.check_input()?;
             let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
             if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(CHECK.into()); }
+            mux::reach(&p.id)?;
             crate::headless::say(Path::new(&p.stream), words)?;
             mux::tag(&p.id, "sent", &now().to_string());
             self.record_send(words, None, false);
