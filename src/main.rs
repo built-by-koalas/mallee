@@ -772,7 +772,7 @@ struct App {
     outgoing: Option<(drafts::Draft, compose::Composer)>,
     /// the conversation whose kept words were looked for, and those put in the field by themselves
     kept_for: Option<PathBuf>,
-    put_back: Option<String>,
+    put_back: Option<compose::Composer>,
     /// what waits in the queue as it is on disk, and under which conversation (which pane, before it has an id)
     queue_draft: Option<drafts::Draft>,
     queue_kept: (PathBuf, String, Vec<String>),
@@ -3257,6 +3257,12 @@ impl App {
         }
     }
 
+    /// The words put in the field by themselves are there as they came, with nothing attached since.
+    fn untouched(&self) -> bool {
+        let input = &self.input;
+        self.put_back.as_ref().is_some_and(|w| (&w.text, &w.images, &w.attached) == (&input.text, &input.images, &input.attached))
+    }
+
     /// A thread, or the page of a new one, opened: what was typed there and not sent is in the field again.
     /// Several of them, or one that may have been sent, are chosen by you (⌃Z D).
     fn put_words_back(&mut self) {
@@ -3264,7 +3270,7 @@ impl App {
         if self.session.target().conversation.is_empty() && !self.session.home() { return; }
         let scope = self.draft_path();
         // typed before the conversation was found: saved as its words now, not at the next letter
-        if self.draft.as_ref().is_some_and(|d| !d.is_of(&scope)) && self.put_back.as_ref() != Some(&self.input.text)
+        if self.draft.as_ref().is_some_and(|d| !d.is_of(&scope)) && !self.untouched()
             && let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input)
         {
             self.session.note = format!("Draft not saved: {e}");
@@ -3273,7 +3279,9 @@ impl App {
         // what was sent is told by its turn
         if !self.session.home() && self.session.live.is_empty() { return; }
         // another conversation came: words nobody touched stay with their own
-        if self.put_back.take().is_some_and(|words| words == self.input.text) {
+        let untouched = self.untouched();
+        self.put_back = None;
+        if untouched {
             self.input.clear();
             self.draft = None;
         }
@@ -3288,7 +3296,7 @@ impl App {
         if let [path] = &paths[..] && drafts::kind(path) == drafts::Kept::Unsent && self.input == compose::Composer::default()
             && self.session.starting.is_none() && self.session.pending.is_none() && self.session.first.is_none() {
             self.load_draft(path);
-            self.put_back = Some(self.input.text.clone());
+            self.put_back = Some(self.input.clone());
         } else if !paths.is_empty() && self.session.note.is_empty() {
             self.session.note = self.keys.hint("ctrl-z d", "recover private draft");
         }

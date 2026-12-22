@@ -230,3 +230,26 @@ fn a_turn_said_before_is_not_the_one_just_sent() {
         assert_eq!(told.get(), 5);
     });
 }
+
+#[test]
+fn an_image_added_to_words_put_back_stays_with_them() {
+    alone("killed::an_image_added_to_words_put_back_stays_with_them", || {
+        for touched in [false, true] {
+            let mut app = open("c1", PANE);
+            app.input.set("look");
+            let scope = app.draft_path();
+            drafts::checkpoint(&mut app.draft, &scope, &app.input).unwrap();
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert_eq!(app.input.text, "look");
+            if touched { app.input.images.push("/tmp/peas.png".into()); }
+            app.session.target.lock().unwrap().conversation = "c2".into();
+            app.put_words_back();
+            assert_eq!(app.input.images.len(), usize::from(touched));
+            app.input.clear();
+            drafts::checkpoint(&mut app.draft, &scope, &app.input).unwrap();
+            let _ = std::fs::remove_dir_all(mallee::config_file("terminal-drafts"));
+        }
+    });
+}
