@@ -80,6 +80,37 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(button("Plan the release").exists)
     }
 
+    func testAThreadUnfoldsSteersAndOpensAHelper() {
+        launch()
+        see(button("Build the factory core"))
+        button("Build the factory core").tap()
+        see(button("Read 4 files, wrote 1"))
+        XCTAssertFalse(app.staticTexts["Read gate.rs"].exists)
+        button("Read 4 files, wrote 1").tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Read gate.rs'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Stop"].isEnabled)
+        let field = app.descendants(matching: .any)["Message"].firstMatch
+        field.tap()
+        field.typeText("Keep the old names")
+        app.buttons["Send"].tap()
+        see(app.staticTexts["You: Keep the old names"])
+        see(button("factory-types"))
+        button("factory-types").tap()
+        see(app.staticTexts["Two of the four types are in."])
+        app.buttons["Back"].tap()
+        see(button("factory-types"))
+        app.buttons["Back"].tap()
+        see(app.buttons["Search threads"])
+    }
+
+    func testShotsOfAThread() {
+        looks("thread") {
+            see(button("Build the factory core"))
+            button("Build the factory core").tap()
+            see(button("Read 4 files, wrote 1"))
+        }
+    }
+
     func testTheLastRowScrollsClearOfTheBarAtTheLargestText() {
         launch(largest: true)
         see(button("Should a failed gate stop the run?"))
@@ -111,6 +142,15 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Search threads"].isHittable)
     }
 
+    func testAThreadKeepsScrollingWhileItChangesAtTheLargestText() {
+        launch("lively", largest: true)
+        for _ in 0..<8 where !button("Build the factory core").isHittable { app.swipeUp() }
+        button("Build the factory core").tap()
+        see(app.buttons["Stop"])
+        for _ in 0..<8 { app.swipeDown(); app.swipeDown(); app.swipeUp() }
+        XCTAssertTrue(app.buttons["Stop"].isHittable)
+    }
+
     func testAFilterThatHidesEverythingSaysSo() {
         launch()
         see(app.buttons["2 threads need you"])
@@ -119,6 +159,15 @@ final class FlowTests: XCTestCase {
         app.buttons["fedora"].tap()
         see(app.staticTexts["Nothing needs you on fedora"])
         shot("home-empty")
+    }
+
+    func testAThreadKeptElsewhereSaysWhereToOpenIt() {
+        looks("elsewhere") {
+            for _ in 0..<8 where !button("Rotate relay keys").isHittable { app.swipeUp() }
+            button("Rotate relay keys").tap()
+            see(app.staticTexts["Open it on box"])
+            XCTAssertTrue(app.buttons["Stop"].exists)
+        }
     }
 
     func testShotsOfHome() {

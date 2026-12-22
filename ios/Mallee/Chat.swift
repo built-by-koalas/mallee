@@ -107,14 +107,17 @@ final class Chat {
         return connected && !opening && !loadingList && thread == nil && session?.target == nil
     }
     var navigating: Bool {
-        requests.values.contains { $0 == .new || $0 == .select || $0 == .home || $0 == .open } || session?.starting == true
+        requests.values.contains { $0 == .new || $0 == .select || $0 == .home || $0 == .open }
+            || (thread == nil && session?.starting == true)
     }
     var canNavigate: Bool {
         connected && !loadingList && !navigating && !requests.values.contains(.say)
             && !requests.values.contains(.answer) && !requests.values.contains(.interrupt)
     }
+    // A machine that does not answer can hold an open for a while. Going back does not wait for it.
+    var canLeaveOpening: Bool { connected && requests.values.contains(.open) }
     var canSend: Bool {
-        connected && !loadingList && (session?.target != nil || thread != nil) && !opening && !navigating && !transcript.replaying
+        connected && session?.starting != true && !loadingList && (session?.target != nil || thread != nil) && !opening && !navigating && !transcript.replaying
             && (!working || (hasHome && pending == nil)) && !answering && session?.sign_in != true
     }
 
@@ -287,6 +290,13 @@ final class Chat {
 
     // A helper goes back to the thread it was opened from.
     func back() {
+        if canLeaveOpening, let wanted {
+            // The host drops the earlier open. Whatever it still answers to it means nothing here.
+            requests = requests.filter { $0.value != .open }
+            self.wanted = nil
+            opening = false
+            if let thread, thread != wanted.thread { return show(thread, trail: trail) }
+        }
         if let parent = trail.last, canNavigate { show(parent, trail: trail.dropLast()) }
         else if canNavigate { home() }
         else if !connected && !connecting { leave() } // Nothing to let go of. The last list stays readable.
@@ -431,6 +441,8 @@ final class Chat {
                 defaults.removeObject(forKey: "conversation")
             }
         case .state(let state):
+            // A thread whose opening was left behind can still send a few lines on the way home.
+            if thread == nil && state.thread != nil && requests.values.contains(.home) { return }
             let previous = session
             if let opened = thread {
                 guard let thread = state.thread, thread == opened || state.was == opened else { return }
@@ -547,7 +559,8 @@ final class Chat {
             } else if method == .interrupt && withdrawn {
                 recoverDraft()
             } else if method == .say {
-                if sending?.first == "/" { sending = nil }
+                // Neither shows up as a turn that could confirm it.
+                if sending?.first == "/" || session?.transcript == false { sending = nil }
                 if let through { sentAfterTurn = max(sentAfterTurn ?? 0, through) }
             } else if method == .answer && writeIn == writtenAnswer {
                 writeIn = nil
@@ -557,10 +570,20 @@ final class Chat {
                 stopAfterSend = false
                 if error == nil { stop() }
             }
-        case .failed(let message):
+        case .failed(let message, let id):
+            if let id, id != thread, id != session?.was {
+                // It was sent in a thread that is no longer open. The words wait there as its draft.
+                if let edit = edits[.thread(id)], case .accepted(let text) = edit.interrupted {
+                    edits[.thread(id)] = Edit(draft: edit.draft.isEmpty ? text : text + "\n" + edit.draft, writeIn: edit.writeIn,
+                                              interrupted: nil, sentAfter: edit.sentAfter)
+                }
+                let title = list?.threads.first { $0.thread == id }?.label ?? "another thread"
+                notice = "Not sent in “\(title)”: \(message)"
+                return
+            }
             stopAfterSend = false
             opening = false
-            recoverDraft()
+            if sending != nil { recoverDraft() } else if case .accepted = interruptedSend { restoreDraft() }
             notice = message
         case .note(let text):
             if text == "Interrupted" && interruptedSend != nil { return }
@@ -602,7 +625,7 @@ final class Chat {
     }
 
     var canStop: Bool {
-        working && !opening && !navigating && !stopAfterSend && session?.stopping != true && !requests.values.contains(.interrupt)
+        working && session?.starting != true && !opening && !navigating && !stopAfterSend && session?.stopping != true && !requests.values.contains(.interrupt)
     }
 
     func stop() {

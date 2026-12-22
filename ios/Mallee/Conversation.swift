@@ -14,6 +14,31 @@ struct Exchange: Identifiable {
     }
 }
 
+extension Exchange {
+    // "Read 4 files, wrote 1, ran 2 commands". The agents name the same tools differently.
+    var summary: String {
+        var read = Set<String>(), wrote = Set<String>()
+        var ran = 0, other = 0
+        for step in steps {
+            let what = step.note.isEmpty ? step.text : step.note
+            switch step.name?.lowercased() {
+            case "read", "view", "view_file", "read_file": read.insert(what)
+            case "write", "edit", "multiedit", "notebookedit", "apply_patch", "write_to_file", "write_file", "edited": wrote.insert(what)
+            case "bash", "shell", "exec_command", "shell_command", "run_command": ran += 1
+            default: other += 1
+            }
+        }
+        func count(_ n: Int, _ noun: String) -> String { n == 1 ? "1 \(noun)" : "\(n) \(noun)s" }
+        var parts: [String] = []
+        if !read.isEmpty { parts.append("read " + count(read.count, "file")) }
+        if !wrote.isEmpty { parts.append("wrote " + (read.isEmpty ? count(wrote.count, "file") : String(wrote.count))) }
+        if ran > 0 { parts.append("ran " + count(ran, "command")) }
+        if other > 0 { parts.append(count(other, parts.isEmpty ? "step" : "other step")) }
+        let text = parts.joined(separator: ", ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+}
+
 extension Turn {
     func stepDetail(in windows: [Worktree.Window]) -> String? {
         guard note.hasPrefix("mallee sub ") else { return nil }

@@ -249,8 +249,22 @@ struct SessionState: Decodable {
     var project: String?
     var worktree: String?
     var cwd: String?
+    var since: TimeInterval?
+    var helpers: [AgentThread]?
+    // Only what this thread changed. Absent when the host can't tell it from the rest of the checkout.
+    var files: [FileChange]?
+    // False when the conversation is kept on the machine it runs on, and only its state comes here.
+    var transcript: Bool?
 
     var activePrompt: String? { unconfirmed == true ? nil : pending }
+}
+
+struct FileChange: Decodable, Hashable {
+    let path: String
+    // Absent when the host can't tell.
+    let added: Int?
+    let removed: Int?
+    var name: String { path.split(separator: "/").last.map(String.init) ?? path }
 }
 
 struct Turn: Decodable, Identifiable, Equatable {
@@ -278,9 +292,9 @@ enum Refusal: String { case gone, occupied, changed, unsupported }
 enum Packet: Decodable {
     case greeting(Greeting), agents([Agent]), koalas([Koala]), opened, state(SessionState), reset(Int), turn(Turn)
     case windows([Worktree.Window]), threads(ThreadList)
-    case reply(Int, String?, withdrawn: Bool = false, code: Refusal? = nil, through: UInt64? = nil), failed(String), note(String), other
+    case reply(Int, String?, withdrawn: Bool = false, code: Refusal? = nil, through: UInt64? = nil), failed(String, thread: String? = nil), note(String), other
 
-    private enum Key: CodingKey { case connect, event, agents, koalas, id, result, withdrawn, through, error, code, turn, before, count, text }
+    private enum Key: CodingKey { case connect, event, agents, koalas, id, result, withdrawn, through, error, code, turn, before, count, text, thread }
 
     init(from decoder: Decoder) throws {
         if var array = try? decoder.unkeyedContainer() {
@@ -314,7 +328,8 @@ enum Packet: Decodable {
                 var turn = try fields.decode(Turn.self, forKey: .turn)
                 turn.before = try fields.decodeIfPresent(Bool.self, forKey: .before) ?? false
                 self = .turn(turn)
-            case "send_failed": self = .failed(try fields.decode(String.self, forKey: .error))
+            case "send_failed":
+                self = .failed(try fields.decode(String.self, forKey: .error), thread: try fields.decodeIfPresent(String.self, forKey: .thread))
             case "note": self = .note(try fields.decode(String.self, forKey: .text))
             default: self = .other
             }

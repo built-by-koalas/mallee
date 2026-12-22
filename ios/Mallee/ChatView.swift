@@ -19,11 +19,11 @@ struct ChatView: View {
             } else if chat.loadingList || chat.opening || chat.connecting {
                 VStack(spacing: 12) {
                     Grove(size: 54, animated: true)
-                    Text(chat.opening ? "Opening koala…" : "Connecting…").foregroundStyle(.secondary)
+                    Text(chat.opening ? chat.hasHome ? "Opening thread…" : "Opening koala…" : "Connecting…").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if chat.onHome {
                 KoalaList(chat: chat, newKoala: newChat)
-            } else if chat.empty && chat.session?.conv.isEmpty != false {
+            } else if chat.empty && chat.session?.conv.isEmpty != false && chat.session?.transcript != false {
                 Welcome(chat: chat, suggestion: suggest, connect: configure)
             } else {
                 ConversationView(chat: chat)
@@ -60,7 +60,7 @@ struct ChatView: View {
                 .foregroundStyle(.secondary)
             }
             if !showsHome && !chat.onHome && !chat.opening && !chat.loadingList && !chat.connecting {
-                Composer(chat: chat, typing: $typing, configure: configure, newChat: newChat)
+                Composer(chat: chat, typing: $typing, configure: configure)
             }
         }
         .background(Color.page)
@@ -105,44 +105,62 @@ struct ChatView: View {
 
     private var header: some View {
         HStack {
-            if (chat.connected && !chat.onHome && !chat.loadingList) || chat.thread != nil {
+            if inThread {
                 Button {
                     typing = false
                     chat.back()
                 } label: {
-                    Image(systemName: "chevron.left").font(.headline)
-                        .frame(width: 44, height: 44).contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                    Image(systemName: "chevron.left").roundButton()
                 }
                 .accessibilityLabel(chat.hasHome ? "Back" : "Back to koalas")
-                .disabled(chat.connecting || (chat.connected && !chat.canNavigate))
+                .disabled(chat.connecting || (chat.connected && !chat.canNavigate && !chat.canLeaveOpening))
             } else {
                 connectionMenu
             }
-            Spacer()
-            if chat.connected && !chat.onHome {
-                HStack(spacing: 6) {
-                    Grove().frame(width: 24)
-                    Text("koala").font(.callout.weight(.semibold))
-                    if let agent = chat.session?.agent, !agent.isEmpty && !typeSize.isAccessibilitySize {
-                        Text("· \(agent)").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                    }
+            if inThread {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).sized(16, .semibold).accessibilityAddTraits(.isHeader)
+                    if !place.isEmpty { Text(place).sized(13).foregroundStyle(Color.second) }
                 }
-                .padding(.horizontal, 16).frame(minHeight: 44)
-                .glassEffect(.regular, in: .capsule)
-                .accessibilityElement(children: .combine)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                threadMenu
+            } else {
+                Spacer()
+                Button(action: newChat) { Image(systemName: "square.and.pencil").roundButton() }
+                    .accessibilityLabel("New koala")
+                    .disabled(chat.connecting || chat.opening || (chat.connected && !chat.canNavigate))
             }
-            Spacer()
-            Button(action: newChat) {
-                Image(systemName: "square.and.pencil").font(.system(size: 20))
-                    .frame(width: 44, height: 44).contentShape(Circle())
-                    .glassEffect(.regular.interactive(), in: .circle)
-            }
-            .accessibilityLabel("New koala")
-            .disabled(chat.connecting || chat.opening || (chat.connected && !chat.canNavigate))
         }
         .foregroundStyle(.primary).buttonStyle(.plain)
         .padding(.horizontal, 16).padding(.top, 4)
+    }
+
+    private var inThread: Bool { (chat.connected && !chat.onHome && !chat.loadingList) || chat.thread != nil }
+
+    private var title: String {
+        let koala = chat.koalas.first { $0.target == chat.session?.target }?.displayTitle
+        return [chat.session?.title, chat.row?.label, koala].lazy.compactMap { $0 }.first { !$0.isEmpty } ?? "koala"
+    }
+
+    private var place: String {
+        guard chat.hasHome else { return chat.session?.agent ?? "" }
+        let row = chat.row
+        return [chat.session?.project ?? row?.project, chat.session?.worktree ?? row?.worktree, chat.session?.machine ?? row?.machine]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var threadMenu: some View {
+        Menu {
+            if let session = chat.session {
+                let model = chat.agents.first { $0.name == session.agent }?.label(session.model) ?? session.model
+                Text([session.agent, model, session.effort].filter { !$0.isEmpty }.joined(separator: " · "))
+                if let folder = session.cwd, !folder.isEmpty { Text(folder) }
+            }
+            Button(chat.hasHome ? "New thread" : "New koala", systemImage: "square.and.pencil", action: newChat)
+                .disabled(!chat.canNavigate)
+        } label: { Image(systemName: "ellipsis").roundButton() }
+        .accessibilityLabel("More")
     }
 
     private var connectionMenu: some View {
@@ -175,7 +193,7 @@ struct ChatView: View {
                     Capsule().frame(width: 12, height: 2)
                 }
                 .frame(width: 44, height: 44).contentShape(Circle())
-                .glassEffect(.regular.interactive(), in: .circle)
+                .background(Color.soft, in: Circle())
             }
         }
         .accessibilityLabel(chat.hasHome ? "Connection" : "Menu")
