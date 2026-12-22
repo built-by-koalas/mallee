@@ -748,6 +748,8 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result
     // here as it is listed: a shell's agent says its conversation by its process, not by a label
     let now = if owner.machine.is_empty() { owner.conversation().to_string() } else { in_conversation(pane, agent) };
     if now != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
+    // a sub's first task goes first (`sub::give_held` types it, by `say_to`)
+    if !tagged(pane, "pending").is_empty() { return Err("The agent doesn't have its first task yet. Nothing was sent.".into()); }
     say_to_locked(&owner, text)
 }
 

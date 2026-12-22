@@ -1187,10 +1187,17 @@ fn words_are_for_the_conversation_there_when_they_were_written() {
             refused(super::alone::run(&words).map(|_| ()))
         };
         let there = (ask("t1"), ask("t2"));
+        // nor before a sub's first task, kept for it still
+        let waits = |label: &str| {
+            mux::tag(&pane, "pending", label);
+            mux::say_in(&pane, "codex", "t2", "EARLY").is_err_and(|e| e.contains("first task yet") && !mallee::sub::maybe_sent(&e))
+        };
+        let early = (waits("its task"), mux::capture(&pane).contains("EARLY"), waits(""));
         let screen = mux::capture(&pane);
         tmux::run(&["kill-session", "-t", &format!("={}", tmux::session(&tree.path))]).unwrap();
         assert!(still, "it went, or waits for another conversation");
         assert_eq!((here, its_own, there), (true, false, (true, false)), "{screen}");
+        assert_eq!(early, (true, false, false), "{screen}");
     });
 }
 
