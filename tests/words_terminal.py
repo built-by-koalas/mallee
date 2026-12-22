@@ -394,7 +394,43 @@ def ended(root: Path):
     print("PASS  a message to an agent that ended takes the conversation up again, what waited after it, each once")
 
 
-CHECKS = [steered, esc, shell, inbox, unsent, queued, ended]
+def comment(root: Path):
+    g = Garden(root)
+    (g.repo / "seeds.txt").write_text("peas\nrunner beans\ncorn\n")
+    def review():
+        g.t.keys("C-r")
+        return g.t.expect("READ NEXT")
+    review()
+    g.t.keys("Enter")
+    g.t.expect("runner beans")
+    time.sleep(.5)
+    g.t.keys("j", "c")
+    time.sleep(.3)
+    g.t.keys("-l", "why corn")
+    g.t.expect("why corn")
+    time.sleep(.5)
+    g.again()
+    review()
+    g.t.expect("Unsent comment on seeds.txt:")
+    g.t.keys("Enter")
+    g.t.expect("runner beans")
+    time.sleep(.5)
+    g.t.keys("j", "c")
+    g.t.expect("why corn")
+    g.t.keys("-l", " here")
+    g.t.expect("why corn here")
+    g.t.keys("Enter")
+    g.t.expect("1 open")
+    # Filed, it is offered no more.
+    time.sleep(.5)
+    g.again()
+    review()
+    time.sleep(1)
+    assert "Unsent comment" not in g.t.expect("1 open"), g.t.expect("")
+    print("PASS  a half-written review comment is offered when the review opens again, and no more once filed")
+
+
+CHECKS = [steered, esc, shell, inbox, unsent, queued, ended, comment]
 
 if __name__ == "__main__":
     for check in CHECKS:

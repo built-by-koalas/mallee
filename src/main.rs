@@ -775,6 +775,9 @@ struct App {
     /// what waits in the queue as it is on disk, and under which conversation
     queue_draft: Option<drafts::Draft>,
     queue_kept: (PathBuf, Vec<String>),
+    /// the comment half written in the review shown, as it is on disk
+    comment_draft: Option<drafts::Draft>,
+    comment_kept: (Option<PathBuf>, Vec<String>),
     picker_draft: Option<compose::Composer>,
     draft_choices: Vec<(String, PathBuf)>,
     popup_choices: Vec<popups::Popup>,
@@ -964,6 +967,8 @@ impl App {
             put_back: None,
             queue_draft: None,
             queue_kept: Default::default(),
+            comment_draft: None,
+            comment_kept: Default::default(),
             picker_draft: None,
             draft_choices: Vec::new(),
             popup_choices: Vec::new(),
@@ -3295,6 +3300,34 @@ impl App {
         match drafts::checkpoint(&mut self.queue_draft, &scope, &words) {
             Ok(()) => self.queue_kept = (scope, queue.clone()),
             Err(e) => self.session.note = format!("Queue not saved: {e}"),
+        }
+    }
+
+    /// A comment half written in a review, kept as a message's draft is, and offered when that review opens again.
+    fn keep_comment(&mut self) {
+        let open = self.review.as_mut().filter(|r| !r.browse && !r.slug.is_empty());
+        let scope = open.as_ref().map(|r| Self::path_of(&r.root, "terminal-reviews", &r.slug));
+        if self.comment_kept.0 != scope {
+            self.comment_draft = None;
+            self.comment_kept = (scope.clone(), vec![]);
+            // never over what is written there now
+            if let (Some(r), Some(scope)) = (&mut self.review, &scope) && r.unsent().is_empty()
+                && let Some((file, words)) = drafts::available(scope).ok().and_then(|p| drafts::read(scope, p.first()?).ok())
+            {
+                r.offer(&words.images);
+                self.comment_draft = Some(file);
+                self.comment_kept.1 = words.images;
+                return self.session.dirty = true;
+            }
+        }
+        let (Some(r), Some(scope)) = (&self.review, scope) else { return };
+        let unsent = r.unsent();
+        // where it was said of, not where you are now
+        if unsent.get(1..) == self.comment_kept.1.get(1..) { return; }
+        let words = compose::Composer { images: unsent.clone(), ..Default::default() };
+        match drafts::checkpoint(&mut self.comment_draft, &scope, &words) {
+            Ok(()) => self.comment_kept.1 = unsent,
+            Err(e) => self.session.note = format!("Comment not saved: {e}"),
         }
     }
 
@@ -6969,6 +7002,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.session.note = format!("Draft not saved: {e}");
         }
         app.keep_queue();
+        app.keep_comment();
     }
     Ok(())
 }

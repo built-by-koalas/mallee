@@ -1722,6 +1722,21 @@ impl Review {
         Some(format!("{at}\n```{}\n{}\n```", lang_of(&f.path), code.join("\n")))
     }
 
+    /// The words being written here, and where; then those held for you to go on with.
+    pub fn unsent(&self) -> Vec<String> {
+        let place = || Some(format!("{}:{}", self.files.get(self.file)?.path, self.passage_lines()?.0));
+        let mut unsent: Vec<String> = [self.writing.clone().unwrap_or_default(), self.held_comment.clone()].into_iter().filter(|w| !w.trim().is_empty()).collect();
+        if !unsent.is_empty() { unsent.insert(0, place().unwrap_or_default()); }
+        unsent
+    }
+
+    /// Words kept from before, offered: `c` goes on with them, on the line you pick.
+    pub fn offer(&mut self, kept: &[String]) {
+        let Some((place, words)) = kept.split_first() else { return };
+        self.held_comment = words.join("\n\n");
+        self.note = format!("Unsent comment{} · select the line and press c to go on", if place.is_empty() { String::new() } else { format!(" on {place}") });
+    }
+
     /// The lines in hand (or chosen with v), first and last, as numbered in the file.
     /// (in the new file's numbers when any line chosen is in it, as a comment on them is said of it)
     fn passage_lines(&self) -> Option<(u64, u64)> {
@@ -2400,7 +2415,7 @@ impl Review {
             (Side::Diff, _, KeyCode::Char('c')) if let Some(id) = self.finding_here().filter(|_| !self.chips) => {
                 self.opened = Some(id.clone());
                 self.mode = Mode::Reply(id);
-                self.writing = Some(String::new());
+                self.writing = Some(std::mem::take(&mut self.held_comment));
             }
             (Side::Diff, _, KeyCode::Char('c') | KeyCode::Enter) => self.writing = Some(std::mem::take(&mut self.held_comment)),
             (Side::Diff, _, KeyCode::Char('e')) => {
