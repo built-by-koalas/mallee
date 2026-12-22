@@ -1,11 +1,16 @@
 use super::{
-    api::{Ask, DeviceStep, Secret, Step},
+    api::{Ask, DeviceStep, NewKey, Secret, Step, ThreadStep, Watching},
+    team::{Link, UNSIGNED},
     *,
 };
 use gpui::{TestAppContext, VisualTestContext, size};
-use mallee::relay::ui::{AuditRow, Group, Index, Member, Org, OrgAction, OrgDevice, OwnDevice, Refreshed, RemoteInfo, Role as Rank, Zeroizing};
+use mallee::relay::ui::{
+    AuditRow, Group, Index, LiveUpdate, Member, Name, Org, OrgAction, OrgDevice, OwnDevice, Post, PresencePeer, Reader, Refreshed, RemoteInfo,
+    Role as Rank, ShareWith, Text, ThreadDevice, ThreadInvite, ThreadInvited, ThreadPeople, Zeroizing,
+};
 use std::{
-    sync::Mutex,
+    collections::{BTreeMap, VecDeque},
+    sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -34,6 +39,42 @@ struct World {
     org: Option<Org>,
     steps: Vec<Step>,
     refuse: Option<String>,
+    rows: Vec<ThreadRow>,
+    waiting: Vec<String>,
+    readable: Vec<String>,
+    people: Option<ThreadPeople>,
+    names: Option<BTreeMap<String, Name>>,
+    invite: Option<ThreadInvite>,
+    peers: Vec<PresencePeer>,
+    /// Feeds the newest subscription, and how many there were.
+    live: Option<mpsc::Sender<LiveUpdate>>,
+    watched: usize,
+    calls: Vec<String>,
+    /// Each keeps one answer back until its other end is dropped, the next to be asked for first.
+    stalls: VecDeque<mpsc::Receiver<()>>,
+    /// Why the next step fails.
+    fails: Option<String>,
+}
+
+impl Fake {
+    /// Keeps the next answer that can be slow back until this is dropped.
+    fn stall(&self) -> mpsc::Sender<()> {
+        let (go, wait) = mpsc::channel();
+        self.world.lock().unwrap().stalls.push_back(wait);
+        go
+    }
+    fn stalled(&self) -> usize {
+        self.world.lock().unwrap().stalls.len()
+    }
+}
+
+impl FakeApi {
+    /// Answers with what was true when it was asked, however late.
+    fn late<T>(&self, answer: T) -> T {
+        let wait = self.world.lock().unwrap().stalls.pop_front();
+        wait.map(|w| w.recv());
+        answer
+    }
 }
 
 impl Fake {
@@ -98,7 +139,7 @@ impl Door for Fake {
 impl Api for FakeApi {
     fn info(&self) -> AccountInfo {
         AccountInfo {
-            name: self.name.clone(),
+            name: named(&self.name),
             remote: Some("koalas".into()),
             origin: ORIGIN.into(),
             expires: mallee::session::now() + 3600,
@@ -123,14 +164,54 @@ impl Api for FakeApi {
         self.world.lock().unwrap().org.clone().ok_or("no such organization".into())
     }
     fn audit(&self, _: &str) -> Result<Vec<AuditRow>, String> {
-        Ok(vec![AuditRow { seq: 1, at: 1, actor: "ada".into(), device: String::new(), what: "joined".into() }])
+        Ok(vec![AuditRow { seq: 1, at: 1, actor: Name::new("ada"), device: String::new(), what: "joined".into() }])
     }
     fn refresh(&self, _: Option<&str>) -> Result<Refreshed, String> {
         let world = self.world.lock().unwrap();
         match &world.refuse {
             Some(e) => Err(e.clone()),
-            None => Ok(Refreshed { orgs: world.orgs.clone(), index: Index { threads: vec![] }, waiting: vec![] }),
+            None => Ok(Refreshed {
+                orgs: world.orgs.clone(),
+                index: Index { threads: world.rows.clone() },
+                waiting: world.waiting.clone(),
+                readable: world.readable.clone(),
+            }),
         }
+    }
+    fn threads(&self) -> Result<Index, String> {
+        let threads = self.world.lock().unwrap().rows.clone();
+        self.late(Ok(Index { threads }))
+    }
+    fn watch(&self, _: &str) -> Result<Watching, String> {
+        let (send, updates) = mpsc::channel();
+        let mut world = self.world.lock().unwrap();
+        (world.live, world.watched) = (Some(send), world.watched + 1);
+        Ok((updates, api::Aside(None)))
+    }
+    fn presence(&self, _: &str) -> Result<Vec<PresencePeer>, String> {
+        let peers = {
+            let mut world = self.world.lock().unwrap();
+            world.calls.push("presence".into());
+            world.peers.clone()
+        };
+        self.late(Ok(peers))
+    }
+    fn names(&self, _: &str) -> Result<BTreeMap<String, Name>, String> {
+        self.world.lock().unwrap().names.clone().ok_or("offline".into())
+    }
+    fn mark_read(&self, reader: &Reader) -> Result<(), String> {
+        self.world.lock().unwrap().calls.push(format!("read {}", reader.read_through()));
+        self.late(Ok(()))
+    }
+    fn sync(&self, _: &str) -> Result<ThreadRow, String> {
+        self.world.lock().unwrap().calls.push("sync".into());
+        Ok(row("lab/plans", 0))
+    }
+    fn people(&self, _: &str) -> Result<ThreadPeople, String> {
+        self.world.lock().unwrap().people.clone().ok_or("nobody".into())
+    }
+    fn invite(&self, _: &str) -> Result<Option<ThreadInvite>, String> {
+        Ok(self.world.lock().unwrap().invite.clone())
     }
     fn act(&self, step: &Step, mut ask: Ask) -> Result<(), String> {
         if let Step::Devices(DeviceStep::Init(_)) = step {
@@ -139,15 +220,20 @@ impl Api for FakeApi {
                 return Err("The kit differs. Nothing changed.".into());
             }
         }
-        self.world.lock().unwrap().steps.push(step.clone());
-        Ok(())
+        let mut world = self.world.lock().unwrap();
+        world.steps.push(step.clone());
+        world.fails.take().map_or(Ok(()), Err)
     }
 }
 
 fn shell(fake: &Arc<Fake>, app: &mut TestAppContext) -> (Entity<Shell>, &'static mut VisualTestContext) {
     app.executor().allow_parking();
     app.set_global(Theme::dark());
-    let (view, cx) = app.add_window_view(|_, _| Shell::default());
+    let (view, cx) = app.add_window_view(|_, _| {
+        let koala = crate::sidebar::tests::thread("k", "koala", mallee::sub::State::Idle, crate::catalog::Day::Today);
+        let data = crate::Catalog { projects: vec![], koala, unread: Default::default() };
+        Shell { data: Some(data), ..Default::default() }
+    });
     let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.update(|window, cx| {
@@ -198,7 +284,8 @@ fn fill(cx: &mut VisualTestContext, id: &'static str, text: &str) {
 /// Background answers that need a real thread, as a prompt's do, arrive in real time.
 #[track_caller]
 fn until(cx: &mut VisualTestContext, what: &str, mut ready: impl FnMut(&mut VisualTestContext) -> bool) {
-    let end = Instant::now() + Duration::from_secs(5);
+    // Work runs on threads of its own, which take their time on a busy machine.
+    let end = Instant::now() + Duration::from_secs(30);
     loop {
         cx.run_until_parked();
         if ready(cx) {
@@ -258,7 +345,7 @@ fn a_relay_is_added_only_once_its_origin_was_compared_then_signed_in_to() {
     click(cx, "sign-in");
     view.read_with(cx, |s, cx| {
         assert!(s.page.is_none());
-        assert_eq!(s.relay.as_ref().unwrap().read(cx).me.as_ref().unwrap().info.name, "ada");
+        assert_eq!(s.relay.as_ref().unwrap().read(cx).me.as_ref().unwrap().info.name.to_string(), "ada");
     });
 }
 
@@ -387,7 +474,7 @@ fn elsewhere(view: &Entity<Shell>, cx: &mut VisualTestContext) {
 }
 
 fn signed_in_as(view: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
-    view.read_with(cx, |s, cx| s.relay.as_ref().unwrap().read(cx).me.as_ref().map(|m| m.info.name.clone()))
+    view.read_with(cx, |s, cx| s.relay.as_ref().unwrap().read(cx).me.as_ref().map(|m| m.info.name.to_string()))
 }
 
 #[test]
@@ -707,24 +794,28 @@ fn another_device_is_added_by_its_whole_fingerprint_and_removed_only_after_a_yes
     assert_eq!(steps(&fake), [Step::Devices(DeviceStep::Retire(OTHER.into()))]);
 }
 
+fn named(name: &str) -> Name {
+    Name::new(name).unwrap()
+}
+
 fn lab(role: Rank) -> World {
     let waiting = |name: &str, fingerprint: Option<&str>| OrgDevice {
-        name: name.into(),
+        name: named(name),
         signing: format!("key-of-{name}"),
         fingerprint: fingerprint.map(Into::into),
         approved: false,
         requires_owner: false,
     };
-    let member = |name: &str, role| Member { name: name.into(), role };
+    let member = |name: &str, role| Member { name: named(name), role };
     World {
         devices: vec![device(OWN, true)],
-        orgs: vec![OrgRow { org: "lab".into(), role: Some(role), approved: true }, OrgRow { org: "den".into(), role: None, approved: false }],
+        orgs: vec![OrgRow { org: named("lab"), role: Some(role), approved: true }, OrgRow { org: named("den"), role: None, approved: false }],
         org: Some(Org {
-            org: "lab".into(),
+            org: named("lab"),
             role,
             members: vec![member("ada", role), member("bo", Rank::Member), member("cam", Rank::Admin)],
             devices: vec![waiting("bo", Some(OTHER)), waiting("cam", None)],
-            groups: vec![Group { name: "core".into(), members: vec!["ada".into()] }],
+            groups: vec![Group { name: named("core"), members: vec![named("ada")] }],
             threads: vec![],
         }),
         ..Default::default()
@@ -842,4 +933,620 @@ fn an_ended_session_takes_the_account_off_the_screen() {
     assert!(cx.debug_bounds("org-row").is_none() && cx.debug_bounds("account-page").is_none());
     click(cx, "account-row");
     assert_eq!(note(&view, cx), "Your session ended. Sign in again.");
+}
+
+fn row(log: &str, unread: i64) -> ThreadRow {
+    ThreadRow {
+        log: log.into(),
+        seq: unread,
+        unread,
+        epoch: 1,
+        drafts: 0,
+        held: 0,
+        frozen: false,
+        quarantined: false,
+        locked: false,
+        verified: true,
+        problem: None,
+    }
+}
+
+fn post(seq: i64, words: &str) -> Post {
+    Post {
+        seq,
+        id: format!("p{seq}"),
+        epoch: 1,
+        author: "b2".into(),
+        device: OTHER.into(),
+        mine: false,
+        locked: false,
+        new: true,
+        body: Some(Text::new(words.as_bytes(), 4000, 80)),
+        rejected: None,
+    }
+}
+
+fn people() -> ThreadPeople {
+    let one = |account: &str, fingerprint: &str, you| ThreadDevice {
+        account: account.into(),
+        signing: format!("key-of-{account}"),
+        fingerprint: fingerprint.into(),
+        you,
+    };
+    ThreadPeople { log: "lab/plans".into(), epoch: 1, frozen: false, members: vec![one("a1", OWN, true), one("b2", OTHER, false)], leaving: vec![], invited: vec![] }
+}
+
+/// The lab with one team thread everyone is in.
+fn plans(role: Rank) -> World {
+    let mut world = lab(role);
+    (world.rows, world.readable, world.people) = (vec![row("lab/plans", 0)], vec!["lab/plans".into()], Some(people()));
+    world.names = Some([("a1".into(), named("ada")), ("b2".into(), named("bo"))].into());
+    world
+}
+
+fn team(view: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Team> {
+    view.read_with(cx, |s, _| match &s.page {
+        Some(Page::Team(v)) => v.clone(),
+        _ => panic!("no team thread open"),
+    })
+}
+
+fn feed(fake: &Fake, update: LiveUpdate) {
+    fake.world.lock().unwrap().live.as_ref().expect("followed").send(update).unwrap();
+}
+
+/// Opens lab/plans, and its local copy arrives with `row` and `posts`.
+fn open_plans(fake: &Fake, row: ThreadRow, posts: Vec<Post>, view: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Team> {
+    click(cx, "team-lab/plans");
+    until(cx, "it is followed", |_| fake.world.lock().unwrap().live.is_some());
+    let reader = Reader { log: "lab/plans".into(), epoch: 1, seq: row.seq, quarantined: row.quarantined, frozen: row.frozen, posts };
+    feed(fake, LiveUpdate::Snapshot { reader, row });
+    let team = team(view, cx);
+    until(cx, "the local copy", |cx| team.read_with(cx, |v, _| v.reader.is_some() && v.people.is_some()));
+    team
+}
+
+fn calls(fake: &Fake) -> Vec<String> {
+    std::mem::take(&mut fake.world.lock().unwrap().calls)
+}
+
+#[test]
+fn the_sidebar_lists_team_threads_with_what_keeps_you_out_and_nothing_without_one() {
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = signed_in(lab(Rank::Member), &mut app);
+    assert!(cx.debug_bounds("team-lab/plans").is_none());
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    let with = |log: &str, change: fn(&mut ThreadRow)| {
+        let mut r = row(log, 0);
+        change(&mut r);
+        r
+    };
+    relay.update(cx, |r, cx| {
+        let seen = r.seen.as_mut().unwrap();
+        seen.index.threads = vec![
+            row("lab/plans", 3),
+            with("lab/quarantined", |r| (r.quarantined, r.frozen) = (true, true)),
+            with("lab/locked", |r| r.locked = true),
+            with("lab/frozen", |r| r.frozen = true),
+            with("lab/left", |r| r.frozen = true),
+        ];
+        seen.waiting = vec!["lab/new".into()];
+        seen.readable = vec!["lab/plans".into(), "lab/new".into()];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let left = [format!("relay/{ORIGIN}/a1/lab/left"), format!("relay/{ORIGIN}/a1/lab/plans")];
+    let rows = relay.read_with(cx, |r, _| r.threads(&left));
+    let rows: Vec<_> = rows.iter().map(|r| (r.log.as_str(), r.state, r.unread)).collect();
+    assert_eq!(rows, [
+        ("lab/frozen", Some("frozen"), 0),
+        ("lab/locked", Some("locked"), 0),
+        ("lab/new", Some("not in yet"), 0),
+        // Left once, and let back in since.
+        ("lab/plans", None, 3),
+        ("lab/quarantined", Some("quarantined"), 0),
+    ]);
+    assert!(cx.debug_bounds("team-lab/plans").is_some() && cx.debug_bounds("team-lab/new").is_some());
+}
+
+#[test]
+fn a_team_thread_follows_posts_marks_them_read_and_shows_who_is_here() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Owner), &mut app);
+    let team = open_plans(&fake, row("lab/plans", 1), vec![post(1, "[a link](https://example.com)")], &view, cx);
+    assert!(cx.debug_bounds("post-1").is_some());
+    until(cx, "it is read", |cx| team.read_with(cx, |v, _| v.row.as_ref().unwrap().unread == 0));
+    assert_eq!(calls(&fake), ["read 1"], "nothing announces this device before it is connected");
+
+    fake.world.lock().unwrap().peers = vec![PresencePeer { account: "b2".into(), device: "key-of-bo".into(), expires: 0 }];
+    feed(&fake, LiveUpdate::Connected { log: "lab/plans".into(), seq: 1, epoch: 1 });
+    until(cx, "connected", |cx| team.read_with(cx, |v, _| v.link == Link::Live));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    until(cx, "bo is here", |cx| team.read_with(cx, |v, _| v.faces() == ["ada", "bo"]));
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    // Long enough for a wrong one to show.
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(calls(&fake), ["presence"], "being here is said once a minute at most");
+    cx.executor().advance_clock(Duration::from_secs(28));
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(calls(&fake), [""; 0], "nor a little before the minute is over");
+    let slow = fake.stall();
+    cx.executor().advance_clock(Duration::from_secs(3));
+    until(cx, "it is said again", |_| calls(&fake) == ["presence"]);
+
+    let mut next = row("lab/plans", 1);
+    next.seq = 2;
+    feed(&fake, LiveUpdate::Post { log: "lab/plans".into(), post: post(2, "hello"), row: next });
+    until(cx, "a live post", |cx| cx.debug_bounds("post-2").is_some());
+    until(cx, "that is read too", |_| fake.world.lock().unwrap().calls.contains(&"read 2".into()));
+
+    feed(&fake, LiveUpdate::Disconnected { log: "lab/plans".into(), retry_in_secs: 1, reason: "no route".into() });
+    until(cx, "offline", |cx| cx.debug_bounds("state-offline").is_some());
+    drop(slow);
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(team.read_with(cx, |v, _| v.faces()), ["ada"], "nobody is said to be here offline, not by a late answer either");
+    feed(&fake, LiveUpdate::Stopped { log: "lab/plans".into(), reason: "refused".into(), fatal: true });
+    until(cx, "stopped", |cx| cx.debug_bounds("state-stopped").is_some());
+    cx.executor().advance_clock(Duration::from_secs(300));
+    cx.run_until_parked();
+    assert_eq!(fake.world.lock().unwrap().watched, 1, "it stays stopped until the person asks");
+    click(cx, "thread-again");
+    until(cx, "followed again", |_| fake.world.lock().unwrap().watched == 2);
+}
+
+#[test]
+fn connecting_sends_ready_drafts_and_never_only_held_ones() {
+    for (held, sent) in [(1, false), (0, true)] {
+        let mut app = TestAppContext::single();
+        let (fake, view, cx) = signed_in(plans(Rank::Owner), &mut app);
+        let mut row = row("lab/plans", 0);
+        (row.drafts, row.held) = (1, held);
+        let team = open_plans(&fake, row, vec![], &view, cx);
+        feed(&fake, LiveUpdate::Connected { log: "lab/plans".into(), seq: 0, epoch: 1 });
+        until(cx, "connected", |cx| team.read_with(cx, |v, _| v.link == Link::Live));
+        let synced = || fake.world.lock().unwrap().calls.contains(&"sync".into());
+        if sent {
+            until(cx, "it is sent", |_| synced());
+        } else {
+            // Long enough for a wrong one to show.
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!synced(), "{held} held");
+        }
+    }
+}
+
+#[test]
+fn a_team_thread_says_plainly_what_stands_in_the_way() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Owner), &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    let ids = [
+        "state-quarantined", "state-locked", "state-invited", "state-new", "state-frozen", "state-rotate", "state-join", "state-offline",
+        "state-stopped",
+    ];
+    let bo = people().members[1].clone();
+    let invited = |accepted| ThreadInvited { name: Name::new("cam"), device: ThreadDevice { fingerprint: "c".repeat(64), ..bo.clone() }, accepted, expires: 0 };
+    type Change<'a> = Box<dyn Fn(&mut Team) + 'a>;
+    let cases: [(Option<&str>, Change); 10] = [
+        (None, Box::new(|v| v.people.as_mut().unwrap().invited = vec![invited(false)])),
+        (Some("state-quarantined"), Box::new(|v| v.row.as_mut().unwrap().quarantined = true)),
+        (Some("state-locked"), Box::new(|v| v.row.as_mut().unwrap().locked = true)),
+        (Some("state-invited"), Box::new(|v| v.invite = Some(ThreadInvite { issuer: bo.clone(), expires: 0 }))),
+        (Some("state-new"), Box::new(|v| v.people.as_mut().unwrap().epoch = 0)),
+        (Some("state-frozen"), Box::new(|v| v.people.as_mut().unwrap().members.retain(|m| !m.you))),
+        (Some("state-rotate"), Box::new(|v| v.people.as_mut().unwrap().frozen = true)),
+        (Some("state-join"), Box::new(|v| v.people.as_mut().unwrap().invited = vec![invited(true)])),
+        (Some("state-offline"), Box::new(|v| v.link = Link::Lost("no route".into()))),
+        (Some("state-stopped"), Box::new(|v| v.link = Link::Stopped("refused".into()))),
+    ];
+    for (id, change) in cases {
+        team.update(cx, |v, cx| {
+            (v.row, v.people, v.invite, v.link) = (Some(row("lab/plans", 0)), Some(people()), None, Link::Live);
+            change(v);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let shown: Vec<_> = ids.into_iter().filter(|i| cx.debug_bounds(i).is_some()).collect();
+        assert_eq!(shown, id.into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn devices_come_into_a_thread_only_by_a_compared_fingerprint() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Admin);
+    let org = world.org.as_mut().unwrap();
+    (org.devices[0].approved, org.devices[1].approved) = (true, true);
+    org.devices[1].fingerprint = Some("c".repeat(64));
+    let phone = OrgDevice { signing: "phone-of-cam".into(), fingerprint: Some("d".repeat(64)), ..org.devices[1].clone() };
+    org.devices.push(phone);
+    let (fake, view, cx) = signed_in(world, &mut app);
+    open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    let thread = |step| Step::Thread("lab/plans".into(), step);
+    click(cx, "share");
+    assert!(cx.debug_bounds("invite-bo-key-of-bo").is_none(), "bo's device is in it already");
+    assert!(cx.debug_bounds("invite-cam-phone-of-cam").is_some(), "each device has a button of its own");
+    click(cx, "invite-cam-key-of-cam");
+    assert!(cx.debug_bounds("fingerprint").is_some() && steps(&fake).is_empty());
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [thread(ThreadStep::Invite("cam".into(), "c".repeat(64)))]);
+    let share = |kind, target: &str| Step::Org("lab".into(), OrgAction::ThreadShare { thread: "plans".into(), kind, target: target.into() });
+    for (typed, step) in [("cam", share(ShareWith::Account, "cam")), ("#core", share(ShareWith::Group, "core"))] {
+        fill(cx, "field-Give access", typed);
+        click(cx, "thread-share");
+        assert_eq!(steps(&fake), [step]);
+    }
+
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    world.invite = Some(ThreadInvite { issuer: people().members[1].clone(), expires: 0 });
+    let (fake, view, cx) = signed_in(world, &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    click(cx, "thread-accept");
+    assert!(cx.debug_bounds("fingerprint").is_some() && steps(&fake).is_empty());
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [thread(ThreadStep::Accept(OTHER.into()))]);
+    click(cx, "share");
+    assert!(cx.debug_bounds("thread-share").is_none(), "only administrators give access");
+    fill(cx, "field-Invite a device of", "cam");
+    fill(cx, "field-Its fingerprint, from its own screen", "cccc");
+    click(cx, "thread-invite");
+    assert!(team.read_with(cx, |v, cx| v.steps.read(cx).offer.is_none()), "part of a fingerprint is not enough");
+}
+
+#[test]
+fn share_starts_a_thread_with_nothing_of_yours_and_asks_to_sign_in_first() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&pinned(), &mut app);
+    // Without a project there is no thread to share, so no button either.
+    view.update(cx, |s, cx| s.share(cx));
+    settle(cx);
+    assert!(cx.debug_bounds("sign-in").is_some() && cx.debug_bounds("share").is_none());
+
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Owner), &mut app);
+    assert!(cx.debug_bounds("share").is_none(), "an account page shares nothing");
+    click(cx, "org-row");
+    assert!(cx.debug_bounds("share").is_none(), "nor does an organization's");
+    view.update(cx, |s, cx| {
+        s.page = None;
+        s.share(cx);
+    });
+    settle(cx);
+    click(cx, "share-start");
+    assert!(steps(&fake).is_empty(), "it needs a name");
+    fill(cx, "field-Name", "retro");
+    click(cx, "share-start");
+    assert_eq!(steps(&fake), [Step::Start("lab/retro".into())]);
+    assert_eq!(team(&view, cx).read_with(cx, |v, _| v.log.clone()), "lab/retro");
+}
+
+#[test]
+fn leaving_asks_first_then_the_row_goes() {
+    let (_home, _one) = crate::sidebar::tests::private_home();
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Owner), &mut app);
+    open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    let at = cx.debug_bounds("team-lab/plans").unwrap().center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("team-menu").is_some());
+    click(cx, "menu-Leave…");
+    settle(cx);
+    assert!(cx.debug_bounds("offer").is_some() && steps(&fake).is_empty());
+    // The relay no longer lists it, and this machine's copy stays.
+    fake.world.lock().unwrap().readable.clear();
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [Step::Leave("lab/plans".into())]);
+    until(cx, "the row goes", |cx| cx.debug_bounds("team-lab/plans").is_none());
+    assert!(view.read_with(cx, |s, _| s.page.is_none()));
+}
+
+#[test]
+fn being_let_in_shows_in_the_sidebar_at_once() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    relay.update(cx, |r, _| r.seen.as_mut().unwrap().waiting = vec!["lab/plans".into()]);
+    let mut out = row("lab/plans", 0);
+    out.frozen = true;
+    open_plans(&fake, out, vec![], &view, cx);
+    let state = |cx: &mut VisualTestContext| relay.read_with(cx, |r, _| r.threads(&[])[0].state);
+    assert_eq!(state(cx), Some("not in yet"));
+    feed(&fake, LiveUpdate::StateChanged { log: "lab/plans".into(), row: row("lab/plans", 0) });
+    until(cx, "it says so", |cx| state(cx).is_none());
+}
+
+#[test]
+fn a_member_sees_the_names_of_the_people_in_a_thread_and_keeps_them_offline() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    // What the relay tells a member of the organization: their own devices.
+    world.org.as_mut().unwrap().devices.clear();
+    world.names = Some(BTreeMap::from([("a1".into(), named("ada")), ("b2".into(), named("bo"))]));
+    let (fake, view, cx) = signed_in(world, &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    let who = |cx: &mut VisualTestContext| team.read_with(cx, |v, _| v.names.who("b2"));
+    assert_eq!(who(cx), "bo");
+    {
+        let mut world = fake.world.lock().unwrap();
+        (world.names, world.org, world.people) = (None, None, None);
+    }
+    team.update(cx, |v, cx| v.look(cx));
+    until(cx, "read again", |cx| team.read_with(cx, |v, _| v.looking.as_ref().is_none_or(|t| t.is_ready())));
+    assert_eq!(who(cx), "bo");
+    team.read_with(cx, |v, _| assert!(v.people.is_some(), "what was read before stays"));
+}
+
+/// `name`, whose account ID is all `digit`, accepted an invitation and is not in the thread yet.
+fn accepted(name: &str, digit: &str) -> ThreadInvited {
+    let device = ThreadDevice { account: digit.repeat(32), signing: format!("key-of-{name}"), fingerprint: digit.repeat(64), you: false };
+    ThreadInvited { name: Name::new(name), device, accepted: true, expires: 0 }
+}
+
+fn rotate(key: NewKey) -> Step {
+    Step::Thread("lab/plans".into(), ThreadStep::Rotate(key))
+}
+/// `who` and the device whose fingerprint is all `digit`.
+fn said(who: &str, digit: &str) -> (String, String) {
+    (who.into(), digit.repeat(64))
+}
+fn you() -> (String, String) {
+    ("This device".into(), OWN.into())
+}
+
+#[test]
+fn a_new_key_is_only_for_who_was_shown() {
+    // Paused after someone left, or only waiting to let them in.
+    for frozen in [true, false] {
+        let mut app = TestAppContext::single();
+        let mut world = plans(Rank::Member);
+        let people = world.people.as_mut().unwrap();
+        (people.frozen, people.invited) = (frozen, vec![accepted("cam", "c"), accepted("dee", "d")]);
+        people.invited.push(ThreadInvited { accepted: false, ..accepted("eve", "e") });
+        let (fake, view, cx) = signed_in(world, &mut app);
+        let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+        click(cx, "thread-rotate");
+        assert!(steps(&fake).is_empty(), "asked first");
+        let of = |digit: &str| format!("join-{}", digit.repeat(64)).leak();
+        assert!(cx.debug_bounds(of("c")).is_some() && cx.debug_bounds(of("d")).is_some());
+        assert!(cx.debug_bounds(of("e")).is_none(), "one who has not accepted does not come in");
+        // Whoever accepts from here on was not shown, and is not in what is asked for.
+        team.update(cx, |v, _| v.people.as_mut().unwrap().invited.push(accepted("fay", "f")));
+        click(cx, "offer-yes");
+        let stays = vec![you(), ("bo".into(), OTHER.into())];
+        assert_eq!(steps(&fake), [rotate(NewKey { joins: vec![said("cam", "c"), said("dee", "d")], stays, leaves: vec![] })]);
+    }
+}
+
+#[test]
+fn continuing_says_who_stays_and_who_is_out_and_offers_again_who_it_is_for_when_that_changed() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    let people = world.people.as_mut().unwrap();
+    (people.frozen, people.leaving) = (true, vec![OTHER.into()]);
+    let (fake, view, cx) = signed_in(world, &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    click(cx, "thread-rotate");
+    let shown = |cx: &mut VisualTestContext, id: &str| cx.debug_bounds(id.to_owned().leak()).is_some();
+    assert!(shown(cx, &format!("leave-{OTHER}")) && shown(cx, &format!("stay-{OWN}")) && !shown(cx, &format!("stay-{OTHER}")));
+    {
+        let mut world = fake.world.lock().unwrap();
+        world.people.as_mut().unwrap().invited = vec![accepted("cam", "c")];
+        world.fails = Some("the devices of this thread changed".into());
+    }
+    let key = NewKey { joins: vec![], stays: vec![you()], leaves: vec![("bo".into(), OTHER.into())] };
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [rotate(key.clone())]);
+    let offer = |cx: &mut VisualTestContext| team.read_with(cx, |v, cx| v.steps.read(cx).offer.as_ref().map(|o| o.step.clone()));
+    until(cx, "the new ones are shown", |cx| offer(cx).is_some());
+    assert_eq!(offer(cx), Some(rotate(NewKey { joins: vec![said("cam", "c")], ..key })));
+    assert!(cx.debug_bounds("steps-note").is_some() && steps(&fake).is_empty(), "and why, and nothing went out");
+}
+
+#[test]
+fn a_refused_new_key_is_not_offered_again_when_nobody_waits_for_one() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    world.people.as_mut().unwrap().invited = vec![accepted("cam", "c")];
+    let (fake, view, cx) = signed_in(world, &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    click(cx, "thread-rotate");
+    {
+        // Their invitation ran out meanwhile.
+        let mut world = fake.world.lock().unwrap();
+        world.people.as_mut().unwrap().invited.clear();
+        world.fails = Some("the devices of this thread changed".into());
+    }
+    click(cx, "offer-yes");
+    until(cx, "read again", |cx| team.read_with(cx, |v, _| v.people.as_ref().unwrap().invited.is_empty()));
+    team.read_with(cx, |v, cx| assert!(v.steps.read(cx).offer.is_none() && v.steps.read(cx).note.is_some()));
+}
+
+#[test]
+fn a_thread_opened_offline_reads_who_is_in_it_once_it_is_connected() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    let people = world.people.take();
+    let (fake, view, cx) = signed_in(world, &mut app);
+    click(cx, "team-lab/plans");
+    until(cx, "it is followed", |_| fake.world.lock().unwrap().live.is_some());
+    let team = team(&view, cx);
+    let log = || "lab/plans".to_owned();
+    feed(&fake, LiveUpdate::Disconnected { log: log(), reason: "gone".into(), retry_in_secs: 1 });
+    until(cx, "offline", |cx| team.read_with(cx, |v, _| matches!(v.link, Link::Lost(_)) && v.looking.is_none()));
+    fake.world.lock().unwrap().people = people;
+    feed(&fake, LiveUpdate::Connected { log: log(), epoch: 1, seq: 0 });
+    until(cx, "who is in it", |cx| team.read_with(cx, |v, _| v.people.is_some()));
+}
+
+#[test]
+fn people_only_met_in_a_live_post_are_told_apart() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    let ids = ["dead1", "dead2"];
+    for (seq, id) in (1..).zip(ids) {
+        let post = Post { author: id.into(), ..post(seq, "hello") };
+        feed(&fake, LiveUpdate::Post { log: "lab/plans".into(), post, row: row("lab/plans", seq) });
+    }
+    until(cx, "both posts", |cx| team.read_with(cx, |v, _| v.reader.as_ref().unwrap().posts.len()) == 2);
+    assert_eq!(team.read_with(cx, |v, _| ids.map(|id| v.names.who(id))), ["account dead1…", "account dead2…"]);
+}
+
+#[test]
+fn someone_with_a_name_that_is_taken_is_told_apart_wherever_they_come_in() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Admin);
+    let people = world.people.as_mut().unwrap();
+    // One goes by bo's name and one by the person's own.
+    people.invited = vec![accepted("bo", "c"), accepted("ada", "d")];
+    world.org.as_mut().unwrap().devices[1].name = named("bo");
+    (world.org.as_mut().unwrap().devices[1].approved, world.org.as_mut().unwrap().devices[1].fingerprint) = (true, Some("e".repeat(64)));
+    let peers = vec![
+        PresencePeer { account: "b2".into(), device: "key-of-b2".into(), expires: 0 },
+        PresencePeer { account: "c".repeat(32), device: "key-of-another-bo".into(), expires: 0 },
+    ];
+    let (fake, view, cx) = signed_in(world, &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    click(cx, "thread-rotate");
+    click(cx, "offer-yes");
+    let key = NewKey { joins: vec![said("bo (cccc…)", "c"), said("ada (dddd…)", "d")], stays: vec![you(), ("bo (b2…)".into(), OTHER.into())], leaves: vec![] };
+    assert_eq!(steps(&fake), [rotate(key)]);
+    until(cx, "it is followed again", |_| fake.world.lock().unwrap().watched == 2);
+    feed(&fake, LiveUpdate::Presence { log: "lab/plans".into(), peers });
+    until(cx, "they are here", |cx| team.read_with(cx, |v, _| v.faces().len()) == 3);
+    assert_eq!(team.read_with(cx, |v, _| v.faces()), ["ada (a1…)", "bo (b2…)", "bo (cccc…)"]);
+    // Their account is not known before they accept, so the name being taken is said.
+    click(cx, "share");
+    click(cx, "invite-bo-key-of-cam");
+    let about = team.read_with(cx, |v, cx| v.steps.read(cx).offer.as_ref().unwrap().about.clone());
+    assert!(about.starts_with("Someone called bo is in this thread") && about.ends_with(UNSIGNED), "{about}");
+}
+
+#[test]
+fn nobody_waiting_ends_a_read_and_signing_out_ends_them_all_but_never_a_change() {
+    let api = Fake::default().sign_in("ada", &Zeroizing::new(PASSWORD.into()), None).ok().unwrap();
+    let me = Me::new(api);
+    // Works until its calls are ended, and says so.
+    let work = |me: &Me| {
+        let (on, started) = mpsc::channel();
+        let (say, ended) = mpsc::channel();
+        let late = me.ask(move |_| {
+            on.send(()).unwrap();
+            while !mallee::relay::ui::Calls::ended() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            say.send(()).ok();
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        (late, ended)
+    };
+    let (page, page_ended) = work(&me);
+    drop(page);
+    page_ended.recv_timeout(Duration::from_secs(5)).expect("its page closed");
+    let (go, step_goes) = mpsc::channel();
+    let (say, step_done) = mpsc::channel();
+    drop(me.act(move |_| {
+        step_goes.recv().unwrap();
+        say.send(mallee::relay::ui::Calls::ended()).unwrap();
+    }));
+    let (_read, read_ended) = work(&me);
+    let mut app = TestAppContext::single();
+    let relay = app.new(|cx| Relay::new(Arc::new(Fake::default()), cx));
+    relay.update(&mut app, |r, _| {
+        r.me = Some(me.clone());
+        r.end(None);
+    });
+    read_ended.recv_timeout(Duration::from_secs(5)).expect("signed out");
+    go.send(()).unwrap();
+    assert_eq!(step_done.recv_timeout(Duration::from_secs(5)), Ok(false), "a change is not cut off half-way");
+    let (_after, after_ended) = work(&me);
+    after_ended.recv_timeout(Duration::from_secs(5)).expect("asked after signing out");
+}
+
+#[test]
+fn a_late_word_on_what_was_read_does_not_bring_unread_posts_back() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    let first = fake.stall();
+    let at = |seq, unread| ThreadRow { seq, unread, ..row("lab/plans", unread) };
+    let team = open_plans(&fake, at(1, 1), vec![post(1, "one")], &view, cx);
+    until(cx, "the first is being marked", |_| fake.stalled() == 0);
+    feed(&fake, LiveUpdate::Post { log: "lab/plans".into(), post: post(2, "two"), row: at(2, 2) });
+    let unread = |cx: &mut VisualTestContext| team.read_with(cx, |v, _| v.row.as_ref().unwrap().unread);
+    until(cx, "both are read", |cx| unread(cx) == 0);
+    drop(first);
+    pause(cx);
+    assert_eq!(unread(cx), 0);
+}
+
+#[test]
+fn leaving_from_the_sidebar_says_so_when_nobody_else_is_in_it() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Owner);
+    world.people.as_mut().unwrap().members.truncate(1);
+    let (_, view, cx) = signed_in(world, &mut app);
+    view.update(cx, |s, cx| s.leave_team("lab/plans".into(), cx));
+    let team = team(&view, cx);
+    let about = |cx: &mut VisualTestContext| team.read_with(cx, |v, cx| v.steps.read(cx).offer.as_ref().unwrap().about.clone());
+    assert!(about(cx).contains("not known yet") || about(cx).starts_with("Nobody else"));
+    until(cx, "who is in it was read", |cx| about(cx).starts_with("Nobody else"));
+}
+
+#[test]
+fn what_ends_a_subscription_never_runs_where_it_is_let_go() {
+    struct Told(mpsc::Sender<std::thread::ThreadId>);
+    impl Drop for Told {
+        fn drop(&mut self) {
+            self.0.send(std::thread::current().id()).unwrap();
+        }
+    }
+    let (send, ended) = mpsc::channel();
+    drop(api::Aside(Some(Box::new(Told(send)))));
+    assert_ne!(ended.recv_timeout(Duration::from_secs(5)).unwrap(), std::thread::current().id());
+}
+
+/// Long enough for a wrong answer to show.
+fn pause(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+}
+
+/// Signs ada out, and someone else in on the same relay.
+fn next_account(fake: &Fake, view: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Relay> {
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    relay.update(cx, |r, cx| r.leave(None, cx));
+    let api = fake.sign_in("cyd", &Zeroizing::new(PASSWORD.into()), None).ok().unwrap();
+    relay.update(cx, |r, cx| r.enter(Me::new(api), cx));
+    relay
+}
+
+#[test]
+fn the_next_account_never_gets_the_threads_the_one_before_asked_for() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    let (first, second) = (fake.stall(), fake.stall());
+    let api = fake.sign_in("ada", &Zeroizing::new(PASSWORD.into()), None).ok().unwrap();
+    relay.update(cx, |r, cx| {
+        r.leave(None, cx);
+        r.enter(Me::new(api), cx);
+    });
+    until(cx, "ada's threads are asked for", |_| fake.stalled() == 1);
+    {
+        let mut world = fake.world.lock().unwrap();
+        (world.rows, world.refuse) = (vec![], Some("no route".into()));
+    }
+    let relay = next_account(&fake, &view, cx);
+    until(cx, "cyd's are too", |_| fake.stalled() == 0);
+    drop(first);
+    pause(cx);
+    relay.read_with(cx, |r, _| assert!(r.threads(&[]).is_empty(), "ada's"));
+    drop(second);
 }

@@ -55,9 +55,10 @@ impl Line {
         self.input.buf.text.trim()
     }
 
-    pub fn set(&mut self, text: &str) {
-        self.input = Input::default();
+    pub fn set(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.input.take();
         self.input.replace(None, text);
+        cx.notify();
     }
 
     /// The secret typed, which leaves the field.
@@ -205,6 +206,12 @@ pub(crate) fn button(id: impl Into<SharedString>, words: impl Into<SharedString>
         })
         .map(|b| if enabled { b.cursor_pointer() } else { b.opacity(0.5) })
         .child(words)
+}
+
+/// A whole fingerprint as typed or pasted, without its spaces.
+pub(crate) fn fingerprint(typed: &str) -> Option<String> {
+    let digits: String = typed.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_lowercase()).collect();
+    (digits.len() == 64 && digits.chars().all(|c| c.is_ascii_hexdigit())).then_some(digits)
 }
 
 /// Hex in groups of four, wrapped where the column ends: to read aloud and compare.

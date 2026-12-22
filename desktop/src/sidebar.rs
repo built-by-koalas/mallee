@@ -785,6 +785,7 @@ impl Shell {
                                     .border_color(t.line)
                                     .child(self.thread_row(&data.koala, 0, koala, cx)),
                             )
+                            .children(self.team_rows(|words| heading(words, t), row, cx))
                             .child(self.list_header(cx))
                             .when(bare, |list| {
                                 list.child(

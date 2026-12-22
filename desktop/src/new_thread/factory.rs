@@ -103,7 +103,7 @@ impl NewThread {
                 // Its own notice reads the run again.
                 self.factory.suggested.clone_from(&name);
                 return line.update(cx, |l, cx| {
-                    l.set(&name);
+                    l.set(&name, cx);
                     cx.notify();
                 });
             }
