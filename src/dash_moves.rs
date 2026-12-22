@@ -302,3 +302,25 @@ fn a_digit_answers_what_was_last_drawn_in_hand_or_nobody() {
         assert!(answered > 50 && kept > 50, "{answered} answered, {kept} kept");
     });
 }
+
+#[test]
+fn two_commands_are_two_in_the_inbox_and_its_summary_takes_no_answer() {
+    alone("two_commands_are_two_in_the_inbox_and_its_summary_takes_no_answer", || {
+        let screen = |app: &mut App, h: u16| {
+            let mut t = Terminal::new(TestBackend::new(140, h)).unwrap();
+            t.draw(|f| super::view::draw(app, f)).unwrap();
+            let b = t.backend().buffer();
+            (0..h).map(|y| (0..140).map(|x| b[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>()
+        };
+        let (mut app, tx) = dashboard();
+        let ask = Detail { pane: "%2".into(), asks: Some(super::plan_comments::runs("echo\nrm -rf ~")), ..Default::default() };
+        hear(&mut app, &tx, Msg::Details([(inbox_key("local", "/w/near", "%2"), ask)].into()));
+        let rows = screen(&mut app, 40);
+        assert!(super::plan_comments::two(&rows) && rows.iter().any(|r| r.contains("1  Yes")), "{rows:#?}");
+        // no room for all of it: one row, and a yes by its number goes nowhere
+        let rows = screen(&mut app, 16);
+        assert!(rows.iter().any(|r| r.contains("echo ⏎ rm -rf ~")) && !rows.iter().any(|r| r.contains("1  Yes")), "{rows:#?}");
+        app.dash_key(KeyCode::Char('1').into());
+        assert!(sent(&app).is_empty() && app.inbox_pick.is_none());
+    });
+}

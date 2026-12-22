@@ -468,3 +468,51 @@ fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
         assert!(app.question.sending);
     });
 }
+
+/// An approval of these lines, as claude's box has them.
+pub(super) fn runs(command: &str) -> Asks {
+    Asks { prompt: Some("runs".into()), text: format!("Bash command\n{command}\nDo you want to proceed?"),
+        options: vec!["Yes".into(), "No".into()], selected: 1, numbered: true, ..Default::default() }
+}
+
+/// Whether two commands show as two: on rows of their own, or on one with the line's end seen.
+pub(super) fn two(rows: &[String]) -> bool {
+    rows.iter().any(|r| r.contains("rm -rf ~")) && !rows.iter().any(|r| r.contains("echo rm") || r.contains("echorm"))
+        && rows.iter().all(|r| !(r.contains("echo") && r.contains("rm -rf")) || r.contains("echo ⏎ rm -rf ~"))
+}
+
+#[test]
+fn the_card_shows_a_commands_own_lines_and_marks_the_rows_it_makes() {
+    alone("the_card_shows_a_commands_own_lines_and_marks_the_rows_it_makes", || {
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(runs("echo\nrm -rf ~"));
+        let rows = screen(&mut app);
+        assert!(two(&rows) && !rows.iter().any(|r| r.contains('⏎') || r.contains('↪')), "{rows:#?}");
+        // a character that hides is spelled out, and the question kept as it came
+        app.session.state.asks = Some(runs("echo a\u{202e}b"));
+        assert!(screen(&mut app).iter().any(|r| r.contains("echo a\\u{202e}b")));
+        assert!(app.session.state.asks.as_ref().unwrap().text.contains('\u{202e}'));
+    });
+}
+
+#[test]
+fn a_sub_that_asks_is_told_on_one_row_with_its_lines_ends_seen() {
+    alone("a_sub_that_asks_is_told_on_one_row_with_its_lines_ends_seen", || {
+        for width in [80, 160] {
+            let (mut app, _tx) = app();
+            let main = app.session.pane();
+            app.plan_closed = app.session.plan().map(|p| p.key());
+            app.session.tabs = vec![mallee::sub::Tab { pane: main, ..tab("codex", "") }, mallee::sub::Tab { said: "echo\nrm -rf ~".into(), ..tab("docs", "asks") }];
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 40)).unwrap();
+            t.draw(|f| view::draw(&mut app, f)).unwrap();
+            let b = t.backend().buffer();
+            let rows: Vec<String> = (0..40).map(|y| (0..width).map(|x| b[(x, y)].symbol()).collect()).collect();
+            assert!(rows.iter().any(|r| r.contains("echo ⏎ rm")) && !rows.iter().any(|r| r.contains("echo rm")), "{width}: {rows:#?}");
+        }
+    });
+}
+
+fn tab(name: &str, state: &'static str) -> mallee::sub::Tab {
+    mallee::sub::Tab { pane: format!("%{name}"), pid: 0, agent: "codex".into(), name: name.into(), children: vec![], task: String::new(), state, doing: String::new(),
+        said: String::new(), question: None, model: String::new(), place: String::new(), from: String::new(), thread: String::new() }
+}
