@@ -180,3 +180,100 @@ fn a_reply_is_told_once() {
     lab.turn("aaaa", "second words");
     assert!(wait().contains("one agy replied:\nsecond words"));
 }
+
+// Draws its box anew all the time, as agy does. A key is written down and takes the box away; with `again` there the same
+// box comes back at once.
+const ASKING: &str = r#"
+base="$HOME/.gemini/antigravity-cli"
+exec 3<&0; stty -icanon -icrnl -echo
+while :; do
+  dd bs=1 count=1 <&3 >> "$HOME/keys" 2>/dev/null
+  mv "$HOME/box" "$HOME/was"; sleep .1
+  if [ -e "$HOME/again" ]; then mv "$HOME/was" "$HOME/box"; fi
+done &
+while :; do
+  if [ -e "$base/presence/aaaa.lock" ] && [ -z "$held" ]; then exec 8<"$base/presence/aaaa.lock"; held=1; fi
+  printf '\033[2J\033[H'
+  cat "$HOME/box" 2>/dev/null || printf '────────────\n>\n────────────\n? for shortcuts          auto · Gemini Neon · high\n'
+  sleep .3
+done
+"#;
+
+#[test]
+fn what_agy_asks_is_answered_by_the_id_it_was_read_with_and_once() {
+    let lab = Lab::new();
+    std::fs::write(lab.home.join("asking.sh"), ASKING).unwrap();
+    let trust = "Accessing workspace:\n/tmp/k/r\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm\n                    auto · Gemini 4 Neon · low\n";
+    let file = "────────────\nRead: /tmp/k/r/.git\nAllow access to this file?\n\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel          auto · Gemini Neon · high\n";
+    let asks = |text: &str| std::fs::write(lab.home.join("box"), text).unwrap();
+    let again = |on: bool| if on { std::fs::write(lab.home.join("again"), "").unwrap() } else { std::fs::remove_file(lab.home.join("again")).unwrap() };
+    let keys = || std::fs::read_to_string(lab.home.join("keys")).unwrap_or_default();
+    asks(trust);
+    let run = format!("exec {0}/bin/agy {0}/asking.sh", lab.home.display());
+    let pane = lab.tmux(&["new-session", "-d", "-s", "lab", "-x", "120", "-y", "30", "-P", "-F", "#{pane_id}", "-c", lab.folder.to_str().unwrap(), &run]);
+    // its first task is still held for it
+    for (k, v) in [("agent", "agy"), ("parent", "%99"), ("name", "one"), ("task", "look"), ("pending", "look around")] { lab.tag(&pane, k, v); }
+    let shows = |words: &str| soon(words, || lab.tmux(&["capture-pane", "-p", "-t", &pane]).contains(words));
+    let id = || lab.mallee(&["sub", "read", "one"]).split_once("--ask ").map(|(_, rest)| rest.split(' ').next().unwrap().to_string());
+    let answer = |id: &str| {
+        let out = lab.command(env!("CARGO_BIN_EXE_mallee")).args(["sub", "answer", "one", "--ask", id, "1"]).output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let redrawn = || std::thread::sleep(Duration::from_millis(1000));
+    // no id, or another after each redraw where tmux counts them
+    let changes = || { let first = id(); redrawn(); first.is_none() || first != id() };
+
+    // the folder, before its first task: one id however often it is drawn, and used up by one answer
+    shows("Do you trust");
+    let first = id().expect("an id before its task");
+    redrawn();
+    assert_eq!(id().as_ref(), Some(&first));
+    again(true);
+    let (_, said) = answer(&first);
+    assert_eq!(keys(), "\r", "{said}");
+    shows("Do you trust");
+    redrawn();
+    let (ok, said) = answer(&first);
+    assert!(!ok && keys() == "\r", "the same words again, answered unseen: {said}");
+    assert!(id().is_none(), "asked again, it is answered in its terminal");
+    again(false);
+    // once it was told something, a question that looks so is as any other
+    lab.tmux(&["set-option", "-pu", "-t", &pane, "@mallee_answered"]);
+    lab.tag(&pane, "sent", "1");
+    assert!(changes());
+    lab.tmux(&["set-option", "-pu", "-t", &pane, "@mallee_pending"]);
+
+    // about a call: by its place in the transcript, once it is written there
+    asks(file);
+    shows("Allow access");
+    assert!(changes(), "no call is known yet");
+    lab.turn("aaaa", "Looking.");
+    let log = lab.home.join(".gemini/antigravity-cli/brain/aaaa/.system_generated/logs/transcript_full.jsonl");
+    let writes = |v: Value| writeln!(std::fs::OpenOptions::new().append(true).open(&log).unwrap(), "{v}").unwrap();
+    let calls = |step: u64, name: &str| writes(json!({"type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": step, "tool_calls": [{"name": name, "args": {"AbsolutePath": "/tmp/k/r/.git"}}]}));
+    calls(4, "view_file");
+    // (a look can meet the box half drawn)
+    let known = |what: &str| { let mut found = None; soon(what, || { found = id(); found.is_some() }); found.unwrap() };
+    let first = known("the call it waits on");
+    redrawn();
+    assert_eq!(known("it still"), first);
+    let (ok, said) = answer(&first);
+    assert!(ok && keys() == "\r1", "{said}");
+    // the same call asks in the same words once more
+    asks(file);
+    shows("Allow access");
+    assert!(!answer(&first).0 && id().is_none() && keys() == "\r1");
+    // another call for the same file: another question
+    writes(json!({"type": "VIEW_FILE", "source": "MODEL", "step_index": 5, "content": "x"}));
+    calls(6, "view_file");
+    let second = known("an id for the next call");
+    assert!(second != first && !answer(&first).0 && keys() == "\r1");
+    let (ok, said) = answer(&second);
+    assert!(ok && keys() == "\r11", "{said}");
+    // a subagent's questions come while the one call that sent it waits: that call says nothing of which it is
+    writes(json!({"type": "VIEW_FILE", "source": "MODEL", "step_index": 7, "content": "x"}));
+    calls(8, "invoke_subagent");
+    asks(file);
+    shows("Allow access");
+    assert!(changes());
+}

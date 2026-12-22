@@ -181,11 +181,17 @@ fn agy_call(pane: &str) -> Option<(String, Turn)> {
     crate::readers::agy::waiting(&crate::session::said_session(crate::mux::pid(pane)?, "agy")?)
 }
 
-/// The place in its transcript of the call that all of agy's box on `pane` is about, while it still asks `a`.
+/// The place in its transcript of the one call agy waits on, while it still asks `a`: asked again, it is another call. None
+/// before the call is written there. The box needn't show all of the call: that says what may be approved, not which it is.
 pub(super) fn called(pane: &str, a: &Asks) -> Option<String> {
-    let (screen, _) = super::look(pane, "agy", a)?;
-    let (place, turn) = agy_call(pane)?;
-    run("agy", &screen, std::iter::once(&turn))?.whole.then_some(place)
+    super::look(pane, "agy", a)?;
+    agy_call(pane).filter(|(_, turn)| asks_for_itself(turn)).map(|(place, _)| place)
+}
+
+/// Not a call that has others made in its place (a subagent, a browser, a tool not known here): any number of them can
+/// ask the same, all while this one waits.
+fn asks_for_itself(call: &Turn) -> bool {
+    call.kind == "tool" && ["bash", "read", "write", "edit", "grep", "find", "ls", "websearch", "ask_question"].contains(&call.name.as_str())
 }
 
 /// Whether all an approval without a command is for is known: the files, by the only call waiting, when every
