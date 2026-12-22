@@ -639,6 +639,7 @@ pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut pub
     loop {
         let (roots, snapshot) = sources();
         let next = Instant::now() + Duration::from_secs(10);
+        let looks = crate::attention::looks();
         for (i, &agent) in readers::AGENTS.iter().enumerate() {
             if !pending.insert(i) { continue; }
             let (send, roots) = (send.clone(), roots.clone());
@@ -651,7 +652,9 @@ pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut pub
         let mut changed = true;
         while let Some(wait) = next.checked_duration_since(Instant::now()) {
             // Coalesce fast local reads into a single paint.
-            let wait = if changed { wait.min(Duration::from_millis(80)) } else { wait };
+            // someone looks again: all of it is read at once
+            if crate::attention::looks() != looks { break; }
+            let wait = wait.min(Duration::from_millis(if changed { 80 } else { 250 }));
             if let Ok((i, threads)) = results.recv_timeout(wait) {
                 pending.remove(&i);
                 if let Some(threads) = threads { latest.insert(i, recent(threads).collect::<Vec<_>>()); }

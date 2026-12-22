@@ -390,6 +390,8 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                     continue;
                 }
             }
+            Event::FocusLost => { mallee::attention::looked(false); continue; }
+            Event::FocusGained => { mallee::attention::looked(true); continue; }
             Event::Paste(s) if editing => {
                 let s = s.trim_end_matches(['\n', '\r']);
                 if s.chars().any(char::is_control) { note = "Paste a single line".into(); continue; }

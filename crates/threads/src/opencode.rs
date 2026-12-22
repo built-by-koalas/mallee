@@ -5,7 +5,8 @@
 //!   opencode session export <id>                                  one, whole: what it is and each message
 //!
 //! The list is asked again only once its database has been written to, and
-//! never more than once every few seconds; a session is exported again only
+//! never more than once every few seconds (`pace`); every program here that
+//! wants it shares the one answer, through a file. A session is exported again only
 //! once its times have moved or while it is at work.
 
 use std::collections::VecDeque;
@@ -13,14 +14,16 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Conversation, Ctx, Turn, Usage, head_of, home, mtime, tool_turn};
+use super::{Conversation, Ctx, Turn, Usage, head_of, home, kept_file, mtime, save_cache, tool_turn};
 
 /// What the list says of a session; times are milliseconds since 1970.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Session {
     id: String,
     cwd: String,
@@ -75,6 +78,24 @@ fn written() -> Vec<(String, i64, u64)> {
 
 const WITHIN: Duration = Duration::from_secs(30);
 const EVERY: Duration = Duration::from_secs(3);
+/// While opencode goes on writing: how old an answer may be, and the time one must not be from before
+/// (ms, and ms since 1970).
+static PACE: (AtomicU64, AtomicU64) = (AtomicU64::new(EVERY.as_millis() as u64), AtomicU64::new(0));
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// An answer `every` old will do from now on, for a program that shows no opencode thread just now or
+/// that no one looks at. It is every few seconds in one that never says.
+pub fn pace(every: Duration) {
+    PACE.0.store(every.max(EVERY).as_millis() as u64, Relaxed);
+}
+
+/// What was asked before now will not do: someone looks again.
+pub fn ask_again() {
+    PACE.1.store(now_ms(), Relaxed);
+}
 const PAGE: usize = 1000;
 
 /// What opencode prints to args, or None where it failed or took too long.
@@ -99,25 +120,64 @@ fn ask(args: &[&str]) -> Option<String> {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct Asked {
-    at: Instant,
+    /// ms since 1970
+    at: u64,
+    data: PathBuf,
     written: Vec<(String, i64, u64)>,
     all: Vec<Session>,
 }
 
+impl Asked {
+    /// Whether it says what opencode would, its database being as `written` now, or was asked lately enough.
+    fn will_do(&self, data: &PathBuf, written: &[(String, i64, u64)]) -> bool {
+        let age = now_ms().checked_sub(self.at).map(Duration::from_millis);
+        self.data == *data && (!written.is_empty() && self.written == written || age.is_some_and(|age| {
+            age < EVERY || age < Duration::from_millis(PACE.0.load(Relaxed)) && self.at >= PACE.1.load(Relaxed)
+        }))
+    }
+}
+
 static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
+
+/// Where the last answer is kept for the other programs here, written whole.
+fn shared() -> PathBuf {
+    kept_file().with_file_name("opencode-1.json")
+}
 
 /// Every session opencode has, subagents' left out.
 fn sessions() -> Vec<Session> {
-    if !data().is_dir() {
+    let data = data();
+    if !data.is_dir() {
         return vec![]; // opencode has kept nothing here: it is not started to say so
     }
     let mut asked = ASKED.lock().unwrap();
     let now = written();
-    if let Some(a) = asked.as_mut()
-        && (a.at.elapsed() < EVERY || (!now.is_empty() && a.written == now)) {
-            return a.all.clone();
-        }
+    if let Some(a) = asked.as_ref().filter(|a| a.will_do(&data, &now)) {
+        return a.all.clone();
+    }
+    // one program asks at a time: another asking now, what is known will do until it has
+    let lock = shared().with_extension("lock");
+    let _ = lock.parent().map(std::fs::create_dir_all);
+    let lock = std::fs::File::options().write(true).create(true).truncate(false).open(lock);
+    if let Ok(lock) = &lock && lock.try_lock().is_err() {
+        if let Some(a) = asked.as_ref() { return a.all.clone(); }
+        let _ = lock.lock();
+    }
+    let theirs = std::fs::read(shared()).ok().and_then(|b| serde_json::from_slice::<Asked>(&b).ok());
+    if let Some(a) = theirs.filter(|a| a.will_do(&data, &now)) {
+        return asked.insert(a).all.clone();
+    }
+    let at = now_ms();
+    let (all, whole) = ask_all();
+    let said = Asked { at, data, written: now, all };
+    if whole { let _ = save_cache(&shared(), &said); }
+    asked.insert(said).all.clone()
+}
+
+/// The list as opencode gives it, a page at a time, and whether it gave all of it.
+fn ask_all() -> (Vec<Session>, bool) {
     let mut all = Vec::new();
     let mut cursor = String::new();
     loop {
@@ -125,17 +185,15 @@ fn sessions() -> Vec<Session> {
         if !cursor.is_empty() {
             path += &format!("&cursor={}", escape(&cursor));
         }
-        let Some(page) = ask(&["api", "GET", &path]).and_then(|o| serde_json::from_str::<Value>(&o).ok()) else { break };
-        let Some(data) = page["data"].as_array() else { break };
+        let Some(page) = ask(&["api", "GET", &path]).and_then(|o| serde_json::from_str::<Value>(&o).ok()) else { return (all, false) };
+        let Some(data) = page["data"].as_array() else { return (all, false) };
         all.extend(data.iter().filter_map(Session::of));
         let next = page["cursor"]["next"].as_str().unwrap_or("");
         if data.len() < PAGE || next.is_empty() || next == cursor {
-            break;
+            return (all, true);
         }
         cursor = next.to_string();
     }
-    *asked = Some(Asked { at: Instant::now(), written: now, all: all.clone() });
-    all
 }
 
 /// A query value, each byte not plainly safe as %XX.
@@ -361,6 +419,20 @@ pub fn resume(c: &Conversation) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_does_while_opencode_is_as_it_was_or_it_is_young_enough() {
+        let (here, was, now) = (PathBuf::from("/o"), vec![("opencode.db".to_string(), 1, 1)], vec![("opencode.db".to_string(), 2, 1)]);
+        let old = Asked { at: now_ms() - 20_000, data: here.clone(), written: was.clone(), all: vec![] };
+        assert!(old.will_do(&here, &was) && !old.will_do(&here, &now));
+        assert!(!old.will_do(&PathBuf::from("/other"), &was), "another opencode's");
+        pace(Duration::from_secs(60));
+        assert!(old.will_do(&here, &now));
+        ask_again();
+        assert!(!old.will_do(&here, &now) && old.will_do(&here, &was));
+        assert!(Asked { at: now_ms() - 1000, ..old }.will_do(&here, &now), "never asked twice in a few seconds");
+        pace(Duration::ZERO);
+    }
 
     #[test]
     fn reads_an_export() {

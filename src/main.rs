@@ -769,8 +769,8 @@ struct App {
     jobs: Option<JobMenu>,
     /// where each thing a click can land on was drawn, as the screen was last drawn
     hits: std::cell::RefCell<Vec<(ratatui::layout::Rect, Hit)>>,
-    /// the panes beside mallee's in its tmux window, read at most every two seconds (the sidebar draws often)
-    host_panes: std::cell::RefCell<(Option<Instant>, Vec<(String, String)>)>,
+    /// the panes beside mallee's in its tmux window, read again once the focus or size changes (the sidebar draws often)
+    host_panes: std::cell::RefCell<(Option<(Instant, u64)>, Vec<(String, String)>)>,
     /// how wide the conversation is drawn: the terminal's width, at most view::READING
     reading: u16,
     /// the conversation as drawn, rebuilt only when something in it changes
@@ -2939,6 +2939,25 @@ impl App {
         }
     }
 
+    /// The terminal's word on whether anyone looks here.
+    fn attend(ev: &Term) {
+        use mallee::attention;
+        match ev {
+            Term::FocusLost => attention::looked(false),
+            Term::Resize(..) => attention::looked(attention::on()),
+            _ if !attention::on() => attention::looked(true),
+            _ => {}
+        }
+    }
+
+    /// opencode is started to be asked: every few seconds for a thread of its own shown or at work, seldom else.
+    fn pace(&self) {
+        let (s, on) = (&self.session, mallee::attention::on());
+        let shown = s.agent == "opencode" && !s.home() || s.tabs.iter().any(|t| t.agent == "opencode");
+        let every = if shown && (on || s.working() || s.tabs.iter().any(|t| t.state == "working")) { 3 } else if on { 60 } else { 300 };
+        mallee_threads::opencode::pace(Duration::from_secs(every));
+    }
+
     fn draft_path(&self) -> PathBuf {
         self.thread_path("terminal-drafts", &self.session.target().conversation)
     }
@@ -3963,7 +3982,10 @@ impl App {
     /// ponytail: tmux's only; Herdr's panes when mallee in Herdr misses them.
     fn host_panes(&self) -> Vec<(String, String)> {
         let mut kept = self.host_panes.borrow_mut();
-        if kept.0.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+        // a pane beside it opened or closed moves the focus or changes the size; what runs in one may
+        // change with neither
+        let turn = mallee::attention::turn();
+        if kept.0.is_some_and(|(t, at)| at == turn && (!mallee::attention::on() || t.elapsed() < Duration::from_secs(30))) {
             return kept.1.clone();
         }
         let me = std::env::var("TMUX_PANE").unwrap_or_default();
@@ -3984,7 +4006,7 @@ impl App {
                 })
                 .collect()
         };
-        *kept = (Some(Instant::now()), list.clone());
+        *kept = (Some((Instant::now(), turn)), list.clone());
         list
     }
 
@@ -5812,6 +5834,8 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
                ";", "set", "-g", "mouse", "on",
                ";", "set", "-gwq", "allow-passthrough", "on",
                ";", "set", "-s", "escape-time", "10",
+               // a mallee behind asks for less (attention.rs)
+               ";", "set", "-s", "focus-events", "on",
                ";", "set", "-s", "extended-keys", "on",
                // Crossterm reads Shift+Enter as CSI-u. Older tmux lacks this option.
                ";", "set", "-sq", "extended-keys-format", "csi-u",
@@ -6068,7 +6092,7 @@ fn run() -> Result<(), String> {
     let context_root = opened.root.clone();
     thread::spawn(move || loop {
         mallee::context::refresh(&context_root);
-        thread::sleep(Duration::from_secs(30));
+        mallee::attention::wait(Duration::from_secs(30), Duration::from_secs(300));
     });
     let (refresh_projects, refresh) = mpsc::channel();
     let (refresh_machines, refresh_ssh) = mpsc::sync_channel(1);
@@ -6080,19 +6104,28 @@ fn run() -> Result<(), String> {
         // this folder's project is put first among those mallee keeps, off the screen's way (it reads
         // git); the others are places to go
         let here = alone::opened(&config_file("projects"), &wroot);
+        let (mut list, mut listed, mut asked) = (vec![], None::<Instant>, false);
         loop {
             let others: Vec<String> = alone::projects(&config_file("projects")).into_iter().filter(|p| *p != here).collect();
             let _ = wtx.send(Msg::Place("projects".into(), serde_json::json!(others)));
             if local_watch.lock().unwrap().0 {
                 let _ = wtx.send(Msg::Place("inbox".into(), serde_json::json!(alone::inbox(&others))));
             }
-            let said = serde_json::to_value(alone::worktrees(&wroot)).unwrap_or_default();
+            // its agents each time; what git counts, less often while no one looks
+            let every = mallee::attention::every(Duration::from_secs(10), Duration::from_secs(60));
+            if asked || listed.is_none_or(|t| t.elapsed() >= every) {
+                (list, listed) = (alone::worktrees(&wroot), Some(Instant::now()));
+            } else {
+                alone::refresh_windows(&mut list);
+            }
+            let said = serde_json::to_value(&list).unwrap_or_default();
             if wtx.send(Msg::Place("worktrees".into(), said)).is_err() {
                 return;
             }
-            // ponytail: git a worktree every 10s (each program started costs, macOS checks each);
-            // git's own files watched if a count's lag matters
-            if let Err(mpsc::RecvTimeoutError::Disconnected) = refresh.recv_timeout(Duration::from_secs(10)) { return; }
+            asked = match refresh.recv_timeout(Duration::from_secs(10)) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                said => said.is_ok(),
+            };
         }
     });
     // every other machine's own stream (mallee connect there), each kept open and heard as it changes
@@ -6197,6 +6230,9 @@ fn run() -> Result<(), String> {
     result
 }
 
+/// How often an open review or file list is read again, looked at and not.
+const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(30));
+
 /// Lend this terminal to an editor, shell or Git client until it exits.
 fn foreground(terminal: &mut DefaultTerminal, root: &Path, mut command: Command) -> Result<(), String> {
     use ratatui::crossterm::{event, execute};
@@ -6204,7 +6240,9 @@ fn foreground(terminal: &mut DefaultTerminal, root: &Path, mut command: Command)
     let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableBracketedPaste, event::DisableFocusChange, event::PopKeyboardEnhancementFlags);
     ratatui::restore();
     if command.get_current_dir().is_none() { command.current_dir(root); }
+    mallee::attention::looked(false); // the focus is told to it, not here
     let result = command.status();
+    mallee::attention::looked(true);
     *terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableBracketedPaste, event::EnableFocusChange, event::PushKeyboardEnhancementFlags(event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
@@ -6276,7 +6314,15 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     if app.session.note.is_empty() && drafts::available(&app.draft_path()).is_ok_and(|paths| !paths.is_empty()) {
         app.session.note = app.keys.hint("ctrl-z d", "recover private draft");
     }
+    let mut looks = mallee::attention::looks();
     while !app.quit {
+        app.pace();
+        // someone looks again: what waited is read now
+        if looks != mallee::attention::looks() {
+            looks = mallee::attention::looks();
+            app.refreshed_at = Instant::now().checked_sub(REFRESH.1).unwrap_or(app.refreshed_at);
+            let _ = app.refresh_projects.send(());
+        }
         if let Some(start) = app.pending_projects.take() {
             match projects::browse(terminal, app.checkout(), start, &app.keys, app.host_socket.is_none().then(|| view::background(app.layout.background)).flatten()) {
                 Ok(Some((path, thread))) => {
@@ -6344,7 +6390,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // Changes can come from another terminal or editor even when the agent is idle.
         if let Some(r) = app.review.as_mut() {
             r.poll();
-            if app.refreshed_at.elapsed() >= Duration::from_secs(3) {
+            if app.refreshed_at.elapsed() >= mallee::attention::every(REFRESH.0, REFRESH.1) {
                 app.refreshed_at = Instant::now();
                 r.refresh();
             }
@@ -6558,6 +6604,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if let Term::Paste(text) = &mut ev && text.contains('\r') {
                 *text = text.replace("\r\n", "\n").replace('\r', "\n");
             }
+            App::attend(&ev);
             // back in sight, or another size: the terminal may have let go of the pictures; sent again
             if matches!(ev, Term::FocusGained | Term::Resize(..)) {
                 review::send_again();
