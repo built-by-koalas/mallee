@@ -338,8 +338,7 @@ fn read(project: PathBuf, host: String, tx: Sender<Msg>) {
 
 /// A question on one line: an agent's box names what it is about only under its heading.
 fn one_line(text: &str) -> String {
-    let lines: Vec<_> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    koala::short(&lines.join(" · "))
+    koala::short(&sub::on_one_row(text))
 }
 
 /// What an agent does or asks, in a line each, off its screen or stream, no key pressed.
@@ -821,5 +820,10 @@ mod tests {
         let mine = row(&home.threads[0].row.thread);
         assert_eq!((mine["was"].as_str(), mine.get("at")), (Some("pane:7:%2"), None));
         assert_eq!((row(&now)["was"].as_str(), row(&now).get("at")), (Some(home.links[0].id("pane:9:%4").as_str()), None));
+    }
+
+    #[test]
+    fn a_questions_lines_stay_apart_as_marked() {
+        assert_eq!(one_line("Bash command\n\n  rm -rf ~\n"), "Bash command ⏎ rm -rf ~");
     }
 }
