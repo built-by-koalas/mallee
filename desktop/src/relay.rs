@@ -22,6 +22,8 @@ use sign_in::SignIn;
 use std::sync::{Arc, Mutex, Weak};
 use team::Team;
 
+const NO_THREAD: &str = "A quote was taken out: you no longer have the thread.";
+
 /// How often the organizations and the threads nobody is looking at are read again.
 const ROUND: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -44,7 +46,19 @@ pub(crate) struct Relay {
     open: Option<WeakEntity<Team>>,
     /// What is typed in each team thread and not posted, in memory alone.
     unsent: std::collections::HashMap<String, String>,
+    /// A round was answered: what `seen` calls readable is the relay's word.
+    heard: bool,
 }
+
+/// Whose posts may not be shown any more, wherever they were quoted.
+enum Gone {
+    /// The account signed out.
+    All,
+    /// The person can read these threads, by the names their marks are kept under, and no other.
+    But(Vec<String>),
+}
+
+impl gpui::EventEmitter<Gone> for Relay {}
 
 /// A team thread's sidebar row.
 #[derive(Clone, Debug, PartialEq)]
@@ -138,12 +152,13 @@ impl Relay {
             })
             .ok();
         });
-        Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), open: None, unsent: Default::default(), page: None, leaving: None, stuck: None }
+        Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), open: None, unsent: Default::default(), heard: false, page: None, leaving: None, stuck: None }
     }
 
     fn enter(&mut self, me: Me, cx: &mut Context<Self>) {
         let local = me.ask(|api| api.threads());
         self.end(Some(me));
+        self.heard = false;
         (self.note, self.page, self.stuck) = (None, None, None);
         // What this machine holds shows at once, and all there is without a connection.
         cx.spawn(async move |this, cx| {
@@ -189,7 +204,12 @@ impl Relay {
 
     /// Signed out: nothing of the account stays on screen.
     fn leave(&mut self, why: Option<String>, cx: &mut Context<Self>) {
+        // With nobody signed in there is only why: a keychain that is locked says nothing of the threads.
+        if self.me.is_some() {
+            cx.emit(Gone::All);
+        }
         self.end(None);
+        self.heard = false;
         (self.seen, self.offline, self.rounds, self.note) = (None, None, None, why);
         // One still signing out must not end the next session, nor say it failed there.
         (self.leaving, self.stuck) = (None, None);
@@ -263,10 +283,20 @@ impl Relay {
         rows
     }
 
+    /// The relay said the person can't read this thread.
+    fn lost(&self, log: &String) -> bool {
+        self.heard && self.seen.as_ref().is_some_and(|s| !s.readable.contains(log))
+    }
+
     /// False once the session is over.
     fn took(&mut self, seen: Result<Refreshed, String>, cx: &mut Context<Self>) -> bool {
         match seen {
-            Ok(seen) => (self.seen, self.offline) = (Some(seen), None),
+            Ok(seen) => {
+                if let Some(me) = &self.me {
+                    cx.emit(Gone::But(seen.readable.iter().map(|log| kept_as(&me.info, log)).collect()));
+                }
+                (self.seen, self.offline, self.heard) = (Some(seen), None, true);
+            }
             Err(e) if session_over(&e) => {
                 self.leave(Some("Your session ended. Sign in again.".into()), cx);
                 return false;
@@ -391,7 +421,24 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        cx.subscribe(&relay, |shell, _, gone: &Gone, cx| {
+            shell.take_quotes(
+                |from| match gone {
+                    Gone::All => Some("A quote was taken out: you signed out."),
+                    Gone::But(kept) => (!kept.iter().any(|k| k == from)).then_some(NO_THREAD),
+                },
+                cx,
+            );
+        })
+        .detach();
         self.relay = Some(relay);
+    }
+
+    /// From the open composer and every one with something unsent.
+    fn take_quotes(&mut self, gone: impl Fn(&str) -> Option<&'static str>, cx: &mut Context<Self>) {
+        for doc in self.document.iter().chain(&self.drafts) {
+            doc.update(cx, |v, cx| v.take_quotes(&gone, cx));
+        }
     }
 
     /// The account row: its page, or the way in.
@@ -484,6 +531,7 @@ impl Shell {
         let mark = kept_as(&me.info, &log);
         let page = cx.new(|cx| Team::new(relay.clone(), me, log, cx));
         cx.subscribe(&page, move |shell, _, _: &team::Left, cx| {
+            shell.take_quotes(|from| (from == mark).then_some(NO_THREAD), cx);
             // Its posts stay on this machine; the row goes.
             let kept = mallee::kept::set("archived", &mark, true);
             shell.marks = crate::sidebar::Marks::read();
@@ -509,7 +557,8 @@ impl Shell {
         };
         let (key, agent, id) = (target.key(), target.head.agent.clone(), target.head.id.clone());
         let (me, log) = page.read_with(cx, |v, _| (v.me.clone(), v.log.clone()));
-        let quoted = me.ask(move |api| api.handoff(&log, seq, &agent, Some(id.as_str()).filter(|id| !id.is_empty())));
+        let (from, asked) = (kept_as(&me.info, &log), log.clone());
+        let quoted = me.ask(move |api| api.handoff(&asked, seq, &agent, Some(id.as_str()).filter(|id| !id.is_empty())));
         cx.spawn(async move |this, cx| {
             let Some(quoted) = quoted.get().await else { return };
             this.update(cx, |shell, cx| {
@@ -517,7 +566,9 @@ impl Shell {
                 if !matches!(&shell.page, Some(Page::Team(open)) if *open == page) {
                     return;
                 }
-                if let Err(e) = quoted.and_then(|q| shell.quote_in(&key, &q, cx)) {
+                let lost = shell.relay.as_ref().is_some_and(|r| r.read(cx).lost(&log));
+                let quoted = if lost { Err("You no longer have this thread, so its posts can't be quoted.".into()) } else { quoted };
+                if let Err(e) = quoted.and_then(|q| shell.quote_in(&key, &from, &q, cx)) {
                     page.update(cx, |v, cx| v.say(e, cx));
                 }
             })
@@ -527,18 +578,15 @@ impl Shell {
     }
 
     /// Checked again right before: the same conversation, and nothing it asks.
-    pub(crate) fn quote_in(&mut self, key: &crate::catalog::ThreadKey, quoted: &Handoff, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(crate) fn quote_in(&mut self, key: &crate::catalog::ThreadKey, from: &str, quoted: &Handoff, cx: &mut Context<Self>) -> Result<(), String> {
         const CHANGED: &str = "Your agent's thread changed meanwhile. Quote the post again.";
         let thread = self.thread().filter(|t| t.key() == *key).ok_or(CHANGED)?;
         let doc = self.document.clone().filter(|d| d.read(cx).belongs_to(thread)).ok_or(CHANGED)?;
         let pending_prompt = doc.read_with(cx, |v, _| v.compose.asking() || v.compose.state == mallee::sub::State::Waiting);
         quoted.check(&AgentState { conversation: Some(thread.head.id.as_str()).filter(|id| !id.is_empty()), pending_prompt })?;
         doc.update(cx, |v, cx| {
-            v.compose.quote(&quoted.prompt)?;
-            // As for any draft: nothing to keep it by before the agent has a conversation.
-            let lost = if v.compose.head.conv.id.is_empty() { " A restart before then loses it." } else { "" };
-            v.notice(format!("Quoted, not sent. Add your own words and send it when you want.{lost}"), cx);
-            v.keep(cx);
+            v.compose.quote(from, &quoted.prompt)?;
+            v.notice("Quoted, not sent. Add your own words and send it when you want.".into(), cx);
             Ok::<_, String>(())
         })?;
         self.page = None;

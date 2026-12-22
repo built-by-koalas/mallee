@@ -128,6 +128,15 @@ impl Input {
         (self.buf.at, self.anchor, self.marked) = (range.start, range.start, None);
     }
 
+    /// Bytes taken out, the caret staying where it is in the rest.
+    pub(super) fn cut(&mut self, range: Range<usize>) {
+        let at = |byte: usize| self.buf.text[..byte].chars().count();
+        let (from, to) = (at(range.start), at(range.end));
+        let place = |at: usize| if at >= to { at - (to - from) } else { at.min(from) };
+        (self.buf.at, self.anchor, self.marked) = (place(self.buf.at), place(self.anchor), None);
+        self.buf.text.replace_range(range, "");
+    }
+
     fn at_point(&self, pos: Point<Pixels>) -> Option<usize> {
         let byte = self.layout.borrow().as_ref()?.index_for_position(pos).unwrap_or_else(|i| i);
         if self.masked {
