@@ -228,7 +228,7 @@ fn a_mallee_with_something_on_its_way_does_not_end() {
         assert!(ends(|_| {}));
         assert!(!ends(|a| a.question.sending = true), "an answer");
         assert!(!ends(|a| { a.sending_choice.insert("shop".into()); }), "an answer from the Inbox");
-        assert!(!ends(|a| a.queued.push(("shop".into(), "hi".into()))), "a message queued for another worktree");
+        assert!(!ends(|a| a.queued.push(super::Queued { target: "shop".into(), words: "hi".into(), telling: super::Telling::Look })), "a message queued for another worktree");
         assert!(!ends(|a| a.later = Some(Box::new(|_: &mut App| {}))), "what comes after this frame");
         assert!(!ends(|a| a.new_wt.busy = true), "a worktree being made");
         assert!(!ends(|a| a.auto.push("shop".into())), "answers given for you");
