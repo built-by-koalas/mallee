@@ -6,6 +6,6 @@ def tab_settings():
     s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty")
     s.wait("Both tests pass")
     s.keys("C-z", ",")
-    s.wait("Standalone tabs")
+    s.wait("Tab state sign")
     s.shot("tab-settings")
     return s

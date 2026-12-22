@@ -4487,13 +4487,13 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
         put(frame, x, first, list_w, Line::styled("No matching settings", HOME_META));
     }
     let desc_of = |label: &str| match label {
-        "Standalone tabs" => Some("top, bottom or hidden"),
-        "State sign" => Some("◆ waits for you  ● works  ✓ done  ✕ failed"),
-        "Agent name" => Some("the agent's name after the title"),
+        "Tabs" => Some("top, bottom or hidden"),
+        "Tab state sign" => Some("◆ waits for you  ● works  ✓ done  ✕ failed"),
+        "Tab agent name" => Some("the agent's name after the title"),
         "Tab number" => Some("its number, for ⌃Q 1–9"),
-        "Project name" => Some("the project, before the title"),
-        "Machine name" => Some("⌂ and its name: always, only if another, off"),
-        "Title width" => Some("longest title: 10–40, 0 for all of it"),
+        "Tab project name" => Some("the project, before the title"),
+        "Tab machine name" => Some("⌂ and its name: always, only if another, off"),
+        "Tab title width" => Some("longest title: 10–40, 0 for all of it"),
         "+ New tab button" => Some("+ New tab at the right end"),
         _ => None,
     };
@@ -4505,12 +4505,12 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
             "true" => "on", "false" => "off",
             "0" if matches!(row.label.as_str(), "Sidebar width" | "Maximum rows") => "auto",
             "0" if row.label == "Thread width" => "full",
-            "0" if row.label == "Title width" => "all",
-            "another" if row.label == "Machine name" => "only if another",
+            "0" if row.label == "Tab title width" => "all",
+            "another" if row.label == "Tab machine name" => "only if another",
             "" => "default", v => v,
         };
         let selected = edit.selected == i;
-        let text = if selected { HOME_TEXT.bold() } else if value == "off" { HOME_META } else { HOME_TEXT };
+        let text = if selected { HOME_TEXT.bold() } else { HOME_TEXT };
         let value = if searching { String::new() }
             else if selected { format!("‹ {value} ›") } else { format!("  {value}  ") };
         let size = (shown(&value) as u16).min(list_w.saturating_sub(4));
@@ -4555,7 +4555,8 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
         let mut bar = format!(" {} ×  {}", sample_tab("Fix empty search", "claude", "✓", "1", None), sample_tab("Add docs", "codex", "◆", "2", Some("box")));
         if l.tabs_new_button { bar.push_str("  + ▾"); }
         let bar_line = cut(&bar, cw.saturating_sub(4) as usize);
-        let preview_h = 10.min(bottom.saturating_sub(first));
+        // the keys' row right above `bottom` is as wide as the page: the boxes end before it
+        let preview_h = 10.min(bottom.saturating_sub(first + 1));
         let prect = Rect::new(cx, first, cw, preview_h);
         frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(home_key()).title(" Live preview "), prect);
         let px = prect.x + 2;
@@ -4586,7 +4587,7 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
             }
         }
         let ay = prect.bottom() + 1;
-        let ah = bottom.saturating_sub(ay);
+        let ah = bottom.saturating_sub(ay + 1);
         if ah >= 8 {
             let arect = Rect::new(cx, ay, cw, ah);
             frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(branch()).title(" Adding and moving "), arect);
