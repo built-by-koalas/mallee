@@ -170,7 +170,12 @@ pub fn checkout_file(root: &std::path::Path, path: &str) -> Result<Vec<Row>, Str
 
 /// Include uncommitted edits on top of this checkout's changes, relative to its own stack parent if any.
 pub fn checkout_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
-    diff_since(root, path, false)
+    diff_since(root, path, Span::All)
+}
+
+/// Only what the branch committed, as `checkout_changes` counts it: HEAD against its base.
+pub fn committed_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, String> {
+    diff_since(root, path, Span::Committed)
 }
 
 /// Only the uncommitted edits: the working tree against HEAD.
@@ -180,11 +185,19 @@ pub fn uncommitted_diff(root: &std::path::Path, path: &str) -> Result<Vec<Row>, 
         let added = |r: Row| if r.new.is_some() { Row { kind: "add".into(), old: None, ..r } } else { r };
         return Ok(checkout_file(root, path)?.into_iter().map(added).collect());
     }
-    diff_since(root, path, true)
+    diff_since(root, path, Span::Uncommitted)
 }
 
-fn diff_since(root: &std::path::Path, path: &str, head: bool) -> Result<Vec<Row>, String> {
-    if let Some(notice) = too_large(&root.join(path)) {
+/// Which of a checkout's changes a diff shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Span {
+    All,
+    Committed,
+    Uncommitted,
+}
+
+fn diff_since(root: &std::path::Path, path: &str, span: Span) -> Result<Vec<Row>, String> {
+    if span != Span::Committed && let Some(notice) = too_large(&root.join(path)) {
         return Ok(vec![notice]);
     }
     let tree = mallee_branches::Repo::open(root)?.here(root)?;
@@ -192,14 +205,18 @@ fn diff_since(root: &std::path::Path, path: &str, head: bool) -> Result<Vec<Row>
     let full = root.canonicalize().map_err(|e| e.to_string())?.join(path);
     let path = full.strip_prefix(&tree.path).ok().and_then(|p| p.to_str()).ok_or(format!("{path} is outside this worktree"))?;
     // As checkout_status: the main checkout has no branch diff, only its uncommitted edits.
-    let base = if head || tree.main || tree.base.is_empty() { "HEAD" } else { &tree.base };
+    let base = if span == Span::Uncommitted || tree.main || tree.base.is_empty() { "HEAD" } else { &tree.base };
     // A deleted file, or one that was large before, is measured as it was in git.
     // ponytail: sized at the base branch's tip, not the merge base; close enough for a guard.
-    let was = std::process::Command::new("git").arg("-C").arg(&tree.path).args(["cat-file", "-s", &format!("{base}:{path}")]).output();
-    if let Some(len) = was.ok().and_then(|o| String::from_utf8(o.stdout).ok()?.trim().parse::<u64>().ok()).filter(|&len| len > LARGEST) {
+    let size = |at: &str| {
+        let out = std::process::Command::new("git").arg("-C").arg(&tree.path).args(["cat-file", "-s", &format!("{at}:{path}")]).output();
+        String::from_utf8(out.ok()?.stdout).ok()?.trim().parse::<u64>().ok()
+    };
+    let committed = (span == Span::Committed).then(|| size("HEAD")).flatten();
+    if let Some(len) = size(base).max(committed).filter(|&len| len > LARGEST) {
         return Ok(vec![Row::notice(&format!("too large to show: {:.1} MB", len as f64 / (1 << 20) as f64))]);
     }
-    mallee_review::Reviews::at(&tree.path).checkout_diff(base, path).map_err(|e| e.to_string())
+    mallee_review::Reviews::at(&tree.path).checkout_diff(base, path, span == Span::Committed).map_err(|e| e.to_string())
 }
 
 /// `panes` reads mallee's agent windows too, which opens a tmux watcher.
@@ -1229,11 +1246,15 @@ mod tests {
         let edits = uncommitted_diff(root, path).unwrap();
         assert_eq!(edits.iter().filter(|r| r.kind != "context").map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(),
             [("add", "local")], "only what is not committed");
+        let committed = committed_diff(root, path).unwrap();
+        assert_eq!(committed.iter().map(|r| (r.kind.as_str(), r.text.as_str())).collect::<Vec<_>>(),
+            [("del", "old"), ("add", "committed")], "only what the branch committed");
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/b.rs"), "new\n").unwrap();
         assert_eq!(checkout_diff(&root.join("sub"), "b.rs").unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["new"]);
         std::fs::remove_file(root.join(path)).unwrap();
         assert_eq!(checkout_diff(root, path).unwrap(), diff[..1]);
+        assert_eq!(committed_diff(root, path).unwrap(), committed, "deleting it since is not committed");
         assert!(!main.join(".git/mallee-review").exists());
     }
 
