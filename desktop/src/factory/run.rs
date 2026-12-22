@@ -201,6 +201,9 @@ impl RunView {
             return;
         }
         let Some((ask, n, option)) = self.choice() else { return self.say("Choose an option first.".into(), cx) };
+        if option.pick == factory::Pick::Approve && matches!(self.plan, Some((_, _, None))) {
+            return self.say("Its words are still being read. Send it once they show.".into(), cx);
+        }
         let reason = if option.needs_reason { self.reason.read(cx).text().to_owned() } else { String::new() };
         if option.needs_reason && reason.is_empty() {
             return self.say("Say why first: it goes with your answer.".into(), cx);
@@ -797,6 +800,10 @@ impl RunView {
 
     pub fn reason(&self, cx: &gpui::App) -> String {
         self.reason.read(cx).text().to_owned()
+    }
+
+    pub fn still_reading(&mut self) {
+        self.plan.as_mut().expect("a plan").2 = None;
     }
 
     pub fn plan_words(&self) -> Option<Result<String, String>> {

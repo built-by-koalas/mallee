@@ -761,6 +761,13 @@ fn a_plan_is_approved_with_its_words_on_the_page() {
     assert_eq!(words(&view, cx), Some(Ok("## Scope\n\nSaves each draft.\n\n- A keeps its own".into())));
     let (plan, option) = (cx.debug_bounds("run-plan").unwrap(), cx.debug_bounds("run-option-1").unwrap());
     assert!(plan.bottom() <= option.top(), "read before it is answered");
+    // Not before they show.
+    page(&view, cx).update_in(cx, |v, window, cx| {
+        v.still_reading();
+        v.pick(0, window, cx);
+        v.send(cx);
+        assert_eq!(v.note_words(), "Its words are still being read. Send it once they show.");
+    });
     // The version asked about: not the newest, nor the one the step last left.
     run.ask = Some(asks("Plan v1"));
     took(&view, &mut run, cx);
