@@ -4429,6 +4429,7 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
     use crate::tui::{Page, PAGES};
     app.hits.borrow_mut().clear();
     let area = frame.area();
+    let searching = edit.search.is_some();
     let window_cards = !searching && edit.page == Page::Window && area.width >= 96 && area.height >= 20;
     let (w, h) = (area.width.min(if window_cards { 110 } else { 86 }), area.height.min(if window_cards { 28 } else { 26 }));
     let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
@@ -4439,7 +4440,6 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
         return;
     }
     let active = home_key().bold();
-    let searching = edit.search.is_some();
     let keys = &app.keys.layout;
     let title = if app.layout == edit.saved { " Layout " } else { " Layout · preview " };
     frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(branch())
