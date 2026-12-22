@@ -677,16 +677,24 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
     if asks.numbered {
         // claude takes the number as the answer; codex moves its cursor there and waits for Enter
         keys(&[&n.to_string()])?;
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        return match by(agent, &read()) {
-            // ponytail: if grok's number neither answers nor fills its button, its choices should not be offered at all: to be
-            // seen with the real grok
-            Some(now) if still(&now, &asks) && asks.selected == 0 && now.selected != n => {
-                Err("That choice isn't seen as marked. Finish this in Terminal.".into())
-            }
-            Some(now) if still(&now, &asks) && !cut(agent, &now) => keys(&["Enter"]),
-            _ => Ok(()),
-        };
+        let mut looks = 0;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            looks += 1;
+            return match by(agent, &read()) {
+                // claude, slow to take its box away: an Enter now would be the next question's. Only a mark the number moved wants one
+                Some(now) if still(&now, &asks) && agent == "claude" && (asks.selected == n || now.selected != n) => Ok(()),
+                // drawn late, or the number was lost: Enter would take what is marked instead
+                // ponytail: if grok's number neither answers nor fills its button, its choices should not be offered at all: to be
+                // seen with the real grok
+                Some(now) if still(&now, &asks) && now.selected != n => {
+                    if looks < 6 { continue; }
+                    Err("That choice isn't seen as marked. Finish this in Terminal.".into())
+                }
+                Some(now) if still(&now, &asks) && !cut(agent, &now) => keys(&["Enter"]),
+                _ => Ok(()),
+            };
+        }
     }
     // each option has a key of its own; one that only moves to it (of grok's approval) is taken with Enter, seen there.
     // Elsewhere Enter has a meaning of its own: at grok's trust of a folder it is a yes
@@ -1487,6 +1495,37 @@ mod tests {
         })
         .unwrap();
         assert_eq!(*pressed.borrow(), ["2"]);
+    }
+
+    #[test]
+    fn enter_after_a_number_only_where_its_mark_is_seen() {
+        // (the agent, the choice, after how many looks its mark stands there if ever; what goes)
+        let never = usize::MAX;
+        for (agent, n, late, sent) in [
+            // claude slow to take its box away, on the choice marked already and on another
+            ("claude", 1, never, vec!["1"]), ("claude", 2, never, vec!["2"]),
+            // its number only moved the mark
+            ("claude", 2, 0, vec!["2", "Enter"]),
+            ("codex", 1, never, vec!["1", "Enter"]), ("codex", 2, 0, vec!["2", "Enter"]), ("codex", 2, 3, vec!["2", "Enter"]),
+            // the number lost: the yes marked is not taken for the no
+            ("codex", 2, never, vec!["2"]),
+        ] {
+            let (pressed, looks) = (std::cell::RefCell::new(vec![]), std::cell::Cell::new(0));
+            let screen = |at: u64| {
+                let mark = |i: u64| if at == i { if agent == "codex" { "›" } else { "❯" } } else { " " };
+                if agent == "codex" {
+                    format!("  Would you like to run the following command?\n\n  $ ls build\n\n{} 1. Yes, proceed (y)\n{} 2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n", mark(1), mark(2))
+                } else {
+                    format!("{}\n Bash command\n\n   ls build\n\n Do you want to proceed?\n {} 1. Yes\n {} 2. No\n\n Esc to cancel\n", "─".repeat(80), mark(1), mark(2))
+                }
+            };
+            let said = answer(agent, n, || {
+                if !pressed.borrow().is_empty() { looks.set(looks.get() + 1); }
+                screen(if looks.get() > late { n } else { 1 })
+            }, |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) });
+            assert_eq!(pressed.into_inner(), sent, "{agent} {n} {late}");
+            assert_eq!(said.is_err(), agent == "codex" && sent.len() == 1, "{agent} {n} {late}: {said:?}");
+        }
     }
 
     #[test]
