@@ -68,16 +68,21 @@ fn unframed<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
 /// What the box above its options says, from the edge it is drawn under or codex's or agy's own heading, else nothing:
 /// above that is the conversation, where a timer can run on while the same question stands. An edge starts at the
 /// window's own: a line like it further in is the command's.
-fn body(above: &[&str]) -> String {
+fn body(above: &[&str], options: &[String]) -> String {
     let edge = above.iter().rposition(|l| l.starts_with("────") || l.starts_with("▔▔▔▔"));
     let panel = &above[edge.map_or(0, |i| i + 1)..];
     // the first of them: a command can hold the same words, and what is said before it is only more to compare
-    let heading = panel.iter().position(|l| HEADINGS.iter().any(|h| l.trim_matches(FRAME).starts_with(h)));
+    // only in their own boxes: in claude's such a line is the command's, and all above it would be lost
+    let heading = panel.iter().position(|l| codex_or_agy(options) && HEADINGS.iter().any(|h| l.trim_matches(FRAME).starts_with(h)));
     match (heading, edge) {
         (Some(i), _) => unframed(panel[i..].iter().copied()),
         (None, Some(_)) => unframed(panel.iter().copied()),
         (None, None) => String::new(),
     }
+}
+
+fn codex_or_agy(options: &[String]) -> bool {
+    options.iter().any(|o| ["Yes, proceed", "Yes, run command", "No, and tell Codex"].iter().any(|w| o.starts_with(w)))
 }
 
 const HEADINGS: [&str; 3] = ["Would you like to ", "Requesting permission for:", "Do you want to approve "];
@@ -90,8 +95,7 @@ pub fn unread(a: &Asks) -> bool {
     if a.drawn.is_empty() && a.text == GROK_UNREAD { return true; }
     let first = a.options.first().map_or("", String::as_str);
     let one = a.numbered && a.ticked.is_empty() && a.tabs.is_empty();
-    let codex_or_agy = a.options.iter().any(|o| ["Yes, proceed", "Yes, run command", "No, and tell Codex"].iter().any(|w| o.starts_with(w)));
-    if one && codex_or_agy && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
+    if one && codex_or_agy(&a.options) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
     // claude's: to proceed, to make this edit, to create or overwrite this file
     if one && a.drawn.is_empty() { return first.starts_with("Yes") && a.text.lines().last().is_some_and(|l| l.trim_start().starts_with("Do you want to ")); }
     let command = ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
@@ -395,7 +399,7 @@ pub fn on(screen: &str) -> Option<Asks> {
         s.starts_with("Ask  ") && s.ends_with("Submit") || review && s.starts_with('←') && s.contains("Submit")
     });
     // one of several asked together, or with boxes to tick, marks its answers up there as they are given
-    if bar.is_none() && asks.ticked.is_empty() && tabs(screen).is_empty() { asks.drawn = body(above); }
+    if bar.is_none() && asks.ticked.is_empty() && tabs(screen).is_empty() { asks.drawn = body(above, &asks.options); }
     asks.text = if let Some(i) = bar {
         let lines = panel[i + 1..].iter().map(|s| s.trim()).filter(|s| !s.is_empty());
         lines.collect::<Vec<_>>().join(if review { "\n" } else { " " })
@@ -977,6 +981,16 @@ mod tests {
         }
         for (a, b) in [("rm -rf /tmp/a", "rm -rf / tmp/a"), ("cat a |\n  sh", "cat a\n  sh")] {
             for (a, b) in approvals(a).iter().zip(&approvals(b)) { assert_ne!(on(a), on(b), "{a}"); }
+        }
+    }
+
+    #[test]
+    fn codexs_words_in_claudes_command_hide_nothing_above_them() {
+        for line in HEADINGS {
+            let asked = |command: &str| on(&format!("{}\n Bash command\n\n   {command}\n   {line}go on\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", "─".repeat(80))).unwrap();
+            let (one, other) = (asked("ls build"), asked("rm -rf build"));
+            assert!(other.text.contains("rm -rf build") && other.drawn.contains("rm -rf build"), "{other:?}");
+            assert!(one.text != other.text && one.drawn != other.drawn && !still(&one, &other));
         }
     }
 
