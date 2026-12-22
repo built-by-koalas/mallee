@@ -11,7 +11,7 @@ pub struct Queued {
     /// its file, named as sent from before it is said until it is known that it was not
     pub(super) kept: Option<drafts::Draft>,
     /// the conversation it was written for, "" where that was not known: then it never goes by itself
-    to: String,
+    pub(super) to: String,
     /// when it was queued: they go in that order
     since: u128,
 }
@@ -116,20 +116,33 @@ impl App {
     }
 
     /// What was read of the agents here is old where nobody reads their screens: neither shown, nor waited for.
-    fn drop_old_details(&mut self) {
-        if !(self.dash || self.session.home() || !self.queued.is_empty()) { self.details.retain(|key, _| !key.starts_with("local:")); }
+    pub(super) fn drop_old_details(&mut self) {
+        if !self.reads_agents() { self.details.retain(|key, _| !key.starts_with("local:")); }
     }
 
     /// Once, as the worktrees are known: what waited when Mallee ended waits again.
     pub(super) fn next_back(&mut self) {
         self.next_read = true;
         let scope = self.next_scope();
-        for path in drafts::available(&scope).unwrap_or_default() {
-            if let Ok((file, kept)) = drafts::read(&scope, &path)
-                && let Some(q) = Queued::read(file, drafts::kind(&path) == drafts::Kept::Sent, &kept.text) { self.queued.push(q); }
+        let mut unread = None;
+        let files = drafts::available(&scope).unwrap_or_else(|e| { unread = Some(e.to_string()); vec![] });
+        for path in files {
+            match drafts::read(&scope, &path) {
+                Ok((file, kept)) => match Queued::read(file, drafts::kind(&path) == drafts::Kept::Sent, &kept.text) {
+                    Some(q) => self.queued.push(q),
+                    None => unread = Some(path.display().to_string()),
+                },
+                // (another window took it just now)
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound) => {}
+                Err(e) => unread = Some(format!("{}: {e}", path.display())),
+            }
         }
         self.queued.sort_by_key(|q| q.since);
         if let Some(i) = self.queued.iter().position(|q| q.telling == Telling::Look) { self.hold_back(i, "may have been told already"); }
+        if let Some(why) = unread {
+            self.session.note = format!("A message that waits for another agent can't be read, and was not sent · {why}");
+            self.session.dirty = true;
+        }
         self.sync_watch();
     }
 

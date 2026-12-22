@@ -206,7 +206,7 @@ fn with_tabs(lab: &Lab) -> String {
     lab.tmux(&agents, &["send-keys", "-t", &shell, "echo said-$((40+2))", "Enter"]);
     lab.sees("said-42");
     lab.keys(&["C-\\"]); // out of its own screen
-    lab.sees("fix it · claude");
+    lab.sees("fix it claude");
     lab.settles("");
     lab.keys(&["C-q", "g"]);
     lab.sees("sow them in rows");
@@ -293,6 +293,50 @@ fn a_thread_whose_agent_ended_has_one_row_when_it_goes_on() {
         let ended = lab.tmux(&agents, &["list-panes", "-a", "-F", "#{@mallee_agent} #{pane_dead}"]).lines().filter(|l| *l == "claude 1").count();
         assert_eq!((ended, rows().len()), (n + 1, 1), "{:?}", rows());
     }
+}
+
+/// The agent a tab prepared is no other tab's once that tab is closed: neither one's open on its home, nor a new one's.
+#[test]
+fn a_home_keeps_its_agent_when_another_tab_is_closed() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    // all six are here, so agy is the fifth in the menu
+    for agent in ["pi", "opencode", "grok"] { lab.program(agent, "#!/bin/sh\nexit 1\n"); }
+    for agent in ["codex", "agy"] {
+        lab.program(agent, &format!("#!/bin/sh\nprintf '? for shortcuts\\n› '\nwhile read -r said; do printf '%s\\n' \"$said\" >> \"$HOME/{agent}-was-told\"; done\n"));
+    }
+    std::fs::write(lab.root.join("home/config/mallee/last"), "codex\n\n").unwrap();
+    let host = lab.open("--here");
+    lab.sees("What should codex work on?");
+    lab.keys(&["C-q", "c"]);
+    lab.sees("New thread with");
+    lab.keys(&["5"]);
+    lab.sees("What should agy work on?");
+    let agents = lab.root.join("agents");
+    let prepared = || lab.tmux(&agents, &["list-panes", "-a", "-F", "#{@mallee_agent} #{@mallee_starting} #{pane_dead}"]).lines().any(|l| l == "agy  0");
+    until("the agent it prepares", || prepared().then_some(()));
+    // the × on its tab, then y
+    let (row, column) = until("the ×", || lab.screen().lines().enumerate().filter(|(_, l)| l.contains("+ New tab"))
+        .find_map(|(i, l)| Some((i + 1, l.split_once('×')?.0.chars().count() + 1))));
+    for end in ["M", "m"] { lab.keys(&["-l", &format!("\x1b[<0;{column};{row}{end}")]); }
+    lab.sees("Close this tab?");
+    lab.keys(&["y"]);
+    lab.sees("What should codex work on?");
+    // the first tab became agy's within a second or so
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(prepared(), "it ended with its tab: this shows nothing");
+    lab.sees("What should codex work on?");
+    // nor does a new one's home begin with it
+    lab.tmux(&host, &["new-window", "-c", lab.root.join("shop").to_str().unwrap(), &format!("{} --here", env!("CARGO_BIN_EXE_mallee"))]);
+    until("a second tab", || (lab.tmux(&host, &["list-windows"]).lines().count() == 2).then_some(()));
+    lab.settles("");
+    lab.sees("What should codex work on?");
+    lab.tmux(&host, &["kill-window"]);
+    lab.settles("");
+    lab.keys(&["meant for the first tab", "Enter"]);
+    let told = |agent: &str| std::fs::read_to_string(lab.root.join(format!("home/{agent}-was-told"))).unwrap_or_default();
+    until("the line at codex", || { LAST.set(lab.screen()); (told("codex") == "meant for the first tab\n").then_some(()) });
+    assert_eq!(told("agy"), "", "another tab's agent was told");
 }
 
 const TAKE_UP: &str = "claude --here --thread a1b2c3d4-0000-4000-8000-000000000001";
@@ -598,7 +642,7 @@ fn two_threads(lab: &Lab, first: impl FnOnce()) -> PathBuf {
     lab.settles("");
     first();
     pick(lab, "second bed");
-    lab.sees("second bed · claude");
+    lab.sees("second bed claude");
     lab.settles("");
     host
 }
@@ -718,10 +762,10 @@ fn words_typed_while_another_thread_is_asked_for_stay_where_they_were_typed() {
     lab.ends(&host);
     lab.keys(&[" and the rest"]);
     lab.sees("half a line and the rest");
-    lab.sees("fix it · claude");
+    lab.sees("fix it claude");
     lab.settles("");
     pick(&lab, "second bed");
-    lab.sees("second bed · claude");
+    lab.sees("second bed claude");
     lab.settles("");
     assert!(!lab.screen().contains("half a line"), "{}", lab.screen());
 }
@@ -1008,7 +1052,7 @@ fn a_session_with_the_name_of_a_shell_is_left_alone() {
     lab.close();
     lab.open(TAKE_UP);
     lab.ends(&host);
-    lab.sees("fix it · claude");
+    lab.sees("fix it claude");
     assert!(lab.tmux(&agents, &["list-sessions", "-F", "#{session_name}"]).lines().any(|l| l == next), "it was ended");
 }
 

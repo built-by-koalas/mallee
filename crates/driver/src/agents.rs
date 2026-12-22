@@ -209,8 +209,10 @@ fn listed(found: impl Fn(&str) -> Result<bool, String> + Sync, models: impl Fn(&
 /// it ("neon" is agy's gemini-4-neon-…); a name in none of them goes as it is where the agent takes
 /// ids not listed here (claude, codex, pi), and is refused where its list is the agent's own.
 pub fn resolve_model(agent: &str, name: &str) -> Result<String, String> {
+    // (none named: the agent isn't run for its list, which can take long, or never come)
+    if name.is_empty() { return Ok(String::new()); }
     let list = models_for(agent);
-    if name.is_empty() || list.iter().any(|m| m.id == name) {
+    if list.iter().any(|m| m.id == name) {
         return Ok(name.to_string());
     }
     let n = name.to_lowercase();

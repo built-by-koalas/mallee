@@ -122,6 +122,9 @@ pub struct Usage {
     pub cache_read: u64,
     pub cache_write: u64,
     pub cost: f64,
+    /// how many tokens the model can hold, where the agent says it itself (codex); 0 where it doesn't
+    #[serde(skip_serializing_if = "is_zero")]
+    pub window: u64,
 }
 
 /// Seconds since 1970 of an RFC 3339 time, as mallee writes them

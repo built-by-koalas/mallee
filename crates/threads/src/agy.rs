@@ -313,8 +313,9 @@ pub fn pending(id: &str) -> Option<Conversation> {
 
 /// The call a conversation waits on, and its place in it: the only one of the last step written, with no word
 /// of what became of it. Its calls are never given an end, so only what comes after one tells that it is over;
-/// of several in one step nothing tells which is asked about, and two can be the same command.
-pub fn waiting(id: &str) -> Option<(String, Turn)> {
+/// of several in one step nothing tells which is asked about, and two can be the same command. With it what it is about
+/// besides a command: the paths it names, or its questions.
+pub fn waiting(id: &str) -> Option<(String, Turn, Vec<String>)> {
     use std::io::{Read, Seek, SeekFrom};
     const END: u64 = 1 << 20;
     let mut file = std::fs::File::open(transcript(id)?).ok()?;
@@ -322,10 +323,10 @@ pub fn waiting(id: &str) -> Option<(String, Turn)> {
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut end = Vec::new();
     file.take(END).read_to_end(&mut end).ok()?;
-    last_call(&String::from_utf8_lossy(&end)).map(|(at, turn)| (format!("{id}:{at}"), turn))
+    last_call(&String::from_utf8_lossy(&end)).map(|(at, turn, about)| (format!("{id}:{at}"), turn, about))
 }
 
-fn last_call(end: &str) -> Option<(String, Turn)> {
+fn last_call(end: &str) -> Option<(String, Turn, Vec<String>)> {
     for l in end.lines().rev().filter(|l| !l.trim().is_empty()) {
         // half written, or cut by where the reading began: nothing is known of it
         let s: Value = serde_json::from_str(l).ok()?;
@@ -333,7 +334,7 @@ fn last_call(end: &str) -> Option<(String, Turn)> {
             (Some("PLANNER_RESPONSE"), _) => {
                 let step = s["step_index"].as_u64().filter(|n| *n > 0)?;
                 let [one] = s["tool_calls"].as_array()?.as_slice() else { return None };
-                return Some((step.to_string(), call(one, s["created_at"].as_str().unwrap_or(""))));
+                return Some((step.to_string(), call(one, s["created_at"].as_str().unwrap_or("")), about(&one["args"])));
             }
             (_, Some("MODEL" | "USER_EXPLICIT")) => return None,
             // its own notes, no turn of the conversation (see line)
@@ -343,12 +344,20 @@ fn last_call(end: &str) -> Option<(String, Turn)> {
     None
 }
 
+fn about(args: &Value) -> Vec<String> {
+    let paths = ["AbsolutePath", "Path", "TargetFile", "DirectoryPath", "SearchDirectory", "SearchPath"].into_iter().map(|k| arg(args, k));
+    let mut asked = arg(args, "questions");
+    if let Some(list) = asked.as_str() { asked = serde_json::from_str(list).unwrap_or_default(); }
+    let asked: Vec<Value> = asked.as_array().into_iter().flatten().map(|q| q["question"].clone()).collect();
+    paths.chain(asked).filter_map(|v| v.as_str().filter(|s| !s.trim().is_empty()).map(String::from)).collect()
+}
+
 #[test]
 fn a_call_waits_only_while_nothing_came_after_it() {
     let asks = |step: u64| json!({"step_index": step, "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}]}).to_string();
     let ran = |step: u64| json!({"step_index": step, "source": "MODEL", "type": "RUN_COMMAND", "content": "Created At: now"}).to_string();
     let note = json!({"step_index": 9, "source": "SYSTEM", "type": "NOTE"}).to_string();
-    let at = |lines: &[&str]| last_call(&lines.join("\n")).map(|(at, t)| (at, t.note));
+    let at = |lines: &[&str]| last_call(&lines.join("\n")).map(|(at, t, _)| (at, t.note));
     let one = |step: u64| Some((step.to_string(), "ls".to_string()));
     assert_eq!(at(&[&asks(4)]), one(4));
     assert_eq!(at(&[&asks(4), &note]), one(4));
@@ -360,6 +369,10 @@ fn a_call_waits_only_while_nothing_came_after_it() {
     twice["tool_calls"] = json!([twice["tool_calls"][0], twice["tool_calls"][0]]);
     assert_eq!(at(&[&twice.to_string()]), None);
     assert_eq!(at(&[&asks(4), "{\"step_index\": 5, \"sour"]), None);
+    assert_eq!(about(&json!({"Path": "/srv/a", "StartLine": 3})), ["/srv/a"]);
+    let questions = json!([{"question": "Which?", "options": ["A"]}]);
+    assert_eq!(about(&json!({"questions": questions})), ["Which?"]);
+    assert_eq!(about(&json!({"questions": questions.to_string()})), ["Which?"], "written as text");
 }
 
 pub fn read(c: &Conversation) -> Vec<Turn> {

@@ -3,10 +3,18 @@ import NIOPosix
 import SwiftUI
 
 extension Identity {
-    // Everything the Mac needs, as one line to paste. The key is base64, so the quotes hold for any shell.
-    static func setup(_ key: String) -> String {
-        "mkdir -p ~/.ssh && printf '\\n%s\\n' '\(key)' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
-    }
+    // Everything the machine needs, as one line to paste. It takes out the older lines of this key and adds the new one.
+    // Every other line stays byte for byte, in a new file that takes the old one's place only when all went well. A link,
+    // a file someone else keeps, or a line of this key with limits of the person's own (from=, a command) is left alone.
+    // No single quote, "!" or doubled backslash, so that any login shell hands it to sh as it stands.
+    // tests/phone_key.rs runs it from here.
+    static func setup(_ key: String) -> String { "sh -c '\(replace)' mallee '\(key)' '\(others)'" }
+
+    static let replace = #"set -eu; umask 077; cd "$HOME"; f=.ssh/authorized_keys; stop() { echo "Nothing was changed: $1 Put this line there by hand, in place of any older one with the same key:" >&2; printf "%s\n" "$line" >&2; exit 1; }; line=$1; mkdir -p .ssh; [ -O .ssh ] || stop "~/.ssh belongs to someone else."; if [ -L $f ]; then stop "~/$f is a link."; fi; if [ -e $f ]; then [ -f $f ] && [ -O $f ] && [ -w $f ] || stop "~/$f is not yours to write."; if grep -qiE "^#.*(managed by|do not edit|generated)" $f; then stop "~/$f is kept by another program."; fi; fi; old=$(mktemp $f.XXXXXX); trap "rm -f $old" 0; new=$(mktemp $f.XXXXXX); trap "rm -f $old $new" 0; if [ -e $f ]; then cat $f > $old; fi; key=${line% *}; own="${line%% ssh-ed25519 *}" LC_ALL=C awk -v key="${key##* }" "$2" $old > $new || { [ $? -eq 3 ] && stop "a line of this key in ~/$f has limits of its own. Carry over the ones you want to keep."; stop "~/$f could not be read."; }; printf "%s\n" "$line" >> $new; if [ -e $f ]; then cmp -s $f $old || stop "~/$f changed meanwhile."; if cmp -s $new $f; then :; else was=$(mktemp $f.old-XXXXXX); cat $old > $was; echo "The file as it was is now ~/$was."; fi; fi; chmod 700 .ssh; mv -f $new $f; echo "Done. This line lets the phone run only mallee.""#
+
+    // The lines that are not this key's: its type and key stand first, or after the options. What is quoted isn't looked at.
+    // It ends with 3 at one of this key's that has other options than `restrict` or the new line's.
+    static let others = #"{ s = $0; sub(/\r$/, "", s); b = sprintf("%c", 92); gsub(b b "\"", "", s); gsub(/"[^"]*"/, "", s); n = split(s, w, /[ \t]+/); i = w[1] == "" ? 2 : 1; if (w[i] ~ /^#/) { print; next } for (j = i; j <= i + 1; j++) if (w[j] == "ssh-ed25519" && w[j + 1] == key) { t = $0; sub(/^[ \t]+/, "", t); if (j == i || w[i] == "restrict" || index(t, ENVIRON["own"] " ") == 1) next; exit 3 } print }"#
 }
 
 extension ConnectionError {
@@ -23,12 +31,56 @@ extension ConnectionError {
             return "\(host) is there but refused SSH. On a Mac, turn on Remote Login in System Settings, General, Sharing. Check the port too."
         case is IOError: return silent
         case ChannelError.connectTimeout: return silent
-        case ConnectionError.remote(let said) where said.contains("mallee") && said.contains("not found"):
+        case ConnectionError.remote(let said) where said.contains("mallee") && (said.contains("not found") || said.contains("env:")):
             return "Mallee is not installed on \(host). Install it there, then connect again."
         case ConnectionError.remote(let said) where said.contains("cd:"):
             return "The project folder was not found on \(host). Check the path, or leave it empty."
         default: return error.localizedDescription
         }
+    }
+}
+
+// How to replace a line from before, with which the key can run any command.
+struct OpenKeyView: View {
+    let chat: Chat
+    @State private var copied = false
+    @State private var problem: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let host = chat.machine?.host ?? "the machine"
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Limit this phone’s key").sized(28, .bold).accessibilityAddTraits(.isHeader)
+                Text("The phone needs its key only for mallee, so the key should not be able to run anything else on \(host).")
+                    .sized(16).lineSpacing(3).foregroundStyle(Color.second)
+                WideButton(copied ? "Copied" : "Copy new key line", main: !copied) { Task { await copy() } }
+                if let problem { Text(problem).sized(15).foregroundStyle(Color.amber) }
+                step(1, "On \(host), open ~/.ssh/authorized_keys.")
+                step(2, "Replace this phone’s line, the one with the same key, with the one you copied. Carry over any limits of your own, such as from=.")
+                step(3, "Come back and tap Reconnect.")
+                WideButton("Reconnect", main: copied) { chat.connect(); dismiss() }
+                WideButton("Not now") { chat.openKeyLater = chat.machine?.host; dismiss() }
+            }
+            .fixedSize(horizontal: false, vertical: true).padding(24)
+        }
+        .foregroundStyle(Color.ink).presentationDetents([.large]).presentationBackground(Color.page)
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(number).").sized(16, .semibold)
+            Text(text).sized(16).lineSpacing(3)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func copy() async {
+        problem = nil
+        do {
+            UIPasteboard.general.string = try await Identity.line()
+            copied = true
+        } catch { problem = error.localizedDescription }
     }
 }
 
@@ -108,7 +160,7 @@ struct ConnectView: View {
             title("Let this phone in")
             Text("This phone made its own key, and the secret half never leaves it. Open Terminal on your Mac, paste this line and press Return.")
                 .sized(16).lineSpacing(3).foregroundStyle(Color.second)
-            Text("With this key the phone can run any command on that Mac as you, not only mallee. To take it back, delete the line that ends in \(Identity.comment) from ~/.ssh/authorized_keys.")
+            Text("With this key the phone can run only mallee on that computer. Through mallee it can start agents and answer them, and they run commands as you. To take it back, delete the line with this phone’s key from ~/.ssh/authorized_keys.")
                 .sized(16).lineSpacing(3)
             if let key {
                 let line = Identity.setup(key)

@@ -72,6 +72,9 @@ fn card(screen: &str) -> Option<Card> {
     Some(Card { question, note, editing })
 }
 
+/// Whether a note is being written, where Escape only leaves its field.
+pub(super) fn noting(screen: &str) -> bool { card(screen).is_some_and(|c| c.editing) }
+
 pub(super) fn reply(prompt: &super::Prompt<'_>, expected: &Asks, reply: &Reply) -> Result<(), String> {
     let pane = prompt.pane;
     let before = card(&mux::capture(pane)).filter(|c| super::same_content(&c.shown(), expected))

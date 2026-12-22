@@ -67,6 +67,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **O** | The agent's own terminal |
 | **B** | Show or hide the sidebar |
 | **E** | Focus the sidebar |
+| **I** | Show or hide the right sidebar |
 | **F** | Show only this worktree |
 | **Q** | The queue |
 | **R** | Reconnect |
@@ -74,13 +75,22 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **,** | Layout |
 | **H** | Thinking |
 | **T** | Tool calls |
+| **U** | Popups |
+| **C** | Switch Chat and Canvas |
+| **X** | Inbox |
+| **G** | Agents, board and memory |
+| **$** | Shell |
+| **/** | Agent commands |
+| **Y** | Turn stats |
+| **:** | Commands |
 | **?** | This list |
 
 ## Ctrl+Q, then (tabs and panes)
 
 | Key | Does |
 | --- | --- |
-| **C** | New tab |
+| **C** | [New tab menu](#new-tab-menu) |
+| **Shift+C** | New shell tab |
 | **P** **N** | Previous, next tab of the thread (a file, diff or design); with none open, previous or next tab |
 | **L** | Last tab |
 | **Enter** | Every tab of the thread: Enter goes to one, X closes it |
@@ -90,10 +100,11 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **0**–**9** | Tab by number |
 | **\|** or **%** | Split right with a shell |
 | **-** or **"** | Split below with a shell |
-| **←** **↑** **→** **↓**, **O** | Move between panes |
+| **←** **↑** **→** **↓**, **H** **J** **K**, **O** | Move between panes (**H** left, **J** down, **K** up, **O** next) |
 | **Z** | Zoom a pane |
+| **Q** | Pane numbers |
 | **!** | Move a pane to its own tab |
-| **,** | Rename the tab |
+| **,** | Name the tab; empty gives its own name back |
 | **B** | Show or hide the sidebar |
 | **E** | Focus the sidebar |
 | **F** | Show only this worktree |
@@ -104,25 +115,62 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **?** | Shortcuts |
 | **Ctrl+Q** | A literal Ctrl+Q |
 
+### The rows of tabs
+
+The top row has mallee's own tabs: threads, shells and other machines. The second row belongs to the thread in front. Its first tab is the thread, and the others are the files, diffs and terminals you opened in it.
+
+| Sign | The thread or one of its subs |
+| --- | --- |
+| **◆** | asks you something |
+| **●** | is working |
+| **✓** | is done |
+| **✕** | failed |
+
+**‹** and **›** show that there are more tabs than fit.
+
 ## Sidebar (when focused)
 
 | Key | Does |
 | --- | --- |
-| **j** **k** | Down, up |
-| **Enter** or **l** | Open |
-| **Space** | Fold |
+| **j** **k** or **↓** **↑** | Down, up |
+| **Enter** | Open |
+| **l** or **→** | Unfold, or open |
+| **h** or **←** | Fold |
+| **Space** | Fold or unfold |
+| **z** | Fold or unfold all worktrees of the project |
+| **[** **]** | Previous, next worktree |
 | **g** **G** | First, last |
+| **Shift+J** **Shift+K** | Move down, up by hand |
 | **n** | New worktree here |
 | **a** | Archive the conversation |
-| **p** **w** | Projects, worktrees |
+| **.** | Menu of the thread or worktree |
+| **o** | List options |
+| **p** **w** | Projects, focus on one worktree |
 | **f** | Show only this worktree |
 | **q** | Close |
 | **Esc** or **Tab** | Back to your draft |
+
+## New tab menu
+
+**Ctrl+Q** then **C**, or a click on **+ New tab**. The menu names the project and folder the new tab starts in.
+
+| Key | Opens in a new tab |
+| --- | --- |
+| **1**–**9** | A new thread with that agent |
+| **t** | A terminal |
+| **p** | Another project |
+| **m** | Another machine |
+| **o** | A thread you have |
+
+Your [popups](jobs.md) are in the menu too. **↑** **↓** and **Enter** or a click also pick, and **Esc** closes it. If mallee's tabs were started by an older version, you get a plain new tab until you restart mallee.
 
 ## Worktrees list
 
 | Key | Does |
 | --- | --- |
+| **j** **k** or **↓** **↑** | Next, previous row |
+| **Home** **End** | First, last row |
+| **PgUp** **PgDn** | Page up, down |
 | **Enter** | Open |
 | **n** | New worktree from the selected branch |
 | **a** | Add a folder |
@@ -131,7 +179,8 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **r** | Refresh |
 | **f** | Forget a project |
 | **/** | Filter |
-| **Esc** | Back |
+| **q** | Close |
+| **Esc** | Clear filter or back |
 
 ## Branch stack
 

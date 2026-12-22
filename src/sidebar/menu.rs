@@ -2,6 +2,13 @@
 
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GroupMode {
+    Worktree,
+    Project,
+    None,
+}
+
 /// What a menu row does.
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
@@ -19,8 +26,14 @@ enum Act {
     CopyText(String),
     Stop,
     Delete,
+    FocusTree,
+    OpenTree,
+    NewThreadHere,
+    StackTree,
+    /// A new worktree, from this one's branch.
+    NewFrom,
     Sort(Sort),
-    Group(bool),
+    Group(GroupMode),
     Logo,
     Place,
     Time,
@@ -92,9 +105,14 @@ impl App {
         self.sidebar.panes.iter().find(|p| p.id == id).cloned()
     }
 
-    /// `.` or a right-click: the menu of a thread or a sub; `o` or ≡: the list options.
+    fn wt_info(&self, project: &str, key: &Key) -> Option<places::Worktree> {
+        let (_, projects) = self.left_tree();
+        Self::tree(&self.places_of(&projects, project), key)
+    }
+
+    /// `.` or a right-click: the menu of a thread, a sub or a worktree head; `o` or ≡: the list options.
     pub(crate) fn open_menu(&mut self, item: Item) {
-        if matches!(item, Item::Thread { .. } | Item::Agent(_) | Item::Projects) {
+        if matches!(item, Item::Thread { .. } | Item::Agent(_) | Item::Projects | Item::Worktree { key: Some(_), .. }) {
             if item != Item::Projects { self.left_at = Some(item.clone()); }
             self.sidebar.menu = Some(Menu::new(item));
             self.session.dirty = true;
@@ -119,17 +137,36 @@ impl App {
                     check("Started", o.sort == Sort::Started, Act::Sort(Sort::Started)),
                     Entry { right: format!("{} {}", shown('J'), shown('K')).trim().into(), ..check("Manual", o.sort == Sort::Manual, Act::Sort(Sort::Manual)) },
                     rule(), heading("Group"),
-                    check("By project", o.by_project, Act::Group(true)),
-                    check("None", !o.by_project, Act::Group(false)),
+                    check("By worktree", o.grouped_by_worktree(), Act::Group(GroupMode::Worktree)),
+                    check("By project", o.by_project && !o.by_worktree, Act::Group(GroupMode::Project)),
+                    check("None", !o.by_project, Act::Group(GroupMode::None)),
                     rule(), heading("Show"),
                     check("Agent logo", o.logo, Act::Logo),
                     Entry { right: format!("{place} ›"), ..check("Worktree · machine", o.place == Place::Every, Act::Place) },
                     check("Last activity time", o.time, Act::Time),
                     check("Sub count when folded", o.sub_count, Act::SubCount),
                     rule(),
-                    Entry { key: Some('w'), ..check("One worktree…", self.sidebar.only.contains_key(&self.project_at(&rows, self.left_at.as_ref())), Act::Worktree) },
+                    Entry { key: Some('w'), ..check("One worktree…", self.focus().is_some(), Act::Worktree) },
                     check("Mark all read", false, Act::MarkRead),
                 ]
+            }
+            (Item::Worktree { project, key: Some(key) }, None) => {
+                let mut list = vec![entry("Focus", Some('f'), "", Act::FocusTree), entry("Open", Some('o'), "", Act::OpenTree)];
+                if key.machine.is_empty() {
+                    list.push(entry("New thread here", Some('t'), "", Act::NewThreadHere));
+                    list.push(rule());
+                    list.push(entry("Rename…", Some('r'), "", Act::Rename));
+                    if self.checkout() == std::path::Path::new(&key.path) {
+                        list.push(entry("Stack", Some('s'), "", Act::StackTree));
+                    }
+                    list.push(entry("New worktree from it…", Some('n'), "", Act::NewFrom));
+                    let main = self.world.as_ref().and_then(|w| w.here(&key.path)).is_none_or(|w| w.main);
+                    if project == &self.sidebar_root() && !main {
+                        list.push(rule());
+                        list.push(entry("Delete…", Some('d'), "", Act::Delete));
+                    }
+                }
+                list
             }
             (Item::Thread { id, .. }, None) => vec![
                 entry("Rename…", Some('r'), "", Act::Rename),
@@ -299,8 +336,50 @@ impl App {
             }
             Act::Sections | Act::Copy | Act::Hide => return,
             Act::Rename => {
-                let name = row.map(|r| r.label).unwrap_or_default();
+                let name = match &item {
+                    Item::Worktree { project, key: Some(key) } => self.wt_info(project, key)
+                        .map(|w| w.label.unwrap_or(w.name))
+                        .or_else(|| row.map(|r| r.label))
+                        .unwrap_or_default(),
+                    _ => row.map(|r| r.label).unwrap_or_default(),
+                };
                 return self.set_menu(|m| m.typing = Some((Act::Rename, name)));
+            }
+            Act::FocusTree => {
+                self.sidebar.menu = None;
+                return self.focus_row(Some(item));
+            }
+            Act::NewFrom => {
+                self.sidebar.menu = None;
+                self.left_at = Some(item);
+                return self.open_new_wt();
+            }
+            Act::OpenTree => {
+                let Item::Worktree { project, key: Some(key) } = &item else { return };
+                self.sidebar.menu = None;
+                match self.wt_info(project, key) {
+                    Some(w) => {
+                        self.left_at = None;
+                        if key.machine.is_empty() { self.switch_checkout(key.path.clone().into()); }
+                        else { self.go_there(&format!("{}@{}", w.name, key.machine)); }
+                    }
+                    None => self.session.note = "it is gone".into(),
+                }
+                return self.session.dirty = true;
+            }
+            Act::NewThreadHere => {
+                let Item::Worktree { key: Some(key), .. } = &item else { return };
+                self.sidebar.menu = None;
+                if key.machine.is_empty() {
+                    self.left_at = None;
+                    self.new_thread(key.path.clone());
+                }
+                return self.session.dirty = true;
+            }
+            Act::StackTree => {
+                self.sidebar.menu = None;
+                self.open_stack();
+                return;
             }
             Act::Section(None) => return self.set_menu(|m| m.typing = Some((Act::Section(None), String::new()))),
             Act::Section(Some(name)) => {
@@ -327,6 +406,14 @@ impl App {
                 _ => return,
             },
             Act::Delete => {
+                if let Item::Worktree { project, key: Some(key) } = &item {
+                    self.sidebar.menu = None;
+                    match self.wt_info(project, key) {
+                        Some(w) => self.pending_projects = Some(projects::Start::Remove(w.name)),
+                        None => self.session.note = "it is gone".into(),
+                    }
+                    return self.session.dirty = true;
+                }
                 let Some(row) = row else { return };
                 match self.question(&item, row.label) {
                     Ok(asking) => return self.set_menu(|m| m.asking = Some(asking)),
@@ -334,7 +421,11 @@ impl App {
                 }
             }
             Act::Sort(sort) => option(&mut |o| o.sort = sort),
-            Act::Group(by) => option(&mut |o| o.by_project = by),
+            Act::Group(mode) => option(&mut |o| match mode {
+                GroupMode::Worktree => { o.by_project = true; o.by_worktree = true; }
+                GroupMode::Project => { o.by_project = true; o.by_worktree = false; }
+                GroupMode::None => { o.by_project = false; o.by_worktree = true; }
+            }),
             Act::Logo => option(&mut |o| o.logo = !o.logo),
             Act::Time => option(&mut |o| o.time = !o.time),
             Act::SubCount => option(&mut |o| o.sub_count = !o.sub_count),
@@ -364,6 +455,10 @@ impl App {
         let done = match (&act, item) {
             (Act::Rename, Item::Thread { id, .. }) => kept::set_value("names", id, Some(text)).map(|_| format!("renamed {text}")),
             (Act::Rename, Item::Agent(pane)) => sub::rename(pane, text),
+            (Act::Rename, Item::Worktree { project, key: Some(key) }) if key.machine.is_empty() => {
+                self.rename_tree(project, &key.path, text);
+                return;
+            }
             (Act::Section(None), Item::Thread { id, .. }) if !text.is_empty() => self.into_section(id, text),
             _ => return,
         };
@@ -459,7 +554,7 @@ impl App {
                 _ => return,
             },
             // Past one it can't see, it would land where nobody put it.
-            Item::Thread { .. } if self.sidebar.only.contains_key(&self.project_at(rows, Some(&row.item))) => Err("Show all worktrees to move a thread".into()),
+            Item::Thread { .. } if self.focus().is_some() => Err("Show all worktrees to move a thread".into()),
             Item::Thread { id, .. } if row.depth == 1 => {
                 let Some(Item::Thread { id: other, .. }) = next(|i| matches!(i, Item::Thread { .. })) else { return };
                 let drawn: Vec<String> = rows.iter().filter(|r| r.depth == 1).filter_map(|r| match &r.item {

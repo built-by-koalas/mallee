@@ -131,6 +131,8 @@ pub struct ListOptions {
     pub sort: Sort,
     /// Threads under their projects, else one list of every project's.
     pub by_project: bool,
+    /// With `by_project`, threads under their worktrees (the default).
+    pub by_worktree: bool,
     pub logo: bool,
     pub place: Place,
     pub time: bool,
@@ -139,11 +141,16 @@ pub struct ListOptions {
 
 impl Default for ListOptions {
     fn default() -> Self {
-        Self { sort: Sort::Activity, by_project: true, logo: true, place: Place::Selected, time: false, sub_count: true }
+        Self { sort: Sort::Activity, by_project: true, by_worktree: true, logo: true, place: Place::Selected, time: false, sub_count: true }
     }
 }
 
 impl ListOptions {
+    /// Whether threads are grouped under their worktrees.
+    pub fn grouped_by_worktree(&self) -> bool {
+        self.by_project && self.by_worktree
+    }
+
     pub fn read() -> Self {
         Self::from(&values("sidebar"))
     }
@@ -156,6 +163,7 @@ impl ListOptions {
                 ("sort", "started") => o.sort = Sort::Started,
                 ("sort", "manual") => o.sort = Sort::Manual,
                 ("group", "none") => o.by_project = false,
+                ("by-worktree", _) => o.by_worktree = on,
                 ("place", "every") => o.place = Place::Every,
                 ("place", "never") => o.place = Place::Never,
                 ("logo", _) => o.logo = on,
@@ -180,7 +188,7 @@ impl ListOptions {
             Place::Never => "never",
         };
         let group = if self.by_project { "project" } else { "none" };
-        [("sort", sort), ("group", group), ("logo", on(self.logo)), ("place", place), ("time", on(self.time)), ("subs", on(self.sub_count))]
+        [("sort", sort), ("group", group), ("by-worktree", on(self.by_worktree)), ("logo", on(self.logo)), ("place", place), ("time", on(self.time)), ("subs", on(self.sub_count))]
             .map(|(k, v)| format!("{k}\t{v}"))
             .into()
     }
@@ -265,5 +273,12 @@ mod tests {
         let kept: Vec<_> = options.lines().iter().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
         assert_eq!(ListOptions::from(&kept), options);
         assert_eq!(ListOptions::from(&[]), ListOptions::default());
+        // Old options files: None stays None, and old default "project" without by-worktree opens as By worktree.
+        let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        assert!(!ListOptions::from(&[pair("group", "none")]).by_project);
+        assert_eq!(ListOptions::from(&[pair("group", "project")]), ListOptions::default());
+        let by_proj = ListOptions { by_project: true, by_worktree: false, ..Default::default() };
+        let kept_proj: Vec<_> = by_proj.lines().iter().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+        assert_eq!(ListOptions::from(&kept_proj), by_proj);
     }
 }

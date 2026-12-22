@@ -149,9 +149,6 @@ pub enum Msg {
     Started(Result<String, String>),
     /// the agent started as mallee opened (`Warm`) is ready, or failed
     Warmed(Result<String, String>),
-    /// an agent come to run in this worktree just after mallee began (mallee opening its windows again
-    /// after a move, mallee's first): its pane and which agent
-    Join(String, String),
     /// the mallee that had this thread's agent let go of it, or said why not: its folder, the thread
     Freed(PathBuf, String, Result<(), String>),
 }
@@ -1124,11 +1121,12 @@ pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
 }
 
 pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg) {
-    launch_pane(root, agent, argv, tx, done, false, None);
+    launch_pane(root, agent, argv, tx, done, false, None, false);
 }
 
+/// `ahead`: of any message, so it is nobody's but this mallee's till one takes it in hand.
 /// `resumes`: the turn to take a conversation up, and its id, "" where the pane it is taken from still says it.
-fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replacing_sub: bool, resumes: Option<(std::fs::File, String)>) {
+fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replacing_sub: bool, resumes: Option<(std::fs::File, String)>, ahead: bool) {
     thread::spawn(move || {
         // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
         if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
@@ -1140,6 +1138,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
         let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub)?, turn))).and_then(|(pane, turn)| {
             // before anyone can find it by its conversation: what they say waits for `ready`
             mux::starts_up(&pane);
+            if ahead { mux::tag(&pane, "ahead", "1"); }
             // this mallee's from the start: no other mallee opened meanwhile takes it
             let claimed = mux::claim(&pane, None);
             // before its hooks say it: who takes the conversation up next finds it here, and starts no other
@@ -1208,7 +1207,7 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
 }
 
 /// opencode before its models are there.
-fn no_models(agent: &str, screen: &str) -> bool { agent == "opencode" && screen.contains("No provider selected") }
+pub(crate) fn no_models(agent: &str, screen: &str) -> bool { agent == "opencode" && screen.contains("No provider selected") }
 
 /// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
 /// when it shows no mode), something it asks first, or a sign-in. Not opencode before its models are there: what is
@@ -1553,7 +1552,7 @@ impl Session {
         let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, false, Some((turn, h.conv.id)));
+        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, false, Some((turn, h.conv.id)), false);
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
@@ -2316,19 +2315,7 @@ impl Session {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
             }
-            // joined only while nothing is: no pane, nothing starting (mallee's own early one either), nothing said
-            Msg::Join(pane, agent) if self.pane().is_empty() && !self.disconnected() && self.starting.is_none() && self.warm.is_none() && self.pending.is_none() => {
-                if !mux::claim(&pane, None).unwrap_or(false) { return None; }
-                if agent != self.agent {
-                    self.agent = agent;
-                    self.model.clear();
-                    self.skills = slash::skills(&self.agent, &self.root);
-                }
-                self.retarget(pane);
-                // its conversation is older than now (carried over, resumed): looked for as at the start
-                self.target.lock().unwrap().since = now() - 86400;
-            }
-            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Ended(..) | Msg::Join(..) => {}
+            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Ended(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
             // said even when the question has gone since: nothing else tells that a plan's Start did not go
             Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
@@ -2412,7 +2399,7 @@ impl Session {
         let conv = start.conv.as_ref().filter(|_| start.replaces.is_none()).map_or(String::new(), |c| c.id.clone());
         self.starting = Some(start);
         self.hand_started = Some(Instant::now());
-        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replacing_sub, turn.map(|turn| (turn, conv)));
+        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replacing_sub, turn.map(|turn| (turn, conv)), false);
     }
 
     /// The agent started again on its conversation with argv, in place of its pane.
@@ -2619,6 +2606,12 @@ impl Session {
     fn plan_not_sent(&mut self) {
         self.plan_starting = None;
         self.plan_next |= std::mem::take(&mut self.plan_asked);
+    }
+
+    /// Words wait for an agent that isn't up yet, and nothing of them was typed: Esc takes them back (`withdraw_prompt`),
+    /// for there is no turn to stop. Not while it asks something: Esc is that question's then.
+    pub fn holds_words(&self) -> bool {
+        self.state.asks.is_none() && !self.state.sign_in && (self.first.is_some() || self.starting.as_ref().is_some_and(|st| st.words.is_some()))
     }
 
     /// During startup no terminal key can retract the words held for first delivery.
@@ -2831,6 +2824,7 @@ impl Session {
     pub(crate) fn retarget_with(&mut self, pane: String, terminal: Option<crate::terminal_link::Shell>) {
         log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
         self.plan_read.take();
+        if !pane.is_empty() { mux::untag(&pane, "ahead"); }
         // (a phone is beside who has a thread: it keeps none that it left)
         if (mux::beside() || self.preview && self.koala_project.is_some()) && self.pane() != pane {
             mux::release(&self.pane());
@@ -3047,7 +3041,7 @@ impl Session {
             return;
         }
         self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
-        launch_as(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed);
+        launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, false, None, true);
     }
 
     /// Reads the agent's own screen for why its turn ended with no reply,
@@ -3513,6 +3507,19 @@ pub fn model_name(m: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn words_held_for_an_agent_that_starts_are_there_to_take_back_until_they_go() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = super::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        assert!(!s.holds_words());
+        s.first = Some("one".into());
+        assert!(s.holds_words());
+        s.state.sign_in = true;
+        assert!(!s.holds_words(), "Esc is what it asks there");
+        s.state.sign_in = false;
+        assert!(s.withdraw_prompt() && !s.holds_words());
+    }
+
     #[test]
     fn a_request_is_told_once_it_stood_still_and_a_redraw_begins_again() {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -4232,8 +4239,10 @@ impl Session {
         if let Some(t) = &joined {
             agent = hc::adopt(t, &root)?;
         }
-        // the panes here, listed once: to join one, and those there before for one coming to join
+        // the panes here, to join one: only now, for later the person may be writing to the agent this home names
         let here = if joined.is_some() || open.new { vec![] } else { Self::project_panes(&root, koala_project.as_deref()) };
+        // one started ahead of any message, whose mallee went before it had one: nobody asked for it here
+        let ahead = |p: &mux::Pane| !mux::tagged(&p.id, "ahead").is_empty();
         let desktop = if !pickers && koala_project.is_some() && !here.is_empty() {
             crate::koala::current(&here, open.agent.as_deref())
         } else { None };
@@ -4245,7 +4254,7 @@ impl Session {
             p.id.clone()
         } else if let Some(t) = joined { t } else { match &open.agent {
             Some(a) => {
-                let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
+                let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !mux::held_elsewhere(&p.id) && mux::alive(&p.id) && !ahead(p)).collect();
                 let free = mine.iter().filter(|p| !p.watched).max_by_key(|p| p.window).map(|p| p.id.clone());
                 if free.is_none() && !mine.is_empty() {
                     said = format!("{a} is open in window {} and someone is on it", mine[0].window);
@@ -4256,7 +4265,7 @@ impl Session {
             // none named: an agent left running here that no other mallee follows is joined (the one last
             // chosen first, else the newest), its subs with it; with none, mallee opens on its home
             None => {
-                let free: Vec<&mux::Pane> = here.iter().filter(|p| !p.agent.is_empty() && p.parent.is_empty() && !p.watched && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
+                let free: Vec<&mux::Pane> = here.iter().filter(|p| !p.agent.is_empty() && p.parent.is_empty() && !p.watched && !mux::held_elsewhere(&p.id) && mux::alive(&p.id) && !ahead(p)).collect();
                 let pick = free.iter().filter(|p| p.agent == agent).max_by_key(|p| p.window).or_else(|| free.iter().max_by_key(|p| p.window));
                 match pick {
                     Some(p) => {
@@ -4272,27 +4281,6 @@ impl Session {
         }
         crate::trace("pane chosen");
         let (tx, rx) = std::sync::mpsc::channel();
-        // none to join yet: one that comes in the next few seconds is (mallee opens a moved worktree's
-        // windows in their order, mallee's often before its agent's)
-        if pane.is_empty() && !open.new && koala_project.is_none() {
-            let (tx, root, agent) = (tx.clone(), root.clone(), agent.clone());
-            // only a pane that comes: one there already is another mallee's, even once that mallee has gone
-            let there: Vec<String> = here.into_iter().map(|p| p.id).collect();
-            thread::spawn(move || {
-                for _ in 0..20 {
-                    thread::sleep(Duration::from_secs(1));
-                    let free: Vec<mux::Pane> = mux::panes(&root).into_iter().filter(|p| !there.contains(&p.id) && !p.watched && p.parent.is_empty() && !p.followed_elsewhere()).collect();
-                    let pick = free.iter().find(|p| p.agent == agent).or(match free.as_slice() {
-                        [only] => Some(only),
-                        _ => None,
-                    });
-                    if let Some(p) = pick {
-                        let _ = tx.send(Msg::Join(p.id.clone(), p.agent.clone()));
-                        return;
-                    }
-                }
-            });
-        }
         let target = Arc::new(Mutex::new(Target {
             epoch: 1,
             observing,

@@ -307,6 +307,7 @@ fn turns(messages: &[Value]) -> Vec<Turn> {
                         cache_read: n(&tokens["cache"]["read"]),
                         cache_write: n(&tokens["cache"]["write"]),
                         cost: m["cost"].as_f64().unwrap_or(0.0),
+                        ..Default::default()
                     }));
                 }
             }

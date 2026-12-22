@@ -7,6 +7,8 @@ struct Greeting: Decodable {
     // Missing on a host from before the thread list. It keeps the koala list and chat.
     var home: Int?
     var host: String?
+    // Whether the key this phone came with can run only mallee. Missing on an older host, or where it isn't known.
+    var only_mallee: Bool?
 }
 
 // Every thread the host can see, on each of its machines. The first list on a link is whole. A later one can hold

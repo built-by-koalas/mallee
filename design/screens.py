@@ -622,14 +622,20 @@ def sidebar():
     s.shot("sidebar-folded")
     s.keys("l")
     s.row("review-50")
+    # the old thread is under Earlier in its own worktree, which stands folded while nothing in it works
+    s.to("main checkout")
+    s.keys("l")
+    s.row("main checkout", "▾", cursor=True)
     s.to("Earlier")
     s.keys("Enter")
     s.row("Earlier", "▾", cursor=True)
+    if ROWS < 30: s.to("Rotate staging keys")    # it opened on the window's last row: what is in it comes with the cursor
     s.row("Rotate staging keys")
     s.shot("sidebar-revealed")
     s.keys("Escape", "C-l")
-    s.wait("edge-cases · sydney", gone="PROJECTS")
-    s.shot("sidebar-inbox")
+    # the Inbox is a page: koala's sub that asks is what waits
+    s.wait("relay-docs", gone="Reading the question"); s.wait("Waiting on you")
+    s.shot("page-inbox-sub")
     # v4, set as the thread menu sets it: the selected thread pinned, the cart in a section, the old one
     # hidden until it replies. Then the thread menu with Add to section › open, and the list options.
     kept = HOME / "config/mallee"
@@ -808,6 +814,11 @@ def right_sidebar():
     s.keys("4"); s.wait("plan/search"); s.shot("right-notes")
     s.keys("/", "search", "Enter", "Enter"); s.wait("Trim the query"); s.shot("right-note")
     return s
+
+
+# each page's scenes are in a file of their own beside this one, written as if they stood here
+for more in sorted(Path(__file__).resolve().parent.glob("scenes_*.py")):
+    exec(compile(more.read_text(), more, "exec"))
 
 
 def main():

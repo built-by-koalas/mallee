@@ -238,15 +238,19 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let head = vec![view::agent_mark(&s.agent), Span::styled(format!("◆{}{} · {}{host} asks you", view::CLEAR, s.name, s.agent), Style::new().fg(Color::Yellow).bold()),
         Span::styled(format!("  ·  sub of {}", app.agent_name()), view::grey())];
     rows.push((view::one_row(head, inner), None));
-    let picked = pane.zip(question).and_then(|(p, q)| app.sub_answer.as_ref().filter(|(id, asked, _)| *id == p.id && *asked == q.key()).map(|(_, _, n)| *n as usize));
+    let picked = pane.zip(question).and_then(|(p, q)| app.sub_answer.get(&p.id).filter(|(asked, _)| *asked == q.key()).map(|(_, n)| *n as usize));
     // what a stream asks is answered in it; a sub on another machine has its pane here
     let terminal = |q: &sub::Question| q.request.is_none() && crate::asks::unread(&s.agent, &q.asks);
     // ticks, several questions together and words of your own are answered in its own thread
     let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty() && !terminal(q));
+    // chosen or sent for a question that is no longer this one (agy's gets another key once its call is written): nothing goes
+    // till something is chosen in this one, for the agent's own mark can stand on a yes
+    let stale = pane.zip(question).is_some_and(|(p, q)| app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && *asked != q.key())
+        || quick.is_some() && app.sub_answer.get(&p.id).is_some_and(|(asked, _)| *asked != q.key()));
     let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
     let form = crate::Question { pick: Some(pick - 1), ..Default::default() };
-    form.air.set(match asked.options.len() { 0 => 0, 1..=5 => 2, _ => 1 });
+    form.air.set(asked.options.len().min(1) as u8);
     let lay = || view::question_body(&form, &asked, None, inner as u16, crate::tui::Notes::All, usize::MAX);
     let mut body = lay();
     // the text cut, never the question it is known by; once opened it stays so
@@ -266,19 +270,25 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         }
     }
     if let Some(p) = pane {
-        if app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && question.is_some_and(|q| q.key() != *asked)) {
+        if stale {
             rows.push((view::one_row(vec![Span::styled(CHANGED, Style::new().fg(Color::Yellow))], inner), None));
         }
         let own = question.is_some_and(|q| q.asks.options.get(pick - 1).is_some() && crate::asks::own_key(&q.asks, &p.agent) == Some(pick.to_string()));
         let (label, key) = if app.sending_choice.contains(&p.id) { ("Sending…".to_string(), None) }
             // anything but a no to a text cut here is said in its own thread, which knows what of it was shown
-            else if let Some(q) = quick.filter(|_| !own && (fits || !sub::grants(&asked, pick as u64))) {
+            else if let Some(q) = quick.filter(|_| !stale && !own && (fits || !sub::grants(&asked, pick as u64))) {
                 // no enter's mark: enter is the message box's
-                let whole = format!(" Send to {}{host} ", s.name);
+                let whole = format!(" Send {pick} to {}{host} ", s.name);
                 // where it goes gives way before whom it goes to
-                (if Span::raw(&whole).width() > inner { format!(" Send to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
+                (if Span::raw(&whole).width() > inner { format!(" Send {pick} to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
             } else { (opens_label(&s.name), Some(format!("tab|{}", p.id))) };
         rows.push((button(&label, inner), key));
+        // the keys are the message box's: how it is answered is said here, with hints off as well
+        if quick.is_some() && !app.sending_choice.contains(&p.id) {
+            let refused = [crate::CLICK_FIRST, crate::CARD_MOVED].into_iter().find(|w| app.session.note == *w);
+            let how = format!("Click a choice, then Send · {}", app.keys.hint("ctrl-l", "to answer with keys"));
+            rows.push((view::one_row(vec![Span::styled(refused.map_or(how, String::from), if refused.is_some() { Style::new().fg(Color::Yellow) } else { view::grey() })], inner), None));
+        }
     }
     rows.insert(0, (Line::default(), None));
     rows.push((Line::default(), None));
@@ -492,10 +502,206 @@ mod tests {
             app.sidebar.panes = vec![pane.clone()];
             // its state is news already, the row clicked is the one drawn before it
             app.session.tabs = vec![sub::Tab { question: Some(question("Delete the new log?")), ..tab.unwrap() }];
+            app.sub_answer.insert(pane.id.clone(), (question("Delete the old log?").key(), 1));
             app.open_row(&format!("send|{}|{}|1", pane.id, question("Delete the old log?").key()));
             assert_eq!(app.session.note, CHANGED);
             assert!(app.sending_choice.is_empty());
         });
+    }
+
+    #[test]
+    fn a_choice_made_for_the_question_before_is_not_sent_as_another() {
+        crate::plan_comments::alone("subs::tests::a_choice_made_for_the_question_before_is_not_sent_as_another", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), text: "Delete the old log?".into(),
+                options: vec!["Yes, delete it".into(), "Keep it".into()], selected: 1, ..Default::default() }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            let mut s = Sub::running(&pane, None);
+            s.live = Some((pane, Some(sub::Tab { question: Some(question("its call written")), ..tab.unwrap() })));
+            let draw = |app: &App| {
+                let (mut out, mut keys) = (Vec::new(), Vec::new());
+                asks(app, &s, "Delete the old log?", 60, &mut Page { out: &mut out, keys: &mut keys });
+                (out.iter().map(text).collect::<String>(), keys)
+            };
+            app.sub_answer.insert("%docs".into(), (question("as first drawn").key(), 2));
+            let (rows, keys) = draw(&app);
+            assert!(rows.contains(CHANGED) && !keys.iter().any(|k| k.starts_with("send|")), "{rows} {keys:?}");
+            // chosen in this one, it goes, and as chosen
+            app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
+            let (rows, keys) = draw(&app);
+            assert!(!rows.contains(CHANGED) && keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")), "{rows} {keys:?}");
+            // only what was chosen goes, never the sub's own mark
+            let mark = format!("send|%docs|{}|1", question("its call written").key());
+            app.sub_answer.clear();
+            app.open_row(&mark);
+            assert!(app.sending_choice.is_empty() && app.session.note == crate::CLICK_FIRST, "{}", app.session.note);
+            app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
+            // its Send not drawn anew yet, still that of the yes
+            app.session.note.clear();
+            app.open_row(&mark);
+            assert!(app.sending_choice.is_empty() && app.session.note == crate::CLICK_FIRST, "{}", app.session.note);
+            // nor does a choice in another sub's card take this one's back
+            app.open_row("pick|%tests|5|1");
+            let (rows, keys) = draw(&app);
+            assert!(!rows.contains(CHANGED) && keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")), "{rows} {keys:?}");
+        });
+    }
+
+    #[test]
+    fn a_click_right_after_a_subs_card_moved_chooses_nothing() {
+        crate::plan_comments::alone("subs::tests::a_click_right_after_a_subs_card_moved_chooses_nothing", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), ..crate::plan_comments::runs("npm test") }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            app.sidebar.panes = vec![pane];
+            let tab = tab.unwrap();
+            let draw = |app: &mut App, id: &str| {
+                app.session.tabs = vec![sub::Tab { question: Some(question(id)), ..tab.clone() }];
+                (app.cols, app.reading) = (80, 74);
+                app.layout_thread();
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 60)).unwrap();
+                t.draw(|f| view::draw(app, f)).unwrap();
+                t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+            };
+            assert!(draw(&mut app, "two").contains("Click a choice, then Send"));
+            // a click right after the card moved was meant for what stood there before
+            let row = |app: &App, of: &str| crate::Hit::Row(view::row_id(app.folds.iter().map(|(_, k)| k).find(|k| k.starts_with(of) && k.ends_with("|2")).unwrap()));
+            app.card_rows.borrow_mut().values_mut().for_each(|at| *at = (at.0 + 3, None));
+            draw(&mut app, "two");
+            let hit = row(&app, "pick|");
+            crate::plan_comments::click(&mut app, hit);
+            assert!(app.session.note == crate::CARD_MOVED && app.sub_answer.get("%docs").is_none_or(|(of, _)| *of != question("two").key()));
+            app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
+            let hit = row(&app, "pick|");
+            crate::plan_comments::click(&mut app, hit);
+            assert_eq!(app.sub_answer.get("%docs"), Some(&(question("two").key(), 2)));
+        });
+    }
+
+    #[test]
+    fn a_subs_question_stands_still_while_the_agent_writes_its_reply() {
+        crate::plan_comments::alone("subs::tests::a_subs_question_stands_still_while_the_agent_writes_its_reply", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = sub::Question { asks: crate::plan_comments::runs("npm test"), request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            app.sidebar.panes = vec![pane];
+            app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
+            app.session.busy = true;
+            let no = crate::Hit::Row(view::row_id(&format!("pick|%docs|{}|2", question.key())));
+            let mut at = |lines: usize| {
+                app.session.state.live.writing = (0..lines).map(|n| format!("- line {n}\n")).collect();
+                (app.cols, app.reading) = (80, 74);
+                app.layout_thread();
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 40)).unwrap();
+                t.draw(|f| view::draw(&mut app, f)).unwrap();
+                assert!(t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>().contains(&format!("line {}", lines - 1)));
+                app.hits.borrow().iter().find(|(_, h)| *h == no).map(|(r, _)| r.y)
+            };
+            let first = at(60);
+            assert!(first.is_some() && at(61) == first && at(120) == first, "{first:?}");
+        });
+    }
+
+    /// agy draws its box again and again, on a tmux that counts that, and nobody knows which call it is about.
+    #[test]
+    fn a_choice_for_an_agy_that_draws_on_stands_and_answers_one_question() {
+        use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+        let Some(dir) = std::env::var_os("MALLEE_TEST_COUNTED").map(std::path::PathBuf::from) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().canonicalize().unwrap();
+            let real = Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout;
+            // a number that grows with each look in place of the counter, and no client kept, which would ask past this
+            std::fs::write(dir.join("tmux"), format!("#!/bin/sh\nfor a do\n  shift\n  [ \"$a\" = -C ] && exit 1\n  b=${{a%'#{{pane_output_generation}}'}}\n  [ \"$b\" = \"$a\" ] || {{ echo >> '{0}/looks'; b=$b$(($(wc -l < '{0}/looks'))); }}\n  set -- \"$@\" \"$b\"\ndone\nexec '{1}' \"$@\"\n",
+                dir.display(), String::from_utf8(real).unwrap().trim())).unwrap();
+            std::fs::set_permissions(dir.join("tmux"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env("MALLEE_TEST_COUNTED", &dir).env("HOME", &dir).env("XDG_CONFIG_HOME", dir.join("config")).env("XDG_DATA_HOME", dir.join("data"))
+                .env("MALLEE_MUX_TMUX_SOCKET", dir.join("mux")).env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()))
+                .env_remove("TMUX").env_remove("TMUX_PANE").env_remove("MALLEE_MUX").current_dir(&dir).output().unwrap();
+            let _ = Command::new("tmux").arg("-S").arg(dir.join("mux")).arg("kill-server").output();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        // each key it is sent is written down, and the same box stands there again at once
+        std::fs::write(dir.join("agy.py"), r#"import os, select, tty
+rows = ["Command", "─" * 118, "", "Requesting permission for:", "   rm -rf build", "", "Run this command?", "> 1. Yes, run command",
+        "  2. Yes, and always allow in this conversation for commands that start with 'rm'", "  3. Yes, and always allow for commands that start with 'rm' (Persist to settings.json)",
+        "  4. No, cancel", "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel"]
+tty.setraw(0)
+while True:
+    os.write(1, ("\033[2J\033[H" + "\r\n".join(rows)).encode())
+    if select.select([0], [], [], .5)[0]:
+        with open("typed", "ab") as out: out.write(os.read(0, 1))
+"#).unwrap();
+        let id = &mallee::tmux::run(&["new-session", "-d", "-x", "130", "-y", "24", "-P", "-F", "#{pane_id}", "-n", "agy", "-c", dir.to_str().unwrap(), "exec python3 agy.py"]).unwrap().trim().to_string();
+        let (mut app, tx) = crate::plan_comments::app();
+        app.session.tx = tx;
+        for (k, v) in [("agent", "agy"), ("parent", app.session.pane().as_str()), ("name", "docs")] { mux::tag(id, k, v); }
+        let typed = || std::fs::read_to_string(dir.join("typed")).unwrap_or_default();
+        // what it asks now, read as its watcher does, and its card: the rows and what they do
+        let read = |app: &mut App| {
+            let pane = mux::all_panes().into_iter().find(|p| p.id == *id).unwrap();
+            let question = (0..50).find_map(|_| sub::observe(&pane).1.or_else(|| { std::thread::sleep(Duration::from_millis(100)); None }));
+            assert!(question.is_some(), "{}", mux::capture(id));
+            app.sidebar.panes = vec![pane.clone()];
+            app.session.tabs = vec![sub::Tab { pane: id.clone(), agent: "agy".into(), name: "docs".into(), state: "asks", question, ..Default::default() }];
+            let mut s = Sub::running(&pane, None);
+            s.live = Some((pane, app.session.tabs.first().cloned()));
+            let (mut out, mut keys) = (Vec::new(), Vec::new());
+            asks(app, &s, "", 100, &mut Page { out: &mut out, keys: &mut keys });
+            (out.iter().map(text).collect::<Vec<_>>().join("\n"), keys)
+        };
+        let send = |app: &mut App, key: &str| {
+            app.open_row(key);
+            for _ in 0..200 {
+                if app.sending_choice.is_empty() { return app.session.note.clone(); }
+                std::thread::sleep(Duration::from_millis(50));
+                app.drain();
+            }
+            panic!("no word of the answer");
+        };
+
+        let (rows, keys) = read(&mut app);
+        app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|4")).unwrap_or_else(|| panic!("no choice to take in\n{rows}")));
+        let mut key = String::new();
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(600));
+            let (rows, keys) = read(&mut app);
+            key = keys.into_iter().find(|k| k.starts_with("send|") && k.ends_with("|4")).unwrap_or_else(|| panic!("the choice fell back in\n{rows}"));
+        }
+        let said = send(&mut app, &key);
+        assert_eq!(typed(), "4", "{said}");
+        // it went, though the same words stand there again: the card doesn't say that nothing did
+        assert!(!app.sub_answer.contains_key(id), "{said}");
+        // (as if chosen still: it is the question's id that refuses it)
+        let asked = |key: &str| key.split('|').nth(2).unwrap().parse::<u64>().unwrap();
+        app.sub_answer.insert(id.clone(), (asked(&key), 4));
+        // Send again on the card as it was drawn, before the next question is read, and after
+        let said = send(&mut app, &key);
+        assert_eq!(typed(), "4", "the next question was answered: {said}");
+        assert!(said.contains("question changed"), "{said}");
+        let (rows, keys) = read(&mut app);
+        assert!(rows.contains(CHANGED) && !keys.iter().any(|k| k.starts_with("send|")), "{rows} {keys:?}");
+        assert_eq!(send(&mut app, &key), CHANGED);
+        assert_eq!(typed(), "4");
+
+        // a yes, after eight answers in the same words: the next box stands there with its mark on yes as well, and gets nothing
+        mux::tag(id, "answered", &[mux::tagged(id, "answered").as_str(); 8].join(" "));
+        let (rows, keys) = read(&mut app);
+        app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|1")).unwrap_or_else(|| panic!("no choice to take in\n{rows}")));
+        let (rows, keys) = read(&mut app);
+        let key = keys.into_iter().find(|k| k.starts_with("send|") && k.ends_with("|1")).unwrap_or_else(|| panic!("the choice fell back in\n{rows}"));
+        let said = send(&mut app, &key);
+        assert_eq!(typed(), "4\r", "the choice marked takes one Enter, and no more goes: {said}");
+        app.sub_answer.insert(id.clone(), (asked(&key), 1));
+        let said = send(&mut app, &key);
+        assert_eq!(typed(), "4\r", "the next question was answered: {said}");
+        let (rows, keys) = read(&mut app);
+        assert!(rows.contains(CHANGED) && !keys.iter().any(|k| k.starts_with("send|")), "{rows} {keys:?}");
     }
 
     #[test]
@@ -520,9 +726,9 @@ mod tests {
             assert!(rows[more + 1].contains("1  Yes"));
             assert!(rows.iter().any(|r| r.contains("Open docs to answer")) && !keys.iter().any(|k| k.starts_with("send|")));
             // the no can be sent as it is
-            app.sub_answer = Some(("%docs".into(), question.key(), 2));
+            app.sub_answer.insert("%docs".into(), (question.key(), 2));
             assert!(draw(&app).1.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")));
-            app.sub_answer = None;
+            app.sub_answer.clear();
             app.open_row(keys.iter().find(|k| k.starts_with("ask|")).unwrap());
             let (rows, keys) = draw(&app);
             assert!(rows.iter().any(|r| r.contains("part-40")) && !rows.iter().any(|r| r.contains("more lines")));
@@ -564,7 +770,7 @@ mod tests {
                 pane.parent = app.session.pane();
                 app.sidebar.panes = vec![pane];
                 app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
-                app.sub_answer = Some(("%docs".into(), question.key(), n));
+                app.sub_answer.insert("%docs".into(), (question.key(), n));
                 (app.cols, app.reading) = (80, 74);
                 app.layout_thread();
                 over(&mut app);
@@ -580,8 +786,8 @@ mod tests {
                 (rows, key.split('|').next().unwrap_or_default().to_owned())
             };
             let long = (1..=40).map(|n| format!("rm -rf build/part-{n:02}")).collect::<Vec<_>>().join("\n");
-            for (command, n, h, says, does) in [("rm -rf ~", 1, 60, "Send to docs", "send"), ("rm -rf ~", 1, 16, "Open docs to answer", "tab"),
-                ("rm -rf ~", 2, 16, "Send to docs", "send"), (&long, 1, 24, "Open docs to answer", "tab"), (&long, 1, 60, "Open docs to answer", "tab"), (&long, 2, 24, "Send to docs", "send")] {
+            for (command, n, h, says, does) in [("rm -rf ~", 1, 60, "Send 1 to docs", "send"), ("rm -rf ~", 1, 16, "Open docs to answer", "tab"),
+                ("rm -rf ~", 2, 16, "Send 2 to docs", "send"), (&long, 1, 24, "Open docs to answer", "tab"), (&long, 1, 60, "Open docs to answer", "tab"), (&long, 2, 24, "Send 2 to docs", "send")] {
                 let (rows, key) = under(|_| (), command, n, h);
                 assert!(rows.contains(says) && key == does, "{n} at {h}: {key} {rows}");
             }
@@ -634,7 +840,7 @@ mod tests {
             assert!(out.iter().filter(|l| text(l).trim_end().ends_with(['›', '⌄'])).count() >= 2);
             for name in ["docs", "tests"] {
                 let row = |start: String, end: &str| folds.iter().find(|(_, k)| k.starts_with(&start) && k.ends_with(end)).map(|(r, _)| text(&out[*r])).unwrap_or_default();
-                assert!(row(format!("send|%{name}|"), "|1").contains(&format!("Send to {name}")), "{folds:?}");
+                assert!(row(format!("send|%{name}|"), "|1").contains(&format!("Send 1 to {name}")), "{folds:?}");
                 assert!(row(format!("pick|%{name}|"), "|2").contains(&format!("{name} no")), "{folds:?}");
             }
         });

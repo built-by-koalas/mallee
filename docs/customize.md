@@ -4,7 +4,7 @@ Everything here is kept in `~/.config/mallee` (or `$XDG_CONFIG_HOME/mallee`) on 
 
 ## Layout
 
-Press **Ctrl+Z** then **,** (or `/layout`, or **Ctrl+K** and `settings`). **Tab** moves between the pages: Window, Canvas, Chat, Home bar, Thread bar and Questions. **↑** **↓** pick a setting, **←** **→** change it, and you see the result as you go. **/** searches every page. **Enter** saves; **Esc** throws the preview away. **u** undoes the last save.
+Press **Ctrl+Z** then **,** (or `/layout`, or **Ctrl+K** and `settings`). **Tab** moves between the pages: Window, Canvas, Chat and Questions. **↑** **↓** pick a setting, **←** **→** change it, and you see the result as you go. **/** searches every page. **Enter** saves; **Esc** throws the preview away. **u** undoes the last save.
 
 ![Layout settings](screens/layout.png)
 
@@ -18,6 +18,16 @@ mallee layout show                          # the current settings and the file'
 mallee layout undo
 ```
 
+### What a tab shows
+
+The **Window** page also sets what each tab in the top row shows: its state sign, agent, number, project and machine, how long its title may be, and whether **+ New tab** is there. From a shell:
+
+```sh
+mallee layout set tabs-number true tabs-project true tabs-width 20
+mallee layout set tabs-machine always       # another (the default: only other machines), always or off
+mallee layout set tabs-new-button false     # Ctrl+Q then C still works
+```
+
 ### An example `tui.toml`
 
 ```toml
@@ -26,6 +36,13 @@ sidebar = "right"            # left, right
 sidebar-open = true
 sidebar-width = 32           # 24–80, or 0 for automatic
 tabs = "top"                 # top, bottom, hidden
+tabs-state = true            # show state sign (◆ ● ✓ ✕) on each tab
+tabs-agent = true            # show the agent's name after the title
+tabs-number = false          # show the tab number for Ctrl+Q 1–9
+tabs-project = false         # show the project before the title
+tabs-machine = "another"     # another, always or off
+tabs-width = 25              # longest title: 10–40, or 0 for all of it
+tabs-new-button = true       # show + New tab at the right end
 background = "black"   # black, transparent (your terminal's own) or solid (dark grey)
 width = 100                  # conversation width; 0 (the default) for full width, prose still wrapping at 100
 centered = true

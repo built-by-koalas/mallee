@@ -339,7 +339,7 @@ pub fn sub_starts(output: &str) -> Vec<(&str, &str)> {
     output.lines().filter_map(|line| {
         let (name, rest) = line.split_once(' ')?;
         let (agent, how) = rest.split_once(' ')?;
-        (crate::mux::AGENTS.contains(&agent) && (how.starts_with("started on its task") || how.starts_with("started, and asks"))).then_some((name, agent))
+        (crate::mux::AGENTS.contains(&agent) && (how.starts_with("started on its task") || how.starts_with("started, and "))).then_some((name, agent))
     }).collect()
 }
 
@@ -463,8 +463,8 @@ mod tests {
 
     #[test]
     fn a_subs_start_and_standing_are_read_from_what_mallee_said() {
-        let out = "carrying on x\nsave-claude claude started on its task in /w (branch save); mallee sub wait save-claude for its reply\ndocs agy started, and asks before it takes the task:\nit started on its task";
-        assert_eq!(sub_starts(out), [("save-claude", "claude"), ("docs", "agy")]);
+        let out = "carrying on x\nsave-claude claude started on its task in /w (branch save); mallee sub wait save-claude for its reply\ndocs agy started, and asks before it takes the task:\nlate pi started, and does not have its task yet: x\nit started on its task";
+        assert_eq!(sub_starts(out), [("save-claude", "claude"), ("docs", "agy"), ("late", "pi")]);
         let news = sub_news("[mallee] x\n[s1] docs agy asks:\nWhich suite?\n  1 Unit\n  2 All\nanswer it (about its task): mallee sub answer s1 <number>\n[s2] log claude ended: lost connection\n[s3] t codex replied:\nDone.\n");
         assert_eq!(news.iter().map(SubNews::standing).collect::<Vec<_>>(), [
             SubStanding::Asks { text: "Which suite?".into(), options: vec!["Unit".into(), "All".into()] },

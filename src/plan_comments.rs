@@ -247,6 +247,54 @@ fn drawn(app: &mut App, asks: Asks) {
 }
 
 #[test]
+fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
+    alone("a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice", || {
+        // the Inbox, the sidebar, the palette and a tab all leave the thread before by this
+        let come = || {
+            let (mut app, tx) = app();
+            assert!(app.leave_thread());
+            (app, tx)
+        };
+        for (choice, sends) in [("2", 2), ("\n", 0)] {
+            let (mut app, tx) = come();
+            // read a moment later
+            closes(&mut app, &tx);
+            drawn(&mut app, runs("npm test"));
+            types(&mut app, "\n\n");
+            assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{:?}", app.question.error);
+            click(&mut app, Hit::Submit);
+            assert!(!app.question.sending, "nor does a click on Send");
+            types(&mut app, choice);
+            if sends > 0 && !app.question.sending { types(&mut app, "\n"); }
+            assert_eq!((app.question.sending, app.question.pick), (sends > 0, (sends > 0).then_some(1)));
+        }
+        // another in its place, nothing chosen yet: no yes to that one either
+        let (mut app, tx) = come();
+        drawn(&mut app, runs("npm test"));
+        let epoch = app.session.target().epoch;
+        hear(&mut app, &tx, Msg::State(epoch, WindowState { asks: Some(runs("rm -rf /tmp/shop")), ..Default::default() }));
+        drawn(&mut app, runs("rm -rf /tmp/shop"));
+        types(&mut app, "\n");
+        assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{:?}", app.question.error);
+        // back from the Inbox, the sidebar or another window: up already, or read right after
+        for up in [true, false] {
+            let (mut app, tx) = self::app();
+            if up { app.session.state.asks = Some(runs("npm test")); }
+            app.comes_back();
+            hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(runs("npm test")), ..Default::default() }));
+            drawn(&mut app, runs("npm test"));
+            types(&mut app, "\n");
+            assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{up}: {:?}", app.question.error);
+        }
+        // one asked while its thread is in hand: enter answers it, as ever
+        let (mut app, _tx) = self::app();
+        drawn(&mut app, runs("npm test"));
+        types(&mut app, "\n");
+        assert!(app.question.sending, "{:?}", app.question.error);
+    });
+}
+
+#[test]
 fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
     alone("what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box", || {
         for result in [Ok(Some(1)), Err("codex is locked".to_string())] {
@@ -709,16 +757,35 @@ fn a_question_only_the_terminal_answers_says_so_at_once() {
         let command = "Would you like to run the following command?\n$ rm -rf ~ …";
         let cut = Asks { text: command.into(), drawn: command.into(), options: vec!["Yes, proceed".into(), "No, and tell Codex what to do differently".into()], ..runs("") };
         let edit = Asks { text: "Allow edit?".into(), drawn: String::new(), across: true, numbered: false, options: ["Allow once", "Reject"].map(String::from).into(), ..runs("") };
-        for asks in [cut, edit] {
+        // Escape is codex's no to the command; what its no to the edit is isn't known
+        for (asks, no) in [(cut, true), (edit, false)] {
             app.session.state.asks = Some(asks);
             app.question = super::Question { given: true, ..Default::default() };
             let rows = screen(&mut app).join("\n");
-            assert!(rows.contains("Answer in Terminal") && !rows.contains("Send to"), "{rows}");
-            for keys in ["1", "\n", "2"] {
+            assert!(rows.contains("Answer in Terminal") && !rows.contains("Send to") && !rows.contains("Yes, proceed"), "{rows}");
+            assert_eq!(rows.contains("Don't run it"), no, "{rows}");
+            for keys in ["1", "2"] {
                 types(&mut app, keys);
                 assert!(!app.question.sending && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{keys}: {:?}", app.question.error);
                 app.question.error = None;
             }
+            // words are the message box's, and no enter among them opens that terminal
+            app.session.note.clear();
+            types(&mut app, "hello there\n\n");
+            assert!(!app.question.sending && app.session.note.is_empty() && app.input.text == "hello there", "{:?}", app.session.note);
+            app.input.clear();
+            app.question = super::Question { given: true, ..Default::default() };
+            screen(&mut app);
+            // enter goes to its terminal, which this one doesn't have, and answers nothing
+            app.session.note.clear();
+            types(&mut app, "\n");
+            assert!(!app.question.sending && !app.session.note.is_empty(), "{:?}", app.question.error);
+            // its no is sent only from its own row
+            app.key(KeyCode::Down.into());
+            screen(&mut app);
+            assert!(!app.question.sending);
+            types(&mut app, "\n");
+            assert_eq!(app.question.sending, no, "{:?}", app.question.error);
         }
     });
 }
@@ -851,6 +918,85 @@ fn a_number_said_gives_no_leave_and_comes_back() {
             app.session.state.asks = Some(asks);
             app.session.say(n);
             assert!(!up(&app), "{n}");
+        }
+    });
+}
+
+#[test]
+fn a_choice_for_a_question_that_changed_is_not_sent_as_the_agents_own() {
+    alone("a_choice_for_a_question_that_changed_is_not_sent_as_the_agents_own", || {
+        let asked = |id: &str| Asks { prompt: Some(id.into()), ..runs("npm test") };
+        // chosen, or words of your own begun
+        for own in [false, true] {
+            let (mut app, tx) = app();
+            app.session.state.asks = Some(asked("as first drawn"));
+            app.question.given = true;
+            screen(&mut app);
+            if own { app.question.type_words("no, keep it"); } else { app.key(KeyCode::Down.into()); }
+            assert_eq!(app.question.pick.is_none(), own);
+            hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(asked("its call written")), ..Default::default() }));
+            assert!(screen(&mut app).iter().any(|r| r.contains("The question changed")));
+            types(&mut app, "\n");
+            assert!(!app.question.sending && app.question.error.is_some());
+            app.key(KeyCode::Down.into());
+            types(&mut app, "\n");
+            assert!(app.question.sending);
+        }
+    });
+}
+
+#[test]
+fn an_answer_refused_for_a_question_that_changed_leaves_no_yes_to_enter() {
+    alone("an_answer_refused_for_a_question_that_changed_leaves_no_yes_to_enter", || {
+        let asked = |id: &str| Asks { prompt: Some(id.into()), ..runs("npm test") };
+        for refused in [true, false] {
+            let (mut app, tx) = app();
+            app.session.state.asks = Some(asked("as first drawn"));
+            app.question.given = true;
+            screen(&mut app);
+            app.key(KeyCode::Down.into());
+            types(&mut app, "\n");
+            assert!(app.question.sending);
+            // the next look comes before word of the answer
+            hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(asked("its call written")), ..Default::default() }));
+            screen(&mut app);
+            types(&mut app, "\n");
+            assert!(!app.question.sending, "nobody knows yet how the answer went");
+            let result = if refused { Err("the question changed".into()) } else { Ok(None) };
+            hear(&mut app, &tx, Msg::Answered(0, Box::new(asked("as first drawn")), result));
+            screen(&mut app);
+            types(&mut app, "\n");
+            // refused, it is chosen again; gone, this is the next question, answered as it is drawn
+            assert_eq!(app.question.sending, !refused);
+        }
+    });
+}
+
+#[test]
+fn words_typed_at_an_approval_never_answer_it() {
+    alone("words_typed_at_an_approval_never_answer_it", || {
+        for given in [false, true] {
+            let (mut app, _tx) = app();
+            app.session.state.asks = Some(runs("npm test"));
+            app.question.given = given;
+            screen(&mut app);
+            assert!(app.session.own_key().is_none() && !app.box_has_keys());
+            for c in "please add 2 tests".chars() { app.key(KeyCode::Char(c).into()); }
+            app.key(KeyCode::Enter.into());
+            assert!(!app.question.sending && app.question.error.is_some());
+            assert_eq!(app.input.text, "please add 2 tests");
+            // nor does a click on Send, which stands on the agent's own mark, or enter once a click gave the card the keys
+            for hit in [Hit::Submit, Hit::Submit, Hit::QuestionBody] {
+                screen(&mut app);
+                click(&mut app, hit);
+                app.key(KeyCode::Enter.into());
+                assert!(!app.question.sending && app.question.error.is_some());
+            }
+            // an arrow gives the card the keys back: a number answers again
+            app.key(KeyCode::Down.into());
+            app.key(KeyCode::Char('1').into());
+            assert!(app.question.sending);
+            assert_eq!(app.input.text, "please add 2 tests");
         }
     });
 }

@@ -68,10 +68,11 @@ impl Home {
             let trees: Vec<Value> = trees.into_iter().map(|(name, branch)| json!({"name": name, "branch": branch.map_or("", |b| b)})).collect();
             json!({"id": root, "name": name, "worktrees": trees})
         }).collect();
-        let mut machines = vec![json!({"name": self.host, "state": Reach::Ok, "projects": projects, "agents": agents})];
+        let mut machines = vec![json!({"name": self.host, "state": Reach::Ok, "projects": projects, "agents": serve::told_agents(agents, &self.host)})];
         machines.extend(self.links.iter().map(|l| {
             let mut m = l.places.clone().unwrap_or_else(|| json!({"projects": [], "agents": []}));
             (m["name"], m["state"]) = (json!(l.name), json!(l.state));
+            serve::say_missing(&mut m["agents"], &l.name);
             m
         }));
         json!({"machines": machines})

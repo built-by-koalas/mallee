@@ -16,6 +16,8 @@ use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
+pub use crate::notes_view::{Block, Kind, Stamp, Talk, blocks, cells, changes, hits, stamp, talks, texts};
+
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Note {
     pub slug: String,

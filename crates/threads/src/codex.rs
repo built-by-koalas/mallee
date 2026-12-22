@@ -150,7 +150,7 @@ pub(crate) fn line(e: &Value, ctx: &mut Ctx) {
             }
         }
         Some("turn_context") => ctx.model = p["model"].as_str().unwrap_or("").to_string(),
-        Some("event_msg") if p["type"] == "token_count" => usage(&p["info"]["last_token_usage"], ctx),
+        Some("event_msg") if p["type"] == "token_count" => usage(&p["info"], ctx),
         Some("response_item") => item(p, at, ctx),
         _ => {}
     }
@@ -237,7 +237,8 @@ fn item(p: &Value, at: String, ctx: &mut Ctx) {
 }
 
 /// What a reply took, on the last turn so far where that is one of its own.
-fn usage(u: &Value, ctx: &mut Ctx) {
+fn usage(info: &Value, ctx: &mut Ctx) {
+    let u = &info["last_token_usage"];
     let model = ctx.model.clone();
     let Some(last) = ctx.last_mut() else { return };
     if !u.is_object() || last.kind == "asked" {
@@ -250,6 +251,7 @@ fn usage(u: &Value, ctx: &mut Ctx) {
         out: n("output_tokens"),
         cache_read: n("cached_input_tokens"),
         cache_write: n("cache_write_input_tokens"),
+        window: info["model_context_window"].as_u64().unwrap_or(0),
         // each reply's own model: a thread switched mid-way says which ran which
         model,
         ..Default::default()
@@ -777,7 +779,7 @@ mod tests {
             json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "c3", "input": "const r = await tools.exec_command({cmd:\"rg -n \\\"x\\\" a.go\"}); text(r.output)"}}),
             json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c3", "output": [{"type": "input_text", "text": "Script failed"}]}}),
             json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}}),
-            json!({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 120, "cached_input_tokens": 100, "output_tokens": 9}}}}),
+            json!({"type": "event_msg", "payload": {"type": "token_count", "info": {"model_context_window": 258400, "last_token_usage": {"input_tokens": 120, "cached_input_tokens": 100, "output_tokens": 9}}}}),
         ] {
             line(&e, &mut ctx);
         }
@@ -791,6 +793,7 @@ mod tests {
         assert_eq!((ctx.turns[4].text.as_str(), ctx.turns[4].status.as_str()), ("Ran rg -n \"x\" a.go", "error"));
         let u = ctx.turns[5].usage.as_ref().unwrap();
         assert_eq!((u.input, u.cache_read, u.out, u.model.as_str()), (20, 100, 9, "gpt-6.1-sol"));
+        assert_eq!(u.window, 258_400);
         assert_eq!(ctx.cwd, "/w");
         assert_eq!(id_of(Path::new("/s/rollout-2026-11-30T11-48-41-01a22d5b-d096.jsonl")), "01a22d5b-d096");
     }

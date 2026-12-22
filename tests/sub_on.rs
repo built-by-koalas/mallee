@@ -46,7 +46,20 @@ cd "$HOME" && exec sh -c "$*"
 "#, dir.display(), lab.display()));
     std::fs::write(lab.join(".profile"), "PATH=\"$HOME/.local/bin:$PATH\"\n").unwrap();
     symlink(env!("CARGO_BIN_EXE_mallee"), lab.join(".local/bin/mallee")).unwrap();
-    script(&lab.join(".local/bin/claude"), "#!/bin/sh\n(pwd; git rev-parse HEAD; git branch --show-current; while [ $# -gt 1 ]; do [ \"$1\" = --session-id ] && echo \"$2\"; shift; done) > \"$HOME/ran.tmp\"\nmv \"$HOME/ran.tmp\" \"$HOME/ran\"\necho ready\nexec sleep 60\n");
+    script(&lab.join(".local/bin/claude"), r#"#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/argv"
+(pwd; git rev-parse HEAD; git branch --show-current; while [ $# -gt 1 ]; do [ "$1" = --session-id ] && echo "$2"; shift; done) > "$HOME/ran.tmp"
+mv "$HOME/ran.tmp" "$HOME/ran"
+stty -echo
+if [ -f "$HOME/asks" ]; then
+    printf 'Do you trust this folder?\n❯ 1. Yes\n  2. No\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+    read -r l; echo "picked $l" >> "$HOME/told"
+fi
+while :; do
+    printf '\033[2J\033[H──────────\n❯ \n──────────\n? for shortcuts\n'
+    read -r l || exit; printf '%s\n' "$l" >> "$HOME/told"
+done
+"#);
     script(&bin.join("claude"), "#!/bin/sh\nexit 1\n");
 
     let mallee = |args: &[&str]| {
@@ -85,6 +98,46 @@ cd "$HOME" && exec sh -c "$*"
     assert_eq!(ran("fresh"), [at("garden.fresh"), git(&main, &["rev-parse", "HEAD"]), "fresh".into()]);
     // the worktree there is worked in again
     assert_eq!(ran("fresh")[0], at("garden.fresh"));
+    // told once each time, as words typed to it: its command line, which any program there can read, has none of it
+    let told = || std::fs::read_to_string(lab.join("told")).unwrap_or_default();
+    let until = |what: &str| {
+        let began = std::time::Instant::now();
+        while !told().ends_with(what) {
+            assert!(began.elapsed() < std::time::Duration::from_secs(15), "no {what:?} in {:?}", told());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    until("say hi\nsay hi\nsay hi\n");
+    // one that asks first has its task once that is answered, by whoever, and not before
+    std::fs::write(lab.join("asks"), "").unwrap();
+    let task = r#"say "hi" to $HOME \n; it's ~ #{pane_id}"#;
+    mallee(&["sub", "start", "claude", "--name", "asked", "--worktree", "asked", "--on", "lab", task]);
+    let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").arg("-S").arg(dir.join("mux")).args(args).output().unwrap().stdout).unwrap();
+    let pane = tmux(&["list-panes", "-a", "-f", "#{==:#{@mallee_name},asked}", "-F", "#{pane_id}"]).trim().to_owned();
+    // (tmux 3.4 prints a \ before the $)
+    let kept = || tmux(&["display", "-p", "-t", &pane, "#{@mallee_pending}"]).trim_end().replace("\\$HOME", "$HOME");
+    assert_eq!((kept().as_str(), told().matches("hi").count()), (task, 3));
+    tmux(&["send-keys", "-t", &pane, "1", "Enter"]);
+    until("picked 1\n");
+    let wait = || Command::new(env!("CARGO_BIN_EXE_mallee")).args(["sub", "wait", "asked", "--timeout", "6"]).current_dir(&linked)
+        .env("HOME", &mac).env("XDG_CONFIG_HOME", mac.join(".config")).env("SHELL", "/bin/sh")
+        .env("MALLEE_MUX_TMUX_SOCKET", dir.join("mux")).env("TMUX_TMPDIR", &dir).env_remove("TMUX").env_remove("TMUX_PANE")
+        .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())).output().unwrap();
+    wait();
+    until(&format!("{task}\n"));
+    wait();
+    assert_eq!((kept().as_str(), told().matches(task).count()), ("", 1));
+    let argv = std::fs::read_to_string(lab.join("argv")).unwrap();
+    assert!(argv.lines().count() == 4 && !argv.contains("hi"), "{argv}");
+    // one that names a picture, whose file can't be seen from here, has it as an argument, and nothing is typed or in doubt
+    std::fs::remove_file(lab.join("asks")).unwrap();
+    let task = "Compare /w/a.png with /w/b.png";
+    mallee(&["sub", "start", "claude", "--name", "pictures", "--worktree", "pictures", "--on", "lab", task]);
+    let argv = std::fs::read_to_string(lab.join("argv")).unwrap();
+    assert!(argv.matches(task).count() == 1 && argv.trim_end().ends_with(&format!(" -- {task}")) && !told().contains("Compare"), "{argv}");
+    let labels = tmux(&["list-panes", "-a", "-f", "#{==:#{@mallee_name},pictures}", "-F", "#{@mallee_pending}#{@mallee_giving}#{@mallee_reported}|#{?@mallee_sent,told,}"]);
+    assert_eq!(labels.trim(), "|told");
+    // (asked's worktree is there and not here, as the others' are)
     assert_eq!((git(&main, &["worktree", "list"]), git(&main, &["branch"])), before, "nothing made here");
     assert!(!dir.join("strays").exists(), "only the named machine is reached");
 }

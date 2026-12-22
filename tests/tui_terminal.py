@@ -261,6 +261,12 @@ time.sleep(60)
     assert not (repo / "received").exists()
     t.keys("BSpace", "Up")
     t.expect("⏎ Send to", absent="↑ to answer")
+    # over the draft the agent's own mark is no answer: it is chosen first
+    t.keys("F4")
+    t.expect("Your words are in the message box")
+    assert not (repo / "received").exists()
+    # (its keys are others here: k is up)
+    t.keys("k")
     t.keys("F4")
     first = t.expect("Fast checks.")
     assert "Includes the database" not in first and "F4 choose" in first

@@ -221,6 +221,14 @@ fn an_opencode_is_in_the_thread_its_window_says_and_in_no_other() {
     let refused = |r: Result<bool, String>| assert!(r.unwrap_err().contains("doesn't say which conversation"));
     refused(say(&mut again));
     assert_eq!(running(), std::slice::from_ref(&pane));
+    // On its start page it shows none, and says so for as long as it runs.
+    let can = || mux::can_resume("opencode", "ses_1", &at, &mux::all_panes()).is_ok();
+    mux::tag(&pane, "start", "999999");
+    assert!(!can());
+    mux::tag(&pane, "start", &mux::pid(&pane).unwrap().to_string());
+    assert!(can());
+    mux::untag(&pane, "start");
+    assert!(!can());
 
     // Once it says another, the thread is taken up again in a window of its own. One that never says what it shows is
     // not kept for the next message, which starts no third.
@@ -610,11 +618,14 @@ fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
         open(l);
         let there = l.compose(|c| (c.draft.buf.text.clone(), c.draft.buf.attached.len(), c.queue.clone(), c.pending.len()));
         assert_eq!(there, ("a draft I have not sent".into(), 1, vec!["queued one".into()], 1));
+        // The next key goes on with it: it came back selected, and one letter took its place.
+        l.keys(" yet", "left");
+        assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "a draft I have not sent yet");
         assert!(l.cx.debug_bounds("unread-0").is_none());
         fs::write(home.join("finish"), "").unwrap();
         l.until("both", |l| l.told().len() == 4 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
         assert_eq!(l.told(), ["Export notes", "a long job", "then the tests", "queued one"]);
-        assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "a draft I have not sent");
+        assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "a draft I have not sent yet");
         l.view.update(l.cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, _| v.compose.draft = Input::default()));
         l.works_on("another long job");
         // The same words as an earlier turn's.
@@ -1292,4 +1303,41 @@ fn what_was_sent_to_another_machine_stays_and_the_page_says_why_no_more_is_there
     let mut l = Life::new(repo, &mut app);
     l.open_sub(&pane);
     assert!(l.shows("said-0") && l.shows("said-1") && !l.shows("said-2"), "{}", l.says());
+}
+
+// They stayed on this disk for good, with nothing left to show them.
+#[test]
+fn what_an_ended_sub_was_sent_leaves_this_disk_and_what_it_was_not_stays() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo.clone(), &mut app);
+    l.sub_on_box();
+    l.keys("check the relay", "enter");
+    l.until("the words", |l| l.told_on_box().len() == 1);
+    l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
+    let types = |l: &mut Life, words: &str| {
+        l.keys(words, "left");
+        l.view.update(l.cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, cx| v.keep(cx)));
+        l.compose(|c| Unsent::read(c.head.conv.agent, &c.key()))
+    };
+    let kept = types(&mut l, "a");
+    assert_eq!((kept.text.as_str(), kept.said), ("a", vec!["check the relay".to_owned()]));
+    // Its file is lost: that is no end, and they are written again.
+    l.compose(|c| Unsent::default().write(c.head.conv.agent, &c.key())).unwrap();
+    assert_eq!(types(&mut l, "a").said, ["check the relay"]);
+    // Its machine doesn't answer: it may run on there, and nothing is taken away.
+    let p = l.compose(|c| c.pane.clone()).unwrap();
+    let root = repo.to_string_lossy();
+    fs::write(l.away(), "").unwrap();
+    mallee::sub::end(&root, &p);
+    assert!(!mux::there(&p.id));
+    let kept = types(&mut l, "b");
+    assert_eq!((kept.text.len(), kept.said, kept.ended), (3, vec!["check the relay".to_owned()], false));
+    // It says that it ended. The page still open doesn't write them down again.
+    fs::remove_file(l.away()).unwrap();
+    mallee::sub::end(&root, &p);
+    let kept = l.compose(|c| Unsent::read(c.head.conv.agent, &c.key()));
+    assert_eq!((kept.text.len(), kept.said.len(), kept.ended), (3, 0, true));
+    let kept = types(&mut l, "c");
+    assert_eq!((kept.text.len(), kept.said.len(), kept.ended), (4, 0, true));
 }
