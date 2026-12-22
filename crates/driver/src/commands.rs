@@ -166,9 +166,7 @@ pub fn mode_flags(agent: &str, mode: &str) -> Result<Vec<String>, String> {
         ("codex", "ask") => f(&["-a", "on-request", "-s", "read-only", "-c", "approvals_reviewer=user"]),
         // auto is its own default
         ("agy", "ask") => f(&["--settings", r#"{"agentMode":"","toolPermission":"request-review"}"#]),
-        // a server of its own: the shared one does not read `with_mode`'s settings
-        ("opencode", "ask") => f(&["--standalone"]),
-        // pi has no permissions: it never asks
+        // pi has no permissions: it never asks. opencode has no flag: see `with_mode`
         (_, "ask") => Ok(Vec::new()),
         ("claude", "edits") => f(&["--permission-mode", "acceptEdits"]),
         ("claude", "plan") => f(&["--permission-mode", "plan"]),
@@ -185,14 +183,23 @@ pub fn mode_flags(agent: &str, mode: &str) -> Result<Vec<String>, String> {
 }
 
 /// opencode lets commands and edits go ahead unless told otherwise, and has no flag for it. This makes it ask
-/// for what is allowed, also when it accepts on its own, and leaves what is denied so.
-const OPENCODE_ASKS: &str = r#"OPENCODE_CONFIG_CONTENT={"policies":[{"action":"experimental.tool.auto","resource":"shell:*","effect":"deny"},{"action":"experimental.tool.auto","resource":"edit:*","effect":"deny"}]}"#;
+/// for what is allowed, also when it accepts on its own, and leaves what is denied so. Beside what its line has
+/// set already (its model): it reads one config, and only on a server of its own.
+fn opencode_asking(mut argv: Vec<String>) -> Vec<String> {
+    const KEY: &str = "OPENCODE_CONFIG_CONTENT=";
+    let at = argv.iter().position(|w| w.starts_with(KEY)).unwrap_or_else(|| { argv.splice(0..0, ["env".into(), format!("{KEY}{{}}")]); 1 });
+    let mut config: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&argv[at][KEY.len()..]).unwrap_or_default();
+    let deny = |what: &str| serde_json::json!({ "action": "experimental.tool.auto", "resource": what, "effect": "deny" });
+    config.insert("policies".into(), serde_json::json!([deny("shell:*"), deny("edit:*")]));
+    argv[at] = format!("{KEY}{}", serde_json::Value::Object(config));
+    if !argv.iter().any(|w| w == "--standalone") { argv.push("--standalone".into()); }
+    argv
+}
 
 /// An agent's command, in a mode.
 pub fn with_mode(agent: &str, mode: &str, mut argv: Vec<String>) -> Result<Vec<String>, String> {
     argv.extend(mode_flags(agent, mode)?);
-    if (agent, mode) == ("opencode", "ask") { argv.splice(0..0, ["env".into(), OPENCODE_ASKS.into()]); }
-    Ok(argv)
+    Ok(if (agent, mode) == ("opencode", "ask") { opencode_asking(argv) } else { argv })
 }
 
 /// What an agent started in a mode asks the person, said to them before it starts.

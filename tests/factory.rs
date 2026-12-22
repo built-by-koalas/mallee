@@ -340,15 +340,15 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let altered = lab.asked(&id, "accept", "approve");
     assert_ne!(shown(&run), shown(&altered));
     assert_eq!(run["ask"]["title"], altered["ask"]["title"], "the same question again");
-    // three of its agents are at work as the run ends
+    // two of its agents are at work as the run ends, and one asks something
     let [first, second, third] = ["reproduce", "plan", "fix"].map(|s| last(&run, s)["sub"]["pane"].as_str().unwrap().to_owned());
-    for p in [&first, &second, &third] { lab.tag(p, "@mallee_state", "busy"); }
+    for (p, state) in [(&first, "busy"), (&second, "asks"), (&third, "busy")] { lab.tag(p, "@mallee_state", state); }
     lab.answer(&altered, "approve", "");
     let run = lab.until(&id, "end", |r| r["state"]["kind"] == "finished");
     lab.until(&id, "its agents at rest closed", |_| lab.alive(&id).len() == 3);
     assert!(lab.refused(&["factory", "stop", &id]).ends_with("already over\n"));
     std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(lab.alive(&id).len(), 3, "those at work stay");
+    assert_eq!(lab.alive(&id).len(), 3, "those at work or asking stay");
     lab.tag(&first, "@mallee_state", "idle");
     lab.until(&id, "it closed once at rest, with nobody pressing Stop", |_| lab.alive(&id).len() == 2);
     // with its process dead, opening it or stopping it again does that
