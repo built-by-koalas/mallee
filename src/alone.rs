@@ -1694,7 +1694,8 @@ mod tests {
         let fakes = format!("date() {{ if [ -e '{0}' ]; then echo 20; else : >'{0}'; echo 0; fi; }}; sleep() {{ echo \"rest $1\"; [ $1 = 5 ] || exit; }}; ", clock.display());
         let out = std::process::Command::new("sh").args(["-c", &(fakes + &turns(&[("true".into(), "false".into())]))]).output().unwrap();
         let _ = std::fs::remove_file(&clock);
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("0 -\n{}.\nrest 2\n", ".\nrest 5\n".repeat(4)));
+        // (signs while the project is read: as many as fit in before it, where `sleep` takes no time)
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_start_matches(".\n"), format!("0 -\n{}.\nrest 2\n", ".\nrest 5\n".repeat(4)));
 
         let failed = |code, why: &str| machine("box", "", Err(mallee_machines::Error::Failed(mallee_machines::Failure {
             at: mallee_machines::Where::Here, args: vec![], code, stderr: why.into(),
