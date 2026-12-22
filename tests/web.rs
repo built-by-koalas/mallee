@@ -357,10 +357,11 @@ fn a_window_gets_the_list_then_a_thread_and_can_do_nothing_more() {
     // of the one refused nothing was said; of this one first that it is open
     assert_eq!(web.call(stream, "open", json!({"thread": "claude:c1"})), json!({"result": true}));
     assert_eq!(window.until(|v| v["event"] == "opened"), json!({"event": "opened", "thread": "claude:c1"}));
-    let said = window.until(|v| v["turn"]["kind"] == "said");
-    assert_eq!(said["turn"]["text"], "<script>alert(1)</script> is fixed", "as it was written: the page shows it as text");
+    // (its state comes before its words)
     let state = window.until(|v| v["event"] == "state" && v["thread"] == "claude:c1");
     assert!(state["target"].is_null() && state["asks"].is_null());
+    let said = window.until(|v| v["turn"]["kind"] == "said");
+    assert_eq!(said["turn"]["text"], "<script>alert(1)</script> is fixed", "as it was written: the page shows it as text");
     let asked_for_a_start = std::fs::read_to_string(web.dir.join("ran-claude")).unwrap_or_default();
     assert!(!asked_for_a_start.contains("--resume"), "looking starts nobody: {asked_for_a_start}");
 
@@ -471,7 +472,8 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     // a permission: nothing but the question shown is answered, and once
     window.until(|v| v["turn"]["text"] == "Done: Then the search");
     std::thread::sleep(Duration::from_secs(3));
-    assert!(web.press(&stream, "say", say("run npm test", &target), Some("say-run"))["result"].is_object());
+    let told = web.press(&stream, "say", say("run npm test", &target), Some("say-run"));
+    assert!(told["result"].is_object(), "{told}");
     let asks = window.until(|v| v["asks"]["request"].is_string() && v["asks"]["whole"] == true)["asks"].clone();
     assert_eq!((asks["kind"].as_str(), asks["command"].as_str(), asks["deny"].as_u64()), (Some("permission"), Some("npm test"), Some(3)), "{asks}");
     let answer = |question: &Value, key: &str| web.press(&stream, "answer", json!({"thread": "claude:c1", "target": target, "question": question, "n": [1]}), Some(key));
@@ -492,7 +494,8 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
 
     // an agent that hasn't read its answer yet gets no second one, which its next question would take
     std::thread::sleep(Duration::from_secs(3));
-    assert!(web.press(&stream, "say", say("late npm ci", &target), Some("say-late-one"))["result"].is_object());
+    let told = web.press(&stream, "say", say("late npm ci", &target), Some("say-late-one"));
+    assert!(told["result"].is_object(), "{told}");
     let late = window.until(|v| v["asks"]["command"] == "npm ci" && v["asks"]["request"].is_string() && v["asks"]["whole"] == true)["asks"].clone();
     // (it may say that the question still stands)
     let first = answer(&late, "late-first");

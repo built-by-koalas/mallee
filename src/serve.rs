@@ -910,7 +910,11 @@ mod tests {
     fn phone_v2_fixture() {
         let mut home = crate::home::sample();
         let mut out = Vec::new();
-        say(&mut out, &with_home(sessions_greeting(None), &home.host)).unwrap();
+        let mut hello = with_home(sessions_greeting(None), &home.host);
+        // (this program's own; the kept line has one of its own, which no release changes)
+        assert_eq!(hello["version"], env!("CARGO_PKG_VERSION"));
+        hello["version"] = json!("0.4.4");
+        say(&mut out, &hello).unwrap();
         say(&mut out, &Answer { id: json!(2), result: true }).unwrap();
         say(&mut out, &home.changed().unwrap()).unwrap();
         assert!(home.changed().is_none());
