@@ -158,7 +158,7 @@ impl Lab {
 impl Drop for Lab {
     fn drop(&mut self) {
         let hosts = self.hosts();
-        for s in hosts.iter().chain([&self.root.join("agents"), &self.root.join("back"), &self.terminal()]) { self.tmux(s, &["kill-server"]); }
+        for s in hosts.iter().chain([&self.root.join("agents"), &self.root.join("back"), &self.root.join("own"), &self.terminal()]) { self.tmux(s, &["kill-server"]); }
     }
 }
 
@@ -253,6 +253,25 @@ fn a_mallee_come_back_to_wakes_at_once() {
     lab.tmux(&lab.terminal(), &["new-session", "-d", "-x", "120", "-y", "34", "env", "-u", "TMUX", "tmux", "-L", host.file_name().unwrap().to_str().unwrap(), "attach"]);
     until("a look at opencode", || (asked() > before).then_some(()));
     lab.tmux(&host, &["kill-server"]);
+}
+
+#[test]
+fn a_terminal_come_without_a_word_of_it_gets_the_logos() {
+    // a tmux of someone's own: it tells of no focus, and the terminal is of the size the session has
+    let lab = Lab::new();
+    let terms = lab.run("/bin/sh", &["-c", "infocmp xterm-256color | sed 's/^xterm-256color/xterm-kitty/' | tic -x -o \"$HOME/.terminfo\" -"]);
+    assert!(terms.status.success(), "{}", String::from_utf8_lossy(&terms.stderr));
+    let own = lab.root.join("own");
+    lab.tmux(&own, &["new-session", "-d", "-x", "120", "-y", "34", "/bin/sh", ";", "set", "-g", "status", "off", ";", "set", "-g", "allow-passthrough", "on", ";", "set", "-s", "focus-events", "off"]);
+    lab.tmux(&own, &["send-keys", &format!("MALLEE_START=here {} claude --here --say 'fix it'", env!("CARGO_BIN_EXE_mallee")), "Enter"]);
+    let screen = || lab.tmux(&own, &["capture-pane", "-p"]);
+    until("the reply", || screen().contains("All done here.").then_some(()));
+    std::thread::sleep(Duration::from_secs(7)); // it has looked, and found none
+    assert!(!screen().contains('\u{10EEEE}'), "logos with no terminal to draw them");
+    lab.tmux(&lab.terminal(), &["new-session", "-d", "-x", "120", "-y", "34", "env", "-u", "TMUX", "TERM=xterm-kitty", "tmux", "-S", own.to_str().unwrap(), "attach"]);
+    until("the logos", || screen().contains('\u{10EEEE}').then_some(()));
+    assert_eq!(lab.tmux(&own, &["display", "-p", "#{window_width}x#{window_height} #{focus-events}"]).trim(), "120x34 0");
+    lab.tmux(&own, &["kill-server"]);
 }
 
 #[test]
@@ -476,4 +495,20 @@ fn a_mallee_no_one_looks_at_starts_next_to_nothing() {
     // in front again: opencode is asked at once
     lab.keys(&["-H", "1b", "5b", "49"]);
     until("a look at opencode", || started()[now.len()..].iter().any(|l| l.starts_with("opencode api")).then_some(()));
+}
+
+#[test]
+fn a_mallee_open_as_the_agents_server_dies_carries_on() {
+    let lab = Lab::new();
+    lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    assert_eq!(lab.agents().len(), 1);
+    let agents = lab.root.join("agents");
+    let pid = lab.tmux(&agents, &["display-message", "-p", "#{pid}"]);
+    assert!(Command::new("kill").args(["-KILL", pid.trim()]).status().unwrap().success());
+    until("the server's end", || lab.agents().is_empty().then_some(()));
+    // it looks on, and hears its keys
+    lab.sees("claude exited");
+    lab.keys(&["/model opus"]);
+    lab.sees("/model opus");
 }

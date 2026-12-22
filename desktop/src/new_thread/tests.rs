@@ -330,6 +330,29 @@ fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
     assert_eq!(fs::read(repo.join("guard")).unwrap(), b"");
     mux::close(&asking.id);
 
+    // A checkout that is gone starts nothing (tmux would take the home folder), and the words stay.
+    let gone = repo.join("gone").to_string_lossy().into_owned();
+    let before = mux::all_panes().len();
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    cx.simulate_input("keep me");
+    n.update(cx, |v, _| (v.agent, v.cwd) = ("claude".into(), gone.clone()));
+    cx.simulate_keystrokes("enter");
+    for _ in 0..300 {
+        if n.read_with(cx, |v, _| v.notice.is_some()) {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    n.update(cx, |v, _| {
+        assert!(v.notice.as_ref().is_some_and(|w| w.contains(&gone)), "{:?}", v.notice);
+        assert_eq!(v.draft.buf.text, "keep me");
+        assert!(v.pane.is_none() && v.starting.is_none());
+        (v.draft, v.cwd) = (Input::default(), repo.to_string_lossy().into_owned());
+    });
+    assert_eq!(mux::all_panes().len(), before);
+
     // One that closes before the sidebar lists it gives the words back, to send again.
     click(cx, "New thread");
     let n = new(&view, cx);
