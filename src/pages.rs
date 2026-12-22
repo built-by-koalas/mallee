@@ -87,8 +87,8 @@ pub trait Page {
     /// drew one, or wants none. It still says how to get back (Esc); its clicks are Hit::Page, as `draw`'s are.
     /// view::rule_under_tabs draws the rule, view::right_button the ◨ and gives the width left of it.
     fn top(&mut self, _app: &App, _frame: &mut Frame, _area: Rect) -> bool { false }
-    /// The last row: its keys at the left (`keys`), who it is about at the right. A note stands there instead, till the
-    /// next key.
+    /// The last row: its keys at the left (`keys`), who it is about at the right. What it says in the note to a key,
+    /// click or paste stands there instead, till the next one.
     fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) { (keys(app, &[("esc", "back")]), Line::default()) }
     /// The name on its tab, where its kind doesn't say it: a run's title, the design shown. From memory, as it draws.
     fn title(&self) -> Option<String> { None }
@@ -174,11 +174,24 @@ impl App {
             None | Some(Did::Kept | Did::Passed) => {}
             Some(Did::Closed) => { self.leave_page(); }
             Some(Did::Open(Kind::Note(slug, version))) => self.page_note(&slug, version),
-            Some(Did::Open(kind)) => if !self.open_page(&kind) { self.session.note = "That page can't be shown".into(); },
+            Some(Did::Open(kind)) => {
+                let before = self.session.note.clone();
+                // (it may have said why itself)
+                if !self.open_page(&kind) && self.session.note == before { self.session.note = "That page can't be shown".into(); }
+            }
             Some(Did::Thread { pane, conversation, folder }) => self.page_thread(&pane, &conversation, &folder),
             Some(Did::Terminal { at, pane }) => self.page_terminal(at.as_deref(), &pane),
             Some(Did::Review { checkout, slug }) => self.page_review(&checkout, &slug),
         }
+    }
+
+    /// A key, click or paste of the page's. What it was told to the last one goes first; a note that came by itself
+    /// (a message that wasn't sent, what `tick` said) stands.
+    fn page_answers(&mut self, act: impl FnOnce(&mut App)) {
+        if self.session.note == self.page_said { self.session.note.clear(); }
+        let before = self.session.note.clone();
+        act(self);
+        self.page_said = if self.session.note == before { String::new() } else { self.session.note.clone() };
     }
 
     /// Whether the page took the key: all but those that go between the parts of the screen.
@@ -191,18 +204,19 @@ impl App {
             // (a chord that means the thread is not the review's either)
             if self.split_review() && ((key.modifiers - KeyModifiers::SHIFT).is_empty() || self.writing_review()) { return false; }
         }
-        self.session.note.clear();
-        let did = self.with_page(|page, app| page.key(app, key));
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if did != Some(Did::Passed) { self.did(did); return true; }
-        match key.code {
-            KeyCode::Esc => { self.leave_page(); }
-            KeyCode::Char('c') if ctrl => { self.leave_page(); }
-            KeyCode::Char('k') if ctrl => self.open_palette(),
-            KeyCode::Char('l') if ctrl => self.toggle_dash(),
-            KeyCode::Char('h') if ctrl => self.focus_left(),
-            _ => {}
-        }
+        self.page_answers(|app| {
+            let did = app.with_page(|page, app| page.key(app, key));
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            if did != Some(Did::Passed) { return app.did(did); }
+            match key.code {
+                KeyCode::Esc => { app.leave_page(); }
+                KeyCode::Char('c') if ctrl => { app.leave_page(); }
+                KeyCode::Char('k') if ctrl => app.open_palette(),
+                KeyCode::Char('l') if ctrl => app.toggle_dash(),
+                KeyCode::Char('h') if ctrl => app.focus_left(),
+                _ => {}
+            }
+        });
         true
     }
 
@@ -251,17 +265,17 @@ impl App {
 
     pub(super) fn page_click(&mut self, n: u32) {
         self.on_agent = self.right.is_some();
-        self.session.note.clear();
-        let did = self.with_page(|page, app| page.click(app, n));
-        self.did(did);
+        self.page_answers(|app| {
+            let did = app.with_page(|page, app| page.click(app, n));
+            app.did(did);
+        });
     }
 
     pub(super) fn page_scroll(&mut self, down: bool) { self.with_page(|page, app| page.scroll(app, down)); }
 
     pub(super) fn page_paste(&mut self, text: &str) {
         if self.paste_right(text) { return; }
-        self.session.note.clear();
-        self.with_page(|page, app| page.paste(app, text));
+        self.page_answers(|app| { app.with_page(|page, app| page.paste(app, text)); });
     }
 
     pub(super) fn page_tick(&mut self) {
@@ -284,14 +298,18 @@ pub fn keys(app: &App, all: &[(&str, &str)]) -> Line<'static> {
     line
 }
 
-/// The last row under a page: what was just said, else its hints.
+/// The last row under a page: what it was just told, else its hints, with a note that came by itself at the right.
 pub fn foot(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     let Some((_, page)) = &app.page else { return };
-    if !app.session.note.is_empty() {
-        let note = app.session.note.lines().collect::<Vec<_>>().join(" · ");
-        return crate::view::put(frame, x, y, w, Line::styled(crate::view::cut(&note, w as usize), crate::view::HOME_META));
+    let note = app.session.note.lines().collect::<Vec<_>>().join(" · ");
+    let said = |room: usize| Line::styled(crate::view::cut(&note, room), crate::view::HOME_META);
+    if !note.is_empty() && app.session.note == app.page_said { return crate::view::put(frame, x, y, w, said(w as usize)); }
+    let (mut left, mut right) = page.hints(app);
+    if !note.is_empty() {
+        // it can stand long: the way back stays beside it, the other keys where there is room
+        if left.width() + 2 + Span::raw(&note).width() > w as usize { left = keys(app, &[("esc", "back")]); }
+        right = said((w as usize).saturating_sub(left.width() + 2));
     }
-    let (left, right) = page.hints(app);
     let (lw, rw) = (left.width() as u16, right.width() as u16);
     crate::view::put(frame, x, y, w, left);
     // the keys come first where there is no room for both
@@ -700,6 +718,18 @@ mod tests {
             assert_eq!(last(&mut app), "no room on the disk", "why it stays is seen");
             key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
             assert_eq!(last(&mut app), hints, "the line is the hints' again");
+            // the thread's own comes by itself, and is not the page's to take off
+            let own = "The network is down, and this goes on for longer than the row is wide. Kept, to send later.";
+            app.session.note = own.into();
+            key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+            app.page_paste("z");
+            crate::plan_comments::click(&mut app, Hit::Page(7));
+            let row = last(&mut app);
+            assert!(row.to_lowercase().starts_with("esc back") && row.contains("The network is down"), "{row}");
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            assert!(app.page.is_none());
+            assert_eq!(app.session.note, own, "the thread has it still");
         });
     }
 

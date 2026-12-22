@@ -878,6 +878,8 @@ struct App {
     pub dash: bool,
     /// a page in the thread's place (pages.rs)
     pub(crate) page: Option<(pages::Kind, Box<dyn pages::Page>)>,
+    /// The note a page gave to its last key, click or paste: the next one takes it off, and no other note.
+    page_said: String,
     #[allow(dead_code)] // until the factory's page is written
     pub(crate) factory: pages::factory::Runs,
     /// the line of it in hand
@@ -1082,6 +1084,7 @@ impl App {
             world: None,
             dash: false,
             page: None,
+            page_said: String::new(),
             factory: Default::default(),
             dash_card: false,
             dash_all: false,
