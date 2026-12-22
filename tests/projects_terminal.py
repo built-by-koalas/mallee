@@ -2390,9 +2390,9 @@ def places(root: Path):
     run(BIN, "stack", "new", "cart", "--worktree")
     assert str(config / "places.toml") in run(BIN, "worktree", "--help")
     before = run("git", "worktree", "list", "--porcelain")
-    run(BIN, "worktree", "rename", "sydney", "CRM UI")
+    run(BIN, "worktree", "rename", "sydney", "Bag UI")
     cart = next(w for w in json.loads(run(BIN, "worktrees", "--json")) if w["name"] == "sydney")
-    assert cart["label"] == "CRM UI" and cart["branch"] == "team/cart"
+    assert cart["label"] == "Bag UI" and cart["branch"] == "team/cart"
     t = Terminal(home, cwd=repo)
     def place(name):
         t.keys("C-q", "e", "w")
@@ -2402,11 +2402,11 @@ def places(root: Path):
         t.keys("Tab")
         t.expect("⌃Q B hide")
         return screen
-    assert "team/cart" in next(line for line in place("CRM UI").splitlines() if "CRM UI" in line)
+    assert "team/cart" in next(line for line in place("Bag UI").splitlines() if "Bag UI" in line)
     t.keys("C-z", "w")
-    t.expect("CRM UI   team/cart")
+    t.expect("Bag UI   team/cart")
     t.keys("q")
-    place("CRM UI")
+    place("Bag UI")
     run(BIN, "worktree", "rename", "sydney", "Client checkout review")
     place("Client checkou")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
