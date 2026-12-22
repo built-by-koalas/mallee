@@ -120,10 +120,19 @@ fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>
     }
     let id = s.pane();
     let result = (|| {
-        let p = mux::all_panes()
-            .into_iter()
-            .find(|p| p.id == id && resume_recipient(p, &head.conv, launched))
-            .ok_or("The conversation changed while resuming. Nothing was sent.")?;
+        let look = || {
+            let found = mux::all_panes().into_iter().find(|p| p.id == id && resume_recipient(p, &head.conv, launched));
+            found.ok_or("The conversation changed while resuming. Nothing was sent.")
+        };
+        let mut p = look()?;
+        // opencode's window says its conversation itself, a moment after it is up.
+        for _ in 0..30 {
+            if !p.conversation().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            p = look()?;
+        }
         // Keep following this exact pane even if the first delivery needs a retry.
         let p = pane.insert(Arc::new(p));
         s.target.lock().unwrap().recipient = Some(p.clone());
@@ -245,7 +254,8 @@ pub(super) fn deliver(
         let mut s = session(head, None);
         let mut taken = None;
         let result = resume(&mut s, head, &mut taken, action);
-        if taken.is_some() {
+        // One that does not say what it shows is known to show this thread only now, as it starts: not kept for the next.
+        if taken.as_ref().is_some_and(|p| p.conversation() == head.conv.id) {
             (*pane, *saved) = (taken, Some(s));
         }
         return result;

@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 mod cli;
 mod store;
 pub use cli::Membership;
-pub(super) use cli::{load_local_history, quarantine, sync_history};
+#[doc(hidden)]
+pub use cli::ConfirmRotate;
+pub(super) use cli::{load_local_history, parse_rotate, quarantine, sync_history};
 pub(super) use store::{Command, denied, handle, prune};
 
 const SKEW: i64 = 300;

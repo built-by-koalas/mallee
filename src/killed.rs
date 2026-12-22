@@ -163,13 +163,21 @@ fn a_waiting_message_that_is_refused_waits_again_in_one_place() {
             assert_eq!((goes + yours, places(&app, "two")), (1, (1, 0)), "step {n}: ({goes}, {yours})");
         });
         assert!(steps >= 6, "{steps}");
-        // its agent ended first: offered to you then, it does not wait as well
+        // its agent ended first: offered to you then, it does not wait as well, and is known never to have gone
+        let ended = || { let mut app = set_up(); turns_ends(&mut app); takes(&mut app, Msg::Ended(0, String::new())); app };
+        at_every_step(ended, |app| refused(app, "one"), |n, app| {
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert_eq!((places(&app, "one"), places(&app, "two")), ((0, 1), (1, 0)), "step {n}");
+        });
         let _ = std::fs::remove_dir_all(mallee::config_file(""));
-        let mut app = set_up();
-        turns_ends(&mut app);
-        takes(&mut app, Msg::Ended(0, String::new()));
+        let mut app = ended();
         refused(&mut app, "one");
         assert_eq!((app.input.text.as_str(), places(&app, "one"), places(&app, "two")), ("", (0, 1), (1, 0)));
+        let yours = drafts::available(&app.draft_path()).unwrap();
+        assert_eq!(yours.iter().map(|p| drafts::kind(p)).collect::<Vec<_>>(), [drafts::Kept::Unsent]);
+        assert!(app.session.note.starts_with("mini is offline.") && app.session.note.ends_with("recover private draft"), "{}", app.session.note);
     });
 }
 
@@ -291,9 +299,11 @@ fn a_message_to_an_agent_that_ended_is_yours_to_send_again_or_not() {
             app.input.set("one");
             key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             takes(&mut app, Msg::Delivered(0));
-            takes(&mut app, Msg::Ended(0, String::new()));
+            takes(&mut app, Msg::Ended(0, "out of credits".into()));
             assert_eq!((app.input.text.as_str(), places(&app, "one")), ("", (0, left)), "{at}");
             assert_eq!(app.session.note.starts_with("Delivery unconfirmed"), left == 1, "{}", app.session.note);
+            // why it ended is said either way
+            assert!(app.session.note.contains("out of credits"), "{}", app.session.note);
         }
         // held for one that was starting: it never went
         let _ = std::fs::remove_dir_all(mallee::config_file(""));
@@ -647,5 +657,221 @@ fn comments_kept_by_two_windows_are_both_offered() {
             for words in ["why corn", "why peas"] { assert_eq!(held.matches(words).count(), 1, "step {n}: {held}"); }
         });
         assert!(steps >= 2, "{steps}");
+    });
+}
+
+#[test]
+fn a_turn_is_the_message_only_where_it_is_known_to_have_come_after() {
+    alone("killed::a_turn_is_the_message_only_where_it_is_known_to_have_come_after", || {
+        let (draft, input) = drafts::unqueued(&mallee::config_file("terminal-drafts").join("c1"), &"one".to_string().into(), true).unwrap();
+        for (at, n, since, is) in [
+            ("2099-01-01T00:00:00.000Z", 1, None, true),
+            ("2020-01-01T00:00:00.000Z", 9, Some(0), false),
+            ("", 9, None, false),
+            ("", 9, Some(9), false),
+            ("", 10, Some(9), true),
+        ] {
+            assert_eq!(has_turn(&draft, &input, std::iter::once(&*asked(n, "one", at)), since), is, "{at} {n} {since:?}");
+            assert!(!has_turn(&draft, &input, std::iter::once(&*asked(n, "two", at)), since));
+        }
+    });
+}
+
+#[test]
+fn a_thread_is_left_stopped_or_ended_under_one_rule() {
+    alone("killed::a_thread_is_left_stopped_or_ended_under_one_rule", || {
+        let does: [(&str, fn(&mut App) -> bool); 3] = [
+            ("left", App::leave_thread),
+            ("stopped", |app| app.keep_draft().is_ok()),
+            ("ended", App::can_end),
+        ];
+        for (how, does) in does {
+            let on_its_way: [(&str, fn(&mut App)); 4] = [
+                ("a message", |app| app.session.pending = Some("one".into())),
+                ("first words", |app| app.session.first = Some("one".into())),
+                ("an answer", |app| app.question.sending = true),
+                ("a command begun", |app| app.input.set("/model")),
+            ];
+            for (what, with) in on_its_way {
+                let mut app = open("c1", PANE);
+                with(&mut app);
+                assert!(!does(&mut app), "{how} with {what}");
+            }
+            // a palette is open over a draft: the draft is kept, what it is searched for is not
+            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            let mut app = open("c1", PANE);
+            app.input.set("one");
+            app.open_palette();
+            app.input.set("theme");
+            assert!(does(&mut app), "{how}: {}", app.session.note);
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert_eq!((places(&app, "one").1 > 0, places(&app, "theme")), (true, (0, 0)), "{how}");
+        }
+    });
+}
+
+/// The dashboard over two worktrees: another agent at work in `side`, in this conversation.
+fn beside(thread: &str) -> App {
+    let mut app = open("c1", PANE);
+    app.dash = true;
+    let main = app.session.root.to_string_lossy().into_owned();
+    let side = places::Worktree {
+        name: "side".into(), path: format!("{main}.side"),
+        windows: vec![places::Window { pane: "%9".into(), name: "codex".into(), kind: "agent".into(), agent: "codex".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    app.world = Some(PlaceState { worktrees: vec![places::Worktree { name: "main".into(), path: main, main: true, ..Default::default() }, side], ..Default::default() });
+    in_side(&mut app, thread, true);
+    app.next_back();
+    app
+}
+
+fn in_side(app: &mut App, thread: &str, working: bool) {
+    let key = inbox_key("local", &format!("{}.side", app.session.root.display()), "%9");
+    app.details.insert(key, Detail { pane: "%9".into(), thread: thread.into(), working, ..Default::default() });
+}
+
+/// Its turn ends.
+fn rests(app: &mut App, thread: &str) {
+    in_side(app, thread, false);
+    app.run_queue();
+}
+
+/// What is there for `side` and how it stands: waiting to go by itself, or yours.
+fn for_side(app: &App) -> Vec<(&str, bool)> {
+    app.queued.iter().map(|q| (q.words.as_str(), matches!(q.telling, Telling::Waits(_)))).collect()
+}
+
+/// ⌥↑, with the dashboard closed.
+fn takes_it_back(app: &mut App) {
+    app.dash = false;
+    key(app, KeyCode::Up, KeyModifiers::ALT);
+}
+
+fn slow() -> String { format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT) }
+
+#[test]
+fn words_for_another_agent_are_said_once_at_most() {
+    alone("killed::words_for_another_agent_are_said_once_at_most", || {
+        let set_up = || {
+            let mut app = beside("t1");
+            app.say_next("side", "one".into());
+            app.say_next("side", "two".into());
+            assert_eq!(for_side(&app), [("one", true), ("two", true)]);
+            app
+        };
+        let steps = at_every_step(set_up, |app| {
+            rests(app, "t1");
+            app.told("side".into(), "one".into(), Ok(()));
+        }, |n, app| {
+            // marked as sent, or let go of: it may have been said
+            let said = app.queued.iter().find(|q| q.words == "one").is_none_or(|q| q.kept.as_ref().unwrap().name().starts_with("sent-"));
+            drop(app);
+            let app = beside("t1");
+            let there = for_side(&app);
+            let one: Vec<_> = there.iter().filter(|(words, _)| *words == "one").collect();
+            assert!(if said { one.iter().all(|(_, goes)| !goes) } else { one.len() == 1 && one[0].1 }, "step {n}: {there:?}");
+            assert_eq!(there.iter().filter(|(words, _)| *words == "two").count(), 1, "step {n}");
+        });
+        assert!(steps >= 2, "{steps}");
+        // refused, it waits again; one that may be there is yours, now and after a restart
+        for (said, goes) in [("mini is offline.".to_string(), true), (slow(), false)] {
+            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            let mut app = set_up();
+            rests(&mut app, "t1");
+            assert!(app.queued[0].telling == Telling::Now);
+            app.told("side".into(), "one".into(), Err(said));
+            assert_eq!(for_side(&app), [("one", goes), ("two", true)]);
+            drop(app);
+            assert_eq!(for_side(&beside("t1")), [("one", goes), ("two", true)]);
+        }
+        // a second window of the project does not say them as well
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        let _first = set_up();
+        assert!(beside("t1").queued.is_empty());
+    });
+}
+
+#[test]
+fn words_for_another_agent_go_to_no_other_conversation() {
+    alone("killed::words_for_another_agent_go_to_no_other_conversation", || {
+        let queue = |thread: &str| {
+            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            let mut app = beside(thread);
+            app.say_next("side", "one".into());
+            app
+        };
+        // while it waits, and after a restart
+        let mut app = queue("t1");
+        rests(&mut app, "t2");
+        assert_eq!(for_side(&app), [("one", false)]);
+        drop(app);
+        let mut app = beside("t2");
+        rests(&mut app, "t2");
+        assert_eq!(for_side(&app), [("one", false)]);
+        drop(app);
+        // its own again
+        let mut app = beside("t1");
+        rests(&mut app, "t1");
+        assert!(app.queued[0].telling == Telling::Now);
+        // never known: to the same agent while this mallee runs, by you after
+        let mut app = queue("");
+        rests(&mut app, "");
+        assert!(app.queued[0].telling == Telling::Now);
+        let app = queue("");
+        drop(app);
+        assert_eq!(for_side(&beside("")), [("one", false)]);
+        // an opencode whose window does not say it, whatever is remembered of it
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        let opencode = || {
+            let mut app = beside("t1");
+            app.world.as_mut().unwrap().worktrees[1].windows[0].agent = "opencode".into();
+            app
+        };
+        let mut app = opencode();
+        app.say_next("side", "one".into());
+        rests(&mut app, "t1");
+        assert_eq!(for_side(&app), [("one", false)]);
+    });
+}
+
+#[test]
+fn words_for_another_agent_taken_back_are_not_lost_or_doubled() {
+    alone("killed::words_for_another_agent_taken_back_are_not_lost_or_doubled", || {
+        let set_up = || { let mut app = beside("t1"); app.say_next("side", "one".into()); app };
+        at_every_step(set_up, takes_it_back, |n, app| {
+            drop(app);
+            assert_eq!(for_side(&beside("t1")).len(), 1, "step {n}");
+        });
+        // in the field when Mallee ended: yours, not said by itself
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        let mut app = set_up();
+        takes_it_back(&mut app);
+        assert_eq!((app.input.text.as_str(), app.queued.len()), ("/next side one", 0));
+        drop(app);
+        let mut app = beside("t1");
+        assert_eq!(for_side(&app), [("one", false)]);
+        // changed and queued again, it is one message still, wherever that is cut off
+        at_every_step(|| {
+            let mut app = set_up();
+            takes_it_back(&mut app);
+            key(&mut app, KeyCode::Char('!'), KeyModifiers::NONE);
+            app
+        }, |app| key(app, KeyCode::Enter, KeyModifiers::NONE), |n, now| {
+            drop(now);
+            let app = beside("t1");
+            let there = for_side(&app);
+            assert!(there.len() == 1 && (there[0].0 == "one!" || !there[0].1), "step {n}: {there:?}");
+        });
+        // let go of by you
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        app = set_up();
+        takes_it_back(&mut app);
+        app.input.clear();
+        app.keep_queue();
+        drop(app);
+        assert!(beside("t1").queued.is_empty());
     });
 }

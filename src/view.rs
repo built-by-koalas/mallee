@@ -149,18 +149,21 @@ fn asking(app: &App) -> Option<&crate::types::Asks> {
 
 /// Approvals can include commands. Keep the literal quotes, spacing and newlines.
 fn question_lines(text: &str, w: usize) -> Vec<String> {
-    // the screen's own wraps undone: a line begun in lower case carries on the one above; one
+    // the screen's own wraps undone in a question about a folder: a line begun in lower case carries on the one above; one
     // indented further (a command, code) stays as it is
     // a blank line (or several) parts two paragraphs by one empty row
     let mut said: Vec<String> = Vec::new();
     let (mut literal, mut gap) = (false, false);
+    // only in the questions about a folder, all prose: elsewhere a line can be a command's, and each stands as it came
+    let prose = ["Accessing workspace:", "Folder access"].iter().any(|h| text.starts_with(h));
     // the margin a screen sets every line in by (codex's two columns), off first: what is indented past it is literal
     // (one indented line alone is a command, not a margin)
-    let set_in: Vec<usize> = text.lines().skip(1).filter(|l| !l.trim().is_empty() && diff_row(l).is_none()).map(|l| l.len() - l.trim_start().len()).collect();
+    let blanks = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let set_in: Vec<usize> = text.lines().skip(1).filter(|l| !l.trim().is_empty() && diff_row(l).is_none()).map(blanks).collect();
     let margin = set_in.iter().copied().min().unwrap_or(0);
     let margin = if margin >= 2 && set_in.len() >= 2 { margin } else { 0 };
     for raw in text.lines() {
-        let raw = if raw.len() - raw.trim_start().len() >= margin { &raw[margin..] } else { raw };
+        let raw = if blanks(raw) >= margin { &raw[margin..] } else { raw };
         let l = raw.trim();
         if l.is_empty() { gap = !said.is_empty(); continue; }
         // a diff's numbered line: the screen's one column of margin off, its numbers kept aligned
@@ -173,7 +176,7 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
         let indented = raw.starts_with("  ");
         if gap { said.push(String::new()); }
         match said.last_mut() {
-            Some(prev) if !gap && !indented && !literal && l.starts_with(char::is_lowercase) => { prev.push(' '); prev.push_str(l); }
+            Some(prev) if prose && !gap && !indented && !literal && l.starts_with(char::is_lowercase) => { prev.push(' '); prev.push_str(l); }
             _ => said.push(if indented { raw.trim_end().to_string() } else { l.to_string() }),
         }
         (literal, gap) = (indented, false);
@@ -5207,7 +5210,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 }
             }
             if let Some(q) = app.queued.iter().find(|q| q.target == r.target) {
-                body.push(Line::styled(cut(&format!("next: {}", q.words), inner), dim()));
+                body.push(Line::styled(cut(&format!("{}: {}", if q.telling == crate::Telling::Look { "yours to send again or not" } else { "next" }, q.words), inner), dim()));
             }
             if !app.layout.questions.preview() && app.auto.contains(&r.target) {
                 body.push(Line::styled("answered yes without you  (/auto stops it)", dim()));
@@ -6301,6 +6304,13 @@ pub(crate) mod tests {
         assert!(question_lines("", 60).is_empty());
         assert_eq!(question_lines("Allow this action?\n  echo 'a  b'", 14), ["Allow this", "action?", "  echo 'a  b'"]);
         assert_eq!(question_lines("`文字`", 5), ["`文字", "`"]);
+        // two commands are two lines, whoever asks
+        for ask in ["Allow it? Ran echo\nrm -rf ~", "Would you like to run the following command?\n$ echo\nrm -rf ~", "Allow $ echo\nrm -rf ~",
+            "Requesting permission for:\necho\nrm -rf ~", "grok asks to: Tidy up\necho\nrm -rf ~", "Bash command\necho\nrm -rf ~\nDo you want to proceed?", "Some new agent wants this:\necho\nrm -rf ~"] {
+            assert!(question_lines(ask, 60).iter().any(|l| l == "rm -rf ~"), "{ask}");
+        }
+        // a wide space is no margin
+        assert_eq!(question_lines("Allow it? Ran cat <<E\n  a\n\u{3000}b", 60).len(), 3);
     }
 
     #[test]

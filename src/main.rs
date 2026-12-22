@@ -16,6 +16,7 @@ mod grid;
 mod hosted;
 mod keys;
 mod nav;
+mod next;
 mod popups;
 mod projects;
 mod review;
@@ -29,6 +30,7 @@ mod tui;
 mod update;
 mod view;
 
+use next::{Queued, Telling};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -737,23 +739,6 @@ struct Selection {
 /// How many of a thread's last turns are laid out at first: a long one's earlier turns when it is read up to.
 const DEPTH: usize = 600;
 
-/// Words for a worktree's agent, here until it has them.
-pub struct Queued {
-    pub target: String,
-    pub words: String,
-    telling: Telling,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Telling {
-    /// for it to rest, and not before then
-    Waits(Instant),
-    /// on their way: not to be taken back
-    Now,
-    /// some of them may be there: not said again until you have looked
-    Look,
-}
-
 struct App {
     /// when mallee opened: the loading screen shows a while, till there is something to show
     opened: Instant,
@@ -911,8 +896,12 @@ struct App {
     /// worktrees whose agent is answered yes without you (/auto), and what was last answered there
     pub auto: Vec<String>,
     answered: HashMap<String, (String, Instant)>,
-    /// what is said to a worktree's agent once it stops working: (target, words)
+    /// what is said to a worktree's agent once it stops working
     pub queued: Vec<Queued>,
+    /// what waited before was looked for
+    next_read: bool,
+    /// the file of one taken back into the field
+    next_taken: Option<drafts::Draft>,
     place_pick: PlaceRow,
     drawn_places: std::cell::RefCell<Vec<PlaceRow>>,
     pub place_height: std::cell::Cell<usize>,
@@ -1090,6 +1079,8 @@ impl App {
             auto: Vec::new(),
             answered: HashMap::new(),
             queued: Vec::new(),
+            next_read: false,
+            next_taken: None,
             place_pick: PlaceRow::Machine("local".into(), 0),
             drawn_places: Default::default(),
             place_height: std::cell::Cell::new(1),
@@ -1570,8 +1561,8 @@ impl App {
         let places = self.dash_rows().into_iter()
             .filter(|r| (!r.foreign || !r.pane.is_empty()) && r.up && r.machine == "local")
             .map(|r| Watched { remote: r.machine != "local", pane: r.pane, target: r.key, path: r.path, window: r.window, agent: r.agent }).collect();
-        // home lists the agents that need you, as the dashboard does: read while either shows
-        *self.watch.lock().unwrap() = (self.dash || self.session.home(), self.checkout().to_string_lossy().into_owned(), places);
+        // home lists the agents that need you, as the dashboard does: read while either shows, or words wait for one
+        *self.watch.lock().unwrap() = (self.dash || self.session.home() || !self.queued.is_empty(), self.checkout().to_string_lossy().into_owned(), places);
     }
 
     /// Where the row in hand stands among `rows`: the one place it is given a number, for the rows sort
@@ -1645,7 +1636,8 @@ impl App {
         }
         self.was_working.retain(|key| fresh.contains_key(key));
         self.details = fresh;
-        self.auto_answer();
+        // (read for what waits too: yes is given for you only while you see it)
+        if self.dash || self.session.home() { self.auto_answer(); }
         self.settle();
         self.run_queue();
         self.session.dirty = true;
@@ -1699,44 +1691,6 @@ impl App {
                 self.session.note = format!("answering yes in {t}: {text}");
             }
             self.answered.insert(t, (text, Instant::now()));
-        }
-    }
-
-    /// What waits for a worktree's agent to stop is said to it once it has.
-    fn run_queue(&mut self) {
-        if self.queued.is_empty() {
-            return;
-        }
-        let rows = self.dash_rows();
-        let root = self.checkout().to_string_lossy().into_owned();
-        // each target's first, which stays here until it is told
-        for i in 0..self.queued.len() {
-            let q = &self.queued[i];
-            if self.queued[..i].iter().any(|x| x.target == q.target) { continue; }
-            if !matches!(q.telling, Telling::Waits(t) if Instant::now() >= t) { continue; }
-            let Some(r) = rows.iter().find(|r| !r.foreign && r.target == q.target && matches!(r.state, "rest" | "done")) else { continue };
-            if r.window.is_empty() || !r.up { continue; }
-            if tell(&self.details, &self.session.tx, &root, r, &q.words) { self.queued[i].telling = Telling::Now; }
-        }
-    }
-
-    /// Words said to a row's agent went, or did not: then they wait for it, tried again in a while.
-    fn told(&mut self, target: String, words: String, said: Result<(), String>) {
-        let at = self.queued.iter().position(|q| q.telling == Telling::Now && q.target == target && q.words == words);
-        self.session.dirty = true;
-        match said {
-            Ok(()) => {
-                if let Some(i) = at { self.queued.remove(i); }
-                self.session.note = format!("told {target}");
-                self.run_queue();
-            }
-            Err(e) => {
-                let look = mallee::sub::maybe_sent(&e);
-                self.session.note = format!("{target}: {e} {}", if look { "Look there: it is not sent again. alt ↑ takes back what waits, the last first." } else { "Kept, to send later." });
-                if let Some(i) = at {
-                    self.queued[i].telling = if look { Telling::Look } else { Telling::Waits(Instant::now() + Duration::from_secs(30)) };
-                }
-            }
         }
     }
 
@@ -2021,6 +1975,8 @@ impl App {
             return None;
         }
         if self.world.is_none() {
+            // its words are not lost
+            if matches!(cmd, "all" | "next") { self.input.set(format!("/{}", words.join(" "))); }
             self.session.note = format!("/{cmd}: the worktrees are still being read");
             return Some(());
         }
@@ -2050,18 +2006,10 @@ impl App {
                     self.session.note = "no other agent to tell".into();
                     return Some(());
                 }
-                let words = said.join(" ");
-                let told: Vec<_> = to.into_iter().filter(|r| tell(&self.details, &self.session.tx, &self.checkout().to_string_lossy(), r, &words))
-                    .map(|r| Queued { target: r.target, words: words.clone(), telling: Telling::Now }).collect();
-                self.session.note = format!("telling {} agent{}", told.len(), if told.len() == 1 { "" } else { "s" });
-                self.queued.extend(told);
+                self.say_all(to, &said.join(" "));
             }
             // said to one agent once it has stopped working
-            ["next", target, said @ ..] if !said.is_empty() => {
-                self.queued.push(Queued { target: target.to_string(), words: said.join(" "), telling: Telling::Waits(Instant::now()) });
-                self.session.note = format!("{target} is told once it stops working");
-                self.run_queue();
-            }
+            ["next", target, said @ ..] if !said.is_empty() => self.say_next(target, said.join(" ")),
             ["go", target] => self.go_there(target),
             _ => self.session.note = "/go <worktree>[@<machine>] · /places · /dash · /all · /next · /remove · /auto".into(),
         }
@@ -2165,21 +2113,10 @@ impl App {
 
     /// A draft stays with the conversation it was written for, including across subagent tabs.
     fn leave_thread(&mut self) -> bool {
-        if self.session.pending.is_some() || self.session.starting.is_some() || self.session.first.is_some() || !self.session.queue.is_empty() || self.answering() {
-            self.session.note = "Wait for delivery or clear your queue before switching".into();
-            return false;
-        }
-        if let Err(e) = self.keep_answer() {
+        // it would wait where nobody sends it
+        let kept = if self.session.queue.is_empty() { self.keep_yours() } else { Err("send or clear your queue first".into()) };
+        if let Err(e) = kept {
             self.session.note = format!("Cannot switch · {e}");
-            return false;
-        }
-        if self.input.text.trim_start().starts_with('/') {
-            self.session.note = "Finish or clear the command before switching".into();
-            return false;
-        }
-        let path = self.draft_path();
-        if (!self.input.text.is_empty() || !self.input.images.is_empty()) && let Err(e) = drafts::checkpoint(&mut self.draft, &path, &self.input) {
-            self.session.note = format!("Cannot switch · draft not saved: {e}");
             return false;
         }
         self.close_right();
@@ -2275,16 +2212,15 @@ impl App {
         self.ask_notes_new();
         self.refresh_sidebar();
         while let Ok(msg) = self.session.rx.try_recv() {
-            let mut unconfirmed = false;
+            let mut unconfirmed = None;
             if let Some((draft, input)) = &self.outgoing {
                 let epoch = self.session.target().epoch;
                 match &msg {
                     Msg::Turns(e, turns) if *e == epoch => {
-                        let body = input.clone().sent();
                         // A conversation taken up again is read from its start: a turn with no time is this one only
                         // where the thread was new, or the turns before it were here when it was sent.
-                        let after = |t: &Turn| draft.before(&t.at).unwrap_or(self.outgoing_new || self.session.sent_after > 0 && t.n > self.session.sent_after);
-                        if turns.iter().any(|t| t.kind == "asked" && !self.session.live.contains_key(&t.n) && after(t) && says(&t.text, &body))
+                        let since = if self.outgoing_new { Some(0) } else { Some(self.session.sent_after).filter(|n| *n > 0) };
+                        if has_turn(draft, input, turns.iter().filter(|t| !self.session.live.contains_key(&t.n)), since)
                             && let Some((draft, _)) = self.outgoing.take()
                             && let Err(e) = draft.delivered()
                         {
@@ -2295,11 +2231,11 @@ impl App {
                     // held for an agent that was starting, it was never said to it
                     Msg::Ended(e, _) if *e == epoch && self.session.first.is_some() => self.return_draft(),
                     // typed to one that is gone: it has it or not, and you choose
-                    Msg::Ended(e, _) if *e == epoch => {
-                        let body = input.clone().sent();
-                        let arrived = self.session.read_again().iter().any(|t| t.kind == "asked" && draft.before(&t.at) == Some(true) && says(&t.text, &body));
+                    Msg::Ended(e, last) if *e == epoch => {
+                        // (read again from its end, a long one's turns are not numbered as those here)
+                        let arrived = has_turn(draft, input, self.session.read_again().iter(), self.outgoing_new.then_some(0));
                         self.session.rested = false;
-                        if let Some((draft, _)) = self.outgoing.take() && !(arrived && draft.delivered().is_ok()) { unconfirmed = true; }
+                        if let Some((draft, _)) = self.outgoing.take() && !(arrived && draft.delivered().is_ok()) { unconfirmed = Some(last.clone()); }
                     }
                     Msg::Started(Err(_)) => self.return_draft(),
                     // a command has no turn of its own
@@ -2344,8 +2280,10 @@ impl App {
             let (starts, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), self.session.pane());
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
             let msg = self.session.take(msg);
-            if unconfirmed {
+            if let Some(last) = unconfirmed {
                 self.session.note = format!("Delivery unconfirmed · {} ended · {}", self.session.agent, self.keys.hint("ctrl-z d", "recover private draft"));
+                // what it last said is why
+                if !last.is_empty() { self.session.note += &format!(" · {last}"); }
             }
             if let Some(q) = refused { self.back_in_queue(&q); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
@@ -2446,6 +2384,7 @@ impl App {
                     } else if q.starts_with("worktrees") {
                         m.worktrees = serde_json::from_value(v).unwrap_or_default();
                         self.places_read();
+                        if !self.next_read { self.next_back(); }
                         if let Some(here) = self.world.as_ref().and_then(|m| m.here(&self.checkout().to_string_lossy())) {
                             if self.opened_in.is_none() { self.session.branch.clone_from(&here.branch); }
                             if self.overlay == Overlay::Stack && !self.stack.iter().any(|l| l.current && l.branch == here.branch) {
@@ -2505,7 +2444,7 @@ impl App {
                     self.session.dirty = true;
                 }
                 Msg::Told(target, words, said) => self.told(target, words, said),
-                Msg::Details(d) if self.dash || self.session.home() => self.update_details(d, false),
+                Msg::Details(d) if self.dash || self.session.home() || !self.queued.is_empty() => self.update_details(d, false),
                 _ => {}
             }
         }
@@ -2821,7 +2760,7 @@ impl App {
         self.session.agent = t.agent.clone();
         self.session.model.clear();
         self.session.skills = slash::skills(&self.session.agent, &self.session.root);
-        let conv = mux::tagged(&t.pane, "conv");
+        let conv = mux::last_conv(&t.pane, &t.agent);
         self.session.retarget(t.pane.clone());
         // its conversation as tagged on its pane; else looked for from when it began
         let root = self.session.root.to_string_lossy().to_string();
@@ -3283,11 +3222,27 @@ impl App {
         }
     }
 
+    /// What must hold before the thread here is left or stopped, or this mallee ends: nothing of yours is on its way, and
+    /// what waits or is half written is kept with the thread. Else why not. (One sent whose turn is not known here, as
+    /// the agent may have dropped a letter of it, is on the disk as sent: offered when the thread opens again.)
+    pub(crate) fn keep_yours(&mut self) -> Result<(), String> {
+        let s = &self.session;
+        if s.pending.is_some() || s.first.is_some() || s.starting.is_some() { return Err("a message is on its way. Let it go first".into()); }
+        if self.answering() { return Err("your answer is still on its way".into()); }
+        // a picker's filter stands in the draft's place
+        if self.picker_draft.is_some() { self.close_filter(); }
+        if !self.keep_queue() { return Err("its queue is not saved".into()); }
+        self.keep_answer()?;
+        // (one is kept nowhere)
+        if self.input.text.trim_start().starts_with('/') { return Err("finish or clear the command first".into()); }
+        let scope = self.draft_path();
+        drafts::checkpoint(&mut self.draft, &scope, &self.input).map_err(|e| format!("the draft is not saved: {e}"))
+    }
+
     /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
     /// writing is kept first, to be recovered in the next one.
     fn can_end(&mut self) -> bool {
-        let sending = self.outgoing.is_some() || self.answering()
-            || !self.sending_choice.is_empty() || !self.queued.is_empty() || self.later.is_some() || self.new_wt.busy;
+        let sending = self.outgoing.is_some() || self.answering() || !self.sending_choice.is_empty() || !self.queued.is_empty() || self.later.is_some() || self.new_wt.busy;
         // written where no draft is kept
         let written = |c: &compose::Composer| !c.text.trim().is_empty();
         let command = |c: &compose::Composer| c.text.trim().len() > 1 && c.text.trim_start().starts_with('/');
@@ -3305,10 +3260,9 @@ impl App {
         // nowhere is left to keep a draft, and nothing here to come back to
         if !hosted::home_there() { return true; }
         if unsaved { return false; }
-        // a picker's filter stands in the draft's place
-        if self.picker_draft.is_some() { self.close_filter(); }
-        let scope = self.draft_path();
-        drafts::checkpoint(&mut self.draft, &scope, &self.input).is_ok()
+        // (a lone / says nothing)
+        if self.picker_draft.as_ref().unwrap_or(&self.input).text.trim() == "/" { return true; }
+        self.keep_yours().is_ok()
     }
 
     /// It ends itself now.
@@ -3690,6 +3644,7 @@ impl App {
 
     /// The queue written down as it is now; false when it could not be.
     fn keep_queue(&mut self) -> bool {
+        self.let_next_go();
         let queue = self.session.queue.clone();
         if queue.is_empty() && self.queue_kept.1.is_empty() { return true; }
         let scope = self.here("terminal-queues");
@@ -3811,7 +3766,15 @@ impl App {
         if self.session.queue.first().is_none_or(|q| q.id != back.id) { return; }
         match self.outgoing.take_if(|(draft, _)| draft.id() == back.id) {
             Some((mut draft, _)) => if draft.mark(drafts::Kept::Unsent).is_ok() && self.keep_queue() { let _ = draft.delivered(); },
-            None => { self.session.queue.remove(0); }
+            None => {
+                self.session.queue.remove(0);
+                // it is known now that it never went
+                if drafts::not_sent(&self.draft_path(), &back.id).is_ok_and(|yours| yours) {
+                    let why = self.session.note.trim_end_matches("Kept, to send later.").trim_end();
+                    self.session.note = format!("{why} {}", self.keys.hint("ctrl-z d", "recover private draft"));
+                }
+                self.keep_queue();
+            }
         }
     }
 
@@ -3826,10 +3789,7 @@ impl App {
     /// Whether a sent draft has its turn in the conversation: it is let go of then.
     fn arrived(&self, path: &Path) -> bool {
         let Ok((draft, input)) = drafts::read(&path.with_extension(""), path) else { return false };
-        let body = input.sent();
-        let there = self.session.live.values().any(|t| t.kind == "asked" && says(&t.text, &body)
-            && draft.before(&t.at) == Some(true));
-        there && draft.delivered().is_ok()
+        has_turn(&draft, &input, self.session.live.values().map(|t| &**t), None) && draft.delivered().is_ok()
     }
 
     fn load_draft(&mut self, path: &Path) {
@@ -3849,7 +3809,7 @@ impl App {
     }
 
     fn edited(&mut self) {
-        if self.session.note.starts_with("Send or clear your queue") || self.session.note.starts_with("Finish or clear the command") || self.session.note.starts_with("No saved draft") || self.session.note.starts_with("Draft recovered") || self.session.note.starts_with("Draft kept") || self.session.note.ends_with("brings it back") || self.session.note.ends_with("recover private draft") { self.session.note.clear(); }
+        if self.session.note.starts_with("Send or clear your queue") || self.session.note.starts_with("Finish or clear the command") || self.session.note.starts_with("Cannot switch · ") || self.session.note.starts_with("No saved draft") || self.session.note.starts_with("Draft recovered") || self.session.note.starts_with("Draft kept") || self.session.note.ends_with("brings it back") || self.session.note.contains("recover private draft") { self.session.note.clear(); }
         self.menu_shut = false;
         self.pick = 0;
         self.quit_armed = None;
@@ -5063,14 +5023,7 @@ impl App {
     fn take_back(&mut self) {
         if let Some(last) = self.session.queue.len().checked_sub(1) { self.unqueue(last); }
         else if let Some(i) = self.queued.iter().rposition(|q| q.telling != Telling::Now) {
-            if self.input.text.trim_start().starts_with('/') { return self.session.note = "Finish or clear the command first".into(); }
-            // what was written stays a draft of its own
-            let scope = self.draft_path();
-            if let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input) { return self.session.note = format!("Still queued · draft not saved: {e}"); }
-            self.draft = None;
-            let q = self.queued.remove(i);
-            self.input.clear();
-            self.input.set(format!("/next {} {}", q.target, q.words));
+            self.take_next_back(i);
         } else if let Some(q) = self.queued.last() {
             self.session.note = format!("{} is being told now", q.target);
         }
@@ -7270,9 +7223,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if !path.is_dir() || !mallee::executable().is_ok_and(|exe| exe.is_file()) {
                 app.session.note = format!("Cannot switch to {} · check the folder and Mallee installation", path.display());
                 app.switch_to = None;
-            } else if app.session.starting.is_some() || app.session.pending.is_some() || app.session.first.is_some() {
+            } else if let Err(e) = app.keep_yours() {
                 app.switch_to = None;
-                app.session.note = "Wait for your message to reach the agent before switching".into();
+                app.session.note = format!("Cannot switch · {e}");
             } else if matches!(app.session.warm, Some(Warm::Starting(..))) {
                 // Keep receiving Warmed so the unused pane can be closed before exec.
                 terminal.draw(|f| f.render_widget("Switching checkout…   Esc cancel", f.area())).map_err(|e| e.to_string())?;
@@ -7649,6 +7602,13 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
 }
 
 
+/// Whether a sent draft has its turn among these. One with no time is it only where it is known to have come `since`:
+/// with a higher number than that. Else it can't be known, and you choose.
+fn has_turn<'a>(draft: &drafts::Draft, input: &compose::Composer, mut turns: impl Iterator<Item = &'a Turn>, since: Option<u64>) -> bool {
+    let body = input.clone().sent();
+    turns.any(|t| t.kind == "asked" && draft.before(&t.at).unwrap_or(since.is_some_and(|n| t.n > n)) && says(&t.text, &body))
+}
+
 /// Whether a message is these words. A comment on the plan, an ask for one and a handoff are said with more around them.
 fn says(message: &str, words: &str) -> bool {
     let is = |said: &str| said.trim() == words.trim();
@@ -7687,7 +7647,7 @@ mod tests {
     fn what_waits_is_taken_back_past_what_is_being_sent() {
         use super::{Queued, Telling};
         let (mut app, _tx) = super::plan_comments::app();
-        let q = |target: &str, telling| Queued { target: target.into(), words: "go on".into(), telling };
+        let q = |target: &str, telling| Queued::new(target, "go on".into(), telling);
         // one waiting, then /all to two agents
         app.queued = vec![q("side", Telling::Waits(std::time::Instant::now())), q("side", Telling::Now), q("near", Telling::Now)];
         app.take_back();
