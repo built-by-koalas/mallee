@@ -824,19 +824,24 @@ fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
         || (agent == "codex" && crate::session::codex_locked(screen)))
 }
 
+/// Ghostty gives no screen out: whether the agent asks something there can't be seen, so nothing is typed.
+fn can_look(mux: Mux) -> Result<(), String> {
+    if mux != Mux::Ghostty { return Ok(()); }
+    Err("Mallee can't send messages in Ghostty without tmux: it can't see there whether the agent asks something. Nothing was sent. Run mallee in tmux.".into())
+}
+
 /// A message typed and sent outside tmux, looked at before the paste and before Enter as there.
-// ponytail: hc's send presses Enter itself, so a question that comes up just then can still get it. Ghostty reads no
-// screen out: all that is known there is what the agent's hooks say
+// ponytail: hc's send presses Enter itself, so a question that comes up just then can still get it
 fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> Result<(), String> {
     let mux = under();
+    can_look(mux)?;
     let ready = || {
         let panes = all_panes();
         let p = match owner {
             Some(owner) => Some(owner.current(&panes)?),
             None => panes.iter().find(|p| p.id == pane && p.agent == agent),
         };
-        let takes = if mux == Mux::Ghostty { p.is_none_or(|p| p.state != "asks") } else { takes_words(p, agent, &capture(pane)) };
-        if takes { Ok(()) } else { Err(NO_PROMPT.to_string()) }
+        if takes_words(p, agent, &capture(pane)) { Ok(()) } else { Err(NO_PROMPT.to_string()) }
     };
     ready()?;
     if mux == Mux::Hc { return mux.say(pane, agent, text); }
@@ -906,6 +911,12 @@ mod tests {
             sent.into_inner()
         };
         assert_eq!((sent(true).len(), sent(false).len()), (2, 1));
+    }
+
+    #[test]
+    fn nothing_is_said_where_no_screen_can_be_seen() {
+        assert!(can_look(Mux::Ghostty).is_err_and(|e| e.contains("Nothing was sent")));
+        for mux in [Mux::Tmux, Mux::Hc, Mux::Kitty, Mux::Rex] { assert!(can_look(mux).is_ok()); }
     }
 
     #[test]
