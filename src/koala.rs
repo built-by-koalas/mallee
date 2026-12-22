@@ -20,7 +20,9 @@ fn other_owns(panes: &[mux::Pane], t: &session::Target, id: &str) -> bool {
 
 /// Without a session hook a cached follower tag can outlive /new in Terminal. An
 /// unclaimed newer conversation in the agent directory makes the destination ambiguous.
-pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
+/// `stop`: no words go in, so a screen that says nothing of whose conversation it is will do, as in a long
+/// reply whose message has scrolled off; one that shows another will not.
+pub(crate) fn matches(t: &session::Target, pid: u32, stop: bool) -> bool {
     if let Some(id) = reported(&t.agent, pid, mux::tagged(&t.pane, "session")) { return id == t.address(); }
     let cached = mux::tagged(&t.pane, "conv");
     if cached != t.address() { return false; }
@@ -44,7 +46,7 @@ pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
     // A hookless /new can replace the editor before there is a second file.
     match shown(&t.agent, &screen, &latest) {
         Some(Shown::End(end)) => !threads.iter().any(|c| c.id != cached && !other_owns(&panes, t, &c.id) && ends(c, &end)),
-        shown => shown.is_some(),
+        shown => shown.is_some() || stop,
     }
 }
 

@@ -25,12 +25,12 @@ def said(words):
     rows.extend(["  ┃\r\n", *(f"  ┃  {line}\r\n" for line in lines(words)), "  ┃\r\n\r\n", *(f"     {line}\r\n" for line in lines("Reply to " + words)), "\r\n", "     Build · Kimi K3.1 Pro · 3.0s · 40 tok/s\r\n\r\n"])
 
 
-def writes():
+def writes(other):
     """A long reply, its message scrolled off, until two Escapes: two read at once are one, as opencode reads them."""
     n = armed = 0
     while armed < 2:
         n += 1
-        above = "".join(f"     {i}. A line of the long reply.\r\n" for i in range(n + 30, n + 54))
+        above = other() or "".join(f"     {i}. A line of the long reply.\r\n" for i in range(n + 30, n + 54))
         os.write(1, ("\033[2J\033[H" + above + f"  ┃\r\n  ┃  Build · Kimi K3.1 Pro OpenCode Go\r\n  ╹{'▀' * 90}\r\n   ⬝⬝■■ esc {'again to ' if armed else ''}interrupt").encode())
         if select.select([0], [], [], .1)[0]:
             keys = os.read(0, 64)
@@ -38,8 +38,8 @@ def writes():
             armed += b"\033" in keys
 
 
-def main(sent=lambda words: None):
-    """`sent` is told each message too."""
+def main(sent=lambda words: None, other=lambda: ""):
+    """`sent` is told each message too; `other` is what it draws while it writes long, if anything."""
     global box
     os.write(1, b"\033[?2004h")
     draw()
@@ -74,7 +74,7 @@ def main(sent=lambda words: None):
                 typed = typed[1:]
                 if box.strip():
                     sent(box)
-                    if box.startswith("write long"): writes()
+                    if box.startswith("write long"): writes(other)
                     said(box)
                 box = ""
                 folds.clear()
