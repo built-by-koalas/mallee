@@ -1072,7 +1072,9 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
 /// leave that say none of these are taken as a question about the task.
 pub(crate) fn permission(a: &Asks) -> bool {
     let t = a.text.to_lowercase();
-    let asks_leave = ["trust", "proceed", "allow", "permission", "approve", "run this", "make this edit", "do you want to"].iter().any(|w| t.contains(w));
+    let asks_leave = ["trust", "proceed", "allow", "permission", "approve", "run this", "make this edit", "do you want to"].iter().any(|w| t.contains(w))
+        // grok's step in its own words, and never its plan ("grok asks: …")
+        || t.starts_with("grok asks to");
     let leave_options = a.options.iter().any(|o| {
         let o = o.to_lowercase();
         o.starts_with("allow") || o.starts_with("always") || o.contains("don't ask again") || o.starts_with("reject") || o.contains("trust")
@@ -1819,6 +1821,8 @@ mod tests {
         assert!(permission(&ask("Do you want to proceed?", &["Yes", "Yes, and don't ask again", "No"])));
         assert!(permission(&ask("Is this a project you created or one you trust?", &["No, exit", "Yes, I trust this folder"])));
         assert!(permission(&ask("Allow $ ls -la?", &["Allow once", "Always allow", "Reject"])));
+        assert!(permission(&ask("grok asks to: Tidy up\nrm -rf build", &["Yes, proceed", "No, reject"])));
+        assert!(!permission(&ask(mallee_driver::asks::GROK_PLAN, &["Approve and build", "Quit the plan"])));
         assert!(!permission(&ask("Put the tests in tests.rs, or beside each reader?", &["tests.rs", "beside", "Type something."])));
         assert!(!permission(&ask("Which fruits do you like?", &["Apple", "Banana"])));
     }
