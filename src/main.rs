@@ -2482,6 +2482,12 @@ impl App {
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed = None; }
+                    // A dropped or slow answer may already have been pressed there: don't /auto it again.
+                    if result.as_ref().is_err_and(|e| sub::maybe_sent(e))
+                        && let Some(target) = self.dash_rows().into_iter().find(|r| r.key == key).map(|r| r.target)
+                    {
+                        self.auto.retain(|t| t != &target);
+                    }
                     self.settle();
                     let yours = self.inbox_answered.take_if(|k| *k == key).is_some();
                     if result.is_ok() {
