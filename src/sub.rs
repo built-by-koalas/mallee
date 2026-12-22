@@ -1149,6 +1149,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             mux::starts_up(&pane);
             // From here on it has its task, whatever becomes of this mallee. Not on its command line, which any program can read
             if let Err(e) = keep(&pane, &task) {
+                // one that ended at once can have taken its pane with it: that is why, then
+                crate::check_started(&pane, agent)?;
                 mux::close(&pane);
                 return Err(e);
             }
