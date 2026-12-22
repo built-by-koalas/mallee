@@ -6,12 +6,14 @@ use crate::{
     catalog::{State, Thread, ThreadKey},
     compose::stage::Stage,
     icons::{agent_icon, state_glyph},
+    machines::{Away, Unread},
 };
 use gpui::{
     Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, ScrollHandle, Stateful, Task, Window,
     div, prelude::*, px,
 };
 use mallee::{
+    asks::Reply,
     mux::Pane,
     sub::{self, Question},
 };
@@ -24,6 +26,8 @@ pub(crate) struct Item {
     /// The root of the project whose list holds the thread; None for koala's.
     pub list: Option<String>,
     pub pane: Option<Arc<Pane>>,
+    /// An agent another machine's mallee runs: its question came with it, and is answered there.
+    pub there: Option<Away>,
     /// Whose logo it shows: the agent's, or koala's grove mark on koala's own row.
     pub logo: String,
     pub agent: String,
@@ -38,7 +42,8 @@ pub(crate) struct Item {
 
 impl Item {
     fn pane_id(&self) -> Option<&str> {
-        self.pane.as_ref().map(|p| p.id.as_str()).filter(|_| self.state == State::Waiting)
+        let there = self.there.as_ref().map(|a| a.id.as_str());
+        there.or(self.pane.as_ref().map(|p| p.id.as_str())).filter(|_| self.state == State::Waiting)
     }
 }
 
@@ -49,6 +54,8 @@ pub(crate) enum Event {
 
 pub(crate) struct Inbox {
     items: Vec<Item>,
+    /// Machines whose agents cannot be read now: who waits there is not in the list.
+    unread: Vec<Unread>,
     /// By pane: what each waiting agent asks, as last read. None: it waits on something the list cannot
     /// show (a sign-in, a question in parts), which its thread or terminal has.
     asked: HashMap<String, Option<Question>>,
@@ -78,6 +85,7 @@ impl Inbox {
     pub(crate) fn new(items: Vec<Item>, back: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
         let mut inbox = Self {
             items: vec![],
+            unread: vec![],
             asked: HashMap::new(),
             picked: 0,
             shown: Default::default(),
@@ -121,6 +129,8 @@ impl Inbox {
         let task = cx.background_spawn(async move {
             panes.iter().map(|p| (p.id.clone(), sub::observe(p).1)).collect::<Vec<_>>()
         });
+        let there = self.items.iter().filter_map(|i| i.there.as_ref()).map(|a| (a.id.clone(), a.question.clone())).collect();
+        self.asked_now(there, cx);
         self.reading = Some(cx.spawn(async move |this, cx| {
             let read = task.await;
             this.update(cx, |inbox, cx| inbox.asked_now(read, cx)).ok();
@@ -219,11 +229,18 @@ impl Inbox {
             self.note = Some((id.clone(), "Choose an option first.".into()));
             return cx.notify();
         };
-        let (id, pane, q, ticks) = (id.clone(), item.pane.clone().unwrap(), q.clone(), stage.ticks.clone());
+        let (id, pane, there, q, ticks) = (id.clone(), item.pane.clone(), item.there.clone(), q.clone(), stage.ticks.clone());
         self.sending = Some(id.clone());
         self.note = None;
         let shown = q.clone();
-        let task = cx.background_spawn(async move { sub::answer_shown(&pane, &shown, ticks, reply) });
+        let task = cx.background_spawn(async move {
+            match (there, pane, reply) {
+                (Some(there), _, Reply::Choices(n)) if n.len() == 1 => there.answer(n[0]),
+                (Some(_), ..) => Err("Answer this one in a terminal.".into()),
+                (None, Some(pane), reply) => sub::answer_shown(&pane, &shown, ticks, reply),
+                (None, None, _) => Err("The agent is gone. Nothing was sent.".into()),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |inbox, cx| {
@@ -244,6 +261,13 @@ impl Inbox {
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    /// The command that opens the agent on its machine, for the person to run.
+    fn copy(&mut self, command: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.into()));
+        self.note = self.open.as_ref().map(|(id, _)| (id.clone(), format!("Copied: {command}")));
         cx.notify();
     }
 
@@ -389,7 +413,10 @@ impl Inbox {
             for option in &a.options {
                 body = body.child(div().px(px(8.)).text_color(t.t2).child(option.clone()));
             }
-            let why = "Cannot verify this question. Answer it in its thread.";
+            let why = match &item.there {
+                Some(_) => format!("This one can only be answered on {}. Copy the command and run it in a terminal.", item.host),
+                None => "Cannot verify this question. Answer it in its thread.".into(),
+            };
             body = body.child(div().px(px(8.)).pt(px(4.)).text_size(px(12.5)).text_color(t.t3).child(why));
         }
         let hover = t.hov;
@@ -398,8 +425,12 @@ impl Inbox {
         for n in 1..=rows {
             let own = stage.own == Some(n);
             let selected = !own && stage.selected(n);
-            let label = if own { "Write your own in the thread ›".to_owned() } else { a.options[n - 1].clone() };
-            let (list, key) = (item.list.clone(), item.key.clone());
+            let label = match own {
+                true if item.there.is_some() => format!("Write your own on {} · copy the command", item.host),
+                true => "Write your own in the thread ›".to_owned(),
+                false => a.options[n - 1].clone(),
+            };
+            let (list, key, command) = (item.list.clone(), item.key.clone(), item.there.as_ref().map(Away::command));
             body = body.child(
                 div()
                     .id(("inbox-answer", n))
@@ -440,7 +471,9 @@ impl Inbox {
                         )
                     })
                     .on_click(cx.listener(move |inbox, _, _, cx| {
-                        if own {
+                        if let Some(command) = command.as_ref().filter(|_| own) {
+                            inbox.copy(command, cx);
+                        } else if own {
                             cx.emit(Event::Open(list.clone(), key.clone()));
                         } else {
                             inbox.choose(n, cx);
@@ -455,7 +488,7 @@ impl Inbox {
         }
         let sending = self.sending.as_deref() == Some(id);
         let label = if sending { format!("Sending to {}…", item.agent) } else { format!("Send to {} on {}", item.agent, item.host) };
-        let (list, key) = (item.list.clone(), item.key.clone());
+        let (list, key, command) = (item.list.clone(), item.key.clone(), item.there.as_ref().map(Away::command));
         body.child(
             div()
                 .mt(px(8.))
@@ -493,8 +526,11 @@ impl Inbox {
                         .text_size(px(12.5))
                         .text_color(t.t2)
                         .hover(|s| s.underline())
-                        .child("Open thread")
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Open(list.clone(), key.clone())))),
+                        .child(if command.is_some() { "Copy terminal command" } else { "Open thread" })
+                        .on_click(cx.listener(move |inbox, _, _, cx| match &command {
+                            Some(command) => inbox.copy(command, cx),
+                            None => cx.emit(Event::Open(list.clone(), key.clone())),
+                        })),
                 ),
         )
     }
@@ -529,7 +565,12 @@ impl Render for Inbox {
         for (at, item) in self.items.iter().enumerate() {
             list = list.child(self.row(at, item, cx));
         }
-        if self.items.is_empty() {
+        for u in &self.unread {
+            let line = div().flex().gap(px(9.)).px(px(11.)).pt(px(4.)).pb(px(9.)).text_size(px(12.5)).line_height(px(18.)).text_color(t.t2);
+            let icon = div().flex().flex_none().w(px(28.)).pt(px(2.)).child(icon!("server", t.t2).size(px(14.)));
+            list = list.child(line.debug_selector(|| "inbox-unread".into()).child(icon).child(div().min_w_0().flex_1().child(u.words())));
+        }
+        if self.items.is_empty() && self.unread.is_empty() {
             list = list.child(div().px(px(11.)).pb(px(8.)).text_color(t.t3).child("Nothing waits on you."));
         }
         let caption = div()
@@ -613,6 +654,7 @@ impl Shell {
             items.push(Item {
                 list: list.map(|i| data.projects[i].root.clone()),
                 pane: t.pane.clone(),
+                there: None,
                 logo: logo.to_owned(),
                 agent: if run.is_some() { String::new() } else { t.head.agent.clone() },
                 state,
@@ -639,6 +681,19 @@ impl Shell {
                 walk(&self.marks, t, Some(i), name, &mut add);
             }
         }
+        items.extend(self.there.agents().into_iter().filter(|a| a.state == State::Waiting).map(|a| Item {
+            key: ThreadKey::Pane(a.id.clone()),
+            list: None,
+            pane: None,
+            logo: a.agent.clone(),
+            agent: a.agent.clone(),
+            state: a.state,
+            place: a.tree.clone(),
+            host: a.at.machine.clone(),
+            said: String::new(),
+            at: a.since,
+            there: Some(a),
+        }));
         items.sort_by_key(|i| (i.state != State::Waiting, std::cmp::Reverse(i.at)));
         items
     }
@@ -650,10 +705,11 @@ impl Shell {
         if self.palette.is_some() {
             self.toggle_palette(window, cx);
         }
-        let items = self.inbox_items();
+        self.there.again();
+        let (items, unread) = (self.inbox_items(), self.there.unread());
         self.leave_menus(window, cx);
         let back = self.close_worktrees(window, cx);
-        let inbox = cx.new(|cx| Inbox::new(items, back, cx));
+        let inbox = cx.new(|cx| Inbox { unread, ..Inbox::new(items, back, cx) });
         cx.subscribe_in(&inbox, window, |shell, _, event: &Event, window, cx| match event {
             Event::Dismiss => shell.close_inbox(window, cx),
             Event::Open(list, key) => {
@@ -679,8 +735,11 @@ impl Shell {
     /// The open Inbox follows each new read of the catalog.
     pub(crate) fn sync_inbox(&mut self, cx: &mut Context<Self>) {
         if let Some(inbox) = self.inbox.clone() {
-            let items = self.inbox_items();
-            inbox.update(cx, |i, cx| i.set_items(items, cx));
+            let (items, unread) = (self.inbox_items(), self.there.unread());
+            inbox.update(cx, |i, cx| {
+                i.unread = unread;
+                i.set_items(items, cx);
+            });
         }
     }
 }

@@ -659,7 +659,11 @@ impl Shell {
         list = fold("Archived", |s| &mut s.archived_open, self.archived_open, &groups.archived, list);
         let new = self.new_thread_view().is_some_and(|n| !n.read(cx).koala);
         if empty && only.is_some() {
-            list = list.child(row().pl(px(inset)).text_color(t.t3).child("No threads here yet"));
+            let there = only.and_then(|f| self.there_words(&f.key));
+            list = match there {
+                Some(words) => list.child(div().debug_selector(|| "agents-there".into()).pl(px(inset)).pr(px(9.)).py(px(5.)).text_color(t.t2).child(words)),
+                None => list.child(row().pl(px(inset)).text_color(t.t3).child("No threads here yet")),
+            };
         }
         let words = match only.map(worktrees::new_thread_words) {
             Some(Err(why)) => return list.child(div().debug_selector(|| "no-new-thread".into()).pl(px(inset)).pr(px(9.)).py(px(5.)).text_color(t.t3).child(why)),

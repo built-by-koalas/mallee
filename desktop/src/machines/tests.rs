@@ -23,20 +23,26 @@ while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -*) shift; [ "$1" = -- ] || co
 host=${target#*@}
 [ "$1" = -O ] && exit 1
 echo "$host" >>"$FAKE/calls"
-[ -d "$FAKE/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
+[ -d "$FAKE/$host" ] && [ ! -f "$FAKE/$host/away" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
+# As sshd does: no more than ten sessions at once.
+n=0; for p in "$FAKE/open"/*; do kill -0 "${p##*/}" 2>/dev/null && n=$((n+1)); done
+[ $n -lt 10 ] || { echo "mux_client_request_session: session request failed: Session open refused by peer" >&2; exit 255; }
+mkdir -p "$FAKE/open"; : >"$FAKE/open/$$"; SSH_PID=$$; export SSH_PID
 HOME=$FAKE/$host; export HOME; cd; exec sh -c "$*"
 "#;
 
 const MALLEE: &str = r#"#!/bin/sh
 case "$1 $2" in
-"worktrees --json") if [ -f "$HOME/slow" ]; then mv "$HOME/slow" "$HOME/held"; while [ -f "$HOME/held" ]; do sleep 0.02; done; echo '[]'; exit; fi
+"worktrees --json") if [ "$3" = --inbox ]; then [ ! -f "$HOME/away" ] || kill "$SSH_PID"; cat "$HOME/says-${PWD##*/}" 2>/dev/null || echo '[]'; exit; fi
+  if [ -f "$HOME/slow" ]; then mv "$HOME/slow" "$HOME/held"; while [ -f "$HOME/held" ]; do sleep 0.02; done; echo '[]'; exit; fi
   printf '[{"name":"mallee","branch":"main","main":true,"path":"/h/mallee"},{"name":"phone","branch":"phone-app","path":"/h/mallee.phone","changed":3,"ahead":2,"windows":[{"agent":"codex"}]}]';;
 "worktree new") while [ -f "$HOME/hold" ]; do sleep 0.02; done; echo "$@" >"$HOME/asked"; echo "/h/mallee.$4";;
+"worktree inbox-answer") echo "$@" >"$HOME/answered";;
 *) exit 2;;
 esac
 "#;
 
-fn thread(pane: &str, title: &str, state: State, cwd: &str, machine: Option<&str>) -> Thread {
+pub(super) fn thread(pane: &str, title: &str, state: State, cwd: &str, machine: Option<&str>) -> Thread {
     Thread {
         head: ConversationHead { pane: pane.into(), asked: title.into(), agent: "codex".into(), cwd: cwd.into(), ..Default::default() },
         pane: Some(Arc::new(mallee::mux::Pane { id: pane.into(), ..Default::default() })),
@@ -49,13 +55,13 @@ fn thread(pane: &str, title: &str, state: State, cwd: &str, machine: Option<&str
     }
 }
 
-fn tap(cx: &mut VisualTestContext, id: &'static str) {
+pub(super) fn tap(cx: &mut VisualTestContext, id: &'static str) {
     let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).center();
     cx.simulate_click(at, Default::default());
     cx.run_until_parked();
 }
 
-fn until(cx: &mut VisualTestContext, what: &str, ready: impl Fn() -> bool) {
+pub(super) fn until(cx: &mut VisualTestContext, what: &str, ready: impl Fn() -> bool) {
     for _ in 0..1500 {
         cx.run_until_parked();
         if ready() {
@@ -66,12 +72,12 @@ fn until(cx: &mut VisualTestContext, what: &str, ready: impl Fn() -> bool) {
     panic!("waited for {what}");
 }
 
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     until(cx, "the page's threads", || WORKING.load(SeqCst) == 0);
 }
 
 /// A click, and all that comes of it.
-fn click(cx: &mut VisualTestContext, id: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, id: &'static str) {
     tap(cx, id);
     settle(cx);
 }
@@ -104,11 +110,11 @@ fn a_machine_says_how_it_stands_and_a_worktree_what_it_holds() {
     assert_eq!(work(&Worktree::default()), "");
 }
 
-/// Runs again in a process of its own, with a private home and the fake ssh first on its PATH.
-#[test]
-fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks() {
+/// Runs the test again in a process of its own, with a private home and the fake ssh first on its PATH: false once that
+/// has passed.
+pub(super) fn private() -> bool {
     if std::env::var_os("FAKE").is_none() {
-        let top = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-machines-{}", std::process::id()));
+        let top = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-machines-{}-{}", std::process::id(), std::thread::current().name().unwrap().len()));
         let (home, fake, bin) = (top.join("home"), top.join("fake"), top.join("bin"));
         let here = home.join("src/mallee");
         for dir in [&here, &bin, &home.join("config/mallee"), &fake.join("lab"), &fake.join("box/.local/bin")] {
@@ -146,7 +152,16 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
             .output()
             .unwrap();
         assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
-        return fs::remove_dir_all(top).unwrap();
+        fs::remove_dir_all(top).unwrap();
+        return false;
+    }
+    true
+}
+
+#[test]
+fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks() {
+    if !private() {
+        return;
     }
     let home = std::env::var("HOME").unwrap();
     let root = format!("{home}/src/mallee");
