@@ -218,6 +218,8 @@ pub fn sub_stopped(t: &Turn, own: &[Turn]) -> bool {
 }
 
 pub struct SubNews<'a> {
+    /// which pane it is of, as `sub::id_of` says a pane; its name in old transcripts
+    pub id: &'a str,
     pub name: &'a str,
     pub agent: &'a str,
     pub how: &'a str,
@@ -270,22 +272,37 @@ pub fn sub_starts(output: &str) -> Vec<(&str, &str)> {
     }).collect()
 }
 
+/// Whether a command starts several agents on one task, to compare them.
+pub fn sub_compare(command: &str) -> bool {
+    command.split_once("sub start ").and_then(|(_, rest)| rest.split_whitespace().next()).is_some_and(|agents| agents.contains(','))
+}
+
+/// An option as it reads, and whether its agent recommends it: only where its words say so.
+pub fn recommended(option: &str) -> (&str, bool) {
+    let at = option.len().saturating_sub("(recommended)".len());
+    match option.get(at..) {
+        Some(end) if end.eq_ignore_ascii_case("(recommended)") => (option[..at].trim_end(), true),
+        _ => (option, false),
+    }
+}
+
 /// Mallee delivers several helpers' replies or questions in a single [mallee] turn.
 pub fn sub_news(text: &str) -> Vec<SubNews<'_>> {
     // "[s12] save codex replied:" carries a stable ID for the agent. Old transcripts say "s12 codex replied:".
     fn head(line: &str) -> Option<SubNews<'_>> {
         let (id, rest) = line.split_once(' ')?;
-        let (name, rest) = if let Some(raw) = id.strip_prefix("[s").and_then(|s| s.strip_suffix(']')) {
+        let (name, rest, id) = if let Some(raw) = id.strip_prefix("[s").and_then(|s| s.strip_suffix(']')) {
             let hc = raw.strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()));
             if raw.is_empty() || !(raw.bytes().all(|b| b.is_ascii_digit()) || hc || raw.contains(':')) { return None; }
-            rest.split_once(' ')?
+            let (name, rest) = rest.split_once(' ')?;
+            (name, rest, &id[1..id.len() - 1])
         } else if id.starts_with('s') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_digit()) {
-            (id, rest)
+            (id, rest, id)
         } else { return None };
         let (agent, how) = rest.split_once([' ', ':'])?;
         let how = how.trim_start_matches(':').trim();
         if !crate::mux::AGENTS.contains(&agent) || !["replied:", "asks:", "ended:", "the person answered"].iter().any(|s| how.starts_with(s)) { return None; }
-        Some(SubNews { name, agent, how, body: Vec::new() })
+        Some(SubNews { id, name, agent, how, body: Vec::new() })
     }
     let mut blocks = Vec::new();
     for line in text.lines().skip(1) {
@@ -383,5 +400,10 @@ mod tests {
             SubStanding::Failed("lost connection".into()),
             SubStanding::Replied("Done.".into()),
         ]);
+        assert_eq!(news.iter().map(|n| n.id).collect::<Vec<_>>(), ["s1", "s2", "s3"]);
+        assert_eq!(sub_news("[mallee] x\ns12 codex replied:\nDone.")[0].id, "s12");
+        assert!(sub_compare("Ran mallee sub start claude,codex --name save fix it"));
+        assert!(!sub_compare("Ran mallee sub start claude a; mallee sub start codex b"));
+        assert_eq!((recommended("iOS (Recommended)"), recommended("Recommended by nobody")), (("iOS", true), ("Recommended by nobody", false)));
     }
 }

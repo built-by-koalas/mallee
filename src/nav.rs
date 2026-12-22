@@ -22,10 +22,9 @@ fn signature(line: &Line) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
     // The gutter and Chat's padding change sides without changing the words.
-    // An agent's line is known by its name: its machine is filled in once that is read.
-    let named = line.spans.first().is_some_and(|s| !s.content.trim_matches([' ', crate::view::SOFT]).is_empty());
-    let words = line.spans.iter().skip(1).filter(|s| !s.content.trim().is_empty());
-    for span in words.take(if named { 1 } else { usize::MAX }) { span.content.hash(&mut hash); }
+    // An agent's line is known without its machine, which is filled in once that is read.
+    let words = line.spans.iter().skip(1).filter(|s| !s.content.trim().is_empty() && s.style != crate::view::PLACE);
+    for span in words { span.content.hash(&mut hash); }
     hash.finish()
 }
 
@@ -90,9 +89,13 @@ fn reading_a_wrapped_line_survives_new_history_and_reopening() {
 
 #[test]
 fn an_agents_line_keeps_the_place_when_its_machine_is_filled_in() {
-    let page = |meta: &'static str| [Line::from(vec!["   ".into(), "ask".into()]), Line::from(vec!["✳  ".into(), "claude".into(), meta.into()]), Line::from(vec!["   ".into(), "reply".into()])];
-    let mark = Bookmark::at(&page("  5:22"), 1, |_| 1).unwrap();
-    assert_eq!(mark.offset(&page("  box · 5:22"), |_| 1), 1);
+    use ratatui::text::Span;
+    let turn = |on: &'static str, at: &'static str| [Line::from(vec!["   ".into(), "ask".into()]),
+        Line::from(vec!["✳  ".into(), "claude".into(), Span::styled(on, crate::view::PLACE), at.into()]), Line::from(vec!["   ".into(), "reply".into()])];
+    let page = |on| [turn(on, "  5:22"), turn(on, "  5:40")].concat();
+    // the second of two turns by one agent, with more of the thread before it
+    let mark = Bookmark::at(&page(""), 1, |_| 1).unwrap();
+    assert_eq!(mark.offset(&[turn("  box", "  5:01").to_vec(), page("  box")].concat(), |_| 1), 1);
 }
 
 #[test]

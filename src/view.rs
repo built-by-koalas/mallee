@@ -215,15 +215,6 @@ pub(super) const ASKS: Color = Color::from_u32(0x2b1f10);
 pub(super) const PICKED: Color = Color::from_u32(0x12302c);
 const RECOMMENDED: &str = "  recommended";
 
-/// An option as it reads, and whether its agent recommends it: only where its words say so.
-fn recommended(option: &str) -> (&str, bool) {
-    let at = option.len().saturating_sub("(recommended)".len());
-    match option.get(at..) {
-        Some(end) if end.eq_ignore_ascii_case("(recommended)") => (option[..at].trim_end(), true),
-        _ => (option, false),
-    }
-}
-
 /// The approval text, answers and click targets must wrap identically when measuring and drawing.
 pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Option<String>, w: u16, notes: crate::tui::Notes, room: usize) -> Vec<(Line<'static>, Option<Hit>)> {
     let mut rows = Vec::new();
@@ -258,7 +249,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         };
         let marker = format!("{} {n}  ", if on { "❯" } else { " " });
         let indent = marker.chars().count() + tick.width();
-        let (option, advised) = recommended(option);
+        let (option, advised) = mallee::transcript::recommended(option);
         let mut parts = question_lines(option, (w as usize).saturating_sub(indent));
         let said = parts.last().map_or(0, |p| shown(p)) + if advised { RECOMMENDED.len() } else { 0 };
         // its detail at the right of it where both fit on the row, else under it
@@ -317,8 +308,13 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     rows
 }
 
-fn answer_rows(q: &crate::Question, w: u16) -> usize {
-    q.words.as_ref().map_or(0, |words| words.layout(w.saturating_sub(2) as usize).0.len().min(4))
+fn answer_rows(app: &App, w: u16) -> usize {
+    written(app).map_or(0, |words| words.layout(w.saturating_sub(2) as usize).0.len().min(4))
+}
+
+/// What is written on a question's card: your own answer, else the message you were writing as it came.
+fn written(app: &App) -> Option<&crate::compose::Composer> {
+    app.question.words.as_ref().or(Some(&app.input).filter(|i| !i.text.is_empty() || app.box_has_keys()))
 }
 
 fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<String>) -> usize {
@@ -357,7 +353,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         }
         y += 1;
     }
-    let editing = answer_rows(q, w).min(bottom.saturating_sub(y + 2) as usize);
+    let editing = answer_rows(app, w).min(bottom.saturating_sub(y + 2) as usize);
     let room = bottom.saturating_sub(y + 1) as usize - editing;
     let rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
     let max = rows.len().saturating_sub(room);
@@ -373,22 +369,24 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     }
     q.offset.set(skip);
     q.overflow.set(max);
+    *q.shown.borrow_mut() = Some((app.session.pane(), a.clone(), pick));
     for (i, (line, target)) in rows.into_iter().skip(skip).take(room).enumerate() {
         let row = y + i as u16;
         if let Some(t) = target { hit(app, x, row, w, 1, t); }
         put(frame, x, row, w, line);
     }
     let row = bottom - 1;
-    if let Some(words) = &q.words && editing > 0 && w > 2 {
+    if let Some(words) = written(app) && editing > 0 && w > 2 {
+        let (mine, keys) = (q.words.is_none(), q.words.is_some() || app.box_has_keys());
         let (lines, (r, c)) = words.rows_at((w - 2) as usize);
         let first = (r + 1).saturating_sub(editing);
         let top = row - editing as u16;
-        put(frame, x, top, 2, Line::styled("› ", Style::new().fg(accent())));
+        put(frame, x, top, 2, Line::styled(if mine { "❯ " } else { "› " }, if keys { Style::new().fg(accent()) } else { dim() }));
         for (i, (start, line)) in lines.into_iter().skip(first).take(editing).enumerate() {
             hit(app, x + 2, top + i as u16, w - 2, 1, Hit::AnswerText(start, line.chars().count()));
-            put(frame, x + 2, top + i as u16, w - 2, Line::from(line));
+            put(frame, x + 2, top + i as u16, w - 2, Line::styled(line, if keys { Style::new() } else { dim() }));
         }
-        if app.left_at.is_none() && (app.on_agent || app.review.is_none()) {
+        if keys && app.left_at.is_none() && (app.on_agent || app.review.is_none()) {
             frame.set_cursor_position((x + 2 + c as u16, top + (r - first) as u16));
         }
     }
@@ -404,7 +402,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         else if last { format!("Submit all · {pick}") }
         else if !a.tabs.is_empty() && a.tab < a.tabs.len() { format!("Next · {pick}") }
         else if !a.tabs.is_empty() && a.options.get(pick as usize - 1).is_some_and(|s| s == "Submit answers") { "Submit answers".into() }
-        else { format!(" ⏎ Send to {}{} ", app.agent_name(), if w >= 60 { on_host(app) } else { String::new() }) };
+        else { format!(" {}Send to {}{} ", if app.box_has_keys() { "" } else { "⏎ " }, app.agent_name(), if w >= 60 { on_host(app) } else { String::new() }) };
     let terminal = if w >= 42 { app.keys.button("Answer in Terminal", "ctrl-\\") } else { "Terminal".into() };
     let mut items = vec![(choose.as_str(), Hit::Submit)];
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
@@ -948,7 +946,7 @@ fn unlaid(turns: &[&Turn], depth: usize) -> usize {
 /// A layout ended: what it used is what the next one finds.
 fn laid_done() { LAID.with(|l| { let mut l = l.borrow_mut(); l.0 = std::mem::take(&mut l.1); }); }
 
-fn laid(kind: &'static str, text: &str, width: usize, out: &mut Vec<Line<'static>>, lay: impl FnOnce(&mut Vec<Line<'static>>)) {
+pub(crate) fn laid(kind: &'static str, text: &str, width: usize, out: &mut Vec<Line<'static>>, lay: impl FnOnce(&mut Vec<Line<'static>>)) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
@@ -1507,22 +1505,25 @@ pub(crate) fn agent_mark(who: &str) -> Span<'static> {
 }
 
 /// The agent's line: its logo and name, then what is known of its agent, its machine and when it began.
-fn header(app: &App, who: &str, at: &str) -> Line<'static> {
-    let m = agent_mark(if app.is_koala() && who == app.session.agent { "mallee" } else { who });
-    // a thread handed over began with another agent, maybe elsewhere
-    let here = who == app.session.agent;
+/// `here`: of the agent the thread is with now, not one it was handed over from. `at`: "" for now.
+fn header(app: &App, who: &str, here: bool, at: &str) -> Line<'static> {
+    let m = agent_mark(if app.is_koala() && here { "mallee" } else { who });
     let name = if here { app.agent_name() } else { who };
-    let meta = [
-        (name != who).then(|| who.to_owned()),
-        app.thread_pane().filter(|_| here).map(|p| mallee::places::host_label(&p.machine)),
-        crate::types::seconds(at).map(clock),
-    ].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    Line::from(vec![
-        Span::styled(format!("{}{MARKED}", m.content), m.style),
-        Span::styled(name.to_owned(), HOME_TEXT.bold()),
-        Span::styled(if meta.is_empty() { meta } else { format!("  {meta}") }, dim()),
-    ])
+    let began = crate::types::seconds(at);
+    // its machine, where the turn is known to be this pane's: begun since it runs, or since mallee follows it
+    let place = app.thread_pane().filter(|p| here && (at.is_empty() || began.is_some_and(|t| t + 5 >= p.since.map_or(app.followed.1, |s| s as i64))));
+    let mut spans = vec![Span::styled(format!("{}{MARKED}", m.content), m.style), Span::styled(name.to_owned(), HOME_TEXT.bold())];
+    let meta = [((name != who).then(|| who.to_owned()), dim()), (place.map(|p| mallee::places::host_label(&p.machine)), PLACE), (began.map(clock), dim())];
+    for (word, style) in meta {
+        let Some(word) = word else { continue };
+        spans.push(Span::styled(if spans.len() == 2 { "  " } else { " · " }, PLACE));
+        spans.push(Span::styled(word, style));
+    }
+    Line::from(spans)
 }
+
+/// dim(), but told from the rest of an agent's line: its machine, known only once the panes are read.
+pub const PLACE: Style = Style::new().fg(Color::DarkGray).remove_modifier(Modifier::HIDDEN);
 
 /// What you said is marked in the gutter by this; an answer by its agent's sign (header).
 const YOU: &str = "❯\u{2060}";
@@ -1701,6 +1702,8 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         }
         folded.clear();
     };
+    // whether the answer being laid out is the agent's the thread is with now, not one's it was handed over from
+    let here = std::cell::Cell::new(true);
     // an answer ends: its header says who and on what, a line under it how long it took
     // an answer's usage, each reply's latest (claude says a reply's so far, again and again): (reply, out, cost)
     let mut spent: Vec<(String, u64, f64)> = Vec::new();
@@ -1712,7 +1715,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             spent.clear();
             return;
         }
-        out[h] = header(app, who, began);
+        out[h] = header(app, who, here.get(), began);
         // still being written: no footer yet, or it reads as finished with its reply not come
         if !done || !app.layout.thread().turn_stats {
             spent.clear();
@@ -1767,13 +1770,14 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         *since = (Instant::now(), kind.to_string());
     };
     let mut steps = 0usize;
-    let subs = if sub.is_none() { crate::subs::found(&turns, &app.running_subs()) } else { Vec::new() };
-    let block = |due: &mut Vec<&crate::subs::Sub>, out: &mut Vec<Line<'static>>| {
+    let subs = if sub.is_none() { crate::sub::found(&turns, &app.running_subs()) } else { Vec::new() };
+    let block = |due: &mut Vec<&crate::sub::Sub>, out: &mut Vec<Line<'static>>| {
         if !due.is_empty() { crate::subs::block(app, style, &std::mem::take(due), width, &mut crate::subs::Page { out, keys: &mut keys.borrow_mut() }); }
     };
     // started, and drawn once the steps they were started among are
-    let mut due: Vec<&crate::subs::Sub> = Vec::new();
+    let mut due: Vec<&crate::sub::Sub> = Vec::new();
     let last_at = turns.len();
+    let handed_at = turns.iter().rposition(|t| t.kind == "switch");
     for (at, t) in turns.into_iter().enumerate() {
         charge(&t.kind, &mut since);
         if !due.is_empty() && !matches!(t.kind.as_str(), "tool" | "did" | "thought" | "took") {
@@ -1820,6 +1824,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             if head.is_none() && matches!(t.kind.as_str(), "said" | "tool" | "did" | "thought" | "question") {
                 out.push(Line::default());
                 head = Some(out.len());
+                here.set(who == app.session.agent && handed_at.is_none_or(|i| at > i));
                 began.clone_from(&t.at);
                 out.push(Line::default());
             }
@@ -2032,7 +2037,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if app.session.working() || app.session.state.asks.is_some() {
         // the answer has begun: its header says who already
         if let Some(h) = head {
-            out[h] = header(app, &who, &began);
+            out[h] = header(app, &who, here.get(), &began);
         }
     } else if app.session.pending.is_none() {
         let model = if model.is_empty() && who == app.session.agent { app.session.model.clone() } else { model };
@@ -2053,7 +2058,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if app.session.state.asks.is_none() && !streaming && ((app.session.working() && (head.is_none() || app.session.pending.is_some())) || (app.session.hand_started.is_some() && head.is_none())) {
         out.push(Line::default());
         // not a mark alone: a spinner by it says the answer is on its way
-        out.push(header(app, &app.session.agent, ""));
+        out.push(header(app, &app.session.agent, true, ""));
         out.push(Line::styled(SPINNING, Style::new().fg(Color::Blue)));
     }
     charge("end", &mut since);
@@ -2289,6 +2294,14 @@ fn fold_picture(style: Content<'_>, path: &str, width: usize, out: &mut Vec<Line
     }
 }
 
+/// A line's key as its click carries it: the line may have moved by then, or be gone.
+pub fn row_id(key: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    key.hash(&mut h);
+    h.finish()
+}
+
 /// A fold's line: thinking and tool calls counted, closed (›) or opened alone (⌄).
 fn is_fold(l: &Line) -> bool {
     l.spans.last().is_some_and(|s| s.content == FOLD || s.content == OPENED || s.content.is_empty() && s.style == KEYED)
@@ -2311,19 +2324,9 @@ fn not_echo(writing: &str, sent: &str) -> String {
 
 pub use crate::handoff::is_handoff;
 
-/// Draws lines bottom-up into area, each wrapped, `scroll` rows up from the end.
-/// Whether the first row drawn is a blank one with more of the thread before it.
-fn blank_on_top(app: &App, area: Rect, scroll: usize) -> bool {
-    let want = area.height as usize + scroll;
-    let mut rows = 0;
-    for i in (0..app.shown.len()).rev() {
-        rows += app.height(i, area.width) as usize;
-        if rows >= want { return rows == want && i > 0 && app.shown[i].spans.iter().all(|s| s.content.trim().is_empty()); }
-    }
-    false
-}
-
-fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>], scroll: usize) {
+/// Draws lines bottom-up into area, each wrapped, `scroll` rows up from the end. `over`: the row over
+/// it is blank, so a blank one at its top gives way to the line before it, drawn there.
+fn draw_lines(app: &App, frame: &mut Frame, mut area: Rect, lines: &[Line<'static>], scroll: usize, mut over: bool) {
     if area.height == 0 || area.width == 0 {
         return;
     }
@@ -2340,6 +2343,9 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
     };
     let g = GUTTER as u16;
     for (i, line) in lines.iter().enumerate().rev() {
+        if over && y == area.y && lines.get(i + 1).is_some_and(|l| l.spans.iter().all(|s| s.content.trim().is_empty())) {
+            (area.y, area.height, over) = (area.y - 1, area.height + 1, false);
+        }
         // the gutter drawn on its own, the words wrapped beside it: a long line's next rows keep its column
         let line = live(line);
         let (mark, words) = gutter_split(&line);
@@ -2371,8 +2377,8 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
         // what was done before an answer, folded: a click opens it, and every other one
         let first = line.spans.get(1);
         // a sub's line, or an action under it, does its own thing: its key says which
-        if app.folds.iter().any(|(r, k)| *r == i && k.starts_with(char::is_alphabetic)) {
-            hit(app, area.x, y, line.width().min(w as usize) as u16, 1, Hit::Row(i));
+        if let Some(key) = app.fold_at(i).filter(|k| k.starts_with(char::is_alphabetic)) {
+            hit(app, area.x, y, line.width().min(w as usize) as u16, 1, Hit::Row(row_id(key)));
         } else if line.spans.last().is_some_and(|s| s.content == FOLD) || first.is_some_and(is_step) {
             hit(app, area.x, y, line.width().min(w as usize) as u16, 1, Hit::Fold);
         }
@@ -2649,7 +2655,7 @@ fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
         let w = w.saturating_sub(4);
         let room = height.saturating_sub(5 + composer_chips(app));
         let limit = if prefs.rows == 0 { room } else { room.min(prefs.rows) } as usize;
-        let fixed = 1 + (!a.tabs.is_empty()) as usize + answer_rows(&app.question, w);
+        let fixed = 1 + (!a.tabs.is_empty()) as usize + answer_rows(app, w);
         let rows = question_body(&app.question, a, app.session.own_key(), w, prefs.notes, limit.saturating_sub(fixed));
         return (rows.len() + fixed).min(limit) as u16;
     }
@@ -2678,7 +2684,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
                 if !app.session.note.is_empty() {
                     l.push(word(&format!("  ·  {}", app.session.note)));
                 }
-                let on_fold = app.folds.iter().any(|(r, _)| *r == n.at) || app.shown.get(n.at).is_some_and(|l| link_in(&l.spans.iter().map(|s| s.content.as_ref()).collect::<String>()).is_some());
+                let on_fold = app.fold_at(n.at).is_some() || app.shown.get(n.at).is_some_and(|l| link_in(&l.spans.iter().map(|s| s.content.as_ref()).collect::<String>()).is_some());
                 let r = vec![key("tab"), word(" folds  "), key("v"), word(" choose  "), key("c"), word(" comment  "), key("m"), word(" remember  "), key("y"), word(" copy  "), key("enter"), word(if on_fold { " opens" } else { " reply" })];
                 (l, r)
             }
@@ -2743,6 +2749,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         let note = app.session.state.asks.as_ref().filter(|a| crate::asks::takes_note(a))
             .map(|_| hint(KeyCode::Tab, if app.question.paused.is_some() { "resume note" } else { "add note" }));
         let mut help = if app.question.sending { "Sending answer…".into() }
+            else if app.box_has_keys() { "↑ answer the question".into() }
             else if app.question.words.is_some() { format!("{} · {} · {}", app.keys.hint("enter", "answer"), app.keys.hint("esc", "back"), app.keys.hint("ctrl-j", "newline")) }
             else if app.session.state.asks.as_ref().is_some_and(|a| !a.ticked.is_empty()) { format!("{} · {}", hint(KeyCode::Char(' '), "toggle"), hint(KeyCode::Enter, "continue")) }
             else if let Some(note) = &note { format!("{arrows} or number · {submit} · {note}") }
@@ -5322,7 +5329,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let mut below = if opened.is_empty() { top_y } else { grid::RULE + 2 + opened.len() as u16 };
     // the sidebar closed (or no room for it), a sub that asks says so over the card, so it is not missed
     // ponytail: its card counted as in view by lines, not by wrapped rows
-    let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().find(|(_, k)| k.contains(pane)).is_some_and(|(r, _)| app.shown.len() - r + 16 < full.height as usize);
+    let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r + 16 < full.height as usize);
     let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
     // with the blank row over it, where rows are not short
     let notice = if asking_sub.is_some() { 1 + gap } else { 0 };
@@ -5414,12 +5421,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         let mut transcript = body;
         transcript.height -= visible.min(transcript.height as usize) as u16;
         let scroll = app.scroll.saturating_sub(tail);
-        // a blank row at the top would make two with the one over it: the row before it shows there instead
-        if gap > 0 && opened.is_empty() && below > toolbar_y + 1 && blank_on_top(app, transcript, scroll) {
-            transcript.y -= 1;
-            transcript.height += 1;
-        }
-        draw_lines(app, frame, transcript, &app.shown, scroll);
+        draw_lines(app, frame, transcript, &app.shown, scroll, gap > 0 && opened.is_empty() && below > toolbar_y + 1);
     }
     app.composer_at.set(if inline { (queue.y, input.bottom()) } else { (top, bottom) });
     if let Some(field) = field {
@@ -5481,9 +5483,10 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
             for y in top..top + height { put(frame, x, y, 1, Line::styled("▌", amber)); }
             let mut head = vec![Span::styled("◆ ", amber), Span::styled(format!("{} asks you", app.agent_name()), amber.bold())];
             let mut more = Vec::new();
-            if app.current_sub().is_some() { more.push(format!("sub of {}", app.session.tabs[0].name)); }
+            if let Some(parent) = app.parent_name() { more.push(format!("sub of {parent}")); }
             if let Some(p) = app.thread_pane() { more.push(mallee::places::host_label(&p.machine)); }
             if let Some(since) = app.session.asked_at { more.push(format!("waiting {}", waited(since.elapsed().as_secs()))); }
+            if app.box_has_keys() { more.push("↑ to answer".into()); }
             head.push(Span::styled(more.iter().map(|m| format!(" · {m}")).collect::<String>(), grey()));
             put(frame, x + 2, top, w.saturating_sub(4), one_row(head, w.saturating_sub(4) as usize));
             draw_chips(app, frame, Rect::new(x + 2, top + 1, w.saturating_sub(4), composer_chips(app)), 0);
@@ -6105,8 +6108,6 @@ mod tests {
         assert_eq!(wide[2], format!("❯ 1  iOS  recommended{}SwiftUI", " ".repeat(32)));
         assert!(wide[3].starts_with("  2  Android") && wide[3].ends_with("a phone") && wide[3].chars().count() == 60, "{wide:?}");
         assert_eq!(rows(44)[3..], ["  2  Android", "     needs the emulator on box, or a phone"]);
-        // only an option that says so is recommended
-        assert_eq!(super::recommended("Recommended by nobody"), ("Recommended by nobody", false));
         q.air.set(1);
         assert_eq!((rows(60)[3].is_empty(), rows(60).last().unwrap().as_str()), (false, ""), "one blank row over what sends it");
         q.air.set(2);

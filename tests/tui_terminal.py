@@ -250,7 +250,14 @@ time.sleep(60)
     assert pane("@mallee_session") == "test"
     print("PASS  startup and permission hooks, matching CLI and live Canvas layout")
     (repo / "prompt").touch()
-    t.expect("Stay in auto mode")
+    # words in the message box: a digit and enter are theirs, till an arrow gives the card the keys
+    assert "↑ to answer" in t.expect("Stay in auto mode")
+    t.keys("1", "Enter")
+    t.expect("next draft1")
+    t.expect("Answer the question before sending")
+    assert not (repo / "received").exists()
+    t.keys("BSpace", "Up")
+    t.expect("⏎ Send to", absent="↑ to answer")
     t.keys("F4")
     first = t.expect("Fast checks.")
     assert "Includes the database" not in first and "F4 choose" in first

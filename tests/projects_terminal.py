@@ -3110,13 +3110,146 @@ def one_worktree(root: Path):
     print("PASS  one worktree shown alone: found, left by Esc and ×, renamed, its folder asked about, a thread begun there")
 
 
+def stops_and_answers(root: Path):
+    """The stop menu ends only what it named, and an answer goes only to the question it was given for."""
+    from tui_terminal import prepare
+    home, repo, config, agent = prepare(root)
+    (config / "hooks-off").touch()
+    history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(repo))
+    history.mkdir(parents=True)
+    said = lambda who, text: json.dumps(dict(type=who, cwd=str(repo), message=dict(role=who, stop_reason="end_turn", content=[dict(type="text", text=text)]))) + "\n"
+    (history / "First.jsonl").write_text(said("user", "First thread\nFirst message") + said("assistant", "All said."))
+    # a turn of its own ends at once: esc in the stop menu would stop one that runs
+    agent.write_text(f"#!{sys.executable}" + r'''
+import json, os, subprocess, sys, tty
+from pathlib import Path
+for key, value in (("session", sys.argv[2]), ("state", "done")):
+    subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_" + key, value], check=True)
+thread = next(Path.home().glob(".claude/projects/*/First.jsonl"))
+tty.setraw(0)
+got = b""
+print("? for shortcuts\r\n\u276f ", end="", flush=True)
+while True:
+    got += os.read(0, 4096)
+    if not got.endswith(b"\r") or got.count(b"\x1b[200~") != got.count(b"\x1b[201~"): continue
+    text = got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode()[:-1].replace("\r", "\n")
+    got = b""
+    with thread.open("a") as f:
+        for who, words in (("user", text), ("assistant", "Noted.")):
+            f.write(json.dumps(dict(type=who, cwd=os.getcwd(), message=dict(role=who, stop_reason="end_turn", content=[dict(type="text", text=words)]))) + "\n")
+''')
+    agent.chmod(0o700)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    def private(*args):
+        return subprocess.run(["tmux", "-S", str(home / "private.sock"), *args], env=environment(home), capture_output=True, text=True, check=True).stdout.strip()
+    def alive():
+        return set(private("list-panes", "-a", "-F", "#{pane_id}").split())
+    # a sub that asks as agy does: what is on its screen is in a file, and what it is sent is kept
+    asker = root / "asker.py"
+    asker.write_text(r'''
+import os, select, sys, time, tty
+from pathlib import Path
+here = Path(sys.argv[1])
+tty.setraw(0)
+shown = ""
+while True:
+    now = (here / "screen").read_text()
+    if now != shown:
+        os.write(1, ("\033[2J\033[H" + now.replace("\n", "\r\n")).encode()); shown = now
+    if select.select([0], [], [], .02)[0]:
+        with (here / "sent").open("ab") as f: f.write(os.read(0, 64))
+''')
+    ask = lambda text, a, b: (root / "screen").write_text(f"{text}\n> {a}\n  {b}\n  ↑/↓ Navigate · enter Confirm\n")
+    def sub(parent, name, who, state, *command):
+        pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", host + ":", "-n", name, *(command or ("sleep", "300")))
+        for key, value in dict(started="1", parent=parent, name=name, agent=who, state=state).items():
+            private("set-option", "-p", "-t", pane, "@mallee_" + key, value)
+        return pane
+    t = Terminal(home, cwd=repo, args=("claude", "--thread", "First"))
+    t.tmux("resize-window", "-t", t.target, "-x", "130", "-y", "44")
+    t.expect("First message")
+    host, main = next(p.split()[:2] for p in private("list-panes", "-a", "-F", "#{session_name} #{pane_id} #{@mallee_session}").splitlines() if "First" in p)
+    ask("Keep the log append-only?", "Yes, append-only", "Allow checkpoints")
+    docs = sub(main, "docs", "agy", "asks", sys.executable, str(asker), str(root))
+    t.expect("Yes, append-only")
+    assert "⏎ Send to docs" not in t.expect("Send to docs")
+    # clicked just as it asks something else: that is not answered, and its card says so
+    ask("Delete the old log?", "Yes, delete it", "Keep it")
+    t.click("Send to docs")
+    t.expect("The question changed. Nothing was sent.")
+    t.expect("Yes, delete it")
+    time.sleep(.5)
+    assert not (root / "sent").exists(), (root / "sent").read_bytes()
+    t.click("Keep it")
+    t.expect("❯ 2")
+    t.click("Send to docs")
+    for _ in range(100):
+        if (root / "sent").exists(): break
+        time.sleep(.05)
+    else: raise AssertionError("the sub was not answered\n" + t.tmux("capture-pane", "-pt", t.target))
+    print("PASS  a sub's question answered from the thread, and never the one that took its place")
+    # windows too small for a sub, its question or the menu
+    size = lambda x, y: (t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y)), time.sleep(.3))
+    for x, y in ((40, 12), (9, 9), (5, 5), (3, 3), (1, 1)): size(x, y)
+    size(130, 44)
+    t.keys("C-x")
+    t.expect("With docs")
+    for x, y in ((40, 6), (12, 5), (3, 3), (1, 1)): size(x, y)
+    size(130, 44)
+    t.expect("With docs")
+    t.keys("Escape")
+    t.expect("First message", absent="With docs")
+    print("PASS  a sub's question and the stop menu live through any window")
+    # a queued message would be lost with its thread: it isn't ended
+    t.expect("Noted.")
+    private("set-option", "-p", "-t", main, "@mallee_state", "busy")
+    t.expect("Esc stop")
+    t.keys("later words", "M-Enter")
+    t.expect("later words")
+    t.keys("C-x")
+    t.expect("End the thread")
+    t.keys("Up", "Enter")
+    t.expect("Not stopped: a message is queued")
+    t.keys("x")
+    t.expect("later words", absent="Not stopped")
+    assert {main, docs} <= alive()
+    private("set-option", "-p", "-t", main, "@mallee_state", "done")
+    for _ in range(100):
+        if "later words" in (history / "First.jsonl").read_text(): break
+        time.sleep(.05)
+    else: raise AssertionError(t.tmux("capture-pane", "-pt", t.target))
+    print("PASS  a thread with a queued message is not ended")
+    # another sub since the menu opened: named, and nothing stopped until that is confirmed
+    other = sub("", "bystander", "codex", "busy")
+    t.keys("C-x")
+    assert "goes to the archive" in t.expect("With docs")
+    tests = sub(main, "tests", "codex", "busy")
+    t.keys("C-x")
+    t.expect("Changed since: now docs, tests")
+    assert {main, docs, tests, other} <= alive()
+    t.keys("Escape")
+    t.expect("First message", absent="Changed since")
+    # a sub's thread is not ended from its menu
+    t.expect("Noted.")  # it has heard of docs: nothing is on its way
+    t.keys("C-Right")
+    t.expect("docs asks you")
+    t.keys("C-x")
+    t.expect("Stop docs", absent="goes to the archive")
+    t.keys("C-x")
+    for _ in range(100):
+        if docs not in alive(): break
+        time.sleep(.05)
+    assert {main, tests, other} <= alive() and docs not in alive()
+    print("PASS  the stop menu ends the agent it names and only the subs it named")
+
+
 ends_cleanly()
 for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "codex", "keymap", "›"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
               shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, one_worktree, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
-              live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
+              live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         path = os.environ["PATH"]

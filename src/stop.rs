@@ -16,20 +16,33 @@ pub enum Act { Turn, Agent, Thread }
 pub(super) struct Menu {
     pane: mux::Pane,
     name: String,
-    subs: usize,
+    /// its subs as it opened, and theirs: only these are stopped with it
+    subs: Vec<mux::Pane>,
+    /// asked again: they were others when the first answer came
+    changed: bool,
+    /// why the last act was refused: nothing was stopped
+    refused: Option<String>,
     acts: Vec<Act>,
     pick: usize,
 }
 
 impl Menu {
     fn label(&self, act: Act) -> String {
-        match (act, self.subs) {
+        match (act, self.subs.len()) {
             (Act::Turn, _) => "Stop this turn".into(),
             (Act::Agent, 0) => format!("Stop {}", self.name),
             (Act::Agent, 1) => format!("Stop {} and its sub", self.name),
             (Act::Agent, n) => format!("Stop {} and its {n} subs", self.name),
-            (Act::Thread, _) => "End the thread, keep checkout".into(),
+            (Act::Thread, _) => "End the thread: it goes to the archive".into(),
         }
+    }
+
+    /// Why nothing was stopped, else which subs are under it, where there are any.
+    fn names(&self) -> Option<String> {
+        if self.refused.is_some() { return self.refused.clone(); }
+        let names = self.subs.iter().map(|p| if p.name.is_empty() { p.agent.as_str() } else { p.name.as_str() }).collect::<Vec<_>>().join(", ");
+        if self.changed { return Some(if names.is_empty() { "Changed since: no subs now".into() } else { format!("Changed since: now {names}") }); }
+        (!names.is_empty()).then(|| format!("With {names}"))
     }
 
     /// What a key does in it: an act, or nothing for a key that closes it. Esc is the turn's while one runs.
@@ -56,9 +69,10 @@ impl App {
         };
         let mut acts = vec![Act::Agent, Act::Thread];
         if self.session.working() { acts.insert(0, Act::Turn); }
-        // koala's own thread is where mallee comes back to: it is stopped, not ended
-        if self.is_koala() && pane.parent.is_empty() { acts.pop(); }
-        self.stop = Some(Menu { name: self.agent_name().to_owned(), subs: sub::under(&panes, &pane.id).len(), pane, acts, pick: 0 });
+        // a sub's thread is its parent's to come back to, koala's own is mallee's: stopped, not ended
+        if self.is_koala() || !pane.parent.is_empty() { acts.pop(); }
+        let subs = sub::under(&panes, &pane.id).into_iter().cloned().collect();
+        self.stop = Some(Menu { name: self.agent_name().to_owned(), subs, changed: false, refused: None, pane, acts, pick: 0 });
     }
 
     pub(super) fn stop_key(&mut self, key: KeyEvent) {
@@ -71,23 +85,69 @@ impl App {
     }
 
     pub(super) fn stop_act(&mut self, act: Act) {
-        let Some(Menu { pane, name, .. }) = self.stop.take() else { return };
+        let Some(mut menu) = self.stop.take() else { return };
+        self.session.dirty = true;
+        match self.stopped(act, &menu) {
+            Ok(None) => return,
+            Ok(Some(subs)) => (menu.subs, menu.changed, menu.refused) = (subs, true, None),
+            // said in the menu: under it a working agent's line has the note's place
+            Err(e) => menu.refused = Some(format!("Not stopped: {e}")),
+        }
+        self.stop = Some(menu);
+    }
+
+    /// Does it; the subs under the agent now, where they are not those the menu names and so none was stopped.
+    fn stopped(&mut self, act: Act, menu: &Menu) -> Result<Option<Vec<mux::Pane>>, String> {
+        let Menu { pane, name, subs, .. } = menu;
         let front = self.session.pane() == pane.id;
-        self.session.note = match act {
-            Act::Turn if front => return self.session.interrupt(),
-            Act::Turn => sub::stop_turn(&pane).map(|()| format!("Stopped {name}'s turn")),
-            Act::Agent => sub::stop_agent(&pane).map(|n| match n {
+        if act == Act::Turn {
+            if front {
+                pane.current(&mux::all_panes())?;
+                self.session.interrupt();
+            } else {
+                sub::stop_turn(pane)?;
+                self.session.note = format!("Stopped {name}'s turn");
+            }
+            return Ok(None);
+        }
+        // what leaving the thread would lose is asked before anything ends
+        if act == Act::Thread && front { self.keep_draft()?; }
+        if let sub::Stopped::Changed(now) = sub::stop_agent(pane, subs)? { return Ok(Some(now)); }
+        if act == Act::Agent {
+            self.session.note = match subs.len() {
                 0 => format!("Stopped {name}"),
                 n => format!("Stopped {name} and {n} sub{}", if n == 1 { "" } else { "s" }),
-            }),
-            Act::Thread => sub::stop_agent(&pane).and_then(|_| {
-                let id = pane.conversation();
-                if !id.is_empty() { self.archived = mallee::kept::set("archived", id, true)?; }
-                if front { self.koala_agent(); }
-                Ok(format!("Ended {name}'s thread: it is in the archive, its checkout stays"))
-            }),
-        }.unwrap_or_else(|e| format!("Could not stop {name}: {e}"));
-        self.session.dirty = true;
+            };
+            return Ok(None);
+        }
+        // its hooks may not have said its conversation; the thread in front knows it
+        let id = match pane.conversation() {
+            "" if front => self.session.conv.as_ref().map(|c| c.id.clone()).unwrap_or_default(),
+            id => id.to_owned(),
+        };
+        self.session.note = if id.is_empty() { format!("Stopped {name}. It had no thread to put in the archive") } else {
+            match mallee::kept::set("archived", &id, true) {
+                Ok(all) => { self.archived = all; format!("Ended {name}'s thread: it is in the archive, its checkout stays") }
+                Err(e) => format!("Stopped {name}. Its thread is not in the archive: {e}"),
+            }
+        };
+        if front {
+            self.input.clear();
+            self.draft = None;
+            self.koala_agent();
+        }
+        Ok(None)
+    }
+
+    /// The draft saved with its thread, before the thread ends; or why it can't end yet.
+    fn keep_draft(&mut self) -> Result<(), String> {
+        let s = &self.session;
+        if !s.queue.is_empty() || !self.queued.is_empty() || s.pending.is_some() || s.first.is_some() || s.starting.is_some() {
+            return Err("a message is queued. Take it back or let it go first".into());
+        }
+        if self.input.text.trim_start().starts_with('/') { return Err("finish or clear the command first".into()); }
+        let scope = self.draft_path();
+        crate::drafts::checkpoint(&mut self.draft, &scope, &self.input).map_err(|e| format!("the draft is not saved: {e}"))
     }
 }
 
@@ -99,22 +159,30 @@ fn place((top, bottom): (u16, u16), height: u16, rows: u16) -> u16 {
 pub(super) fn draw(app: &App, frame: &mut Frame, menu: &Menu) {
     let area = frame.area();
     let (x, w) = view::column(app, app.cols);
-    let stays = "Its checkout, thread and jobs stay.";
-    let width = (menu.acts.iter().map(|a| Span::raw(menu.label(*a)).width() as u16 + 12).max().unwrap_or(0)).max(stays.len() as u16 + 4).min(w);
-    let height = menu.acts.len() as u16 + 5;
+    let stays = "Its checkout and jobs stay.";
+    let names = menu.names();
+    let width = (menu.acts.iter().map(|a| Span::raw(menu.label(*a)).width() as u16 + 12).max().unwrap_or(0)).max(stays.len() as u16 + 4)
+        .max(names.as_ref().map_or(0, |n| Span::raw(n).width() as u16 + 4)).min(w);
+    let height = menu.acts.len() as u16 + 5 + u16::from(names.is_some());
     let rect = Rect::new((x + w).saturating_sub(width), place(app.composer_at.get(), height, area.height), width, height).intersection(area);
     frame.render_widget(Clear, rect);
     frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(view::grey()).style(Style::new().bg(Color::from_u32(0x1c1c1e))), rect);
     let (x, w) = (rect.x + 2, rect.width.saturating_sub(4));
-    put(frame, x, rect.y + 1, w, Line::from(format!("Stop {}?", menu.name)).style(Style::new().bold()));
-    put(frame, x, rect.y + 2, w, Line::styled(stays, view::grey()));
+    // in a window too short for it, what is left out can't be clicked either
+    let row = |i: u16| Some(rect.y + i).filter(|y| y + 1 < rect.bottom());
+    let head = [Line::from(format!("Stop {}?", menu.name)).style(Style::new().bold()), Line::styled(stays, view::grey())];
+    let names = names.map(|n| Line::styled(view::cut(&n, w as usize), if menu.changed || menu.refused.is_some() { Style::new().fg(Color::Yellow) } else { view::grey() }));
+    let first = 4 + names.iter().len() as u16;
+    for (i, line) in head.into_iter().chain(names).enumerate() {
+        if let Some(y) = row(1 + i as u16) { put(frame, x, y, w, line); }
+    }
     for (i, act) in menu.acts.iter().enumerate() {
         let on = i == menu.pick;
         let key = match act { Act::Turn => app.keys.shown("esc"), Act::Agent => app.keys.shown("ctrl-x"), Act::Thread => String::new() };
         let label = format!("{} {}", if on { "❯" } else { " " }, menu.label(*act));
         let pad = (w as usize).saturating_sub(Span::raw(&label).width() + Span::raw(&key).width());
         let line = Line::from(vec![Span::styled(label, if on { Style::new().bold() } else { Style::new() }), Span::raw(" ".repeat(pad)), Span::styled(key, if on { Style::new().fg(view::accent()) } else { view::grey() })]);
-        let y = rect.y + 4 + i as u16;
+        let Some(y) = row(first + i as u16) else { break };
         put(frame, x, y, w, if on { view::filled(line, w as usize, view::PICKED) } else { line });
         hit(app, x, y, w, 1, Hit::StopAct(*act));
     }
@@ -136,7 +204,8 @@ mod tests {
 
     #[test]
     fn its_keys_say_what_they_stop_and_any_other_closes_it() {
-        let menu = |acts: &[Act]| Menu { pane: mux::Pane::default(), name: "codex".into(), subs: 2, acts: acts.to_vec(), pick: 0 };
+        let menu = |acts: &[Act]| Menu { pane: mux::Pane::default(), name: "codex".into(), changed: false, refused: None,
+            subs: ["tests", "docs"].map(|n| mux::Pane { name: n.into(), ..Default::default() }).into(), acts: acts.to_vec(), pick: 0 };
         let press = |m: &mut Menu, code| m.key(KeyEvent::from(code));
         let mut m = menu(&[Act::Turn, Act::Agent, Act::Thread]);
         assert_eq!(press(&mut m, KeyCode::Esc), Some(Some(Act::Turn)));
@@ -146,5 +215,8 @@ mod tests {
         // at rest there is no turn to stop: esc only closes it
         assert_eq!(press(&mut menu(&[Act::Agent, Act::Thread]), KeyCode::Esc), Some(None));
         assert_eq!(m.label(Act::Agent), "Stop codex and its 2 subs");
+        assert_eq!(m.names().as_deref(), Some("With tests, docs"));
+        (m.subs, m.changed) = (vec![], true);
+        assert_eq!(m.names().as_deref(), Some("Changed since: no subs now"));
     }
 }

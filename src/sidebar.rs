@@ -513,6 +513,13 @@ impl App {
         self.sidebar.panes.iter().find(|p| p.id == pane)
     }
 
+    /// Who started the sub in front, by name; None for an agent of yours, or where it isn't known.
+    pub(super) fn parent_name(&self) -> Option<&str> {
+        let parent = &self.thread_pane().filter(|p| !p.parent.is_empty())?.parent;
+        let named = self.session.tabs.iter().find(|t| t.pane == *parent).map(|t| t.name.as_str());
+        named.or_else(|| self.panes().iter().find(|p| p.id == *parent).map(|p| if p.name.is_empty() { &p.agent } else { &p.name }.as_str())).filter(|n| !n.is_empty())
+    }
+
     pub(super) fn panes(&self) -> &[mux::Pane] {
         &self.sidebar.panes
     }
