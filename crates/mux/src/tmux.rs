@@ -944,7 +944,8 @@ const WATCH: &str = "_watch";
 /// Runs a control client so that it leaves tmux however its mallee ends: an exit, a panic, a signal, kill -9. The
 /// end of mallee's pipe becomes a detach, or the end of the watch session with its last client, and what tmux says
 /// after it is read to its end. The space ends a line mallee was cut off in; an empty line would itself detach.
-const DETACHES: &str = r##"{ cat; echo ' '; echo 'if -F "#{==:#{session_attached},1}" kill-session detach-client'; } | "$@" | { trap "" PIPE; cat; cat >/dev/null; }"##;
+/// The shell that waits holds neither of mallee's pipes, so mallee sees the end when tmux drops the client itself.
+const DETACHES: &str = r##"exec 3<&0; { cat <&3; echo ' '; echo 'if -F "#{==:#{session_attached},1}" kill-session detach-client'; } | "$@" 3<&- | { exec 3<&-; trap "" PIPE; cat; cat >/dev/null; } & exec </dev/null >/dev/null 3<&-; wait"##;
 
 /// `client` run by DETACHES, both where programs run now: a connection that drops ends its input there too.
 fn leaving(client: &Command) -> Command {
@@ -1057,6 +1058,19 @@ fn a_line_cut_off_does_not_swallow_the_detach() {
         assert!(matches!(lines[..], ["list-panes -a", "list-pan ", end] if end.ends_with("kill-session detach-client")), "{told:?}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_client_tmux_drops_is_seen_to_end() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut child = leaving(Command::new("echo").arg("%exit")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let out = child.stdout.take().unwrap();
+    std::thread::spawn(move || tx.send(std::io::read_to_string(out)));
+    // while mallee still holds its input
+    let said = rx.recv_timeout(std::time::Duration::from_secs(5));
+    drop(child.stdin.take());
+    let _ = child.wait();
+    assert_eq!(said.expect("no end of what it says").unwrap(), "%exit\n");
 }
 
 #[test]
