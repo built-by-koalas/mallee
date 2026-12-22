@@ -127,7 +127,8 @@ fn windows() -> Result<Vec<serde_json::Value>, String> {
 }
 
 fn window(pane: &str) -> Option<serde_json::Value> {
-    windows().ok()?.into_iter().find(|w| w["id"] == pane)
+    // (its id is a number there)
+    windows().ok()?.into_iter().find(|w| w["id"].to_string() == pane)
 }
 
 /// Every window, with the labels `keys` read: its tab is its window, by number and title.

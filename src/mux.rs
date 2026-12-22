@@ -897,6 +897,13 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
     mux.paste(pane, text)?;
     // a moment for the paste to land before Enter submits it
     std::thread::sleep(std::time::Duration::from_millis(if agent == "codex" { 400 } else { 80 }));
+    // only these words may stand in its editor: behind a draft left there, Enter would send both
+    // ponytail: a draft is seen only once they are pasted, for how kitty and rex say a dim suggestion was not tried; and
+    // with a picture's path among them, which an agent can draw as it likes, they are not looked for
+    let look = || ready().map(|()| capture(pane));
+    if !tmux::names_image(text, true) && !tmux::arrived(agent, text, look, |screen| tmux::pasted(agent, screen, text) != Some(false)).map_err(partial)? {
+        return Err(partial("The prompt changed after paste.".into()));
+    }
     ready().map_err(partial)?;
     mux.keys(pane, &["Enter"]).map_err(partial)
 }
@@ -1095,6 +1102,42 @@ mod tests {
                 std::fs::write(dir.join("screen"), prompt).unwrap();
                 assert_eq!((say_elsewhere("t1", agent, None, "go on"), sent().as_str()), (Ok(()), "go on\n"), "{agent}");
             }
+        });
+    }
+
+    #[test]
+    fn in_kitty_words_are_sent_alone_or_not_at_all() {
+        apart("in_kitty_words_are_sent_alone_or_not_at_all", || {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+            let rule = "─".repeat(40);
+            let screen = |words: &str| format!("● Done.\n{rule}\n❯ {words}\n{rule}\n  ⏸ manual mode on\n");
+            // kitty's own commands, and no kitty: what is pasted shows as `after` says
+            std::fs::write(dir.join("kitten"), r#"#!/bin/sh
+cd "$MALLEE_NO"
+case $2 in
+ls) echo '[{"tabs":[{"title":"t","windows":[{"id":7,"pid":1,"title":"","cwd":"/","user_vars":{"mallee":"1","mallee_agent":"claude","mallee_state":"done"}}]}]}]' ;;
+get-text) cat screen ;;
+send-text) for words; do :; done; printf '%s' "$words" >> sent; cp after screen ;;
+send-key) echo " $5" >> sent ;;
+esac
+"#).unwrap();
+            std::fs::set_permissions(dir.join("kitten"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            // SAFETY: this process runs only this test
+            unsafe {
+                std::env::set_var("PATH", format!("{}:/usr/bin:/bin", dir.display()));
+                std::env::set_var("MALLEE_MUX", "kitty");
+            }
+            let owner = all_panes().remove(0);
+            let sent = |after: &str| {
+                for (file, text) in [("screen", screen("")), ("after", screen(after)), ("sent", String::new())] { std::fs::write(dir.join(file), text).unwrap(); }
+                let said = say_to(&owner, "go on");
+                (said, std::fs::read_to_string(dir.join("sent")).unwrap())
+            };
+            assert_eq!(sent("go on"), (Ok(()), "go on enter\n".into()));
+            let (said, typed) = sent("rm the old one go on");
+            assert!(said.as_ref().is_err_and(|e| crate::sub::maybe_sent(e)), "{said:?}");
+            assert_eq!(typed, "go on");
         });
     }
 
