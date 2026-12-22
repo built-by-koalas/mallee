@@ -1910,6 +1910,8 @@ impl Session {
             if !tmux::arrived(&self.agent, words, look, sent)? {
                 return Err("The prompt changed after paste. Check the draft in Terminal.".to_string());
             }
+            // the words stand in its message box: a question answered before them is gone (as in `mux::stands`)
+            if !canonical { mux::untag(&target.pane, "tried"); }
             mux::keys(&target.pane, &["Enter"])
         };
         if let Err(e) = deliver() {
