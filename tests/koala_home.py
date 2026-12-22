@@ -178,7 +178,7 @@ done
     t.click("+ ▾")
     menu = t.expect("Terminal")
     assert "New thread with" in menu and "claude" in menu, menu
-    t.click("+ New tab")
+    t.click("+ ▾")
     t.click("Terminal")
     t.expect("Terminal", absent="⏎ open")
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
