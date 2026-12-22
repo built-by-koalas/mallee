@@ -46,7 +46,7 @@ fn yours(m: &Machine) -> impl Iterator<Item = &Worktree> {
 /// A thread in the project's list, or a sub.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Agent {
-    /// Its own among all given, whatever the machine.
+    /// Its own among all given, whatever the machine: rows that aren't agents need one too.
     pub id: String,
     /// The one that started it as its sub.
     pub parent: Option<String>,
@@ -104,7 +104,8 @@ pub struct Shown<'a> {
 
 /// For each agent, itself, its parent, its parent's and so on.
 fn lines(agents: &[Agent]) -> impl Iterator<Item = Vec<&Agent>> {
-    let by_id: HashMap<_, _> = agents.iter().map(|a| (a.id.as_str(), a)).collect();
+    // (the first where an id is there twice, as in `groups`)
+    let by_id: HashMap<_, _> = agents.iter().rev().map(|a| (a.id.as_str(), a)).collect();
     agents.iter().map(move |a| {
         let mut line = vec![a];
         while let Some(&up) = line.last().and_then(|a| by_id.get(a.parent.as_deref()?)) {
@@ -171,7 +172,7 @@ pub struct Placed<'a> {
     /// 0 for a thread, 1 for its sub, 2 for that one's.
     pub depth: usize,
     /// The name of the worktree it runs in, where what stands over it doesn't say that: under Pinned, a section or
-    /// Hidden, and for a sub in another worktree than its parent.
+    /// Hidden, and for a sub in another worktree than its parent. Not the machine: that is `agent.at`'s.
     pub place: Option<String>,
 }
 
