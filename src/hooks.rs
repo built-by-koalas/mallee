@@ -59,7 +59,7 @@ answer what it asks. Drive subs from your shell:
 mallee sub start <agent> [--name <name>] [--model m] [--effort e] [--new] [--worktree <branch>] "<task>"   # prints its name, e.g. save-tests
 mallee sub wait [<name>…] [--timeout s]    # blocks until each replies, or one asks (back at once); prints what it said
 mallee sub ask <name> "<more>"              # its next turn; it remembers the conversation
-mallee sub answer <name> <n | words>        # answer what it asks (an option's number, or words; 1 3 ticks several)
+mallee sub answer <name> --ask <id> <n | words>   # answer what it asks (an option's number, or words; 1 3 ticks several); the id comes with the question
 mallee sub start claude,codex --name save "<task>"   # compare save-claude and save-codex
 mallee sub rename <name> <new-name>
 mallee sub pass <from> <to> "<note>"      # one sub's last reply to another as its next turn
@@ -82,7 +82,7 @@ that if you must) from the first call.
   to a sub; it is told the task and to run `mallee sub board done <n> "<one line>"` when it ends. Given a
   board task yourself, as a sub, do mark it done that way. The person sees the board beside the chat.
 - **When a sub asks.** mallee says whether it is about its task or a permission. About its task: answer it
-  yourself (`mallee sub answer`) when what the person asked settles it, and say so; else ask them. A
+  yourself (`mallee sub answer <name> --ask <id> …`, the id printed with the question) when what the person asked settles it, and say so; else ask them. A
   permission (run a command, trust a folder, an edit): the person's to give, unless they said to allow it.
 - **Threads are the memory of this repository:** every agent's past conversations here. Before redoing
   work or asking the person what was decided, `mallee thread search <words>` and `mallee thread show <id>
@@ -105,7 +105,7 @@ that if you must) from the first call.
   may stop sooner, so pass `--timeout`). Long work: start it and end your turn: mallee tells you what
   each sub came to, in a message starting `[mallee]`, once you are at rest.
 - **Questions.** When `wait` says a sub asks (a permission, a folder to trust, a choice), answer it
-  with `mallee sub answer` if it is yours to answer; if it is the person's call, say so and end your turn.
+  with `mallee sub answer <name> --ask <id> …` if it is yours to answer; if it is the person's call, say so and end your turn.
 - **Check what comes back** before you rely on it: a sub can be wrong. Say which sub did what.
 "#;
 
