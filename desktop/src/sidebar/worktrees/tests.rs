@@ -438,6 +438,22 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     click(cx, "worktrees");
     press(cx, "escape");
     assert!(composing(cx), "dismissed, the composer has the keys again");
+    // A thread that opens by itself behind the list asks for the keyboard: the list keeps it.
+    click(cx, "worktrees");
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%Relay API".into()), cx));
+    let ask = |cx: &mut VisualTestContext| {
+        view.update(cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, cx| {
+            v.compose.focus_on_open = true;
+            cx.notify();
+        }));
+        cx.run_until_parked();
+    };
+    ask(cx);
+    cx.simulate_input("dodo");
+    assert!(!composing(cx) && picker(cx).unwrap().1 == "dodo");
+    press(cx, "escape");
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%Saves".into()), cx));
+    cx.run_until_parked();
     click(cx, "worktrees");
     cx.simulate_input("arusha");
     press(cx, "enter");
@@ -462,11 +478,13 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     press(cx, "enter");
     assert_eq!(rows(cx), [row("Relay API", None)]);
     assert_eq!(asks(cx), all);
-    // The repository there is gone: so is the filter. It comes back.
+    assert!(shows(cx, "worktree-chip-machine"));
+    // The repository there is gone: so is the filter, which is said. It comes back.
     let there = format!("{}/box/.local/bin/mallee", std::env::var("FAKE").unwrap());
     fs::write(&there, "#!/bin/sh\necho '[]'\n").unwrap();
     click(cx, "worktrees");
     until(cx, "the filter gone", |cx| !shows(cx, "worktree-chip"));
+    assert!(shows(cx, "worktree-gone"));
     fs::write(&there, MALLEE).unwrap();
     press(cx, "escape");
     find(cx, "relay-live");
@@ -494,7 +512,16 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     assert!(shows(cx, "worktree-menu") && view.read_with(cx, |s, cx| s.worktrees.picker.as_ref().unwrap().1.read(cx).renaming.is_none()));
     press(cx, "escape escape");
     click(cx, "Show all worktrees");
-    assert!(!shows(cx, "worktree-chip"));
+    assert!(!shows(cx, "worktree-chip") && !shows(cx, "worktree-gone"));
+    // In the smallest window the list is as wide as there is room.
+    let wide = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(size(px(640.), px(400.)));
+    click(cx, "worktrees");
+    let at = cx.debug_bounds("worktree-picker").unwrap();
+    assert!(at.right() <= px(640.) && at.size.width > px(300.), "{at:?}");
+    press(cx, "escape");
+    cx.simulate_resize(wide);
+    cx.run_until_parked();
 
     // Older threads are not left behind a folded Earlier; an empty worktree says so.
     find(cx, "kilwa");
@@ -618,4 +645,128 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     click(cx, "Remove box…");
     click(cx, "Remove box");
     until(cx, "the filter gone with box", |cx| !shows(cx, "worktree-chip"));
+    // The person took it away: nothing to say. A folder deleted from outside is said at the next reading.
+    assert!(!shows(cx, "worktree-gone"));
+    find(cx, "kilwa");
+    press(cx, "enter");
+    let kilwa = view.read_with(cx, |s, _| s.worktree_filter().unwrap().path.clone());
+    view.update(cx, |s, cx| s.check_filter(cx));
+    cx.run_until_parked();
+    assert!(shows(cx, "worktree-chip"));
+    fs::remove_dir_all(&kilwa).unwrap();
+    view.update(cx, |s, cx| s.check_filter(cx));
+    until(cx, "that it is gone", |cx| shows(cx, "worktree-gone"));
+    assert!(!shows(cx, "worktree-chip") && view.read_with(cx, |s, _| s.worktree_filter().is_none()));
+    click(cx, "Show all worktrees");
+    assert!(!shows(cx, "worktree-gone"));
+}
+
+#[test]
+fn a_folder_named_after_its_branch_says_it_once_and_a_delete_refused_names_no_tmux_ids() {
+    assert_eq!(called("shop.fix-login", "fix/login"), ("fix/login", ""));
+    assert_eq!(called("tax", "tax"), ("tax", ""));
+    assert_eq!(called("shop.dodoma", "fix/login"), ("shop.dodoma", "fix/login"));
+    assert_eq!(called("shop", ""), ("shop", ""));
+
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (picker, cx) = app.add_window_view(|_, cx| Picker::new("/app".into(), None, cx));
+    let mut long = entry("shop.cart-totals-rounding", "", 1);
+    long.branch = "cart/totals-rounding".into();
+    picker.update(cx, |p, cx| p.set(vec![long, entry("dodoma", "", 1)], 2, cx));
+    cx.run_until_parked();
+    let width = |cx: &mut VisualTestContext, name| cx.debug_bounds(name).unwrap().size.width;
+    assert_eq!(width(cx, "worktree-name-dodoma"), px(NAME));
+    assert!(width(cx, "worktree-name-shop.cart-totals-rounding") > px(NAME + 60.));
+
+    let running = ["claude %0 in mallee-shop-9e82ee", "claude %3 in mallee-shop-9e82ee", "job web (tax)", "zsh %1 in mallee-shop-9e82ee"];
+    let p = Preview { running: running.map(str::to_owned).to_vec(), ..Default::default() };
+    assert_eq!(refused(&p).unwrap(), "It stays: Still running · 2 claude, job web (tax), zsh");
+}
+
+#[test]
+fn what_is_typed_keeps_its_pick_as_the_list_is_sorted_again() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (picker, cx) = app.add_window_view(|_, cx| Picker::places("/app".into(), None, cx));
+    cx.update(|window, _| window.activate_window());
+    let set = |cx: &mut VisualTestContext, names: &[&str]| {
+        picker.update(cx, |p, cx| p.set(names.iter().map(|n| entry(n, "", 1)).collect(), 3, cx));
+        cx.run_until_parked();
+        picker.read_with(cx, |p, _| p.tree(p.lines().get(p.at)).map(|e| e.name.clone()))
+    };
+    set(cx, &["arusha", "tax-old"]);
+    cx.simulate_input("tax");
+    assert_eq!(set(cx, &["tax-new", "arusha", "tax-old"]).as_deref(), Some("tax-old"));
+    // The one it is in, once that is read, and the first again when the picked one is gone.
+    picker.update(cx, |p, _| p.current = Some(entry("tax-here", "", 1).key));
+    assert_eq!(set(cx, &["tax-new", "tax-old", "tax-here"]).as_deref(), Some("tax-here"));
+    assert_eq!(set(cx, &["tax-new", "tax-old"]).as_deref(), Some("tax-new"));
+}
+
+#[test]
+fn a_machine_that_cannot_say_its_worktrees_keeps_them_and_the_filter() {
+    let tree = mallee::places::Worktree { name: "moshi".into(), path: "/moshi".into(), machine: "box".into(), ..Default::default() };
+    let said = |answers, detail: &str, worktrees| Machine { name: "box".into(), answers, detail: detail.into(), worktrees, ..Default::default() };
+    let mut at = Places::default();
+    at.hear(said(Some(true), "", vec![tree]));
+    for (answers, why) in [(Some(false), "timed out"), (Some(true), "mallee is not installed there"), (Some(true), "its mallee said nothing mallee reads")] {
+        at.hear(said(answers, why, vec![]));
+        assert_eq!(at.entries().len(), 1, "{why}");
+    }
+    at.hear(said(Some(false), "timed out", vec![]));
+    assert!(at.entries()[0].unreachable);
+    let mut all = Worktrees { projects: HashMap::from([("/app".to_owned(), at)]), picker: None };
+    all.came_back(&["box".to_owned()]);
+    let at = all.projects.get_mut("/app").unwrap();
+    assert!(!at.entries()[0].unreachable);
+    at.hear(said(Some(true), alone::NOT_THERE, vec![]));
+    assert!(at.entries().is_empty());
+}
+
+#[test]
+fn the_pick_moves_by_hand_alone_and_enter_takes_no_other_once_its_worktree_is_gone() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (picker, cx) = app.add_window_view(|_, cx| Picker::new("/app".into(), None, cx));
+    let said = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let said = said.clone();
+        cx.subscribe(&picker, move |_, _: &Said, _| said.set(said.get() + 1)).detach();
+    });
+    let set = |cx: &mut VisualTestContext, names: &[&str]| {
+        picker.update(cx, |p, cx| p.set(names.iter().map(|n| entry(n, "", 1)).collect(), 3, cx));
+        cx.run_until_parked();
+    };
+    let picked = |cx: &mut VisualTestContext| picker.read_with(cx, |p, _| p.tree(p.lines().get(p.at)).map(|e| e.name.clone()));
+    // A row comes to be under a mouse at rest: nobody pointed at it.
+    set(cx, &["arusha", "moshi"]);
+    let at = cx.debug_bounds("worktree-moshi").unwrap().center();
+    cx.simulate_mouse_move(at + gpui::point(px(0.), px(300.)), None, Modifiers::default());
+    set(cx, &["arusha"]);
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+    picker.update(cx, |p, _| p.moved = false);
+    set(cx, &["arusha", "moshi"]);
+    assert_eq!(picked(cx).as_deref(), Some("arusha"));
+    // Pointed at, it is picked.
+    cx.simulate_mouse_move(at + gpui::point(px(3.), px(0.)), None, Modifiers::default());
+    assert_eq!(picked(cx).as_deref(), Some("moshi"));
+    // Keys that change no word keep it, and so does the system's text input ending a word that was not composed.
+    press(cx, "left right home end");
+    picker.update_in(cx, |p, window, cx| p.edited(window, cx));
+    assert_eq!(picked(cx).as_deref(), Some("moshi"));
+    // It is gone as Enter comes.
+    set(cx, &["arusha", "kilwa"]);
+    press(cx, "enter right");
+    assert_eq!((picked(cx), said.get()), (None, 0));
+    assert!(picker.read_with(cx, |p, _| p.menu.is_none()));
+    press(cx, "down down");
+    assert_eq!(picked(cx).as_deref(), Some("arusha"));
+    set(cx, &["kilwa"]);
+    press(cx, "up up");
+    assert_eq!(picked(cx).as_deref(), Some("kilwa"));
+    press(cx, "enter");
+    assert_eq!(said.get(), 1);
 }

@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-pub use mallee_branches::stack::Layer;
+pub use mallee_branches::stack::{Layer, REBASE_STOPPED, stopped};
 
 pub const HELP: &str = "mallee stack [show]                 list branches and their parents, base first
 mallee stack [show] --json          the current stack's layers in command order
@@ -12,6 +12,7 @@ mallee stack new <name> [--insert] [--worktree]
                                     --worktree in a worktree of its own (another agent works there)
 mallee stack go <branch>             this worktree on another layer of its stack
 mallee stack restack                 each layer rebased onto the one under it, where it moved on
+mallee stack restack --abort         one a conflict stopped undone: that layer as it was before
 mallee stack forget <branch>         a layer taken out of the stack, its branch kept: what was on it goes on its parent
 mallee stack pr                      the gh pr create line for each layer, base first (printed, never run)
 
@@ -79,7 +80,7 @@ fn listed(repo: &mallee_branches::Repo, dir: &Path, branch: &str) -> Result<Vec<
 pub fn layers(here: &Path) -> Result<Vec<mallee_branches::stack::Layer>, String> {
     let repo = mallee_branches::Repo::open(here)?;
     let on = repo.here(here)?;
-    let branch = on.branch.clone().ok_or(format!("{} is detached, and a stack is made of branches", on.name))?;
+    let branch = on.branch.clone().or_else(|| stopped(&on.path)).ok_or(format!("{} is detached, and a stack is made of branches", on.name))?;
     listed(&repo, &on.path, &branch)
 }
 
@@ -88,11 +89,15 @@ pub fn run_in(here: &Path, args: &[String]) -> Result<String, String> {
     let here = here.to_path_buf();
     let repo = mallee_branches::Repo::open(&here)?;
     let on = repo.here(&here)?;
-    let branch = || on.branch.clone().ok_or(format!("{} is detached, and a stack is made of branches", on.name));
+    let halfway = if on.branch.is_none() { stopped(&on.path) } else { None };
+    let branch = || on.branch.clone().or(halfway.clone()).ok_or(format!("{} is detached, and a stack is made of branches", on.name));
     let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| !matches!(*a, "--json" | "--insert" | "--worktree")).collect();
     let json = args.iter().any(|a| a == "--json");
     let insert = args.iter().any(|a| a == "--insert");
     let own = args.iter().any(|a| a == "--worktree");
+    if let (Some(layer), ["new", ..] | ["go", _] | ["restack"]) = (&halfway, words.as_slice()) {
+        return Err(format!("The restack stopped at {layer} for a conflict. {REBASE_STOPPED}; or undo it with `mallee stack restack --abort`"));
+    }
     match words.as_slice() {
         [] | ["show"] => {
             if json {
@@ -141,6 +146,10 @@ pub fn run_in(here: &Path, args: &[String]) -> Result<String, String> {
             Ok(format!("{b} taken out of the stack, its branch kept"))
         }
         ["pr"] => Ok(pr_lines(&repo.layers(&on.path, &branch()?, None)?, &on.path).join("\n")),
+        ["restack", "--abort"] => {
+            let layer = repo.undo_restack(&on.path)?;
+            Ok(format!("The restack of {layer} is undone: it is as it was before"))
+        }
         ["restack"] => {
             let moved = repo.restack(&on.path, &branch()?, None)?;
             Ok(if moved.is_empty() { "nothing to restack".into() } else { moved.iter().map(|l| format!("restacked {} onto {}", l.branch, l.parent)).collect::<Vec<_>>().join("\n") })
@@ -208,5 +217,49 @@ fn each_layer_gets_a_pr_line_on_the_one_under_it_titled_by_its_first_commit() {
     let layer = |branch: &str, parent: &str, landed| mallee_branches::stack::Layer { branch: branch.into(), parent: parent.into(), landed, ahead: 1, needs_restack: false, base_moved: false, current: false, worktree: None };
     let lines = pr_lines(&[layer("main", "main", false), layer("api", "main", false), layer("old", "main", true)], &dir);
     assert_eq!(lines, ["gh pr create --base 'main' --head 'api' --title 'Serve it'\\''s API'"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_restack_stopped_by_a_conflict_says_where_keeps_the_layers_names_and_is_undone() {
+    let dir = std::env::temp_dir().join(format!("mallee-stack-stopped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let g = |args: &[&str]| {
+        let o = std::process::Command::new("git").current_dir(&dir).args(["-c", "user.name=k", "-c", "user.email=k@k"]).args(args).output().unwrap();
+        assert!(o.status.success(), "{args:?} {o:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let commit = |text: &str| {
+        std::fs::write(dir.join("cart.rs"), text).unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", text]);
+    };
+    let run = |words: &[&str]| run_in(&dir, &words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+    g(&["init", "-q", "-b", "main"]);
+    // a rebase commits as someone, in a home without a name too
+    g(&["config", "user.name", "k"]);
+    g(&["config", "user.email", "k@k"]);
+    commit("start");
+    for layer in ["base", "total", "top"] {
+        run(&["new", layer]).unwrap();
+        if layer != "top" { commit(layer); }
+    }
+    g(&["checkout", "-q", "base"]);
+    commit("base again");
+    g(&["checkout", "-q", "top"]);
+    let was = g(&["rev-parse", "total", "top"]);
+
+    let said = run(&["restack"]).unwrap_err();
+    assert!(said.starts_with("Stopped at total, on its way onto base: a conflict in cart.rs. ") && said.contains("git rebase --continue") && !said.contains("Rebasing ("), "{said}");
+    // the layers keep their names, the one it stopped at in hand; nothing else is begun over it
+    let current = || layers(&dir).unwrap().iter().filter(|l| l.current).map(|l| l.branch.clone()).collect::<Vec<_>>();
+    assert_eq!((layers(&dir).unwrap().len(), current()), (4, vec!["total".to_string()]));
+    for words in [&["go", "main"][..], &["new", "more"], &["restack"]] {
+        assert!(run(words).unwrap_err().starts_with("The restack stopped at total for a conflict. "), "{words:?}");
+    }
+    assert_eq!(run(&["restack", "--abort"]).unwrap(), "The restack of total is undone: it is as it was before");
+    assert_eq!((current(), g(&["rev-parse", "total", "top"]), stopped(&dir)), (vec!["top".to_string()], was, None));
+    assert!(run(&["restack", "--abort"]).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

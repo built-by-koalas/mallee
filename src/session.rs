@@ -1112,7 +1112,7 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
 /// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
 /// when it shows no mode), something it asks first, or a sign-in. Not opencode before its models are there: what is
 /// sent to it then opens its list of providers, and stays unsent.
-fn takes_words(agent: &str, screen: &str) -> bool {
+pub(crate) fn takes_words(agent: &str, screen: &str) -> bool {
     if agent == "opencode" && screen.contains("No provider selected") { return false; }
     live::mode(agent, screen).is_some() || screen.contains("? for shortcuts") || asks::on_screen(agent, screen).is_some() || live::sign_in(screen)
 }
