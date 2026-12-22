@@ -38,9 +38,6 @@ impl<'a> Membership<'a> {
         match args {
             ["init", org, thread] if auth::name_ok(org) && auth::name_ok(thread) => Some(Self::Init { org, thread }),
             ["list", org, thread] if auth::name_ok(org) && auth::name_ok(thread) => Some(Self::List { org, thread }),
-            ["rotate", org, thread] if auth::name_ok(org) && auth::name_ok(thread) => {
-                Some(Self::Rotate { org, thread })
-            }
             ["confirm", org, thread] if auth::name_ok(org) && auth::name_ok(thread) => {
                 Some(Self::Confirm { org, thread, reviewed: None })
             }
@@ -59,6 +56,22 @@ impl<'a> Membership<'a> {
             }
             _ => None,
         }
+    }
+}
+
+pub(in crate::relay) fn parse_rotate<'a>(args: &[&'a str]) -> Option<(&'a str, &'a str, Option<Vec<&'a str>>)> {
+    match args {
+        ["rotate", org, thread] if auth::name_ok(org) && auth::name_ok(thread) => Some((org, thread, None)),
+        ["rotate", org, thread, "--admit", fps @ ..]
+            if auth::name_ok(org)
+                && auth::name_ok(thread)
+                && !fps.is_empty()
+                && fps.iter().all(|fp| client::hex(fp, 64))
+                && fps.iter().copied().collect::<BTreeSet<_>>().len() == fps.len() =>
+        {
+            Some((org, thread, Some(fps.to_vec())))
+        }
+        _ => None,
     }
 }
 
@@ -218,6 +231,10 @@ pub(in crate::relay) fn sync_history(
     pin(root, session, log, &history)?;
     Ok(history)
 }
+
+/// Confirmation callback for interactive CLI rotation prompts.
+#[doc(hidden)]
+pub type ConfirmRotate<'a> = &'a mut dyn FnMut(&str) -> Result<bool, String>;
 
 impl Session {
     pub fn membership(
@@ -596,5 +613,121 @@ impl Session {
                 Ok(format!("confirmed {updated} held draft(s) for {log} at epoch {epoch}"))
             }
         }
+    }
+
+    /// CLI rotation: list every waiting accepted device with its account and full grouped fingerprint,
+    /// ask on a terminal (or refuse without one and print the `--admit` command), then commit through
+    /// [`Membership::Admit`] for exactly the confirmed device set.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn rotate_with(
+        &self,
+        root: &Path,
+        org: &str,
+        thread: &str,
+        admit: Option<&[&str]>,
+        remote: Option<&str>,
+        stdio: bool,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+        display: &mut impl Write,
+        confirm: Option<ConfirmRotate<'_>>,
+    ) -> Result<String, SyncError> {
+        let wrap = self.wrap.as_ref().ok_or(NO_KEY)?;
+        let me = self.device_record()?;
+        let log = format!("{org}/{thread}");
+        let history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
+        if history.heads.is_empty() {
+            return Err("thread membership not initialized".into());
+        }
+        pin(root, self, &log, &history)?;
+        let Reply::ThreadState { surviving, accepted, pending, .. } =
+            ask(Command::State { org: org.into(), thread: thread.into() }, input, out)?
+        else {
+            return Err(INVALID.into());
+        };
+        let surviving_set: BTreeSet<(String, String)> = surviving.into_iter().collect();
+        let next_surviving: BTreeMap<(String, String), roster::Device> = history
+            .members
+            .iter()
+            .filter(|(k, _)| surviving_set.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !next_surviving.contains_key(&(me.account.clone(), me.signing.clone())) {
+            return Err(DENIED.into());
+        }
+        let mut waiting: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+        for acc in accepted {
+            if !acc.valid(&self.origin, org, thread)
+                || acc.invite.invite.previous != history.head()
+                || acc.invite.invite.epoch != history.epoch()
+            {
+                return Err(INVALID.into());
+            }
+            let issuer = &acc.invite.invite.issuer;
+            let ikey = (issuer.account.clone(), issuer.signing.clone());
+            if !surviving_set.contains(&ikey) || history.members.get(&ikey) != Some(issuer) {
+                return Err(INVALID.into());
+            }
+            let target = &acc.acceptance.target;
+            let tkey = (target.account.clone(), target.signing.clone());
+            if next_surviving.contains_key(&tkey) {
+                continue;
+            }
+            let fp = target.fingerprint();
+            let name = pending
+                .iter()
+                .find(|p| p.fingerprint == fp)
+                .map(|p| p.account.as_str())
+                .filter(|n| auth::name_ok(n))
+                .map(str::to_owned);
+            waiting.entry(fp).or_insert_with(|| (target.account.clone(), name));
+        }
+        let waiting_fps: BTreeSet<String> = waiting.keys().cloned().collect();
+        match admit {
+            Some(named) => {
+                let named_fps: BTreeSet<String> = named.iter().map(|s| (*s).to_owned()).collect();
+                if named_fps != waiting_fps {
+                    return Err(UNSEEN.into());
+                }
+            }
+            None if !waiting.is_empty() => {
+                let mut listing = format!("Waiting devices to admit to {log}:\n");
+                for (fp, (account, name)) in &waiting {
+                    match name {
+                        Some(name) => listing.push_str(&format!("  {name} (account {account})\n")),
+                        None => listing.push_str(&format!("  account {account}\n")),
+                    }
+                    listing.push_str(&format!("    {}\n", crate::relay::ui::grouped(fp)));
+                }
+                match confirm {
+                    Some(ask_user) => {
+                        let prompt = format!(
+                            "{listing}Compare every fingerprint independently. Admit these device(s) to {log}? [y/N]: "
+                        );
+                        if !ask_user(&prompt)? {
+                            return Err("aborted; nobody was let in and the thread key is unchanged".into());
+                        }
+                    }
+                    None => {
+                        let fps: Vec<&str> = waiting.keys().map(String::as_str).collect();
+                        let mut cmd = format!("mallee relay membership rotate {org} {thread} --admit {}", fps.join(" "));
+                        if let Some(remote) = remote {
+                            cmd.push_str(&format!(" --remote {remote}"));
+                        } else if stdio {
+                            cmd.push_str(" --stdio");
+                        }
+                        return Err(format!(
+                            "{listing}Refusing to admit waiting devices without a terminal. Compare every fingerprint independently, then run:\n  {cmd}"
+                        )
+                        .into());
+                    }
+                }
+            }
+            None => {}
+        }
+        let mut expected: Vec<String> = next_surviving.values().map(roster::Device::fingerprint).collect();
+        expected.extend(waiting.into_keys());
+        self.membership(root, Membership::Admit { org, thread, devices: &expected }, input, out, display)
     }
 }
