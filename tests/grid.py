@@ -175,7 +175,7 @@ def check(shot: Shot) -> None:
         shot.want(shot.words(end).index("╰") >= left, "the jobs popup over the sidebar", end)
     elif name == "tabs-waiting":
         shot.main(left, cols)
-        end = next(y for y in range(shot.rows) if "╯" in shot.words(y))
+        end = max(y for y in range(shot.rows) if shot.words(y)[left + MARGIN] == "▌")
         shot.want(end == shot.rows - 3, "the question not one blank row over its keys", end)
     elif name.startswith("thread-"):
         end = rules[-1] if rules else cols
