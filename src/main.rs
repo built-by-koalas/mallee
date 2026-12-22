@@ -7001,11 +7001,10 @@ impl App {
             (self.session.dirty, self.early, self.question.error) = (true, true, Some(EARLY.into()));
             return self.session.note = EARLY.into();
         }
-        // over once they write on (what then stands in the box holds an Enter), or with any key a while after the question went. No key
-        // ends it that does nothing now, nor one at the next question: that takes a choice (`submit_question`), whatever key sends it
-        let on = if soon { matches!(key.code, KeyCode::Char(c) if !c.is_whitespace()) && (key.modifiers - KeyModifiers::SHIFT).is_empty() }
-            else { self.session.state.asks.is_none() && key.code != KeyCode::Enter };
-        if on && std::mem::take(&mut self.early) { self.question.error.take_if(|e| e == EARLY); }
+        // (words in the message box and no question up: they went on. No key ends it at a question: only a choice made there does)
+        if self.session.state.asks.is_none() && !self.input.text.trim().is_empty() && std::mem::take(&mut self.early) {
+            self.question.error.take_if(|e| e == EARLY);
+        }
         if self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
             if self.question.sending && !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) {
                 return self.question.closing = Some(key.code);

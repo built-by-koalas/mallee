@@ -364,37 +364,79 @@ fn a_number_that_comes_too_soon_is_no_message_and_its_enter_no_yes() {
             assert!(app.question.sending && !app.early, "{way} {:?}", app.question.error);
         }
         // a key between that does nothing, or leaves only a space in the box, is no choice either; nor is another key that sends
-        for answering in [true, false] {
-            for (between, send) in [(KeyCode::Down, KeyCode::Enter), (KeyCode::Tab, KeyCode::Enter), (KeyCode::Backspace, KeyCode::Enter),
-                (KeyCode::Char(' '), KeyCode::Enter), (KeyCode::Down, KeyCode::Char('s'))] {
-                let (mut app, tx) = if answering { sending() } else { app() };
-                if !answering { drawn(&mut app, runs("npm test")); comes(&mut app, &tx); }
+        for way in ["sending", "not drawn", "gone"] {
+            for (between, send) in [(KeyCode::Down, KeyCode::Enter), (KeyCode::PageDown, KeyCode::Enter), (KeyCode::Char(' '), KeyCode::Enter),
+                (KeyCode::Down, KeyCode::Char('s')), (KeyCode::Tab, KeyCode::Enter), (KeyCode::Backspace, KeyCode::Enter)] {
+                // (with no question Tab opens the agents)
+                if way == "gone" && between == KeyCode::Tab { continue; }
+                let (mut app, tx) = if way == "sending" { sending() } else { app() };
+                match way {
+                    "not drawn" => { drawn(&mut app, runs("npm test")); comes(&mut app, &tx); }
+                    "gone" => { drawn(&mut app, runs("npm test")); closes(&mut app, &tx); }
+                    _ => {}
+                }
                 if send != KeyCode::Enter { app.keys = crate::keys::Keys::from("[questions]\nsubmit='s'").0; }
                 types(&mut app, "2");
                 assert!(dropped(&app));
                 app.key(between.into());
-                if answering { hear(&mut app, &tx, answered(Ok(Some(1)))); comes(&mut app, &tx); }
+                if way == "sending" { hear(&mut app, &tx, answered(Ok(Some(1)))); }
+                if way != "not drawn" { comes(&mut app, &tx); }
                 drawn(&mut app, next.clone());
+                // nor is reading on in the next one
                 for _ in 0..2 {
                     app.key(send.into());
-                    assert!(!app.question.sending && app.question.error.as_deref() == Some(super::EARLY), "{answering} {between:?} {send:?} {:?}", app.question.error);
+                    assert!(!app.question.sending && app.question.error.is_some(), "{way} {between:?} {send:?}");
+                    app.key(KeyCode::PageDown.into());
                 }
-                types(&mut app, "2");
-                assert!(app.question.sending, "{answering} {between:?} {send:?} {:?}", app.question.error);
+                // a choice that is seen goes
+                app.key(KeyCode::Down.into());
+                app.key(send.into());
+                assert!(app.question.sending && !app.early, "{way} {between:?} {send:?} {:?}", app.question.error);
             }
+        }
+        // several questions in one: words in the box don't hold Enter up there, so they are no way round it either
+        let tab = |tab: usize| Asks { tabs: vec![("Checks".into(), true), ("Runner".into(), false)], tab, ..runs(&format!("tab {tab}")) };
+        let (mut app, tx) = self::app();
+        drawn(&mut app, tab(0));
+        types(&mut app, "1");
+        assert!(app.question.sending, "{:?}", app.question.error);
+        types(&mut app, "2 more");
+        hear(&mut app, &tx, Msg::Answered(0, Box::new(tab(0)), Ok(Some(1))));
+        hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(tab(1)), ..Default::default() }));
+        drawn(&mut app, tab(1));
+        types(&mut app, "\n");
+        assert!(!app.question.sending && app.question.error.as_deref() == Some(super::EARLY), "{:?}", app.question.error);
+        // nor a letter taken back while the answer is on its way, nor a key that writes nothing, a while after the question went
+        for long in [false, true] {
+            let (mut app, tx) = if long { self::app() } else { sending() };
+            if long {
+                drawn(&mut app, runs("npm test"));
+                closes(&mut app, &tx);
+                types(&mut app, "2");
+                app.gone = ago();
+                app.key(KeyCode::Down.into());
+            } else {
+                types(&mut app, "2x\u{8}");
+                hear(&mut app, &tx, answered(Ok(Some(1))));
+            }
+            assert!(app.input.text.is_empty(), "{long} {:?}", app.input.text);
+            comes(&mut app, &tx);
+            drawn(&mut app, next.clone());
+            types(&mut app, "\n");
+            assert!(!app.question.sending && app.question.error.as_deref() == Some(super::EARLY), "{long} {:?}", app.question.error);
         }
         // the price: a message begun with a number then loses it
         let (mut app, _tx) = sending();
         types(&mut app, "2 more");
-        assert_eq!((app.input.text.as_str(), app.early), (" more", false));
+        assert_eq!((app.input.text.as_str(), app.early), (" more", true));
         // no question came, and they wrote on: a later one takes Enter as ever
         let (mut app, tx) = self::app();
         drawn(&mut app, runs("npm test"));
         closes(&mut app, &tx);
         types(&mut app, "2");
         assert!(dropped(&app));
-        types(&mut app, "s");
-        assert_eq!((app.input.text.as_str(), app.early), ("s", false));
+        types(&mut app, "so");
+        assert_eq!((app.input.text.as_str(), app.early), ("so", false));
         app.input.clear();
         comes(&mut app, &tx);
         drawn(&mut app, next.clone());
