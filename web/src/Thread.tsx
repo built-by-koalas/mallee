@@ -105,8 +105,16 @@ function Log({ view, all, own, asks, draw, children }: {
   const column = useRef<HTMLDivElement>(null);
   const follows = useRef(kept?.follows ?? true);
   const was = useRef(0);
-  /** Where the page last knew it to stand: seen in a scroll, or put there. */
-  const stood = useRef(0);
+  /** Where the page last knew it to stand, its upper and lower edge: seen in a scroll, or put there. */
+  const stood = useRef({ top: 0, bottom: 0 });
+  const stands = (e: Element): void => {
+    // (Safari lets it be pulled past its end for a moment)
+    const top = e.scrollTop + Math.min(0, gap());
+    stood.current = { top, bottom: top + e.clientHeight };
+  };
+  /** Somebody scrolled up since: both edges did. As the message box gets lower the browser moves only the upper one, and as
+   *  that grows only the lower one goes up. */
+  const rose = (e: Element): boolean => e.scrollTop < stood.current.top && e.scrollTop + e.clientHeight < stood.current.bottom && gap() > 1;
   /** What is read, and where it stood, before others are drawn above it. */
   const place = useRef<{ at: Element; top: number } | undefined>(undefined);
   const [away, setAway] = useState(!follows.current);
@@ -143,10 +151,10 @@ function Log({ view, all, own, asks, draw, children }: {
   const goOn = (): void => {
     if (!box.current || !column.current) return;
     // Somebody scrolled up, and the word of it is still to come: what is drawn in between must not take them back.
-    const risen = box.current.scrollTop < stood.current && gap() > 1;
+    const risen = rose(box.current);
     if (risen) whole.current = false;
     const ends = !risen && follow(box.current, column.current, !drawnOnce.current, whole.current);
-    stood.current = box.current.scrollTop;
+    stands(box.current);
     if (ends) return;
     follows.current = false;
     setAway(true);
@@ -216,11 +224,13 @@ function Log({ view, all, own, asks, draw, children }: {
         onScroll={(e) => {
           const { scrollTop, clientHeight } = e.currentTarget;
           // Up is always somebody's wish, however little; down to near the end is one to follow it again.
-          if (scrollTop < was.current && gap() > 1) whole.current = false;
-          follows.current = to === all.length && (whole.current || gap() <= 1 || (gap() < 40 && scrollTop > was.current));
+          const risen = rose(e.currentTarget);
+          if (risen) whole.current = false;
+          // (one that follows goes on: this can be the page's own scroll, heard of as more has come already)
+          follows.current = to === all.length && (whole.current || (follows.current && !risen) || gap() <= 1 || (gap() < 40 && scrollTop > was.current));
           const down = scrollTop > was.current;
           was.current = scrollTop;
-          stood.current = scrollTop;
+          stands(e.currentTarget);
           setAway(!follows.current);
           left = { view, first: from, top: scrollTop, follows: follows.current };
           if (down && to < all.length && gap() < clientHeight) draws(from + PAGE);

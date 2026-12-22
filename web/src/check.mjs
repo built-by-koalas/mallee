@@ -23,6 +23,27 @@ const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
 const project = (p) => p.getByLabel("Project").evaluate((e) => e.selectedOptions[0].textContent);
 
+/** At the end of a long thread, six lines in the message box. `more`: the thread grows with a key, before a scroll is
+ *  heard of. `far`: how far its end is, and how many buttons lead there. */
+async function manyLines() {
+  const p = await open("/t/till?sample=long");
+  await p.locator(".log .scroll").waitFor();
+  await box(p).fill("one\ntwo\nthree\nfour\nfive\nsix");
+  await p.waitForTimeout(400);
+  const more = (text) => p.evaluate((text) => {
+    const words = document.querySelector("textarea");
+    const last = [...document.querySelectorAll(".log .column > *:not(.rest)")].at(-1);
+    last.style.paddingBottom = `${(parseFloat(last.style.paddingBottom) || 0) + 40}px`;
+    words.value = text ?? `${words.value}x`;
+    words.dispatchEvent(new Event("input", { bubbles: true }));
+  }, text);
+  const far = () => p.evaluate(() => {
+    const s = document.querySelector(".log .scroll");
+    return [Math.max(0, Math.floor(s.scrollHeight - s.scrollTop - s.clientHeight)), document.querySelectorAll("button.end").length];
+  });
+  return Object.assign(p, { more, far });
+}
+
 /** A thread whose agent works for some seconds, with words half written. */
 async function working() {
   const p = await open("/t/window?sample=shop");
@@ -410,6 +431,34 @@ const rules = {
     await p.getByText("Done: Count the lamps").waitFor();
     assert.equal(await said(p, "Count the lamps").count(), 1);
     assert.ok(errors.length > 0 && errors.every((e) => e === "made up"), errors.join());
+  },
+  async "at its end a thread stays there while somebody types on in a long message and more comes"() {
+    const p = await manyLines();
+    for (let i = 0; i < 12; i++) { await p.more(); await p.waitForTimeout(i % 3 * 12); }
+    await p.waitForTimeout(400);
+    assert.deepEqual(await p.far(), [0, 0]);
+  },
+  async "at its end a thread stays there as a long message leaves the box and more comes with it"() {
+    for (const text of ["", "one line"]) {
+      const p = await manyLines();
+      await p.evaluate((text) => {
+        const words = document.querySelector("textarea");
+        const scroll = document.querySelector(".log .scroll");
+        const was = scroll.clientHeight;
+        // As soon as the box is lower and the browser has moved the thread, before anybody hears of that, the thread grows.
+        const seen = new MutationObserver(() => {
+          if (scroll.clientHeight <= was) return;
+          seen.disconnect();
+          void scroll.scrollTop;
+          [...document.querySelectorAll(".log .column > *:not(.rest)")].at(-1).style.paddingBottom = "80px";
+        });
+        seen.observe(words, { attributes: true });
+        words.value = text;
+        words.dispatchEvent(new Event("input", { bubbles: true }));
+      }, text);
+      await p.waitForTimeout(400);
+      assert.deepEqual(await p.far(), [0, 0]);
+    }
   },
   async "who scrolls up from the end isn't taken back, also where something is drawn before that is heard"() {
     const p = await open("/t/till?sample=long");

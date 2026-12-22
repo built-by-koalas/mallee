@@ -10,9 +10,13 @@ export function Field(props: { text: string; label: string; hint: string; rows?:
   const field = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const e = field.current;
-    if (!e) return;
+    const around = e?.parentElement;
+    if (!e || !around) return;
+    // What is around it keeps its height meanwhile: the thread above would be taller for that moment, and be scrolled.
+    around.style.height = `${around.offsetHeight}px`;
     e.style.height = "auto";
     e.style.height = `${e.scrollHeight}px`;
+    around.style.height = "";
   }, [props.text]);
   useLayoutEffect(() => {
     if (props.focus) field.current?.focus();
