@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::view;
@@ -88,7 +88,6 @@ fn clip_line(line: Line<'static>, max_w: usize) -> Line<'static> {
             spans.push(span);
         } else {
             let cut = clip_str(span.content.as_ref(), room);
-            used += str_w(&cut);
             if !cut.is_empty() {
                 spans.push(Span::styled(cut, span.style));
             }
@@ -109,7 +108,6 @@ fn wrap_exact(text: &str, first_w: usize, next_w: usize) -> Vec<String> {
             first = false;
             continue;
         }
-        let mut chars = para.char_indices().peekable();
         let mut start = 0usize;
         while start < para.len() {
             let limit = if first { first_w } else { next_w }.max(1);
@@ -117,11 +115,7 @@ fn wrap_exact(text: &str, first_w: usize, next_w: usize) -> Vec<String> {
             let mut end = start;
             let mut last_break: Option<usize> = None;
             let mut overflowed = false;
-            while let Some(&(idx, ch)) = chars.peek() {
-                if idx < start {
-                    chars.next();
-                    continue;
-                }
+            for (idx, ch) in para[start..].char_indices().map(|(o, c)| (start + o, c)) {
                 let cw = char_w(ch);
                 if used + cw > limit && end > start {
                     overflowed = true;
@@ -129,7 +123,6 @@ fn wrap_exact(text: &str, first_w: usize, next_w: usize) -> Vec<String> {
                 }
                 used += cw;
                 end = idx + ch.len_utf8();
-                chars.next();
                 if matches!(ch, ' ' | '/') && end < para.len() {
                     last_break = Some(end);
                 }
@@ -145,7 +138,6 @@ fn wrap_exact(text: &str, first_w: usize, next_w: usize) -> Vec<String> {
                 let split = last_break.unwrap_or(end);
                 out.push(para[start..split].to_string());
                 start = split;
-                chars = para[start..].char_indices().map(|(o, c)| (start + o, c)).peekable();
             }
             first = false;
         }
