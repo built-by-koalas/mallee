@@ -156,10 +156,10 @@ class Garden:
         """tmux's word on the agents."""
         return subprocess.run(["tmux", "-S", str(self.home / "private.sock"), *args], text=True, stdout=subprocess.PIPE, check=True).stdout.replace("\u00a0", " ")
 
-    def kill_agent(self):
+    def signal_agent(self, what):
         panes = self.agent("list-panes", "-a", "-F", "#{pane_dead} #{pane_pid} #{@mallee_agent}")
         for dead, pid, agent in (line.split(" ") for line in panes.splitlines()):
-            if dead == "0" and agent == "claude": os.kill(int(pid), signal.SIGKILL)
+            if dead == "0" and agent == "claude": os.kill(int(pid), what)
 
 
 def until(done, what):
@@ -291,7 +291,44 @@ def inbox(root: Path):
     print("PASS  the Inbox closes behind you, New thread goes to the one with words, and a draft in another tab says where")
 
 
-CHECKS = [steered, esc, shell, inbox]
+def unsent(root: Path):
+    g = Garden(root)
+    # Mallee killed: the words are in the field again.
+    g.t.keys("-l", "water the beans")
+    g.t.expect("water the beans")
+    time.sleep(.5)
+    g.again()
+    until(lambda: "water the beans" in field(g.t.expect("")), "the words after a kill")
+    # Cleared by ⌃C, and back by ⌃Z D; not by themselves.
+    g.t.keys("C-c")
+    g.t.expect("brings it back", absent="water the beans")
+    g.again()
+    time.sleep(1)
+    assert "water the beans" not in g.t.expect("Message claude"), g.t.expect("")
+    g.t.keys("C-z", "d")
+    g.t.expect("water the beans")
+    g.t.keys("Enter")
+    g.t.expect("Done: water the beans")
+    # Sent, and Mallee killed before it saw the turn: told once, and not in the field to go twice.
+    g.signal_agent(signal.SIGSTOP)
+    g.say("paint the gate")
+    time.sleep(1)
+    g.again()
+    time.sleep(1)
+    assert "paint the gate" not in field(g.t.expect("")), g.t.expect("")
+    g.signal_agent(signal.SIGCONT)
+    g.t.expect("Done: paint the gate")
+    g.again()
+    g.t.expect("Done: paint the gate")
+    time.sleep(1)
+    assert "paint the gate" not in field(g.t.expect("")), g.t.expect("")
+    g.t.keys("C-z", "d")
+    g.t.expect("No saved draft here")
+    g.tells("Plant the peas", "water the beans", "paint the gate")
+    print("PASS  unsent words are in the field again, cleared ones by ⌃Z D, and sent ones never by themselves")
+
+
+CHECKS = [steered, esc, shell, inbox, unsent]
 
 if __name__ == "__main__":
     for check in CHECKS:

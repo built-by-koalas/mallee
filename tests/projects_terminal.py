@@ -706,7 +706,7 @@ def exercise(root: Path):
     t.expect("⌃Q B hide")
     t.keys("C-z", "d")
     t.expect("my unsent words")
-    t.keys("C-c", "C-z", "p")
+    t.keys("C-u", "C-z", "p")
     t.expect("f forget")
     t.keys("Down", "f")
     t.expect("type forget")

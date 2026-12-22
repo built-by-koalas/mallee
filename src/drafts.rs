@@ -8,9 +8,44 @@ pub struct Draft {
     file: File,
 }
 
+const SENT: &str = "sent-";
+const CLEARED: &str = "cleared";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Unsent,
+    /// given to the agent, its turn not seen
+    Sent,
+    /// ⌃C's: the last one
+    Cleared,
+}
+
+pub fn kind(path: &Path) -> Kept {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(CLEARED) => Kept::Cleared,
+        Some(e) if e.starts_with(SENT) => Kept::Sent,
+        _ => Kept::Unsent,
+    }
+}
+
 impl Draft {
     pub fn delivered(self) -> io::Result<()> {
         fs::remove_file(&self.path)
+    }
+
+    /// Its file named for what became of the words, so a mallee opened later knows.
+    pub fn mark(&mut self, as_: Kept) -> io::Result<()> {
+        let id = match as_ {
+            Kept::Cleared => CLEARED.into(),
+            Kept::Unsent | Kept::Sent => {
+                let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
+                format!("{}{id:016x}", if as_ == Kept::Sent { SENT } else { "" })
+            }
+        };
+        let path = self.scope.with_extension(id);
+        fs::rename(&self.path, &path)?;
+        self.path = path;
+        Ok(())
     }
 }
 
@@ -190,6 +225,23 @@ mod tests {
         checkpoint(&mut draft, &found, &input)?;
         draft.unwrap().delivered()?;
         assert!(available(&unknown)?.is_empty() && available(&found)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_says_what_became_of_it() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let scope = dir.path().join("checkout");
+        let mut input = Composer::default();
+        for (words, as_) in [("first", Kept::Cleared), ("second", Kept::Cleared), ("sent", Kept::Sent)] {
+            let mut draft = None;
+            input.set(words);
+            checkpoint(&mut draft, &scope, &input)?;
+            draft.as_mut().unwrap().mark(as_)?;
+            assert!(available(&scope)?.iter().all(|p| kind(p) != as_ || as_ == Kept::Cleared), "still held here");
+        }
+        let kept: Vec<_> = available(&scope)?.iter().map(|p| (kind(p), read(&scope, p).unwrap().1.text)).collect();
+        assert!(kept.len() == 2 && kept.contains(&(Kept::Cleared, "second".into())) && kept.contains(&(Kept::Sent, "sent".into())), "{kept:?}");
         Ok(())
     }
 

@@ -769,6 +769,9 @@ struct App {
     draft: Option<drafts::Draft>,
     /// Keep the autosave locked while waiting for the agent's transcript.
     outgoing: Option<(drafts::Draft, compose::Composer)>,
+    /// the conversation whose kept words were looked for, and those put in the field by themselves
+    kept_for: Option<PathBuf>,
+    put_back: Option<String>,
     picker_draft: Option<compose::Composer>,
     draft_choices: Vec<(String, PathBuf)>,
     popup_choices: Vec<popups::Popup>,
@@ -954,6 +957,8 @@ impl App {
             overlay: Overlay::None,
             draft: None,
             outgoing: None,
+            kept_for: None,
+            put_back: None,
             picker_draft: None,
             draft_choices: Vec::new(),
             popup_choices: Vec::new(),
@@ -2303,7 +2308,10 @@ impl App {
             if let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input) {
                 return self.session.note = format!("Cannot send · draft not saved: {e}");
             }
-            self.outgoing = self.draft.take().map(|d| (d, self.input.clone()));
+            self.outgoing = self.draft.take().map(|mut d| {
+                if let Err(e) = d.mark(drafts::Kept::Sent) { log(format!("mark a sent draft: {e}")); }
+                (d, self.input.clone())
+            });
         }
         let typed = std::mem::take(&mut self.input).sent();
         let text = typed.trim();
@@ -3182,6 +3190,11 @@ impl App {
             }.into();
             return;
         }
+        // sent, and its turn never seen (an agent stopped before it began can let go of it)
+        if self.outgoing.is_some() {
+            self.return_draft();
+            return self.session.note = "Draft recovered · check Terminal before sending again".into();
+        }
         let scope = self.draft_path();
         match drafts::available(&scope) {
             Ok(paths) if paths.is_empty() => self.session.note = match Self::held_in(&scope) {
@@ -3207,8 +3220,8 @@ impl App {
     fn return_draft(&mut self) {
         // Never overwrite a follow-up typed while the send was in flight.
         // Dropping the lock leaves that earlier draft available through ⌃Z d.
-        if let Some((draft, input)) = self.outgoing.take()
-            && self.overlay == Overlay::None && self.input == compose::Composer::default()
+        if let Some((mut draft, input)) = self.outgoing.take()
+            && draft.mark(drafts::Kept::Unsent).is_ok() && self.overlay == Overlay::None && self.input == compose::Composer::default()
         {
             self.input = input;
             self.draft = Some(draft);
@@ -3216,9 +3229,53 @@ impl App {
         }
     }
 
+    /// A thread, or the page of a new one, opened: what was typed there and not sent is in the field again.
+    /// Several of them, or one that may have been sent, are chosen by you (⌃Z D).
+    fn put_words_back(&mut self) {
+        // an agent joined whose conversation is not known yet has not the new thread's words
+        if self.session.target().conversation.is_empty() && !self.session.home() { return; }
+        let scope = self.draft_path();
+        if self.kept_for.as_ref() == Some(&scope) { return; }
+        // what was sent is told by its turn
+        if !self.session.home() && self.session.live.is_empty() { return; }
+        // another conversation came: words nobody touched stay with their own
+        if self.put_back.take().is_some_and(|words| words == self.input.text) {
+            self.input.clear();
+            self.draft = None;
+        }
+        self.kept_for = Some(scope.clone());
+        let mut paths = drafts::available(&scope).unwrap_or_default();
+        paths.retain(|path| match drafts::kind(path) {
+            drafts::Kept::Unsent => true,
+            drafts::Kept::Cleared => false,
+            drafts::Kept::Sent => !self.arrived(&scope, path),
+        });
+        if let [path] = &paths[..] && drafts::kind(path) == drafts::Kept::Unsent && self.input == compose::Composer::default()
+            && self.session.starting.is_none() && self.session.pending.is_none() && self.session.first.is_none() {
+            self.load_draft(path);
+            self.put_back = Some(self.input.text.clone());
+        } else if !paths.is_empty() && self.session.note.is_empty() {
+            self.session.note = self.keys.hint("ctrl-z d", "recover private draft");
+        }
+    }
+
+    /// Whether a sent draft has its turn in the conversation: it is let go of then.
+    fn arrived(&self, scope: &Path, path: &Path) -> bool {
+        let Ok(sent) = path.metadata().and_then(|m| m.modified()) else { return false };
+        let sent = sent.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let Ok((draft, input)) = drafts::read(scope, path) else { return false };
+        let body = input.sent();
+        let there = self.session.live.values().any(|t| t.kind == "asked" && t.text.trim() == body.trim()
+            && mallee::types::seconds(&t.at).is_some_and(|at| at >= sent - 1));
+        there && draft.delivered().is_ok()
+    }
+
     fn load_draft(&mut self, path: &Path) {
         match drafts::read(&self.draft_path(), path) {
-            Ok((draft, input)) => {
+            Ok((mut draft, input)) => {
+                if drafts::kind(path) != drafts::Kept::Unsent && let Err(e) = draft.mark(drafts::Kept::Unsent) {
+                    return self.session.note = format!("Cannot recover draft: {e}");
+                }
                 self.draft = Some(draft);
                 self.input = input;
                 self.session.note = "Draft recovered · review before sending".into();
@@ -3228,7 +3285,7 @@ impl App {
     }
 
     fn edited(&mut self) {
-        if self.session.note.starts_with("Send or clear your queue") || self.session.note.starts_with("Finish or clear the command") || self.session.note.starts_with("No saved draft") || self.session.note.starts_with("Draft recovered") || self.session.note.starts_with("Draft kept") || self.session.note.ends_with("recover private draft") { self.session.note.clear(); }
+        if self.session.note.starts_with("Send or clear your queue") || self.session.note.starts_with("Finish or clear the command") || self.session.note.starts_with("No saved draft") || self.session.note.starts_with("Draft recovered") || self.session.note.starts_with("Draft kept") || self.session.note.ends_with("brings it back") || self.session.note.ends_with("recover private draft") { self.session.note.clear(); }
         self.menu_shut = false;
         self.pick = 0;
         self.quit_armed = None;
@@ -5543,8 +5600,12 @@ impl App {
             }
             KeyCode::Char('c') if ctrl => {
                 if !self.input.text.is_empty() {
+                    let scope = self.draft_path();
+                    let kept = drafts::checkpoint(&mut self.draft, &scope, &self.input).is_ok()
+                        && self.draft.take().is_some_and(|mut d| d.mark(drafts::Kept::Cleared).is_ok());
                     self.input.clear();
                     self.edited();
+                    if kept { self.session.note = self.keys.hint("ctrl-z d", "brings it back"); }
                 } else if self.session.working() {
                     self.session.interrupt();
                 } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
@@ -6438,9 +6499,6 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let mut pictured = String::new();
     let in_tmux = std::env::var_os("TMUX").is_some(); // tmux would take the title for its window's name
     let in_herdr = mux::through_hc();
-    if app.session.note.is_empty() && drafts::available(&app.draft_path()).is_ok_and(|paths| !paths.is_empty()) {
-        app.session.note = app.keys.hint("ctrl-z d", "recover private draft");
-    }
     let mut looks = mallee::attention::looks();
     while !app.quit {
         if app.ends() { break; }
@@ -6489,6 +6547,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.session.dirty = true;
         }
         app.drain();
+        app.put_words_back();
         app.follow_thread_tabs();
         app.sync_job_tabs();
         if let Some((path, _)) = &app.switch_to {
