@@ -241,21 +241,25 @@ const CHANGED: &str = "The question or agent changed. Check Terminal before answ
 pub(crate) const ANSWERED: &str = "The agent hasn't taken your answer yet. If it doesn't go on, finish it in its own terminal.";
 
 /// Which question a pane was answered at: who names it, "-" where nobody does, and its content as far as `same_content`
-/// looks at it, without what only the transcript adds.
+/// looks at it, without what only the transcript adds: its words and choices, and apart from them what its box draws.
 fn answered_at(pane: &str, agent: &str, a: &Asks) -> String {
     use sha2::{Digest, Sha256};
     let digest = |s: String| crate::hex(&Sha256::digest(s));
-    // an agy's by its call: another one lets go, in the same words as well
-    let name = permission(pane).or_else(|| if agent == "agy" { leave::called(pane, a) } else { None });
+    // an agy's by its call (@), the last one in its transcript: once that is another, the one before is over
+    let name = permission(pane).map(digest).or_else(|| if agent == "agy" { leave::called(pane, a).map(|call| format!("@{}", digest(call))) } else { None });
     let (options, tabs): (Vec<_>, Vec<_>) = (a.options.iter().map(|o| squeezed(o)).collect(), a.tabs.iter().map(|t| &t.0).collect());
-    let content = json!([squeezed(&a.text), squeezed(&a.drawn), options, a.numbered, a.keys, a.own, a.across, a.tab, tabs, a.ticked.is_empty()]);
-    format!("{} {}", name.map_or("-".into(), digest), digest(content.to_string()))
+    let content = json!([squeezed(&a.text), options, a.numbered, a.keys, a.own, a.across, a.tab, tabs, a.ticked.is_empty()]);
+    format!("{} {} {}", name.unwrap_or("-".into()), digest(content.to_string()), digest(squeezed(&a.drawn)))
 }
 
-/// Whether what is asked now is what the pane was answered at: the same words, and not known to be another request.
+/// Whether what is asked now may be what the pane was answered at: the same words under the same name, or under any other
+/// where its box is the same too. Two of claude's helpers can ask at once, and the second one's hook comes while the first
+/// one's box still stands: its name says nothing of whether that was answered. Only an agy's next call does.
+// ponytail: the same command asked again before anyone saw a second without its box is held too, for its own terminal
 fn still_answered(was: &str, now: &str) -> bool {
-    let (Some((of, content)), Some((by, words))) = (was.split_once(' '), now.split_once(' ')) else { return false };
-    content == words && (of == by || of == "-" || by == "-")
+    let (was, now): (Vec<_>, Vec<_>) = (was.split(' ').collect(), now.split(' ').collect());
+    let (&[of, words, drawn], &[by, same, again]) = (&was[..], &now[..]) else { return false };
+    words == same && (of == by && of != "-" || drawn == again && !(of.starts_with('@') && by.starts_with('@')))
 }
 
 /// Nothing typed lies unread, or it can't be seen from here.
@@ -300,12 +304,14 @@ struct Prompt<'a> {
     answers: std::cell::Cell<bool>,
 }
 
-/// Where nobody names the question, whoever answered it looks whether it is gone: there may be no other reader.
+/// Whoever answered a question looks whether it is gone: there may be no other reader. (An agy's next call tells it.)
 impl Drop for Prompt<'_> {
     fn drop(&mut self) {
-        if !self.answers.get() || !crate::mux::tagged(self.pane, "tried").starts_with("- ") { return; }
+        let was = crate::mux::tagged(self.pane, "tried");
+        if !self.answers.get() || was.is_empty() || was.starts_with('@') { return; }
         let screen = || crate::mux::capture(self.pane);
-        let there = |screen: &str| screen.trim().is_empty() || parse(self.pane, &self.agent, screen).is_some_and(|a| same_content(&a, &self.asks));
+        let there = |screen: &str| screen.trim().is_empty()
+            || parse(self.pane, &self.agent, screen).is_some_and(|a| still_answered(&was, &answered_at(self.pane, &self.agent, &a)));
         if there(&screen()) { return; }
         std::thread::sleep(Duration::from_millis(500));
         // (and at each look for half a second more)
@@ -601,6 +607,12 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             }
             // the number was enough: its hook says it goes on, or asks the next already; its box is drawn a moment longer
             if keys == ["Enter"] && hooked && permission(pane) != hook { return Ok(()); }
+            // grok's number may only fill its button, and a slow one fills it later than this look
+            if picks && keys == ["Enter"] {
+                for _ in 0..16 {
+                    match current() { Err(_) => return Ok(()), Ok(q) if q.selected == n => break, Ok(_) => std::thread::sleep(Duration::from_millis(100)) }
+                }
+            }
             let live = current()?;
             asks_it()?;
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
@@ -825,19 +837,41 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     assert_eq!(agent.answer(&first, 1), late);
     crate::mux::tag(&agent.pane, "state", "busy");
     assert_eq!(agent.answer(&agent.asks(), 1), late);
-    // another request in the same words goes at once
+    // two helpers ask at once, in the same words: the second one's name is there, and the first one's box as well
     agent.put("mode", "again");
     agent.hook("two");
+    assert_eq!(agent.answer(&agent.asks(), 1), late);
+    agent.typed("1");
+    // gone a while, it goes; and whoever answers sees it gone by itself
+    let gone = || {
+        agent.put("mode", "gone");
+        for _ in 0..15 { assert!(agent.look().is_none()); std::thread::sleep(Duration::from_millis(100)); }
+        agent.put("mode", "asked");
+    };
+    gone();
+    agent.put("then", "gone");
     let _ = agent.answer(&agent.asks(), 1);
+    assert_eq!(crate::mux::tagged(&agent.pane, "tried"), "");
     agent.typed("11");
+    agent.put("mode", "asked");
+    agent.hook("three");
+    let _ = agent.answer(&agent.asks(), 1);
+    agent.typed("111");
     // with no hook the same words are held, until a reader has seen them gone a while
     crate::mux::tag(&agent.pane, "state", "busy");
     assert_eq!(agent.answer(&agent.asks(), 1), late);
-    agent.put("mode", "gone");
-    for _ in 0..15 { assert!(agent.look().is_none()); std::thread::sleep(Duration::from_millis(100)); }
-    agent.put("mode", "asked");
+    gone();
     let _ = agent.answer(&agent.asks(), 1);
-    agent.typed("111");
+    agent.typed("1111");
+}
+
+#[test]
+fn a_question_is_held_by_its_name_or_by_its_box() {
+    // the name, the words, what the box draws
+    for now in ["a w d", "a w cut", "b w d", "- w d", "@b w d"] { assert!(still_answered("a w d", now), "{now}"); }
+    for now in ["a x d", "b w e", "- w e", ""] { assert!(!still_answered("a w d", now), "{now}"); }
+    assert!(still_answered("- w d", "- w d") && !still_answered("- w d", "- w e"));
+    assert!(still_answered("@a w d", "@a w d") && !still_answered("@a w d", "@b w d"), "an agy's next call");
 }
 
 #[cfg(test)]
