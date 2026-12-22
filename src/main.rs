@@ -4249,7 +4249,7 @@ impl App {
         // an opencode is in the conversation its window says, after /new another: not known to be this one, you send it
         let t = self.session.target();
         // stopped, here or in the browser: it goes once you go on (then a turn ends again)
-        if mallee::acts::held(&t.pane) { return; }
+        if mallee::acts::held(&t.pane) { return self.session.note = mallee::acts::HELD.into(); }
         if t.agent == "opencode" && (t.conversation.is_empty() || mux::tagged(&t.pane, "session") != t.conversation) {
             return self.session.note = format!("opencode does not say which conversation it is in · {}", self.keys.hint("enter", "sends what waits"));
         }

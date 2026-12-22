@@ -432,8 +432,7 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
             // ⌃C on one at rest is on its way to ending it
             let input = mux::queued_input(&p.id)?;
             if crate::slash::stop_keys(&p.agent) == ["C-c"] && observe(p).0 != State::Working { return Err(format!("{} is not working", p.name)); }
-            crate::acts::mark(&p.id, crate::acts::Act::Stopped);
-            mux::stop(&p.id, &p.agent)?;
+            crate::acts::stopping(&p.id, || mux::stop(&p.id, &p.agent))?;
             drop(input);
             let since = std::time::Instant::now();
             loop {
@@ -445,18 +444,21 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
     }
 }
 
-/// Stops the turn of the agent named, with the key its kind takes, wherever it is shown.
+/// Stops the turn of the agent named, with the key its kind takes, wherever it is shown. Waits for
+/// what is being typed and for its rest: never on a screen's thread.
 pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     crate::acts::hold(&p.id);
-    let _input = mux::queued_input(&p.id)?;
+    let input = mux::queued_input(&p.id)?;
     let panes = mux::all_panes();
     let live = p.current(&panes)?;
     if !live.stream.is_empty() {
         if observe(live).0 != State::Working { return Err("The turn has ended".into()); }
         return interrupt(live);
     }
-    if !crate::acts::to_stop(&live.id, &Default::default())? { return Ok(()); }
-    mux::stop(&live.id, &live.agent)
+    crate::acts::stop(&live.id, &live.agent)?;
+    drop(input);
+    crate::acts::rests_after_stop(live);
+    Ok(())
 }
 
 /// Stops the turn of an agent at the question shown, for one that can't be answered where it is shown. Ok only once it
@@ -470,8 +472,7 @@ pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
     let same = |q: &Question| if shown.verified() { shown.same(q) } else { q.request == shown.request && asks::same_content(&shown.asks, &q.asks) };
     observe(live).1.filter(same).ok_or("The question changed or closed. Nothing was stopped.")?;
     if !live.stream.is_empty() { return interrupt(live); }
-    crate::acts::mark(&live.id, crate::acts::Act::Stopped);
-    mux::keys(&live.id, crate::slash::stop_keys_asking(&live.agent))?;
+    crate::acts::stopping(&live.id, || mux::keys(&live.id, crate::slash::stop_keys_asking(&live.agent)))?;
     drop(input);
     let (began, mut rests, mut last) = (Instant::now(), None::<Instant>, String::new());
     while began.elapsed() < Duration::from_secs(10) {

@@ -14,6 +14,8 @@ pub struct Queued {
     pub(super) to: String,
     /// when it was queued: they go in that order
     since: u128,
+    /// it was said that a Stop holds it
+    held: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +33,7 @@ impl Queued {
         static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        Self { id, target: target.into(), words, telling, kept: None, to: String::new(), since }
+        Self { id, target: target.into(), words, telling, kept: None, to: String::new(), since, held: false }
     }
 
     /// What `keep` wrote, or a Mallee before it: "to 17 side t1", where a target can hold a space and a conversation none.
@@ -71,7 +73,7 @@ impl Queued {
 }
 
 const SILENT: &str = "does not say which conversation it is in";
-const OLDER: &str = "may have changed conversation: the Mallee there is older and does not check";
+const OLDER: &str = "may have changed conversation or been stopped: the Mallee there is older and does not check";
 
 fn pane_of(r: &DashRow, d: Option<&Detail>) -> String {
     if r.pane.is_empty() && r.machine == "local" { d.map(|d| d.pane.clone()).unwrap_or_default() } else { r.pane.clone() }
@@ -96,7 +98,10 @@ fn tell(tx: &Sender<Msg>, root: &str, r: &DashRow, pane: String, q: &Queued, wai
     let (tx, root, r, id, to, words) = (tx.clone(), root.to_string(), r.clone(), q.id, q.to.clone(), q.words.clone());
     thread::spawn(move || {
         let said = if r.machine == "local" { mux::say_in(&pane, &r.agent, &to, &words, waited) }
-            else { alone::ask(&r.target, &root, "inbox-tell", &[&pane, &r.agent, &words, &to]).map(|_| ()).map_err(told_there) };
+            else {
+                let args: [&str; 5] = [&pane, &r.agent, &words, &to, "waited"];
+                alone::ask(&r.target, &root, "inbox-tell", &args[..if waited { 5 } else { 4 }]).map(|_| ()).map_err(told_there)
+            };
         let _ = tx.send(Msg::Told(id, r.target, said));
     });
 }
@@ -157,8 +162,7 @@ impl App {
     pub(super) fn say_next(&mut self, target: &str, words: String) {
         self.drop_old_details();
         let row = self.dash_rows().into_iter().find(|r| !r.foreign && r.target == target && !r.window.is_empty());
-        // written after a Stop, it is how you go on
-        if let Some(r) = row.as_ref().filter(|r| r.machine == "local") { mallee::acts::goes_on(&pane_of(r, self.details.get(&r.key))); }
+        let pane = row.as_ref().filter(|r| r.machine == "local").map(|r| pane_of(r, self.details.get(&r.key)));
         let to = row.map(|r| conversation(&r, self.details.get(&r.key))).unwrap_or_default();
         let known = !to.is_empty();
         let telling = if known { Telling::Waits(Instant::now()) } else { Telling::Look };
@@ -170,6 +174,8 @@ impl App {
             self.next_taken = Some(q);
             return self.session.note = format!("Not queued: {e}");
         }
+        // written after a Stop, it is how you go on
+        if let Some(pane) = pane { mallee::acts::goes_on(&pane); }
         self.session.note = format!("{target} is told once it stops working");
         self.queued.push(q);
         if !known { self.hold_back(self.queued.len() - 1, SILENT); }
@@ -235,7 +241,10 @@ impl App {
                 continue;
             }
             // stopped, here or in the browser: it waits till you go on
-            if r.machine == "local" && mallee::acts::held(&pane) { continue; }
+            let held = r.machine == "local" && mallee::acts::held(&pane);
+            if held && !self.queued[i].held { self.session.note = format!("{} · {}", r.target, mallee::acts::HELD); }
+            self.queued[i].held = held;
+            if held { continue; }
             // written down as sent before it is: after a kill it is never said again by itself
             if let Err(e) = self.queued[i].mark(drafts::Kept::Sent) {
                 self.session.note = format!("{} not told: {e}", r.target);
@@ -261,7 +270,7 @@ impl App {
                 self.session.note = format!("{target}: {e} {}", if look { "Look there: it is not sent again. alt ↑ takes back what waits, the last first." } else { "Kept, to send later." });
                 let Some(i) = at else { return };
                 let q = &mut self.queued[i];
-                q.telling = if look { Telling::Look } else { Telling::Waits(Instant::now() + Duration::from_secs(if e == mallee::acts::BUSY { 3 } else { 30 })) };
+                q.telling = if look { Telling::Look } else { Telling::Waits(Instant::now() + Duration::from_secs(if mallee::acts::passes(&e) { 3 } else { 30 })) };
                 if !look && let Err(e) = q.mark(drafts::Kept::Unsent) { log(format!("mark what waits: {e}")); }
                 // refused where it was to be typed
                 if let Some(why) = [mux::ANOTHER, OLDER].into_iter().find(|why| !look && e.contains(*why)) { self.hold_back(i, why); }
