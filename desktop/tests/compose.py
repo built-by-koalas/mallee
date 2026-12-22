@@ -14,7 +14,9 @@ def run(root):
     (home / "bin/tmux").symlink_to(shutil.which("tmux"))
     env = environment(home)
     env.update(PATH=f"{home}/bin:/usr/bin:/bin", TMUX_TMPDIR=str(root), MALLEE_MUX="tmux",
-               MALLEE_DESKTOP_FIXTURE=str(repo))
+               MALLEE_DESKTOP_FIXTURE=str(repo),
+               # what answers codex's approvals is off, and tested all the same
+               MALLEE_TEST_CODEX_APPROVALS="1")
     agent.write_text("#!" + sys.executable + "\n" + r'''import os, sys, tty, select, shutil
 from pathlib import Path
 tty.setraw(0)

@@ -131,11 +131,20 @@ fn known(agent: &str) -> bool { ["claude", "codex", "agy", "grok", "opencode", "
 
 const HEADINGS: [&str; 3] = ["Would you like to ", "Requesting permission for:", "Do you want to approve "];
 
+/// Whether codex's approvals are answered from here. Not until that was tried with the real codex: until then each is
+/// answered in its own terminal. What answers them stays, and is tested with this set in a debug build.
+const CODEX_APPROVALS: bool = false;
+
+fn codex_approvals() -> bool { CODEX_APPROVALS || cfg!(debug_assertions) && std::env::var_os("MALLEE_TEST_CODEX_APPROVALS").is_some() }
+
+/// An approval answered in the agent's own terminal only: `cut`, or one of codex's.
+pub fn unread(agent: &str, a: &Asks) -> bool { cut(agent, a) || agent == "codex" && approval(agent, a) && !codex_approvals() }
+
 /// An approval whose command or edit is not all on the screen: the top of its box has scrolled off, or the agent cut
 /// its command short. Nobody can say which one it is.
 // ponytail: a command with a … of its own counts as cut; it is answered in Terminal. codex draws no edge: with its
 // heading scrolled off, a line of the command in the same words is taken for it. Only its transcript could tell.
-pub fn unread(agent: &str, a: &Asks) -> bool {
+pub fn cut(agent: &str, a: &Asks) -> bool {
     if a.drawn.is_empty() && a.text == GROK_UNREAD { return true; }
     if approval(agent, a) && (agent == "codex" || agent != "claude" && codex_or_agy(&a.options)) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
     // claude's: to proceed, to make this edit, to create or overwrite this file
@@ -644,7 +653,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
         keys(&[&n.to_string()])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
         return match by(agent, &read()) {
-            Some(now) if still(&now, &asks) && !unread(agent, &now) => keys(&["Enter"]),
+            Some(now) if still(&now, &asks) && !cut(agent, &now) => keys(&["Enter"]),
             _ => Ok(()),
         };
     }
@@ -658,7 +667,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
         };
     }
     let enter = || match by(agent, &read()) {
-        Some(now) if still(&now, &asks) && !unread(agent, &now) => keys(&["Enter"]),
+        Some(now) if still(&now, &asks) && !cut(agent, &now) => keys(&["Enter"]),
         _ => Err("The question changed; nothing was answered".into()),
     };
     // opencode's choices go round, and which is marked is a colour only (the mouse passing over one marks it): arrows can
@@ -1108,7 +1117,9 @@ mod tests {
     fn codex_asks_leave_in_more_words_than_to_run_a_command() {
         let grant = |what: &str| format!("  Would you like to grant these permissions?\n\n  Permission rule: {what}\n\n› 1. Yes, grant these permissions for this turn (y)\n  2. Yes, grant these permissions for this session (a)\n  3. No, continue without permissions (n)\n\n  Press enter to confirm or esc to cancel\n");
         let (one, other) = (by("codex", &grant("read /srv/a")).unwrap(), by("codex", &grant("write /")).unwrap());
-        assert!(other.text.contains("write /") && !still(&one, &other) && approval("codex", &other) && !unread("codex", &other), "{other:?}");
+        assert!(other.text.contains("write /") && !still(&one, &other) && approval("codex", &other) && !cut("codex", &other), "{other:?}");
+        // whole, and still not answered from here
+        assert!(unread("codex", &other));
         // its heading off the screen, and one with choices nobody knows
         assert!(unread("codex", &by("codex", grant("write /").split_once('?').unwrap().1).unwrap()));
         let new = by("codex", &grant("write /").replace("Yes, grant these permissions", "Sure").replace("No, continue", "Go on")).unwrap();
@@ -1119,7 +1130,7 @@ mod tests {
     fn codexs_network_box_is_known_by_its_other_choices_too() {
         let screen = "  Do you want to approve network access to \"example.com\"?\n\n  Reason: fetch it\n\n› 1. Yes, just this once (y)\n  2. No, continue without running it (n)\n\n  Press enter to confirm or esc to cancel\n";
         let whole = by("codex", screen).unwrap();
-        assert!(whole.text.contains("example.com") && approval("codex", &whole) && !unread("codex", &whole), "{whole:?}");
+        assert!(whole.text.contains("example.com") && approval("codex", &whole) && !cut("codex", &whole), "{whole:?}");
         assert!(unread("codex", &by("codex", screen.split_once('?').unwrap().1).unwrap()));
     }
 

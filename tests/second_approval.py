@@ -34,7 +34,9 @@ def exercise(root):
     (root / "codex").write_text("#!/usr/bin/env python3\n" + FAKE); (root / "codex").chmod(0o700)
     sock = root / "private.sock"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TMUX", "MALLEE"))}
-    env |= dict(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / "data"), MALLEE_MUX_TMUX_SOCKET=str(sock), TMUX_TMPDIR=str(root), TERM="xterm-256color")
+    env |= dict(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / "data"), MALLEE_MUX_TMUX_SOCKET=str(sock), TMUX_TMPDIR=str(root), TERM="xterm-256color",
+               # what answers codex's approvals is off, and tested all the same
+               MALLEE_TEST_CODEX_APPROVALS="1")
     def mux(*a): return subprocess.run(["tmux", "-S", str(sock), *a], env=env, capture_output=True, text=True, check=True, timeout=5).stdout.strip()
     def sub(*a): r = subprocess.run([binary, "sub", *a], cwd=repo, env=env, capture_output=True, text=True, timeout=30); return r.returncode, r.stdout + r.stderr
     def codex(name, mode="plain"):
@@ -53,6 +55,12 @@ def exercise(root):
         pane, log = codex("late")
         first, said = seen("late")
         assert "$ ls build" in said, said
+        on = env.pop("MALLEE_TEST_CODEX_APPROVALS")
+        for n in "12":
+            code, said = sub("answer", "late", "--ask", first, n)
+            assert code and "doesn't answer codex's approvals yet" in said and log.read_bytes() == b"", said
+        env["MALLEE_TEST_CODEX_APPROVALS"] = on
+        print("PASS  as it ships, codex's approval gets no key, a no neither")
         code, said = sub("answer", "late", "1")
         assert code and "Say which question" in said and first in said and log.read_bytes() == b"", said
         code, said = sub("answer", "late", "--ask", first, "1")
