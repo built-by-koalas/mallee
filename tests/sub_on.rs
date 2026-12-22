@@ -114,7 +114,8 @@ done
     mallee(&["sub", "start", "claude", "--name", "asked", "--worktree", "asked", "--on", "lab", task]);
     let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").arg("-S").arg(dir.join("mux")).args(args).output().unwrap().stdout).unwrap();
     let pane = tmux(&["list-panes", "-a", "-f", "#{==:#{@mallee_name},asked}", "-F", "#{pane_id}"]).trim().to_owned();
-    let kept = || tmux(&["display", "-p", "-t", &pane, "#{@mallee_pending}"]).trim_end().to_owned();
+    // (tmux 3.4 prints a \ before the $)
+    let kept = || tmux(&["display", "-p", "-t", &pane, "#{@mallee_pending}"]).trim_end().replace("\\$HOME", "$HOME");
     assert_eq!((kept().as_str(), told().matches("hi").count()), (task, 3));
     tmux(&["send-keys", "-t", &pane, "1", "Enter"]);
     until("picked 1\n");
