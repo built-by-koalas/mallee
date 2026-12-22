@@ -3119,8 +3119,8 @@ impl Session {
         let just_sent = self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
         if self.state.interrupted && self.stopping.is_some() && self.steered && self.pending.is_some() { return self.goes_on(); }
         if self.state.interrupted && (!just_sent || self.stopping.is_some()) && self.state.asks.is_none() {
-            // stopped from here in a command it was allowed, its hook still says it asks
-            if self.hook == "busy" || (self.hook == "asks" && self.stopping.is_some()) {
+            // (claude and codex say nothing to their hooks after a no, or stopped in a command they were allowed: "asks" stays)
+            if matches!(self.hook.as_str(), "busy" | "asks") {
                 if !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
                 self.hook = "done".into();
             }
@@ -3801,6 +3801,10 @@ mod tests {
         s.take(Msg::Pane(0, "busy".into(), String::new()));
         assert!(!s.busy && s.stopped.is_some() && s.stopping.is_none() && s.done.is_none());
         assert_eq!(s.note, "Interrupted");
+        // after a no its hooks still say it asks
+        s.hook = "asks".into();
+        s.settle();
+        assert_eq!(s.hook, "done");
         s.record_send("continue", None, false);
         s.settle();
         assert!(s.working() && s.note.is_empty());
