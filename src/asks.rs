@@ -507,9 +507,12 @@ pub fn auto_notice(a: &Asks) -> bool {
     a.text.starts_with(AUTO_NOTICE) && a.keys == ["Enter", "Escape"] && a.options.len() == 2
 }
 
+/// The notice, which changes what is allowed from then on, or the approval that follows it.
+pub fn unchecked(a: &Asks) -> bool { a.text.contains(AUTO_NOTICE) }
+
 /// The approval that follows the notice also explicitly requires the person to check the action.
 pub fn manual_only(a: &Asks) -> bool {
-    a.ambiguous_tab || a.text.contains(AUTO_NOTICE)
+    a.ambiguous_tab || unchecked(a)
 }
 
 /// The unnumbered notice precedes the command approval. Leave permission changes in Terminal.

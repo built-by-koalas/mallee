@@ -69,13 +69,14 @@ impl Opened {
             .map(|p| crate::headless::pending(Path::new(&p.stream)).filter(|p| Some(&p.id) == a.prompt.as_ref()));
         let unread = matches!(stream, Some(None));
         let (once, deny) = asks::leave::once_and_deny(&s.agent, a);
-        let once = once.filter(|_| !unread);
+        let once = once.filter(|_| !unread && !asks::unchecked(a));
         // its Start and comments answer this one. A stream's request is answered as it is
         let approval = stream.is_none() && crate::plan::approval(&s.agent, a);
         if approval { asks["plan"] = json!(true); }
         let question = match &stream {
             // one that cannot be read may be anything: a permission, and not for one tap
             Some(p) => p.as_ref().is_some_and(|p| p.tool == "AskUserQuestion"),
+            None if asks::unchecked(a) => false,
             None => (once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || approval,
         };
         asks["kind"] = json!(if question { "question" } else { "permission" });
@@ -824,5 +825,22 @@ mod tests {
         let line = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {}}});
         std::fs::write(dir.path().join("out.jsonl"), line.to_string()).unwrap();
         assert_eq!(told(&s)["kind"], "question");
+    }
+
+    #[test]
+    fn what_auto_mode_cannot_check_is_a_permission_without_a_yes_for_once() {
+        let mut s = session();
+        s.agent = "claude".into();
+        let notice = "Auto mode can't check actions in this session";
+        let boxes = [
+            asks::on_screen("claude", &format!("{notice}\nThe check isn't getting through.\nYou can stay in auto mode and approve each action.\nenter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel")).unwrap(),
+            types::Asks { text: format!("Bash command\n{notice}, so this one needs your approval\nDo you want to proceed?"), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() },
+        ];
+        for a in boxes {
+            let mut asks = asks::describe(&a, "claude");
+            s.state.asks = Some(a);
+            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], starting: None }.tell_leave(&s, &mut asks, "/srv/shop");
+            assert_eq!((asks["kind"].as_str(), asks.get("once")), (Some("permission"), None), "{asks}");
+        }
     }
 }
