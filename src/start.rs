@@ -80,10 +80,10 @@ impl Home {
     }
 
     /// The projects in the file that lists them which weren't there at the last reading, each by its own folder: one that was
-    /// just added is told and started in at once.
+    /// just added is told and started in at once. As in Sources::read, neither / nor koala's own folder is one.
     fn just_added(&mut self, file: &Path) {
         for root in crate::alone::projects(file) {
-            if self.sources.roots.contains(&root) { continue; }
+            if root == "/" || Path::new(&root) == Path::new(&self.sources.home) || self.sources.roots.contains(&root) { continue; }
             self.sources.folders.insert(root.clone(), self.sources.roots.len());
             self.sources.roots.push(root);
         }
@@ -263,11 +263,14 @@ mod tests {
         let (file, shop, other) = (dir.path().join("projects"), shop.to_string_lossy().into_owned(), other.to_string_lossy().into_owned());
         let mut home = crate::home::sample();
         let was = home.sources.roots.clone();
-        std::fs::write(&file, format!("{shop}\n{}\n", dir.path().join("gone").display())).unwrap();
+        let koalas = dir.path().join("agent");
+        std::fs::create_dir(&koalas).unwrap();
+        home.sources.home = koalas.to_string_lossy().into_owned();
+        std::fs::write(&file, format!("/\n{}\n{shop}\n{}\n", koalas.display(), dir.path().join("gone").display())).unwrap();
         let at = |p: Value| json!({"project": p, "worktree": ""});
         assert!(home.place(&at(json!(shop))).is_err());
         for _ in 0..2 { home.just_added(&file); }
-        assert_eq!(home.sources.roots, [was, vec![shop.clone()]].concat(), "once, and none whose folder is gone");
+        assert_eq!(home.sources.roots, [was, vec![shop.clone()]].concat(), "once, not the whole disk, nor koala's folder, nor one that is gone");
         assert_eq!(home.place(&at(json!(shop))).ok(), Some(Place::Folder(shop.clone())));
         assert_eq!(home.place(&json!({"project": shop, "worktree": null})).ok(), Some(Place::New { root: shop.clone(), branch: None }));
         assert!(home.place(&at(json!(other))).is_err(), "only what the file lists");
