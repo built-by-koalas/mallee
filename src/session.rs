@@ -1824,7 +1824,7 @@ impl Session {
     /// `steer`: said while it works, as Enter in its own screen does. `waited`: it goes by itself, as its turn came.
     /// Every refusal before the paste has a code: nothing was typed. After it, none.
     pub(crate) fn phone_prompt(&mut self, words: &str, steer: bool, waited: bool) -> Result<(), crate::serve::Refusal> {
-        use crate::serve::Refusal::{Busy, Draft, Unsupported};
+        use crate::serve::Refusal::{Busy, Draft, Held, Unsupported};
         const CHECK: &str = "Check the active koala and any pending question before sending.";
         let target = self.target();
         if mux::starting(&target.pane) { return Err(Busy(mux::STILL_STARTING.into())); }
@@ -1833,9 +1833,9 @@ impl Session {
         if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             // no screen of its own: its stream takes each message as its next turn
             target.check_phone()?;
+            if waited && crate::acts::held(&p.id) { return Err(Held(crate::acts::HELD.into())); }
             let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
             if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(Busy(CHECK.into())); }
-            if waited && crate::acts::held(&p.id) { return Err(Busy(CHECK.into())); }
             mux::reach(&p.id).map_err(Busy)?;
             crate::headless::say(Path::new(&p.stream), words)?;
             mux::tag(&p.id, "sent", &now().to_string());
@@ -1846,7 +1846,9 @@ impl Session {
         let _input = mux::input(&target.pane).map_err(Busy)?;
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
-        if waited { crate::acts::may_go(&listed).map_err(Busy)?; } else if !steer {
+        if waited {
+            crate::acts::may_go(&listed).map_err(|e| if e == crate::acts::HELD { Held(e) } else { Busy(e) })?;
+        } else if !steer {
             crate::acts::at_rest(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
         }
         // the last permission its hooks told of: another one can come before its box is drawn

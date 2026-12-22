@@ -457,7 +457,7 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     }
     crate::acts::stop(&live.id, &live.agent)?;
     drop(input);
-    crate::acts::rests_after_stop(live);
+    if live.agent == "claude" { crate::acts::rests_after_stop(live); }
     Ok(())
 }
 
