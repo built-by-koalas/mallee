@@ -603,6 +603,42 @@ fn two_threads(lab: &Lab, first: impl FnOnce()) -> PathBuf {
     host
 }
 
+/// The agent of "fix it" is killed, and the mallee that has it in hand says so.
+fn agent_ends(lab: &Lab) {
+    let pid = lab.tmux(&lab.root.join("agents"), &["list-panes", "-a", "-f", "#{m:*0001,#{@mallee_conv}}", "-F", "#{pane_pid}"]);
+    assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success(), "{pid}");
+    lab.sees("claude ended");
+}
+
+/// The terminal closed after the agent ended: the next mallee has the thread at once, and starts one agent for it.
+#[test]
+fn a_thread_whose_agent_ended_comes_to_the_next_mallee_at_once() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    agent_ends(&lab);
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.ends(&host);
+    until("its agent", || (lab.agents().len() == 1).then_some(()));
+    lab.sees("All done here.");
+}
+
+/// Its agent ended and another thread picked, in a terminal that stays: the first is anyone's.
+#[test]
+fn a_thread_left_after_its_agent_ended_is_no_longer_that_terminals() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = two_threads(&lab, || agent_ends(&lab));
+    lab.tmux(&lab.terminal(), &["new-window", "env", "-u", "TMUX", "-u", "TMUX_PANE", "/bin/sh"]);
+    lab.open(TAKE_UP);
+    until("its agent", || { LAST.set(lab.screen()); (lab.agents().len() == 2).then_some(()) });
+    lab.sees("All done here.");
+    assert!(lab.hosts().contains(&host), "the first mallee ended");
+}
+
 /// Which mallee follows each agent.
 fn owners(lab: &Lab) -> String {
     lab.tmux(&lab.root.join("agents"), &["list-panes", "-a", "-f", "#{==:#{@mallee_agent},claude}", "-F", "#{@mallee_follower}"])

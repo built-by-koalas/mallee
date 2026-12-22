@@ -1212,6 +1212,8 @@ pub struct Session {
     pub(crate) phone_lease: Option<std::fs::File>,
     /// panes this session followed and moved on from without releasing them
     left: HashSet<String>,
+    /// the pane whose agent ended here: this mallee's still, till another is in hand
+    ended: Option<String>,
     pub(crate) sessions: bool,
     pub target: Arc<Mutex<Target>>,
     pub tx: Sender<Msg>,
@@ -1743,6 +1745,7 @@ impl Session {
             koala_project: None,
             phone_lease: None,
             left: HashSet::new(),
+            ended: None,
             sessions: false,
             preview: true,
             target,
@@ -2003,7 +2006,7 @@ impl Session {
                     self.unfollow();
                     let mut t = self.target.lock().unwrap();
                     t.epoch += 1;
-                    t.pane.clear();
+                    self.ended = Some(std::mem::take(&mut t.pane)).filter(|p| !p.is_empty());
                     self.state = WindowState::default();
                 }
                 // it is not at work: it is gone; what it last said is why
@@ -2493,9 +2496,14 @@ impl Session {
         self.recent.iter().rev().take(4).cloned().collect()
     }
 
+    /// The pane of the thread in hand, though its agent ended there; "" where there is none.
+    pub fn in_hand(&self) -> String {
+        if self.disconnected() { self.ended.clone().unwrap_or_default() } else { self.pane() }
+    }
+
     /// An agent left for another thread is let go of, for another mallee to have. False where this isn't one.
     pub fn gives_up(&mut self, pane: &str) -> bool {
-        let left = self.left.remove(pane);
+        let left = self.left.remove(pane) || self.ended.take_if(|p| *p == pane).is_some();
         if left { mux::release(pane); }
         left
     }
@@ -2515,6 +2523,8 @@ impl Session {
         } else if self.pane() != pane {
             self.left.insert(self.pane());
         }
+        // no one follows an agent that ended once its thread is not in hand, or has another
+        if let Some(ended) = self.ended.take().filter(|p| *p != pane) { mux::release(&ended); }
         self.dirty = true;
         self.unfollow();
         self.conv = None;
