@@ -195,6 +195,7 @@ const WORKSPACE: Defaults = &[
     ("tools", "Tool calls", &[Char('t')]),
     ("thinking", "Thinking", &[Char('h')]),
     ("popups", "Popups", &[Char('u')]),
+    ("browser", "Open in the browser", &[Char('k')]),
     ("mode", "Switch Chat / Canvas", &[Char('c')]),
     ("inbox", "Inbox", &[Char('x')]),
     ("agents", "Agents, board, memory", &[Char('g')]),
@@ -207,7 +208,7 @@ const WORKSPACE: Defaults = &[
 ];
 
 /// Actions that came after files that may already bind their keys: each yields.
-const LATER: &[&str] = &["right-sidebar", "popups", "mode", "inbox", "agents", "shell", "agent-commands", "turn-stats", "commands"];
+const LATER: &[&str] = &["right-sidebar", "popups", "mode", "inbox", "agents", "shell", "agent-commands", "turn-stats", "commands", "browser"];
 
 const SIDEBAR: Defaults = &[
     ("up", "Move up", &[Up, Char('k')]),

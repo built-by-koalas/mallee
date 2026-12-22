@@ -20,6 +20,7 @@ pub const OWN: &[(&str, &str, bool, &str)] = &[
     ("inbox", "agents needing attention first", true, "ctrl-l"),
     ("layout", "customize Canvas, Chat and the window", true, "ctrl-z ,"),
     ("mallee-hooks", "check agent hooks and automatic installation", true, ""),
+    ("web", "this thread in the browser; /web stop closes mallee there", true, "ctrl-z k"),
     ("links", "open a file or review mentioned in this thread", true, ""),
     ("koala", "back to koala, who runs your agents", true, ""),
     ("projects", "browse projects and open a folder", true, "ctrl-z p"),
