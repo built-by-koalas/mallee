@@ -11,7 +11,7 @@ Press **Ctrl+Z** then **,** (or `/layout`, or **Ctrl+K** and `settings`). **Tab*
 You can also ask an agent: *"Put the sidebar on the right and keep Chat quiet."* It uses the same command you can run yourself:
 
 ```sh
-mallee layout set sidebar right toolbar bottom
+mallee layout set sidebar right width 100
 mallee layout set background solid          # black (the default), transparent or solid
 mallee layout set chat.thoughts hidden chat.output-lines 6
 mallee layout show                          # the current settings and the file's path
@@ -26,13 +26,10 @@ sidebar = "right"            # left, right
 sidebar-open = true
 sidebar-width = 32           # 24–80, or 0 for automatic
 tabs = "top"                 # top, bottom, hidden
-toolbar = "bottom"           # top, bottom, hidden
 background = "black"   # black, transparent (your terminal's own) or solid (dark grey)
 width = 100                  # conversation width; 0 for full width
 centered = true
 accent = "#68b3ae"
-home-buttons = ["worktrees", "new", "inbox", "layout"]
-thread-buttons = ["mode", "terminal", "review", "servers"]
 
 [canvas]
 tools = "folded"             # folded, expanded, hidden
@@ -48,11 +45,9 @@ notes = "focused"            # all, or focused on the selected choice
 rows = 8                     # 6–40, or 0 for automatic
 ```
 
-Buttons can be `worktrees`, `new`, `terminal`, `mode`, `review`, `servers`, `inbox`, `sidebar`, `projects`, `agents`, `shell`, `nvim`, `commands`, `shortcuts`, `layout` and `popups`.
-
 ## Add your own buttons
 
-Each `[[buttons]]` in `tui.toml` adds a button to the toolbar, **More** and **Ctrl+K**. Give it a label and one of `send`, `action` or `run`:
+Each `[[buttons]]` in `tui.toml` adds a button to **Ctrl+Z** (the first nine, by number) and **Ctrl+K**. Give it a label and one of `send`, `action` or `run`:
 
 ```toml
 [[buttons]]
