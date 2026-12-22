@@ -79,6 +79,8 @@ pub enum Msg {
     /// A checked write reached the bound pane. Transcript and stop confirmation follow separately.
     Delivered(u64),
     SendFailed(u64, String),
+    /// a reply about a plan is no longer on its way; what came of it was said before
+    PlanReplied,
     InterruptFailed(u64, Instant, String),
     /// Where a carried conversation went.
     Made(String),
@@ -95,6 +97,13 @@ pub enum Msg {
     /// an agent come to run in this worktree just after mallee began (mallee opening its windows again
     /// after a move, mallee's first): its pane and which agent
     Join(String, String),
+}
+
+/// Says PlanReplied once dropped, however the thread that has it ends.
+struct Replying(Sender<Msg>);
+
+impl Drop for Replying {
+    fn drop(&mut self) { let _ = self.0.send(Msg::PlanReplied); }
 }
 
 /// Runs something slow (typing into tmux) off the screen's thread; a failure comes back as a note.
@@ -1183,6 +1192,8 @@ pub struct Session {
     /// a part read since from before)
     /// the version of the plan Start was sent for, until it fails
     plan_starting: Option<(u64, String)>,
+    /// replies about a plan on their way
+    plan_replies: usize,
     /// the next message asks pi for a plan (it has no plan mode)
     pub plan_next: bool,
     /// the message on its way took plan_next: given back if it does not arrive
@@ -1428,7 +1439,9 @@ impl Session {
         let to = target.recipient.as_deref().cloned().unwrap_or_else(|| mux::Pane { id: target.pane.clone(), agent: agent.clone(), ..Default::default() });
         let through = self.state.asks.clone();
         let answered = through.is_some();
+        self.plan_replies += 1;
         thread::spawn(move || {
+            let _replying = Replying(tx.clone());
             let say = |words: &str| match &target.recipient {
                 _ if agent == "codex" && codex_locked(&mux::capture(&to.id)) => Err(CODEX_LOCKED.into()),
                 Some(p) => mux::say_to(p, words),
@@ -1690,6 +1703,7 @@ impl Session {
             before_revision: 0,
             live: BTreeMap::new(),
             plan_starting: None,
+            plan_replies: 0,
             plan_next: false,
             plan_asked: false,
             plan_read: Default::default(),
@@ -1734,6 +1748,7 @@ impl Session {
 
     // The JSON stream needs the turns changed in a batch, including edits to older tool calls.
     pub(crate) fn take_with_changes(&mut self, msg: Msg, mut changed: impl FnMut(u64, Option<Turn>)) -> Option<Msg> {
+        if matches!(msg, Msg::PlanReplied) { self.plan_replies -= 1; return None; }
         self.plan_read.take();
         // from the agent as it was before a switch, too: Start can be pressed again
         if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
@@ -2607,7 +2622,7 @@ impl Session {
     /// does either. (An agent at work needs no mallee.)
     pub fn unfinished(&self) -> bool {
         self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.recapping || !self.queue.is_empty()
-            || matches!(self.warm, Some(Warm::Starting(..))) || !self.sub_news.is_empty()
+            || matches!(self.warm, Some(Warm::Starting(..))) || self.plan_replies > 0 || !self.sub_news.is_empty()
             || self.tabs.iter().skip(1).any(|t| t.state == "working")
     }
 
@@ -3261,6 +3276,27 @@ mod tests {
         assert!(s.reply_plan(Reply::Start).is_ok(), "not stuck on Start is sent");
         s.live.insert(2, plan(2));
         assert!(s.reply_plan(Reply::Start).is_ok(), "another version");
+    }
+
+    #[test]
+    fn a_start_through_the_plans_approval_is_unfinished_until_it_is_sent() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: "codex".into(), ..Default::default() }));
+        let mut s = Session::new("/x".into(), "codex".into(), target, tx, rx);
+        s.live.insert(1, Box::new(Turn { n: 1, kind: "said".into(), plan: Some("# Plan".into()), ..Default::default() }));
+        s.state.asks = Some(Default::default());
+        s.reply_plan(crate::plan::Reply::Start).unwrap();
+        assert!(s.pending.is_none() && s.unfinished(), "on its way");
+        // what came of it is heard first, then that it is over
+        let came = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(came, Msg::Answered(..)));
+        s.take(came);
+        assert!(s.unfinished(), "its answer may still be to keep");
+        let over = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        s.take(over);
+        // as after one that went through, which stays marked as sent
+        s.plan_starting = Some(s.plan_now().unwrap().key());
+        assert!(!s.unfinished());
     }
 
     #[test]
