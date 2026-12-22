@@ -589,7 +589,14 @@ fn a_plan_comment_queues_stops_and_fails_with_its_line() {
     tick(cx);
     doc.update(cx, |v, cx| {
         let text = "# Save plan\n\n- Keep the lock brief\n".into();
-        v.plan.set(Some(crate::plan::Plan { version: 1, file: "/p/plan-for-review.md".into(), text }));
+        let of = mallee::plan::Plan {
+            agent: "claude".into(),
+            from: mallee::plan::From::File("/p/plan-for-review.md".into()),
+            version: 1,
+            started: false,
+            log: Default::default(),
+        };
+        v.plan.set(Some(crate::plan::Plan { of, text }));
         cx.notify();
     });
     cx.run_until_parked();
@@ -636,7 +643,7 @@ fn a_plan_comment_queues_stops_and_fails_with_its_line() {
     queue(cx, "Queued?");
     doc.read_with(cx, |v, _| {
         assert!(v.compose.draft.buf.text.is_empty() && v.compose.draft.buf.attached.is_empty());
-        let Some(session::PlanSaid::Comment { line, words }) = session::plan_said(&v.compose.queue[0]) else {
+        let Some(mallee::plan::Said::Comment { line, words }) = mallee::plan::said(&v.compose.queue[0]) else {
             panic!("queued as a plain message: {:?}", v.compose.queue)
         };
         assert_eq!(line, "Keep the lock brief");
@@ -833,4 +840,63 @@ fn elapsed_time_reads_like_the_frames() {
     assert_eq!(crate::thread::elapsed(Some(now - 6 * 60)).as_deref(), Some("6 min"));
     assert_eq!(crate::thread::elapsed(Some(now - 2 * 3600)).as_deref(), Some("2h"));
     assert_eq!(crate::thread::elapsed(None), None);
+}
+
+#[test]
+fn a_comment_at_the_agents_own_approval_is_never_another_answer_and_is_not_lost() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
+    let approval = || Open {
+        pane: Arc::new(Pane { id: "%1".into(), agent: "claude".into(), ..Default::default() }),
+        question: mallee::sub::Question {
+            asks: mallee::types::Asks {
+                prompt: Some("seen".into()),
+                text: "Would you like to proceed?".into(),
+                options: ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).into(),
+                ..Default::default()
+            },
+            request: None,
+            custom: false,
+        },
+    };
+    let plan = |version: u64| crate::plan::Plan {
+        of: mallee::plan::Plan {
+            agent: "claude".into(),
+            from: mallee::plan::From::File("/a/plan.md".into()),
+            version,
+            started: false,
+            log: Default::default(),
+        },
+        text: "# One\n- Step".into(),
+    };
+    doc.update(cx, |v, cx| {
+        v.compose.head.agent = "claude".into();
+        v.compose.open = Some(approval());
+        v.plan.set(Some(plan(1)));
+        v.plan.toggle_line(1, "Step".into());
+        v.compose.comment_on_plan(true);
+        v.compose.words.replace(None, "why?");
+        // the plan changed while it was written: the words stay, and are no answer
+        v.plan.set(Some(plan(2)));
+        v.submit(cx);
+        assert!(!v.compose.sending);
+        assert!(v.compose.notice.as_ref().is_some_and(|(n, _)| n.contains("Pick its line again")));
+        assert_eq!(v.compose.words.buf.text, "why?");
+        // closed: nothing to send until an option is chosen
+        v.plan.close();
+        v.compose.comment_on_plan(false);
+        v.submit(cx);
+        assert!(!v.compose.sending && v.compose.words.buf.text == "why?");
+        // the question goes away: the comment moves to the message box, before what is there
+        v.compose.comment_on_plan(true);
+        v.compose.draft.replace(None, "later");
+        v.refresh_live(Live { state: State::Idle, open: None }, cx);
+        assert_eq!(v.compose.draft.buf.text, "why?\nlater");
+        // Start on its way is this plan's alone, whatever thread or version comes next
+        v.plan.starting = Some(plan(2).key());
+        assert!(v.plan.is_starting());
+        v.plan.set(Some(plan(3)));
+        assert!(!v.plan.is_starting());
+    });
 }

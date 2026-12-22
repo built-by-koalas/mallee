@@ -35,9 +35,9 @@ pub enum Reply {
 }
 
 impl Plan {
-    /// Its version, and its file ("" where it has none): what tells one shown from the next.
+    /// Its version, and its file (its thread's, where it has none): what tells one shown from the next, in any thread.
     pub fn key(&self) -> (u64, String) {
-        (self.version, self.file().to_string())
+        (self.version, match &self.from { From::File(_) => self.file().to_string(), From::Turn(_) => self.log.display().to_string() })
     }
 
     fn file(&self) -> &str {
@@ -67,7 +67,7 @@ impl Plan {
 
     /// Whether it is as it was found, and still the one that waits: a file changed since, or a plan given
     /// after it, is one not yet seen. Reads the whole transcript.
-    fn current(&self) -> bool {
+    pub fn current(&self) -> bool {
         if let From::File(f) = &self.from && changed(f) != Some(self.version) { return false; }
         // nothing to read again where there is no transcript
         let Some(agent) = crate::agents::AGENTS.iter().find(|a| **a == self.agent && !self.log.as_os_str().is_empty()) else { return true };
@@ -248,6 +248,17 @@ fn bare(text: &str) -> &str {
     text.strip_prefix("/plan ").map_or(text, str::trim_start)
 }
 
+/// A thread's title without the request `ask` put after your words, which a title can hold in part.
+pub fn title(asked: &str) -> &str {
+    let request = ASKED.trim();
+    let at = asked.find(request).or_else(|| {
+        // cut short: what it ends with is how the request begins
+        let end = asked.trim_end_matches('…');
+        (end.len() < asked.len()).then(|| (8..request.len()).rev().filter(|&n| request.is_char_boundary(n)).find(|&n| end.ends_with(&request[..n])).map(|n| end.len() - n)).flatten()
+    });
+    at.map_or(asked, |at| asked[..at].trim_end())
+}
+
 /// Words said to an agent with no plan of its own, asking for one in a file mallee then shows. None where
 /// the agent has its own. The file is new for each ask, in a folder only the person reads.
 pub fn ask(agent: &str, words: &str) -> Option<String> {
@@ -399,8 +410,7 @@ fn build(pane: &mux::Pane) -> Result<(), String> {
             None => return Err("mallee cannot see which agent opencode is on. Switch it to Build in Terminal, then start.".into()),
             Some(_) => {}
         }
-        mux::keys(&pane.id, &["BTab"])?;
-        std::thread::sleep(Duration::from_millis(400));
+        mux::next_mode(&pane.id, "opencode")?;
     }
     Err("opencode would not leave its Plan agent. Nothing was sent.".into())
 }
