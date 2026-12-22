@@ -126,8 +126,11 @@ def palette(root: Path):
     run(BIN, "worktree", "new", "team/cart")
     run(BIN, "worktree", "rename", "team-cart", "Checkout UI")
     t = Terminal(home, cwd=repo)
-    t.click("1 other checkout")
-    t.expect("⑂ Checkout UI")
+    t.keys("C-b", "e", "w")
+    t.expect("Checkout UI")
+    t.keys("Escape")
+    t.expect("PROJECTS", absent="Show one worktree")
+    t.keys("Tab")
     t.keys("unsent words", "C-b", ":", "toggle sidebar")
     assert "⌃B b" in t.expect("Toggle sidebar")
     t.keys("Escape")
@@ -2148,9 +2151,9 @@ def sidebar_mouse(root: Path):
     t.expect("⌃Z E sidebar", absent="PROJECTS")
     t.keys("C-z")
     t.click("Show sidebar")
-    assert "1 other checkout" in t.expect("PROJECTS")
+    assert "    New thread" in t.expect("PROJECTS")
     t.click("▾ grove")
-    t.expect("▸ grove", absent="1 other checkout")
+    t.expect("▸ grove", absent="    New thread")
     t.keys("Space")
     t.expect("▾ grove")
     subprocess.run([BIN, "layout", "set", "sidebar", "right"], cwd=repo, env=environment(home), check=True, capture_output=True)
@@ -2161,19 +2164,21 @@ def sidebar_mouse(root: Path):
     t.keys("C-q", "e", "l")
     t.expect("▾ grove")
     def switch(name, path):
-        screen = t.expect("1 other checkout")
-        if "⑂ " + name not in screen:
-            t.click("1 other checkout")
-        t.click("⑂ " + name)
+        t.keys("C-q", "e", "w")
+        t.expect("Show one worktree   grove ")
+        t.expect("No agents")
+        t.keys(name, ".", "o")
         active(path)
+        t.expect(f"{path.name} ▾")   # the folder changes before the mallee there reads keys
     for _ in range(4):
         switch("feature", feature)
         switch("main", repo)
-    t.expect("1 other checkout")
+    t.expect("⌃Q B hide")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
+    t.expect("⌃Z E sidebar")   # drawn narrow, or the key would hide the wide one
     t.keys("C-z", "b")
     t.expect("Esc back")
-    t.keys("Down", "Enter", "Down", "Enter")
+    t.keys("w", "feature", ".", "o")
     active(feature)
     t.expect(READY)
     t.keys("C-z", "b")
@@ -2340,17 +2345,20 @@ def places(root: Path):
     assert cart["label"] == "CRM UI" and cart["branch"] == "team/cart"
     t = Terminal(home, cwd=repo)
     def place(name):
-        screen = t.expect("other checkout")
-        if "›" in next(line for line in screen.splitlines() if "other checkout" in line).split("│")[0]:
-            t.click("other checkout")
-        return t.expect("⑂ " + name)
-    assert "team/cart" not in place("CRM UI")
+        t.keys("C-q", "e", "w")
+        screen = t.expect(name)
+        t.keys("Escape")
+        t.expect("PROJECTS", absent="Show one worktree")
+        t.keys("Tab")
+        t.expect("⌃Q B hide")
+        return screen
+    assert "team/cart" in next(line for line in place("CRM UI").splitlines() if "CRM UI" in line)
     t.keys("C-z", "w")
     t.expect("CRM UI   team/cart")
     t.keys("q")
     place("CRM UI")
     run(BIN, "worktree", "rename", "sydney", "Client checkout review")
-    t.expect("⑂ Client checkout review")  # whole: the host gives way
+    place("Client checkou")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
     t.keys("C-w")
     t.expect("review  team/cart")
@@ -2360,12 +2368,10 @@ def places(root: Path):
     assert before == run("git", "worktree", "list", "--porcelain")
     place("team/cart")
     t.keys("keep draft", "C-q", "f")
-    assert "⑂ team/cart" not in t.expect("‹ All worktrees")
-    t.click("‹ All worktrees")
-    place("team/cart")
-    t.keys("g", "j", "j", "j", "j", "j", "f")
-    assert "sydney" in t.expect("‹ All worktrees")
-    t.keys("f", "Escape")
+    t.expect("New thread in shop")
+    t.keys("f")
+    t.expect("    New thread", absent="New thread in")
+    t.keys("Escape")
     t.expect("keep draft")
     time.sleep(.15)
     t.keys("C-u", "C-q", "b")
@@ -2388,9 +2394,13 @@ def places(root: Path):
     t.keys("C-u", "C-z", "n")
     t.expect("shop.perth")
     t.keys("checkout", "Enter")
+    t.expect("perth ▾")
+    t.expect("⌃Q B hide")
     place("team/cart")
     assert (root / "shop.perth/.git").exists()
-    t.click("⑂ team/cart")
+    t.keys("C-q", "e", "w")
+    t.expect("Show one worktree")
+    t.keys("cart", ".", "o")
     t.expect("sydney ▾")
     t.keys("C-z", "s")
     screen = t.expect("p copy PRs")
@@ -3037,12 +3047,74 @@ def home_button(root: Path):
     print("PASS  a button's words start a thread from Home, and the draft there stays, refused or sent")
 
 
+def one_worktree(root: Path):
+    """`w`: one worktree of a project alone, found by typing, until Esc or ×; its thread, name and folder from there."""
+    home, repo = root / "home", root / "orchard"
+    repo.mkdir(parents=True)
+    def run(*args):
+        return subprocess.run(args, cwd=repo, env=environment(home), check=True, capture_output=True, text=True).stdout
+    run("git", "init", "-q", "-b", "main")
+    run("git", "-c", "user.email=test@example.org", "-c", "user.name=Test", "commit", "-qm", "base", "--allow-empty")
+    for name in ("quince", "medlar", "loquat", "damson"):
+        run("git", "worktree", "add", "-q", "-b", f"fix/{name}", str(root / f"orchard.{name}"))
+    t = Terminal(home, cwd=repo)
+    t.expect("⌃Z P projects")
+    t.keys("half a thought", "C-q", "e", "w")
+    screen = t.expect("3 more")   # none has an agent: two, then how many more
+    for words in ("Show one worktree   orchard", "✓ All worktrees", "0 agents", "No agents", "+ New worktree…", "⏎ show"):
+        assert words in screen, (words, screen)
+    t.keys("nothing like it")
+    t.expect("No worktree has that", absent="All worktrees")
+    t.keys(*["BSpace"] * 15)
+    t.expect("All worktrees")
+    t.keys("medl")
+    t.expect("fix/medlar", absent="fix/quince")
+    t.keys("Enter")
+    screen = t.expect("New thread in", absent="Show one worktree")
+    row = next(line for line in screen.splitlines() if "⑂ " in line.split("│")[0])
+    assert "medlar" in row and row.split("│")[0].rstrip().endswith("×"), row
+    for words in ("fix/medlar", "No threads here yet", "all worktrees"):
+        assert words in screen, f"{words}\n{screen}"
+    t.keys("Tab")   # back to the draft, the list as it is
+    assert "half a thought" in t.expect("⌃Q B hide") and "New thread in" in t.expect("PROJECTS")
+    t.keys("C-q", "e", "Escape")
+    assert "all worktrees" not in t.expect("    New thread", absent="New thread in")
+    t.keys("w", "quin", "Enter")
+    lines = t.expect("New thread in").splitlines()
+    y = next(i for i, line in enumerate(lines) if "×" in line.split("│")[0])
+    click = f"\033[<0;{lines[y].index('×') + 1};{y + 1}M\033[<0;{lines[y].index('×') + 1};{y + 1}m".encode()
+    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in click))
+    t.expect("    New thread", absent="New thread in")
+    t.keys("w", "quin", ".")
+    screen = t.expect("Delete…")
+    assert "Open" in screen and "Rename…" in screen and "Stack" not in screen, screen
+    t.keys("r", *["BSpace"] * 20, "Hedge", "Enter", *["BSpace"] * 4)
+    t.expect("Hedge")
+    assert (repo / ".git").is_dir() and "Hedge" in run(BIN, "worktrees", "--json")
+    t.keys("damson", ".", "d")
+    t.expect("Worktrees   /   ")
+    assert "damson" in t.expect("damson")
+    t.keys("Escape")
+    t.expect("Projects   ·")
+    t.keys("Escape")
+    t.expect("PROJECTS")
+    assert (root / "orchard.damson").is_dir()
+    t.keys("C-q", "e", "w", "damson", "Enter")
+    t.click("New thread in")
+    for _ in range(100):
+        paths = t.tmux("list-panes", "-s", "-t", t.target, "-F", "#{pane_current_path}").splitlines()
+        if str(root / "orchard.damson") in paths: break
+        time.sleep(.05)
+    else: raise AssertionError(paths)
+    print("PASS  one worktree shown alone: found, left by Esc and ×, renamed, its folder asked about, a thread begun there")
+
+
 ends_cleanly()
 for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "codex", "keymap", "›"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
-              shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
+              shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, one_worktree, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
               live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()

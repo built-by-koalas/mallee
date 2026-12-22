@@ -220,7 +220,7 @@ const SIDEBAR: Defaults = &[
     ("fold", "Toggle fold", &[Char(' ')]),
     ("focus-tree", "Focus worktree / show all", &[Char('f')]),
     ("projects", "Projects", &[Char('p')]),
-    ("worktrees", "Switch worktree", &[Char('w')]),
+    ("worktrees", "Show one worktree", &[Char('w')]),
     ("new-worktree", "New worktree", &[Char('n')]),
     ("archive", "Archive thread", &[Char('a')]),
     ("menu", "Thread menu", &[Char('.')]),

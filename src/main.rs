@@ -65,6 +65,8 @@ pub enum HomeAction { Inbox, Resume, NewWorktree, Projects, Commands }
 pub enum Hit {
     /// a sidebar menu's row: in its submenu, and which
     SideMenu(bool, usize),
+    /// × on the row of the one worktree a project shows
+    SideAll(usize),
     /// a key of the focused sidebar's, as a button
     SideKey(KeyCode),
     /// a rule between two parts, to drag
@@ -213,6 +215,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Toggle sidebar", "prefix b"),
     ("Focus sidebar", "prefix e"),
     ("Focus worktree / show all", "prefix f"),
+    ("Show one worktree", ""),
     ("Jobs and servers", "ctrl-z j"),
     ("Popups", "/popup"),
     ("Agent commands", "ctrl-z /"),
@@ -892,7 +895,6 @@ struct App {
     /// the left sidebar open (⌃Z B), and its picked row while it has the keys
     pub left: bool,
     pub left_at: Option<sidebar::Item>,
-    only_tree: Option<String>,
     sidebar: sidebar::State,
     /// the recent threads on home, as last drawn (Hit::RecentThread is a place in it)
     pub recent: std::cell::RefCell<Vec<String>>,
@@ -1053,7 +1055,6 @@ impl App {
             layout,
             layout_edit: None,
             left_at: None,
-            only_tree: None,
             sidebar: Default::default(),
             recent: Default::default(),
             cols: 0,
@@ -2217,7 +2218,7 @@ impl App {
                         self.checking_machines = true;
                     } else if q.starts_with("worktrees") {
                         m.worktrees = serde_json::from_value(v).unwrap_or_default();
-                        if self.only_tree.as_ref().is_some_and(|p| m.here(p).is_none()) { self.only_tree = None; }
+                        self.places_read();
                         if let Some(here) = self.world.as_ref().and_then(|m| m.here(&self.checkout().to_string_lossy())) {
                             if self.opened_in.is_none() { self.session.branch.clone_from(&here.branch); }
                             if self.overlay == Overlay::Stack && !self.stack.iter().any(|l| l.current && l.branch == here.branch) {
@@ -2248,6 +2249,7 @@ impl App {
                         m.inbox = serde_json::from_value(v).unwrap_or_default();
                         self.inbox_checking = false;
                     }
+                    if q.starts_with("machines") { self.places_read(); }
                     self.session.dirty = true;
                     self.sync_watch();
                     if q != "machines-inbox" {
@@ -4068,7 +4070,7 @@ impl App {
     }
 
     fn toggle_left(&mut self) {
-        self.sidebar.menu = None;
+        (self.sidebar.menu, self.sidebar.pick) = (None, None);
         if self.left_at.is_some() || view::left_open(self, self.cols) {
             self.left = false;
             self.left_at = None;
@@ -4321,6 +4323,7 @@ impl App {
                 "Toggle sidebar" => self.toggle_left(),
                 "Focus sidebar" => self.focus_left(),
                 "Focus worktree / show all" => self.focus_tree(),
+                "Show one worktree" => self.open_picker(None),
                 "Jobs and servers" => self.leader_key('j'),
                 "Keyboard shortcuts" => self.leader_key('?'),
                 keys::SETTINGS => self.open_layout(),
@@ -4909,7 +4912,7 @@ impl App {
             _ => return,
         }
         // A click off an open sidebar menu closes it.
-        if !matches!(hit, Some(Hit::SideMenu(..))) && self.sidebar.menu.take().is_some() {
+        if !matches!(hit, Some(Hit::SideMenu(..))) && (self.sidebar.menu.take().is_some() || self.sidebar.pick.take().is_some()) {
             return self.session.dirty = true;
         }
         let enter = KeyEvent::from(KeyCode::Enter);
@@ -5009,6 +5012,7 @@ impl App {
                 self.overlay_key(enter);
             }
             Some(Hit::SideMenu(sub, i)) => self.click_menu(sub, i),
+            Some(Hit::SideAll(i)) => self.show_all(i),
             Some(Hit::SideKey(c)) => self.left_key(c.into()),
             Some(Hit::Left(i)) => {
                 if self.overlay != Overlay::None { self.overlay_key(KeyCode::Esc.into()); }
@@ -5220,13 +5224,18 @@ impl App {
         if self.overlay == Overlay::Stack { return self.overlay_key(key); }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
-        if self.sidebar.menu.is_some() && self.overlay == Overlay::None && !self.leader {
+        if (self.sidebar.menu.is_some() || self.sidebar.pick.is_some()) && self.overlay == Overlay::None && !self.leader {
             if self.left_at.is_some() || view::left_open(self, self.cols) { return self.menu_key(key); }
             // Its sidebar went (a narrower screen): a menu not on the screen takes no keys.
-            self.sidebar.menu = None;
+            (self.sidebar.menu, self.sidebar.pick) = (None, None);
         }
         if self.left_at.is_some() && self.overlay == Overlay::None && !self.leader {
             if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return self.left_key(key); }
+            // Tab always goes back to the draft; Esc first shows a project's other worktrees again.
+            if key.code == KeyCode::Tab && self.keys.sidebar.action(key.code) == Some(KeyCode::Esc) {
+                self.left_at = None;
+                return self.session.dirty = true;
+            }
             if let Some(action) = self.keys.sidebar.action(key.code) { return self.left_key(action.into()); }
             self.left_at = None;
             return self.key(key);
