@@ -876,6 +876,8 @@ impl Session {
         self.unread = None;
         self.reading_earlier = false;
         self.seek = None;
+        // numbers of the turns that were here: read again, an old turn is not what was sent last, or its reply
+        (self.sent_after, self.last_said) = (0, 0);
     }
 
     /// Words looked for in the part of the transcript not read yet, and if they are there, it read from
@@ -1422,6 +1424,8 @@ impl Session {
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
+        // what was to go to another agent was the thread's that was here
+        self.hand_next = None;
         if runs {
             self.agent = h.agent.clone();
             self.model = h.model.clone();
@@ -1437,7 +1441,8 @@ impl Session {
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
-        if self.disconnected() && self.starting.is_none() {
+        // (another agent picked since it ended: these words are for that one, below)
+        if self.disconnected() && self.starting.is_none() && self.hand_next.is_none() {
             // its conversation taken up again, these words said to it once it runs
             if let Some(c) = self.conv.clone() { self.take_up(head(c, &[]), false); }
             if self.home() && self.starting.is_none() {
@@ -2161,6 +2166,8 @@ impl Session {
         if self.working() {
             return self.note = format!("{} is at work: esc stops it, then fork", self.agent);
         }
+        // (a second start would leave the first with nobody)
+        if let Some(s) = &self.starting { return self.note = format!("{} is starting: fork once it runs", s.agent); }
         let (was_agent, was_model, was_effort) = match &self.hand_next {
             Some(h) => h.was.clone(),
             None => (self.agent.clone(), self.model.clone(), self.effort.clone()),
@@ -2275,6 +2282,7 @@ impl Session {
         if self.working() {
             return self.note = format!("{} is at work: esc stops it, then switch", self.agent);
         }
+        if let Some(s) = &self.starting { return self.note = format!("{} is starting: switch once it runs", s.agent); }
         let h = match self.hand_next.take() {
             // switched again before saying anything: the same conversation, another agent
             Some(mut h) => {
@@ -2955,7 +2963,8 @@ impl Session {
         let pane = match result {
             Ok(pane) => pane,
             Err(e) => {
-                if s.replaces.is_some() { self.agent = self.target().agent; }
+                // the next message goes to the conversation that is here: its agent is the one shown
+                if s.replaces.is_some() || self.conv.is_some() { self.agent = self.target().agent; }
                 self.pending = None;
                 self.hand_started = None;
                 self.handed.clear();
