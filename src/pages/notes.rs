@@ -742,7 +742,7 @@ fn tail_cut(text: &str, max_w: usize) -> String {
     let (mut out, mut used) = (String::new(), 1usize);
     for ch in text.chars().rev() {
         let mut buf = [0u8; 4];
-        let cw = Span::raw(ch.encode_utf8(&mut buf)).width();
+        let cw = Span::raw(&*ch.encode_utf8(&mut buf)).width();
         if used + cw > max_w { break; }
         out.insert(0, ch);
         used += cw;
