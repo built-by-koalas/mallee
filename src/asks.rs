@@ -132,7 +132,8 @@ pub(crate) fn named(pane: &str, agent: &str, a: &Asks) -> bool {
 struct Appearance {
     owner: String,
     generation: Option<u64>,
-    /// the owner has the call its transcript waits on in it: enough without a counter
+    /// the owner says by itself which question it is (the call its transcript waits on, or that it comes before its
+    /// task): enough without a counter, and each answered once
     called: bool,
 }
 
@@ -147,14 +148,50 @@ impl Appearance {
     }
 }
 
-/// agy draws its box anew every 2 seconds: while all of it is known to be about one call, that call is what it is.
+/// agy draws its box anew every 2 seconds: what it is about says which question it is, not how often it was drawn.
+/// Whether it may be answered from here is another matter (`unread`).
 fn appearance(pane: &str, agent: &str, a: &Asks) -> Option<Appearance> {
     let now = steady(redraws(pane)?, a);
-    let call = (agent == "agy" && crate::sub::permission(a)).then(|| leave::called(pane, a)).flatten();
-    Some(match call {
-        Some(call) => Appearance { owner: format!("{}:{call}", now.owner), generation: None, called: true },
+    let about = if before_its_task(pane, agent, a) { Some("before its task".into()) }
+        else if agent == "agy" { leave::called(pane, a) } else { None };
+    Some(match about {
+        Some(about) => Appearance { owner: format!("{}:{about}", now.owner), generation: None, called: true },
         None => now,
     })
+}
+
+/// Whether a sub asks this before it was ever told anything: mallee still holds its first task. Only whether to trust
+/// its folder: that names the folder, and is asked once by an agent as it starts.
+fn before_its_task(pane: &str, agent: &str, a: &Asks) -> bool {
+    use crate::mux::tagged;
+    // (on another machine nothing here says when its agent was started again)
+    trusts_a_folder(agent, a) && permission(pane).is_none()
+        && !tagged(pane, "pending").is_empty() && tagged(pane, "sent").is_empty() && tagged(pane, "machine").is_empty()
+}
+
+/// In the words of each agent's own question, however they wrap. An approval of a command that holds them is none.
+fn trusts_a_folder(agent: &str, a: &Asks) -> bool {
+    let said = squeezed(&a.text);
+    !mallee_driver::asks::approval(agent, a) && ["Do you trust the contents of this project?", "Do you trust the contents of this directory?", "Trust this folder?",
+        "Is this a project you trust?", "Is this a project you created or one you trust?"].iter().any(|q| said.contains(&squeezed(q)))
+}
+
+/// How often this question was answered from here, where what it is about says which it is: once more in the same words,
+/// about the same, is another question.
+// ponytail: known gap: answered in its own terminal nobody counts it, so the same call asking once more in the same words
+// still takes the id it was read with before. It allows what was read, for the very call it was read of
+fn answered(pane: &str, id: &str) -> usize {
+    crate::mux::tagged(pane, "answered").split_whitespace().filter(|was| id.starts_with(*was)).count()
+}
+
+/// The id of `a` as it stands on the pane, and how often it was answered before.
+fn standing_id(pane: &str, agent: &str, a: &Asks, now: &Appearance) -> (String, usize) {
+    let id = prompt_id(a, agent, &now.nonce());
+    let before = if now.called { answered(pane, &id) } else { 0 };
+    match before {
+        0 => (id, 0),
+        n => (prompt_id(a, agent, &format!("{}:{n}", now.nonce())), n),
+    }
 }
 
 /// Whether grok's review has its prompt in hand, where a letter is a letter: no other question, nor its keys.
@@ -198,13 +235,15 @@ struct Prompt<'a> {
     agent: String,
     asks: Asks,
     stamp: std::cell::RefCell<Appearance>,
+    /// its id was marked as used
+    told: std::cell::Cell<bool>,
 }
 
 impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
-        let stamp = appearance(pane, agent, expected).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
-        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp) })
+        let stamp = appearance(pane, agent, expected).filter(|s| &standing_id(pane, agent, expected, s).0 == id).ok_or(CHANGED)?;
+        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default() })
     }
 
     fn check(&self, redraw: bool) -> Result<(), String> {
@@ -213,20 +252,39 @@ impl<'a> Prompt<'a> {
         Ok(())
     }
 
+    /// Its id is used up before the first key goes: were this ended in between, nobody could use it again.
+    // ponytail: the last 8 are kept. One asked about an older call doesn't come back
+    fn used(&self) {
+        let now = self.stamp.borrow();
+        if !now.called || self.told.replace(true) { return; }
+        let id = prompt_id(&self.asks, &self.agent, &now.nonce());
+        let was = crate::mux::tagged(self.pane, "answered");
+        let mut ids: Vec<&str> = was.split_whitespace().collect();
+        ids.push(&id[..16]);
+        crate::mux::tag(self.pane, "answered", &ids[ids.len().saturating_sub(8)..].join(" "));
+    }
+
     fn keys(&self, keys: &[&str], redraw: bool) -> Result<(), String> {
         self.check(redraw)?;
+        self.used();
         crate::mux::keys(self.pane, keys)
     }
 
     fn paste(&self, text: &str, redraw: bool) -> Result<(), String> {
         self.check(redraw)?;
+        self.used();
         crate::mux::under().paste(self.pane, text)
     }
 }
 
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
 pub fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane, agent, a).is_none_or(|now| now.generation.is_none() && !now.called) { return None; }
+    if a.ambiguous_tab { return None; }
+    if permission(pane).is_none() {
+        let now = appearance(pane, agent, a)?;
+        // answered from here before: the same box, drawn a moment longer, or the same asked again. Nothing says which
+        if now.generation.is_none() && !now.called || standing_id(pane, agent, a, &now).1 > 0 { return None; }
+    }
     identity(pane, agent, a)
 }
 
@@ -242,7 +300,7 @@ fn look(pane: &str, agent: &str, a: &Asks) -> Option<(String, Asks)> {
 fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     let nonce = appearance(pane, agent, a)?;
     look(pane, agent, a)?;
-    (appearance(pane, agent, a)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
+    (appearance(pane, agent, a)? == nonce).then(|| standing_id(pane, agent, a, &nonce).0)
 }
 
 pub(crate) fn squeezed(s: &str) -> String { s.split_whitespace().collect() }
@@ -283,6 +341,51 @@ pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, 
         .ok_or_else(|| "The question changed. Check the agent’s screen.".to_string())
 }
 
+/// Why a request that is `unread` gets no yes from here.
+pub fn elsewhere(agent: &str, a: &Asks) -> String {
+    if mallee_driver::asks::cut(agent, a) { return "The whole command isn't on the screen. Open this conversation in Terminal to answer.".into(); }
+    format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")
+}
+
+/// The choice, from 1, that is the no to a request that is `unread`: the one answer it takes from here (`refuse`). None
+/// where Escape isn't known to be the agent's no.
+// ponytail: Escape was never tried at grok's boxes nor at agy's (one of agy's says "esc Skip", others nothing), so their
+// no is given in Terminal. Once somebody has seen that it refuses there, the agent goes in the list below.
+pub fn no(agent: &str, a: &Asks) -> Option<u64> {
+    if !matches!(agent, "claude" | "codex" | "opencode") || !a.tabs.is_empty() || !a.ticked.is_empty() { return None; }
+    // codex's leave for a tool says it in a word that is a no only there
+    let tool = agent == "codex" && mallee_driver::asks::approval(agent, a) && a.options.first().is_some_and(|o| o.starts_with("Allow"));
+    let n = if tool { a.options.iter().position(|o| leave::label(o) == "Cancel").map(|i| i + 1) } else { leave::once_and_deny(agent, a).1 };
+    n.map(|n| n as u64)
+}
+
+/// A no to a request nobody here has seen whole. Escape and nothing else: a number or Enter could be a yes to one that
+/// came in its place, Escape is a no to that one too.
+fn refuse(prompt: &Prompt<'_>, expected: &Asks) -> Result<(), String> {
+    let (pane, agent) = (prompt.pane, prompt.agent.as_str());
+    let screen = look(pane, agent, expected).ok_or(CHANGED)?.0;
+    // its box says what Escape does there; opencode's doesn't, and it is its Reject (mallee_driver::asks::answer)
+    let says = agent == "opencode" || screen.lines().rev().filter(|l| !l.trim().is_empty()).take(6).any(|l| { let l = l.to_lowercase(); l.contains("esc to ") || l.contains("(esc)") });
+    if !says || codex::noting(&screen) || crate::tmux::line_input(pane)? { return Err("Say no in Terminal. Nothing was answered.".into()); }
+    let before = permission(pane);
+    prompt.keys(&["Escape"], false)?;
+    // time for what it draws next: half drawn, it could pass for no question at all
+    std::thread::sleep(Duration::from_millis(400));
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(100));
+        let screen = crate::mux::capture(pane);
+        if screen.trim().is_empty() { continue; }
+        let Some(now) = on_screen(agent, &screen) else {
+            // a sub of opencode's own refused, it asks what to say to that first
+            if crate::sub::wants_reason(agent, &screen) { continue; }
+            return Ok(());
+        };
+        // the next request. A box of opencode's as high as the window only shrinks at Escape, and is the same one then
+        if before.is_some() && permission(pane) != before || agent != "opencode" && !same_content(&now, expected) { return Ok(()); }
+    }
+    Err(format!("{agent} still asks. Check in Terminal whether the no was taken."))
+}
+
 /// Re-read the pane just before sending. Never type a stale choice into the agent's next prompt.
 pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
     reply_for(pane, agent, expected, reply, None)
@@ -308,8 +411,10 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     let asks_it = || if asked.is_none_or(|is| is()) { Ok(()) } else { Err(CHANGED.to_string()) };
     asks_it()?;
     let told = asked.is_some() && agent == "claude";
-    if !told && mallee_driver::asks::cut(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
-    if !told && mallee_driver::asks::unread(agent, expected) { return Err(format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")); }
+    if !told && unread(agent, expected) {
+        if no(agent, expected).is_none_or(|n| *reply != Reply::Choices(vec![n])) { return Err(elsewhere(agent, expected)); }
+        return refuse(&Prompt::new(pane, agent, expected)?, expected);
+    }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
@@ -370,7 +475,28 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         let mux = crate::mux::under();
         let previous = std::cell::Cell::new(a.selected);
         let hooked = permission(pane).is_some();
+        // known by what it is about, not by its redraws: once a key has gone, the same words can be the next one's
+        let called = !hooked && a.numbered && prompt.stamp.borrow().called;
+        let marked = called && a.selected == n;
         return mallee_driver::asks::answer(agent, n, || mux.capture(pane), |keys| {
+            // the choice marked takes Enter alone: whether its number would do, or only move there, nobody has to know
+            if marked && keys != ["Enter"] {
+                asks_it()?;
+                if current()?.selected != n { return Err("The menu moved. Check the selected option.".into()); }
+                return prompt.keys(&["Enter"], false);
+            }
+            if called && keys == ["Enter"] {
+                // its number only moved the mark there. (Of the first choice the mark says nothing: the next box begins on it)
+                if !marked && n != 1 && current().is_ok_and(|q| q.selected == n) {
+                    asks_it()?;
+                    return prompt.keys(keys, false);
+                }
+                for _ in 0..20 {
+                    if look(pane, agent, &a).is_none() || prompt.check(false).is_err() { return Ok(()); }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                return Err(format!("{agent} still asks this, or asks it again. Look before you answer."));
+            }
             // Line-oriented pickers echo the chosen number on its own input line.
             if keys == ["Enter"] && a.numbered
                 && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')
@@ -448,6 +574,17 @@ fn written(before: &Asks, after: &Asks, n: u64, text: &str) -> bool {
 }
 
 #[test]
+fn only_a_folders_trust_can_come_before_the_task() {
+    let trusts = |agent: &str, screen: &str| trusts_a_folder(agent, &on_screen(agent, screen).unwrap());
+    assert!(trusts("agy", "Accessing workspace:\n/tmp/k/r\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm\n                    auto · Gemini 4 Neon · low\n"));
+    assert!(trusts("codex", "  Folder access\n  /tmp/k/tally\n  Trust this folder? Codex can read, edit, and run files here.\n› 1. Trust and continue\n  2. Back to Agent Command Center\n  enter continue · esc back · ⌃c quit\n"));
+    assert!(trusts("claude", " Quick safety check: Is this a project you created or one you trust?\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n"));
+    // a command that says the words, and one of its other questions
+    assert!(!trusts("codex", "  Would you like to run the following command?\n\n  $ echo Trust this folder?\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"));
+    assert!(!trusts("agy", "────────\nRequesting permission for:\n   echo Do you trust the contents of this project?\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate · enter Confirm\nesc to cancel          auto · Gemini Neon · high\n"));
+}
+
+#[test]
 fn only_an_expected_redraw_can_advance_a_pane_counter() {
     let stamp = |s: &str, n| Appearance { owner: s.into(), generation: n, called: false };
     let old = stamp("pane", Some(12));
@@ -505,6 +642,31 @@ fn an_approval_is_for_the_command_its_box_draws() {
     assert_eq!(own.options[0], "👩\u{200d}💻", "claude's own question stays as its transcript has it");
     let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
     assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::cut("codex", &a) && mallee_driver::asks::unread("codex", &a));
+}
+
+#[test]
+fn a_request_that_is_not_read_whole_has_one_no() {
+    let ask = |options: &[&str], text: &str| Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), numbered: true, ..Default::default() };
+    let tool = ["Allow", "Allow for this session", "Cancel"];
+    for (agent, a, want) in [
+        ("claude", ask(&["Yes", "Yes, and don't ask again", "No, and tell Claude what to do differently (esc)"], "Bash command\nrm …\nDo you want to proceed?"), Some(3)),
+        ("codex", ask(&["Yes, proceed (y)", "No, and tell Codex what to do differently (esc)"], "Would you like to run the following command?"), Some(2)),
+        ("codex", ask(&tool, "Allow shop to run tool \"refund\"?"), Some(3)),
+        // its list scrolled, or a question of its own with such a choice
+        ("codex", ask(&tool[..2], "Allow shop to run tool \"refund\"?"), None),
+        ("codex", ask(&["Keep", "Cancel"], "Which?"), None),
+        ("opencode", ask(&["Allow once", "Always allow", "Reject"], "Allow $ ls"), Some(3)),
+        ("grok", ask(&["Yes, proceed", "No, reject"], "grok asks to go on"), None),
+        // a no in words known here, but not that Escape says it
+        ("agy", ask(&["Yes, run command", "No, cancel"], "Requesting permission for:\nrm …\n\nRun this command?"), None),
+        ("agy", ask(&["Yes, allow access", "No, deny access"], "Allow access to this file?"), None),
+        ("pi", ask(&["Yes", "No"], "Do you want to proceed?"), None),
+    ] {
+        assert_eq!(no(agent, &a), want, "{agent} {a:?}");
+        assert!(want.is_none_or(|n| !crate::sub::grants(&a, n)), "{agent} {a:?}");
+    }
+    let tabs = Asks { tabs: vec![("Q1".into(), false), ("Q2".into(), false)], ..ask(&tool, "Allow shop to run tool \"refund\"?") };
+    assert_eq!(no("codex", &tabs), None);
 }
 
 #[test]

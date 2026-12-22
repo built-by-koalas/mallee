@@ -134,7 +134,7 @@ impl Pane {
     }
 }
 
-/// Another mallee, by its process id, still runs.
+/// Another mallee, or the window of an opencode, by its process id, still runs.
 pub fn followed_elsewhere(pid: &str) -> bool {
     !pid.is_empty() && pid != std::process::id().to_string() && std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
@@ -595,10 +595,16 @@ pub fn is_sub_of(pane: &str, main: &str) -> bool {
 }
 
 /// The conversation its agent is in, as its terminal's labels say, "" while they do not. An opencode's hooks alone say it:
-/// one remembered from before may be another by now.
+/// one remembered from before may be another by now. A sub on another machine has its hooks there and says none here: it
+/// goes by its terminal and when it was started, which no other agent has and one started again after a lost connection keeps.
+// ponytail: a /clear or /new typed in its terminal is not seen; its machine would have to be asked as the words are written
 pub fn in_conversation(pane: &str, agent: &str) -> String {
     let said = tagged(pane, "session");
-    if said.is_empty() { last_conv(pane, agent) } else { said }
+    let known = if said.is_empty() { last_conv(pane, agent) } else { said };
+    // (a stream's terminal takes no words)
+    if !known.is_empty() || tagged(pane, "machine").is_empty() || !tagged(pane, "stream").is_empty() { return known; }
+    let since = tagged(pane, "since");
+    if since.is_empty() { since } else { format!("{pane} since {since}") }
 }
 
 /// Whether an agent's conversation is only the one its window says (`session`, by mallee's plugin in opencode). The
@@ -659,6 +665,8 @@ pub fn can_resume(agent: &str, id: &str, cwd: &str, panes: &[Pane]) -> Result<()
     if !says_itself(agent) { return Ok(()); }
     for p in panes.iter().filter(|p| p.agent == agent && p.alive != Some(false) && p.in_directory(cwd)) {
         if p.conversation().is_empty() {
+            // on its start page, as its window says while it runs: it shows none
+            if followed_elsewhere(&tagged(&p.id, "start")) { continue; }
             return Err(format!("An {agent} in this folder doesn't say which conversation it shows. Nothing was sent. Close or restart that {agent}, then send again."));
         }
         if p.conversation() == id {
@@ -737,7 +745,11 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result
     let _input = input_lock(pane, agent)?;
     let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
-    if owner.conversation() != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
+    // here as it is listed: a shell's agent says its conversation by its process, not by a label
+    let now = if owner.machine.is_empty() { owner.conversation().to_string() } else { in_conversation(pane, agent) };
+    if now != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
+    // a sub's first task goes first (`sub::give_held` types it, by `say_to`)
+    if !tagged(pane, "pending").is_empty() { return Err("The agent doesn't have its first task yet. Nothing was sent.".into()); }
     say_to_locked(&owner, text)
 }
 
@@ -809,7 +821,7 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     crate::sub::at_prompt(owner)?;
     // a terminal that takes whole lines echoes them, and has no editor to look in
     let lines = !matches!(tmux::line_input(pane), Ok(false));
-    mallee_mux::tmux::say_checked(pane, agent, text, |typed| {
+    mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
         ready()?;
         let Some(typed) = typed.filter(|_| !lines) else { return Ok(()) };
         // a slow agent draws the words late: Enter before that would be part of them
@@ -836,6 +848,17 @@ fn asked(pane: &str) -> (String, bool) { (tagged(pane, "permission"), tagged(pan
 fn asked_since(pane: &str, before: &(String, bool)) -> bool {
     let now = asked(pane);
     now.0 != before.0 || (now.1 && !before.1)
+}
+
+/// The opposite of `asked_since`, as a tmux format.
+fn not_asked_since(before: &(String, bool)) -> String {
+    let mut request = String::new();
+    for c in before.0.chars() {
+        if matches!(c, '#' | ',' | '}') { request.push('#'); }
+        request.push(c);
+    }
+    let rests = if before.1 { "1".into() } else { format!("#{{!=:#{{@{}}},asks}}", key("state")) };
+    format!("#{{&&:#{{==:#{{@{}}},{request}}},{rests}}}", key("permission"))
 }
 
 /// How long to wait before a second look where the hooks say it asks and its screen that it rests: no hook tells a request
@@ -873,11 +896,26 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
     ready()?;
     if mux == Mux::Hc && asked.1 { return Err(HC_ASKS.into()); }
     if asked.1 { std::thread::sleep(undrawn(&asked.0)); ready()?; }
-    if mux == Mux::Hc { return mux.say(pane, agent, text); }
+    let panes = all_panes();
+    match owner.or_else(|| panes.iter().find(|p| p.id == pane && p.agent == agent)) {
+        Some(p) => crate::sub::at_prompt(p)?,
+        // (not listed just now)
+        None if !tagged(pane, "machine").is_empty() => return Err(NO_PROMPT.into()),
+        None => {}
+    }
+    // what fails from here on can have done its work first
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
-    mux.paste(pane, text)?;
+    if mux == Mux::Hc { return mux.say(pane, agent, text).map_err(partial); }
+    mux.paste(pane, text).map_err(partial)?;
     // a moment for the paste to land before Enter submits it
     std::thread::sleep(std::time::Duration::from_millis(if agent == "codex" { 400 } else { 80 }));
+    // only these words may stand in its editor: behind a draft left there, Enter would send both
+    // ponytail: a draft is seen only once they are pasted, for how kitty and rex say a dim suggestion was not tried; and
+    // with a picture's path among them, which an agent can draw as it likes, they are not looked for
+    let look = || ready().map(|()| capture(pane));
+    if !tmux::names_image(text, true) && !tmux::arrived(agent, text, look, |screen| tmux::pasted(agent, screen, text) != Some(false)).map_err(partial)? {
+        return Err(partial("The prompt changed after paste.".into()));
+    }
     ready().map_err(partial)?;
     mux.keys(pane, &["Enter"]).map_err(partial)
 }
@@ -1013,6 +1051,54 @@ mod tests {
     }
 
     #[test]
+    fn tmux_is_asked_the_same_of_a_new_request_as_the_last_look() {
+        apart("tmux_is_asked_the_same_of_a_new_request_as_the_last_look", || {
+            let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]).unwrap().trim().to_string();
+            for was in ["", "7-2000", "a,b}"] {
+                for asks in [false, true] {
+                    let state = |asks: bool| tag(&pane, "state", if asks { "asks" } else { "done" });
+                    tag(&pane, "permission", was);
+                    state(asks);
+                    let before = asked(&pane);
+                    for (now, asks_now) in [(was, false), (was, true), ("8-2000", asks), ("8-2000", true)] {
+                        tag(&pane, "permission", now);
+                        state(asks_now);
+                        let said = tmux::run(&["display-message", "-p", "-t", &pane, &format!("#{{?{},goes,}}", not_asked_since(&before))]).unwrap();
+                        assert_eq!(said.trim() == "goes", !asked_since(&pane, &before), "{was} {asks} then {now} {asks_now}");
+                    }
+                }
+            }
+            let _ = tmux::run(&["kill-server"]);
+        });
+    }
+
+    #[test]
+    fn mallee_joins_an_agent_that_only_a_phone_follows() {
+        apart("mallee_joins_an_agent_that_only_a_phone_follows", || {
+            std::env::set_current_dir(std::env::var("MALLEE_NO").unwrap()).unwrap();
+            let root = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+            let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]).unwrap().trim().to_string();
+            let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+            let (owner, space) = (other.id().to_string(), tmux::session(&root));
+            for (k, v) in [("agent", "claude"), ("space", space.as_str()), ("follower", owner.as_str())] { tag(&pane, k, v); }
+            let joined = |agent: Option<&str>| {
+                let open = crate::session::Open { agent: agent.map(Into::into), model: None, effort: None, new: false };
+                crate::session::Session::open_with_pickers(open, false, None).unwrap().pane()
+            };
+            // another mallee's stays that one's
+            assert_eq!((joined(Some("claude")), joined(None)), (String::new(), String::new()));
+            for agent in [Some("claude"), None] {
+                tag(&pane, "follower", &owner);
+                tag(&pane, PHONE, &owner);
+                assert_eq!(joined(agent), pane, "{agent:?}");
+            }
+            let _ = other.kill();
+            let _ = other.wait();
+            let _ = tmux::run(&["kill-server"]);
+        });
+    }
+
+    #[test]
     fn nothing_is_typed_where_a_new_requests_box_is_still_to_come() {
         apart("nothing_is_typed_where_a_new_requests_box_is_still_to_come", || {
             let (said, typed) = said_after_a_no(0, "until [ -e go ]; do sleep .02; done; sleep .4; cat box");
@@ -1029,23 +1115,97 @@ mod tests {
         });
     }
 
+    /// hc's own commands, and no server, with a claude at its prompt in terminal t1: its folder, whose files `agent`, `state`
+    /// and `machine` are its labels, `screen` what it shows and `sent` what it was sent. For a process that runs only this test.
+    fn hc_stands_in() -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+        let rule = "─".repeat(40);
+        std::fs::write(dir.join("screen"), format!("❯ make it\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏸ manual mode on\n")).unwrap();
+        for (label, says) in [("agent", "claude"), ("state", "done"), ("machine", ""), ("sent", "")] { std::fs::write(dir.join(label), says).unwrap(); }
+        std::fs::write(dir.join("hc"), "#!/bin/sh\ncd \"$MALLEE_NO\"\ncase $1 in\nget) printf '{\"address\":\"t1\",\"state\":\"live\",\"labels\":{\"mallee\":\"1\",\"mallee_agent\":\"%s\",\"mallee_state\":\"%s\",\"mallee_machine\":\"%s\"}}' \"$(cat agent)\" \"$(cat state)\" \"$(cat machine)\" ;;\nls) echo '{\"terminals\":[{\"address\":\"t1\"}]}' ;;\nread) cat screen ;;\nsend) echo \"$3\" >> sent ;;\n*) exit 1 ;;\nesac\n").unwrap();
+        std::fs::set_permissions(dir.join("hc"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        // SAFETY: this process runs only this test
+        unsafe {
+            std::env::set_var("PATH", format!("{}:/usr/bin:/bin", dir.display()));
+            std::env::set_var("MALLEE_MUX", "hc");
+            std::env::remove_var("HC_TERMINAL_SOCKET");
+        }
+        dir
+    }
+
     #[test]
-    fn hc_sends_nothing_to_an_agent_that_may_still_ask() {
-        apart("hc_sends_nothing_to_an_agent_that_may_still_ask", || {
+    fn outside_tmux_too_a_login_shell_on_another_machine_gets_no_words() {
+        apart("outside_tmux_too_a_login_shell_on_another_machine_gets_no_words", || {
+            let dir = hc_stands_in();
+            let sent = || std::fs::read_to_string(dir.join("sent")).unwrap();
+            std::fs::write(dir.join("machine"), "lab").unwrap();
+            let claude = std::fs::read_to_string(dir.join("screen")).unwrap();
+            // a login shell's greeting, one that updates itself, and a shell whose own prompt is framed
+            let shells = ["Welcome to Ubuntu\nkoala@lab:~$ \n", "⠙ Updating oh-my-zsh…\n", "╭─ ~ ────────╮\n│ ❯ │\n╰────────────╯\n"];
+            for (agent, prompt) in [
+                ("claude", claude.as_str()),
+                ("agy", "────────\n> \n────────\n? for shortcuts        Gemini 4 Neon · low\n"),
+                ("grok", "  ╭────────╮\n  │ ❯      │\n  ╰── Grok 4.7 (high) ─╯\n  Shift+Tab:mode\n"),
+                ("opencode", "  ┃\n  ┃\n  ┃  Build · Kimi\n  ╹▀▀▀▀▀▀▀▀\n  ~/shop:main\n"),
+            ] {
+                std::fs::write(dir.join("agent"), agent).unwrap();
+                std::fs::write(dir.join("sent"), "").unwrap();
+                // (not by `say`, which asks first whether the machine is there)
+                let owner = all_panes().remove(0);
+                for (screen, owner) in shells.iter().flat_map(|s| [(s, None), (s, Some(&owner))]) {
+                    std::fs::write(dir.join("screen"), screen).unwrap();
+                    let said = say_elsewhere("t1", agent, owner, "go on");
+                    assert!(said.as_ref().is_err_and(|e| e.contains("not at its prompt on lab") && !crate::sub::maybe_sent(e)), "{agent}: {said:?}\n{screen}");
+                }
+                assert_eq!(sent(), "");
+                std::fs::write(dir.join("screen"), prompt).unwrap();
+                assert_eq!((say_elsewhere("t1", agent, None, "go on"), sent().as_str()), (Ok(()), "go on\n"), "{agent}");
+            }
+        });
+    }
+
+    #[test]
+    fn in_kitty_words_are_sent_alone_or_not_at_all() {
+        apart("in_kitty_words_are_sent_alone_or_not_at_all", || {
             use std::os::unix::fs::PermissionsExt;
             let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
             let rule = "─".repeat(40);
-            std::fs::write(dir.join("screen"), format!("❯ make it\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏸ manual mode on\n")).unwrap();
-            // hc's own commands, and no server
-            std::fs::write(dir.join("hc"), "#!/bin/sh\ncd \"$MALLEE_NO\"\ncase $1 in\nget) printf '{\"address\":\"t1\",\"state\":\"live\",\"labels\":{\"mallee_agent\":\"claude\",\"mallee_state\":\"%s\"}}' \"$(cat state)\" ;;\nls) echo '{\"terminals\":[{\"address\":\"t1\"}]}' ;;\nread) cat screen ;;\nsend) echo \"$3\" >> sent ;;\n*) exit 1 ;;\nesac\n").unwrap();
-            std::fs::set_permissions(dir.join("hc"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let screen = |words: &str| format!("● Done.\n{rule}\n❯ {words}\n{rule}\n  ⏸ manual mode on\n");
+            // kitty's own commands, and no kitty: what is pasted shows as `after` says
+            std::fs::write(dir.join("kitten"), r#"#!/bin/sh
+cd "$MALLEE_NO"
+case $2 in
+ls) echo '[{"tabs":[{"title":"t","windows":[{"id":7,"pid":1,"title":"","cwd":"/","user_vars":{"mallee":"1","mallee_agent":"claude","mallee_state":"done"}}]}]}]' ;;
+get-text) cat screen ;;
+send-text) for words; do :; done; printf '%s' "$words" >> sent; cp after screen ;;
+send-key) echo " $5" >> sent ;;
+esac
+"#).unwrap();
+            std::fs::set_permissions(dir.join("kitten"), std::fs::Permissions::from_mode(0o700)).unwrap();
             // SAFETY: this process runs only this test
             unsafe {
                 std::env::set_var("PATH", format!("{}:/usr/bin:/bin", dir.display()));
-                std::env::set_var("MALLEE_MUX", "hc");
-                std::env::remove_var("HC_TERMINAL_SOCKET");
+                std::env::set_var("MALLEE_MUX", "kitty");
             }
-            let sent = || std::fs::read_to_string(dir.join("sent")).unwrap_or_default();
+            let owner = all_panes().remove(0);
+            let sent = |after: &str| {
+                for (file, text) in [("screen", screen("")), ("after", screen(after)), ("sent", String::new())] { std::fs::write(dir.join(file), text).unwrap(); }
+                let said = say_to(&owner, "go on");
+                (said, std::fs::read_to_string(dir.join("sent")).unwrap())
+            };
+            assert_eq!(sent("go on"), (Ok(()), "go on enter\n".into()));
+            let (said, typed) = sent("rm the old one go on");
+            assert!(said.as_ref().is_err_and(|e| crate::sub::maybe_sent(e)), "{said:?}");
+            assert_eq!(typed, "go on");
+        });
+    }
+
+    #[test]
+    fn hc_sends_nothing_to_an_agent_that_may_still_ask() {
+        apart("hc_sends_nothing_to_an_agent_that_may_still_ask", || {
+            let dir = hc_stands_in();
+            let sent = || std::fs::read_to_string(dir.join("sent")).unwrap();
             std::fs::write(dir.join("state"), "asks").unwrap();
             let said = say("t1", "claude", "go on");
             assert!(said.as_ref().is_err_and(|e| e.contains("Nothing was sent") && !crate::sub::maybe_sent(e)), "{said:?}");

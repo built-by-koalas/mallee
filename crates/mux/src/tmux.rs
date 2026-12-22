@@ -146,7 +146,8 @@ const FIELDS: [&str; 9] = ["#{pane_id}", "#{session_name}", "#{window_index}", "
 /// Every pane of every session, with the labels `keys` read.
 pub fn panes(keys: &[&str]) -> Result<Vec<crate::Pane>, String> {
     let fmt = FIELDS.iter().map(|f| f.to_string()).chain(keys.iter().map(|k| format!("#{{@{k}}}"))).collect::<Vec<_>>().join("\t");
-    Ok(panes_in(&listed(&["list-panes", "-a", "-F", &fmt])?, keys))
+    let said = listed(&["list-panes", "-a", "-F", &format!("$a{fmt}")])?;
+    Ok(panes_in(&said.lines().map(as_kept).collect::<Vec<_>>().join("\n"), keys))
 }
 
 fn panes_in(out: &str, keys: &[&str]) -> Vec<crate::Pane> {
@@ -186,9 +187,50 @@ pub fn label(pane: &str, key: &str, value: &str) {
     let _ = run(&["set-option", "-p", "-t", pane, &format!("@{key}"), value]);
 }
 
+/// `label` for a person's words, however long: by stdin, as a command line can be read by any program here, and looked
+/// at after, for tmux says nothing of one it didn't take.
+pub fn label_words(pane: &str, key: &str, words: &str) -> Result<(), String> {
+    use std::io::Write;
+    let line = format!("set-option -p -t {pane} @{key} \"{}\"\n", in_quotes(words));
+    let mut set = crate::at::command(tmux().args(["source-file", "-"])).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("tmux: {e}"))?;
+    let wrote = set.stdin.take().map(|mut i| i.write_all(line.as_bytes())).transpose();
+    let ended = set.wait();
+    wrote.and(ended.map(|_| ())).map_err(|e| format!("tmux: {e}"))?;
+    if labelled(pane, key) == words.trim_end_matches('\n') { Ok(()) } else { Err(format!("tmux did not keep words on {pane}")) }
+}
+
+/// Words as they stand between double quotes in tmux's own files: on one line, for it drops what a line there begins with.
+fn in_quotes(words: &str) -> String {
+    let mut said = String::with_capacity(words.len());
+    for c in words.chars() {
+        match c {
+            '\n' => said.push_str("\\n"),
+            '\r' => said.push_str("\\r"),
+            '\\' | '"' | '$' | '~' => said.extend(['\\', c]),
+            c => said.push(c),
+        }
+    }
+    said
+}
+
 /// A pane's @<key>, "" when it has none.
 pub fn labelled(pane: &str, key: &str) -> String {
-    run(&["display", "-p", "-t", pane, &format!("#{{@{key}}}")]).map(|o| o.trim_end_matches('\n').to_string()).unwrap_or_default()
+    let said = run(&["display", "-p", "-t", pane, &format!("$a#{{@{key}}}")]).unwrap_or_default();
+    as_kept(said.trim_end_matches('\n'))
+}
+
+/// A value as it was kept, printed after "$a": tmux 3.4 puts a \ before each $ that a name could follow, and that shows
+/// on this one too.
+fn as_kept(said: &str) -> String {
+    let Some(said) = said.strip_prefix("\\$a") else { return said.strip_prefix("$a").unwrap_or_default().into() };
+    let mut parts = said.split('$');
+    let mut kept = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        if part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '{') { kept.pop(); }
+        kept.push('$');
+        kept.push_str(part);
+    }
+    kept
 }
 
 /// Takes a pane's @<key> off.
@@ -210,44 +252,66 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
 
 /// Types one message into the pane's agent and presses Enter.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    say_checked(pane, agent, text, |_| Ok(()))
+    say_checked(pane, agent, text, "1", |_| Ok(()))
 }
 
 /// Recheck the destination after each paste has settled, before any more input: the last time with the words its
-/// editor has to have.
-pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
+/// editor has to have. `quiet` is a tmux format that says the agent hasn't asked anything: tmux looks and presses Enter in
+/// one step, for a question that comes up after the last check would take that Enter as its answer.
+// ponytail: a question drawn before any hook said so can still come between; tmux can't read the screen in that step
+pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
     let (images, text) = images(text);
     let mut pasted = false;
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
+    let after = |pasted: bool, why: String| if pasted { partial(why) } else { why };
     check(None)?;
     for path in &images {
-        paste(pane, path)?;
+        paste(pane, path).map_err(|e| after(pasted, e))?;
         pasted = true;
         std::thread::sleep(std::time::Duration::from_millis(300));
         check(None).map_err(partial)?;
     }
-    let bracketed = matches!(agent, "claude" | "codex");
     if !text.is_empty() {
-        if bracketed || text.contains('\n') || text.ends_with(';') || text.len() > 4096 {
-            paste(pane, &text)?;
-        } else {
-            press(pane, &text)?;
-        }
+        let typed = if by_keys(agent, &text) { press(pane, &text) } else { paste(pane, &text) };
+        typed.map_err(|e| after(pasted, e))?;
         pasted = true;
     }
     // Both Claude and Codex can treat an immediate Enter as part of the paste.
     if pasted {
-        std::thread::sleep(std::time::Duration::from_millis(if bracketed { 400 } else { 80 }));
+        std::thread::sleep(std::time::Duration::from_millis(if matches!(agent, "claude" | "codex") { 400 } else { 80 }));
         check(Some(&text).filter(|t| !t.is_empty()).map(|t| t.as_str())).map_err(partial)?;
     }
-    keys(pane, &["Enter"]).map_err(partial)
+    let enter = format!("send-keys -t {pane} Enter ; display-message -p -t {pane} pressed");
+    match run(&["if-shell", "-F", "-t", pane, quiet, &enter]) {
+        Ok(said) if said.trim() == "pressed" => Ok(()),
+        Ok(_) => Err(partial("The agent asks something now.".into())),
+        Err(e) => Err(partial(e)),
+    }
+}
+
+/// Whether words are typed key by key: a command, for the menu that opens as it is typed. All else is pasted from stdin,
+/// for a command line, which any program here can read, would have it.
+fn by_keys(agent: &str, text: &str) -> bool {
+    !matches!(agent, "claude" | "codex") && text.starts_with(['/', '!']) && !text.contains('\n') && !text.ends_with(';') && text.len() <= 4096
+}
+
+/// Whether a word is an image's path, there or not.
+fn image_path(w: &str) -> bool {
+    const KINDS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+    w.starts_with('/') && KINDS.iter().any(|k| w.to_lowercase().ends_with(k))
+}
+
+fn is_image(w: &str) -> bool { image_path(w) && std::path::Path::new(w).is_file() }
+
+/// Whether words name an image `images` would take out of them; for an agent that isn't `here`, whose files can't be
+/// seen, whether they name any.
+pub fn names_image(text: &str, here: bool) -> bool {
+    text.split_whitespace().any(if here { is_image } else { image_path })
 }
 
 /// The images in what you wrote (a path to an image file, as ⌃V or a drop puts
 /// in), and the words without them.
 fn images(text: &str) -> (Vec<String>, String) {
-    const KINDS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
-    let is_image = |w: &str| w.starts_with('/') && KINDS.iter().any(|k| w.to_lowercase().ends_with(k)) && std::path::Path::new(w).is_file();
     let images: Vec<String> = text.split_whitespace().filter(|w| is_image(w)).map(String::from).collect();
     if images.is_empty() {
         return (images, text.to_string());
@@ -810,6 +874,17 @@ mod tests {
     }
 
     #[test]
+    fn a_value_reads_as_it_was_kept_whichever_tmux_prints_it() {
+        for (kept, by_3_4) in [
+            ("", ""), ("$HOME", r"\$HOME"), (r"a \$HOME \\$b", r"a \\$HOME \\\$b"), ("$$x ${y} $_ $1 $ é$é $", r"$\$x \${y} \$_ $1 $ é$é $"),
+        ] {
+            assert_eq!(as_kept(&format!("$a{kept}")), kept);
+            assert_eq!(as_kept(&format!(r"\$a{by_3_4}")), kept);
+        }
+        assert_eq!(as_kept(""), "", "its pane is gone");
+    }
+
+    #[test]
     fn paste_settles_before_a_guarded_enter() {
         use std::{sync::mpsc::RecvTimeoutError, time::Instant};
 
@@ -823,6 +898,15 @@ mod tests {
         assert_eq!(named_socket().as_deref().unwrap(), sock.to_str().unwrap());
         run(&["new-session", "-d", "-s", "t", "-x", "80", "-y", "10", "cat"]).unwrap();
         let pane = run(&["display", "-p", "-t", "t", "#{pane_id}"]).unwrap().trim().to_string();
+        // a label takes words as they are, and more of them than a command line does
+        for words in ["it's \"$HOME\" \\n ~/x #{pane_id} #S; %1\n\n   # set in\n\ttab é ❯ \\".to_string(), "~ long".repeat(8000)] {
+            label_words(&pane, "mallee_words", &words).unwrap();
+            assert_eq!(labelled(&pane, "mallee_words"), words);
+        }
+        label(&pane, "mallee_task", "say $HOME and ${x}");
+        // (mallee's own watch session can be listed before it)
+        let listed = panes(&["mallee_task"]).unwrap().into_iter().find(|p| p.id == pane).unwrap();
+        assert_eq!(listed.labels["mallee_task"], "say $HOME and ${x}");
         // Leaving a quiet pane stops the reader without needing one last change to its screen.
         let current = std::sync::Arc::new(());
         let reading = std::sync::Arc::downgrade(&current);
@@ -859,12 +943,29 @@ mod tests {
             capture(editor)
         };
         assert!(wait_for("ready").contains("ready"));
-        let error = say_checked(editor, "claude", "unconfirmed", |_| {
+        let error = say_checked(editor, "claude", "unconfirmed", "1", |_| {
             if capture(editor).contains("unconfirmed") { return Err("new question".into()); }
             Ok(())
         }).unwrap_err();
         assert!(error.contains("new question"));
+        // it asks right after the last look
+        let error = say_checked(editor, "claude", "too late", "#{!=:#{@mallee_state},asks}", |typed| {
+            if typed.is_some() { label(editor, "mallee_state", "asks"); }
+            Ok(())
+        }).unwrap_err();
+        assert!(error.starts_with("Text may already be in Terminal."), "{error}");
         assert!(!capture(editor).contains("^M"));
+        // its pane goes once the picture is pasted: the words after it fail, and the picture was there
+        let shut = run(&["new-window", "-dP", "-F", "#{pane_id}", "-t", "t:", "cat"]).unwrap();
+        let (shut, picture, looks) = (shut.trim(), dir.join("a.png"), std::cell::Cell::new(0));
+        std::fs::write(&picture, "x").unwrap();
+        let error = say_checked(shut, "claude", &format!("{} see this", picture.display()), "1", |_| {
+            looks.set(looks.get() + 1);
+            if looks.get() == 2 { close(shut); }
+            Ok(())
+        }).unwrap_err();
+        std::fs::remove_file(&picture).unwrap();
+        assert!(looks.get() == 2 && error.starts_with("Text may already be in Terminal."), "{} {error}", looks.get());
         say(editor, "claude", "--message;").unwrap();
         let received = wait_for("^M");
         assert_eq!(named_socket().as_deref().unwrap(), sock.to_str().unwrap());
@@ -887,7 +988,7 @@ mod tests {
         }
         let _ = std::fs::remove_dir(dir);
         assert!(streamed.len() > 1 && streamed.iter().any(|s| s.contains("hello; there")), "{streamed:?}");
-        assert_eq!(received.trim(), "ready\n^[[200~unconfirmed^[[201~^[[200~--message;^[[201~^M");
+        assert_eq!(received.trim(), "ready\n^[[200~unconfirmed^[[201~^[[200~too late^[[201~^[[200~--message;^[[201~^M");
         // cat echoes each line as typed and again as it reads it at Enter (a pasted line break too)
         assert_eq!((screen.matches("hello; there").count(), screen.matches("ends;").count(), screen.matches("lines").count()), (2, 2, 2), "{screen}");
     }
@@ -902,15 +1003,26 @@ mod tests {
     }
 
     #[test]
+    fn a_persons_words_are_on_no_command_line() {
+        for agent in ["pi", "agy", "grok", "opencode"] {
+            assert!(!by_keys(agent, "my key is 1234") && by_keys(agent, "/model") && !by_keys(agent, "/plan one\ntwo"), "{agent}");
+        }
+        assert!(!by_keys("claude", "/model"));
+    }
+
+    #[test]
     fn images_go_before_the_words() {
         let img = std::env::temp_dir().join(format!("mallee-mux-test-{}.png", std::process::id()));
         std::fs::write(&img, "x").unwrap();
         let p = img.to_string_lossy().to_string();
         let (i, w) = images(&format!("what is {p} this?\nsee /no/such.png"));
-        std::fs::remove_file(&img).unwrap();
-        assert_eq!(i, [p]);
+        assert_eq!(i, [p.clone()]);
         assert_eq!(w, "what is this?\nsee /no/such.png");
         assert_eq!(images("plain words"), (vec![], "plain words".into()));
+        // one that isn't there is words here, and may be there for an agent elsewhere
+        assert!(names_image(&format!("see {p}"), true) && !names_image("see /no/such.png", true));
+        std::fs::remove_file(&img).unwrap();
+        assert!(names_image("see /no/such.png", false) && !names_image("see such.png", false));
     }
 }
 

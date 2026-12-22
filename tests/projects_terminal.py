@@ -1287,7 +1287,8 @@ done
 def review_change(root: Path):
     from tui_terminal import prepare
     home, repo, _, agent = prepare(root, "pi")
-    agent.write_text('#!/bin/sh\nprintf "%s\\n" "$MALLEE_REVIEW_AGENT" "$MALLEE_REVIEW_AUTHOR" "$@" > "$HOME/task"\nexec sleep 60\n')
+    # as pi does: its prompt first, then its task typed there (longer than a terminal's own line may be)
+    agent.write_text('#!/bin/sh\nstty -echo -icanon\necho "? for shortcuts"\nread -r line\nprintf "%s\\n" "$MALLEE_REVIEW_AGENT" "$MALLEE_REVIEW_AUTHOR" "$@" "$line" > "$HOME/task.new"\nmv "$HOME/task.new" "$HOME/task"\nexec sleep 60\n')
     agent.chmod(0o700)
     def git(*args):
         subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
@@ -1401,9 +1402,12 @@ def review_pass(root: Path):
     subprocess.check_output([BIN, "review", "open", "-r", "HEAD..HEAD"], cwd=repo, env=environment(home))
     t.keys("R", "j", "j", "Enter")
     t.expect("pi started")
+    # its words can be on their way still
+    end = time.monotonic() + 10
+    while not (home / "task").exists() and time.monotonic() < end: time.sleep(0.05)
     task = (home / "task").read_text().splitlines()
     expected = subprocess.check_output([BIN, "review", "-t", "worktree", "pass"], cwd=repo, env=environment(home), text=True)
-    assert task[:2] == ["1", "pi"] and task[-1] == expected.strip(), task
+    assert task[:2] == ["1", "pi"] and task[-1] == expected.strip() and task.count(task[-1]) == 1, task
     assert not (home / "unexpected-agent").exists()
     # The other scripted agents exit immediately. Surface the failure in the pane.
     t.keys("R", "j", "Enter")
@@ -2387,9 +2391,9 @@ def places(root: Path):
     run(BIN, "stack", "new", "cart", "--worktree")
     assert str(config / "places.toml") in run(BIN, "worktree", "--help")
     before = run("git", "worktree", "list", "--porcelain")
-    run(BIN, "worktree", "rename", "sydney", "CRM UI")
+    run(BIN, "worktree", "rename", "sydney", "Bag UI")
     cart = next(w for w in json.loads(run(BIN, "worktrees", "--json")) if w["name"] == "sydney")
-    assert cart["label"] == "CRM UI" and cart["branch"] == "team/cart"
+    assert cart["label"] == "Bag UI" and cart["branch"] == "team/cart"
     t = Terminal(home, cwd=repo)
     def place(name):
         t.keys("C-q", "e", "w")
@@ -2399,11 +2403,11 @@ def places(root: Path):
         t.keys("Tab")
         t.expect("⌃Q B hide")
         return screen
-    assert "team/cart" in next(line for line in place("CRM UI").splitlines() if "CRM UI" in line)
+    assert "team/cart" in next(line for line in place("Bag UI").splitlines() if "Bag UI" in line)
     t.keys("C-z", "w")
-    t.expect("CRM UI   team/cart")
+    t.expect("Bag UI   team/cart")
     t.keys("q")
-    place("CRM UI")
+    place("Bag UI")
     run(BIN, "worktree", "rename", "sydney", "Client checkout review")
     place("Client checkou")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")

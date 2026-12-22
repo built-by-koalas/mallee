@@ -545,7 +545,7 @@ exec sleep 60
         here.expect(question)
         with subprocess.Popen([tui_terminal.BIN, "connect"], cwd=repo, env=env, text=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as stream:
-            assert json.loads(stream.stdout.readline()) == {"connect": 1}
+            assert json.loads(stream.stdout.readline())["connect"] == 1  # (and its heartbeat)
             trees = json.loads(stream.stdout.readline())
             stream.communicate(timeout=5)
         return next(w["inbox"].get("prompt") for tree in trees for w in tree["windows"] if w["pane"] == pane)

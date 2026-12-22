@@ -257,7 +257,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
             Some(false) => Span::styled("[ ] ", grey()),
             None => Span::raw(""),
         };
-        let marker = format!("{} {n}  ", if on { "❯" } else { " " });
+        let marker = if q.bare.get() { format!("{} ", if on { "❯" } else { " " }) } else { format!("{} {n}  ", if on { "❯" } else { " " }) };
         let indent = marker.chars().count() + tick.width();
         let (option, advised) = mallee::transcript::recommended(option);
         let mut parts = question_lines(&crate::sub::drawn(option), (w as usize).saturating_sub(indent));
@@ -348,6 +348,26 @@ pub(super) fn covered(app: &App, width: u16) -> bool {
 }
 
 /// Keep the current step and the submit button visible while the options scroll.
+/// The rows of the question in hand, and how many its text takes. One that takes no yes from here says why, over its
+/// own terminal and its no: with the choices, so that it stays where the text scrolls.
+fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::Notes, room: usize) -> (Vec<(Line<'static>, Option<Hit>)>, usize) {
+    let there = app.there();
+    app.question.bare.set(there.is_some());
+    let Some(no) = there else {
+        let rows = question_body(&app.question, a, app.session.own_key(), w, notes, room);
+        let text = question_text(&rows);
+        return (rows, text);
+    };
+    let agent = &app.session.agent;
+    let mut card = crate::types::Asks { options: vec!["Answer in Terminal".into()], notes: vec![format!("opens {agent}'s own screen")], own: String::new(), selected: 1, ..a.clone() };
+    if no.is_some() { card.options.push("Don't run it".into()); }
+    let mut rows = question_body(&app.question, &card, None, w, crate::tui::Notes::All, room);
+    let text = question_text(&rows);
+    let why = fit(&crate::asks::elsewhere(agent, a), w as usize, "").into_iter().map(|l| (Line::styled(l, Style::new().fg(Color::Yellow)), None));
+    rows.splice(text + 1..text + 1, why.chain([(Line::default(), None)]).collect::<Vec<_>>());
+    (rows, text)
+}
+
 fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a: &crate::types::Asks) {
     if n == 0 || w == 0 { return; }
     let q = &app.question;
@@ -379,8 +399,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     }
     let editing = answer_rows(app, w).min(bottom.saturating_sub(y + 2) as usize);
     let room = bottom.saturating_sub(y + 1) as usize - editing;
-    let mut rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
-    let text = question_text(&rows);
+    let (mut rows, text) = question_laid(app, a, w, app.layout.questions.notes, room);
+    let there = app.there();
     // one row too many: the blank one over the choices goes, never a line for a row that says one is missing
     if rows.len() == room + 1 { rows.remove(text); }
     // too long for the screen: its text goes by over the choices, which stay. Where they leave it no two rows, all goes by
@@ -400,7 +420,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     }
     q.page.set(if pinned { win - 1 } else { 4 });
     let mut skip = q.offset.get().min(max);
-    let pick = q.pick.map_or(a.selected.max(1), |i| i as u64 + 1);
+    let pick = q.pick.map_or(if there.is_some() { 1 } else { a.selected.max(1) }, |i| i as u64 + 1);
     let on = |(_, h): &(_, Option<Hit>)| *h == Some(Hit::Answer(pick));
     if pinned {
         q.follow.set(false);
@@ -455,7 +475,9 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         }
     }
     let count = selected_count(q, a, app.session.own_key());
+    let refuses = there.is_some_and(|no| no.is_some()) && pick == 2;
     let choose = if q.sending { "Sending…".into() }
+        else if refuses { "Don't run it".into() }
         else if notes && q.words.is_some() { format!("Send #{pick} + note") }
         else if q.words.is_some() { if w < 42 { "Send".into() } else { "Send answer".into() } }
         else if !a.ticked.is_empty() {
@@ -472,7 +494,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
     else if !q.sending && notes { items.push((if q.paused.is_some() { "Resume note" } else { "Add note" }, Hit::AddNote)); }
     else if !q.sending && q.edited_checks(a) { items.push(("Reset", Hit::ResetChecks)); }
-    if crate::asks::unread(&app.session.agent, a) { items.clear(); }
+    if there.is_some() { items.truncate(usize::from(refuses)); }
     items.push((&terminal, Hit::Leader('o')));
     actions(app, frame, x, row, w, &items);
     let used = items.iter().map(|(s, _)| shown(s) + 2).sum::<usize>();
@@ -2741,7 +2763,7 @@ fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
         let room = height.saturating_sub(3 + grid::top(height) + footer_spacing(height).1 + composer_chips(app));
         let limit = if prefs.rows == 0 { room } else { room.min(prefs.rows) } as usize;
         let fixed = 1 + (!a.tabs.is_empty()) as usize + answer_rows(app, w);
-        let lay = || question_body(&app.question, a, app.session.own_key(), w, prefs.notes, limit.saturating_sub(fixed));
+        let lay = || question_laid(app, a, w, prefs.notes, limit.saturating_sub(fixed)).0;
         let mut rows = lay();
         // its blank rows go before any of its words do
         if rows.len() + fixed > limit && app.question.air.replace(0) > 0 { rows = lay(); }
@@ -6364,9 +6386,9 @@ pub(crate) mod tests {
     #[test]
     fn a_heading_stands_off_its_text_and_a_table_keeps_to_the_column() {
         let mut out = vec![];
-        said_lines(content(), "## What the CRM has today\n**Filters.** Three layouts.\n\n| Layout | Pages |\n|---|---|\n| Search box | Action Items, Marketing |", 200, &mut out);
+        said_lines(content(), "## What the bag has today\n**Filters.** Three layouts.\n\n| Layout | Pages |\n|---|---|\n| Search box | Action Items, Marketing |", 200, &mut out);
         let text = |l: &Line| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
-        assert_eq!(text(&out[0]), "What the CRM has today");
+        assert_eq!(text(&out[0]), "What the bag has today");
         assert_eq!(text(&out[1]), "", "a row between the heading and its text");
         assert!(out.iter().all(|l| l.width() <= 200), "nothing past the column");
     }
@@ -6717,7 +6739,7 @@ pub(crate) mod tests {
 
     #[test]
     fn sidebar_activity_stays_aligned() {
-        for title in ["CRM settings", "東京の変更", "👩‍💻 work", "e\u{301}dit"] {
+        for title in ["Bag settings", "東京の変更", "👩‍💻 work", "e\u{301}dit"] {
             for width in 0..18 {
                 assert_eq!(Span::raw(sidebar_field(title, width)).width(), width);
             }

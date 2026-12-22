@@ -4,7 +4,7 @@ use super::{Asks, own_key};
 use crate::readers::Turn;
 
 /// Its words without the key drawn after them ("Yes, proceed (y)").
-fn label(option: &str) -> &str {
+pub(super) fn label(option: &str) -> &str {
     let option = option.trim();
     match option.rsplit_once(" (") {
         Some((words, key)) if key.strip_suffix(')').is_some_and(|k| (1..=3).contains(&k.len())) => words.trim_end(),
@@ -167,7 +167,7 @@ fn run<'a>(agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> 
 /// `run` of a pane's screen. agy's own transcript says which call it waits on; its turns do not (see waiting).
 pub(crate) fn on_pane<'a>(pane: &str, agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<Run> {
     if agent != "agy" { return run(agent, screen, turns); }
-    agy_run(screen, agy_call(pane).as_ref().map(|(_, t)| t))
+    agy_run(screen, agy_call(pane).as_ref().map(|(_, t, _)| t))
 }
 
 /// agy's call names its folder: one read without it may run anywhere, so nobody was shown all of it.
@@ -176,16 +176,53 @@ fn agy_run(screen: &str, call: Option<&Turn>) -> Option<Run> {
     Some(Run { whole: run.whole && run.folder.is_some(), ..run })
 }
 
-fn agy_call(pane: &str) -> Option<(String, Turn)> {
+fn agy_call(pane: &str) -> Option<(String, Turn, Vec<String>)> {
     if !mallee_mux::at::At::now().is_here() { return None; }
     crate::readers::agy::waiting(&crate::session::said_session(crate::mux::pid(pane)?, "agy")?)
 }
 
-/// The place in its transcript of the call that all of agy's box on `pane` is about, while it still asks `a`.
+/// The place in its transcript of the one call agy waits on, while it still asks `a`: asked again, it is another call. None
+/// before the call is written there, and for a box that doesn't name what the call is about: agy's subagents work on while
+/// it does, and their questions come up in the same place, any number of them in the same words.
+// ponytail: known gap: a subagent that asks for the very command or file agy itself waits for isn't told from it
 pub(super) fn called(pane: &str, a: &Asks) -> Option<String> {
     let (screen, _) = super::look(pane, "agy", a)?;
-    let (place, turn) = agy_call(pane)?;
-    run("agy", &screen, std::iter::once(&turn))?.whole.then_some(place)
+    let (place, call, about) = agy_call(pane)?;
+    is_about(&screen, a, &call, &about).then_some(place)
+}
+
+/// Whether the box is about this call: all of its command, a path it was given, or its question.
+fn is_about(screen: &str, a: &Asks, call: &Turn, about: &[String]) -> bool {
+    match call.name.as_str() {
+        "bash" => run("agy", screen, std::iter::once(call)).is_some_and(|r| r.whole),
+        "ask_question" => about.iter().any(|q| squeezed(&a.text).contains(&squeezed(q))),
+        "read" | "write" | "edit" | "ls" | "grep" | "find" => about.iter().any(|path| names(&a.text, path) || names(&a.drawn, path)),
+        _ => false,
+    }
+}
+
+/// Whether a line of it ends in this path, also one broken over a few lines. Shortened, or longer, it can be another.
+fn names(said: &str, path: &str) -> bool {
+    let lines: Vec<&str> = said.lines().map(str::trim).collect();
+    (0..lines.len()).any(|i| (1..=4).any(|n| lines[i..].iter().take(n).copied().collect::<String>().strip_suffix(path)
+        .is_some_and(|before| before.is_empty() || before.ends_with(' '))))
+}
+
+#[test]
+fn a_box_is_agys_own_calls_only_when_it_names_what_that_is_about() {
+    let turn = |name: &str| Turn { kind: "tool".into(), name: name.into(), ..Default::default() };
+    let asks = |text: &str| Asks { text: text.into(), ..Default::default() };
+    let file = |text: &str| is_about("", &asks(text), &turn("read"), &["/srv/shop/.git".into()]);
+    assert!(file("Read: /srv/shop/.git\nAllow access to this file?") && file("Read: /srv/sh\n  op/.git\nAllow access to this file?"));
+    // a subagent's, while agy reads: another path, one that goes on, one that is shortened, a command
+    for other in ["Read: /srv/shop/.github\nAllow access to this file?", "Read: /tmp/srv/shop/.git\nAllow access?", "Read: …/.git\nAllow access to this file?", "Requesting permission for:\ngit diff\nRun this command?"] {
+        assert!(!file(other), "{other}");
+    }
+    assert!(is_about("", &asks("Question 1/1: Which\ncolour?"), &turn("ask_question"), &["Which colour?".into()]));
+    let screen = "────────\nRequesting permission for:\n   git diff\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n";
+    let command = |c: &str| is_about(screen, &asks("Run this command?"), &Turn { text: format!("Ran {c}"), note: c.into(), ..turn("bash") }, &[]);
+    assert!(command("git diff") && !command("cargo test"), "a subagent's command while agy's own runs");
+    assert!(!is_about("", &asks("Read: /srv/shop/.git"), &turn("invoke_subagent"), &["/srv/shop/.git".into()]));
 }
 
 /// Whether all an approval without a command is for is known: the files, by the only call waiting, when every

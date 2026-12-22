@@ -676,6 +676,8 @@ struct Question {
     whole: std::cell::Cell<bool>,
     /// blank rows its card has room for: 1 over what sends the answer, 2 between the choices as well
     air: std::cell::Cell<u8>,
+    /// its choices are mallee's own (`App::there`), and have no numbers
+    bare: std::cell::Cell<bool>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     /// the question last drawn, of which pane, and the choice in hand on it: what a key or a click answers
@@ -2008,7 +2010,7 @@ impl App {
     fn own_command(&self) -> bool {
         let Some(typed) = self.input.text.trim_start().strip_prefix('/') else { return false };
         let words: Vec<&str> = typed.split_whitespace().collect();
-        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd))
+        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd) || matches!(*cmd, "open" | "memory"))
     }
 
     /// The worktree commands: /places, /go, /dash, /remove, /all, /next, /auto. None when the words are not one of them.
@@ -3088,9 +3090,16 @@ impl App {
         self.to_tab((at + by).rem_euclid(n) as usize);
     }
 
+    /// Whether the question in hand takes no yes from here, and then the choice that is its no, where one can be sent. Its
+    /// card has two rows then: its own terminal (`pick` 0, the one in hand), and that no.
+    pub(crate) fn there(&self) -> Option<Option<u64>> {
+        let a = self.session.state.asks.as_ref()?;
+        asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
+    }
+
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
-        if self.session.state.asks.as_ref().is_some_and(|a| asks::unread(&self.session.agent, a)) {
+        if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
         if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
@@ -3134,6 +3143,12 @@ impl App {
     fn submit_question(&mut self) {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
+        if let Some(no) = self.there() {
+            return match no.filter(|_| self.question.pick == Some(1)) {
+                Some(n) => self.reply(asks::Reply::Choices(vec![n])),
+                None => self.own_screen(),
+            };
+        }
         // the choice as it was drawn: the agent's own cursor may have moved since
         let drawn = self.question.shown.borrow().as_ref().map(|(_, _, n)| *n);
         let n = self.question.pick.map_or(drawn.unwrap_or(a.selected.max(1)), |i| i as u64 + 1);
@@ -3250,6 +3265,19 @@ impl App {
                 KeyCode::Up | KeyCode::Down => { field.vertical(key == KeyCode::Up); }
                 KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(key == KeyCode::PageUp),
                 _ => field.field_key(key),
+            }
+            return;
+        }
+        if let Some(no) = self.there() {
+            let action = self.keys.questions.action(key);
+            match action.unwrap_or(KeyCode::Null) {
+                KeyCode::Up => self.question.pick = Some(0),
+                KeyCode::Down if no.is_some() => self.question.pick = Some(1),
+                KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
+                KeyCode::Enter => self.submit_question(),
+                KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
+                // no number: one meant for the agent's own list would be another answer here
+                _ => self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered")),
             }
             return;
         }
@@ -3749,6 +3777,11 @@ impl App {
         }
     }
 
+    /// What was sent waits for an agent that isn't up yet: Esc takes it back into the empty field.
+    fn takes_back_held(&self) -> bool {
+        self.input.text.is_empty() && self.outgoing.is_some() && self.session.pending.is_some() && self.session.holds_words()
+    }
+
     fn recover_draft(&mut self) {
         if !self.input.text.is_empty() || !self.input.images.is_empty() {
             self.session.note = if self.session.disconnected() && self.session.conv.is_some() {
@@ -3837,8 +3870,11 @@ impl App {
         if unnamed && self.session.agent != "opencode" { return; }
         if self.kept_for.as_ref() == Some(&scope) {
             // its turn came after all
-            if !self.session.home() && self.session.note.starts_with("Delivery unconfirmed") && self.kept().is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
-                self.session.note.clear();
+            // (behind what was said of a queue too, which stays)
+            let note = &self.session.note;
+            let said = if note.starts_with("Delivery unconfirmed") { Some(0) } else { note.find(" · Delivery unconfirmed") };
+            if !self.session.home() && let Some(at) = said && self.kept().is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
+                self.session.note.truncate(at);
                 self.session.dirty = true;
             }
             return;
@@ -3862,7 +3898,11 @@ impl App {
             }
             self.pane_run.take();
         }
+        let was = std::mem::take(&mut self.session.note);
         self.queue_back();
+        // (a message that didn't go: said beside what follows, never under it)
+        let said = self.session.note.clone();
+        if said.is_empty() { self.session.note = was; }
         let mut paths = self.kept().unwrap_or_default();
         paths.retain(|path| drafts::kind(path) != drafts::Kept::Cleared);
         let unconfirmed = paths.iter().any(|p| drafts::kind(p) == drafts::Kept::Sent);
@@ -3876,6 +3916,7 @@ impl App {
             let hint = self.keys.hint("ctrl-z d", "recover private draft");
             self.session.note = if unconfirmed { format!("Delivery unconfirmed · {hint}") } else { hint };
         }
+        if !said.is_empty() && self.session.note != said { self.session.note = format!("{said} · {}", self.session.note); }
     }
 
     /// What waited when Mallee ended waits again. It goes by itself once the agent was at work and rests, or by ⏎.
@@ -3883,8 +3924,17 @@ impl App {
         let mut files: Vec<(drafts::Draft, _)> = Vec::new();
         for scope in std::iter::once(self.here("terminal-queues")).chain(self.left("terminal-queues")) {
             // each window's own file, held while it is open: no two send the same message
-            for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
-                files.extend(drafts::read(&scope, path).map(|(file, kept)| (file, drafts::queued(kept))));
+            let paths = drafts::available(&scope).unwrap_or_else(|e| {
+                self.session.note = format!("What waited here can't be read, and was not sent · {}: {e}", scope.display());
+                vec![]
+            });
+            for path in paths.iter().rev() {
+                match drafts::read(&scope, path) {
+                    Ok((file, kept)) => files.push((file, drafts::queued(kept))),
+                    // (another window took it just now)
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound) => {}
+                    Err(e) => self.session.note = format!("What waited here can't be read, and was not sent · {}: {e}", path.display()),
+                }
             }
         }
         // a file names those its words were taken from, should they be here still
@@ -6070,6 +6120,10 @@ impl App {
                 self.ribbon_to(&a, &m);
                 self.overlay_key(enter);
             }
+            Some(Hit::Answer(n)) if self.there().is_some() => {
+                self.question.pick = Some(usize::from(n == 2));
+                self.submit_question();
+            }
             Some(Hit::Answer(n)) => self.answer(n),
             Some(Hit::Submit) => self.submit_question(),
             Some(Hit::AnswerBack) if !self.question.sending => self.question.back(),
@@ -6571,6 +6625,8 @@ impl App {
                     self.input.clear();
                     self.edited();
                     if kept { self.session.note = self.keys.hint("ctrl-z d", "brings it back"); }
+                } else if self.takes_back_held() {
+                    self.recover_draft();
                 } else if self.session.working() {
                     self.session.interrupt();
                 } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
@@ -6592,6 +6648,7 @@ impl App {
                 self.session.dirty = true;
             }
             KeyCode::Esc if self.recap_open => self.recap_open = false,
+            KeyCode::Esc if self.takes_back_held() => self.recover_draft(),
             KeyCode::Esc if self.session.working() => self.session.interrupt(),
             // at rest, with vim's keys on: esc reads the conversation as vim does, or edits the card's words so
             KeyCode::Esc if self.layout.vim_keys && self.input.text.is_empty() && !self.shown.is_empty() => self.enter_nav(),
