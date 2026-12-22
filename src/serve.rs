@@ -742,6 +742,7 @@ mod tests {
         Said { sent: true, ..Default::default() }.tell(&s, &mut out).unwrap();
         say(&mut out, &Answer { id: json!(13), result: crate::open::plan(&s).unwrap() }).unwrap();
         say(&mut out, &Refusal::PlanChanged.reply(json!(14))).unwrap();
+        say(&mut out, &home.sample_approval(&mut s)).unwrap();
         // a comment and Start as the agent has them, told as the person said them
         for (n, text) in [(4, crate::plan::comment_words("", "2. Read them back", "Newest first?")), (5, crate::plan::start_words(""))] {
             let t = Turn { n, kind: "asked".into(), text, at: "2026-11-30T10:31:00Z".into(), ..Default::default() };

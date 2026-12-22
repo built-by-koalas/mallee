@@ -74,7 +74,7 @@ A first line with `"home":1` can also list every thread, not only koalas. `host`
 - `"transcript":false` in `state` means the agent runs on another machine from a pane here. Its conversation is there: open it on `machine`. Its state, questions and input work as usual.
 - Add `"changes":true` to the `params` of `watch` to be sent the whole list once and then only what changed: new and different rows in `threads`, IDs no longer listed in `gone`.
 
-When `state.plan` is true the open thread gave a plan that waits for you:
+When `state.plan` is true the open thread gave a plan that waits for you. A question beside it is any question, unless `state.asks.plan` is true: then it is the agent’s own approval of that plan, which `plan-start` and `plan-comment` answer. Without the field show an ordinary question.
 
 - Send `{"id":7,"method":"plan","params":{"thread":"…"}}` for its `markdown`, `title`, `agent`, `started` and `version`, and its `steps`: `n`, the exact `line` in the plan and the `text` to show. Without numbered headings, numbered items or bullets there are no steps.
 - Send `{"id":8,"method":"plan-comment","params":{"thread":"…","version":"…","line":"…","text":"…"}}` to comment on one of the plan’s lines, a step or any other, also while the agent works on an earlier comment.

@@ -68,9 +68,12 @@ impl Opened {
         let stream = s.target().opened.filter(|p| !p.stream.is_empty())
             .map(|p| crate::headless::pending(Path::new(&p.stream)).filter(|p| Some(&p.id) == a.prompt.as_ref()));
         let (once, deny) = asks::leave::once_and_deny(&s.agent, a);
+        // its Start and comments answer this one. A stream's request is answered as it is
+        let approval = stream.is_none() && crate::plan::approval(&s.agent, a);
+        if approval { asks["plan"] = json!(true); }
         let question = match &stream {
             Some(p) => p.as_ref().is_none_or(|p| p.tool == "AskUserQuestion"),
-            None => (once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || crate::plan::approval(&s.agent, a),
+            None => (once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || approval,
         };
         asks["kind"] = json!(if question { "question" } else { "permission" });
         if question { return; }
@@ -344,6 +347,21 @@ impl Home {
         let row = self.threads.iter().map(|t| &t.row).find(|r| r.agent == "codex" && r.parent.is_some()).unwrap();
         for (key, value) in [("kind", json!("permission")), ("command", json!(command)), ("whole", json!(true)), ("once", json!(once.unwrap())), ("deny", json!(deny.unwrap())),
             ("asked_by", json!({"name": row.name, "agent": "codex"})), ("machine", json!(row.machine)), ("cwd", json!("~/src/mallee.factory"))] { asks[key] = value; }
+        let mut state = crate::serve::state(s);
+        (state["event"], state["asks"]) = (json!("state"), asks);
+        state
+    }
+
+    /// claude at its own approval of the plan it gave.
+    #[cfg(test)]
+    pub(crate) fn sample_approval(&self, s: &mut Session) -> Value {
+        let a = types::Asks { text: "Would you like to proceed?".into(), prompt: Some("77d0".into()), numbered: true, selected: 1,
+            options: ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).to_vec(), ..Default::default() };
+        let mut asks = asks::describe(&a, "claude");
+        asks["request"] = json!("77d0");
+        s.state.asks = Some(a);
+        s.opened.as_ref().unwrap().tell_leave(s, &mut asks, "/srv/mallee.factory");
+        s.state.asks = None;
         let mut state = crate::serve::state(s);
         (state["event"], state["asks"]) = (json!("state"), asks);
         state
@@ -736,5 +754,31 @@ mod tests {
         while attic.try_recv().is_ok() {}
         assert!(said(&mut home, &mut s, "attic", json!({"id": 9, "result": true})).is_empty());
         assert_eq!((next(&attic)["method"].as_str(), crate::serve::state(&s)["thread"].as_str()), (Some("home"), Some("claude:a")));
+    }
+
+    #[test]
+    fn a_question_says_when_it_is_the_plans_own_approval() {
+        let dir = std::env::temp_dir();
+        let ask = |text: &str, options: &[&str], own: &str| types::Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), own: own.into(), numbered: true, ..Default::default() };
+        let told = |agent: &str, a: &types::Asks| {
+            let mut s = session();
+            (s.agent, s.state.asks) = (agent.into(), Some(a.clone()));
+            let mut asks = asks::describe(a, agent);
+            let before = asks.clone();
+            Opened { asked: "claude:a".into(), t: at_rest("a", &dir), helpers: vec![], starting: None }.tell_leave(&s, &mut asks, "/srv/shop");
+            assert!(asks::unchanged(&asks, &before) && asks::unchanged(&before, &asks), "echoed with or without it");
+            asks.get("plan").cloned()
+        };
+        for (agent, a) in [
+            ("claude", ask("Would you like to proceed?", &["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"], "")),
+            ("codex", ask("Implement this plan?", &["Yes, implement this plan", "Yes, clear context and implement", "No, stay in Plan mode"], "")),
+            ("grok", ask(mallee_driver::asks::GROK_PLAN, &["Approve and build", "Quit the plan"], "s")),
+        ] { assert_eq!(told(agent, &a), Some(json!(true)), "{agent}"); }
+        for (agent, a) in [
+            ("claude", ask("Do you want to proceed?", &["Yes", "Yes, and don't ask again", "No"], "")),
+            ("claude", ask("Which tap first?", &["The north one", "The south one"], "")),
+            ("codex", ask("Would you like to run the following command?", &["Yes, proceed (y)", "No, and tell Codex what to do differently (esc)"], "")),
+            ("agy", ask("Implement this plan?", &["Yes, implement this plan", "No, stay in Plan mode"], "")),
+        ] { assert_eq!(told(agent, &a), None, "{agent}: {}", a.text); }
     }
 }
