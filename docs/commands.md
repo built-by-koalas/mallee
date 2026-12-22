@@ -65,7 +65,9 @@ A first line with `"home":1` can also list every thread, not only koalas. `host`
 - Send `{"id":2,"method":"watch"}` for `home` events. Each holds the whole list and comes only when it changed: `machines` (this one first, each `ok`, `connecting`, `offline` or `old`, with the reason in `said`) and `threads`. A thread has an opaque `thread` ID, its `machine`, `project`, `worktree` (empty for the main checkout), `branch`, `agent`, `title` and `state`: `asks`, `working`, `unread`, `idle` or `failed`. A helper has the `parent` that started it and its `name`. A missing optional field means not known.
 - Send `{"id":3,"method":"read","params":{"thread":"…"}}` to mark one read. It is the same unread mark the terminal and the desktop app keep.
 
-The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had. An agent that has not named its conversation yet is listed by its pane, and by the conversation once it has one.
+The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had: show them as last seen. A thread’s ID can change once, from its pane’s to its conversation’s when the agent names that. Requests take either.
+
+The list holds every thread that runs, asks, failed or is unread, and what started it, plus the latest 100 at rest on each machine. `more` on a machine counts the ones left out.
 
 The sessions stream excludes project windows and inbox actions. On earlier streams, a window’s `name` and legacy ID (such as `s42` for `%42`) can both identify the machine for a transcript step. Treat that match as local display metadata. An answer always needs the original pane and displayed prompt.
 

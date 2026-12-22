@@ -55,6 +55,14 @@ pub struct Row {
     /// Between two hosts only, never the phone's: its folder and pane there, by which the TUI here keeps it unread.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    /// Between two hosts only too: the id it had until its agent named the conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+}
+
+impl Row {
+    /// Asked for by the id it has or the one it had.
+    pub fn is(&self, id: &str) -> bool { self.thread == id || self.was.as_deref() == Some(id) }
 }
 
 /// A thread of this machine's, with what reaches it.
@@ -92,12 +100,14 @@ pub struct Link {
     /// what it calls itself, in its own rows
     calls: String,
     rows: Vec<Row>,
+    /// how many at rest it left out
+    more: u64,
     send: Option<Sender<String>>,
 }
 
 impl Link {
     fn new(name: String) -> Self {
-        Self { name, state: Reach::Connecting, said: String::new(), calls: String::new(), rows: vec![], send: None }
+        Self { name, state: Reach::Connecting, said: String::new(), calls: String::new(), rows: vec![], more: 0, send: None }
     }
 
     /// Its thread ids are its own: here they say whose they are.
@@ -106,6 +116,7 @@ impl Link {
     fn adopt(&self, mut row: Row) -> Row {
         row.thread = self.id(&row.thread);
         row.parent = row.parent.map(|p| self.id(&p));
+        row.was = row.was.map(|w| self.id(&w));
         if row.machine == self.calls { row.machine.clone_from(&self.name); }
         row.current = false;
         row
@@ -167,13 +178,13 @@ impl Home {
                     }
                     Word::Down(state, said) => {
                         (link.state, link.said, link.send) = (state, said, None);
-                        if state == Reach::Old { link.rows.clear(); }
+                        if state == Reach::Old { (link.rows, link.more) = (vec![], 0); }
                     }
                     Word::Said(v) if v["event"] == "home" => {
                         // a row this mallee cannot read is left out, not the machine
                         let rows = v["threads"].as_array().into_iter().flatten()
                             .filter_map(|t| Row::deserialize(t).ok()).map(|r| link.adopt(r)).collect();
-                        link.rows = rows;
+                        (link.rows, link.more) = (rows, v["machines"][0]["more"].as_u64().unwrap_or(0));
                     }
                     Word::Said(v) => return (v["id"] != HOST).then_some((name, v)),
                 }
@@ -190,21 +201,27 @@ impl Home {
     }
 
     fn list(&self) -> Value {
-        let mut machines = vec![json!({"name": self.host, "state": Reach::Ok, "said": ""})];
-        machines.extend(self.links.iter().map(|l| json!({"name": l.name, "state": l.state, "said": l.said})));
-        json!({"event": "home", "host": self.host, "machines": machines, "threads": self.rows()})
+        let (mine, left_out) = latest(self.threads.iter().map(|t| t.row.clone()).collect());
+        let machine = |name: &str, state: Reach, said: &str, more: u64| {
+            let mut m = json!({"name": name, "state": state, "said": said});
+            if more > 0 { m["more"] = json!(more); }
+            m
+        };
+        let mut machines = vec![machine(&self.host, Reach::Ok, "", left_out)];
+        machines.extend(self.links.iter().map(|l| machine(&l.name, l.state, &l.said, l.more)));
+        json!({"event": "home", "host": self.host, "machines": machines, "threads": self.beside(mine)})
     }
 
-    pub fn rows(&self) -> Vec<Row> {
-        let mut rows: Vec<Row> = self.threads.iter().map(|t| t.row.clone()).collect();
+    /// This machine's rows with the others' after them.
+    fn beside(&self, mut rows: Vec<Row>) -> Vec<Row> {
         if self.only_here { return rows; }
-        for r in &mut rows { r.at = None; }
+        for r in &mut rows { (r.at, r.was) = (None, None); }
         for link in &self.links {
             // an agent running there from a pane here is one thread: this one, which can be spoken to
             let mine: HashSet<String> = rows.iter().filter(|r| r.live && r.machine == link.name).map(|r| link.id(&r.thread)).collect();
             rows.extend(link.rows.iter().filter(|r| !mine.contains(&r.thread)).map(|r| {
                 let unread = r.state == State::Idle && !self.kept_unread(&link.name, r).is_empty();
-                Row { at: None, state: if unread { State::Unread } else { r.state }, ..r.clone() }
+                Row { at: None, was: None, state: if unread { State::Unread } else { r.state }, ..r.clone() }
             }));
         }
         rows
@@ -226,7 +243,7 @@ impl Home {
     pub fn mark_read(&mut self, thread: &str) -> Option<Result<(), String>> {
         let file = crate::config_file("unread");
         if let Some((link, id)) = self.elsewhere(thread) {
-            let row = link.rows.iter().find(|r| r.thread == thread)?;
+            let row = link.rows.iter().find(|r| r.is(thread))?;
             let lines = self.kept_unread(&link.name, row);
             let sent = link.send(&json!({"id": HOST, "method": "read", "params": {"thread": id}}));
             if sent.is_ok() {
@@ -235,11 +252,29 @@ impl Home {
             }
             return Some(sent);
         }
-        let t = self.threads.iter_mut().find(|t| t.row.thread == thread)?;
+        let t = self.threads.iter_mut().find(|t| t.row.is(thread))?;
         alone::keep_read(&file, std::mem::take(&mut t.unread));
         if t.row.state == State::Unread { t.row.state = State::Idle; }
         Some(Ok(()))
     }
+}
+
+/// How many threads at rest a machine lists: the whole list goes over a phone's connection at each change.
+const AT_REST: usize = 100;
+
+/// The rows a phone is sent, the latest first as they come: every one that runs or wants something, all above
+/// it, and the latest at rest; and how many were left out.
+fn latest(rows: Vec<Row>) -> (Vec<Row>, u64) {
+    let above: HashMap<&str, &str> = rows.iter().filter_map(|r| Some((r.thread.as_str(), r.parent.as_deref()?))).collect();
+    let mut kept: HashSet<String> = HashSet::new();
+    for r in rows.iter().filter(|r| r.live || r.state != State::Idle || r.at.is_some()) {
+        let mut id = Some(r.thread.as_str());
+        while let Some(i) = id.filter(|i| kept.insert((*i).to_owned())) { id = above.get(i).copied(); }
+    }
+    let (all, mut rest) = (rows.len(), 0);
+    let rows: Vec<Row> = rows.into_iter().filter(|r| kept.contains(&r.thread) || { rest += 1; rest <= AT_REST }).collect();
+    let left_out = (all - rows.len()) as u64;
+    (rows, left_out)
 }
 
 /// Reads this machine's threads until nobody listens: their transcripts as they change, their panes every 2 s.
@@ -253,7 +288,7 @@ fn read(project: PathBuf, host: String, tx: Sender<Msg>) {
     }));
     thread::spawn(move || {
         let _listening = listening;
-        let mut seen = HashMap::new();
+        let mut seen = Seen::default();
         loop {
             let now = latest.lock().unwrap().clone();
             let Some((mut sources, conversations)) = now else {
@@ -294,8 +329,15 @@ fn closer(p: &mux::Pane, state: sub::State) -> (String, Option<String>) {
     }
 }
 
-/// Each thread's state as first seen: which, since when once it changed, and when it was first seen.
-type Seen = HashMap<String, (State, Option<i64>, i64)>;
+/// What only looking again and again tells.
+#[derive(Default)]
+struct Seen {
+    /// each thread's state: which, since when once it changed, and when the thread was first seen
+    states: HashMap<String, (State, Option<i64>, i64)>,
+    /// the first conversation each pane named, by the id its thread had until then: a later one (/clear,
+    /// /resume) is another thread. ponytail: known from this connection on; one cleared before it is not told apart
+    named: HashMap<String, String>,
+}
 
 /// A checkout's name as the phone shows it and sends it back: "" the main one.
 fn checkout_name(root: &str, path: &str) -> String {
@@ -304,6 +346,9 @@ fn checkout_name(root: &str, path: &str) -> String {
     let (base, name) = (name(root), name(path));
     name.strip_prefix(&base).and_then(|n| n.strip_prefix('.')).filter(|n| !n.is_empty()).unwrap_or(&name).to_owned()
 }
+
+/// A thread's id until its agent has named the conversation.
+fn unnamed(p: &mux::Pane) -> String { format!("pane:{}:{}", p.pid, p.id) }
 
 fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current: Option<&str>, now: i64, seen: &mut Seen,
     closer: impl Fn(&mux::Pane, sub::State) -> (String, Option<String>)) -> Vec<Thread> {
@@ -336,7 +381,7 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
         let (doing, asks) = was.map(|(p, s)| closer(p, s)).unwrap_or_default();
         let conv = if h.conv.id.is_empty() { &h.id } else { &h.conv.id };
         let thread = match pane {
-            Some(p) if conv.is_empty() => format!("pane:{}:{}", p.pid, p.id),
+            Some(p) if conv.is_empty() => unnamed(p),
             _ => format!("{}:{conv}", h.agent),
         };
         let folder = pane.filter(|p| !p.machine.is_empty()).map_or(h.cwd.as_str(), |p| p.folder());
@@ -356,30 +401,44 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
             asks, since: None, active: h.conv.active,
             koala, current: koala && current.is_some_and(|c| c == h.pane), live, helpers: 0,
             at: pane.filter(|_| machine.is_empty()).map(|p| format!("{}#{}", h.cwd, p.id)),
+            was: None,
         };
         found.push((Thread { row, pane: pane.cloned(), head: h, unread }, parent.to_owned()));
     }
     // One id, one thread: a conversation copied to another folder is the live one, else the last written to;
-    // two agents in the same one are told apart by their panes.
-    found.sort_by_key(|(t, _)| (!t.row.live, std::cmp::Reverse(t.row.active)));
+    // two agents in the same one are told apart by their panes, the older pane's the conversation's id
+    // whichever wrote last.
+    found.sort_by_cached_key(|(t, _)| match &t.pane {
+        Some(p) if t.row.live => (false, (p.id.len(), p.id.clone()), std::cmp::Reverse(0)),
+        _ => (true, Default::default(), std::cmp::Reverse(t.row.active)),
+    });
     let mut taken = HashSet::new();
     found.retain_mut(|(t, _)| {
         if taken.insert(t.row.thread.clone()) { return true; }
         let Some(p) = t.pane.as_ref().filter(|_| t.row.live) else { return false };
-        t.row.thread = format!("pane:{}:{}", p.pid, p.id);
+        t.row.thread = unnamed(p);
         taken.insert(t.row.thread.clone())
     });
     let ids: HashMap<String, String> = found.iter().filter(|(t, _)| !t.head.pane.is_empty()).map(|(t, _)| (t.head.pane.clone(), t.row.thread.clone())).collect();
     let mut helpers: HashMap<String, usize> = HashMap::new();
+    let panes: HashSet<String> = found.iter().filter_map(|(t, _)| t.pane.as_ref()).map(unnamed).collect();
+    seen.named.retain(|pane, _| panes.contains(pane));
     for (t, parent) in &mut found {
+        if let Some(pane) = t.pane.as_ref().map(unnamed).filter(|p| *p != t.row.thread) {
+            let first = seen.named.entry(pane.clone()).or_insert_with(|| t.row.thread.clone());
+            if *first == t.row.thread {
+                if let Some(state) = seen.states.remove(&pane) { seen.states.insert(t.row.thread.clone(), state); }
+                t.row.was = Some(pane);
+            }
+        }
         t.row.parent = ids.get(parent).cloned();
         if let Some(p) = &t.row.parent { *helpers.entry(p.clone()).or_default() += 1; }
-        let was = seen.entry(t.row.thread.clone()).or_insert((t.row.state, None, now));
+        let was = seen.states.entry(t.row.thread.clone()).or_insert((t.row.state, None, now));
         if was.0 != t.row.state { (was.0, was.1) = (t.row.state, Some(now)); }
         t.row.since = was.1;
         if t.row.active == 0 { t.row.active = was.2; }
     }
-    seen.retain(|id, _| taken.contains(id));
+    seen.states.retain(|id, _| taken.contains(id));
     let mut all: Vec<Thread> = found.into_iter().map(|(mut t, _)| {
         t.row.helpers = helpers.get(&t.row.thread).copied().unwrap_or(0);
         t
@@ -486,7 +545,7 @@ pub fn sample() -> Home {
     (home.host, home.watched, home.read) = ("MacBook".into(), true, true);
     home.threads = [lead, helper, koala, read, past].map(|row| Thread { row, ..Default::default() }).into();
     let mut link = Link::new("box".into());
-    (link.state, link.calls) = (Reach::Ok, "box".into());
+    (link.state, link.calls, link.more) = (Reach::Ok, "box".into(), 240);
     link.rows = vec![link.adopt(Row { machine: "box".into(), project: "garden".into(), agent: "codex".into(), model: "gpt-6-luna".into(),
         doing: "Checking the pump".into(), ..row("codex:c40d", "Water the beds", State::Working, 1796032600) })];
     let away = Link { state: Reach::Offline, said: "attic: No route to host".into(), ..Link::new("attic".into()) };
@@ -538,7 +597,7 @@ mod tests {
         let mut away = pane("%4", "/src/shop", "busy");
         (away.parent, away.machine, away.worktree, away.branch) = ("%2".into(), "box".into(), "/srv/shop.pay".into(), "pay".into());
         let s = sources(vec![pane("%1", "/src/shop", "done"), pane("%2", "/src/shop.cart", "busy"), helper, away, pane("%5", "/agent", "done")]);
-        let mut seen = Seen::new();
+        let mut seen = Seen::default();
         let all = vec![saved("c1", "/src/shop", 50), saved("c2", "/src/shop.cart", 60), saved("old", "/src/shop", 10),
             saved("c2", "/src/shop", 40), saved("c5", "/agent", 20), saved("k", "/agent", 5)];
         let rows = list(&s, all.clone(), 1000, &mut seen);
@@ -597,5 +656,76 @@ mod tests {
         let away = home.changed().unwrap();
         assert_eq!((away["threads"].as_array().unwrap().len(), away["machines"][1]["state"].as_str(), away["machines"][1]["said"].as_str()), (3, Some("offline"), Some("box: no route")));
         assert!(home.mark_read("@box/claude:c1").unwrap().is_err());
+    }
+
+    #[test]
+    fn an_id_changes_once_as_the_conversation_is_named_and_keeps_since() {
+        let mut p = pane("%1", "/src/shop", "busy");
+        p.agent_session.clear();
+        let (mut seen, mut home) = (Seen::default(), Home::new("/x".into()));
+        let mut look = |p: &Pane, saved: Vec<Conversation>, now| {
+            let s = sources(vec![p.clone()]);
+            threads(&s, s.heads(saved, 0), "MacBook", None, now, &mut seen, |_, _| Default::default())
+        };
+        assert_eq!(look(&p, vec![], 10)[0].row.thread, "pane:7:%1");
+        p.state = "asks".into();
+        assert_eq!(look(&p, vec![], 20)[0].row.since, Some(20));
+        p.agent_session = "c1".into();
+        let named = look(&p, vec![saved("c1", "/src/shop", 25)], 30);
+        assert_eq!((named[0].row.thread.as_str(), named[0].row.was.as_deref(), named[0].row.since), ("claude:c1", Some("pane:7:%1"), Some(20)));
+        home.threads = named;
+        assert!(home.mark_read("pane:7:%1").is_some() && home.mark_read("claude:c1").is_some());
+        // cleared in the same pane: another thread, never found by the first one's id
+        p.agent_session = "c2".into();
+        let cleared = look(&p, vec![saved("c1", "/src/shop", 25), saved("c2", "/src/shop", 35)], 40);
+        let now = cleared.iter().find(|t| t.row.thread == "claude:c2").unwrap();
+        assert!(now.row.live && now.row.was.is_none());
+        home.threads = cleared;
+        assert!(home.mark_read("pane:7:%1").is_none());
+    }
+
+    #[test]
+    fn two_agents_in_one_conversation_keep_their_ids_whoever_writes_last() {
+        let (a, mut b) = (pane("%9", "/src/shop", "busy"), pane("%10", "/src/shop", "busy"));
+        b.agent_session = a.agent_session.clone();
+        for panes in [vec![a.clone(), b.clone()], vec![b, a]] {
+            let s = sources(panes);
+            let heads = s.heads(vec![saved("c9", "/src/shop", 50)], 0);
+            for newest in 0..heads.len() {
+                let mut heads = heads.clone();
+                heads[newest].conv.active = 99;
+                let rows = threads(&s, heads, "MacBook", None, 100, &mut Seen::default(), |_, _| Default::default());
+                let id = |pane: &str| rows.iter().find(|t| t.row.live && t.head.pane == pane).map(|t| t.row.thread.clone());
+                assert_eq!((id("%9").as_deref(), id("%10").as_deref()), (Some("claude:c9"), Some("pane:7:%10")));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_history_is_a_short_list_that_says_what_it_left_out() {
+        let row = |n: usize| Row { thread: format!("claude:00000000-0000-4000-8000-{n:012}"), machine: "MacBook".into(), project: "shop".into(), branch: "main".into(),
+            agent: "claude".into(), model: "claude-opus-5-6".into(), title: format!("Fix the checkout's total, take {n}"), doing: "Fixed, and tested with three carts.".into(),
+            active: 1_796_000_000 - n as i64, ..Default::default() };
+        let mut rows: Vec<Row> = (0..2000).map(row).collect();
+        // an old one at work, its parent and the one above that at rest; an old one failed
+        (rows[1500].live, rows[1500].state, rows[1500].parent) = (true, State::Working, Some(rows[1600].thread.clone()));
+        rows[1600].parent = Some(rows[1700].thread.clone());
+        rows[1800].state = State::Failed;
+        let mut home = Home::new("/x".into());
+        (home.host, home.watched, home.read) = ("MacBook".into(), true, true);
+        home.threads = rows.iter().map(|r| Thread { row: r.clone(), ..Default::default() }).collect();
+        let whole = json!({"event": "home", "host": "MacBook", "machines": [{"name": "MacBook", "state": "ok", "said": ""}], "threads": rows}).to_string().len();
+        let told = home.changed().unwrap();
+        println!("a home line of 2000 conversations: {whole} bytes before, {} now", told.to_string().len());
+        let ids: Vec<_> = told["threads"].as_array().unwrap().iter().map(|t| t["thread"].as_str().unwrap()).collect();
+        assert_eq!((ids.len(), told["machines"][0]["more"].as_u64()), (104, Some(1896)));
+        assert!([0, 99, 1500, 1600, 1700, 1800].iter().all(|&n| ids.contains(&rows[n].thread.as_str())) && !ids.contains(&rows[100].thread.as_str()));
+        // what another machine left out is said as its own
+        let (send, _sent) = channel();
+        home.links = vec![Link::new("box".into())];
+        home.hear(News::There("box".into(), Word::Up(send, "fedora".into())));
+        assert!(home.changed().unwrap()["machines"][1].get("more").is_none());
+        home.hear(News::There("box".into(), Word::Said(json!({"event": "home", "machines": [{"name": "fedora", "more": 12}], "threads": []}))));
+        assert_eq!(home.changed().unwrap()["machines"][1]["more"], 12);
     }
 }
