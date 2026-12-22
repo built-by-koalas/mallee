@@ -791,12 +791,22 @@ fn watch_heads(root: &str, tx: &Sender<Msg>) {
     watch_histories(|| project_sources(root), |panes, all| tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_ok());
 }
 
+/// What tells that the histories are to be read again before their time: the agents here and their conversations, and of one
+/// whose conversation was not read yet what it does (it is written down as its first turn begins). And whether such a one is
+/// at work now, its file to come any moment.
+fn begun_since(panes: &[mux::Pane], roots: &HashSet<String>, known: &HashSet<String>) -> (Vec<(String, String, String)>, bool) {
+    let new = |p: &mux::Pane| p.machine.is_empty() && !p.conversation().is_empty() && !known.contains(p.conversation()) && roots.contains(p.folder());
+    let is = |p: &mux::Pane| (p.id.clone(), p.conversation().to_owned(), if new(p) { p.state.clone() } else { String::new() });
+    (panes.iter().map(is).collect(), panes.iter().any(|p| new(p) && p.state == "busy"))
+}
+
 /// Publish fast providers first, keeping each provider's last result while a read is pending.
 /// Take the caller's pane and project snapshot once per refresh. Returning false ends the watch.
 pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
     let (send, results) = std::sync::mpsc::channel();
     let mut pending = HashSet::new();
     let mut latest = BTreeMap::new();
+    let (mut looked, mut was, mut tries) = (Instant::now(), None, 0);
     loop {
         // (before the sources are read: a look meanwhile begins the next round)
         let looks = crate::attention::looks();
@@ -828,6 +838,16 @@ pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut pub
                 all.sort_by(|a, b| b.active.cmp(&a.active));
                 if !publish(&snapshot, all) { return; }
                 changed = false;
+            }
+            // a thread begun or ended, here or in the browser: its folder can be new too, so all of it is asked again
+            if looked.elapsed() >= Duration::from_secs(1) && crate::attention::on() && let Ok(panes) = mux::try_all_panes() {
+                looked = Instant::now();
+                let known = latest.values().flatten().map(|c| c.id.clone()).collect();
+                let (now, comes) = begun_since(&panes, &roots, &known);
+                let others = was.replace(now.clone()).is_some_and(|w| w != now);
+                // (one whose conversation is never listed is not read for ever)
+                tries = if others { 0 } else { tries + 1 };
+                if others || comes && tries <= 10 { break; }
             }
         }
     }
@@ -4195,6 +4215,21 @@ mod tests {
     fn a_question_from_another_machine_is_known_by_its_prompt() {
         let ask = |prompt: &str| InboxPreview { question: Some("Run ls?".into()), prompt: Some(prompt.into()), ..Default::default() }.detail(false).asks.unwrap();
         assert!(asks::same(&ask("p1"), &ask("p1")) && !asks::same(&ask("p1"), &ask("p2")));
+    }
+
+    #[test]
+    fn a_thread_just_begun_is_read_before_the_next_round() {
+        let pane = |id: &str, conv: &str, state: &str| mux::Pane { id: id.into(), conv: conv.into(), state: state.into(), cwd: "/shop".into(), ..Default::default() };
+        let (roots, known) = (HashSet::from(["/shop".to_owned()]), HashSet::from(["old".to_owned()]));
+        let look = |panes: &[mux::Pane]| begun_since(panes, &roots, &known);
+        // what a known one does is no news here
+        assert_eq!(look(&[pane("%1", "old", "busy")]), look(&[pane("%1", "old", "done")]));
+        assert_ne!(look(&[pane("%1", "old", "")]).0, look(&[pane("%1", "old", ""), pane("%2", "", "")]).0);
+        assert_ne!(look(&[pane("%2", "new", "")]).0, look(&[pane("%2", "new", "done")]).0);
+        assert!(look(&[pane("%2", "new", "busy")]).1 && !look(&[pane("%2", "new", "done")]).1);
+        // nor one of a folder that isn't read, or on another machine: it would never come
+        assert!(!look(&[mux::Pane { cwd: "/other".into(), ..pane("%3", "new", "busy") }]).1);
+        assert!(!look(&[mux::Pane { machine: "box".into(), ..pane("%3", "new", "busy") }]).1);
     }
 
     #[test]
