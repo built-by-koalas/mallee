@@ -2582,7 +2582,9 @@ impl App {
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     // the choice went: the next question has none yet, and is no changed one (one chosen in it meanwhile stays)
-                    if result.is_ok() && let Some((pane, asked)) = &self.sub_changed && *pane == key && self.sub_answer.get(pane).is_some_and(|(chosen, _)| chosen == asked) {
+                    // (sent as well where the same words stand there again: the card doesn't say that nothing went)
+                    let went = result.as_ref().map_or_else(|e| e.contains("asks it again"), |_| true);
+                    if went && let Some((pane, asked)) = &self.sub_changed && *pane == key && self.sub_answer.get(pane).is_some_and(|(chosen, _)| chosen == asked) {
                         self.sub_answer.remove(pane);
                     }
                     if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed = None; }
@@ -4625,8 +4627,8 @@ impl App {
             Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]
                 && let (Ok(asked), Ok(n)) = (asked.parse(), n.parse()) {
                 // only what was chosen in it goes, never the sub's own mark: a click that was meant for a choice can land
-                // here, as the card goes up and down with its agent's turns
-                if self.sub_answer.get(pane).is_none_or(|(chosen, _)| *chosen != asked) {
+                // here, as the card goes up and down with its agent's turns, or on a Send still drawn for the choice before
+                if self.sub_answer.get(pane) != Some(&(asked, n)) {
                     return self.session.note = CLICK_FIRST.into();
                 }
                 self.answer_sub(pane, asked, n)

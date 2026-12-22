@@ -1864,6 +1864,9 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         if !due.is_empty() { crate::subs::block(app, style, &std::mem::take(due), width, &mut crate::subs::Page { out, keys: &mut keys.borrow_mut() }); }
     };
     // started, and drawn once the steps they were started among are
+    // a question open in one: its card is drawn last, under the reply being written, and so stands still over the message
+    // box while the agent works. A card that climbs gets clicks meant for another row of it
+    let open = |s: &crate::sub::Sub| !s.compared && s.live.as_ref().is_some_and(|(_, t)| t.as_ref().is_some_and(|t| t.question.is_some()));
     let mut due: Vec<&crate::sub::Sub> = Vec::new();
     let last_at = turns.len();
     let handed_at = turns.iter().rposition(|t| t.kind == "switch");
@@ -1874,7 +1877,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             block(&mut due, &mut out);
             stepped.set(false);
         }
-        due.extend(subs.iter().filter(|s| s.at == at));
+        due.extend(subs.iter().filter(|s| s.at == at && !open(s)));
         // The live question card already shows this request. It isn't a permission prompt.
         if last_turn == Some(t as *const Turn) && t.status.is_empty() && matches!(t.kind.as_str(), "tool" | "did")
             && let Some(a) = &app.session.state.asks
@@ -2096,7 +2099,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         }
     }
     flush(&mut folded, &mut out);
-    due.extend(subs.iter().filter(|s| s.at == last_at));
+    due.extend(subs.iter().filter(|s| s.at == last_at && !open(s)));
     block(&mut due, &mut out);
     // the reply as the agent's screen shows it being written, until its transcript has it
     // the agent's screen echoes what was said to it over lines like its reply's: those are not the reply
@@ -2145,6 +2148,8 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         out.push(header(app, &app.session.agent, true, ""));
         out.push(Line::styled(SPINNING, Style::new().fg(Color::Blue)));
     }
+    due.extend(subs.iter().filter(|s| open(s)));
+    block(&mut due, &mut out);
     charge("end", &mut since);
     laid_done();
     costs.sort_by_key(|(_, d)| std::cmp::Reverse(*d));
