@@ -855,7 +855,7 @@ impl App {
     /// Neither the multiplexer nor another project's transcript index should block the keys.
     pub(super) fn refresh_sidebar(&mut self) {
         let open = self.left_at.is_some() || self.dash || self.on_inbox() || view::left_open(self, self.cols);
-        if self.sidebar.telling.as_ref().is_some_and(|j| j.is_finished()) { self.told(); }
+        if self.sidebar.telling.as_ref().is_some_and(|j| j.is_finished()) { self.focus_told(); }
         let state = &mut self.sidebar;
         if state.reading.as_ref().is_some_and(|j| j.is_finished()) && let Some(j) = state.reading.take()
             && let Ok((panes, focus)) = j.join()
