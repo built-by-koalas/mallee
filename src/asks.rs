@@ -400,6 +400,11 @@ fn an_approval_is_for_the_command_its_box_draws() {
     assert!(a.text.ends_with("\n$ ls build"), "told with the question: {}", a.text);
     let turned = codex("ls \u{202e}x");
     assert!(leave("codex", &turned) && turned.text.ends_with("$ ls \\u{202e}x"), "{}", turned.text);
+    let grok = on_screen("grok", "  ┃  ›  Tidy up\n  ┃  │ rm -rf build \u{202e}x\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n").unwrap();
+    assert!(crate::sub::permission(&grok) && leave("grok", &grok) && grok.text.contains("rm -rf build \\u{202e}x"), "{}", grok.text);
+    // a question of claude's own stays as its transcript has it
+    let own = on_screen("claude", "Allow which 👩\u{200d}💻 role?\n❯ 1. Admin\n  2. Guest\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n").unwrap();
+    assert!(leave("claude", &own) && own.text.contains('\u{200d}'), "{}", own.text);
     let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
     assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::unread("codex", &a));
 }
@@ -541,7 +546,8 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
         }
     }
     let mut a = mallee_driver::asks::by(agent, screen)?;
-    if leave(agent, &a) {
+    // claude's own questions are still compared with its transcript, and hold joined emoji: they stay as drawn
+    if mallee_driver::asks::approval(agent, &a) || agent != "claude" && crate::sub::permission(&a) {
         for said in std::iter::once(&mut a.text).chain(&mut a.options).chain(&mut a.notes) { *said = mallee_driver::asks::visible(said); }
     }
     Some(a)

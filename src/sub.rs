@@ -940,7 +940,8 @@ pub(crate) fn permission(a: &Asks) -> bool {
         let o = o.to_lowercase();
         o.starts_with("allow") || o.starts_with("always") || o.contains("don't ask again") || o.starts_with("reject") || o.contains("trust")
     });
-    asks_leave || leave_options
+    // grok's approval is told in words of its own, whatever its step is called
+    asks_leave || leave_options || t.starts_with("grok asks to")
 }
 
 /// Status in increasing order of urgency when a parent represents several agents.
