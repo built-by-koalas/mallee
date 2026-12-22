@@ -301,7 +301,7 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         t => json!({"pane": t["pane"], "pid": t["pid"], "agent": t["agent"], "conv": t["conv"], "machine": t["machine"]}),
     };
     Some(match method {
-        "open" | "read" | "review" => json!({"thread": p["thread"]}),
+        "open" | "read" | "review" | "plan" => json!({"thread": p["thread"]}),
         "home" | "places" => json!({}),
         "say" => json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true}),
         "interrupt" => json!({"thread": p["thread"], "target": target()}),
@@ -319,14 +319,17 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
 }
 
 /// All of a question but the agent's own cursor and ticks, which move while it is the same.
-const QUESTION: [&str; 19] = ["request", "prompt", "kind", "text", "options", "notes", "multi", "tabs", "tab", "custom", "write_in",
-    "asked_by", "machine", "cwd", "command", "whole", "once", "deny", "plan"];
+const QUESTION: [&str; 20] = ["request", "prompt", "kind", "text", "options", "notes", "multi", "tabs", "tab", "custom", "write_in",
+    "asked_by", "machine", "cwd", "command", "whole", "once", "deny", "plan", "plan_version"];
 
 /// Whether this answers what the window was shown last, and may from there. The child then holds it to what is asked now.
 fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
     let asked = &p["question"];
     if !shown.is_object() || QUESTION.iter().any(|&k| asked[k] != shown[k]) { return Err(refused("The question changed or closed. Nothing was sent.", "changed")); }
     if !shown["request"].is_string() { return Err(refused("This can only be answered in its own terminal. Nothing was sent.", "unsupported")); }
+    if shown["plan"] == true && !shown["plan_version"].is_string() {
+        return Err(refused("The plan this is about can't be shown here. Answer it in its own terminal. Nothing was sent.", "unsupported"));
+    }
     // what it lets run isn't known whole: a no is all it can be given
     let no = shown["deny"].is_u64() && p["n"] == json!([shown["deny"]]) && p.get("text").is_none();
     if shown["kind"] != "question" && shown["whole"] != true && !no {
@@ -948,6 +951,13 @@ mod tests {
         assert_eq!(code(&drawn, &drawn, 2).as_deref(), Some("unsupported"));
         let question = part(&[("kind", json!("question")), ("whole", Value::Null)]);
         assert_eq!(code(&question, &question, 1), None);
+        let plan = part(&[("kind", json!("question")), ("plan", json!(true)), ("plan_version", json!("v1"))]);
+        assert_eq!(code(&plan, &plan, 1), None);
+        let (mut other, mut unknown) = (plan.clone(), plan.clone());
+        other["plan_version"] = json!("v2");
+        assert_eq!(code(&other, &plan, 1).as_deref(), Some("changed"));
+        unknown["plan_version"] = Value::Null;
+        assert_eq!((code(&unknown, &unknown, 1).as_deref(), code(&unknown, &unknown, 2).as_deref()), (Some("unsupported"), Some("unsupported")));
 
         let sent = passed("answer", &json!({"thread": "claude:c1", "question": {"request": "r1", "more": 1}, "n": [1], "prompt": true})).unwrap();
         assert_eq!((sent["question"].as_object().unwrap().len(), &sent["n"], sent.get("text"), sent.get("prompt")), (QUESTION.len(), &json!([1]), None, None));
