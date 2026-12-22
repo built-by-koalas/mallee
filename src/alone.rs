@@ -530,7 +530,7 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
             }
         }
         let code = child.wait_with_output().ok().and_then(|o| o.status.code());
-        let stderr = stderr.join().unwrap_or_default();
+        let stderr = stderr.read();
         // a wake that came while it was open is not one to open it again for
         let _ = woken.try_recv();
         if !tell(&|m| ended(m, refused.as_deref(), code, &stderr, &host.at().to_string())) { return; }
@@ -541,16 +541,31 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
 }
 
 /// What it says on stderr read as it comes (unread, a pipe that fills stops it), its last 4 KiB kept.
-pub(crate) fn last_words(mut err: std::process::ChildStderr) -> std::thread::JoinHandle<String> {
+pub(crate) struct LastWords { kept: std::sync::Arc<std::sync::Mutex<Vec<u8>>>, ended: std::sync::mpsc::Receiver<()> }
+
+pub(crate) fn last_words(mut err: std::process::ChildStderr) -> LastWords {
     use std::io::Read;
+    let kept = std::sync::Arc::<std::sync::Mutex<Vec<u8>>>::default();
+    let (said, (ends, ended)) = (kept.clone(), std::sync::mpsc::channel());
     std::thread::spawn(move || {
-        let (mut kept, mut buf) = (Vec::new(), [0u8; 4096]);
+        let _ends = ends;
+        let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = err.read(&mut buf) {
+            let mut kept = said.lock().unwrap();
             kept.extend_from_slice(&buf[..n]);
-            kept.drain(..kept.len().saturating_sub(4096));
+            let over = kept.len().saturating_sub(4096);
+            kept.drain(..over);
         }
-        String::from_utf8_lossy(&kept).into_owned()
-    })
+    });
+    LastWords { kept, ended }
+}
+
+impl LastWords {
+    /// Of a program that exited. The ssh master it forked may hold its stderr for minutes: what was said by then is enough.
+    pub fn read(self) -> String {
+        let _ = self.ended.recv_timeout(std::time::Duration::from_secs(1));
+        String::from_utf8_lossy(&self.kept.lock().unwrap()).into_owned()
+    }
 }
 
 /// The first line of a machine's stream: its version, or why it is not one this mallee reads.
@@ -1485,5 +1500,15 @@ mod tests {
             assert_eq!(app_projects(cwd, vec![s(&a)], home, Vec::new), vec![s(&a)]);
         }
         assert_eq!(app_projects(&home, vec![s(&a), s(&home)], &link, Vec::new), vec![s(&home), s(&a)], "mallee was opened in it");
+    }
+
+    #[test]
+    fn a_stderr_left_open_by_a_program_that_runs_on_holds_nobody_up() {
+        let begun = std::time::Instant::now();
+        let mut child = std::process::Command::new("sh").args(["-c", "echo no route >&2; sleep 8 &"]).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let said = last_words(child.stderr.take().unwrap());
+        child.wait().unwrap();
+        assert_eq!(said.read(), "no route\n");
+        assert!(begun.elapsed() < std::time::Duration::from_secs(5), "{:?}", begun.elapsed());
     }
 }

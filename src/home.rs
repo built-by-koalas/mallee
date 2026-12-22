@@ -531,8 +531,7 @@ fn connect(name: &str, tell: &impl Fn(Word) -> bool, up: &mut bool) -> (Reach, S
         if !heard { let _ = child.kill(); break; }
     }
     let code = child.wait().ok().and_then(|s| s.code());
-    // ssh's own master may keep stderr open a while after it: what was said by then is enough
-    let stderr = if refused.is_some() { String::new() } else { stderr.join().unwrap_or_default() };
+    let stderr = if refused.is_some() { String::new() } else { stderr.read() };
     let why = alone::why_ended(refused.as_deref(), code, &stderr, &m.at().to_string());
     (if why == alone::OLDER { Reach::Old } else { Reach::Offline }, why)
 }
