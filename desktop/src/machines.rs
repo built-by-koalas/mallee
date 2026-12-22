@@ -259,7 +259,7 @@ fn work(w: &Worktree) -> String {
     changed.into_iter().chain(ahead).collect::<Vec<_>>().join(" · ")
 }
 
-fn tilde(path: &str) -> String {
+pub(crate) fn tilde(path: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     match path.strip_prefix(&home).filter(|rest| !home.is_empty() && rest.starts_with('/')) {
         Some(rest) => format!("~{rest}"),

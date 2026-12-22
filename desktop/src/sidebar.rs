@@ -11,7 +11,7 @@ use gpui::{
 use mallee::kept::{self, ListOptions, Place, Sort};
 
 mod menu;
-mod worktrees;
+pub(crate) mod worktrees;
 pub(crate) use menu::{Menu, OptionsMenu, Prompt};
 pub(crate) use worktrees::Worktrees;
 
@@ -665,7 +665,7 @@ impl Shell {
             list = list.child(row().pl(px(inset)).text_color(t.t3).child("No threads here yet"));
         }
         let words = match only.map(worktrees::new_thread_words) {
-            Some(Err(why)) => return list.child(row().pl(px(inset)).text_color(t.t3).child(why)),
+            Some(Err(why)) => return list.child(div().debug_selector(|| "no-new-thread".into()).pl(px(inset)).pr(px(9.)).py(px(5.)).text_color(t.t3).child(why)),
             Some(Ok(words)) => words,
             None => "New thread".into(),
         };

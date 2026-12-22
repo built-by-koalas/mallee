@@ -3,19 +3,29 @@
 use crate::compose::attach::{Attach, Attaching};
 use crate::compose::delivery::{self, Start};
 use crate::compose::input::{Field, Input};
+use crate::sidebar::worktrees::{Picker, Said};
 use crate::{Shell, Theme, icons::agent_icon, settings::prose};
 use gpui::{
-    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Task, Window, div,
+    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, Stateful, Task, Window, div,
     prelude::*, px, rgb,
 };
-use mallee::{accounts::{self, Account}, agents::AgentInfo};
-use std::{path::PathBuf, sync::Arc};
+use mallee::{
+    accounts::{self, Account},
+    agents::AgentInfo,
+    alone,
+    branch::WorktreeSpec,
+    places::Worktree,
+    worktrees::Entry,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(crate) mod welcome;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Menu {
-    Checkout,
     Agent,
     Model,
     Effort,
@@ -24,13 +34,22 @@ pub(crate) enum Menu {
 /// The agent runs in the page's `pane`.
 pub(crate) struct Started;
 
+/// Its worktrees were read: the window says which agents are in each.
+pub(crate) struct Trees;
+
 pub(crate) struct NewThread {
     pub koala: bool,
     /// Its project's folder; "" where there is none, and what is sent goes to koala, who needs none.
-    project: String,
-    /// The project's checkouts on this machine, path and branch, read in the background.
-    checkouts: Vec<(String, String)>,
+    pub project: String,
+    /// The project's worktrees on this computer, read in the background.
+    pub trees: Vec<Worktree>,
+    /// The same, those with agents first.
+    entries: Vec<Entry>,
     pub cwd: String,
+    /// The branch of a worktree to make for it when it is sent; its folder is `cwd` from then on.
+    tree: Option<String>,
+    /// The checkout chip's list, while it is open.
+    places: Option<Entity<Picker>>,
     /// Every agent mallee knows, read once by the shell; None until then.
     agents: Option<Arc<Vec<AgentInfo>>>,
     /// Who is signed in, for the first page.
@@ -50,10 +69,11 @@ pub(crate) struct NewThread {
     focus_on_open: bool,
     /// Opened because there was nothing else to show.
     offered: bool,
-    _read: Task<()>,
+    read: Task<()>,
 }
 
 impl EventEmitter<Started> for NewThread {}
+impl EventEmitter<Trees> for NewThread {}
 
 fn effort_label(e: &str) -> String {
     let mut c = e.chars();
@@ -70,23 +90,14 @@ impl NewThread {
         let (agent, model) = mallee::session::last_chosen().unwrap_or_else(|| ("claude".into(), String::new()));
         let mut draft = Input::default();
         draft.replace(None, words);
-        let project = root.to_owned();
-        let read = cx.background_spawn(async move {
-            if project.is_empty() { vec![] } else { mallee::session::project_checkouts(&project) }
-        });
-        let _read = cx.spawn(async move |this, cx| {
-            let checkouts = read.await;
-            this.update(cx, |v, cx| {
-                v.checkouts = checkouts;
-                cx.notify();
-            })
-            .ok();
-        });
-        Self {
+        let mut page = Self {
             koala,
             project: root.to_owned(),
-            checkouts: vec![],
+            trees: vec![],
+            entries: vec![],
             cwd: cwd.to_owned(),
+            tree: None,
+            places: None,
             agents: None,
             accounts: vec![],
             agent,
@@ -101,8 +112,89 @@ impl NewThread {
             notice: None,
             focus_on_open: true,
             offered: false,
-            _read,
+            read: Task::ready(()),
+        };
+        page.read_trees(cx);
+        page
+    }
+
+    fn read_trees(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.clone();
+        if project.is_empty() {
+            return;
         }
+        let read = cx.background_spawn(async move {
+            let mut trees = alone::worktree_names(&project);
+            match trees.as_mut_slice() {
+                // No repository: the folder itself.
+                [] => trees.push(Worktree { name: folder(&project), main: true, path: project, ..Default::default() }),
+                [only] => only.path = project,
+                _ => {}
+            }
+            trees
+        });
+        self.read = cx.spawn(async move |this, cx| {
+            let trees = read.await;
+            this.update(cx, |v, cx| {
+                v.trees = trees;
+                cx.emit(Trees);
+            })
+            .ok();
+        });
+    }
+
+    pub fn set_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        if let Some(places) = &self.places {
+            places.update(cx, |p, cx| p.set(entries.clone(), 0, cx));
+        }
+        self.entries = entries;
+        cx.notify();
+    }
+
+    /// The worktree it starts in, which may be in a folder below it.
+    fn here(&self) -> Option<&Entry> {
+        let around = self.entries.iter().filter(|e| Path::new(&self.cwd).starts_with(&e.key.path));
+        around.max_by_key(|e| e.key.path.len()).filter(|_| !self.cwd.contains("/.claude/worktrees/"))
+    }
+
+    /// The checkout chip's list: the worktrees here, found by typing, and a new one.
+    fn toggle_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.places.is_some() {
+            return self.close_places(window, cx);
+        }
+        // koala works in a home of its own.
+        if self.koala || self.starting.is_some() {
+            return;
+        }
+        self.menu = None;
+        let current = self.here().filter(|_| self.tree.is_none()).map(|e| e.key.clone());
+        let (root, entries) = (self.project.clone(), self.entries.clone());
+        let places = cx.new(|cx| {
+            let mut places = Picker::places(root, current, cx);
+            places.set(entries, 0, cx);
+            places
+        });
+        cx.subscribe_in(&places, window, |v, _, said: &Said, window, cx| {
+            match said {
+                Said::Pick(Some(key)) => (v.cwd, v.tree) = (key.path.clone(), None),
+                Said::Make(branch) => v.tree = Some(branch.clone()),
+                _ => {}
+            }
+            v.notice = None;
+            v.close_places(window, cx);
+        })
+        .detach();
+        let focus = places.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        self.places = Some(places);
+        self.read_trees(cx);
+        cx.notify();
+    }
+
+    fn close_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.places = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -149,7 +241,6 @@ impl NewThread {
     /// The options a menu lists, each as its value and its words.
     fn options(&self, menu: Menu) -> Vec<(String, String)> {
         match menu {
-            Menu::Checkout => self.checkouts.iter().map(|(p, b)| (p.clone(), branch_word(p, b))).collect(),
             Menu::Agent => {
                 let all = self.agents.iter().flat_map(|a| a.iter()).filter(|a| a.installed);
                 all.map(|a| (a.name.clone(), a.name.clone())).collect()
@@ -168,7 +259,6 @@ impl NewThread {
 
     pub fn choose(&mut self, menu: Menu, value: String, cx: &mut Context<Self>) {
         match menu {
-            Menu::Checkout => self.cwd = value,
             Menu::Agent => self.pick_agent(value),
             Menu::Model => self.model = value,
             Menu::Effort => self.effort = value,
@@ -195,7 +285,7 @@ impl NewThread {
             self.notice = Some("No agent is installed here yet. Install one, then send this.".into());
             return cx.notify();
         }
-        let start = Start {
+        let mut start = Start {
             cwd: PathBuf::from(&self.cwd),
             koala: (self.koala || self.project.is_empty()).then(|| PathBuf::from(&self.project)),
             agent: self.agent.clone(),
@@ -204,9 +294,31 @@ impl NewThread {
             words: self.draft.buf.clone().sent(),
         };
         let said = self.draft.buf.clone();
-        let task = cx.background_spawn(async move { delivery::start(start) });
+        let tree = self.tree.clone().map(|branch| WorktreeSpec { checkout: self.project.clone(), branch, ..Default::default() });
         self.starting = Some(cx.spawn(async move |this, cx| {
-            let (pane, result) = task.await;
+            if let Some(tree) = tree {
+                let made = cx.background_spawn(async move { alone::create_worktree(&tree) }).await;
+                if let Ok(path) = &made {
+                    start.cwd = path.into();
+                }
+                // Made once: should the agent not start, sending again starts it there.
+                let go = this.update(cx, |v, cx| {
+                    let go = made.is_ok();
+                    match made {
+                        Ok(path) => {
+                            (v.cwd, v.tree) = (path, None);
+                            v.read_trees(cx);
+                        }
+                        Err(why) => (v.notice, v.starting) = (Some(why), None),
+                    }
+                    cx.notify();
+                    go
+                });
+                if !go.unwrap_or(false) {
+                    return;
+                }
+            }
+            let (pane, result) = cx.background_spawn(async move { delivery::start(start) }).await;
             this.update(cx, |v, cx| {
                 match result {
                     Ok(()) => v.draft = Input::default(),
@@ -242,6 +354,10 @@ impl NewThread {
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // What the open list did not take is not the message's.
+        if self.places.is_some() {
+            return;
+        }
         if self.draft.marked.is_some() || self.attach_key(e, cx) {
             return cx.stop_propagation();
         }
@@ -262,9 +378,12 @@ impl NewThread {
         cx.stop_propagation();
     }
 
-    fn chip(&self, id: &'static str, menu: Menu, cx: &Context<Self>) -> Stateful<Div> {
+    fn menu_chip(&self, id: &'static str, menu: Menu, cx: &Context<Self>) -> Stateful<Div> {
+        self.chip(id, self.menu == Some(menu), cx).on_click(cx.listener(move |this, _, _, cx| this.toggle(menu, cx)))
+    }
+
+    fn chip(&self, id: &'static str, on: bool, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.global::<Theme>();
-        let on = self.menu == Some(menu);
         let hover = t.hov;
         div()
             .id(id)
@@ -281,18 +400,20 @@ impl NewThread {
             .cursor_pointer()
             .when(on, |c| c.bg(t.sel).text_color(t.t1))
             .when(!on, |c| c.hover(move |s| s.bg(hover)))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(menu, cx)))
     }
 
     fn bar(&self, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let name = std::path::Path::new(&self.project).file_name().map_or(String::new(), |n| n.to_string_lossy().into());
-        let branch = self.checkouts.iter().find(|(p, _)| *p == self.cwd).map(|(p, b)| branch_word(p, b));
+        // A branch that is not there yet says so.
+        let branch = match &self.tree {
+            Some(branch) => Some(format!("{branch} (new)")),
+            None => self.here().map(|e| if e.branch.is_empty() { e.name.clone() } else { e.branch.clone() }),
+        };
         let updown = || icon!("updown", t.t3).size(px(11.));
         let checkout = div()
             .flex()
             .gap(px(4.))
-            .child(name)
+            .child(folder(&self.project))
             .when_some(branch.filter(|_| !self.koala), |d, b| d.child(div().text_color(t.t3).child("/")).child(b));
         let ready = !self.blank();
         div()
@@ -320,20 +441,21 @@ impl NewThread {
                 )
             })
             .when(!self.project.is_empty(), |bar| bar.child(
-                self.chip("chip-checkout", Menu::Checkout, cx)
+                self.chip("chip-checkout", self.places.is_some(), cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_places(window, cx)))
                     .child(icon!("folder", t.t2).size(px(13.)))
                     .child(checkout)
                     .when(!self.koala, |c| c.child(updown())),
             ))
             .child(div().flex_1())
             .child(
-                self.chip("chip-agent", Menu::Agent, cx)
+                self.menu_chip("chip-agent", Menu::Agent, cx)
                     .child(agent_icon(&self.agent, 14., t))
                     .child(self.agent.clone())
                     .child(updown()),
             )
-            .child(self.chip("chip-model", Menu::Model, cx).child(model_label(&self.model)).child(updown()))
-            .child(self.chip("chip-effort", Menu::Effort, cx).child(effort_label(&self.effort)).child(updown()))
+            .child(self.menu_chip("chip-model", Menu::Model, cx).child(model_label(&self.model)).child(updown()))
+            .child(self.menu_chip("chip-effort", Menu::Effort, cx).child(effort_label(&self.effort)).child(updown()))
             .child(
                 div()
                     .flex()
@@ -365,7 +487,6 @@ impl NewThread {
     fn menu(&self, menu: Menu, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let (title, current) = match menu {
-            Menu::Checkout => ("Checkout", &self.cwd),
             Menu::Agent => ("Agent", &self.agent),
             Menu::Model => ("Model", &self.model),
             Menu::Effort => ("Effort", &self.effort),
@@ -375,6 +496,7 @@ impl NewThread {
             .debug_selector(|| "new-menu".into())
             .absolute()
             .bottom(px(44.))
+            .right(px(10.))
             .w(px(300.))
             .p(px(6.))
             .rounded(px(12.))
@@ -385,7 +507,6 @@ impl NewThread {
             .text_size(px(13.5))
             .text_color(t.t1)
             .child(div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.t3).child(title));
-        let pop = if menu == Menu::Checkout { pop.left(px(14.)) } else { pop.right(px(10.)) };
         if options.is_empty() {
             let why = match menu {
                 Menu::Agent if self.agents.is_none() => "Looking for agents…",
@@ -416,21 +537,15 @@ impl NewThread {
                 .when(on, |r| r.bg(t.sel))
                 .when(!on, |r| r.hover(move |s| s.bg(hover)))
                 .when(menu == Menu::Agent, |r| r.child(agent_icon(&value, 14., t)))
-                .when(menu == Menu::Checkout, |r| r.child(icon!("branch", t.t2).size(px(15.))))
                 .child(div().flex_1().min_w_0().truncate().child(words))
-                .when(menu == Menu::Checkout, |r| r.child(div().text_size(px(12.)).text_color(t.t3).child(mallee::places::this_host())))
                 .when(on, |r| r.child(div().text_size(px(12.)).text_color(t.t2).child("✓")))
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(menu, pick.clone(), cx)))
         }))
     }
 }
 
-/// A checkout's branch, or its folder's name when it has none.
-fn branch_word(path: &str, branch: &str) -> String {
-    if !branch.is_empty() {
-        return branch.into();
-    }
-    std::path::Path::new(path).file_name().map_or(path.into(), |n| n.to_string_lossy().into())
+fn folder(path: &str) -> String {
+    Path::new(path).file_name().map_or(String::new(), |n| n.to_string_lossy().into())
 }
 
 impl Field for NewThread {
@@ -522,7 +637,10 @@ impl Render for NewThread {
                         .text_size(px(14.))
                         .text_color(t.t2)
                         .child(agent_icon(&self.agent, 18., &t))
-                        .child(format!("Starting {}…", self.agent)),
+                        .child(match &self.tree {
+                            Some(branch) => format!("Making a worktree for {branch}…"),
+                            None => format!("Starting {}…", self.agent),
+                        }),
                 )
             })
             .when_some(self.notice.clone(), |d, why| {
@@ -553,7 +671,17 @@ impl Render for NewThread {
             .children(welcome)
             .child(page)
             .child(self.bar(cx))
-            .children(self.menu.map(|m| self.menu(m, cx)));
+            .children(self.menu.map(|m| self.menu(m, cx)))
+            // Over what takes the next click away from the page.
+            .children(self.places.clone().map(|places| {
+                let list = div().absolute().left(px(14.)).bottom(px(44.)).max_h(window.viewport_size().height - px(100.));
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|v, _, window, cx| v.close_places(window, cx)))
+                    .child(list.flex().flex_col().child(places))
+            }));
         self.bind_field(root, cx)
     }
 }
@@ -575,7 +703,7 @@ impl Shell {
         self.leave_new_thread(cx);
         let kept = self.kept_new.iter().position(|page| {
             let page = page.read(cx);
-            words.is_empty() && page.koala == koala && page.project == root && only.as_ref().is_none_or(|at| *at == page.cwd)
+            words.is_empty() && page.koala == koala && page.project == root && only.as_ref().is_none_or(|at| *at == page.cwd && page.tree.is_none())
         });
         let view = kept.map(|i| self.kept_new.remove(i)).unwrap_or_else(|| {
             let view = cx.new(|cx| NewThread::new(koala, &root, &cwd, words, cx));
@@ -587,9 +715,10 @@ impl Shell {
                 }
             })
             .detach();
+            cx.subscribe(&view, |shell, _, _: &Trees, cx| shell.place_new(cx)).detach();
             view
         });
-        view.update(cx, |v, _| v.focus_on_open = true);
+        view.update(cx, |v, _| (v.focus_on_open, v.places) = (true, None));
         if let Some(agents) = self.agents.clone() {
             let accounts = self.accounts.clone();
             view.update(cx, |v, cx| v.set_agents(agents, accounts, cx));
@@ -598,6 +727,7 @@ impl Shell {
             self.read_agents(cx);
         }
         self.new_thread = Some(view);
+        self.place_new(cx);
         self.selected = None;
         cx.notify();
     }
@@ -685,6 +815,11 @@ impl Shell {
             let Some((project, key)) = found else { return true };
             let (draft, notice) = page.update(cx, |v, _| (std::mem::take(&mut v.draft), v.notice.take()));
             self.project = project;
+            // Picked elsewhere than the worktree the list is narrowed to: it would open and not be listed.
+            let (koala, cwd) = page.read_with(cx, |v, _| (v.koala, v.cwd.clone()));
+            if !koala && self.worktree_filter().is_some_and(|k| !k.machine.is_empty() || !Path::new(&cwd).starts_with(&k.path)) {
+                self.show_worktree(None, cx);
+            }
             let machines = self.machines.take();
             self.select(key, cx);
             (self.in_notes, self.machines, self.page) = (in_notes, machines, over);
@@ -788,7 +923,7 @@ impl Shell {
                 view.update(cx, |v, cx| v.choose(Menu::Effort, "high".into(), cx));
                 match step.as_str() {
                     "picker" => view.update(cx, |v, cx| v.toggle(Menu::Agent, cx)),
-                    "checkout" => view.update(cx, |v, cx| v.toggle(Menu::Checkout, cx)),
+                    "checkout" => drop(window.update(cx, |_, w, cx| view.update(cx, |v, cx| v.toggle_places(w, cx)))),
                     "attach" => {
                         for k in ["space", "@", "m"] {
                             key(cx, k);

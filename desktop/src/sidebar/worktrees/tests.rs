@@ -198,6 +198,25 @@ fn a_click_or_a_menu_is_for_the_worktree_that_was_drawn_and_nothing_acts_out_of_
 }
 
 #[test]
+fn new_threads_picker_has_no_all_and_finds_one_of_seventy() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let all: Vec<_> = (0..70).map(|i| entry(&format!("w-{i:02}"), "", usize::from(i < 2))).collect();
+    let (picker, cx) = app.add_window_view(|_, cx| Picker::places("/dev/null/app".into(), Some(all[60].key.clone()), cx));
+    picker.update(cx, |p, cx| p.set(all.clone(), 0, cx));
+    picker.update(cx, |p, _| {
+        let lines = p.lines();
+        assert_eq!((lines[0], lines.len(), lines[70]), (Line::Tree(0), 71, Line::New));
+        assert_eq!(p.at, 60, "the one it is in, not behind \"more\"");
+        p.current = None;
+        p.all = false;
+        assert_eq!(p.lines(), [Line::Tree(0), Line::Tree(1), Line::Tree(2), Line::Tree(3), Line::More(66), Line::New]);
+        p.typed.replace(None, "w-69-branch");
+        assert_eq!(p.lines(), [Line::Tree(69), Line::New]);
+    });
+}
+
+#[test]
 fn a_waiting_agent_is_among_those_a_row_shows() {
     let mut e = entry("arusha", "", 4);
     e.agents.push(("agy".into(), State::Waiting));
@@ -453,6 +472,7 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     press(cx, "enter");
     assert_eq!(rows(cx), [row("Relay API", None)]);
     assert!(shows(cx, "5 in other worktrees") && !shows(cx, "New thread in moshi") && !shows(cx, "New thread"));
+    assert!(shows(cx, "no-new-thread"));
     // Each project has its own filter; the other's list is whole.
     click(cx, "wazo");
     assert!(!shows(cx, "worktree-chip"));

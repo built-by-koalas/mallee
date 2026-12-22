@@ -1,12 +1,12 @@
 //! The worktree filter: the picker over a project's worktrees on every machine, the chip that says which one the
-//! list shows, and that worktree's threads. Kept for this window only; `mallee::worktrees` works out what is where.
+//! list shows, and that worktree's threads. New thread's checkout chip opens the same picker over those here. Kept for this window only; `mallee::worktrees` works out what is where.
 use super::{Listed, button, disclosure, meta, menu, row};
 use crate::{
     Project, Shell, Theme,
     catalog::{State, Thread},
     compose::input::{Field, Input},
     icons::{agent_icon, state_glyph},
-    machines::At,
+    machines::{At, tilde},
 };
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Pixels, Role, ScrollHandle,
@@ -14,6 +14,7 @@ use gpui::{
 };
 use mallee::{
     alone,
+    branch::{self, NewWorktreeContext},
     impact::Preview,
     places::{Machine, host_label},
     removal,
@@ -141,8 +142,19 @@ impl Shell {
         self.project().and_then(|p| self.places(p)).map(Places::entries).unwrap_or_default()
     }
 
+    /// The worktrees New thread can start in, those with agents first.
+    pub(crate) fn place_new(&self, cx: &mut Context<Self>) {
+        let (Some(data), Some(page)) = (&self.data, &self.new_thread) else { return };
+        page.update(cx, |v, cx| {
+            let Some(i) = data.projects.iter().position(|p| p.root == v.project) else { return };
+            let here = [Machine { worktrees: v.trees.clone(), ..Default::default() }];
+            v.set_entries(worktrees::entries(&here, &agents(&data.koala, &data.projects[i].threads, i, &here)), cx);
+        });
+    }
+
     /// The agents placed again, after each reading of the threads or the worktrees.
     pub(crate) fn place_agents(&mut self, cx: &mut Context<Self>) {
+        self.place_new(cx);
         let Some(data) = &self.data else { return };
         for (i, p) in data.projects.iter().enumerate() {
             if let Some(at) = self.worktrees.projects.get_mut(&p.root) {
@@ -277,7 +289,7 @@ impl Shell {
                     self.focus_filter(window, cx);
                 }
             }
-            Said::New => self.open_machines(At::New, cx),
+            Said::New | Said::Make(_) => self.open_machines(At::New, cx),
             Said::Stack(path) => self.open_machines(At::Stack(path.clone()), cx),
         }
     }
@@ -455,12 +467,14 @@ impl Shell {
 }
 
 /// What the picker asks of the window. All but `Changed` close it.
-enum Said {
+pub(crate) enum Said {
     Pick(Option<Key>),
     /// Narrow to it and open its first thread.
     Open(Key),
     Stack(String),
     New,
+    /// A worktree on this branch, once New thread is sent.
+    Make(String),
     /// A worktree was renamed or deleted.
     Changed,
     Dismiss,
@@ -506,11 +520,20 @@ impl Deleting {
     }
 }
 
-struct Picker {
+/// The branch of a worktree New thread makes, and where that would be, once git said.
+struct Naming {
+    branch: Input,
+    context: Option<Result<NewWorktreeContext, String>>,
+}
+
+pub(crate) struct Picker {
     root: String,
+    /// New thread's: it picks where to start, or names a new worktree, and does nothing else to them.
+    placing: bool,
+    naming: Option<Naming>,
     current: Option<Key>,
     typed: Input,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     entries: Vec<Entry>,
     live: usize,
     /// The one picked, in `lines`.
@@ -539,6 +562,8 @@ impl Picker {
     fn new(root: String, current: Option<Key>, cx: &mut Context<Self>) -> Self {
         Self {
             root,
+            placing: false,
+            naming: None,
             current,
             typed: Input::default(),
             focus: cx.focus_handle(),
@@ -555,6 +580,15 @@ impl Picker {
         }
     }
 
+    pub fn places(root: String, current: Option<Key>, cx: &mut Context<Self>) -> Self {
+        Self { placing: true, ..Self::new(root, current, cx) }
+    }
+
+    #[cfg(test)]
+    pub fn ready(&self) -> bool {
+        self.naming.as_ref().is_some_and(|n| n.context.is_some())
+    }
+
     fn query(&self) -> &str {
         self.typed.buf.text.trim()
     }
@@ -567,7 +601,7 @@ impl Picker {
         // "1 more" would take the row of the one it hides.
         let cut = if typed || self.all || quiet.len() <= QUIET + 1 { quiet.len() } else { QUIET };
         let more = quiet.len() - cut;
-        (!typed)
+        (!typed && !self.placing)
             .then_some(Line::All)
             .into_iter()
             .chain(busy.into_iter().chain(quiet.into_iter().take(cut)).map(Line::Tree))
@@ -590,7 +624,7 @@ impl Picker {
         lines.iter().position(current).or_else(|| lines.iter().position(|l| matches!(l, Line::Tree(_)))).unwrap_or(0)
     }
 
-    fn set(&mut self, entries: Vec<Entry>, live: usize, cx: &mut Context<Self>) {
+    pub fn set(&mut self, entries: Vec<Entry>, live: usize, cx: &mut Context<Self>) {
         let was = self.lines().get(self.at).copied();
         let key = self.tree(was.as_ref()).map(|e| e.key.clone());
         (self.entries, self.live) = (entries, live);
@@ -629,7 +663,7 @@ impl Picker {
         if let Some(d) = &self.deleting {
             let delete = d.ready() && d.buttons[0].is_focused(window);
             window.focus(&d.buttons[usize::from(delete)], cx);
-        } else if self.menu.is_none() && self.renaming.is_none() {
+        } else if self.menu.is_none() && self.renaming.is_none() && self.naming.is_none() {
             self.pick(by, cx);
         }
     }
@@ -649,12 +683,44 @@ impl Picker {
                 (self.all, self.moved) = (true, true);
                 cx.notify();
             }
+            Line::New if self.placing => {
+                let mut branch = Input::default();
+                branch.replace(None, self.query());
+                self.naming = Some(Naming { branch, context: None });
+                let root = self.root.clone();
+                self.work(cx, move || branch::new_worktree_context(Path::new(&root)), |p, context, _| {
+                    if let Some(naming) = &mut p.naming {
+                        naming.context = Some(context);
+                    }
+                });
+                cx.notify();
+            }
             Line::New => cx.emit(Said::New),
         }
     }
 
+    /// The worktree to make, or the one that has the branch already.
+    fn make(&mut self, cx: &mut Context<Self>) {
+        let Some(naming) = &self.naming else { return };
+        let typed = naming.branch.buf.text.trim();
+        let branch = match &naming.context {
+            _ if typed.is_empty() => return self.note = Some("Enter a branch name".into()),
+            None => return,
+            Some(Err(_)) => return,
+            // What it lets through, making it refuses when it is sent, and the words stay.
+            Some(Ok(_)) if branch::validate(typed).is_err() => {
+                return self.note = Some(format!("“{typed}” cannot be a branch: no spaces, and no - first"));
+            }
+            Some(Ok(context)) => context.names.worktree(typed),
+        };
+        cx.emit(match self.entries.iter().find(|e| e.branch == branch) {
+            Some(there) => Said::Pick(Some(there.key.clone())),
+            None => Said::Make(typed.into()),
+        });
+    }
+
     fn open_menu(&mut self, key: &Key, cx: &mut Context<Self>) {
-        let Some(at) = self.find(Line::All, Some(key)) else { return };
+        let Some(at) = self.find(Line::All, Some(key)).filter(|_| !self.placing) else { return };
         (self.at, self.moved) = (at, true);
         self.menu = self.tree(self.lines().get(at)).cloned();
         cx.notify();
@@ -763,6 +829,17 @@ impl Picker {
             }
             self.deleting = None;
             window.focus(&self.focus, cx);
+        } else if self.naming.is_some() {
+            match key {
+                "escape" if plain => (self.naming, self.note) = (None, None),
+                "enter" if plain => {
+                    if !e.is_held {
+                        self.make(cx);
+                    }
+                }
+                _ if self.input_mut().edit(e, cx) => self.edited(window, cx),
+                _ => return,
+            }
         } else if self.renaming.is_some() {
             match key {
                 "escape" if plain => (self.renaming, self.note) = (None, None),
@@ -868,7 +945,7 @@ impl Picker {
                         cx.stop_propagation();
                         p.open_menu(&key, cx);
                     }))
-                    .when(on, |r| r.child(self.more(e, cx)))
+                    .when(on && !self.placing, |r| r.child(self.more(e, cx)))
             }
             None => {
                 let color = if matches!(line, Line::More(_)) { t.t2 } else { t.t1 };
@@ -1038,9 +1115,15 @@ fn rule(t: &Theme) -> Div {
 
 impl Field for Picker {
     fn input(&self) -> &Input {
+        if let Some(naming) = &self.naming {
+            return &naming.branch;
+        }
         self.renaming.as_ref().map_or(&self.typed, |(_, name)| name)
     }
     fn input_mut(&mut self) -> &mut Input {
+        if let Some(naming) = &mut self.naming {
+            return &mut naming.branch;
+        }
         self.renaming.as_mut().map_or(&mut self.typed, |(_, name)| name)
     }
     fn field_focus(&self) -> &FocusHandle {
@@ -1051,7 +1134,7 @@ impl Field for Picker {
         self.menu.is_none() && self.deleting.is_none()
     }
     fn revision(&self) -> u64 {
-        self.renaming.is_some().into()
+        (self.renaming.is_some() || self.naming.is_some()).into()
     }
     fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = &mut self.input_mut().buf.text;
@@ -1059,7 +1142,7 @@ impl Field for Picker {
             *text = text.replace(['\n', '\r', '\t'], " ");
         }
         self.note = None;
-        if self.renaming.is_none() {
+        if self.renaming.is_none() && self.naming.is_none() {
             self.moved = false;
             self.at = self.home();
             self.scroll.scroll_to_item(self.at);
@@ -1072,8 +1155,11 @@ impl Field for Picker {
 impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.global::<Theme>();
-        let hint = if self.renaming.is_some() { "Its folder's name" } else { "Find a worktree or branch…" };
-        let icon = if self.renaming.is_some() { icon!("pencil", t.t2) } else { icon!("search", t.t2) };
+        let (hint, icon) = match (&self.renaming, &self.naming) {
+            (Some(_), _) => ("Its folder's name", icon!("pencil", t.t2)),
+            (_, Some(_)) => ("Its branch, like fix-login", icon!("branch", t.t2)),
+            _ => ("Find a worktree or branch…", icon!("search", t.t2)),
+        };
         let field = self.bind_field(self.field(hint.into(), 18., t, cx).whitespace_nowrap().overflow_hidden(), cx);
         let field = field.id("worktree-find").debug_selector(|| "worktree-find".into()).role(Role::TextInput).aria_label(hint);
         let top = div().flex().flex_none().items_center().h(px(30.)).px(px(10.)).gap(px(9.)).child(icon.size(px(13.)));
@@ -1084,6 +1170,24 @@ impl Render for Picker {
                 vec![
                     top.child(field.flex_1().min_w_0().aria_value(self.input().buf.text.clone())).into_any_element(),
                     div().px(px(10.)).py(px(4.)).text_size(px(11.5)).text_color(t.t3).child(words).into_any_element(),
+                ]
+            }
+            _ if let Some(naming) = &self.naming => {
+                let words = div().px(px(10.)).py(px(4.)).text_size(px(11.5)).text_color(t.t3);
+                let place = match &naming.context {
+                    None => div().child("Reading branches…"),
+                    Some(Err(why)) => div().text_color(t.wait).child(why.clone()),
+                    Some(Ok(at)) => {
+                        let typed = naming.branch.buf.text.trim();
+                        let folder = tilde(&branch::destination_path(&at.root, typed, at.names.place.as_deref()));
+                        let branch = at.names.worktree(typed);
+                        let new = if at.names.exists(typed) { branch } else { format!("{branch} from {}", at.from[0]) };
+                        div().children((!typed.is_empty()).then(|| div().child(format!("{new} · {folder}"))))
+                    }
+                };
+                vec![
+                    top.child(field.flex_1().min_w_0().aria_value(self.input().buf.text.clone())).into_any_element(),
+                    words.child(place).child("⏎ use it, made when you send · Esc back").into_any_element(),
                 ]
             }
             _ => {
@@ -1125,13 +1229,13 @@ impl Render for Picker {
     }
 }
 
-/// Under a narrowed list: a thread started in that worktree, or that one cannot be from here.
-pub(super) fn new_thread_words(filter: &Filter) -> Result<String, &'static str> {
+/// Under a narrowed list: a thread started in that worktree, or how work on another machine is started instead.
+pub(super) fn new_thread_words(filter: &Filter) -> Result<String, String> {
     if filter.key.machine.is_empty() {
         Ok(format!("New thread in {}", filter.name))
     } else {
-        // ponytail: New thread starts agents on this machine only; offer it once the composer can start one there.
-        Err("No new thread from here yet")
+        // ponytail: New thread starts agents on this machine only; what is missing is in the note plan/remote-threads.
+        Err(format!("New threads start on {}. Ask an agent to start a sub on {}.", host_label(""), filter.key.machine))
     }
 }
 
