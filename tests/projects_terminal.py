@@ -853,7 +853,10 @@ def split_inbox(root: Path, confirm=False):
         t.keys("Up")
         t.expect(f"{first} quick")
         assert not (repo / second).exists()
-        t.keys("Down", "2")
+        t.keys("Down")
+        # a digit counts only for the question that is drawn
+        t.expect(f"{second} full")
+        t.keys("2")
         t.expect("F4 Confirm choice 2")
         t.keys("F4")
     t.expect(f"{first} quick")
