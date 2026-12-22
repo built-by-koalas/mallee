@@ -653,9 +653,12 @@ def stop_part(home, repo, phone):
     state = phone.ask("state")["result"]
     assert state["busy"] and not state["stopping"] and not state["interrupted"] and keys() == b"1\x03", (state, keys())
     (home / "deaf").unlink()
+    before = len(phone.events)
     assert phone.ask("interrupt", **here).get("result") is True, phone.events[-1]
     phone.state(lambda r: r["interrupted"] and not r["busy"] and not r["stopping"])
-    phone.until(lambda r: r.get("turn", {}).get("kind") == "tool" and r["turn"].get("status") == "interrupted")
+    # its step can be told before its state
+    stopped = lambda r: r.get("turn", {}).get("kind") == "tool" and r["turn"].get("status") == "interrupted"
+    any(map(stopped, phone.events[before:])) or phone.until(stopped)
     assert keys() == b"1\x03\x03", keys()
     phone.home(lambda h: mine(h)["state"] == "idle")
     assert "stopped already" in phone.ask("interrupt", **here).get("error", ""), phone.events[-1]
