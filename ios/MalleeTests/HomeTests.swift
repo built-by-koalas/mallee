@@ -723,7 +723,7 @@ private let homeFixture = URL(filePath: #filePath).deletingLastPathComponent().a
     #expect(KoalaMark.Strip.pick(size: 18, motion: .still) == .smallIdle)
     #expect(KoalaMark.Strip.pick(size: 34, motion: .still) == .smallIdle)
     #expect(KoalaMark.Strip.pick(size: 47, motion: .think) == .smallThink)
-    #expect(KoalaMark.Strip.pick(size: 48, motion: .idle) == .idle)
+    #expect(KoalaMark.Strip.pick(size: 48, motion: .idle) == .smallIdle)
     #expect(KoalaMark.Strip.pick(size: 54, motion: .think) == .think)
     #expect(KoalaMark.Strip.pick(size: 64, motion: .still) == .idle)
     #expect(KoalaMark.Strip.pick(size: 80, motion: .idle) == .idle)

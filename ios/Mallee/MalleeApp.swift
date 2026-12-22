@@ -23,7 +23,7 @@ struct KoalaMark: View {
         case smallThink = "small-think"
 
         static func pick(size: CGFloat, motion: Motion) -> Strip {
-            let small = size < 48
+            let small = size <= 48
             switch motion {
             case .still, .idle: return small ? .smallIdle : .idle
             case .think: return small ? .smallThink : .think

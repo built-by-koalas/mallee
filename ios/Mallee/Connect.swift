@@ -141,13 +141,13 @@ struct ConnectView: View {
     }
 
     private enum LaunchMark {
-        static let markSize: CGFloat = 129
+        static let markSize: CGFloat = 118
         static let tileSize: CGFloat = 168
         static let tileRadius: CGFloat = 40
-        static let largeMarkSize: CGFloat = 92
+        static let largeMarkSize: CGFloat = 84
         static let largeTileSize: CGFloat = 120
         static let largeTileRadius: CGFloat = 28
-        static let tileColor = Color(red: 0x15 / 255, green: 0x1b / 255, blue: 0x18 / 255)
+        static let tileColor = Color(red: 0x13 / 255, green: 0x19 / 255, blue: 0x16 / 255)
     }
 
     private func welcome(_ height: CGFloat) -> some View {
