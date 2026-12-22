@@ -280,7 +280,7 @@ impl ThreadView {
 
     /// The draft as its message, sent now or queued: what is attached, and the plan line it comments on, with it.
     fn take_draft(&mut self) -> String {
-        let draft = std::mem::take(&mut self.compose.draft).buf;
+        let draft = std::mem::take(&mut std::mem::take(&mut self.compose.draft).buf);
         let target = if draft.text.trim_start().starts_with('/') { None } else { self.plan.comment_target() };
         let words = draft.sent();
         let Some((file, line)) = target else { return words };

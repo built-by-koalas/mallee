@@ -11,6 +11,14 @@ use gpui::{
 use mallee::relay::ui::Zeroizing;
 use std::sync::mpsc;
 
+/// Runs `job` on a thread of its own: it may wait for ssh, or for the person to type, which would hold up the
+/// background pool.
+pub(crate) fn blocking<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> async_channel::Receiver<T> {
+    let (send, answer) = async_channel::bounded(1);
+    std::thread::spawn(move || send.send_blocking(job()));
+    answer
+}
+
 /// A labelled line of text. Enter emits [`Entered`].
 pub(crate) struct Line {
     pub label: &'static str,
@@ -67,14 +75,6 @@ impl Line {
     }
 }
 
-impl Drop for Line {
-    fn drop(&mut self) {
-        if self.secret {
-            drop(Zeroizing::new(self.input.take()));
-        }
-    }
-}
-
 impl Field for Line {
     fn input(&self) -> &Input {
         &self.input
@@ -86,8 +86,9 @@ impl Field for Line {
         &self.focus
     }
     fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.input.buf.text.contains(['\n', '\r', '\t']) {
-            // A pasted secret ends in a line break; one inside it is refused by the relay's own rule.
+        // A pasted secret ends in a line break; one inside it is left there, for the relay's own rule to refuse.
+        let text = &self.input.buf.text;
+        if if self.secret { text.ends_with(['\n', '\r']) } else { text.contains(['\n', '\r', '\t']) } {
             let text = if self.secret {
                 let typed = Zeroizing::new(self.input.take());
                 Zeroizing::new(typed.trim_end_matches(['\n', '\r']).to_owned())
@@ -238,7 +239,7 @@ impl Prompter {
         Box::new(move |secret| {
             let (reply, answer) = mpsc::sync_channel(1);
             send.send_blocking((secret, reply)).map_err(|_| CANCELLED)?;
-            // The other end goes when the person cancels or leaves the page.
+            // The other end goes when the person cancels.
             answer.recv().map_err(|_| CANCELLED.to_owned())
         })
     }

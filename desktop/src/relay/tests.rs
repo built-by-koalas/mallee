@@ -18,6 +18,8 @@ struct Fake {
     log: Arc<Mutex<Vec<String>>>,
     pinned: Mutex<Vec<RemoteInfo>>,
     refuse_sign_in: Mutex<Option<String>>,
+    /// Taken by a test to keep a step waiting.
+    hold: Arc<Mutex<()>>,
     sign_out: Arc<Mutex<Option<String>>>,
 }
 
@@ -33,6 +35,7 @@ impl Fake {
 struct FakeApi {
     name: String,
     log: Arc<Mutex<Vec<String>>>,
+    hold: Arc<Mutex<()>>,
     sign_out: Arc<Mutex<Option<String>>>,
 }
 
@@ -52,6 +55,7 @@ impl Door for Fake {
     }
     fn pin(&self, remote: &RemoteInfo) -> Result<(), String> {
         self.say(format!("pin {} {}", remote.name, remote.origin));
+        drop(self.hold.lock().unwrap());
         self.pinned.lock().unwrap().push(remote.clone());
         Ok(())
     }
@@ -61,10 +65,11 @@ impl Door for Fake {
     }
     fn sign_in(&self, name: &str, password: &Zeroizing<String>, remote: Option<&str>) -> Result<Arc<dyn Api>, String> {
         self.say(format!("sign in {name} {} {remote:?}", **password));
+        drop(self.hold.lock().unwrap());
         if let Some(why) = self.refuse_sign_in.lock().unwrap().take() {
             return Err(why);
         }
-        Ok(Arc::new(FakeApi { name: name.into(), log: self.log.clone(), sign_out: self.sign_out.clone() }))
+        Ok(Arc::new(FakeApi { name: name.into(), log: self.log.clone(), hold: self.hold.clone(), sign_out: self.sign_out.clone() }))
     }
     fn recover(&self, name: &str, remote: Option<&str>, mut ask: Ask) -> Result<(), String> {
         self.say(format!("recover {name} {remote:?}"));
@@ -84,11 +89,13 @@ impl Api for FakeApi {
             origin: ORIGIN.into(),
             expires: mallee::session::now() + 3600,
             fingerprint: None,
+            unpinned: None,
             account: "a1".into(),
         }
     }
     fn sign_out(&self) -> Result<(), String> {
         self.log.lock().unwrap().push("sign out".into());
+        drop(self.hold.lock().unwrap());
         self.sign_out.lock().unwrap().take().map_or(Ok(()), Err)
     }
     fn forget(&self) -> Result<(), String> {
@@ -114,9 +121,17 @@ fn shell(fake: &Arc<Fake>, app: &mut TestAppContext) -> (Entity<Shell>, &'static
 
 #[track_caller]
 fn click(cx: &mut VisualTestContext, id: &'static str) {
+    press(cx, id);
+    settle(cx);
+}
+
+/// A click that waits for nothing it started.
+#[track_caller]
+fn press(cx: &mut VisualTestContext, id: &'static str) {
+    cx.run_until_parked();
     let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
     cx.simulate_click(bounds.center(), Default::default());
-    settle(cx);
+    cx.run_until_parked();
 }
 
 /// Until no step of the sign-in page runs, but for one that waits for a secret.
@@ -124,9 +139,9 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 fn settle(cx: &mut VisualTestContext) {
     until(cx, "the step ends", |cx| {
         let shell = cx.update(|window, _| window.root::<Shell>().flatten()).expect("shell");
-        shell.read_with(cx, |s, cx| match &s.page {
-            Some(Page::SignIn(p)) => !p.read(cx).busy() || p.read(cx).prompter.read(cx).open(),
-            _ => true,
+        shell.read_with(cx, |s, cx| {
+            let relay = s.relay.as_ref().unwrap().read(cx);
+            relay.leaving.is_none() && relay.page.as_ref().is_none_or(|p| !p.read(cx).busy() || p.read(cx).prompter.read(cx).open())
         })
     });
 }
@@ -299,4 +314,150 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
     // Opening Notes itself reads the person's notes, so only what it does to the page is looked at.
     view.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::Note("x".into()), cx));
     view.read_with(cx, |s, _| assert!(s.page.is_none(), "a tab is not opened behind the page"));
+}
+
+fn elsewhere(view: &Entity<Shell>, cx: &mut VisualTestContext) {
+    view.update(cx, |s, cx| {
+        s.open_tab(crate::tabs::Tab::Note("x".into()), cx);
+        cx.notify();
+    });
+}
+
+fn signed_in_as(view: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |s, cx| s.relay.as_ref().unwrap().read(cx).me.as_ref().map(|m| m.info.name.clone()))
+}
+
+#[test]
+fn signing_in_goes_on_after_the_page_is_left_and_says_how_it_ended() {
+    for refused in [None, Some("Wrong name or password.")] {
+        let fake = pinned();
+        *fake.refuse_sign_in.lock().unwrap() = refused.map(Into::into);
+        let mut app = TestAppContext::single();
+        let (view, cx) = shell(&fake, &mut app);
+        click(cx, "account-row");
+        fill(cx, "field-Account", "ada");
+        fill(cx, "field-Password", PASSWORD);
+        let hold = fake.hold.clone();
+        let held = hold.lock().unwrap();
+        press(cx, "sign-in");
+        press(cx, "sign-in-skip");
+        assert!(cx.debug_bounds("sign-in-page").is_none());
+        press(cx, "account-row");
+        assert!(page(&view, cx).read_with(cx, |p, _| p.busy()), "coming back finds the step still running");
+        press(cx, "sign-in");
+        elsewhere(&view, cx);
+        drop(held);
+        settle(cx);
+        assert_eq!(fake.asked().len(), 1, "it is not sent twice");
+        assert_eq!(signed_in_as(&view, cx).as_deref(), refused.is_none().then_some("ada"));
+        view.read_with(cx, |s, _| assert!(s.page.is_none(), "nothing opens by itself"));
+        click(cx, "account-row");
+        match refused {
+            None => assert!(cx.debug_bounds("account-page").is_some()),
+            Some(why) => {
+                assert_eq!(note(&view, cx), why);
+                click(cx, "sign-in-skip");
+                click(cx, "account-row");
+                assert_eq!(note(&view, cx), "", "said once");
+                *fake.refuse_sign_in.lock().unwrap() = Some(why.into());
+                fill(cx, "field-Account", "ada");
+                fill(cx, "field-Password", PASSWORD);
+                click(cx, "sign-in");
+                assert_eq!(note(&view, cx), why);
+                click(cx, "sign-in-skip");
+                click(cx, "account-row");
+                assert_eq!(note(&view, cx), "", "nor kept when it was seen as it came");
+            }
+        }
+    }
+}
+
+#[test]
+fn adding_a_relay_goes_on_after_the_page_is_left_and_cannot_be_taken_back_half_way() {
+    let fake = Arc::new(Fake::default());
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&fake, &mut app);
+    click(cx, "account-row");
+    fill(cx, "field-Relay address", "relay@box");
+    fill(cx, "field-Name it", "koalas");
+    click(cx, "relay-connect");
+    let hold = fake.hold.clone();
+    let held = hold.lock().unwrap();
+    press(cx, "relay-pin");
+    press(cx, "relay-back");
+    assert!(page(&view, cx).read_with(cx, |p, _| p.busy() && p.found.is_some()));
+    press(cx, "sign-in-skip");
+    drop(held);
+    settle(cx);
+    click(cx, "account-row");
+    assert!(cx.debug_bounds("relay-picker").is_some() && cx.debug_bounds("field-Relay address").is_none());
+    fill(cx, "field-Account", "ada");
+    fill(cx, "field-Password", PASSWORD);
+    fake.asked();
+    click(cx, "sign-in");
+    assert_eq!(fake.asked(), [format!("sign in ada {PASSWORD} Some(\"koalas\")")]);
+}
+
+#[test]
+fn signing_out_goes_on_after_the_page_is_left_and_says_how_it_ended() {
+    for refused in [None, Some("koalas does not answer")] {
+        let fake = pinned();
+        let mut app = TestAppContext::single();
+        let (view, cx) = shell(&fake, &mut app);
+        click(cx, "account-row");
+        fill(cx, "field-Account", "ada");
+        fill(cx, "field-Password", PASSWORD);
+        click(cx, "sign-in");
+        click(cx, "account-row");
+        *fake.sign_out.lock().unwrap() = refused.map(Into::into);
+        let hold = fake.hold.clone();
+        let held = hold.lock().unwrap();
+        press(cx, "sign-out");
+        elsewhere(&view, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("account-page").is_none() && signed_in_as(&view, cx).is_some());
+        drop(held);
+        settle(cx);
+        assert_eq!(signed_in_as(&view, cx).is_some(), refused.is_some());
+        click(cx, "account-row");
+        assert_eq!(cx.debug_bounds("forget").is_some(), refused.is_some());
+        assert_eq!(cx.debug_bounds("sign-in-page").is_some(), refused.is_none());
+    }
+}
+
+#[test]
+fn relays_named_like_the_pickers_own_parts_are_picked_as_themselves() {
+    let fake = pinned();
+    for name in ["add", "picker"] {
+        fake.pinned.lock().unwrap().push(RemoteInfo { name: name.into(), target: "relay@box".into(), origin: ORIGIN.into() });
+    }
+    let mut app = TestAppContext::single();
+    let (_, cx) = shell(&fake, &mut app);
+    click(cx, "account-row");
+    fill(cx, "field-Account", "ada");
+    for (row, name) in [("relay-at-add", "add"), ("relay-at-picker", "picker")] {
+        click(cx, "relay-picker");
+        click(cx, row);
+        *fake.refuse_sign_in.lock().unwrap() = Some("no".into());
+        fill(cx, "field-Password", PASSWORD);
+        click(cx, "sign-in");
+        assert_eq!(fake.asked(), [format!("sign in ada {PASSWORD} Some({name:?})")]);
+    }
+}
+
+#[test]
+fn a_masked_field_keeps_its_cursor_and_is_emptied_by_another_step() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&pinned(), &mut app);
+    click(cx, "account-row");
+    click(cx, "field-Password");
+    let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\tb\n".into()));
+    cx.simulate_keystrokes(paste);
+    cx.simulate_keystrokes("left");
+    cx.simulate_input("x");
+    let typed = |cx: &mut VisualTestContext| page(&view, cx).read_with(cx, |p, cx| p.password.read(cx).text().to_owned());
+    assert_eq!(typed(cx), "a\txb");
+    click(cx, "forgot");
+    assert_eq!(typed(cx), "");
 }

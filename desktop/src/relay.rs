@@ -6,7 +6,7 @@ mod sign_in;
 
 use crate::{Shell, Theme};
 use api::{Api, Door};
-use form::{Look, button, small};
+use form::{Look, blocking, button, small};
 use gpui::{Context, Div, Entity, FontWeight, Role, Task, Window, div, prelude::*, px, rgb};
 use mallee::relay::ui::AccountInfo;
 use sign_in::SignIn;
@@ -18,6 +18,11 @@ pub(crate) struct Relay {
     /// Why nobody is signed in, when someone was or the keychain would not say.
     note: Option<String>,
     task: Option<Task<()>>,
+    /// A sign-in page with a step still running, or one that ended while the person was elsewhere.
+    page: Option<Entity<SignIn>>,
+    leaving: Option<Task<()>>,
+    /// Signing out failed: the relay may be gone, so the session can be forgotten here alone.
+    stuck: Option<String>,
 }
 
 #[derive(Clone)]
@@ -41,10 +46,11 @@ impl Relay {
             })
             .ok();
         });
-        Self { door, me: None, note: None, task: Some(task) }
+        Self { door, me: None, note: None, task: Some(task), page: None, leaving: None, stuck: None }
     }
 
     fn enter(&mut self, api: Arc<dyn Api>, cx: &mut Context<Self>) {
+        (self.page, self.stuck) = (None, None);
         let read = cx.background_spawn(async move { Me { info: api.info(), api } });
         self.task = Some(cx.spawn(async move |this, cx| {
             let me = read.await;
@@ -55,35 +61,18 @@ impl Relay {
             .ok();
         }));
     }
-}
 
-/// The account: who, where, and until when.
-pub(crate) struct Account {
-    relay: Entity<Relay>,
-    busy: Option<Task<()>>,
-    /// Signing out failed: the relay may be gone, so the session can be forgotten here alone.
-    stuck: Option<String>,
-}
-
-impl Account {
-    fn new(relay: Entity<Relay>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&relay, |_, _, cx| cx.notify()).detach();
-        Self { relay, busy: None, stuck: None }
-    }
-
+    /// Goes on wherever the person goes meanwhile.
     fn sign_out(&mut self, here_alone: bool, cx: &mut Context<Self>) {
-        let Some(me) = self.relay.read(cx).me.clone().filter(|_| self.busy.is_none()) else { return };
-        let done = cx.background_spawn(async move { if here_alone { me.api.forget() } else { me.api.sign_out() } });
-        self.busy = Some(cx.spawn(async move |this, cx| {
-            let done = done.await;
-            this.update(cx, |v, cx| {
-                v.busy = None;
-                match done {
-                    Ok(()) => v.relay.update(cx, |r, cx| {
-                        r.me = None;
-                        cx.notify();
-                    }),
-                    Err(e) => v.stuck = Some(e),
+        let Some(me) = self.me.clone().filter(|_| self.leaving.is_none()) else { return };
+        let done = blocking(move || if here_alone { me.api.forget() } else { me.api.sign_out() });
+        self.leaving = Some(cx.spawn(async move |this, cx| {
+            let Ok(done) = done.recv().await else { return };
+            this.update(cx, |r, cx| {
+                r.leaving = None;
+                r.stuck = done.err();
+                if r.stuck.is_none() {
+                    r.me = None;
                 }
                 cx.notify();
             })
@@ -93,15 +82,35 @@ impl Account {
     }
 }
 
+/// The account: who, where, and until when.
+pub(crate) struct Account {
+    relay: Entity<Relay>,
+}
+
+impl Account {
+    fn new(relay: Entity<Relay>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&relay, |_, _, cx| cx.notify()).detach();
+        Self { relay }
+    }
+
+    fn sign_out(&self, here_alone: bool, cx: &mut Context<Self>) {
+        self.relay.update(cx, |r, cx| r.sign_out(here_alone, cx));
+    }
+}
+
 impl Render for Account {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.global::<Theme>();
-        let Some(Me { info, .. }) = &self.relay.read(cx).me else { return div() };
-        let at = info.remote.clone().unwrap_or_else(|| mallee::places::this_host().into());
+        let relay = self.relay.read(cx);
+        let Some(Me { info, .. }) = &relay.me else { return div() };
+        let at = match &info.unpinned {
+            Some(_) => "a relay that is not pinned here".into(),
+            None => info.remote.clone().unwrap_or_else(|| mallee::places::this_host().into()),
+        };
         let until = jiff::Timestamp::from_second(info.expires)
             .map(|at| at.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string())
             .unwrap_or_default();
-        let idle = self.busy.is_none();
+        let idle = relay.leaving.is_none();
         div()
             .debug_selector(|| "account-page".into())
             .size_full()
@@ -121,7 +130,8 @@ impl Render for Account {
                         button("sign-out", if idle { "Sign out" } else { "Signing out…" }, Look::Plain, idle, t)
                             .on_click(cx.listener(|v, _, _, cx| v.sign_out(false, cx))),
                     ))
-                    .when_some(self.stuck.clone(), |d, why| {
+                    .children(info.unpinned.clone().filter(|_| relay.stuck.is_none()).map(|why| div().text_color(t.delt).child(why)))
+                    .when_some(relay.stuck.clone(), |d, why| {
                         d.child(div().text_color(t.delt).child(why))
                             .child(small("You can sign out on this machine alone. The relay ends the session itself within 24 hours.", t))
                             .child(div().flex().child(
@@ -198,13 +208,22 @@ impl Shell {
         let Some(relay) = self.relay.clone() else { return };
         let page = if relay.read(cx).me.is_some() {
             Page::Account(cx.new(|cx| Account::new(relay, cx)))
+        } else if let Some(page) = relay.read(cx).page.clone() {
+            // Once its step has ended, being shown is all that was left.
+            if !page.read(cx).busy() {
+                relay.update(cx, |r, _| r.page = None);
+            }
+            page.update(cx, |p, _| p.focus_on_open = true);
+            Page::SignIn(page)
         } else {
-            let (door, note) = (relay.read(cx).door.clone(), relay.read(cx).note.clone());
-            let page = cx.new(|cx| SignIn::new(door, note, cx));
-            cx.subscribe(&page, move |shell, _, event: &sign_in::Event, cx| {
-                shell.page = None;
-                if let sign_in::Event::In(api) = event {
-                    relay.update(cx, |r, cx| r.enter(api.clone(), cx));
+            let page = cx.new(|cx| SignIn::new(relay.clone(), cx));
+            cx.subscribe(&page, move |shell, page, event: &sign_in::Event, cx| {
+                if !matches!(&shell.page, Some(Page::SignIn(shown)) if *shown == page) {
+                    return;
+                }
+                match event {
+                    sign_in::Event::Close => shell.page = None,
+                    sign_in::Event::Rest => relay.update(cx, |r, _| r.page = None),
                 }
                 cx.notify();
             })
@@ -254,14 +273,15 @@ impl Shell {
         cx.spawn(async move |_, cx| {
             let executor = cx.background_executor().clone();
             let wait = |ms| executor.timer(std::time::Duration::from_millis(ms));
-            let window = cx.update(|cx| cx.windows()[0]);
             wait(2500).await;
+            let Some(shell) = cx.update(|cx| crate::shell_window(cx)) else { return };
+            let window = gpui::AnyWindowHandle::from(shell);
             for step in steps.split(';').filter(|s| !s.is_empty()) {
                 let (step, with) = step.split_once(':').unwrap_or((step, ""));
                 let typed = if step == "secret" { "a made up password" } else { with };
                 match step {
                     "account" => {
-                        window.downcast::<Shell>().expect("shell").update(cx, |s, _, cx| s.open_account(cx)).ok();
+                        shell.update(cx, |s, _, cx| s.open_account(cx)).ok();
                     }
                     "key" => {
                         let stroke = gpui::Keystroke::parse_with_os(with, cx.update(|cx| cx.platform_info().os));

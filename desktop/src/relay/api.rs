@@ -17,7 +17,7 @@ pub(crate) enum Secret {
 /// Asks the person, from a background thread, and waits. An error is a refusal: nothing changes then.
 pub(crate) type Ask = Box<dyn FnMut(Secret) -> Result<Zeroizing<String>, String> + Send>;
 
-fn prompt(mut ask: Ask) -> impl FnMut(Prompt<'_>) -> Result<String, String> {
+fn prompt(mut ask: Ask) -> impl FnMut(Prompt<'_>) -> Result<Zeroizing<String>, String> {
     move |p| {
         let secret = match p {
             Prompt::Save(kit) => Secret::Save(Zeroizing::new(kit.to_owned())),
@@ -26,7 +26,7 @@ fn prompt(mut ask: Ask) -> impl FnMut(Prompt<'_>) -> Result<String, String> {
             Prompt::NewPassword => Secret::NewPassword,
             Prompt::ConfirmPassword => Secret::ConfirmPassword,
         };
-        ask(secret).map(|answer| answer.to_string())
+        ask(secret)
     }
 }
 

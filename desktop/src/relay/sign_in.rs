@@ -1,8 +1,9 @@
 //! Sign in to a relay (frame `sign-in`): pick a pinned one or add one by comparing its origin, then sign in,
 //! create an account, or set a new password with the recovery kit.
 use super::{
-    api::{Api, Door},
-    form::{Entered, Line, Look, Prompter, button, hex, labelled, small},
+    Relay,
+    api::Door,
+    form::{Entered, Line, Look, Prompter, blocking, button, hex, labelled, small},
 };
 use crate::{Theme, icons::agent_icon};
 use gpui::{Context, Div, Entity, EventEmitter, FontWeight, Role, Task, Window, div, prelude::*, px};
@@ -10,8 +11,10 @@ use mallee::relay::ui::{PASSWORD_RULE, RemoteInfo, valid_name, valid_password};
 use std::sync::Arc;
 
 pub(crate) enum Event {
-    In(Arc<dyn Api>),
-    Skip,
+    /// Signed in, or skipped.
+    Close,
+    /// Nothing runs any more.
+    Rest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +25,8 @@ enum Step {
 }
 
 pub(crate) struct SignIn {
+    /// Keeps this page while a step runs, so leaving the page loses neither the step nor how it ended.
+    app: Entity<Relay>,
     door: Arc<dyn Door>,
     remotes: Vec<RemoteInfo>,
     /// This machine keeps a relay of its own, listed first.
@@ -43,13 +48,14 @@ pub(crate) struct SignIn {
     busy: Option<(&'static str, Task<()>)>,
     /// What went wrong, or, when the flag is off, what went right.
     pub note: Option<(String, bool)>,
-    focus_on_open: bool,
+    pub focus_on_open: bool,
 }
 
 impl EventEmitter<Event> for SignIn {}
 
 impl SignIn {
-    pub fn new(door: Arc<dyn Door>, note: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: Entity<Relay>, cx: &mut Context<Self>) -> Self {
+        let (door, note) = (app.read(cx).door.clone(), app.read(cx).note.clone());
         let line = |this: &Entity<Line>, cx: &mut Context<Self>, go: fn(&mut Self, &mut Context<Self>)| {
             cx.subscribe(this, move |v, _, _: &Entered, cx| go(v, cx)).detach();
         };
@@ -65,6 +71,7 @@ impl SignIn {
             line(l, cx, Self::submit);
         }
         let mut page = Self {
+            app,
             door,
             remotes: vec![],
             hosts: false,
@@ -97,14 +104,17 @@ impl SignIn {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
         let door = self.door.clone();
-        // A thread of its own: a step may wait for the person to type, which would hold up the background pool.
-        let (send, answer) = async_channel::bounded(1);
-        std::thread::spawn(move || send.send_blocking(job(&*door)));
+        let page = cx.entity();
+        self.app.update(cx, |r, _| r.page = Some(page));
+        let answer = blocking(move || job(&*door));
         let task = cx.spawn(async move |this, cx| {
             let Ok(answer) = answer.recv().await else { return };
             this.update(cx, |v, cx| {
                 v.busy = None;
                 done(v, answer, cx);
+                if v.busy.is_none() {
+                    cx.emit(Event::Rest);
+                }
                 cx.notify();
             })
             .ok();
@@ -113,7 +123,6 @@ impl SignIn {
         cx.notify();
     }
 
-    #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.busy.is_some()
     }
@@ -170,7 +179,9 @@ impl SignIn {
 
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
         (self.step, self.note, self.focus_on_open) = (step, None, true);
-        self.again.update(cx, |l, cx| drop(l.take(cx)));
+        for secret in [&self.password, &self.again] {
+            secret.update(cx, |l, cx| drop(l.take(cx)));
+        }
         cx.notify();
     }
 
@@ -222,7 +233,10 @@ impl SignIn {
                 d.sign_in(&name, &password, relay.as_deref()).map_err(|e| (new, e))
             },
             |v, done, cx| match done {
-                Ok(api) => cx.emit(Event::In(api)),
+                Ok(api) => {
+                    v.app.update(cx, |r, cx| r.enter(api, cx));
+                    cx.emit(Event::Close);
+                }
                 Err((created, e)) => {
                     if created {
                         v.step = Step::SignIn;
@@ -313,7 +327,8 @@ impl SignIn {
                         .border_color(t.line2)
                         .overflow_hidden()
                         .children(choices.into_iter().map(|(pick, name, at)| {
-                            option(format!("relay-{name}")).child(row(name, at)).on_click(cx.listener(move |v, _, _, cx| {
+                            let id = pick.as_ref().map_or("relay-own".into(), |name| format!("relay-at-{name}"));
+                            option(id).child(row(name, at)).on_click(cx.listener(move |v, _, _, cx| {
                                 (v.relay, v.picking, v.note) = (pick.clone(), false, None);
                                 cx.notify();
                             }))
@@ -333,12 +348,18 @@ impl SignIn {
         let t = cx.global::<Theme>();
         let first = self.remotes.is_empty() && !self.hosts;
         let page = div().flex().flex_col().gap(px(16.));
+        // Asking a relay who it is can be dropped. Adding it cannot: it may be written already.
+        let pinning = self.found.is_some() && self.busy();
         let back = |words: &'static str| {
-            button("relay-back", words, Look::Link, true, t).text_color(t.t3).on_click(cx.listener(|v, _, _, cx| {
+            button("relay-back", words, Look::Link, !pinning, t).text_color(t.t3).on_click(cx.listener(move |v, _, _, cx| {
+                if v.found.is_some() && v.busy() {
+                    return;
+                }
                 if v.found.take().is_none() {
                     v.adding = false;
                 }
                 (v.busy, v.note) = (None, None);
+                cx.emit(Event::Rest);
                 cx.notify();
             }))
         };
@@ -400,7 +421,7 @@ impl Render for SignIn {
         };
         let skip = button("sign-in-skip", "Skip for now", Look::Link, true, t)
             .text_color(t.t3)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Skip)));
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close)));
         let form = div().flex().flex_col().gap(px(16.));
         let form = if !self.loaded {
             form

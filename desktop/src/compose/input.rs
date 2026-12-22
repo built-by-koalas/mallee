@@ -24,6 +24,14 @@ pub(crate) struct Input {
     masked: bool,
 }
 
+impl Drop for Input {
+    fn drop(&mut self) {
+        if self.masked {
+            drop(mallee::relay::ui::Zeroizing::new(std::mem::take(&mut self.buf.text)));
+        }
+    }
+}
+
 const DOT: &str = "•";
 
 fn chars(text: &str, units: usize) -> usize {
@@ -40,13 +48,15 @@ impl Input {
     pub(crate) fn masked() -> Self {
         // Room for the longest password, so typing one does not leave pieces behind in freed memory.
         let buf = Composer { text: String::with_capacity(2048), ..Default::default() };
-        Self { masked: true, buf, ..Default::default() }
+        let mut input = Self::default();
+        (input.masked, input.buf) = (true, buf);
+        input
     }
 
     /// Everything typed, leaving the field empty.
     pub(crate) fn take(&mut self) -> String {
         let empty = if self.masked { Self::masked() } else { Self::default() };
-        std::mem::replace(self, empty).buf.text
+        std::mem::take(&mut std::mem::replace(self, empty).buf.text)
     }
 
     /// The text as drawn, and a character's place in it.
