@@ -1418,6 +1418,8 @@ impl Session {
             let claimed = if !selected.is_empty() || self.left.contains(&h.pane) { mux::claim(&h.pane, None) } else { mux::claim_available(&h.pane) };
             match claimed {
                 Ok(true) => {}
+                // a phone reads and writes beside who has it, and it stays theirs
+                Ok(false) if mux::beside() && !selected.is_empty() => {}
                 Ok(false) => return self.note = "This agent already has a chat open.".into(),
                 Err(why) => return self.note = why,
             }
@@ -2491,7 +2493,7 @@ impl Session {
         self.left.insert(pane);
     }
 
-    /// Follows this pane's agent, claimed before (`mux::claim`: of two mallees one has it) or on a phone's lease.
+    /// Follows this pane's agent, claimed before (`mux::claim`: of two terminals one has it), or on a phone beside who has it.
     pub fn retarget(&mut self, pane: String) {
         let terminal = tmux::terminal(&pane);
         self.retarget_with(pane, terminal);
@@ -2618,6 +2620,13 @@ impl Session {
                     return self.note = "A remote agent cannot restart locally to switch models".into();
                 }
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
+                // (its own one is closed for the new one)
+                let own = self.pane();
+                let free = mux::try_all_panes().and_then(|mut now| {
+                    now.retain(|p| p.id != own);
+                    mux::can_resume(&self.agent, &conv.id, &conv.cwd, &now)
+                });
+                if let Err(e) = free { return self.note = e; }
                 let mut argv = agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv));
                 // opencode keeps the agent it was in (plan) when it starts again
                 if self.agent == "opencode" && self.mode == "plan" {

@@ -141,6 +141,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     let open = Open { agent: flag("--agent"), model: flag("--model"), effort: flag("--effort"), new: sessions || args.iter().any(|a| a == "--new") };
     let fresh = open.new;
     let stdout = std::io::stdout().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+    crate::mux::go_beside();
     let mut s = Session::open_with_pickers(open, false, project.clone())?;
     if sessions {
         s.phone_home();
