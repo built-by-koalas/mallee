@@ -1,5 +1,5 @@
 //! A terminal owns one draft at a time. The OS releases its lock even on a forced exit.
-use crate::compose::Composer;
+use crate::compose::{Attachment, Composer};
 use std::{fs::{self, File}, io, os::unix::fs::MetadataExt, path::{Path, PathBuf}};
 
 pub struct Draft {
@@ -8,9 +8,86 @@ pub struct Draft {
     file: File,
 }
 
+const SENT: &str = "sent-";
+const CLEARED: &str = "cleared";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Unsent,
+    /// given to the agent, its turn not seen
+    Sent,
+    /// ⌃C's: the last one
+    Cleared,
+}
+
+pub fn kind(path: &Path) -> Kept {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(CLEARED) => Kept::Cleared,
+        Some(e) if e.starts_with(SENT) => Kept::Sent,
+        _ => Kept::Unsent,
+    }
+}
+
+// For tests: how many more steps this thread may take before it ends there, as at a kill.
+#[cfg(debug_assertions)]
+thread_local! { pub static STEPS_LEFT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) } }
+
+/// Between two things a kill can come between: words written down, renamed, let go of, or sent.
+pub fn step() {
+    #[cfg(debug_assertions)]
+    STEPS_LEFT.with(|left| match left.get() {
+        Some(0) => { left.set(None); panic!("killed here") }
+        Some(n) => left.set(Some(n - 1)),
+        None => {}
+    });
+}
+
 impl Draft {
     pub fn delivered(self) -> io::Result<()> {
+        step();
         fs::remove_file(&self.path)
+    }
+
+    /// When these words were last written down.
+    pub fn written(&self) -> io::Result<std::time::SystemTime> {
+        self.file.metadata()?.modified()
+    }
+
+    pub fn name(&self) -> String {
+        name(&self.path)
+    }
+
+    /// Whether a turn of this time came after these words were last written down, as they are when sent. None for
+    /// one with no time. In whole seconds where its transcript has no finer.
+    pub fn before(&self, turn: &str) -> Option<bool> {
+        let sent = self.written().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
+        Some(match turn.split_once('.') {
+            Some((_, fine)) => {
+                let ms: String = fine.chars().take_while(char::is_ascii_digit).chain("000".chars()).take(3).collect();
+                crate::types::seconds(turn)? * 1000 + ms.parse::<i64>().ok()? >= sent
+            }
+            None => crate::types::seconds(turn)? >= sent / 1000,
+        })
+    }
+
+    pub fn is_of(&self, scope: &Path) -> bool {
+        self.scope == scope
+    }
+
+    /// Its file named for what became of the words, so a mallee opened later knows.
+    pub fn mark(&mut self, as_: Kept) -> io::Result<()> {
+        let id = match as_ {
+            Kept::Cleared => CLEARED.into(),
+            Kept::Unsent | Kept::Sent => {
+                let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
+                format!("{}{id:016x}", if as_ == Kept::Sent { SENT } else { "" })
+            }
+        };
+        let path = self.scope.with_extension(id);
+        step();
+        fs::rename(&self.path, &path)?;
+        self.path = path;
+        Ok(())
     }
 }
 
@@ -19,6 +96,10 @@ impl Drop for Draft {
         // A child between fork and exec may still hold a copy of the locked file.
         let _ = self.file.unlock();
     }
+}
+
+pub fn name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 fn claim(scope: &Path, path: &Path) -> io::Result<Draft> {
@@ -64,29 +145,103 @@ pub fn read(scope: &Path, path: &Path) -> io::Result<(Draft, Composer)> {
 
 pub fn checkpoint(active: &mut Option<Draft>, scope: &Path, input: &Composer) -> io::Result<()> {
     if input.text.trim_start().starts_with('/') { return Ok(()); }
-    let current = active.as_ref().filter(|d| d.scope == scope);
     if input.text.is_empty() && input.images.is_empty() {
-        if let Some(d) = current {
+        if let Some(d) = active {
+            step();
             fs::remove_file(&d.path)?;
             *active = None;
         }
         return Ok(());
     }
+    let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
+    let path = active.as_ref().filter(|d| d.scope == scope).map_or_else(|| scope.with_extension(format!("{id:016x}")), |d| d.path.clone());
+    let new = write(scope, path, input)?;
+    // begun before the conversation had an id: left under the old name too, it was offered again once sent
+    if let Some(old) = active.replace(new) && old.scope != scope {
+        step();
+        fs::remove_file(&old.path)?;
+    }
+    Ok(())
+}
+
+/// Words about to be sent, written down as sent from the first.
+pub fn sent(scope: &Path, input: &Composer) -> io::Result<Draft> {
+    let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
+    write(scope, scope.with_extension(format!("{SENT}{id:016x}")), input)
+}
+
+fn write(scope: &Path, path: PathBuf, input: &Composer) -> io::Result<Draft> {
     let parent = scope.parent().expect("draft directory");
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer(&mut file, &(&input.text, &input.images))?;
     // Lock before publishing so another terminal never sees an unowned checkpoint.
     file.as_file().try_lock().map_err(io::Error::from)?;
-    let (path, lock) = if let Some(d) = current {
-        (d.path.clone(), file.persist(&d.path)?)
-    } else {
-        let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
-        let path = scope.with_extension(format!("{id:016x}"));
-        let lock = file.persist_noclobber(&path)?;
-        (path, lock)
-    };
-    *active = Some(Draft { scope: scope.into(), path, file: lock });
+    step();
+    let file = file.persist(&path)?;
+    Ok(Draft { scope: scope.into(), path, file })
+}
+
+/// What a thread of the desktop holds that its agent does not have, kept until it is sent or cleared.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Unsent {
+    pub text: String,
+    /// The plan line the text comments on: the plan's version and file, which line, and its words.
+    pub line: Option<((u64, String), usize, String)>,
+    pub attached: Vec<Attachment>,
+    pub queue: Vec<String>,
+    /// Sent, and when (ms), with no turn seen for it yet.
+    pub pending: Vec<(String, i64)>,
+}
+
+impl Unsent {
+    fn file(agent: &str, conversation: &str) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let name = Sha256::digest(format!("{agent}\0{conversation}").as_bytes());
+        crate::config_file("desktop-drafts").join(crate::hex(&name))
+    }
+
+    pub fn read(agent: &str, conversation: &str) -> Self {
+        kept(&Self::file(agent, conversation))
+    }
+
+    pub fn write(&self, agent: &str, conversation: &str) -> io::Result<()> {
+        keep(&Self::file(agent, conversation), self)
+    }
+}
+
+/// What is written on a New thread page, of `koala`'s or a project, and the checkout it is for.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NewThread {
+    pub koala: bool,
+    pub project: String,
+    pub cwd: String,
+    pub text: String,
+    pub attached: Vec<Attachment>,
+}
+
+/// Where the desktop's New thread pages are kept, all of them.
+pub fn new_threads() -> PathBuf {
+    crate::config_file("desktop-drafts").join("new-threads")
+}
+
+/// What `keep` wrote there, or the default.
+pub fn kept<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
+    fs::read(file).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default()
+}
+
+/// Written whole or not at all, for this person alone. The default value removes the file.
+pub fn keep<T: serde::Serialize + Default + PartialEq>(file: &Path, value: &T) -> io::Result<()> {
+    if *value == T::default() {
+        return fs::remove_file(file).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
+    }
+    let dir = file.parent().expect("draft directory");
+    fs::create_dir_all(dir)?;
+    let mut next = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut next, value)?;
+    next.persist(file)?;
     Ok(())
 }
 
@@ -110,6 +265,54 @@ mod tests {
         let paths = available(&scope)?;
         assert_eq!(paths.len(), 1);
         assert_eq!(read(&scope, &paths[0])?.1.text, "unconfirmed");
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_goes_with_the_words_when_the_conversation_is_found() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (unknown, found) = (dir.path().join("unknown"), dir.path().join("found"));
+        let mut draft = None;
+        let mut input = Composer::default();
+        input.set("water the beans");
+        checkpoint(&mut draft, &unknown, &input)?;
+        checkpoint(&mut draft, &found, &input)?;
+        draft.unwrap().delivered()?;
+        assert!(available(&unknown)?.is_empty() && available(&found)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_same_words_said_before_are_another_message() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut draft = None;
+        let mut input = Composer::default();
+        input.set("go on");
+        checkpoint(&mut draft, &dir.path().join("checkout"), &input)?;
+        let draft = draft.unwrap();
+        let modified = |at: &str| draft.file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(crate::types::seconds(at).unwrap() as u64 * 1000 + 500));
+        modified("2026-12-22T07:42:34Z")?;
+        for (turn, after) in [("2026-12-22T07:42:34.501Z", true), ("2026-12-22T07:42:34.4Z", false), ("2026-12-22T07:42:33Z", false), ("2026-12-22T07:42:34Z", true)] {
+            assert_eq!(draft.before(turn), Some(after), "{turn}");
+        }
+        assert_eq!(draft.before(""), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_says_what_became_of_it() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let scope = dir.path().join("checkout");
+        let mut input = Composer::default();
+        for (words, as_) in [("first", Kept::Cleared), ("second", Kept::Cleared), ("sent", Kept::Sent)] {
+            let mut draft = None;
+            input.set(words);
+            checkpoint(&mut draft, &scope, &input)?;
+            draft.as_mut().unwrap().mark(as_)?;
+            assert!(available(&scope)?.iter().all(|p| kind(p) != as_ || as_ == Kept::Cleared), "still held here");
+        }
+        let kept: Vec<_> = available(&scope)?.iter().map(|p| (kind(p), read(&scope, p).unwrap().1.text)).collect();
+        assert!(kept.len() == 2 && kept.contains(&(Kept::Cleared, "second".into())) && kept.contains(&(Kept::Sent, "sent".into())), "{kept:?}");
         Ok(())
     }
 

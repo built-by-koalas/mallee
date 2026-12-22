@@ -395,12 +395,20 @@ pub struct ThreadView {
     pub(crate) initial: SharedString,
     pub(crate) loaded: bool,
     follow: Option<Task<()>>,
+    _quit: gpui::Subscription,
 }
 
 impl ThreadView {
     pub(crate) fn belongs_to(&self, thread: &crate::Thread) -> bool {
         let c = &self.compose;
-        match (&c.pane, &thread.pane) {
+        // The pane of an agent that ended has lost its folder: it is this one's by its id.
+        if let (Some(old), Some(now)) = (&c.pane, &thread.pane)
+            && now.alive == Some(false)
+            && (&old.id, &old.agent, &old.machine) == (&now.id, &now.agent, &now.machine)
+        {
+            return self.file.as_os_str().is_empty() || thread.conversation().is_none_or(|conv| self.follows(conv));
+        }
+        match (&c.pane, &thread.running_pane()) {
             (Some(old), Some(now)) if !old.same_recipient(now) => false,
             (Some(p), Some(_)) if self.file.as_os_str().is_empty() => {
                 thread.conversation().is_none_or(|conv| p.agent == conv.agent && p.conversation() == conv.id)
@@ -411,7 +419,8 @@ impl ThreadView {
     }
 
     // Keep the editor and the destination of an in-flight delivery, without keeping the file reader.
-    pub(crate) fn suspend(&mut self) {
+    pub(crate) fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.keep(cx);
         self.follow = None;
         self.doc = Document::default();
         self.children.clear();
@@ -514,6 +523,11 @@ impl ThreadView {
                         view.loaded = true;
                         cx.notify();
                     }
+                    if view.compose.mark_unread() {
+                        view.update_tail(false, cx);
+                    }
+                    view.find_line();
+                    view.keep(cx);
                     view.list.logical_scroll_top().item_ix < 5
                 }) else {
                     break;
@@ -522,9 +536,10 @@ impl ThreadView {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
             }
         });
+        let plan = crate::plan::PlanState { picked: compose.line.clone(), ..Default::default() };
         Self {
             compose,
-            plan: crate::plan::PlanState::default(),
+            plan,
             id,
             file,
             list,
@@ -536,6 +551,10 @@ impl ThreadView {
             initial,
             loaded: false,
             follow: Some(task),
+            _quit: cx.on_app_quit(|v, cx| {
+                v.keep(cx);
+                async {}
+            }),
         }
     }
 }

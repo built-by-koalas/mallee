@@ -495,9 +495,11 @@ def terminals():
         s.keys("C-q", "T")
     else:
         # the fallback: too narrow to have it beside the thread, the tab says so and stays a tab
-        s.keys("C-q", "T"); s.wait("needs 96 columns"); s.shot("terminal-split-fallback")
-    s.keys("C-q", "C"); s.wait("shell · "); time.sleep(1); s.shot("terminal-tab")
-    s.keys("Escape"); s.wait("Both tests pass")
+        s.keys("C-q", "T"); s.wait("needs 96 columns"); s.shot("terminal-split-fallback"); s.keys("F12")
+    s.keys("C-q", "C"); s.wait("‹ Back  F12" if COLS >= 96 else "Back to Mallee")
+    if COLS < 96: s.keys("F12"); s.wait("shell · ")
+    time.sleep(1); s.shot("terminal-tab")
+    s.keys("F12" if COLS >= 96 else "Escape"); s.wait("Both tests pass")
     s.keys("C-z", "j"); s.wait("Forwarded ports"); s.shot("statusbar-jobs")
     return s
 
@@ -758,7 +760,7 @@ def thread_stop():
     # over a tall draft it keeps off the message box, and shows its last line
     s.keys("lit:n", "lit:First keep the old file", "C-j", "lit:then rename the new one", "C-j", "lit:and sync the folder", "C-j", "lit:before saying it is saved")
     s.wait("before saying"); s.keys("C-x"); s.wait("End the thread"); s.wait("First keep"); s.shot("thread-stop-draft")
-    s.keys("C-x"); s.wait("claude exited")
+    s.keys("C-x"); s.wait("claude ended")
     left = private("list-panes", "-a", "-F", "#{pane_id}").split()
     assert koala in left and theirs in left and not {main, mine, deeper} & set(left), left
     s.shot("thread-stopped")

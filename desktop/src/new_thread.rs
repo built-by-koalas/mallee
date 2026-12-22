@@ -8,7 +8,7 @@ use gpui::{
     Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Task, Window, div,
     prelude::*, px, rgb,
 };
-use mallee::{accounts::{self, Account}, agents::AgentInfo, compose::Composer};
+use mallee::{accounts::{self, Account}, agents::AgentInfo, compose::Composer, drafts};
 use std::{path::PathBuf, sync::Arc};
 
 pub(crate) mod welcome;
@@ -115,6 +115,30 @@ impl NewThread {
     #[cfg(test)]
     pub fn draft_text(&self) -> &str {
         &self.draft.buf.text
+    }
+
+    #[cfg(test)]
+    pub fn draft_attached(&self) -> usize {
+        self.draft.buf.attached.len()
+    }
+
+    #[cfg(test)]
+    pub fn attach_for_test(&mut self, one: mallee::compose::Attachment) {
+        self.draft.buf.attached.push(one);
+    }
+
+    /// What would be lost with the page: with the first message, until an agent has it.
+    fn unsent(&self) -> Option<drafts::NewThread> {
+        if self.blank() {
+            return None;
+        }
+        let mut draft = Input::default();
+        draft.put_before(self.draft.buf.clone());
+        if self.pane.is_none() && let Some(said) = &self.sent {
+            draft.put_before(said.clone());
+        }
+        let (text, attached) = (draft.buf.text.clone(), draft.buf.attached.clone());
+        Some(drafts::NewThread { koala: self.koala, project: self.project.clone(), cwd: self.cwd.clone(), text, attached })
     }
 
     /// Nothing written or attached, nor sent and not with an agent yet.
@@ -651,20 +675,8 @@ impl Shell {
             let page = page.read(cx);
             words.is_empty() && page.koala == koala && page.project == root
         });
-        let view = kept.map(|i| self.kept_new.remove(i)).unwrap_or_else(|| {
-            let view = cx.new(|cx| NewThread::new(koala, &root, &cwd, words, cx));
-            cx.subscribe(&view, |shell, view, _: &Started, cx| {
-                if shell.new_thread.as_ref() == Some(&view) {
-                    shell.follow_new_thread(cx);
-                } else if view.read(cx).blank() {
-                    shell.kept_new.retain(|kept| *kept != view);
-                } else {
-                    shell.hand_over(cx);
-                }
-            })
-            .detach();
-            view
-        });
+        let view = kept.map(|i| self.kept_new.remove(i));
+        let view = view.unwrap_or_else(|| Self::new_page(koala, &root, &cwd, words, cx));
         view.update(cx, |v, _| v.focus_on_open = true);
         if let Some(agents) = self.agents.clone() {
             let accounts = self.accounts.clone();
@@ -676,6 +688,62 @@ impl Shell {
         self.new_thread = Some(view);
         self.selected = None;
         cx.notify();
+    }
+
+    fn new_page(koala: bool, root: &str, cwd: &str, words: &str, cx: &mut Context<Self>) -> Entity<NewThread> {
+        let view = cx.new(|cx| NewThread::new(koala, root, cwd, words, cx));
+        cx.subscribe(&view, |shell, view, _: &Started, cx| {
+            if shell.new_thread.as_ref() == Some(&view) {
+                shell.follow_new_thread(cx);
+            } else if view.read(cx).blank() {
+                shell.kept_new.retain(|kept| *kept != view);
+            } else {
+                shell.hand_over(cx);
+            }
+        })
+        .detach();
+        view
+    }
+
+    /// The pages that had words on them when the app last ended, for when New thread is opened there again; and
+    /// from now on all of them written down as they change.
+    pub(crate) fn restore_new_threads(&mut self, cx: &mut Context<Self>) {
+        if !crate::compose::keeps_words() {
+            return;
+        }
+        let was: Vec<drafts::NewThread> = drafts::kept(&drafts::new_threads());
+        for page in &was {
+            let view = Self::new_page(page.koala, &page.project, &page.cwd, &page.text, cx);
+            view.update(cx, |v, _| v.draft.buf.attached.clone_from(&page.attached));
+            self.kept_new.push(view);
+        }
+        let write = cx.spawn(async move |this, cx| {
+            while this.update(cx, |shell, cx| shell.keep_new_threads(cx)).is_ok() {
+                cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+            }
+        });
+        self.new_written = (was, Some(write));
+        cx.on_app_quit(|shell, cx| {
+            shell.keep_new_threads(cx);
+            async {}
+        })
+        .detach();
+    }
+
+    fn keep_new_threads(&mut self, cx: &mut Context<Self>) {
+        let pages = self.kept_new.iter().chain(&self.new_thread);
+        let now: Vec<_> = pages.filter_map(|page| page.read(cx).unsent()).collect();
+        if now == self.new_written.0 {
+            return;
+        }
+        let written = drafts::keep(&drafts::new_threads(), &now);
+        self.new_written.0 = now;
+        if let (Err(why), Some(page)) = (written, &self.new_thread) {
+            page.update(cx, |v, cx| {
+                v.notice = Some(format!("Your unsent words can't be kept for a restart: {why}"));
+                cx.notify();
+            });
+        }
     }
 
     /// Every agent, its models and accounts, read again unless they are being read; and again every few seconds

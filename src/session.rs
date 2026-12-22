@@ -341,10 +341,15 @@ pub fn resume_recipient(p: &mux::Pane, c: &Conversation, launched: bool) -> bool
         && (p.conversation() == c.id || (launched && p.conversation().is_empty()))
 }
 
-/// A conversation as the timeline lists it, with the pane of mallee's that has it open.
+/// A conversation as the timeline lists it, with the pane of mallee's that has it open. tmux keeps the panes of
+/// agents that ended: the one it was taken up in again comes before those, else the last of them.
 pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
-    let mut matching = panes.iter().filter(|p| matches_conversation(p, &c));
-    let pane = matching.next().filter(|_| matching.next().is_none());
+    let (ended, live): (Vec<_>, Vec<_>) = panes.iter().filter(|p| matches_conversation(p, &c)).partition(|p| p.alive == Some(false));
+    let pane = match live[..] {
+        [] => ended.last().copied(),
+        [p] => Some(p),
+        _ => None,
+    };
     ConversationHead {
         id: c.id.clone(),
         agent: c.agent.into(),
@@ -1216,6 +1221,8 @@ pub struct Session {
     pub sent: Option<Instant>,
     /// what waits for the agent's turn to end (alt enter)
     pub queue: Vec<String>,
+    /// a turn ended and none has begun since: what waits may go
+    pub rested: bool,
     /// the repository's conversations, for ↑
     pub heads: Vec<ConversationHead>,
     /// the agent's mode, as its screen last said it (it says none while it asks), and the one in hand on its list
@@ -1226,6 +1233,8 @@ pub struct Session {
     pub stopped: Option<Instant>,
     /// Stop was requested but the agent has not yet returned to its prompt.
     pub stopping: Option<Instant>,
+    /// the last message went to claude while it worked
+    steered: bool,
     /// the last turn ended (not stopped): when, and how long it took
     pub done: Option<(Instant, u64)>,
     /// when a model was last chosen (seconds since 1970): replies before it do not say the model
@@ -1385,8 +1394,13 @@ impl Session {
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
         if self.disconnected() && self.starting.is_none() {
-            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, "Agent exited · Reconnect or /resume".into()));
-            return;
+            // its conversation taken up again, these words said to it once it runs
+            if let Some(c) = self.conv.clone() { self.take_up(head(c, &[]), false); }
+            if self.home() && self.starting.is_none() {
+                let why = if self.conv.is_some() { std::mem::take(&mut self.note) } else { "Agent exited · Reconnect or /resume".into() };
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, why));
+                return;
+            }
         }
         if let Some(h) = self.hand_next.take() {
             return self.hand_now(h, text);
@@ -1505,15 +1519,17 @@ impl Session {
                 None => mux::say(&pane, &agent, &line),
             },
         };
+        crate::drafts::step();
         thread::spawn(move || {
             if let Err(e) = target.check_input().and_then(|_| send()) {
                 let _ = tx.send(Msg::SendFailed(target.epoch, e));
             } else {
                 for (pane, key, _) in reports { mux::tag(&pane, "reported", &key); }
-                if target.recipient.is_some() { let _ = tx.send(Msg::Delivered(target.epoch)); }
+                let _ = tx.send(Msg::Delivered(target.epoch));
             }
         });
         self.record_send(text, answer, owned);
+        crate::drafts::step();
     }
 
     /// A phone prompt may never double as a choice in a newly appeared permission dialog.
@@ -1620,6 +1636,7 @@ impl Session {
 
     fn record_send(&mut self, text: &str, answer: Option<u64>, owned: bool) {
         self.sends += 1;
+        self.steered = self.agent == "claude" && self.busy && answer.is_none() && !owned;
         self.stopping = None;
         self.stopped = None;
         self.failed = None;
@@ -1684,6 +1701,7 @@ impl Session {
             first_after: None,
             stopped: None,
             stopping: None,
+            steered: false,
             done: None,
             model_chosen: 0,
             busy: false,
@@ -1720,6 +1738,7 @@ impl Session {
             pending: None,
             sent: None,
             queue: Vec::new(),
+            rested: false,
             said_at_end: Vec::new(),
             said_last: String::new(),
             resting_since: None,
@@ -1794,6 +1813,8 @@ impl Session {
                     // What was sent is in the transcript once a new turn of
                     // yours is: the agent may have dropped a character of it.
                     if turn.kind == "asked" && turn.n > last {
+                        // seen before the screen said it was stopped
+                        if self.stopping.is_some() && self.steered && self.pending.is_some() { self.goes_on(); }
                         self.pending = None;
                     }
                     if turn.kind != "asked" {
@@ -1897,11 +1918,8 @@ impl Session {
                 }
                 // it is not at work: it is gone; what it last said is why
                 if self.stopped.is_none() || self.busy {
-                    self.note = if last.is_empty() {
-                        format!("{} exited · /resume to reconnect", self.agent)
-                    } else {
-                        format!("{} ended: {last}", self.agent)
-                    };
+                    self.note = format!("{} ended · your next message goes on", self.agent);
+                    if !last.is_empty() { self.note += &format!(" · {last}"); }
                 }
                 // A prompt waiting for trust or sign-in belonged only to the old pane.
                 self.first = None;
@@ -2261,7 +2279,8 @@ impl Session {
         let (tx, sent) = (self.tx.clone(), Instant::now());
         thread::spawn(move || {
             let stop = || {
-                let _input = mux::input(&t.pane)?;
+                // after a message still being typed in
+                let _input = mux::queued_input(&t.pane)?;
                 t.check_input()?;
                 // a menu the last look missed closes, as its own words say; anything else is a turn to stop
                 let screen = mux::capture(&t.pane);
@@ -2298,10 +2317,19 @@ impl Session {
         self.dirty = true;
     }
 
+    /// claude, stopped, begins at once on the message that was steering it: its next turn, not a rest.
+    fn goes_on(&mut self) {
+        self.stopping = None;
+        self.sent = Some(Instant::now());
+        self.since = self.sent;
+        self.dirty = true;
+    }
+
     fn confirm_stop(&mut self) {
         self.stopping = None;
         self.stopped = Some(Instant::now());
-        self.note = "Interrupted".into();
+        // why the last message did not go says more
+        if self.note.is_empty() { self.note = "Interrupted".into(); }
         self.awaiting = false;
         self.busy = false;
         self.pending = None;
@@ -2665,6 +2693,7 @@ impl Session {
     pub fn settle(&mut self) {
         let was = self.busy;
         let just_sent = self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
+        if self.state.interrupted && self.stopping.is_some() && self.steered && self.pending.is_some() { return self.goes_on(); }
         if self.state.interrupted && (!just_sent || self.stopping.is_some()) && self.state.asks.is_none() {
             if self.hook == "busy" {
                 if !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
@@ -2775,10 +2804,7 @@ impl Session {
                 self.awaiting = false;
                 self.why_no_reply();
             }
-            if !self.phone() && let Some(next) = next_queued(&mut self.queue, self.busy, self.state.asks.is_some()) {
-                let next = self.planned(next);
-                self.send(&next);
-            }
+            self.rested = !self.busy && !self.phone();
         }
     }
 
@@ -2787,7 +2813,7 @@ impl Session {
     pub fn tell_subs(&mut self) {
         // said to the main agent, while it is the one shown
         let on_main = self.tabs.first().is_none_or(|t| t.pane == self.pane());
-        if self.sub_news.is_empty() || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
+        if self.sub_news.is_empty() || (self.rested && !self.queue.is_empty()) || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
             return;
         }
         let parent = self.pane();
@@ -3170,7 +3196,7 @@ mod tests {
         s.first_after = Some(Instant::now());
         s.take(Msg::Ended(s.target().epoch, String::new()));
         assert!(s.pending.is_none() && s.first.is_none() && s.first_after.is_none());
-        assert!(s.note.contains("/resume"));
+        assert!(s.note.contains("goes on"));
     }
 
     #[test]
@@ -3222,6 +3248,10 @@ mod tests {
         assert!(resume_recipient(&pane("%1", "/a"), &copy("/a"), false));
         assert_eq!(head(copy("/b"), &[sub]).pane, "%7");
         assert!(!head(copy("/a"), &[pane("%7", "/a"), pane("%8", "/a")]).running);
+        // Taken up again after its agents ended: the one that runs has it, else the last.
+        let ended = |id| mux::Pane { alive: Some(false), ..pane(id, "/a") };
+        assert_eq!(head(copy("/a"), &[ended("%7"), pane("%9", "/a"), ended("%8")]).pane, "%9");
+        assert_eq!(head(copy("/a"), &[ended("%7"), ended("%8")]).pane, "%8");
     }
 
     #[test]
@@ -3365,6 +3395,37 @@ mod tests {
         s.see(WindowState::default());
         assert!(s.stopped.is_some() && !s.busy && s.hook == "done");
         assert_eq!(s.note, "Interrupted");
+    }
+
+    #[test]
+    fn claude_stopped_goes_on_with_the_message_that_steered_it() {
+        let banner = || WindowState { interrupted: true, ..Default::default() };
+        let steered = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+            s.record_send("work", None, false);
+            s.take(Msg::Turns(0, vec![Turn { n: 1, kind: "asked".into(), text: "work".into(), ..Default::default() }]));
+            s.take(Msg::Pane(0, "busy".into(), String::new()));
+            s.record_send("water them too", None, false);
+            s.stopping = Some(Instant::now());
+            s
+        };
+        let mut s = steered();
+        s.see(banner());
+        assert!(s.working() && s.stopping.is_none() && s.note.is_empty());
+        assert_eq!(s.pending.as_deref(), Some("water them too"), "still shown");
+        // it did not go on after all
+        s.sent = Some(Instant::now() - SENT_GRACE);
+        s.see(banner());
+        assert!(s.stopped.is_some() && s.note == "Interrupted");
+        // its next turn read before its screen
+        let mut s = steered();
+        s.take(Msg::Turns(0, vec![Turn { n: 3, kind: "asked".into(), text: "water them too".into(), ..Default::default() }]));
+        assert!(s.working() && s.stopping.is_none() && s.pending.is_none());
+        // why a message was refused stays in sight
+        s.take(Msg::SendFailed(0, "Unsent text in Terminal".into()));
+        s.see(banner());
+        assert_eq!(s.note, "Unsent text in Terminal");
     }
 
     #[test]

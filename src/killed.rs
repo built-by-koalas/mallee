@@ -1,0 +1,296 @@
+//! Mallee killed at every step a message takes: into the queue, off it, written down as sent, sent, arrived.
+//! It is told once at most, to its own thread. Where it can't be known whether it arrived, you choose (⌃Z D).
+use super::*;
+use mallee::session::Target;
+use plan_comments::alone;
+use std::{cell::Cell, panic::{catch_unwind, AssertUnwindSafe}, sync::{mpsc, Arc, Mutex}};
+
+const PANE: &str = "no such pane";
+
+fn open(conversation: &str, pane: &str) -> App {
+    let (tx, rx) = mpsc::channel();
+    let target = Target { pane: pane.into(), agent: "codex".into(), conversation: conversation.into(), ..Default::default() };
+    let mut session = mallee::Session::new(std::env::current_dir().unwrap(), "codex".into(), Arc::new(Mutex::new(target)), tx, rx);
+    session.tx = mpsc::channel().0;
+    if !pane.is_empty() { session.live.insert(1, asked(1, "before", "2020-01-01T00:00:00.000Z")); }
+    App::new(session, Default::default(), Default::default(), Default::default(), mpsc::sync_channel(1).0, mpsc::channel().0)
+}
+
+fn asked(n: u64, text: &str, at: &str) -> Box<Turn> {
+    Box::new(Turn { n, kind: "asked".into(), text: text.into(), at: at.into(), ..Default::default() })
+}
+
+/// What the loop does after a key.
+fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+    let old = app.input.clone();
+    app.key(KeyEvent::new(code, modifiers));
+    let scope = app.draft_path();
+    if old != app.input { drafts::checkpoint(&mut app.draft, &scope, &app.input).unwrap(); }
+    app.keep_queue();
+}
+
+fn turns_ends(app: &mut App) {
+    (app.session.busy, app.session.rested) = (false, true);
+    app.send_queued();
+}
+
+fn hears(app: &mut App, text: &str) {
+    let (tx, rx) = mpsc::channel();
+    app.session.rx = rx;
+    let n = app.session.live.keys().next_back().unwrap() + 1;
+    tx.send(Msg::Turns(0, vec![*asked(n, text, "2099-01-01T00:00:00.000Z")])).unwrap();
+    app.drain();
+}
+
+fn wait(app: &mut App, words: &[&str]) {
+    app.session.queue = words.iter().map(|w| w.to_string()).collect();
+    assert!(app.keep_queue());
+}
+
+/// `does` ended at its n-th step, for every n it has; `then` sees what is left. How many steps there were.
+fn at_every_step(set_up: impl Fn() -> App, does: impl Fn(&mut App), then: impl Fn(u32, App)) -> u32 {
+    for n in 0.. {
+        let folder = mallee::config_file("");
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut app = set_up();
+        drafts::STEPS_LEFT.set(Some(n));
+        let killed = catch_unwind(AssertUnwindSafe(|| does(&mut app))).is_err();
+        drafts::STEPS_LEFT.set(None);
+        then(n, app);
+        if !killed { return n; }
+    }
+    unreachable!()
+}
+
+/// How often the words wait to go by themselves, and how often they are yours to send.
+fn places(app: &App, words: &str) -> (usize, usize) {
+    let scope = app.draft_path();
+    let yours = drafts::available(&scope).unwrap().iter().filter(|p| drafts::read(&scope, p).unwrap().1.text == words).count();
+    (app.session.queue.iter().filter(|q| *q == words).count(), yours + usize::from(app.input.text == words))
+}
+
+#[test]
+fn a_waiting_message_is_sent_once_at_most() {
+    alone("killed::a_waiting_message_is_sent_once_at_most", || {
+        for arrived in [false, true] {
+            let steps = at_every_step(|| {
+                let mut app = open("c1", PANE);
+                wait(&mut app, &["one", "two"]);
+                app
+            }, |app| {
+                turns_ends(app);
+                // nothing goes over one that is unconfirmed
+                turns_ends(app);
+                assert_eq!((app.session.sends, app.session.queue.len()), (1, 1));
+                hears(app, "one");
+                turns_ends(app);
+            }, |n, app| {
+                let told = u64::from(app.session.sends);
+                let heard = told == 2 || told == 1 && app.outgoing.as_ref().is_none_or(|(_, input)| input.text != "one");
+                drop(app);
+                let mut app = open("c1", PANE);
+                for (i, words) in ["one", "two"].iter().enumerate().filter(|(i, _)| arrived && (*i as u64) < told) {
+                    app.session.live.insert(i as u64 + 2, asked(i as u64 + 2, words, "2099-01-01T00:00:00.000Z"));
+                }
+                app.put_words_back();
+                for (i, words) in ["one", "two"].iter().enumerate() {
+                    let (goes, yours) = places(&app, words);
+                    if (i as u64) < told {
+                        assert_eq!(goes, 0, "step {n}: {words} goes twice");
+                        // heard of before the end, it is let go of
+                        assert!(if arrived { yours == 0 } else { yours == 1 || i == 0 && heard }, "step {n}: {words} told, {yours}");
+                    } else {
+                        assert_eq!(goes + yours, 1, "step {n}: {words} not told, ({goes}, {yours})");
+                    }
+                }
+            });
+            assert!(steps >= 8, "{steps}");
+        }
+    });
+}
+
+#[test]
+fn a_turn_that_comes_late_confirms_its_message() {
+    alone("killed::a_turn_that_comes_late_confirms_its_message", || {
+        let mut app = open("c1", PANE);
+        wait(&mut app, &["one"]);
+        turns_ends(&mut app);
+        drop(app);
+        let mut app = open("c1", PANE);
+        app.session.note = "something else".into();
+        app.put_words_back();
+        assert!(app.session.note.starts_with("Delivery unconfirmed"), "{}", app.session.note);
+        app.put_words_back();
+        assert!(app.session.note.starts_with("Delivery unconfirmed"));
+        hears(&mut app, "one");
+        app.put_words_back();
+        assert_eq!((app.session.note.as_str(), places(&app, "one")), ("", (0, 0)));
+    });
+}
+
+#[test]
+fn a_message_taken_from_the_queue_or_put_in_it_is_in_one_place() {
+    alone("killed::a_message_taken_from_the_queue_or_put_in_it_is_in_one_place", || {
+        let does: [(&str, fn(&mut App)); 3] = [
+            ("queued", |app| {
+                app.session.busy = true;
+                app.input.set("one");
+                key(app, KeyCode::Enter, KeyModifiers::ALT);
+            }),
+            ("taken back", |app| key(app, KeyCode::Up, KeyModifiers::ALT)),
+            ("sent by a key", |app| key(app, KeyCode::Enter, KeyModifiers::NONE)),
+        ];
+        for (what, does) in does {
+            at_every_step(|| {
+                let mut app = open("c1", PANE);
+                if what == "queued" {
+                    app.input.set("one");
+                    let scope = app.draft_path();
+                    drafts::checkpoint(&mut app.draft, &scope, &app.input).unwrap();
+                } else { wait(&mut app, &["one"]); }
+                app
+            }, does, |n, app| {
+                let told = u64::from(app.session.sends);
+                drop(app);
+                let mut app = open("c1", PANE);
+                app.put_words_back();
+                let (goes, yours) = places(&app, "one");
+                assert_eq!(goes + yours, 1, "{what}, step {n}: ({goes}, {yours})");
+                assert!(told == 0 || goes == 0, "{what}, step {n}: goes twice");
+            });
+        }
+    });
+}
+
+#[test]
+fn queues_of_two_windows_become_one_with_each_message_once() {
+    alone("killed::queues_of_two_windows_become_one_with_each_message_once", || {
+        at_every_step(|| {
+            let (mut a, mut b) = (open("c1", PANE), open("c1", PANE));
+            wait(&mut a, &["one"]);
+            wait(&mut b, &["two"]);
+            open("c1", PANE)
+        }, App::put_words_back, |n, app| {
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert_eq!((places(&app, "one"), places(&app, "two")), ((1, 0), (1, 0)), "step {n}");
+        });
+    });
+}
+
+#[test]
+fn a_message_for_a_thread_with_no_id_yet_goes_to_no_other() {
+    alone("killed::a_message_for_a_thread_with_no_id_yet_goes_to_no_other", || {
+        let set_up = |then: (&'static str, &'static str)| move || {
+            let mut app = open("", PANE);
+            wait(&mut app, &["one", "two"]);
+            drop(app);
+            open(then.0, then.1)
+        };
+        // another new thread: offered, and nothing waits to go by itself
+        at_every_step(set_up(("", "")), App::put_words_back, |n, app| {
+            drop(app);
+            let mut app = open("", "");
+            app.put_words_back();
+            assert_eq!((places(&app, "one"), places(&app, "two")), ((0, 1), (0, 1)), "step {n}");
+            assert_eq!(app.input.text, "");
+        });
+        // another agent's thread: nothing of it
+        at_every_step(set_up(("c2", "another pane")), App::put_words_back, |_, app| assert_eq!(places(&app, "one"), (0, 0)));
+        // its own, whose id is known now
+        at_every_step(set_up(("c1", PANE)), App::put_words_back, |n, app| {
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert_eq!((places(&app, "one"), places(&app, "two")), ((1, 0), (1, 0)), "step {n}");
+        });
+        // found while mallee runs
+        at_every_step(|| { let mut app = open("", PANE); wait(&mut app, &["one"]); app }, |app| {
+            app.session.target.lock().unwrap().conversation = "c1".into();
+            app.keep_queue();
+        }, |n, app| {
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert_eq!(places(&app, "one"), (1, 0), "step {n}");
+        });
+    });
+}
+
+#[test]
+fn a_turn_said_before_is_not_the_one_just_sent() {
+    alone("killed::a_turn_said_before_is_not_the_one_just_sent", || {
+        let sends = |live: bool, conversation: &str| {
+            let mut app = open(conversation, PANE);
+            if !live { app.session.live.clear(); }
+            app.input.set("go on");
+            app.submit();
+            assert!(app.outgoing.is_some());
+            app
+        };
+        let told = Cell::new(0);
+        let hears = |app: &mut App, n: u64, at: &str| {
+            let (tx, rx) = mpsc::channel();
+            app.session.rx = rx;
+            tx.send(Msg::Turns(0, vec![*asked(n, "go on", at)])).unwrap();
+            app.drain();
+            told.set(told.get() + 1);
+            app.outgoing.is_none()
+        };
+        // read again from its start, with no time
+        assert!(!hears(&mut sends(false, "c1"), 2, ""));
+        // the thread was here, or is new
+        assert!(hears(&mut sends(true, "c1"), 2, ""));
+        assert!(hears(&mut sends(false, ""), 1, ""));
+        // a time says it
+        assert!(!hears(&mut sends(false, "c1"), 2, "2020-01-01T00:00:00Z"));
+        assert!(hears(&mut sends(false, "c1"), 2, "2099-01-01T00:00:00Z"));
+        assert_eq!(told.get(), 5);
+    });
+}
+
+#[test]
+fn an_image_added_to_words_put_back_stays_with_them() {
+    alone("killed::an_image_added_to_words_put_back_stays_with_them", || {
+        for touched in [false, true] {
+            let mut app = open("c1", PANE);
+            app.input.set("look");
+            let scope = app.draft_path();
+            drafts::checkpoint(&mut app.draft, &scope, &app.input).unwrap();
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert_eq!(app.input.text, "look");
+            if touched { app.input.images.push("/tmp/peas.png".into()); }
+            app.session.target.lock().unwrap().conversation = "c2".into();
+            app.put_words_back();
+            assert_eq!(app.input.images.len(), usize::from(touched));
+            app.input.clear();
+            drafts::checkpoint(&mut app.draft, &scope, &app.input).unwrap();
+            let _ = std::fs::remove_dir_all(mallee::config_file("terminal-drafts"));
+        }
+    });
+}
+
+#[test]
+fn comments_kept_by_two_windows_are_both_offered() {
+    alone("killed::comments_kept_by_two_windows_are_both_offered", || {
+        let root = std::env::current_dir().unwrap();
+        let scope = App::path_of(&root, "terminal-reviews", "worktree");
+        let mut kept = [None, None];
+        for (file, words) in kept.iter_mut().zip(["why corn", "why peas"]) {
+            let images = vec!["a.rs:1".into(), words.to_string()];
+            drafts::checkpoint(file, &scope, &compose::Composer { images, ..Default::default() }).unwrap();
+        }
+        drop(kept);
+        let mut app = open("c1", PANE);
+        app.review = Some(review::Review::kept(root, "worktree"));
+        app.keep_comment();
+        let held = app.review.as_ref().unwrap().held_comment.clone();
+        assert!(held.contains("why corn") && held.contains("why peas"), "{held}");
+        app.keep_comment();
+        drop(app);
+        assert_eq!(drafts::available(&scope).unwrap().len(), 1);
+    });
+}
