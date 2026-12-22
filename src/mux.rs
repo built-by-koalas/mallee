@@ -875,7 +875,7 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
         };
         // a slow agent draws the words late: Enter before that would be part of them
         let look = || ready().map(|()| tmux::screen(pane, agent));
-        let whole = |screen: &str| !screen.trim().is_empty() && stands(pane, agent, screen, typed) && (!waited() || tmux::pasted(agent, screen, typed) == Some(true));
+        let whole = |screen: &str| !screen.trim().is_empty() && stands(pane, agent, screen, typed) && (!waited() || tmux::pasted_alone(agent, screen, typed) == Some(true));
         loop {
             if !tmux::arrived(agent, typed, look, whole)? { return Err("The prompt changed after paste.".into()); }
             let left = again.get();

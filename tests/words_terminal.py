@@ -457,11 +457,12 @@ def asked(root: Path):
         ("prune the plums", "1 5", do("set -p", "@mallee_state asks"), "prune the plums"),
         ("rake the path", "1 9999", "", "rake the path"),
         ("sweep the shed", "2 12", do("send-keys", "-l ' and mine'"), "sweep the shed and mine"),
+        ("sharpen the spade", "2 12", do("send-keys", "-l '?'"), "sharpen the spade?"),
         ("oil the gate", "2 12", do("send-keys", "Enter") + "sleep .3\n" + do("send-keys", "-l 'half a'"), "❯ half a"),
     ):
         out = ask(words, blind, play)
         if "Enter" in play: went.append(words)
-        assert out.returncode and "not sent" in out.stderr and "Nothing was sent" not in out.stderr, (words, out)
+        assert out.returncode and "didn't press Enter" in out.stderr and "Nothing was sent" not in out.stderr, (words, out)
         time.sleep(.6)
         assert left in screen() and told() == went, (words, told(), screen())
         mux("set", "-pt", pane, "@mallee_state", "done")

@@ -456,6 +456,7 @@ fn words_pasted_while_tmux_does_not_answer_go_once_or_are_said_to_stand_there() 
     for (blind, play, went, left) in [
         ("3", "", 1, "❯"), ("60", "", 0, "❯ Fix the cart"), ("3", "TMUX set -p -t PANE @mallee_state asks", 0, "❯ Fix the cart"),
         ("3", "TMUX send-keys -t PANE -l ' and mine'", 0, "❯ Fix the cart and mine"),
+        ("3", "TMUX send-keys -t PANE -l '?'", 0, "❯ Fix the cart?"),
         ("3", "TMUX send-keys -t PANE Enter; sleep .5; TMUX send-keys -t PANE -l 'half a'", 1, "❯ half a"),
         ("0", "TMUX set -p -t PANE @mallee_state asks", 0, "❯ Fix the cart"), ("0", "TMUX set -p -t PANE @mallee_permission another", 0, "❯ Fix the cart"),
         ("0", "exit 1", 0, "❯ Fix the cart"),
@@ -480,7 +481,7 @@ fn words_pasted_while_tmux_does_not_answer_go_once_or_are_said_to_stand_there() 
             assert!(told["result"].is_object(), "{told}");
             soon("it did not arrive", || sent() == "Fix the cart\n");
         } else {
-            assert!(told["code"].is_null() && told["error"].as_str().is_some_and(|e| e.contains("may already be in Terminal") && e.contains("not sent") == (play != "exit 1") && !e.contains("Nothing was sent")), "{told}");
+            assert!(told["code"].is_null() && told["error"].as_str().is_some_and(|e| e.contains("may already be in Terminal") && e.contains("didn't press Enter") == (play != "exit 1") && !e.contains("Nothing was sent")), "{told}");
         }
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(sent(), "Fix the cart\n".repeat(went), "{blind} {play}");

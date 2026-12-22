@@ -1996,7 +1996,7 @@ impl Session {
             mux::under().paste(&target.pane, words)?;
             // from here the words are there: whoever sent them hears that they didn't go
             let unsure = |why: &str| format!("Text may already be in Terminal. Check it before retrying. {why}");
-            let unsent = |why: String| unsure(&format!("It was not sent: Enter wasn't pressed. {}", why.trim_end_matches("Nothing was sent.").trim_end()));
+            let unsent = |why: String| unsure(&format!("Mallee didn't press Enter. {}", why.trim_end_matches("Nothing was sent.").trim_end()));
             thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
             let there = || looked_again(|| target.check_input());
             there().map_err(unsent)?;
