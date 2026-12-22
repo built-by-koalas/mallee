@@ -1,7 +1,7 @@
 //! With no project at all (frame `onboarding`): open a folder, see which agents are here and signed in, or ask koala,
 //! who needs no folder. Also Open folder itself, which works at any time.
 use super::NewThread;
-use crate::{OpenFolder, Project, Shell, Theme, icons::agent_icon, settings::signed};
+use crate::{OpenFolder, Project, Shell, Theme, icons::{agent_icon, koala_idle}, settings::signed};
 use gpui::{App, Context, Div, FontWeight, PathPromptOptions, Role, Stateful, Window, div, prelude::*, px};
 use mallee::{alone, config_file};
 use std::path::Path;
@@ -182,7 +182,7 @@ impl NewThread {
             .min_w_0()
             .pt(px(86.))
             .pb(px(16.))
-            .child(agent_icon("koala", 34., t))
+            .child(koala_idle(34., t, cx.reduce_motion()))
             .child(
                 div()
                     .mt(px(16.))
