@@ -529,7 +529,7 @@ fn an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started() {
         let picks = |app: &mut App| { app.input.set("not sent yet"); app.take_up("ses_old", false); };
         picks(&mut app);
         let said = app.session.note.clone();
-        app.own_screen();
+        app.offered_screen();
         let opened = app.foreground.take().map(|c| format!("{c:?}"));
         // gone with its note
         picks(&mut app);
@@ -872,13 +872,13 @@ fn a_held_enter_never_gets_into_an_agents_terminal_that_may_ask() {
             ("another machine", |a| a.go_pane("box", "%78")),
         ];
         for (name, opens) in ways {
-            for key in [KeyCode::Enter, KeyCode::Char('2')] {
+            for key in [KeyEvent::from(KeyCode::Enter), KeyCode::Char('2').into(), KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)] {
                 let (mut app, _tx) = app();
                 assert!(!app.session.home(), "nothing is started here");
                 app.session.state.asks = Some(runs("npm test"));
                 app.entered = false;
                 app.help = Some(Default::default());
-                app.key(key.into());
+                app.key(key);
                 app.help = None;
                 opens(&mut app);
                 opens(&mut app);
@@ -892,6 +892,28 @@ fn a_held_enter_never_gets_into_an_agents_terminal_that_may_ask() {
         app.key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL));
         let opened = app.foreground.take().map(|c| format!("{c:?}")).unwrap_or_default();
         assert!(opened.contains("box") && opened.contains("%78"), "{opened} {}", app.session.note);
+        // a button in a thread is its own agent's, whatever another note offers
+        let (mut app, _tx) = self::app();
+        app.entered = true;
+        app.screen_of("%77");
+        app.entered = false;
+        app.own_screen();
+        assert!(app.offered.as_ref().is_some_and(|(pane, _)| pane == "%77") && !app.session.note.contains("where Enter could"), "{}", app.session.note);
+        // a folder to trust, on its screen and not read yet
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-x", "100", "-y", "30", "-s", "trusts",
+            "printf 'Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n\n  Press enter to continue\n'; sleep 60"]);
+        let (mut app, _tx) = self::app();
+        app.session.target.lock().unwrap().pane = pane;
+        for _ in 0..100 {
+            if app.session.target().may_ask_now() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(app.session.target().may_ask_now() && app.session.state.asks.is_none());
+        app.entered = true;
+        app.own_screen();
+        let kept = app.foreground.is_none() && app.offered.is_some();
+        tmux(&["kill-server"]);
+        assert!(kept, "{}", app.session.note);
     });
 }
 

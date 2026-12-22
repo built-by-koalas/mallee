@@ -339,6 +339,12 @@ impl Target {
         mux::under().press(&self.pane, command)
     }
 
+    /// Whether its screen may be asking something just now, read or not: a folder to trust, a sign-in.
+    pub fn may_ask_now(&self) -> bool {
+        let screen = mux::capture(&self.pane);
+        asks::may_ask(&self.agent, &screen) || live::sign_in(&screen)
+    }
+
     pub fn close_menu(&self, expected: &mallee_driver::Asks) -> Result<(), String> {
         let _input = mux::input_known(&self.pane)?;
         self.check_input()?;

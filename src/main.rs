@@ -2271,8 +2271,10 @@ impl App {
     /// be a yes to whatever it asks there, a folder to trust as well. It is offered, for ⌃\ to open. Of another agent than the
     /// thread's own it isn't known here whether it asks just now.
     fn kept_out(&mut self, pane: &str, at: Option<&str>) -> bool {
+        if !self.entered { return false; }
         let own = at.is_none() && pane == self.session.pane();
-        if !self.entered || own && self.session.state.asks.is_none() && !self.session.state.sign_in { return false; }
+        // (an agent just started may ask already what wasn't read yet)
+        if own && self.session.state.asks.is_none() && !self.session.state.sign_in && !self.session.target().may_ask_now() { return false; }
         let note = self.keys.hint("ctrl-\\", "opens this agent's terminal, where Enter could answer for you");
         if own { self.question.error = Some(note.clone()); }
         (self.offered, self.offered_at) = (Some((pane.into(), note.clone())), at.map(Into::into));
@@ -4318,14 +4320,21 @@ impl App {
     }
 
     fn own_screen(&mut self) {
-        let at = self.offered_at.take();
-        let offer = self.takes_offer();
-        if let (Some(at), Some(pane)) = (at, &offer) { return self.go_pane(&at, pane); }
-        let agent = offer.unwrap_or_else(|| self.session.pane());
+        let agent = self.session.pane();
         if agent.is_empty() {
             return self.session.note = "no agent runs yet".into();
         }
         self.screen_of(&agent);
+    }
+
+    /// ⌃\: the terminal its note offers, else the thread's own. No other way takes the offer: a button in a thread is its agent's.
+    fn offered_screen(&mut self) {
+        let at = self.offered_at.take();
+        match (self.takes_offer(), at) {
+            (Some(pane), Some(at)) => self.go_pane(&at, &pane),
+            (Some(pane), None) => self.screen_of(&pane),
+            (None, _) => self.own_screen(),
+        }
     }
 
     /// An agent's own terminal in mallee's place, by its pane.
@@ -6558,8 +6567,8 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) {
-        self.entered = !key.modifiers.contains(KeyModifiers::CONTROL)
-            && (matches!(key.code, KeyCode::Enter | KeyCode::Char('0'..='9')) || self.keys.questions.action(key.code) == Some(KeyCode::Enter));
+        self.entered = key.code == KeyCode::Enter || !key.modifiers.contains(KeyModifiers::CONTROL)
+            && (matches!(key.code, KeyCode::Char('0'..='9')) || self.keys.questions.action(key.code) == Some(KeyCode::Enter));
         if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc) || !key.modifiers.is_empty() {
             self.home_pick = None;
         }
@@ -6853,6 +6862,8 @@ impl App {
         if self.nav.is_some() {
             return self.nav_key(key);
         }
+        // (the key a note offers works also while vim or the thread's own question has the keys)
+        if ctrl && matches!(key.code, KeyCode::Char('\\' | '4')) && self.overlay == Overlay::None && self.offered.is_some() { return self.offered_screen(); }
         if self.vim {
             // Tab has no use in it: the card's, as the card says
             if key.code == KeyCode::Tab && key.modifiers.is_empty() && self.overlay == Overlay::None && !self.dash
@@ -6959,7 +6970,7 @@ impl App {
                 self.edited();
             }
             KeyCode::F(2) => self.session.next_model(),
-            KeyCode::Char('\\' | '4') if ctrl => self.own_screen(),
+            KeyCode::Char('\\' | '4') if ctrl => self.offered_screen(),
             KeyCode::Char('o') if ctrl => { self.unfold_tools = !self.unfold_tools; self.session.dirty = true; }
             KeyCode::Char('t') if ctrl => { self.unfold_thought = !self.unfold_thought; self.session.dirty = true; }
             KeyCode::Char('j') if ctrl => self.input.insert("\n"),
