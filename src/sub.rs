@@ -838,8 +838,12 @@ fn idle(p: &mux::Pane) -> bool {
     matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || tag(&p.id, "reported").starts_with(&format!("{sent}:")))
 }
 
-/// At rest, or ended: nothing under way, nothing asked, no task waiting to be told.
-pub(crate) fn at_rest(p: &mux::Pane) -> bool { matches!(phase(p).0, Phase::Resting | Phase::Ended(_)) && tag(&p.id, "pending").is_empty() }
+/// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
+/// hooks and its screen both have to say so, as either can be first. No key is pressed to find out.
+pub(crate) fn at_rest(p: &mux::Pane) -> bool {
+    let p = mux::Pane { state: tag(&p.id, "state"), ..p.clone() };
+    matches!(observe(&p).0, State::Idle | State::Done | State::Failed) && tag(&p.id, "pending").is_empty()
+}
 
 fn describe(a: &Asks, agent: &str, request: Option<&str>) -> serde_json::Value {
     let mut q = asks::describe(a, agent);
