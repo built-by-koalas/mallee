@@ -519,6 +519,50 @@ fn words_that_wait_for_an_agent_still_starting_are_called_off_by_stop() {
     assert_eq!((l.told().len(), l.compose(|c| c.pending.len())), (4, 1));
 }
 
+// Once the words were called off, the Stop itself went to the agent, and a key can stop its start.
+#[test]
+fn an_agent_still_starting_gets_no_key_from_a_stop() {
+    let Some(repo) = fixture() else { return };
+    let typed = repo.parent().unwrap().join("home/typed");
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let pane = l.start("Export notes");
+    l.until("rest", |l| l.compose(|c| !c.sending && c.state == State::Done && c.pending.is_empty()));
+    let before = fs::read(&typed).unwrap();
+    // No hook has said anything of it yet, and its title turns.
+    mux::untag(&pane, "state");
+    mallee::tmux::run(&["select-pane", "-t", &pane, "-T", "⠋ claude"]).unwrap();
+    let now = mux::all_panes().into_iter().find(|p| p.id == pane).unwrap();
+    assert_eq!(mallee::sub::observe(&now).0, State::Working);
+    mux::tag(&pane, "starting", &mallee::session::now().to_string());
+    l.until("the look", |l| l.compose(|c| c.state == State::Idle));
+    // As the page has it when the last look was before that.
+    l.view.update(l.cx, |s, cx| {
+        s.document.as_ref().unwrap().update(cx, |v, cx| {
+            v.refresh_live(Live { state: State::Working, open: None }, cx);
+            v.compose.queue.push("queued".into());
+        });
+    });
+    l.cx.simulate_input("not yet");
+    l.cx.update(|window, cx| {
+        for key in ["enter", "escape"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        }
+    });
+    assert!(l.compose(|c| matches!(c.then, Some(Action::Stop))), "{}", l.says());
+    l.cx.run_until_parked();
+    assert!(l.says().contains("no turn to stop"), "{}", l.says());
+    mux::untag(&pane, "starting");
+    mallee::tmux::run(&["select-pane", "-t", &pane, "-T", "claude"]).unwrap();
+    for _ in 0..20 {
+        l.tick();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::read(&typed).unwrap(), before, "neither a key nor words");
+    let kept = l.compose(|c| (c.draft.buf.text.clone(), c.queue.clone(), c.pending.len(), c.sending));
+    assert_eq!(kept, ("not yet".into(), vec!["queued".to_owned()], 0, false));
+}
+
 // The same words said a moment before are another message: taken for this one, it was lost.
 #[test]
 fn a_turn_just_before_a_message_is_not_its_own() {

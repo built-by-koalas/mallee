@@ -44,7 +44,11 @@ pub(crate) fn observe(pane: &Pane) -> Live {
     let Ok(p) = pane.current(&panes) else {
         return Live { state: State::Failed, open: None };
     };
-    let (state, ask) = sub::observe(p);
+    let (mut state, ask) = sub::observe(p);
+    // What moves on its screen as it starts is no turn: there is nothing to stop, nor an end to send what is queued at.
+    if state == State::Working && mux::starting(&p.id) {
+        state = State::Idle;
+    }
     if let Some(question) = ask {
         return Live { state, open: Some(Open { pane: Arc::new(p.clone()), question }) };
     }
@@ -196,6 +200,10 @@ pub(super) fn deliver(
             sub::stop_asking(owner, &open.question).map(|()| false)
         }
         Action::Stop => {
+            // A key could stop its start.
+            if mux::starting(&p.id) {
+                return Err(format!("{} is still starting: there is no turn to stop yet. Nothing was sent.", p.agent));
+            }
             let state = sub::observe(p).0;
             if state != State::Working {
                 return Err(format!("{} is no longer working.", p.agent));

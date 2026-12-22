@@ -882,6 +882,7 @@ impl ThreadView {
         let planning = matches!(action, Action::Plan(..));
         let approving = planning && self.compose.asking();
         let stopping = matches!(action, Action::Stop | Action::StopAsking(_));
+        let stops = matches!(action, Action::Stop);
         // What is queued for this agent waits for the person, as after any stop.
         let holds = matches!(&action, Action::StopAsking(q) if pane.as_ref().is_some_and(|p| p.id == q.pane.id));
         let call = Call::default();
@@ -1003,7 +1004,8 @@ impl ThreadView {
                         this.notice(why, cx);
                     }
                     Err(why) => {
-                        if holds {
+                        // Refused too: the person pressed Stop, and nothing is to go by itself after that.
+                        if holds || stops {
                             c.hold = Hold::Turn;
                         }
                         this.put_back(sent.as_deref(), commented, approving, why, cx);

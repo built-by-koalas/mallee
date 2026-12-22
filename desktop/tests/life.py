@@ -82,6 +82,7 @@ while True:
         continue
     b = os.read(0, 65536)
     if not b: break
+    with (home / "typed").open("ab") as f: f.write(b)
     if (home / "deaf").exists(): continue  # up, and what is typed goes nowhere
     if b == b"\x03": b, held = b"\x1b", b""
     held += b
