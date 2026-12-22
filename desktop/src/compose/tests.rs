@@ -397,10 +397,10 @@ fn keyboard_to_private_agent() {
     });
     cx.simulate_keystrokes("tab 2");
     click(cx, "send-answer");
-    expect("guard", b"2\r");
+    expect("guard", b"2");
     tick(cx);
     cx.simulate_keystrokes("enter");
-    expect("guard", b"2\rrun\r");
+    expect("guard", b"2run\r");
 
     // The agent replaces the chat field with a question as soon as it sees the paste.
     let error = mux::say(&parent.id, "claude", "yes!").unwrap_err();
