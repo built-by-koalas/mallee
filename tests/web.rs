@@ -443,7 +443,8 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     assert!(web.call(&stream, "say", say("No key", &target))["error"].is_string());
     let (mut other, mut there) = (target.clone(), target.clone());
     (other["pid"], there["machine"]) = (json!(1), json!("elsewhere"));
-    assert_eq!(web.press(&stream, "say", say("To another", &other), Some("say-other"))["code"], "gone");
+    let gone = web.press(&stream, "say", say("To another", &other), Some("say-other"));
+    assert_eq!(gone["code"], "gone");
     assert_eq!(web.press(&stream, "say", say("To another machine", &there), Some("say-there"))["code"], "unsupported");
     assert_eq!(sent(), "");
 
@@ -456,7 +457,9 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     // a second one waits, also for another window, and goes once
     assert_eq!(web.press(&stream, "queue", json!({"thread": "claude:c1", "text": "Then the search", "target": target}), Some("wait-first")), json!({"result": {"id": "wait-first"}}));
     let kept = || web.call(&json!("any"), "kept", json!({"thread": "claude:c1"}))["result"].clone();
-    assert_eq!(kept(), json!({"draft": "", "queue": [{"id": "wait-first", "text": "Then the search"}]}));
+    assert_eq!(kept(), json!({"draft": "", "queue": [{"id": "wait-first", "text": "Then the search"}], "sent": [
+        {"key": "say-other", "text": "To another", "seen": 0, "failed": gone["error"]},
+        {"key": "say-first", "text": "Fix the cart", "seen": 0, "through": first["result"]["through"]}]}));
     let at_rest = web.press(&stream, "say", json!({"thread": "claude:c1", "queued": "wait-first"}), Some("send-rest"));
     assert_eq!(at_rest["code"], "gone", "it starts no agent");
     let go = |key: &str| web.press(&stream, "say", json!({"thread": "claude:c1", "target": target, "queued": "wait-first"}), Some(key));
@@ -520,5 +523,5 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     assert_eq!(web.call(&second, "open", json!({"thread": "claude:c1", "take": true})), json!({"result": true}));
     assert_eq!(window.until(|v| v["event"] == "taken"), json!({"event": "taken", "thread": "claude:c1"}));
     two.until(|v| v["event"] == "opened");
-    assert_eq!(web.press(&stream, "say", say("From the first", &target), Some("say-late"))["code"], "gone", "the first window has it no more");
+    assert_eq!(web.press(&stream, "say", say("From the first", &target), Some("say-late"))["code"], "changed", "the first window has it no more");
 }

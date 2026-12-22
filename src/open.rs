@@ -472,8 +472,10 @@ impl Home {
             let mut session = delivery::session(&head, None);
             session.koala_project = project;
             let mut pane = None;
+            let typed = std::cell::Cell::new(false);
             let result = delivery::resume(&mut session, &head, &mut pane, |s, p| {
                 let mut say = |words: &str| {
+                    typed.set(true);
                     s.say(words);
                     delivery::finish(s)
                 };
@@ -482,7 +484,7 @@ impl Home {
                     None => say(&words),
                 }
             });
-            let _ = tx.send(Msg::Home(News::Resumed(key, pane, result)));
+            let _ = tx.send(Msg::Home(News::Resumed(key, pane, result.map_err(|e| (e, typed.get())))));
         });
         Ok(json!({"through": s.live.keys().next_back().copied().unwrap_or(0)}))
     }
@@ -588,8 +590,8 @@ impl Home {
         match &news {
             News::Resumed(key, pane, result) => {
                 self.phone.resuming.remove(key);
-                if let Err(e) = result {
-                    self.phone.out.push(json!({"event": "send_failed", "thread": key, "error": e, "disconnected": pane.is_none()}));
+                if let Err((e, typed)) = result {
+                    self.phone.out.push(json!({"event": "send_failed", "thread": key, "error": e, "disconnected": pane.is_none(), "typed": typed}));
                 }
                 if let Some(o) = s.opened.as_mut().filter(|o| o.is(key)) {
                     o.starting = None;
@@ -609,8 +611,8 @@ impl Home {
                     Ok(thread) => json!({"id": id, "result": {"thread": thread}}),
                     Err(e) => e.clone().reply(id.clone()),
                 });
-                if let (Ok(thread), Some(e)) = (thread, unsaid) {
-                    self.phone.out.push(json!({"event": "send_failed", "thread": thread, "error": e, "disconnected": false}));
+                if let (Ok(thread), Some((e, typed))) = (thread, unsaid) {
+                    self.phone.out.push(json!({"event": "send_failed", "thread": thread, "error": e, "disconnected": false, "typed": typed}));
                 }
                 return;
             }

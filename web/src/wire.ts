@@ -206,8 +206,9 @@ export type FromServer =
   | OpenState
   /** a word for the person about the open thread; "" takes it away */
   | { event: "note"; text: string }
-  /** words were taken and could not be typed: they go back to the person. `thread` missing: the open one */
-  | { event: "send_failed"; thread?: ThreadId; error: string; disconnected: boolean }
+  /** words were taken for an agent that had to be started, and it wasn't told them. `key`: of the `say` or `start` they came
+   *  with. `typed`: they may stand there, or half of them, so they are not surely unsent. `thread` missing: the open one */
+  | { event: "send_failed"; thread?: ThreadId; key?: string; error: string; disconnected: boolean; typed?: boolean }
   /** another window opened this window's thread: nothing more comes of it here until it is opened again */
   | { event: "taken"; thread: ThreadId }
   /** nothing; at least every 5 s. After 12 s without a line the connection counts as lost */
@@ -267,6 +268,22 @@ export interface Waiting {
   /** why neither it nor any after it goes by itself: it may be there already, or half typed. Never sent again: the person
    *  looks, then takes it out (`unqueue`) or says it anew */
   held?: string;
+  /** it may be there already, or half typed: it goes back into the box only with `anyway` */
+  maybe?: true;
+}
+
+/** Words that left the box. Kept by the server from before any of them is typed until the page says `done`: once a turn has
+ *  them, or the person took them back. Neither `through` nor `failed`: nobody knows whether they are there */
+export interface Sent {
+  /** of the `say` or `start` they went with */
+  key: string;
+  text: string;
+  /** the last turn the page had then */
+  seen: number;
+  /** sent for sure. Never told of words an agent was started for */
+  through?: number;
+  /** surely not sent, and why. The same key tries it again */
+  failed?: string;
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
@@ -284,26 +301,37 @@ export interface Calls {
   /** 3. `target` as in the state, left out at rest: then its agent is started, and `send_failed` can still follow. While
    *  it works only with `steer`. `queued`: the first of those that wait, by its id, which the page sends by itself as the
    *  agent comes to rest: only with `target`. `pressed`: a person pressed Send on it, so it goes after a Stop as well.
-   * `through`: turns up to this number were there before */
+   * `through`: turns up to this number were there before.
+   *  With `text`, before any of it is typed and in one write: `draft` is what is left in the box, `done` leave `sent`, and
+   *  these words are in it under their key, with `seen`. `n` counts say, queue, draft and start of this stream, from 1:
+   *  overtaken by a later one to the same thread, it leaves the draft as it is. Its key again: tried again only where `sent` has it as `failed` */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; seen?: number; done?: string[]; n?: number } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
   };
-  /** 3. What is written and not sent, "new" for the thread that isn't there yet. After a `say` with `target` the draft that
-   *  says the same is gone by itself; after one at rest, or a start, the page clears it */
-  kept: { params: { thread: ThreadId | "new" }; result: { draft: string; queue: Waiting[] } };
-  /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough */
-  draft: { params: { thread: ThreadId | "new"; text: string }; result: true };
+  /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
+   *  is answered. `mine`: keys of say, queue or start (with "new") from a window that is gone and never heard an answer.
+   *  `never`: those of them that were not used, and never will be: surely not sent */
+  kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; never?: string[] } };
+  /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough. In the same write `done` leave
+   *  `sent` and `unqueue` leave the queue. Refused as `changed`, with nothing written: overtaken by a later one (`n`), another
+   *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`.
+   *  `left`: only in the last save of a window that closes: the words of each say, queue or start that has no answer yet, in
+   *  their order. Those that didn't arrive are put before `text`, and never go: a later `kept` has their keys as `never`,
+   *  and their words in `draft` */
+  draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; anyway?: true; n?: number }; result: true };
   /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
-   *  Its `key` is its id */
-  queue: { params: { thread: ThreadId; target: Target; text: string }; result: { id: string } };
+   *  Its `key` is its id. `draft`: what is left in the box, in the same write; `n` as in `say` */
+  queue: { params: { thread: ThreadId; target: Target; text: string; draft?: string; n?: number }; result: { id: string } };
   /** 3. Takes one out. Read its words from `kept` first */
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. */
   interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
-  /** 3. In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
+  /** 3. Its words leave the draft of "new", if they are all of it, and are in `sent` of "new" before it begins; in `sent` of the
+   *  new thread instead before this is answered. The same key asks again what came of it, and begins it only where surely none began.
+   *  In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
   start: {
-    params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string };
+    params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string; n?: number };
     result: { thread: ThreadId };
   };
   /** 5. The folders in one, the home folder first; `up` is the one around it, `path` is only to be read, `more` how many
@@ -351,6 +379,8 @@ export type Code =
   | "answered"
   /** a start: surely none began, and `error` says why. The same key tries it again */
   | "not_started"
+  /** what is kept of the thread could not be read or written. Nothing was sent: the page holds the words */
+  | "unsaved"
   /** a Stop: another turn began just now, from elsewhere. Nothing was stopped; pressed again it stops that one */
   | "another_turn"
   | "unsupported"

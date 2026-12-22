@@ -93,8 +93,6 @@ struct Stream {
     host: OnceLock<String>,
     /// the one it has open
     thread: Mutex<Option<String>>,
-    /// the names threads had, and those they have since
-    renamed: Mutex<HashMap<String, String>>,
     /// what that asks, as the window was told it last
     asks: Mutex<Value>,
     /// the agents, as its child told them last
@@ -113,7 +111,11 @@ struct Asked {
     opened: Option<Value>,
     /// it can do something: its window isn't let go before it is done
     acts: bool,
+    rest: Option<Rest>,
 }
+
+/// A person's words that an agent has to be started for: whether it was told them comes later. No thread: a new one's.
+struct Rest { key: String, text: String, thread: Option<String> }
 
 /// A line of the child's: an answer, or an event.
 #[derive(Deserialize)]
@@ -288,7 +290,7 @@ fn serve() -> Result<(), String> {
         let _ = std::fs::remove_file(&socket);
         let own = UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         let (listener, port) = http::listen(7447..7467)?;
-        Ok((own, listener, Arc::new(Server::new(http::key()?, format!("127.0.0.1:{port}"), Words { dir: crate::config_file("browser-words"), run: http::key()? }))))
+        Ok((own, listener, Arc::new(Server::new(http::key()?, format!("127.0.0.1:{port}"), Words::new(crate::config_file("browser-words"), http::key()?)))))
     };
     let (own, listener, server) = match ready() {
         Ok(ready) => { println!("{READY}"); ready }
@@ -363,8 +365,10 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "answered" | "not_started" | "unsupported" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "answered" | "not_started" | "unsupported" | "unsaved" | "stream"))
 }
+
+fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
 
 impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
@@ -484,10 +488,13 @@ impl Server {
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
         if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer") { return self.act(ask, ""); }
-        let Some(key) = ask.key.as_deref().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) else {
+        let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
-        self.once(key, format!("{} {}", ask.method, ask.params), || self.act(ask, key))
+        // (what is kept with it is no part of what is done)
+        let mut what = ask.params.clone();
+        if let Some(what) = what.as_object_mut() { for k in ["draft", "seen", "done", "n"] { what.remove(k); } }
+        self.once(key, format!("{} {what}", ask.method), || self.act(ask, key))
     }
 
     /// Does what was asked under this key, once.
@@ -509,11 +516,13 @@ impl Server {
 
     fn act(&self, ask: &Ask, key: &str) -> Value {
         let (method, p) = (ask.method.as_str(), &ask.params);
+        let thread = p["thread"].as_str().unwrap_or("");
         // an old tab's must not come over what the one that has the thread has written since
-        if method == "draft" && self.elsewhere(p["thread"].as_str().unwrap_or(""), &ask.stream) {
-            return refused("Another window has this thread now. This draft was not kept.", "changed");
+        let may = |now: &str| if self.elsewhere(thread, now, &ask.stream) { Err(refused("Another window has this thread now. Nothing was kept or sent.", "changed")) } else { Ok(()) };
+        if let Some(told) = self.words.asked(method, p, key, &ask.stream, &may) {
+            return told.map_or_else(|e| e, |told| json!({"result": told}));
         }
-        if let Some(told) = self.words.asked(method, p, key).or_else(|| self.folders.asked(method, p)) {
+        if let Some(told) = self.folders.asked(method, p) {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
         }
         if method == "visible" {
@@ -527,7 +536,7 @@ impl Server {
         if (method == "start" || !params["target"].is_null()) && machine != host {
             return refused("That is on another machine. Use Mallee in a terminal for it. Nothing was sent.", "unsupported");
         }
-        let thread = p["thread"].as_str().unwrap_or("");
+        let rest = |thread: Option<&str>| Some(Rest { key: key.into(), text: p["text"].as_str().unwrap_or("").into(), thread: thread.map(Into::into) });
         match method {
             "open" => {
                 if p["take"] == true { self.let_go(thread, &stream); }
@@ -538,19 +547,29 @@ impl Server {
             }
             "home" => stream.ask(method, params, Some(json!({"event": "opened"})), false),
             "start" => {
+                // out of the box before it begins, and the new thread's before this is answered (`hear`)
+                let text = p["text"].as_str().unwrap_or("");
+                if text.trim().is_empty() { return refused("There are no words. Nothing was started.", "not_started"); }
+                match self.words.leaves("new", p, key, text, &ask.stream, &|_| Ok(())) {
+                    Err(no) => return no,
+                    // asked again, it goes on where it was and gives the thread that began: as long as that is known (`start::once`)
+                    Ok(Some(unsure)) if !crate::config_file("phone-starts").join(key).exists() => return unsure,
+                    Ok(_) => {}
+                }
                 params["key"] = json!(key);
-                let mut told = stream.ask(method, params, None, true);
+                let mut told = stream.ask_for(method, params, None, true, rest(None));
                 // it says `maybe` where one can have begun
                 if told.get("error").is_some() && told.get("code").is_none() { told["code"] = json!("not_started"); }
+                let _ = self.words.heard("new", key, &told, true);
                 told
             }
             // a message that waited, with nobody there who pressed anything: only to the agent that was looked at, at rest
             "say" if let Some(queued) = p.get("queued") => {
                 let id = queued.as_str().unwrap_or("");
                 if params["target"].is_null() || p["steer"] == true { return refused("A message that waits goes only to an agent that runs and rests. Nothing was sent.", "gone"); }
-                params["text"] = match self.words.take(thread, id, &params["target"]) {
+                params["text"] = match self.words.take(thread, id, &params["target"], key) {
                     Ok(text) => json!(text),
-                    Err(e) => return refused(&e, "changed"),
+                    Err(no) => return no,
                 };
                 // by itself it doesn't go after a Stop. Nor, pressed or not, into a turn that began since
                 params["waited"] = json!(p["pressed"] != true);
@@ -560,14 +579,19 @@ impl Server {
                 told
             }
             "say" => {
-                // one at rest is told once its agent runs, and can still come back unsent: the page clears that draft
-                let sent = (!params["target"].is_null()).then(|| params["text"].as_str().unwrap_or("").to_owned());
-                let told = stream.ask(method, params, None, true);
-                if let Some(text) = sent && told.get("result").is_some() {
-                    let _ = self.words.sent(thread, &text);
-                    // it can have had its new name meanwhile, and the draft with it
-                    if let Some(now) = stream.renamed.lock().unwrap().get(thread).cloned() { let _ = self.words.sent(&now, &text); }
+                let text = p["text"].as_str().unwrap_or("");
+                if text.trim().is_empty() { return refused("There are no words. Nothing was sent.", "unsupported"); }
+                // kept before any of them is typed, with what came of it
+                let there = |now: &str| if self.streams.lock().unwrap().contains_key(&ask.stream) { may(now) } else { Err(lost()) };
+                match self.words.leaves(thread, p, key, text, &ask.stream, &there) {
+                    Err(no) => return no,
+                    Ok(Some(known)) => return known,
+                    Ok(None) => {}
                 }
+                let rests = params["target"].is_null();
+                let told = stream.ask_for(method, params, None, true, rests.then(|| rest(Some(thread))).flatten());
+                // (not written down, nobody knows: never the other way round)
+                let _ = self.words.heard(thread, key, &told, rests);
                 told
             }
             "answer" => {
@@ -584,10 +608,10 @@ impl Server {
         for other in others { other.ask("home", json!({}), Some(json!({"event": "taken", "thread": thread})), false); }
     }
 
-    /// Whether another window has this thread open and this one hasn't.
-    fn elsewhere(&self, thread: &str, stream: &str) -> bool {
+    /// Whether another window has this thread open and this one hasn't. `now`: the name it has by now.
+    fn elsewhere(&self, thread: &str, now: &str, stream: &str) -> bool {
         let streams = self.streams.lock().unwrap();
-        let has = |s: &Stream| s.thread.lock().unwrap().as_deref().is_some_and(|t| t == thread || s.renamed.lock().unwrap().get(thread).is_some_and(|now| now == t));
+        let has = |s: &Stream| s.thread.lock().unwrap().as_deref().is_some_and(|t| t == thread || t == now);
         !streams.get(stream).is_some_and(|s| has(s)) && streams.values().any(|s| has(s))
     }
 
@@ -707,7 +731,7 @@ fn begin(tab: &str) -> Result<(Child, Arc<Stream>), String> {
     // on their way are said. In the terminal's group they could stay half typed
     let mut child = Command::new(exe).args(["connect", "--koala", "--sessions"]).process_group(0)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), renamed: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
+    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
     Ok((child, Arc::new(stream)))
 }
 
@@ -754,6 +778,8 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
     let mut out = BufReader::new(out);
     let mut line = String::new();
     let mut first = true;
+    // the last words each thread's agent was started for, by the thread: one at a time, as the child takes no more
+    let mut rests: HashMap<String, String> = HashMap::new();
     loop {
         line.clear();
         if !matches!(out.read_line(&mut line), Ok(1..)) || !line.ends_with('\n') { return; }
@@ -773,14 +799,11 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
         }
         let Ok(head) = serde_json::from_str::<Line>(&line) else { continue };
         // (before the window hears of the new name and asks for what is kept under it)
-        let moved = |was: &str, now: &str| {
-            let _ = words.moved(was, now);
-            stream.renamed.lock().unwrap().insert(was.into(), now.into());
-        };
-        for t in head.threads.iter().flatten() { if let Some(was) = &t.was { moved(was, &t.thread); } }
+        let moved = |was: &str, now: &str| { let _ = words.moved(was, now); };
+        for t in head.threads.iter().flatten() { match &t.was { Some(was) => moved(was, &t.thread), None => words.listed(&t.thread) } }
         if head.event.as_deref() == Some("state") {
             if let (Some(now), Some(was)) = (&head.thread, &head.was) { moved(was, now); }
-            *stream.thread.lock().unwrap() = head.thread;
+            *stream.thread.lock().unwrap() = head.thread.clone();
             *stream.asks.lock().unwrap() = head.asks.unwrap_or_default();
         }
         let told = match (head.event.as_deref(), head.id) {
@@ -790,12 +813,32 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
                 *stream.agents.lock().unwrap() = line;
                 told
             }
-            (Some("home" | "reset" | "turn" | "state" | "note" | "send_failed"), _) => line.trim_end().to_owned(),
+            // (written down before the window hears of it)
+            (Some("send_failed"), _) => {
+                let mut told: Value = serde_json::from_str(&line).unwrap_or_default();
+                if let Some(thread) = &head.thread && let Some(key) = rests.remove(thread) {
+                    if told["typed"] != true { let _ = words.failed(thread, &key, told["error"].as_str().unwrap_or("")); }
+                    told["key"] = json!(key);
+                }
+                told.to_string()
+            }
+            (Some("home" | "reset" | "turn" | "state" | "note"), _) => line.trim_end().to_owned(),
             (None, Some(id)) => {
                 let Some(asked) = stream.asked.lock().unwrap().remove(&id) else { continue };
                 let mut answer: Value = serde_json::from_str(&line).unwrap_or_default();
                 let done = answer.get("error").is_none();
                 if let Some(a) = answer.as_object_mut() { a.remove("id"); }
+                if let Some(rest) = asked.rest.filter(|_| done) {
+                    let new = rest.thread.is_none();
+                    if let Some(thread) = rest.thread.or_else(|| answer["result"]["thread"].as_str().map(Into::into)) {
+                        if new { let _ = words.began(&thread, &rest.key, &rest.text); }
+                        rests.insert(thread, rest.key);
+                    }
+                }
+                // (whose the thread is has to be known as soon as it is answered: its state comes after that)
+                if let Some(opened) = asked.opened.as_ref().filter(|_| done) {
+                    *stream.thread.lock().unwrap() = opened["thread"].as_str().filter(|_| opened["event"] == "opened").map(|t| words.now(t));
+                }
                 let _ = asked.answer.send(answer);
                 // here, before anything of the thread
                 let Some(opened) = asked.opened.filter(|_| done) else { continue };
@@ -809,10 +852,12 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
 
 impl Stream {
     /// `opened`: the line for the stream once it is done. `acts`: not known to have come to nothing, it may have been done.
-    fn ask(&self, method: &str, params: Value, opened: Option<Value>, acts: bool) -> Value {
+    fn ask(&self, method: &str, params: Value, opened: Option<Value>, acts: bool) -> Value { self.ask_for(method, params, opened, acts, None) }
+
+    fn ask_for(&self, method: &str, params: Value, opened: Option<Value>, acts: bool, rest: Option<Rest>) -> Value {
         let (answer, answers) = mpsc::channel();
         let id = self.next.fetch_add(1, Relaxed);
-        self.asked.lock().unwrap().insert(id, Asked { answer, opened, acts });
+        self.asked.lock().unwrap().insert(id, Asked { answer, opened, acts, rest });
         if !self.tell(&json!({"id": id, "method": method, "params": params})) {
             self.asked.lock().unwrap().remove(&id);
             return lost();
@@ -835,7 +880,7 @@ mod tests {
     use super::*;
 
     fn server(dir: &std::path::Path) -> Server {
-        Server::new("the key".into(), "127.0.0.1:7447".into(), Words { dir: dir.join("words"), run: "today".into() })
+        Server::new("the key".into(), "127.0.0.1:7447".into(), Words::new(dir.join("words"), "today".into()))
     }
 
     #[test]
@@ -863,9 +908,9 @@ mod tests {
         let server = server(dir.path());
         let mut streams = HashMap::new();
         let window = |tab: &str, away: Option<u64>| Arc::new(Stream { stdin: Mutex::default(), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::new(Some(format!("claude:{tab}"))),
-            renamed: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::new(away.map(|s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap())), out: OnceLock::new() });
+            asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::new(away.map(|s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap())), out: OnceLock::new() });
         let (seen, busy, old) = (window("seen", None), window("busy", Some(20)), window("old", Some(10)));
-        busy.asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true });
+        busy.asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true, rest: None });
         for s in [&seen, &busy, &old] { streams.insert(s.tab.clone(), s.clone()); }
         server.room(&mut streams, "new", false);
         assert_eq!(streams.len(), 3, "one that comes back by itself takes nobody's place");
@@ -879,14 +924,57 @@ mod tests {
         for tab in ["one", "two"] {
             streams.insert(tab.into(), window(tab, Some(5)));
         }
-        streams["one"].asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true });
+        streams["one"].asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true, rest: None });
         let target = json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "two", "machine": "here"});
-        server.words.asked("queue", &json!({"thread": "claude:two", "text": "Then the search", "target": target}), "first-one").unwrap().unwrap();
+        server.words.asked("queue", &json!({"thread": "claude:two", "text": "Then the search", "target": target}), "first-one", "", &|_| Ok(())).unwrap().unwrap();
         server.room(&mut streams, "new", true);
         assert_eq!(streams.len(), 3, "one is seen, one has something on its way, and in one a message waits");
         // another window has it open, and this one hasn't
         *server.streams.lock().unwrap() = streams;
-        assert!(server.elsewhere("claude:one", "two") && !server.elsewhere("claude:one", "one") && !server.elsewhere("claude:c1", "two") && server.elsewhere("claude:one", "gone"));
+        let elsewhere = |thread: &str, stream: &str| server.elsewhere(thread, thread, stream);
+        assert!(elsewhere("claude:one", "two") && !elsewhere("claude:one", "one") && !elsewhere("claude:c1", "two") && elsewhere("claude:one", "gone"));
+        assert!(server.elsewhere("pane:7:%1", "claude:one", "two") && !server.elsewhere("pane:7:%1", "claude:one", "one"), "by the name it had");
+        // words from a window that hasn't it, or is gone, are neither kept nor sent
+        for (stream, code) in [("two", "changed"), ("gone", "stream")] {
+            let say = |method: &str| server.act(&Ask { stream: stream.into(), method: method.into(), params: json!({"thread": "claude:one", "target": {"machine": ""}, "text": "Old", "draft": "Old"}), key: None }, "press-old");
+            assert_eq!((say("say")["code"].as_str(), say("draft")["code"].as_str()), (Some(code), Some("changed")));
+        }
+        let kept = server.act(&Ask { stream: "one".into(), method: "kept".into(), params: json!({"thread": "claude:one"}), key: None }, "");
+        assert_eq!(kept, json!({"result": {"draft": "", "queue": [], "sent": []}}));
+    }
+
+    #[test]
+    fn words_an_agent_is_started_for_are_kept_with_what_came_of_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let rests = |id: u64, key: &str, thread: Option<&str>| { stream.asked.lock().unwrap().insert(id, Asked { answer: mpsc::channel().0, opened: None, acts: true, rest: Some(Rest { key: key.into(), text: "Plan the shop".into(), thread: thread.map(Into::into) }) }); };
+        let all = |thread: &str, key: &str| server.words.leaves(thread, &json!({}), key, "Plan the shop", "", &|_| Ok(())).unwrap();
+        all("new", "start-one");
+        rests(1, "start-one", None);
+        for (id, key, thread) in [(2, "typed-one", "claude:c2"), (3, "at-rest-one", "claude:c3")] { all(thread, key); rests(id, key, Some(thread)); }
+        let lines = [json!({"host": "here"}), json!({"id": 1, "result": {"thread": "pane:7:%1"}}), json!({"id": 2, "result": {"through": 4}}), json!({"id": 3, "result": {"through": 4}}),
+            json!({"event": "send_failed", "thread": "pane:7:%1", "error": "It asks something first.", "disconnected": false, "typed": false}),
+            json!({"event": "send_failed", "thread": "claude:c2", "error": "The prompt changed after paste.", "disconnected": false, "typed": true}),
+            json!({"event": "send_failed", "thread": "claude:c4", "error": "Another's.", "disconnected": false})];
+        // another window has taken its thread
+        *stream.thread.lock().unwrap() = Some("claude:c5".into());
+        stream.asked.lock().unwrap().insert(4, Asked { answer: mpsc::channel().0, opened: Some(json!({"event": "taken", "thread": "claude:c5"})), acts: false, rest: None });
+        stream.asked.lock().unwrap().insert(5, Asked { answer: mpsc::channel().0, opened: Some(json!({"event": "opened", "thread": "claude:c6"})), acts: false, rest: None });
+        let (send, told) = mpsc::sync_channel(20);
+        hear(&stream, format!("{}\n{}\n", json!({"host": "here"}), json!({"id": 4, "result": true})).as_bytes(), "a", &server.words, send.clone());
+        assert_eq!(*stream.thread.lock().unwrap(), None);
+        hear(&stream, format!("{}\n{}\n", json!({"host": "here"}), json!({"id": 5, "result": true})).as_bytes(), "a", &server.words, send.clone());
+        assert_eq!(stream.thread.lock().unwrap().as_deref(), Some("claude:c6"));
+        hear(&stream, lines.map(|l| format!("{l}\n")).concat().as_bytes(), "a", &server.words, send);
+        let keys: Vec<_> = told.iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()).filter(|l| l["event"] == "send_failed").map(|l| l["key"].clone()).collect();
+        assert_eq!(keys, [json!("start-one"), json!("typed-one"), Value::Null]);
+        let sent = |thread: &str| server.act(&Ask { stream: String::new(), method: "kept".into(), params: json!({"thread": thread}), key: None }, "")["result"]["sent"].clone();
+        assert_eq!(sent("pane:7:%1"), json!([{"key": "start-one", "text": "Plan the shop", "seen": 0, "failed": "It asks something first."}]));
+        for (thread, key) in [("claude:c2", "typed-one"), ("claude:c3", "at-rest-one")] { assert_eq!(sent(thread), json!([{"key": key, "text": "Plan the shop", "seen": 0}]), "nobody knows"); }
+        drop(stream);
+        child.wait().unwrap();
     }
 
     #[test]

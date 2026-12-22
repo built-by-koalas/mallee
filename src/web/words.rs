@@ -1,21 +1,73 @@
-//! What a person wrote in the browser and hasn't sent: a draft for each thread, and the messages that wait for its
-//! agent. Kept here and not by the page: the next `mallee web` can have another port, which to a browser is another place.
+//! What a person wrote in the browser: a draft for each thread, the words that left it and may still come back, and the
+//! messages that wait for its agent. Kept here and not by the page: the next `mallee web` can have another port, which to a browser is another place.
 use crate::{drafts, files};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::Mutex};
 
 /// A file for each thread, for this person alone.
 pub(super) struct Words {
     pub dir: PathBuf,
     /// this start of `mallee web`: what waited in one before doesn't go by itself
     pub run: String,
+    /// the names threads have now, by those they had. Held while a thread's words are written: none under one just gone
+    pub names: Mutex<HashMap<String, String>>,
+    /// the last number of each window's stream in each thread, for as long as this runs: what hung on its way can come
+    /// after its window, and what goes to two threads in any order
+    pub counts: Mutex<HashMap<(String, String), u64>>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct Kept { draft: String, queue: Vec<Waiting> }
+struct Kept {
+    /// what is in the box: surely not sent
+    draft: String,
+    queue: Vec<Waiting>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sent: Vec<Sent>,
+    /// the keys that were used here, and those a window was told never will be
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    past: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    never: Vec<String>,
+}
+
+/// Words that left the box. Written down before any of them is typed, and only the page takes them out: once a turn has
+/// them, or the person did. With neither of the last two nobody knows whether they are there.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Sent {
+    key: String,
+    text: String,
+    /// the last turn the page had then
+    seen: u64,
+    /// sent, to an agent that ran
+    #[serde(skip_serializing_if = "Option::is_none")]
+    through: Option<u64>,
+    /// why they surely weren't
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed: Option<String>,
+    /// the same words before these may have arrived: so it is never said that they didn't
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    again: bool,
+}
+
+impl Sent {
+    fn unsure(&self) -> bool { self.through.is_none() && self.failed.is_none() }
+    fn fails(&mut self, why: &str) { if !self.again { self.failed = Some(why.into()); } }
+}
+
+/// The last thousand: a tab opened again much later asks for the keys it had, and one that went must not be told as unused.
+fn remember(keys: &mut Vec<String>, key: &str) {
+    if keys.iter().any(|k| k == key) { return; }
+    keys.push(key.into());
+    keys.drain(..keys.len().saturating_sub(1000));
+}
+
+fn has(keys: &Value, key: &str) -> bool { keys.as_array().is_some_and(|keys| keys.iter().any(|k| k == key)) }
+
+fn changed<T>(why: &str) -> Result<T, Value> { Err(super::refused(why, "changed")) }
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,6 +80,9 @@ struct Waiting {
     /// why it doesn't go by itself, nor any after it. Written before it is sent, so that one cut off there never goes twice
     #[serde(skip_serializing_if = "Option::is_none")]
     held: Option<String>,
+    /// held as one that may be there, or half typed: it doesn't go back into the box
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    maybe: bool,
 }
 
 /// Not its conversation, which has no name at first.
@@ -42,28 +97,83 @@ impl To {
 const AN_EARLIER_START: &str = "This was written before Mallee was started again. Look before you send it.";
 const ANOTHER_AGENT: &str = "This was written for an agent that has ended since. Look before you send it.";
 const MAY_BE_THERE: &str = "This may have been sent already. Look before you send it again.";
+const GIVEN_BACK: &str = "These words were given back already. Nothing was sent.";
+
+/// Asked with the name the thread has now, and nobody writes until it is answered.
+type May<'a> = &'a dyn Fn(&str) -> Result<(), Value>;
 
 impl Words {
-    /// The page's own words about them; `key` is that of what the person did. None: not a method of these.
-    pub fn asked(&self, method: &str, p: &Value, key: &str) -> Option<Result<Value, String>> {
+    pub fn new(dir: PathBuf, run: String) -> Self { Self { dir, run, names: Mutex::default(), counts: Mutex::default() } }
+
+    /// The page's own words about them; `key` is that of what the person did, `may` whether this window can write there.
+    /// None: not a method of these.
+    pub fn asked(&self, method: &str, p: &Value, key: &str, stream: &str, may: May) -> Option<Result<Value, Value>> {
         let thread = p["thread"].as_str().unwrap_or("");
-        let text = || p["text"].as_str().map(str::to_owned).ok_or("There are no words.".to_owned());
+        let text = || p["text"].as_str().map(str::to_owned).ok_or(json!({"error": "There are no words."}));
         Some(match method {
-            "kept" => self.change(thread, |k| {
-                for w in k.queue.iter_mut().filter(|w| w.run != self.run) { w.held.get_or_insert_with(|| AN_EARLIER_START.into()); }
-                let queue: Vec<_> = k.queue.iter().map(|w| match &w.held {
-                    Some(held) => json!({"id": w.id, "text": w.text, "held": held}),
-                    None => json!({"id": w.id, "text": w.text}),
-                }).collect();
-                Ok(json!({"draft": k.draft, "queue": queue}))
-            }),
-            "draft" => text().and_then(|text| self.change(thread, |k| { k.draft = text; Ok(json!(true)) })),
+            "kept" => {
+                // (one that can't be read is set aside here, and nowhere else. The keys that were used are lost with it)
+                let file = self.file(&self.now(thread));
+                let lost = !thread.is_empty() && read(&file).is_err();
+                if lost { drafts::kept::<Kept>(&file); }
+                self.change(thread, |k| {
+                    for w in k.queue.iter_mut().filter(|w| w.run != self.run) { w.held.get_or_insert_with(|| AN_EARLIER_START.into()); }
+                    // a window is gone that never heard what became of these: not used by now, they never will be
+                    let mut never = vec![];
+                    for key in p["mine"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|k| super::is_key(k)).take(100) {
+                        if lost { remember(&mut k.past, key); }
+                        if k.used(key) { continue; }
+                        remember(&mut k.never, key);
+                        never.push(key);
+                    }
+                    let queue: Vec<_> = k.queue.iter().map(|w| {
+                        let mut told = json!({"id": w.id, "text": w.text});
+                        if let Some(held) = &w.held { told["held"] = json!(held); }
+                        if w.maybe { told["maybe"] = json!(true); }
+                        told
+                    }).collect();
+                    let sent: Vec<_> = k.sent.iter().map(|s| {
+                        let mut told = json!({"key": s.key, "text": s.text, "seen": s.seen});
+                        if let Some(through) = s.through { told["through"] = json!(through); }
+                        if let Some(why) = &s.failed { told["failed"] = json!(why); }
+                        told
+                    }).collect();
+                    let mut told = json!({"draft": k.draft, "queue": queue, "sent": sent});
+                    if !never.is_empty() { told["never"] = json!(never); }
+                    Ok(told)
+                })
+            }
+            "draft" => text().and_then(|text| self.change_if(thread, may, |k, now| {
+                if self.older(stream, now, p) { return changed("Something was written after this. This draft was not kept."); }
+                for id in p["unqueue"].as_array().into_iter().flatten() {
+                    let Some(at) = k.queue.iter().position(|w| *id == *w.id && (!w.maybe || p["anyway"] == true)) else { return changed("This message may have been sent already, or doesn't wait any more. It stays where it is."); };
+                    k.queue.remove(at);
+                }
+                k.sent.retain(|s| !has(&p["done"], &s.key));
+                // a window that closes with words on their way: those that are not here by now go back into the box, and
+                // never go. So they are in one place, whichever of the two arrives, and in whatever order
+                let mut all = vec![];
+                for w in p["left"].as_array().into_iter().flatten() {
+                    let (Some(key), Some(words)) = (w["key"].as_str().filter(|k| super::is_key(k)), w["text"].as_str()) else { return Err(super::refused("Words on their way were not named. This draft was not kept.", "unsupported")) };
+                    if k.used(key) { continue; }
+                    remember(&mut k.never, key);
+                    all.push(words.to_owned());
+                }
+                all.push(text);
+                all.retain(|t| !t.is_empty());
+                k.draft = all.join("\n\n");
+                Ok(json!(true))
+            })),
             // its id is the key: asked again, it is the same message
-            "queue" => text().and_then(|text| self.change(thread, |k| {
-                if text.trim().is_empty() { return Err("There are no words.".into()); }
-                if k.queue.len() >= 50 { return Err("50 messages wait already.".into()); }
-                let to = To::read(&p["target"]).ok_or("Its agent doesn't run. Send this instead.")?;
-                if k.queue.iter().all(|w| w.id != key) { k.queue.push(Waiting { id: key.into(), text, to, run: self.run.clone(), held: None }); }
+            "queue" => text().and_then(|text| self.change_if(thread, may, |k, now| {
+                if text.trim().is_empty() { return Err(json!({"error": "There are no words."})); }
+                if k.never.iter().any(|n| n == key) { return changed(GIVEN_BACK); }
+                if k.used(key) { return Ok(json!({"id": key})); }
+                if k.queue.len() >= 50 { return Err(json!({"error": "50 messages wait already."})); }
+                let to = To::read(&p["target"]).ok_or(json!({"error": "Its agent doesn't run. Send this instead."}))?;
+                k.queue.push(Waiting { id: key.into(), text, to, run: self.run.clone(), held: None, maybe: false });
+                remember(&mut k.past, key);
+                if !self.older(stream, now, p) && let Some(draft) = p["draft"].as_str() { k.draft = draft.into(); }
                 Ok(json!({"id": key}))
             })),
             "unqueue" => self.change(thread, |k| { k.queue.retain(|w| p["id"] != w.id); Ok(json!(true)) }),
@@ -71,33 +181,135 @@ impl Words {
         })
     }
 
-    /// The first that waits, to be sent now. From here on it is held, until `settle` hears what came of it.
-    pub fn take(&self, thread: &str, id: &str, target: &Value) -> Result<String, String> {
+    /// Whether this left its window before something that was written to this thread already.
+    fn older(&self, stream: &str, thread: &str, p: &Value) -> bool {
+        let Some(n) = p["n"].as_u64() else { return false };
+        let mut counts = self.counts.lock().unwrap();
+        let last = counts.entry((stream.into(), thread.into())).or_default();
+        if n < *last { return true; }
+        *last = n;
+        false
+    }
+
+    /// Words are about to be sent: they leave the box and are kept under their key, in one write. An error: nothing was
+    /// written, so nothing may be typed. Nor where something is told: that is what is known of them.
+    /// Those of a thread that begins are "new"'s until it is there (`began`).
+    pub fn leaves(&self, thread: &str, p: &Value, key: &str, text: &str, stream: &str, may: May) -> Result<Option<Value>, Value> {
+        self.change_if(thread, may, |k, now| {
+            if k.never.iter().any(|n| n == key) { return Err(super::refused(GIVEN_BACK, if thread == "new" { "not_started" } else { "changed" })); }
+            if let Some(s) = k.sent.iter_mut().find(|s| s.key == key) {
+                // (tried again, they can be there; and the box has gone on since)
+                if s.failed.take().is_some() { return Ok(None); }
+                return Ok(Some(s.through.map_or_else(super::maybe, |n| json!({"result": {"through": n}}))));
+            }
+            if k.used(key) { return Ok(Some(super::maybe())); }
+            remember(&mut k.past, key);
+            let done = |s: &Sent| has(&p["done"], &s.key);
+            let again = k.sent.iter().any(|s| done(s) && (s.unsure() || s.again));
+            k.sent.retain(|s| !done(s));
+            k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), again, ..Default::default() });
+            if !self.older(stream, now, p) {
+                match p["draft"].as_str() {
+                    Some(draft) => k.draft = draft.into(),
+                    None => k.no_draft(text),
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    /// What was answered to them. One at `rest` is told once its agent runs, and can still come back.
+    pub fn heard(&self, thread: &str, key: &str, told: &Value, rest: bool) -> Result<(), Value> {
         self.change(thread, |k| {
+            if let Some(s) = k.sent.iter_mut().find(|s| s.key == key) {
+                if !rest { s.through = told["result"]["through"].as_u64(); }
+                if super::nothing_was_sent(told) { s.fails(told["error"].as_str().unwrap_or("Nothing was sent.")); }
+            }
+            Ok(())
+        })
+    }
+
+    /// The agent that was started for them was surely not told them.
+    pub fn failed(&self, thread: &str, key: &str, why: &str) -> Result<(), Value> {
+        self.change(thread, |k| { if let Some(s) = k.sent.iter_mut().find(|s| s.key == key) { s.fails(why); } Ok(()) })
+    }
+
+    /// It is there now, and its first words are its own.
+    pub fn began(&self, thread: &str, key: &str, text: &str) -> Result<(), Value> {
+        self.change(thread, |k| {
+            // (told again, the page can have taken them out)
+            if !k.used(key) {
+                remember(&mut k.past, key);
+                k.sent.push(Sent { key: key.into(), text: text.into(), ..Default::default() });
+            }
+            Ok(())
+        })?;
+        self.change("new", |k| { k.sent.retain(|s| s.key != key); Ok(()) })
+    }
+
+    /// The first that waits, to be sent now. From here on it is held, until `settle` hears what came of it.
+    /// `key` is that of the sending, not the message's own: used up here too.
+    pub fn take(&self, thread: &str, id: &str, target: &Value, key: &str) -> Result<String, Value> {
+        self.change(thread, |k| {
+            if k.never.iter().any(|n| n == key) { return changed(GIVEN_BACK); }
             let Some(w) = k.queue.first_mut().filter(|w| w.id == id && w.held.is_none()) else {
-                return Err("This message doesn't wait any more, or not as the first. Nothing was sent.".into());
+                return changed("This message doesn't wait any more, or not as the first. Nothing was sent.");
             };
             let why = if w.run != self.run { AN_EARLIER_START } else if To::read(target).as_ref() != Some(&w.to) { ANOTHER_AGENT } else { MAY_BE_THERE };
             w.held = Some(why.into());
+            w.maybe = why == MAY_BE_THERE;
+            remember(&mut k.past, key);
             // (either way that is written down)
-            Ok(if why == MAY_BE_THERE { Ok(w.text.clone()) } else { Err(why.to_owned()) })
+            Ok(if w.maybe { Ok(w.text.clone()) } else { changed(why) })
         })?
     }
 
     /// A thread has another name now: what was kept under the one before is this one's too.
     pub fn moved(&self, was: &str, now: &str) -> Result<(), String> {
         let (from, to) = (self.file(was), self.file(now));
-        if was == now || !from.exists() { return Ok(()); }
-        let _turn = files::turn(&to)?;
-        let (old, mut new): (Kept, Kept) = (drafts::kept(&from), drafts::kept(&to));
+        if was == now { return Ok(()); }
+        let mut names = self.names.lock().unwrap();
+        if from.exists() { self.join(&from, &to)?; }
+        names.remove(now);
+        names.insert(was.into(), now.into());
+        let mut counts = self.counts.lock().unwrap();
+        for ((stream, _), n) in counts.extract_if(|(_, thread), _| thread == was).collect::<Vec<_>>() {
+            let last = counts.entry((stream, now.into())).or_default();
+            *last = n.max(*last);
+        }
+        Ok(())
+    }
+
+    /// A thread is listed under this name: it has no other. But one that goes by its pane never is another thread's later:
+    /// a window that is a moment behind lists it so when it has its own name already.
+    pub fn listed(&self, thread: &str) {
+        if !thread.rsplit('/').next().is_some_and(|name| name.starts_with("pane:")) { self.names.lock().unwrap().remove(thread); }
+    }
+
+    /// The name this thread has now.
+    pub fn now(&self, thread: &str) -> String { named(&self.names.lock().unwrap(), thread) }
+
+    fn join(&self, from: &Path, to: &Path) -> Result<(), String> {
+        let _turn = files::turn(to)?;
+        let (old, mut new) = (read(from)?, read(to)?);
         // (cut off before the old one was removed, it comes again: nothing is there twice. Or the page wrote on under the old name)
         if old.draft.contains(&new.draft) { new.draft = old.draft; }
         else if !new.draft.contains(&old.draft) { new.draft = [old.draft, new.draft].into_iter().filter(|d| !d.is_empty()).collect::<Vec<_>>().join("\n\n"); }
         new.queue.splice(0..0, old.queue.into_iter().filter(|o| new.queue.iter().all(|n| n.id != o.id)).collect::<Vec<_>>());
-        drafts::keep(&to, &new).and_then(|()| std::fs::remove_file(&from)).map_err(|e| e.to_string())
+        // the same key in both: what is known of it, and never "not sent" where one doesn't say so
+        for n in &mut new.sent {
+            let Some(o) = old.sent.iter().find(|o| o.key == n.key) else { continue };
+            n.through = n.through.or(o.through);
+            if n.through.is_some() || o.failed.is_none() { n.failed = None; }
+            n.again |= o.again;
+        }
+        new.sent.splice(0..0, old.sent.into_iter().filter(|o| new.sent.iter().all(|n| n.key != o.key)).collect::<Vec<_>>());
+        for key in old.past { remember(&mut new.past, &key); }
+        for key in old.never { remember(&mut new.never, &key); }
+        drafts::keep(to, &new).and_then(|()| std::fs::remove_file(from)).map_err(|e| e.to_string())
     }
 
-    pub fn settle(&self, thread: &str, id: &str, told: &Value) -> Result<(), String> {
+    pub fn settle(&self, thread: &str, id: &str, told: &Value) -> Result<(), Value> {
         self.change(thread, |k| {
             if told.get("result").is_some() { k.queue.retain(|w| w.id != id); }
             if let Some(w) = k.queue.iter_mut().find(|w| w.id == id) {
@@ -109,31 +321,56 @@ impl Words {
                     // (it can be half typed: the person looks)
                     _ => Some(told["error"].as_str().unwrap_or(MAY_BE_THERE).into()),
                 };
+                w.maybe = !super::nothing_was_sent(told);
             }
             Ok(())
         })
     }
 
-    /// Whether a message waits there.
+    /// Whether a message waits there, by the name it has now.
     pub fn waits(&self, thread: &str) -> bool { !drafts::kept::<Kept>(&self.file(thread)).queue.is_empty() }
-
-    /// Words that were sent are no draft any more.
-    pub fn sent(&self, thread: &str, text: &str) -> Result<(), String> {
-        self.change(thread, |k| { if k.draft.trim() == text.trim() { k.draft.clear(); } Ok(()) })
-    }
 
     fn file(&self, thread: &str) -> PathBuf { self.dir.join(crate::hex(&Sha256::digest(thread))) }
 
-    /// Read and written back with no other window's change between.
-    fn change<T>(&self, thread: &str, f: impl FnOnce(&mut Kept) -> Result<T, String>) -> Result<T, String> {
-        if thread.is_empty() { return Err("No thread is named.".into()); }
-        let file = self.file(thread);
-        let _turn = files::turn(&file)?;
-        let was: Kept = drafts::kept(&file);
+    fn change<T>(&self, thread: &str, f: impl FnOnce(&mut Kept) -> Result<T, Value>) -> Result<T, Value> { self.change_if(thread, &|_| Ok(()), |k, _| f(k)) }
+
+    /// Read and written back in one step, with no other window's change between and under the name the thread has now. An
+    /// error, also of `f`, which is told that name: it is as it was.
+    fn change_if<T>(&self, thread: &str, may: May, f: impl FnOnce(&mut Kept, &str) -> Result<T, Value>) -> Result<T, Value> {
+        if thread.is_empty() { return Err(super::refused("No thread is named. Nothing was sent.", "gone")); }
+        let unsaved = |e: String| super::refused(&format!("Your words could not be saved, so nothing was sent: {e}"), "unsaved");
+        let names = self.names.lock().unwrap();
+        let thread = named(&names, thread);
+        let file = self.file(&thread);
+        let _turn = files::turn(&file).map_err(unsaved)?;
+        may(&thread)?;
+        let was = read(&file).map_err(unsaved)?;
         let mut now = was.clone();
-        let told = f(&mut now)?;
-        if now != was { drafts::keep(&file, &now).map_err(|e| format!("Your words could not be saved: {e}"))?; }
+        let told = f(&mut now, &thread)?;
+        if now != was { drafts::keep(&file, &now).map_err(|e| unsaved(e.to_string()))?; }
         Ok(told)
+    }
+}
+
+impl Kept {
+    /// Whether words went under this key, or wait under it.
+    fn used(&self, key: &str) -> bool { self.past.iter().any(|k| k == key) || self.sent.iter().any(|s| s.key == key) || self.queue.iter().any(|w| w.id == key) }
+
+    /// These words are no draft any more, if they are all of it.
+    fn no_draft(&mut self, text: &str) { if self.draft.trim() == text.trim() { self.draft.clear(); } }
+}
+
+fn named(names: &HashMap<String, String>, thread: &str) -> String {
+    let mut now = thread;
+    while let Some(next) = names.get(now) { now = next; }
+    now.into()
+}
+
+/// Not begun anew where it can't be read: a key that was used can be in it.
+fn read(file: &Path) -> Result<Kept, String> {
+    match std::fs::read(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
+        was => serde_json::from_slice(&was.map_err(|e| e.to_string())?).map_err(|e| e.to_string()),
     }
 }
 
@@ -141,20 +378,22 @@ impl Words {
 mod tests {
     use super::*;
 
+    const ANY: May = &|_| Ok(());
+
     #[test]
     fn a_message_that_waits_goes_once_and_in_its_turn() {
         let dir = tempfile::tempdir().unwrap();
-        let run = |run: &str| Words { dir: dir.path().join("words"), run: run.into() };
+        let run = |run: &str| Words::new(dir.path().join("words"), run.into());
         let words = || run("today");
         let target = json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": "here"});
-        let ask = |method: &str, p: Value, key: &str| words().asked(method, &p, key).unwrap();
+        let ask = |method: &str, p: Value, key: &str| words().asked(method, &p, key, "", ANY).unwrap();
         let queue = || ask("kept", json!({"thread": "claude:c1"}), "").unwrap()["queue"].clone();
         for (key, text) in [("first-one", "Fix the cart"), ("first-one", "Fix the cart"), ("second-one", "Then the search")] {
             assert_eq!(ask("queue", json!({"thread": "claude:c1", "text": text, "target": target}), key), Ok(json!({"id": key})));
         }
         assert_eq!(queue(), json!([{"id": "first-one", "text": "Fix the cart"}, {"id": "second-one", "text": "Then the search"}]));
         assert!(ask("queue", json!({"thread": "claude:c1", "text": "At rest"}), "third-one").is_err());
-        let take = |id: &str| words().take("claude:c1", id, &target);
+        let take = |id: &str| words().take("claude:c1", id, &target, "send-it-one");
         assert!(take("second-one").is_err(), "not before the first");
         assert_eq!(take("first-one").unwrap(), "Fix the cart");
         // mallee ended there: it is not sent again, nor the one after it
@@ -173,7 +412,7 @@ mod tests {
         assert_eq!(queue(), json!([{"id": "second-one", "text": "Then the search"}]));
         // its agent ended and another runs there
         let another = json!({"pane": "%1", "pid": 8, "agent": "claude", "conv": "c1", "machine": "here"});
-        assert_eq!(words().take("claude:c1", "second-one", &another), Err(ANOTHER_AGENT.into()));
+        assert_eq!(words().take("claude:c1", "second-one", &another, "send-it-one"), changed(ANOTHER_AGENT));
         assert_eq!(queue()[0]["held"], ANOTHER_AGENT);
         assert!(take("second-one").is_err(), "nor to the first one later");
         ask("unqueue", json!({"thread": "claude:c1", "id": "second-one"}), "").unwrap();
@@ -181,16 +420,16 @@ mod tests {
 
         // tomorrow, to the same agent: neither by itself nor looking as if it would go
         for id in ["fourth-one", "fifth-one"] { ask("queue", json!({"thread": "claude:c1", "text": id, "target": target}), id).unwrap(); }
-        assert_eq!(run("tomorrow").take("claude:c1", "fourth-one", &target), Err(AN_EARLIER_START.into()));
-        let kept = run("tomorrow").asked("kept", &json!({"thread": "claude:c1"}), "").unwrap().unwrap();
+        assert_eq!(run("tomorrow").take("claude:c1", "fourth-one", &target, "send-it-one"), changed(AN_EARLIER_START));
+        let kept = run("tomorrow").asked("kept", &json!({"thread": "claude:c1"}), "", "", ANY).unwrap().unwrap();
         assert_eq!((&kept["queue"][0]["held"], &kept["queue"][1]["held"]), (&json!(AN_EARLIER_START), &json!(AN_EARLIER_START)));
     }
 
     #[test]
     fn what_was_kept_goes_with_the_thread_to_its_new_name() {
         let dir = tempfile::tempdir().unwrap();
-        let words = Words { dir: dir.path().join("words"), run: "today".into() };
-        let ask = |method: &str, p: Value, key: &str| words.asked(method, &p, key).unwrap().unwrap();
+        let words = Words::new(dir.path().join("words"), "today".into());
+        let ask = |method: &str, p: Value, key: &str| words.asked(method, &p, key, "", ANY).unwrap().unwrap();
         let wait = |thread: &str, id: &str| ask("queue", json!({"thread": thread, "text": id, "target": {"pane": "%1", "pid": 7, "agent": "claude"}}), id);
         ask("draft", json!({"thread": "pane:7:%1", "text": "Is the cart"}), "");
         wait("pane:7:%1", "older-one");
@@ -203,22 +442,294 @@ mod tests {
             ask("draft", json!({"thread": "pane:7:%1", "text": text}), "");
             words.moved("pane:7:%1", "claude:c1").unwrap();
         }
-        assert_eq!(ask("kept", json!({"thread": "claude:c1"}), ""),
-            json!({"draft": "Is the cart\n\nAnd the search too", "queue": [{"id": "older-one", "text": "older-one"}, {"id": "newer-one", "text": "newer-one"}]}));
-        assert_eq!(ask("kept", json!({"thread": "pane:7:%1"}), ""), json!({"draft": "", "queue": []}));
+        // both names are the one thread from the first move on
+        for thread in ["claude:c1", "pane:7:%1"] {
+            assert_eq!(ask("kept", json!({"thread": thread}), ""),
+                json!({"draft": "Is the cart", "queue": [{"id": "older-one", "text": "older-one"}, {"id": "newer-one", "text": "newer-one"}], "sent": []}));
+        }
+    }
+
+    /// One thread's words, as a page has them: what it asks, and what it is told of them.
+    struct Page { words: Words, thread: &'static str }
+
+    impl Page {
+        fn ask(&self, stream: &str, method: &str, key: &str, mut p: Value) -> Result<Value, Value> {
+            p["thread"] = json!(self.thread);
+            if method != "say" { return self.words.asked(method, &p, key, stream, ANY).unwrap(); }
+            self.words.leaves(self.thread, &p, key, p["text"].as_str().unwrap(), stream, ANY).map(|told| told.unwrap_or_default())
+        }
+        fn kept(&self, field: &str) -> Value { self.ask("", "kept", "", json!({})).unwrap()[field].clone() }
+        fn heard(&self, key: &str, told: Value) { self.words.heard(self.thread, key, &told, false).unwrap(); }
+        /// mallee is started again
+        fn again(self) -> Self { Self { words: Words::new(self.words.dir, "tomorrow".into()), ..self } }
+    }
+
+    fn page(dir: &tempfile::TempDir) -> Page { Page { words: Words::new(dir.path().join("words"), "today".into()), thread: "claude:c1" } }
+
+    const GO: Value = Value::Null;
+
+    #[test]
+    fn words_that_were_sent_stand_beside_the_draft_until_the_page_takes_them_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut page = page(&dir);
+        page.ask("a", "draft", "", json!({"text": "Fix the cart", "n": 1})).unwrap();
+        let say = |page: &Page, key: &str, text: &str, more: Value| {
+            let mut p = json!({"text": text, "draft": "", "seen": 3});
+            for (k, v) in more.as_object().into_iter().flatten() { p[k] = v.clone(); }
+            page.ask("a", "say", key, p)
+        };
+        assert_eq!(say(&page, "press-one", "Fix the cart", json!({"draft": "Then", "n": 2})), Ok(GO));
+        // mallee ended there, typed or not: nobody knows, and it is never typed a second time
+        page = page.again();
+        let one = json!({"key": "press-one", "text": "Fix the cart", "seen": 3});
+        assert_eq!((page.kept("draft"), page.kept("sent")), (json!("Then"), json!([one])));
+        assert_eq!(say(&page, "press-one", "Fix the cart", Value::Null), Ok(super::super::maybe()));
+        assert_eq!((page.kept("draft"), page.kept("sent")), (json!("Then"), json!([one])));
+        // a good answer is known from then on
+        page.heard("press-one", json!({"result": {"through": 4}}));
+        assert_eq!(page.kept("sent")[0]["through"], 4);
+        assert_eq!(say(&page, "press-one", "Fix the cart", Value::Null), Ok(json!({"result": {"through": 4}})));
+
+        // half typed it may be, a sure refusal it is; tried again under its key it is neither, and the box has gone on
+        say(&page, "press-two", "Then the search", Value::Null).unwrap();
+        page.heard("press-two", json!({"error": "The prompt changed after paste."}));
+        assert_eq!(page.kept("sent")[1], json!({"key": "press-two", "text": "Then the search", "seen": 3}));
+        page.heard("press-two", super::super::lost());
+        assert_eq!(page.kept("sent")[1]["failed"], super::super::lost()["error"]);
+        page.ask("a", "draft", "", json!({"text": "More"})).unwrap();
+        assert_eq!(say(&page, "press-two", "Then the search", Value::Null), Ok(GO));
+        assert_eq!((page.kept("draft"), page.kept("sent")[1].get("failed")), (json!("More"), None));
+
+        // sent again under another key: the one before may have arrived, so this one is never surely unsent
+        assert_eq!(say(&page, "press-three", "Then the search", json!({"done": ["press-two", "press-one", "no-such-one"]})), Ok(GO));
+        page.heard("press-three", super::super::lost());
+        assert_eq!(page.kept("sent"), json!([{"key": "press-three", "text": "Then the search", "seen": 3}]));
+        assert_eq!(say(&page, "press-two", "Then the search", Value::Null), Ok(super::super::maybe()), "its key was used");
+        // out in the same write as the box
+        page.ask("a", "draft", "", json!({"text": "Then the search, please", "done": ["press-three"]})).unwrap();
+        assert_eq!((page.kept("draft"), page.kept("sent")), (json!("Then the search, please"), json!([])));
+        // a page that doesn't say what is left
+        for (text, left) in [("Something else", "Then the search, please"), ("Then the search, please\n", "")] {
+            page.ask("a", "say", &format!("no-draft-{}", text.len()), json!({"text": text})).unwrap();
+            assert_eq!(page.kept("draft"), left);
+        }
     }
 
     #[test]
-    fn a_draft_is_kept_for_its_thread_until_it_is_sent() {
+    fn what_hung_on_its_way_does_not_bring_words_back() {
         let dir = tempfile::tempdir().unwrap();
-        let words = Words { dir: dir.path().join("words"), run: "today".into() };
-        let draft = |thread: &str| words.asked("kept", &json!({"thread": thread}), "").unwrap().unwrap()["draft"].clone();
-        words.asked("draft", &json!({"thread": "claude:c1", "text": "Is the cart"}), "").unwrap().unwrap();
+        let page = page(&dir);
+        page.ask("a", "draft", "", json!({"text": "Fix the cart", "n": 1})).unwrap();
+        page.ask("a", "say", "press-one", json!({"text": "Fix the cart", "draft": "", "n": 3})).unwrap();
+        // its window is gone by now
+        assert_eq!(page.ask("a", "draft", "", json!({"text": "Fix the ca", "n": 2, "done": ["press-one"]})).unwrap_err()["code"], "changed");
+        assert_eq!((page.kept("draft"), page.kept("sent")[0]["key"].clone()), (json!(""), json!("press-one")));
+        // a say that a later draft overtook still goes, and that is the box
+        page.ask("a", "draft", "", json!({"text": "And then", "n": 5})).unwrap();
+        assert_eq!(page.ask("a", "say", "press-two", json!({"text": "The search", "draft": "", "n": 4})), Ok(GO));
+        assert_eq!((page.kept("draft"), page.kept("sent")[1]["key"].clone()), (json!("And then"), json!("press-two")));
+        // the next window counts anew
+        page.ask("b", "draft", "", json!({"text": "And then this", "n": 1})).unwrap();
+        // it knows of keys the server never saw: they never go, however late they come, and it is told so each time
+        for _ in 0..2 { assert_eq!(page.ask("b", "kept", "", json!({"mine": ["press-two", "press-late", "queue-late"]})).unwrap()["never"], json!(["press-late", "queue-late"])); }
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude"});
+        for (method, key) in [("say", "press-late"), ("queue", "queue-late")] {
+            assert_eq!(page.ask("a", method, key, json!({"text": "The search", "draft": "", "target": target, "n": 9})).unwrap_err()["code"], "changed");
+        }
+        assert_eq!((page.kept("draft"), page.kept("sent").as_array().unwrap().len(), page.kept("queue")), (json!("And then this"), 2, json!([])));
+        // another window has the thread
+        let no = page.words.asked("draft", &json!({"thread": "claude:c1", "text": "Old"}), "", "a", &|_| changed("Another window has it."));
+        assert!(no.unwrap().is_err() && page.words.leaves("claude:c1", &json!({"draft": "Old"}), "press-old", "Old", "a", &|_| changed("Another window has it.")).is_err());
+        assert_eq!((page.kept("draft"), page.kept("sent").as_array().unwrap().len()), (json!("And then this"), 2));
+    }
+
+    #[test]
+    fn a_window_that_closes_loses_nothing_that_was_on_its_way() {
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude"});
+        for method in ["say", "queue"] {
+            let send = |page: &Page| page.ask("a", method, "press-one", json!({"text": "Fix the cart", "draft": "", "target": target, "n": 2}));
+            let close = |page: &Page| page.ask("a", "draft", "", json!({"text": "Then", "left": [{"key": "press-one", "text": "Fix the cart"}], "n": 3})).unwrap();
+            let there = |page: &Page| page.kept(if method == "say" { "sent" } else { "queue" }).as_array().unwrap().len();
+            let begin = |dir: &tempfile::TempDir| { let page = page(dir); page.ask("a", "draft", "", json!({"text": "Fix the cart", "n": 1})).unwrap(); page };
+            // it arrived
+            let dir = tempfile::tempdir().unwrap();
+            let page = begin(&dir);
+            send(&page).unwrap();
+            close(&page);
+            assert_eq!((page.kept("draft"), there(&page)), (json!("Then"), 1), "{method}");
+            // it didn't, or comes after all: also asked of the next window
+            let dir = tempfile::tempdir().unwrap();
+            let page = begin(&dir);
+            close(&page);
+            assert_eq!((page.kept("draft"), there(&page)), (json!("Fix the cart\n\nThen"), 0), "{method}");
+            assert_eq!(send(&page).unwrap_err()["code"], "changed");
+            assert_eq!(page.ask("b", "kept", "", json!({"mine": ["press-one"]})).unwrap()["never"], json!(["press-one"]));
+            assert_eq!((page.kept("draft"), there(&page)), (json!("Fix the cart\n\nThen"), 0), "{method}");
+            // only that arrived which was sent: the box is as it was
+            let dir = tempfile::tempdir().unwrap();
+            let page = begin(&dir);
+            assert_eq!((page.kept("draft"), there(&page)), (json!("Fix the cart"), 0));
+        }
+    }
+
+    #[test]
+    fn a_message_waits_or_stands_in_the_box_and_never_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude"});
+        let queue = |id: &str| page.ask("a", "queue", id, json!({"text": id, "draft": "", "target": target}));
+        let back = |ids: Value| page.ask("a", "draft", "", json!({"text": "Back", "unqueue": ids}));
+        page.ask("a", "draft", "", json!({"text": "first-one"})).unwrap();
+        queue("first-one").unwrap();
+        assert_eq!((page.kept("draft"), page.kept("queue")), (json!(""), json!([{"id": "first-one", "text": "first-one"}])));
+        page.ask("a", "draft", "", json!({"text": "More"})).unwrap();
+        assert!(queue("first-one").is_ok() && page.kept("draft") == "More", "asked again it is done already");
+        queue("second-one").unwrap();
+        page.words.take("claude:c1", "first-one", &target, "send-first").unwrap();
+        assert_eq!(page.kept("queue")[0]["maybe"], true);
+        for ids in [json!(["second-one", "first-one"]), json!(["second-one", "no-such-one"])] { assert_eq!(back(ids).unwrap_err()["code"], "changed"); }
+        assert_eq!((page.kept("draft"), page.kept("queue").as_array().unwrap().len()), (json!(""), 2));
+        // the person saw that and wants it all the same; but not one that is sent for sure
+        let anyway = |id: &str| page.ask("a", "draft", "", json!({"text": "Back", "unqueue": [id], "anyway": true}));
+        assert!(anyway("no-such-one").is_err() && anyway("first-one").is_ok());
+        assert_eq!((page.kept("draft"), page.kept("queue").as_array().unwrap().len()), (json!("Back"), 1));
+        queue("third-one").unwrap();
+        page.words.take("claude:c1", "second-one", &target, "send-second").unwrap();
+        page.words.settle("claude:c1", "second-one", &json!({"error": "Words stand in its box.", "code": "draft"})).unwrap();
+        back(json!(["second-one", "third-one"])).unwrap();
+        assert_eq!((page.kept("draft"), page.kept("queue")), (json!("Back"), json!([])));
+    }
+
+    #[test]
+    fn sent_words_go_with_the_thread_to_its_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut page = page(&dir);
+        page.thread = "pane:7:%1";
+        page.ask("a", "draft", "", json!({"text": "Fix the cart"})).unwrap();
+        page.words.moved("pane:7:%1", "claude:c1").unwrap();
+        // the page hasn't heard yet
+        page.ask("a", "say", "press-one", json!({"text": "Fix the cart", "draft": ""})).unwrap();
+        page.words.moved("pane:7:%1", "claude:c1").unwrap();
+        page.thread = "claude:c1";
+        assert_eq!((page.kept("draft"), page.kept("sent")), (json!(""), json!([{"key": "press-one", "text": "Fix the cart", "seen": 0}])));
+        // under both, each once, and "not sent" only where neither says otherwise
+        let sent = |key: &str, failed: Option<&str>| Sent { key: key.into(), failed: failed.map(Into::into), ..Default::default() };
+        for (thread, all) in [("pane:7:%2", [sent("one", Some("No.")), sent("two", None), sent("three", Some("No."))]), ("claude:c2", [sent("one", None), sent("two", Some("No.")), sent("three", Some("No."))])] {
+            page.words.change(thread, |k| { k.sent = all.to_vec(); Ok(()) }).unwrap();
+        }
+        page.words.moved("pane:7:%2", "claude:c2").unwrap();
+        page.thread = "claude:c2";
+        assert_eq!(page.kept("sent").as_array().unwrap().iter().map(|s| s.get("failed").is_some()).collect::<Vec<_>>(), [false, false, true]);
+    }
+
+    #[test]
+    fn a_new_threads_words_leave_the_box_before_it_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut page = page(&dir);
+        page.thread = "new";
+        let start = |page: &Page| page.ask("a", "say", "start-one", json!({"text": "Plan the shop", "n": 2}));
+        page.ask("a", "draft", "", json!({"text": "Plan the shop", "n": 1})).unwrap();
+        assert_eq!(start(&page), Ok(GO));
+        // loaded again while it starts, or looked at from a browser that knows of nothing; and mallee started again as well
+        let one = json!({"key": "start-one", "text": "Plan the shop", "seen": 0});
+        for mine in [json!(["start-one"]), Value::Null] {
+            let kept = page.ask("b", "kept", "", json!({"mine": mine})).unwrap();
+            assert_eq!((kept.get("never"), &kept["sent"], &kept["draft"]), (None, &json!([one]), &json!("")));
+            page = page.again();
+        }
+        // nobody knows, or it surely didn't start
+        page.words.heard("new", "start-one", &super::super::maybe(), true).unwrap();
+        assert_eq!((page.kept("sent"), start(&page)), (json!([one]), Ok(super::super::maybe())));
+        page.words.heard("new", "start-one", &json!({"error": "It did not start.", "code": "not_started"}), true).unwrap();
+        assert_eq!(page.kept("sent")[0]["failed"], "It did not start.");
+        assert_eq!((start(&page), page.kept("sent")), (Ok(GO), json!([one])));
+        // what another window writes for its own new thread stays, and what hung on its way stays out
+        page.ask("c", "draft", "", json!({"text": "Another"})).unwrap();
+        page.words.began("claude:c3", "start-one", "Plan the shop").unwrap();
+        assert_eq!(page.ask("a", "draft", "", json!({"text": "Plan the sh", "n": 1})).unwrap_err()["code"], "changed");
+        assert_eq!((page.kept("draft"), page.kept("sent")), (json!("Another"), json!([])));
+        let sent = |page: &Page| page.words.asked("kept", &json!({"thread": "claude:c3"}), "", "", ANY).unwrap().unwrap()["sent"].clone();
+        assert_eq!(sent(&page), json!([one]));
+        page.words.failed("claude:c3", "start-one", "Answer the startup question first.").unwrap();
+        assert_eq!(sent(&page)[0]["failed"], "Answer the startup question first.");
+        // taken out, it doesn't come again
+        page.words.asked("draft", &json!({"thread": "claude:c3", "text": "", "done": ["start-one"]}), "", "", ANY).unwrap().unwrap();
+        assert_eq!(start(&page), Ok(super::super::maybe()));
+        page.words.began("claude:c3", "start-one", "Plan the shop").unwrap();
+        assert_eq!((sent(&page), page.kept("sent")), (json!([]), json!([])));
+        assert_eq!(page.ask("b", "kept", "", json!({"mine": ["start-late"]})).unwrap()["never"], json!(["start-late"]));
+        assert_eq!(page.ask("a", "say", "start-late", json!({"text": "Late"})).unwrap_err()["code"], "not_started");
+    }
+
+    #[test]
+    fn what_goes_to_two_threads_in_any_order_is_right_in_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut page = page(&dir);
+        let ask = |page: &mut Page, thread: &'static str, method: &str, key: &str, p: Value| { page.thread = thread; page.ask("a", method, key, p) };
+        ask(&mut page, "claude:c1", "draft", "", json!({"text": "Fix the cart", "n": 1})).unwrap();
+        // the later one, of the other thread, is first
+        ask(&mut page, "claude:c2", "draft", "", json!({"text": "The search", "n": 3})).unwrap();
+        ask(&mut page, "claude:c1", "say", "press-one", json!({"text": "Fix the cart", "draft": "", "n": 2})).unwrap();
+        assert_eq!((page.kept("draft"), page.kept("sent")[0]["key"].clone()), (json!(""), json!("press-one")));
+        ask(&mut page, "claude:c1", "draft", "", json!({"text": "Then", "n": 5})).unwrap();
+        ask(&mut page, "claude:c2", "draft", "", json!({"text": "The search too", "n": 4})).unwrap();
+        assert_eq!(page.kept("draft"), "The search too");
+        // the count goes along to a thread's new name
+        ask(&mut page, "pane:7:%1", "draft", "", json!({"text": "Is it", "n": 7})).unwrap();
+        page.words.moved("pane:7:%1", "claude:c4").unwrap();
+        assert!(ask(&mut page, "claude:c4", "draft", "", json!({"text": "Is", "n": 6})).is_err());
+        assert_eq!(page.kept("draft"), "Is it");
+        // a window that is a moment behind still lists the old one
+        page.words.listed("pane:7:%1");
+        ask(&mut page, "pane:7:%1", "say", "press-two", json!({"text": "Is it", "draft": "", "n": 8})).unwrap();
+        page.thread = "claude:c4";
+        assert_eq!((page.kept("draft"), page.kept("sent")[0]["key"].clone()), (json!(""), json!("press-two")));
+    }
+
+    #[test]
+    fn a_waiting_message_that_went_used_up_the_key_it_was_sent_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude"});
+        for id in ["first-one", "second-one"] { page.ask("a", "queue", id, json!({"text": id, "target": target})).unwrap(); }
+        page.words.take("claude:c1", "first-one", &target, "send-first").unwrap();
+        page.words.settle("claude:c1", "first-one", &json!({"result": {"through": 4}})).unwrap();
+        assert_eq!(page.ask("b", "kept", "", json!({"mine": ["send-first", "first-one", "send-late"]})).unwrap()["never"], json!(["send-late"]));
+        assert_eq!(page.words.take("claude:c1", "second-one", &target, "send-late").unwrap_err()["code"], "changed");
+        assert!(page.kept("queue")[0].get("held").is_none(), "nothing was written");
+    }
+
+    #[test]
+    fn words_that_cannot_be_kept_are_not_sent() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        let say = || page.ask("a", "say", "press-one", json!({"text": "Fix the cart", "draft": ""}));
+        page.ask("a", "draft", "", json!({"text": "Fix the cart"})).unwrap();
+        // nothing can be written there (root can all the same)
+        std::fs::set_permissions(&page.words.dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::write(page.words.dir.join("any"), "").is_err() {
+            let no = say().unwrap_err();
+            assert!(no["code"] == "unsaved" && super::super::nothing_was_sent(&no));
+        }
+        std::fs::set_permissions(&page.words.dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((page.kept("draft"), page.kept("sent")), (json!("Fix the cart"), json!([])));
+        let file = page.words.file("claude:c1");
+        std::fs::write(&file, "{\"draft\": \"Fix").unwrap();
+        assert_eq!(say().unwrap_err()["code"], "unsaved");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"draft\": \"Fix", "as it was");
+        // set aside as the thread is opened, it goes on. Which keys were used is lost: nobody is told that one never was
+        for _ in 0..2 { assert_eq!(page.ask("a", "kept", "", json!({"mine": ["press-old"]})).unwrap().get("never"), None); }
+        assert_eq!((page.kept("draft"), say()), (json!(""), Ok(GO)));
+    }
+
+    #[test]
+    fn a_draft_is_kept_for_its_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let words = Words::new(dir.path().join("words"), "today".into());
+        let draft = |thread: &str| words.asked("kept", &json!({"thread": thread}), "", "", ANY).unwrap().unwrap()["draft"].clone();
+        words.asked("draft", &json!({"thread": "claude:c1", "text": "Is the cart"}), "", "", ANY).unwrap().unwrap();
         assert_eq!((draft("claude:c1"), draft("claude:c2")), (json!("Is the cart"), json!("")));
-        words.sent("claude:c1", "something else").unwrap();
-        assert_eq!(draft("claude:c1"), "Is the cart");
-        words.sent("claude:c1", "Is the cart\n").unwrap();
-        assert_eq!(draft("claude:c1"), "");
-        assert!(words.asked("say", &json!({}), "").is_none());
+        assert!(words.asked("say", &json!({}), "", "", ANY).is_none());
     }
 }

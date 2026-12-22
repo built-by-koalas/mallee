@@ -122,9 +122,10 @@ impl Home {
             };
             let thread = once(&crate::config_file("phone-starts"), &key, made, |cwd| {
                 let koala = (place == Place::Koala).then_some(project);
-                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), call: Default::default() });
+                let typed = std::cell::Cell::new(false);
+                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), call: Default::default() }, &typed);
                 let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into())) };
-                unsaid = said.err();
+                unsaid = said.err().map(|e| (e, typed.get()));
                 // gone again already: its words say why
                 let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or("The agent closed as it started.")?;
                 Ok(if p.conversation().is_empty() { unnamed(&p) } else { format!("{}:{}", p.agent, p.conversation()) })
