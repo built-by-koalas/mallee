@@ -804,7 +804,8 @@ def hookless_part(home, repo, phone, lead):
     time.sleep(2.2)
     assert phone.ask("answer", question=again, n=[1], **here).get("result") is True, phone.events[-1]
     keys = home / f"agy-{pane[1:]}.keys"
-    wait_for(lambda: keys.exists() and keys.read_bytes() == b"1", "the key did not arrive once")
+    # the choice marked takes Enter alone
+    wait_for(lambda: keys.exists() and keys.read_bytes() in (b"\r", b"\n"), "the key did not arrive once")
     phone.turn("Weighed")
     # opencode: one mallee gave a task, one with none
     sub = agent(home, str(repo) + ".cart", "Sort the pears", program="opencode", parent=lead, name="pears", task="Sort the pears", since=now)
