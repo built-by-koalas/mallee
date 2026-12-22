@@ -223,14 +223,14 @@ impl OrgPage {
         let devices: Vec<&OrgDevice> = view.devices.iter().filter(|d| d.name == m.name).collect();
         let waiting: Vec<&OrgDevice> = devices.iter().copied().filter(|d| !d.approved).collect();
         let approved = devices.len() - waiting.len();
-        let open = self.open.as_ref() == Some(&m.name);
+        let open = self.open.as_deref() == Some(&*m.name);
         let state = match (waiting.len(), approved) {
             (0, 0) => "no devices".to_owned(),
             (0, n) => format!("{n} approved"),
             (n, _) => format!("{n} to approve"),
         };
         let hover = t.hov;
-        let (name, label) = (m.name.clone(), format!("{}, {}, {state}", m.name, m.role.name()));
+        let (name, label) = (m.name.to_string(), format!("{}, {}, {state}", m.name, m.role.name()));
         let row = div()
             .id(format!("member-{}", m.name))
             .debug_selector(|| format!("member-{}", m.name))
@@ -254,12 +254,12 @@ impl OrgPage {
             .mx(px(-8.))
             .rounded(px(6.))
             .child(super::initial(&m.name, 20.))
-            .child(div().w(px(140.)).flex_none().truncate().font_weight(FontWeight::MEDIUM).child(m.name.clone()))
+            .child(div().w(px(140.)).flex_none().truncate().font_weight(FontWeight::MEDIUM).child(m.name.to_string()))
             .child(div().w(px(90.)).flex_none().map(|d| if owner { d.child(self.role(m, cx)) } else { d.child(small(m.role.name(), t)) }))
             .child(div().flex_1().min_w_0().truncate().child(small(groups.join(" "), t)))
             .child(small(state, t).when(!waiting.is_empty(), |d| d.text_color(t.wait)))
             .when(!open && view.role != Role::Member && waiting.iter().any(|d| d.fingerprint.is_some()), |r| {
-                let (name, one) = (m.name.clone(), if let [d] = waiting[..] { Some(d.clone()) } else { None });
+                let (name, one) = (m.name.to_string(), if let [d] = waiting[..] { Some(d.clone()) } else { None });
                 r.child(button(format!("approve-{}", m.name), "Approve…", Look::Main, true, t).on_click(cx.listener(move |v, _, _, cx| {
                     cx.stop_propagation();
                     match &one {
@@ -317,7 +317,7 @@ impl OrgPage {
     fn role(&self, m: &Member, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let items = [Role::Member, Role::Admin, Role::Owner].map(|role| {
-            let (account, now) = (m.name.clone(), role == m.role);
+            let (account, now) = (m.name.to_string(), role == m.role);
             let words = if now { format!("{} ✓", role.name()) } else { role.name().to_owned() };
             button(format!("role-{}", role.name()), words, Look::Link, true, t).on_click(cx.listener(move |v, _, _, cx| {
                 cx.stop_propagation();
@@ -338,12 +338,12 @@ impl OrgPage {
             }))
         });
         let label = format!("Role of {}: {}", m.name, m.role.name());
-        self.menu_button(format!("role-of-{}", m.name), m.role.name(), label, Menu::Role(m.name.clone()), items.into(), cx)
+        self.menu_button(format!("role-of-{}", m.name), m.role.name(), label, Menu::Role(m.name.to_string()), items.into(), cx)
     }
 
     fn more(&self, m: &Member, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let removed = m.name.clone();
+        let removed = m.name.to_string();
         let remove = button(format!("remove-{}", m.name), "Remove…", Look::Danger, true, t).on_click(cx.listener(move |v, _, _, cx| {
             cx.stop_propagation();
             v.menu = None;
@@ -352,7 +352,7 @@ impl OrgPage {
             v.offer(OrgAction::Remove { account: removed.clone() }, ask, about, None, "Remove them", cx);
             cx.notify();
         }));
-        self.menu_button(format!("more-{}", m.name), "⋯", format!("More for {}", m.name), Menu::More(m.name.clone()), vec![remove], cx)
+        self.menu_button(format!("more-{}", m.name), "⋯", format!("More for {}", m.name), Menu::More(m.name.to_string()), vec![remove], cx)
     }
 
     /// Asks the person to compare a device before it is approved. Nothing to compare, nothing to approve.
@@ -360,7 +360,7 @@ impl OrgPage {
         if d.fingerprint.is_none() {
             return;
         }
-        let (account, device) = (d.name.clone(), d.signing.clone());
+        let (account, device) = (d.name.to_string(), d.signing.clone());
         let ask = format!("Is this {account}'s device?");
         let about = "Call them or stand beside them, and compare every digit with what the device itself shows.";
         self.offer(OrgAction::Approve { account, device }, ask, about, d.fingerprint.clone(), "It matches: approve", cx);
@@ -388,7 +388,7 @@ impl OrgPage {
             .when(admin && d.fingerprint.is_some(), |r| {
                 r.child(if d.approved {
                     button(format!("withdraw-{id}"), "Withdraw…", Look::Plain, true, t).on_click(cx.listener(move |v, _, _, cx| {
-                        let (account, key) = (device.name.clone(), device.signing.clone());
+                        let (account, key) = (device.name.to_string(), device.signing.clone());
                         let ask = format!("Withdraw this device of {account}?");
                         let about = "It stops reading and posting here now. Posts it already has stay on it.";
                         v.offer(OrgAction::Unapprove { account, device: key }, ask, about, device.fingerprint.clone(), "Withdraw it", cx);
@@ -422,14 +422,14 @@ impl OrgPage {
 
     fn group(&self, view: &Org, g: &Group, admin: bool, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let (name, open) = (g.name.clone(), self.group.as_ref() == Some(&g.name));
+        let (name, open) = (g.name.to_string(), self.group.as_deref() == Some(&*g.name));
         let row = div()
             .flex()
             .items_center()
             .gap(px(10.))
             .h(px(32.))
             .child(div().w(px(180.)).truncate().font_weight(FontWeight::MEDIUM).child(format!("#{}", g.name)))
-            .child(div().flex_1().min_w_0().truncate().child(small(g.members.join(", "), t)))
+            .child(div().flex_1().min_w_0().truncate().child(small(g.members.iter().map(|m| &**m).collect::<Vec<_>>().join(", "), t)))
             .when(admin, |r| {
                 r.child(button(format!("edit-{name}"), if open { "Close" } else { "Edit" }, Look::Plain, true, t).on_click(cx.listener(
                     move |v, _, _, cx| {
@@ -441,7 +441,7 @@ impl OrgPage {
         div().child(row).when(open && admin, |d| {
             d.child(div().pl(px(14.)).pb(px(8.)).flex().flex_wrap().gap(px(6.)).children(view.members.iter().map(|m| {
                 let inside = g.members.contains(&m.name);
-                self.toggle(g.name.clone(), m.name.clone(), inside, cx)
+                self.toggle(g.name.to_string(), m.name.to_string(), inside, cx)
             })))
         })
     }
@@ -487,7 +487,7 @@ impl OrgPage {
                     .gap(px(12.))
                     .child(div().w(px(44.)).flex_none().child(small(format!("#{}", r.seq), t)))
                     .child(div().w(px(96.)).flex_none().child(small(at, t)))
-                    .child(div().w(px(100.)).flex_none().truncate().child(r.actor.clone()))
+                    .child(div().w(px(100.)).flex_none().truncate().child(r.actor.as_deref().unwrap_or("someone without a proper name").to_owned()))
                     // Only to tell someone's devices apart: nothing is approved from here.
                     .child(div().w(px(80.)).flex_none().child(small(r.device.chars().take(8).collect::<String>(), t).font_family(mono)))
                     .child(div().flex_1().min_w_0().text_color(t.t2).child(r.what.clone()))

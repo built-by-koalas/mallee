@@ -12,7 +12,7 @@ pub mod engine;
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// What the review said when it refused or failed: its message, and how to fix it when it says.
 #[derive(Debug, Clone, PartialEq)]
@@ -404,9 +404,11 @@ pub struct Pr {
 }
 
 /// What to open a review of.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Open {
     /// the working tree, against the review's base
+    #[default]
     Worktree,
     /// a range of commits (`main..HEAD`)
     Range(String),
@@ -526,11 +528,13 @@ impl Reviews {
         Self::rows(&repo, &review, path)
     }
 
-    /// Compare the working file with the branch point, without opening or changing a saved review.
-    pub fn checkout_diff(&self, base: &str, path: &str) -> Result<Vec<Row>> {
+    /// Compare the working file, or the one last `committed`, with the branch point, without opening or changing a
+    /// saved review.
+    pub fn checkout_diff(&self, base: &str, path: &str, committed: bool) -> Result<Vec<Row>> {
         let repo = engine::Repo::open(&self.root)?;
-        let (_, base, _) = repo.resolve(Some(&format!("{base}...HEAD")))?;
-        let review = engine::Review { checkout: repo.root.clone(), base, ..Default::default() };
+        let (_, base, head) = repo.resolve(Some(&format!("{base}...HEAD")))?;
+        let head = if committed { head } else { String::new() };
+        let review = engine::Review { checkout: repo.root.clone(), base, head, ..Default::default() };
         Self::rows(&repo, &review, path)
     }
 
@@ -581,6 +585,19 @@ impl Reviews {
         }
         // the review just opened, not one named before
         Reviews::at(&self.root).state()
+    }
+
+    /// A pass of its own over the change as it is now, with nothing in it: `name` tells it from others of the same
+    /// change. A pull request's is of the commits fetched for it.
+    pub fn open_fresh(&self, what: &Open, name: &str) -> Result<State> {
+        let repo = engine::Repo::open(&self.root)?;
+        let revset = match what {
+            Open::Range(r) => Some(r.clone()),
+            Open::Worktree => repo.default_revset(),
+            Open::Pr(_) => { let pr = self.open(what)?; Some(format!("{}..{}", pr.base, pr.head)) }
+        };
+        let slug = repo.open_fresh(revset.as_deref(), name)?;
+        Reviews::at(&self.root).on(&slug).state()
     }
 
     /// A reading path drafted from the change, kept nowhere.
