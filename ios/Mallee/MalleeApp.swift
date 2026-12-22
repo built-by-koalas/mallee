@@ -14,33 +14,77 @@ struct MalleeApp: App {
     }
 }
 
-struct Grove: View {
-    var size: CGFloat = 20
-    var animated = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
+struct KoalaMark: View {
+    enum Motion: Equatable { case still, idle, think }
 
-    static let onDark = strip(row: 0)
-    static let onLight = strip(row: 1)
+    enum Strip: String, CaseIterable {
+        case idle, think
+        case smallIdle = "small-idle"
+        case smallThink = "small-think"
 
-    private static func strip(row: Int) -> [CGImage] {
-        guard let strip = UIImage(named: "Grove")?.cgImage else { return [] }
-        return (0..<40).compactMap { i in
-            strip.cropping(to: CGRect(x: i * 128, y: row * 128, width: 128, height: 128))
+        static func pick(size: CGFloat, motion: Motion) -> Strip {
+            let small = size < 48
+            switch motion {
+            case .still, .idle: return small ? .smallIdle : .idle
+            case .think: return small ? .smallThink : .think
+            }
         }
     }
 
+    static let frameSide = 128
+    static let frameInterval: TimeInterval = 0.05
+
+    var size: CGFloat = 20
+    var motion: Motion = .still
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    @State private var onScreen = false
+
+    private static var cache: [Strip: (dark: [CGImage], light: [CGImage])] = [:]
+
+    static func frames(of strip: Strip, dark: Bool) -> [CGImage] {
+        let pair: (dark: [CGImage], light: [CGImage])
+        if let cached = cache[strip] {
+            pair = cached
+        } else {
+            guard let image = UIImage(named: strip.rawValue)?.cgImage else { return [] }
+            pair = (slice(image, row: 0), slice(image, row: 1))
+            cache[strip] = pair
+        }
+        return dark ? pair.dark : pair.light
+    }
+
+    static func slice(_ image: CGImage, row: Int) -> [CGImage] {
+        let side = frameSide
+        guard (0...1).contains(row), image.height == side * 2, image.width >= side, image.width % side == 0 else { return [] }
+        return (0..<(image.width / side)).compactMap { i in
+            image.cropping(to: CGRect(x: i * side, y: row * side, width: side, height: side))
+        }
+    }
+
+    private var moving: Bool { motion != .still && !reduceMotion && onScreen }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.1, paused: reduceMotion || !animated)) { context in
-            let tick = Int(context.date.timeIntervalSinceReferenceDate * 10)
-            let frames = scheme == .dark ? Self.onDark : Self.onLight
-            if !frames.isEmpty {
-                let index = animated && !reduceMotion ? tick % frames.count : 0
-                Image(decorative: frames[index], scale: 1)
-                    .interpolation(.high).resizable()
+        let strip = Strip.pick(size: size, motion: motion)
+        let frames = Self.frames(of: strip, dark: scheme == .dark)
+        Group {
+            if moving && frames.count > 1 {
+                TimelineView(.animation(minimumInterval: Self.frameInterval)) { context in
+                    let tick = max(0, Int(context.date.timeIntervalSinceReferenceDate / Self.frameInterval))
+                    frame(frames[tick % frames.count])
+                }
+            } else if let first = frames.first {
+                frame(first)
             }
         }
         .frame(width: size, height: size)
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
         .accessibilityHidden(true)
+    }
+
+    private func frame(_ image: CGImage) -> some View {
+        Image(decorative: image, scale: 1)
+            .interpolation(.high).resizable()
     }
 }

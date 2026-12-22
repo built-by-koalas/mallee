@@ -80,7 +80,7 @@ struct ChatView: View {
                 HomeView(chat: chat, start: newChat, newKoala: { chat.choosing = true }) { connectionMenu }
             } else if chat.loadingList || chat.opening || chat.connecting {
                 VStack(spacing: 12) {
-                    Grove(size: 54, animated: true)
+                    KoalaMark(size: 54, motion: .think)
                     Text(chat.opening ? chat.hasHome ? "Opening thread…" : "Opening koala…" : "Connecting…").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if chat.onHome {
@@ -260,7 +260,7 @@ private struct Welcome: View {
         GeometryReader { area in
             ScrollView {
                 VStack(spacing: 0) {
-                    Grove(size: 80, animated: true).frame(width: 96, height: 96)
+                    KoalaMark(size: 80, motion: .idle).frame(width: 96, height: 96)
                     Text(greeting).font(.title2.weight(.semibold)).padding(.top, 12)
                     Text("What should koala work on?").font(.subheadline).foregroundStyle(.secondary).padding(.top, 4)
                     let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))

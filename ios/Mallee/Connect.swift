@@ -140,12 +140,25 @@ struct ConnectView: View {
         .buttonStyle(.plain).padding(.horizontal, 18).padding(.top, 4)
     }
 
+    private enum LaunchMark {
+        static let markSize: CGFloat = 129
+        static let tileSize: CGFloat = 168
+        static let tileRadius: CGFloat = 40
+        static let largeMarkSize: CGFloat = 92
+        static let largeTileSize: CGFloat = 120
+        static let largeTileRadius: CGFloat = 28
+        static let tileColor = Color(red: 0x15 / 255, green: 0x1b / 255, blue: 0x18 / 255)
+    }
+
     private func welcome(_ height: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             let large = type.isAccessibilitySize
-            Image("Mark").resizable().frame(width: large ? 84 : 118, height: large ? 84 : 118)
-                .frame(width: large ? 120 : 168, height: large ? 120 : 168)
-                .background(Color(red: 0x0c / 255, green: 0x16 / 255, blue: 0x13 / 255), in: .rect(cornerRadius: large ? 28 : 40))
+            let mark = large ? LaunchMark.largeMarkSize : LaunchMark.markSize
+            let tile = large ? LaunchMark.largeTileSize : LaunchMark.tileSize
+            let radius = large ? LaunchMark.largeTileRadius : LaunchMark.tileRadius
+            Image("Mark").resizable().frame(width: mark, height: mark)
+                .frame(width: tile, height: tile)
+                .background(LaunchMark.tileColor, in: .rect(cornerRadius: radius))
                 .environment(\.colorScheme, .dark).accessibilityHidden(true)
                 .frame(maxWidth: .infinity).padding(.top, large ? 16 : max(24, height * 0.1))
             Text("Your agents,\nwherever you are").sized(35, .bold).kerning(-1).padding(.top, large ? 24 : 44).accessibilityAddTraits(.isHeader)

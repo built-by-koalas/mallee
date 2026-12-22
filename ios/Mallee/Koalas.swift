@@ -12,7 +12,7 @@ struct KoalaList: View {
                 Text(chat.machine?.host ?? "").foregroundStyle(.secondary).padding(.bottom, 18)
                 if chat.koalas.isEmpty {
                     VStack(spacing: 10) {
-                        Grove(size: 64)
+                        KoalaMark(size: 64)
                         Text("No koalas running").font(.headline)
                         Text("Start a conversation on this machine.").foregroundStyle(.secondary)
                     }
