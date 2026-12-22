@@ -634,6 +634,10 @@ exec sleep 60
                                      input="".join(json.dumps(r) + "\n" for r in requests), text=True, timeout=10)
     replies = [r for r in map(json.loads, output.splitlines()) if isinstance(r, dict) and "id" in r]
     assert all("question changed" in r["error"] for r in replies[:2]) and "Answered claude" in replies[2].get("result", ""), replies
+    # (its shell writes what it read a moment after it took the key)
+    for _ in range(100):
+        if (home / "choice").exists() and (home / "choice").read_text(): break
+        time.sleep(.02)
     assert (home / "choice").read_text() == "2"
     print("PASS  the phone can answer only the current question in the same project pane")
 
