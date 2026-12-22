@@ -59,7 +59,7 @@ export function App({ world, status, route, now, does }: Shown & { does: Does })
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : ""} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
-            : route.at === "start" || (none && route.at === "list") ? <Start agents={world.agents} ask={does.ask} up={up} go={does.go} />
+            : route.at === "start" || (none && route.at === "list") ? <Start os={world.os} agents={world.agents} ask={does.ask} up={up} go={does.go} />
             : <Choose world={world} />}
         </main>
         <Lost status={status} known={world.threads !== undefined} retry={does.retry} />

@@ -1,4 +1,4 @@
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, JSX } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { mayWrite, type Box, type Desk } from "./desk.ts";
 import { Icon, Logo } from "./Marks.tsx";
@@ -27,13 +27,19 @@ export function Field(props: { text: string; label: string; hint: string; rows?:
       placeholder={props.hint}
       onInput={(e) => props.onType(e.currentTarget.value)}
       onKeyDown={(e) => {
-        // While a word is put together from several keys Enter only ends it, and a finger's keyboard has no Shift+Enter.
-        if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.repeat || matchMedia("(pointer: coarse)").matches) return;
+        // While a word is put together from several keys Enter only ends it (Safari says so by 229 alone), and a finger's keyboard has no Shift+Enter.
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || e.repeat || matchMedia("(pointer: coarse)").matches) return;
         e.preventDefault();
         props.onEnter(e.altKey);
       }}
     />
   );
+}
+
+/** Stop and Send take each other's place: a press meant for the one must not land on the other that has just come. */
+function Fresh({ onPress, ...of }: { onPress: () => void } & Omit<JSX.ButtonHTMLAttributes, "onClick">) {
+  const since = useRef(performance.now());
+  return <button {...of} onClick={() => performance.now() - since.current > 500 && onPress()} />;
 }
 
 export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; desk: Desk; up: boolean; name: string }) {
@@ -82,9 +88,9 @@ export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; 
           {works && typed && <button class="b" disabled={!up || !state.target} onClick={wait}>Send when done</button>}
           {works && typed && <button class="b pri" disabled={!may} onClick={send}>Send now</button>}
           {works ? (
-            <button class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onClick={() => void desk.stop(open)}><i /></button>
+            <Fresh key="stop" class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onPress={() => void desk.stop(open)}><i /></Fresh>
           ) : (
-            <button class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} aria-label="Send" title="Send" onClick={send}><Icon of="send" /></button>
+            <Fresh key="send" class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} aria-label="Send" title="Send" onPress={send}><Icon of="send" /></Fresh>
           )}
         </div>
       </div>

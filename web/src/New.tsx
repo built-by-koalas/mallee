@@ -36,6 +36,9 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
     const { text } = desk.box(NEW);
     if (!up || desk.begin.at === "starting" || text.trim() === "" || !at?.project || !at.agent) return;
     const params: Start = { machine: at.machine, project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), agent: at.agent.name, model: at.model, effort: at.effort, text };
+    // One nobody knows of goes again word for word, whatever the lists say by now, unless something else was picked or written.
+    const { undecided: was } = desk;
+    if (again && was && was.text === text && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(whereOf(was)))) return props.onStart(was);
     choose(whereOf(params)); // the list may bring another agent meanwhile: pressed again it has to be the same start
     props.onStart(params);
   };
