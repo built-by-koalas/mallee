@@ -297,6 +297,11 @@ mod tests {
         look();
         assert_eq!(runs(|| assert_eq!(look(), first)), Vec::<String>::new());
 
+        let packed = root.join(".git/packed-refs");
+        let had = std::fs::read_to_string(&packed).unwrap();
+        std::fs::write(&packed, format!("{had}{} refs/heads/moved\n", first.0)).unwrap();
+        assert!(!runs(|| assert_eq!(look(), first)).is_empty(), "packed-refs alone");
+
         std::fs::write(root.join("junk"), "").unwrap();
         assert_eq!(look().1, 1);
         settle();

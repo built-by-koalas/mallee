@@ -112,6 +112,16 @@ impl Lab {
         until(&format!("{text:?} on the screen"), || { let s = self.screen(); if s.contains(text) { Some(()) } else { LAST.set(s); None } });
     }
 
+    /// The screen is another than `was`, and stays as it is a while.
+    fn settles(&self, was: &str) {
+        let mut last = (Instant::now(), self.screen());
+        until("a screen at rest", || {
+            let now = self.screen();
+            if now != last.1 { last = (Instant::now(), now); }
+            (last.1 != was && last.0.elapsed() > Duration::from_millis(900)).then_some(())
+        });
+    }
+
     /// Closed as a window is: its programs lose their terminal.
     fn close(&self) { self.tmux(&self.terminal(), &["kill-server"]); }
 
@@ -128,7 +138,10 @@ impl Lab {
     }
 
     fn ends(&self, host: &Path) {
-        until("the host's end", || self.tmux(host, &["list-panes", "-a"]).is_empty().then_some(()));
+        until("the host's end", || {
+            LAST.set(self.tmux(host, &["capture-pane", "-p"]));
+            self.tmux(host, &["list-panes", "-a"]).is_empty().then_some(())
+        });
     }
 
     /// Longer than a host with nothing to lose would last.
@@ -161,9 +174,7 @@ fn a_host_with_nothing_to_lose_ends_and_its_agent_and_draft_stay() {
     let lab = Lab::new();
     let host = lab.open("claude --here --say 'fix it'");
     lab.sees("All done here.");
-    lab.keys(&["half a thought"]);
-    lab.sees("half a thought");
-    lab.keys(&["BTab"]); // the modes, open over the draft
+    lab.keys(&["half a thought", "BTab"]); // the modes, open over the draft at once
     lab.sees("plan");
     let agents = lab.agents();
     assert_eq!(agents.len(), 1);
@@ -203,9 +214,10 @@ fn an_agent_whose_own_screen_is_open_outlives_its_host() {
     lab.sees("All done here.");
     let agents = lab.agents();
     assert_eq!(agents.len(), 1);
+    lab.settles("");
     lab.keys(&["C-\\"]);
-    let shown = || lab.tmux(&lab.root.join("agents"), &["list-clients", "-F", "#{client_pid}"]).lines().count();
-    until("its own screen", || (shown() == 1).then_some(()));
+    let shown = || lab.tmux(&lab.root.join("agents"), &["list-clients", "-F", "#{client_control_mode}"]).lines().filter(|l| *l == "0").count();
+    until("its own screen", || { LAST.set(lab.screen()); (shown() == 1).then_some(()) });
     lab.close();
     lab.ends(&host);
     assert_eq!(lab.agents(), agents, "its agent went with it");
@@ -245,7 +257,10 @@ fn keeps(args: &str, keys: &[&[&str]], sees: &str, undo: &[&str]) {
     std::fs::write(lab.root.join("shop/new.txt"), "a\nb\n").unwrap();
     let host = lab.open(args);
     lab.sees(if args.ends_with("ask") { "Which test suite?" } else { "shop" });
-    for k in keys { lab.keys(k); std::thread::sleep(Duration::from_millis(700)); }
+    // (an agent's first question is read anew once its thread is found)
+    if args.ends_with("ask") { std::thread::sleep(Duration::from_secs(4)); }
+    lab.settles("");
+    for k in keys { let was = lab.screen(); lab.keys(k); lab.settles(&was); }
     lab.sees(sees);
     lab.close();
     lab.stays(&host);
@@ -294,7 +309,7 @@ fn an_answer_half_written_to_a_question_that_goes_becomes_a_draft() {
 
 #[test]
 fn a_comment_half_written_in_a_review_keeps_its_host() {
-    keeps("--here", &[&["C-r"], &["Enter"], &["c"], &["half a comment"]], "half a comment", &["BSpace"; 14]);
+    keeps("--here", &[&["C-r"], &["Enter"], &["c"], &["half a comment"]], "half a comment", &["BSpace"; 20]);
 }
 
 #[test]
