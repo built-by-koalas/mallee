@@ -67,12 +67,15 @@ impl Opened {
         // a stream's request itself, while it is still the one shown
         let stream = s.target().opened.filter(|p| !p.stream.is_empty())
             .map(|p| crate::headless::pending(Path::new(&p.stream)).filter(|p| Some(&p.id) == a.prompt.as_ref()));
+        let unread = matches!(stream, Some(None));
         let (once, deny) = asks::leave::once_and_deny(&s.agent, a);
+        let once = once.filter(|_| !unread);
         // its Start and comments answer this one. A stream's request is answered as it is
         let approval = stream.is_none() && crate::plan::approval(&s.agent, a);
         if approval { asks["plan"] = json!(true); }
         let question = match &stream {
-            Some(p) => p.as_ref().is_none_or(|p| p.tool == "AskUserQuestion"),
+            // one that cannot be read may be anything: a permission, and not for one tap
+            Some(p) => p.as_ref().is_some_and(|p| p.tool == "AskUserQuestion"),
             None => (once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || approval,
         };
         asks["kind"] = json!(if question { "question" } else { "permission" });
@@ -88,7 +91,7 @@ impl Opened {
                 .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns())),
         };
         // its call can be written after `request` was looked for: told so once it can be answered as well
-        asks["whole"] = json!(asks["request"].is_string() && command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.1));
+        asks["whole"] = json!(!unread && asks["request"].is_string() && command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.1));
         if let Some((text, _)) = command { asks["command"] = json!(text); }
     }
 }
@@ -801,5 +804,25 @@ mod tests {
         s.state.asks = Some(ask("Do you want to proceed?"));
         s.answered.as_mut().unwrap().2 = now.checked_sub(Duration::from_secs(4)).unwrap();
         assert!(told(&s), "it stayed: the key did not reach it");
+    }
+
+    #[test]
+    fn a_request_that_cannot_be_read_is_a_permission_nobody_can_give_in_one_tap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session();
+        s.agent = "claude".into();
+        s.target.lock().unwrap().opened = Some(Arc::new(mux::Pane { stream: dir.path().to_string_lossy().into_owned(), ..Default::default() }));
+        s.state.asks = Some(types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], prompt: Some("r1".into()), numbered: true, ..Default::default() });
+        let told = |s: &Session| {
+            let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude");
+            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], starting: None }.tell_leave(s, &mut asks, "/srv/shop");
+            asks
+        };
+        let lost = told(&s);
+        assert_eq!((lost["kind"].as_str(), lost["whole"].as_bool(), lost.get("once"), lost.get("command")), (Some("permission"), Some(false), None, None), "{lost}");
+        // while its own question is read, it is one
+        let line = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {}}});
+        std::fs::write(dir.path().join("out.jsonl"), line.to_string()).unwrap();
+        assert_eq!(told(&s)["kind"], "question");
     }
 }
