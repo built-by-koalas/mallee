@@ -1027,7 +1027,7 @@ fn a_shells_tab_comes_again_with_no_server_running() {
     until("no mallee", || lab.hosts().is_empty().then_some(()));
     lab.tmux(&lab.root.join("agents"), &["kill-server"]);
     lab.open("claude");
-    lab.sees("$ shell");
+    lab.sees("$\u{a0}shell");
 }
 
 #[test]
