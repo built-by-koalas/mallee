@@ -45,7 +45,7 @@ class Terminal:
             ["tmux", "-S", str(self.home.parent / "mux"), "-f", "/dev/null", *args],
             cwd=self.home, env=environment(self.home), text=True, input=data,
             timeout=10, stdout=subprocess.PIPE, check=True
-        ).stdout
+        ).stdout.replace("\u00a0", " ")   # the clear cell after a sign
 
     def expect(self, text: str, *, absent: str | None = None) -> str:
         end = time.monotonic() + 16

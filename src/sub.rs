@@ -62,15 +62,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "board" => board(&root, rest),
         "rename" => {
             let [key, name] = rest else { return Err("mallee sub rename <name|id> <new-name>".into()) };
-            names::check(name)?;
-            let _claim = names::lock()?;
-            let panes = mux::try_all_panes()?;
-            let p = names::resolve(&panes, key)?;
-            if p.name != *name {
-                names::available(&panes, name)?;
-                names::set(&p.id, name)?;
-            }
-            println!("{} is now {name}", p.name);
+            println!("{}", rename(key, name)?);
             Ok(())
         }
         "pass" => {
@@ -305,9 +297,22 @@ fn sub(key: &str) -> Result<mux::Pane, String> {
     names::resolve(&mux::try_all_panes()?, key).cloned()
 }
 
+/// A live sub renamed, if the name is free. What was done, said.
+pub fn rename(key: &str, name: &str) -> Result<String, String> {
+    names::check(name)?;
+    let _claim = names::lock()?;
+    let panes = mux::try_all_panes()?;
+    let p = names::resolve(&panes, key)?;
+    if p.name != name {
+        names::available(&panes, name)?;
+        names::set(&p.id, name)?;
+    }
+    Ok(format!("{} is now {name}", p.name))
+}
+
 /// The folder a sub was started from: the repository its folder is of (the main checkout of a
 /// worktree), or its pane's folder outside git.
-fn folder_of(p: &mux::Pane) -> String {
+pub fn folder_of(p: &mux::Pane) -> String {
     let dir = mux::cwd(&p.id);
     let common = git(&dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     match std::path::Path::new(&common).parent() {
