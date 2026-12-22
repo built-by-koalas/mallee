@@ -102,6 +102,10 @@ pub fn same_content(a: &Asks, b: &Asks) -> bool {
         && a.tabs.iter().map(|t| &t.0).eq(b.tabs.iter().map(|t| &t.0))
 }
 
+/// Whether only the agent's own terminal can answer it, as its screen shows: said before anybody picks, where `reply`
+/// would refuse the pick. (What came without a screen, streamed or from another machine, is refused there or not at all.)
+pub fn only_terminal(agent: &str, a: &Asks) -> bool { !a.drawn.is_empty() && mallee_driver::asks::unread(agent, a) }
+
 pub fn quick_choice(a: &Asks, agent: &str, n: u64) -> bool {
     (1..=9).contains(&a.options.len()) && (1..=a.options.len() as u64).contains(&n)
         && a.ticked.is_empty() && a.tabs.is_empty() && own_key(a, agent) != Some(n.to_string())
