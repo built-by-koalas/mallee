@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { read } from "./wire.ts";
+import { apply, ask, find, refuse, type Line, type World } from "./world.ts";
+
+const after = (world: World, ...lines: object[]): World => lines.reduce<World>((w, line) => apply(w, read<Line>(JSON.stringify(line))), world);
+const turn = (n: number, text: string, before = false): object => ({ event: "turn", turn: { n, kind: "said", text }, ...(before && { before }) });
+const home = (threads: object[], more: object = {}): object => ({ event: "home", host: "macbook", threads, ...more });
+const state = { event: "state", agent: "claude", asks: null };
+const texts = (w: World): string[] | undefined => w.open?.entries?.map((e) => e.turn.text);
+const opened = (thread: string): World => after(ask({}, thread), { event: "opened", thread });
+
+test("a conversation is shown once all of it is here, and then changes by number", () => {
+  let w = after(opened("a"), { event: "reset", count: 3 }, turn(1, "old", true), turn(1, "a"));
+  assert.equal(texts(w), undefined);
+  w = after(w, turn(2, "b"));
+  assert.deepEqual(texts(w), ["old", "a", "b"]);
+  w = after(w, turn(1, "A"), turn(3, "c"));
+  assert.deepEqual(texts(w), ["old", "A", "b", "c"]);
+  // Told anew: what is shown stays until the new one is whole.
+  w = after(w, { event: "reset", count: 2 }, turn(1, "x"));
+  assert.deepEqual(texts(w), ["old", "A", "b", "c"]);
+  assert.deepEqual(texts(after(w, turn(2, "y"))), ["x", "y"]);
+  assert.deepEqual(texts(after(w, { event: "reset", count: 0 })), []);
+});
+
+test("until a thread is open, what comes is of the one before it", () => {
+  const first = after(opened("a"), { event: "reset", count: 1 }, turn(1, "first"), state);
+  let w = after(ask(first, "b"), turn(2, "late"), state, { event: "taken", thread: "a" }, { event: "opened", thread: "a" }, turn(3, "later"));
+  assert.deepEqual(w.open, { thread: "b", asked: true }, "nothing of the first under the second's name");
+  w = after(w, { event: "opened", thread: "b" }, { event: "reset", count: 1 }, turn(1, "second"), state);
+  assert.deepEqual([texts(w), w.open?.state?.agent, "asks" in (w.open?.state ?? {})], [["second"], "claude", false]);
+  assert.deepEqual(texts(ask(w, "b")), ["second"], "after a lost connection it stays");
+  assert.equal(after(w, { event: "taken", thread: "b" }).open?.refused?.code, "occupied");
+});
+
+test("a refusal is only the thread's that was asked for last", () => {
+  const w = ask(ask({}, "a"), "b");
+  assert.equal(refuse(w, "a", { error: "gone" }), w);
+  assert.equal(refuse(w, "b", { error: "gone", code: "gone" }).open?.refused?.code, "gone");
+});
+
+test("the list changes by the thread, and an unknown line changes nothing", () => {
+  const w = after({}, home([{ thread: "a", title: "1" }, { thread: "b" }]), home([{ thread: "a", title: "2" }, { thread: "c", was: "%4" }], { changes: true, gone: ["b"] }));
+  assert.deepEqual(w.threads?.map((t) => [t.thread, t.title]), [["a", "2"], ["c", undefined]]);
+  assert.equal(find(w.threads, "%4")?.thread, "c");
+  assert.equal(after(w, { event: "recap" }), w);
+});

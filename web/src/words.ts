@@ -1,0 +1,185 @@
+// A conversation as the page shows it: turns gathered into blocks, and what a folded block says.
+// The same rules as the desktop app's (desktop/src/thread.rs, src/transcript.rs).
+import type { Turn } from "./wire.ts";
+import type { Entry } from "./world.ts";
+
+export type Kind = "person" | "prose" | "tools" | "edit" | "command" | "thought" | "helpers" | "news" | "question" | "marker";
+
+export interface Block {
+  /** Its first turn's. */
+  id: string;
+  kind: Kind;
+  turns: readonly Turn[];
+}
+
+const isTool = (t: Turn): boolean => t.kind === "tool" || t.kind === "did";
+
+/** The whole command, where the turn is one. */
+export function command(t: Turn): string | undefined {
+  if (!isTool(t) || !t.text.startsWith("Ran ")) return undefined;
+  return t.note === "" ? t.text.slice(4) : t.note;
+}
+
+function isEdit(t: Turn): boolean {
+  return isTool(t) && (Boolean(t.patch) || Boolean(t.wrote?.length) || t.text.startsWith("Edited ") || t.text.startsWith("Wrote "));
+}
+
+function kindOf(t: Turn): Kind | undefined {
+  switch (t.kind) {
+    case "asked":
+      if (t.text.trim() === "") return undefined;
+      if (t.text.startsWith("[Request interrupted")) return "marker";
+      return t.text.startsWith("[mallee] ") ? "news" : "person";
+    case "said":
+      return "prose";
+    case "tool":
+    case "did":
+      if (t.text.includes("mallee/handoffs/")) return undefined;
+      return command(t) !== undefined ? "command" : isEdit(t) ? "edit" : "tools";
+    case "command":
+      return "command";
+    case "thought":
+      return "thought";
+    case "sub":
+      return "helpers";
+    case "question":
+      return "question";
+    case "image":
+      return "tools";
+    case "answer":
+      return t.question ? undefined : "marker"; // the question it answers says it
+    case "took":
+      return undefined;
+    default:
+      return "marker";
+  }
+}
+
+export function blocks(entries: readonly Entry[]): Block[] {
+  const all: { id: string; kind: Kind; turns: Turn[] }[] = [];
+  for (const { id, turn } of entries) {
+    const kind = kindOf(turn);
+    if (kind === undefined) continue;
+    const last = all.at(-1);
+    if (last?.kind === kind && (kind === "tools" || kind === "helpers")) last.turns.push(turn);
+    else all.push({ id, kind, turns: [turn] });
+  }
+  return all;
+}
+
+export function sameBlock(a: Block, b: Block): boolean {
+  return a.id === b.id && a.kind === b.kind && a.turns.length === b.turns.length && a.turns.every((t, i) => t === b.turns[i]);
+}
+
+/** A folded block's one line, in parts: names stand out. */
+export interface Summary {
+  parts: { text: string; name: boolean }[];
+  failed: number;
+}
+
+const SKIPPED = new Set(["rejected", "interrupted"]);
+const WRAPPED = new Set(["Used exec", "Used exec_command", "Used shell_command"]);
+
+/** What a tool did, in its own words. */
+export const label = (t: Turn): string => (WRAPPED.has(t.text) ? "Ran a command" : t.text);
+
+/** The file a turn is about, inside the folder it works in where it is there. */
+export function fileOf(t: Turn, folder: string): string {
+  if (t.file) return folder !== "" && t.file.startsWith(`${folder}/`) ? t.file.slice(folder.length + 1) : t.file;
+  const rest = t.text.slice(t.text.indexOf(" ") + 1);
+  return rest.split(" +")[0] ?? rest;
+}
+
+function countKey(t: Turn): string {
+  if (t.kind === "image") return "showed";
+  if (SKIPPED.has(t.status)) return t.status;
+  const verb = label(t).split(" ")[0] ?? "";
+  switch (verb) {
+    case "Read":
+      return "read";
+    case "Edited":
+    case "Wrote":
+    case "Updated":
+    case "Created":
+      return "edited";
+    case "Ran":
+      return "ran";
+    case "Searched":
+    case "Grep":
+    case "Glob":
+      return "searched";
+    case "Listed":
+      return "listed";
+    case "Fetched":
+      return "fetched";
+    default: {
+      const skill = t.text.startsWith("Used the skill ") ? t.text.slice(15).trim() : undefined;
+      if (skill) return `used the ${skill} skill`;
+      if (verb !== "Used") return `used ${verb}`;
+      return `used ${t.text.includes(" of ") ? t.text.split(" of ").at(-1) : t.text.split(" ")[1]}`;
+    }
+  }
+}
+
+const many = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`;
+const times = (n: number): string => (n === 1 ? "" : n === 2 ? " twice" : ` ${n} times`);
+
+export function summary(turns: readonly Turn[], folder: string): Summary {
+  const parts: Summary["parts"] = [];
+  const say = (text: string, name = false): void => void parts.push({ text, name });
+  const first = turns[0];
+  if (!first) return { parts, failed: 0 };
+  if (first.kind === "thought") {
+    say(first.seconds ? `Thought for ${first.seconds}s` : "Thought");
+    return { parts, failed: 0 };
+  }
+  const kinds = Map.groupBy(turns, countKey);
+  let start = true;
+  for (const [key, of] of kinds) {
+    // Its first letter is a capital where the line begins.
+    const verb = (text: string): void => say(start ? text.charAt(0).toUpperCase() + text.slice(1) : `, ${text}`);
+    const n = of.length;
+    const files = [...new Set(of.map((t) => fileOf(t, folder)))];
+    if ((key === "read" || key === "edited") && files.length <= 2) {
+      verb(key === "edited" && of.every((t) => t.text.startsWith("Wrote ")) ? "wrote " : `${key} `);
+      files.forEach((file, i) => {
+        if (i > 0) say(" and ");
+        say(file, true);
+      });
+    } else if (key === "read" || key === "edited") verb(`${key} ${files.length} files`);
+    else if (key === "searched") {
+      const terms = new Set(of.map((t) => (t.text.startsWith("Searched for ") ? t.text.slice(13) : "")));
+      const [term] = terms;
+      if (terms.size === 1 && term) {
+        verb("searched for ");
+        say(term, true);
+        say(times(n));
+      } else verb(`searched${times(n)}`);
+    } else if (key === "ran") verb(`ran ${many(n, "command")}`);
+    else if (key === "listed") verb(`listed ${many(n, "folder")}`);
+    else if (key === "fetched") verb(`fetched ${many(n, "page")}`);
+    else if (key === "showed") verb(`showed ${many(n, "picture")}`);
+    else if (SKIPPED.has(key)) verb(`${n} ${key}`);
+    else verb(n > 1 ? `${key} ×${n}` : key);
+    start = false;
+  }
+  return { parts, failed: turns.filter((t) => t.status === "error").length };
+}
+
+/** A line of its own between turns. */
+export function marker(t: Turn): string {
+  switch (t.kind) {
+    case "commit":
+      return `Committed ${t.hash ?? ""} ${t.subject || t.text}`.replaceAll(/ +/g, " ").trim();
+    case "compacted":
+      return "Compacted";
+    case "switch":
+      return `${t.from} → ${t.to}`;
+    case "answer":
+      return `Answered · ${t.text}`;
+    case "asked":
+      return "Stopped";
+    default:
+      return t.text;
+  }
+}

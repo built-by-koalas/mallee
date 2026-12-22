@@ -1,0 +1,60 @@
+/* The desktop app's colours and measures: desktop/src/theme.rs. */
+:root {
+  color-scheme: dark light;
+  --bg: #111315;
+  --side: #15181a;
+  --pop: #1b1e21;
+  --sel: #222427;
+  --line: rgb(255 255 255 / 7.5%);
+  --line2: rgb(255 255 255 / 13%);
+  --t1: #ececef;
+  --t2: rgb(235 235 245 / 62%);
+  --t3: rgb(235 235 245 / 54%);
+  --hov: rgb(255 255 255 / 4.5%);
+  --tint: #2ec4b0;
+  --tint-t: #2ec4b0;
+  --pri: #2ec4b0;
+  --on-pri: #03231f;
+  --tint-s: rgb(46 196 176 / 13%);
+  --code: rgb(255 255 255 / 3.5%);
+  --add: rgb(76 194 126 / 11%);
+  --del: rgb(255 107 102 / 10%);
+  --addt: #7fd9a2;
+  --delt: #ff8f8a;
+  --wait: #e8a33d;
+  --fail: #ff6b66;
+  --keyword: #c678dd;
+  --string: #98c379;
+  --call: #61afef;
+  --sans: system-ui, -apple-system, "Segoe UI", "Cantarell", "Noto Sans", sans-serif;
+  --mono: "SF Mono", ui-monospace, Menlo, "Ubuntu Sans Mono", "Ubuntu Mono", "Adwaita Mono", "Noto Sans Mono", "DejaVu Sans Mono", monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #ffffff;
+    --side: #f6f6f7;
+    --pop: #ffffff;
+    --sel: #e9e9eb;
+    --line: rgb(0 0 0 / 8.5%);
+    --line2: rgb(0 0 0 / 14%);
+    --t1: #1d1d1f;
+    --t2: rgb(60 60 67 / 80%);
+    --t3: rgb(60 60 67 / 77%);
+    --hov: rgb(0 0 0 / 4.5%);
+    --tint: #0e9f8e;
+    --tint-t: #007468;
+    --pri: #007468;
+    --on-pri: #ffffff;
+    --tint-s: rgb(14 159 142 / 10%);
+    --code: rgb(0 0 0 / 3.5%);
+    --add: rgb(31 143 78 / 10%);
+    --del: rgb(201 48 44 / 9%);
+    --addt: #1f7a45;
+    --delt: #b02a27;
+    --wait: #995400;
+    --fail: #c9302c;
+    --keyword: #a626a4;
+    --string: #19702e;
+    --call: #315ac2;
+  }
+}
