@@ -1,0 +1,252 @@
+//! A phone's new thread: where one can start, on this machine and those it reaches, and starting it once.
+//! What the phone names is matched against what the host itself listed; only the host's own paths are used.
+use crate::{
+    Msg, agents::AgentInfo, delivery, home::{Home, News, Reach, checkout_name, unnamed}, mux, serve::{self, Refusal}, session::Session, sub,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// This host's own `places` asked of another machine.
+pub(crate) const PLACES: &str = "places";
+
+/// Threads being started or taken up: they outlive the phone's connection, which ends this process.
+#[derive(Default)]
+pub(crate) struct Work(Vec<thread::JoinHandle<()>>);
+
+impl Work {
+    pub fn go(&mut self, work: impl FnOnce() + Send + 'static) {
+        self.0.retain(|w| !w.is_finished());
+        self.0.push(thread::spawn(work));
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) { for w in self.0.drain(..) { let _ = w.join(); } }
+}
+
+/// The words a phone says, as they can be typed.
+pub(crate) fn words(p: &Value) -> Result<String, Refusal> {
+    let words = p["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or("say: no text")?;
+    if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err("Remove control characters from the message.".into()); }
+    Ok(words.to_owned())
+}
+
+/// Where a thread starts: the host's own path, or a new worktree of the project there.
+#[derive(Debug, PartialEq)]
+enum Place { Koala, Folder(String), New { root: String, branch: Option<String> } }
+
+impl Home {
+    pub(crate) fn ask_places(&mut self, id: &Value) -> Result<(), Refusal> {
+        if !self.watched { return Err("Ask for the list of threads first.".into()); }
+        let up: Vec<String> = self.links.iter().filter(|l| l.state == Reach::Ok).map(|l| l.name.clone()).collect();
+        for name in up { let _ = self.pass(&name, "places", json!({}), &json!(PLACES)); }
+        // another machine's host waits less than the one that asks it
+        let wait = Duration::from_secs(if self.only_here { 3 } else { 4 });
+        self.phone.places.push((id.clone(), Instant::now() + wait));
+        Ok(())
+    }
+
+    /// The answers to `places` that can be given: each machine said its own, or is not waited for longer.
+    pub(crate) fn places_told(&mut self, agents: &[AgentInfo]) {
+        if self.phone.places.is_empty() { return; }
+        let ready = self.read && !agents.is_empty() && !self.phone.asks(PLACES);
+        let now = Instant::now();
+        let (told, kept) = std::mem::take(&mut self.phone.places).into_iter().partition(|(_, until)| ready || *until <= now);
+        self.phone.places = kept;
+        for (id, _) in told { let line = json!({"id": id, "result": self.places(agents)}); self.phone.out.push(line); }
+    }
+
+    pub(crate) fn places(&self, agents: &[AgentInfo]) -> Value {
+        let projects: Vec<Value> = self.sources.roots.iter().map(|root| {
+            let name = Path::new(root).file_name().map_or_else(|| root.clone(), |n| n.to_string_lossy().into_owned());
+            let mut trees: Vec<_> = self.checkouts(root).map(|path| (checkout_name(root, path), self.sources.branches.get(path))).collect();
+            trees.sort();
+            let trees: Vec<Value> = trees.into_iter().map(|(name, branch)| json!({"name": name, "branch": branch.map_or("", |b| b)})).collect();
+            json!({"id": root, "name": name, "worktrees": trees})
+        }).collect();
+        let mut machines = vec![json!({"name": self.host, "state": Reach::Ok, "projects": projects, "agents": agents})];
+        machines.extend(self.links.iter().map(|l| {
+            let mut m = l.places.clone().unwrap_or_else(|| json!({"projects": [], "agents": []}));
+            (m["name"], m["state"]) = (json!(l.name), json!(l.state));
+            m
+        }));
+        json!({"machines": machines})
+    }
+
+    fn checkouts<'a>(&'a self, root: &'a str) -> impl Iterator<Item = &'a String> {
+        let at = self.sources.roots.iter().position(|r| r == root);
+        self.sources.folders.iter().filter(move |(_, i)| Some(**i) == at).map(|(path, _)| path)
+    }
+
+    /// Answered later, by `News::Began`, or by the machine it is passed on to.
+    pub(crate) fn start(&mut self, s: &Session, p: &Value, id: &Value) -> Result<(), Refusal> {
+        if !self.watched || !self.read { return Err("Ask for the list of threads first.".into()); }
+        let machine = p["machine"].as_str().ok_or("Choose a machine.")?;
+        if machine != self.host {
+            let link = self.links.iter().find(|l| l.name == machine).ok_or("Choose a listed machine.")?;
+            if link.state == Reach::Old { return Err(Refusal::Unsupported(format!("Mallee on {machine} is older. Update it to start threads there."))); }
+            let mut there = p.clone();
+            there["machine"] = json!(link.calls);
+            return self.pass(machine, "start", there, id);
+        }
+        let place = self.place(p)?;
+        let words = words(p)?;
+        let koalas = (place == Place::Koala && p["agent"] == "").then(|| koalas(p, crate::session::last_chosen(), &s.agents));
+        let (agent, model, effort) = serve::choice(&s.agents, koalas.as_ref().unwrap_or(p))?;
+        let key = p["key"].as_str().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            .ok_or("Send a key of its own with each new thread.")?.to_owned();
+        let (tx, id, project) = (s.tx.clone(), id.clone(), self.project.clone());
+        self.phone.work.go(move || {
+            let mut unsaid = None;
+            let made = || match &place {
+                Place::Koala => Ok(String::new()),
+                Place::Folder(path) => Ok(path.clone()),
+                Place::New { root, branch } => sub::new_worktree(root, branch.as_deref(), &words),
+            };
+            let thread = once(&crate::config_file("phone-starts"), &key, made, |cwd| {
+                let koala = (place == Place::Koala).then_some(project);
+                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone() });
+                let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into())) };
+                unsaid = said.err();
+                // gone again already: its words say why
+                let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or("The agent closed as it started.")?;
+                Ok(if p.conversation().is_empty() { unnamed(&p) } else { format!("{}:{}", p.agent, p.conversation()) })
+            });
+            let _ = tx.send(Msg::Home(News::Began(id, thread, unsaid)));
+        });
+        Ok(())
+    }
+
+    fn place(&self, p: &Value) -> Result<Place, Refusal> {
+        if p["project"].is_null() { return Ok(Place::Koala); }
+        let root = p["project"].as_str().and_then(|id| self.sources.roots.iter().find(|r| *r == id)).ok_or("Choose a listed project.")?;
+        if p["worktree"].is_null() {
+            let branch = match &p["branch"] {
+                Value::Null => None,
+                Value::String(b) => Some(b.trim().to_owned()).filter(|b| !b.is_empty()),
+                _ => return Err("Invalid branch name.".into()),
+            };
+            return Ok(Place::New { root: root.clone(), branch });
+        }
+        let mut found = self.checkouts(root).filter(|path| p["worktree"] == json!(checkout_name(root, path)));
+        match (found.next(), found.next()) {
+            (Some(path), None) => Ok(Place::Folder(path.clone())),
+            (None, _) => Err("That worktree is not there now. Choose another.".into()),
+            _ => Err("Two worktrees have that name. Start this one on the computer.".into()),
+        }
+    }
+}
+
+/// A koala asked for with no agent named: the one last chosen here, on its model, else claude, as koala opens itself.
+fn koalas(p: &Value, last: Option<(String, String)>, agents: &[AgentInfo]) -> Value {
+    let (agent, model) = last.unwrap_or_else(|| ("claude".into(), String::new()));
+    let mut p = p.clone();
+    if p["model"] == "" && agents.iter().any(|a| a.name == agent && a.models.iter().any(|m| m.id == model)) { p["model"] = json!(model); }
+    p["agent"] = json!(agent);
+    p
+}
+
+/// What came of a phone's `start`, kept on disk: a retry comes on another connection, to another process.
+#[derive(Default, Serialize, Deserialize)]
+struct Kept { cwd: Option<String>, begun: bool, thread: Option<String> }
+
+/// Starts under `key` once: again with it gives the thread it gave. A second one waits for the first. After a
+/// start that failed it is tried again, in the folder made then.
+fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let path = dir.join(key);
+    for old in std::fs::read_dir(dir).map_err(failed)?.flatten().filter(|f| f.path() != path) {
+        let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+        if age.is_some_and(|a| a > Duration::from_secs(86_400)) { let _ = std::fs::remove_file(old.path()); }
+    }
+    let file = File::options().read(true).write(true).create(true).truncate(false).open(&path).map_err(failed)?;
+    file.lock().map_err(failed)?;
+    let mut kept: Kept = match std::io::read_to_string(&file).map_err(failed)? {
+        text if text.is_empty() => Kept::default(),
+        text => serde_json::from_str(&text).map_err(|e| e.to_string())?,
+    };
+    if let Some(thread) = kept.thread { return Ok(thread); }
+    if kept.begun { return Err("This may have started already. Look for it in the list before you send it again.".into()); }
+    let keep = |kept: &Kept| -> Result<(), String> {
+        use std::io::{Seek, Write};
+        let mut f = &file;
+        f.rewind().and_then(|()| file.set_len(0)).and_then(|()| f.write_all(json!(kept).to_string().as_bytes())).map_err(failed)
+    };
+    let cwd = match kept.cwd.take().filter(|c| Path::new(c).is_dir()) { Some(cwd) => cwd, None => place()? };
+    kept.cwd = Some(cwd.clone());
+    kept.begun = true;
+    keep(&kept)?;
+    let began = begin(&cwd);
+    kept.begun = began.is_ok();
+    kept.thread = began.as_ref().ok().cloned();
+    keep(&kept)?;
+    began
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    #[test]
+    fn a_start_with_the_same_key_starts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (made, begun) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let folder = dir.path().to_string_lossy().into_owned();
+        let place = || { made.fetch_add(1, SeqCst); Ok(folder.clone()) };
+        // it failed before an agent was there: tried again, in the same new worktree
+        let keys = dir.path().join("keys");
+        assert_eq!(once(&keys, "first-key", place, |_| Err("no agent".into())), Err("no agent".into()));
+        // two at the same time, then one more
+        thread::scope(|t| for _ in 0..2 {
+            t.spawn(|| assert_eq!(once(&keys, "first-key", place, |cwd| {
+                assert_eq!(cwd, folder);
+                begun.fetch_add(1, SeqCst);
+                thread::sleep(Duration::from_millis(50));
+                Ok("claude:a".into())
+            }), Ok("claude:a".into())));
+        });
+        assert_eq!(once(&keys, "first-key", || unreachable!(), |_| unreachable!()), Ok("claude:a".into()));
+        assert_eq!((made.load(SeqCst), begun.load(SeqCst)), (1, 1));
+        assert_eq!(once(&keys, "other-key", place, |_| Ok("claude:b".into())), Ok("claude:b".into()));
+        // ended in the middle of it: nobody knows, so not again
+        let _ = thread::scope(|t| t.spawn(|| once(&keys, "third-key", place, |_| panic!("killed"))).join());
+        assert!(once(&keys, "third-key", || unreachable!(), |_| unreachable!()).unwrap_err().contains("may have started"));
+    }
+
+    #[test]
+    fn a_thread_starts_only_in_a_place_the_host_listed() {
+        let mut home = crate::home::sample();
+        let root = home.sources.roots[0].clone();
+        let at = |p: Value| home.place(&p).ok();
+        assert_eq!(at(json!({"project": null})), Some(Place::Koala));
+        assert_eq!(at(json!({"project": root, "worktree": ""})), Some(Place::Folder(root.clone())));
+        assert_eq!(at(json!({"project": root, "worktree": "factory"})), Some(Place::Folder(format!("{root}.factory"))));
+        assert_eq!(at(json!({"project": root, "worktree": null, "branch": " fix/it "})), Some(Place::New { root: root.clone(), branch: Some("fix/it".into()) }));
+        for p in [json!({"project": "/etc", "worktree": ""}), json!({"project": 1}), json!({"project": format!("{root}/"), "worktree": ""}),
+            json!({"project": root, "worktree": "../factory"}), json!({"project": root, "worktree": format!("{root}.factory")}),
+            json!({"project": root, "worktree": 0}), json!({"project": root, "worktree": null, "branch": ["x"]})] {
+            assert_eq!(at(p.clone()), None, "{p}");
+        }
+        // two folders that go by one name
+        home.sources.folders.insert("/elsewhere/factory".into(), 0);
+        assert!(home.place(&json!({"project": root, "worktree": "factory"})).is_err());
+    }
+
+    #[test]
+    fn koala_picks_the_agent_it_would_open_as() {
+        let agent = |name: &str, model: &str| AgentInfo { name: name.into(), installed: true, models: vec![crate::agents::Model { id: model.into(), label: String::new() }], ..Default::default() };
+        let agents = [agent("claude", "opus"), agent("codex", "astra")];
+        let p = json!({"agent": "", "model": "", "effort": ""});
+        let picks = |last: Option<(&str, &str)>| serve::choice(&agents, &koalas(&p, last.map(|(a, m)| (a.into(), m.into())), &agents)).ok().map(|c| (c.0, c.1));
+        assert_eq!(picks(None), Some(("claude".into(), String::new())));
+        assert_eq!(picks(Some(("codex", "astra"))), Some(("codex".into(), "astra".into())));
+        assert_eq!(picks(Some(("codex", "one of its own"))), Some(("codex".into(), String::new())));
+        assert_eq!(picks(Some(("pi", ""))), None, "not installed here");
+    }
+}

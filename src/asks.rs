@@ -4,6 +4,7 @@
 
 pub use mallee_driver::asks::{own_key, unread, visible};
 mod codex;
+pub(crate) mod leave;
 pub use codex::takes_note;
 use mallee_driver::Asks;
 use serde_json::{Value, json};
@@ -27,11 +28,8 @@ pub enum Reply {
 
 impl Reply {
     pub fn read(params: &Value, current: &Value) -> Result<Self, String> {
-        if let Some(asked) = params.get("question") {
-            // A moving cursor or different ticks don't change the question itself.
-            if ["request", "prompt", "text", "options", "notes", "multi", "tab", "tabs"].iter().any(|&k| asked[k] != current[k]) {
-                return Err("The question changed. Check the new choices before answering.".into());
-            }
+        if let Some(asked) = params.get("question") && !unchanged(asked, current) {
+            return Err("The question changed. Check the new choices before answering.".into());
         }
         match (params.get("n"), params.get("text")) {
             (Some(n), None) => Ok(Self::Choices(serde_json::from_value(n.clone()).map_err(|_| "Invalid choice numbers")?)),
@@ -52,6 +50,13 @@ impl Reply {
         }
         Ok(Self::Words(words.to_owned()))
     }
+}
+
+/// Whether the question a client echoes is the one asked now. A moving cursor or different ticks don't change it.
+pub(crate) fn unchanged(asked: &Value, current: &Value) -> bool {
+    ["request", "prompt", "text", "options", "notes", "multi", "tab", "tabs"].iter().all(|&k| asked[k] == current[k])
+        // approved by the command it was shown with (an older phone was shown none)
+        && (asked["whole"] != true || ["command", "cwd"].iter().all(|&k| asked.get(k).is_none_or(|was| *was == current[k])))
 }
 
 /// The UI sends the final selection. The pane takes toggles, including unchecking defaults.
@@ -117,11 +122,18 @@ pub(crate) fn permission(pane: &str) -> Option<String> {
     None
 }
 
+/// Whether the agent itself says which question `a` is, by its hook or the call in its transcript, not only its screen.
+pub(crate) fn named(pane: &str, agent: &str, a: &Asks) -> bool {
+    permission(pane).is_some() || appearance(pane, agent, a).is_some_and(|now| now.called)
+}
+
 /// The hook survives cursor redraws. Without one, only the next expected redraw can advance the counter.
 #[derive(Debug, PartialEq)]
 struct Appearance {
     owner: String,
     generation: Option<u64>,
+    /// the owner has the call its transcript waits on in it: enough without a counter
+    called: bool,
 }
 
 impl Appearance {
@@ -135,8 +147,14 @@ impl Appearance {
     }
 }
 
-fn appearance(pane: &str, a: &Asks) -> Option<Appearance> {
-    Some(steady(redraws(pane)?, a))
+/// agy draws its box anew every 2 seconds: while all of it is known to be about one call, that call is what it is.
+fn appearance(pane: &str, agent: &str, a: &Asks) -> Option<Appearance> {
+    let now = steady(redraws(pane)?, a);
+    let call = (agent == "agy" && crate::sub::permission(a)).then(|| leave::called(pane, a)).flatten();
+    Some(match call {
+        Some(call) => Appearance { owner: format!("{}:{call}", now.owner), generation: None, called: true },
+        None => now,
+    })
 }
 
 /// Whether grok's review has its prompt in hand, where a letter is a letter: no other question, nor its keys.
@@ -155,7 +173,7 @@ fn redraws(pane: &str) -> Option<Appearance> {
     if mux::under() != mallee_mux::Mux::Tmux {
         let request = mux::tagged(pane, "permission");
         return (!request.is_empty() && mux::tagged(pane, "state") == "asks")
-            .then(|| Appearance { owner: format!("{pane}:{request}"), generation: None });
+            .then(|| Appearance { owner: format!("{pane}:{request}"), generation: None, called: false });
     }
     let stamp = crate::tmux::run(&["display", "-p", "-t", pane, concat!(
         "#{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{@mallee_agent}:#{@mallee_session}:",
@@ -165,11 +183,11 @@ fn redraws(pane: &str) -> Option<Appearance> {
     let mut fields = stamp.trim_end_matches(['\r', '\n']).rsplitn(4, '\t');
     let (generation, request, state, owner) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
     if state == "asks" && !request.is_empty() {
-        Some(Appearance { owner: format!("{owner}:{request}"), generation: None })
+        Some(Appearance { owner: format!("{owner}:{request}"), generation: None, called: false })
     } else {
         // A tmux without pane_output_generation (Ubuntu's 3.4) leaves only the pane and its agent:
         // enough to answer here, where the person sees the screen, as before. pane_prompt refuses it.
-        Some(Appearance { owner: owner.into(), generation: generation.parse().ok() })
+        Some(Appearance { owner: owner.into(), generation: generation.parse().ok(), called: false })
     }
 }
 
@@ -177,6 +195,7 @@ const CHANGED: &str = "The question or agent changed. Check Terminal before answ
 
 struct Prompt<'a> {
     pane: &'a str,
+    agent: String,
     asks: Asks,
     stamp: std::cell::RefCell<Appearance>,
 }
@@ -184,13 +203,13 @@ struct Prompt<'a> {
 impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
-        let stamp = appearance(pane, expected).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
-        Ok(Self { pane, asks: expected.clone(), stamp: std::cell::RefCell::new(stamp) })
+        let stamp = appearance(pane, agent, expected).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
+        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp) })
     }
 
     fn check(&self, redraw: bool) -> Result<(), String> {
         let mut stamp = self.stamp.borrow_mut();
-        *stamp = appearance(self.pane, &self.asks).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
+        *stamp = appearance(self.pane, &self.agent, &self.asks).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
         Ok(())
     }
 
@@ -207,15 +226,23 @@ impl<'a> Prompt<'a> {
 
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
 pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane, a)?.generation.is_none() { return None; }
+    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane, agent, a).is_none_or(|now| now.generation.is_none() && !now.called) { return None; }
     identity(pane, agent, a)
+}
+
+/// The pane's screen and what it asks, while that is `a`. An agent clears its screen before it draws the same box
+/// again: a look that finds another question, or none, is taken again before it counts.
+fn look(pane: &str, agent: &str, a: &Asks) -> Option<(String, Asks)> {
+    let same = |screen: &str| parse(pane, agent, screen).filter(|now| same_content(a, now));
+    let screen = crate::session::settled(|| crate::mux::capture(pane), |screen| same(screen).is_some());
+    same(&screen).map(|now| (screen, now))
 }
 
 /// The person can still answer an ambiguous tab locally, where the screen is in front of them.
 fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    let nonce = appearance(pane, a)?;
-    parse(pane, agent, &crate::mux::capture(pane)).filter(|now| same_content(a, now))?;
-    (appearance(pane, a)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
+    let nonce = appearance(pane, agent, a)?;
+    look(pane, agent, a)?;
+    (appearance(pane, agent, a)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
 }
 
 pub(crate) fn squeezed(s: &str) -> String { s.split_whitespace().collect() }
@@ -254,24 +281,35 @@ pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, 
 
 /// Re-read the pane just before sending. Never type a stale choice into the agent's next prompt.
 pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
+    reply_for(pane, agent, expected, reply, None)
+}
+
+/// Whether the box still asks for the very command that was shown, by its transcript as well: looked at before each key.
+pub(crate) type Asked<'a> = Option<&'a dyn Fn() -> bool>;
+
+pub(crate) fn reply_for(pane: &str, agent: &str, expected: &Asks, reply: &Reply, asked: Asked) -> Result<(), String> {
     // The next tab can appear while the last answer still waits for its redraw.
     let before = permission(pane);
     let _input = crate::mux::queued_input(pane)?;
     if permission(pane) != before { return Err("The question changed. Review it again.".into()); }
-    reply_locked(pane, agent, expected, reply, None)
+    reply_locked(pane, agent, expected, reply, None, asked)
 }
 
-pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>) -> Result<(), String> {
+pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>, asked: Asked) -> Result<(), String> {
     if request.is_some() && permission(pane).is_none() && (!expected.ticked.is_empty() || !matches!(reply, Reply::Choices(_))) {
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
-    if mallee_driver::asks::cut(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
-    if mallee_driver::asks::unread(agent, expected) { return Err(format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")); }
+    // claude's box can show less than its command: enough where the transcript says the rest, as it takes the number alone
+    let asks_it = || if asked.is_none_or(|is| is()) { Ok(()) } else { Err(CHANGED.to_string()) };
+    asks_it()?;
+    let told = asked.is_some() && agent == "claude";
+    if !told && mallee_driver::asks::cut(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
+    if !told && mallee_driver::asks::unread(agent, expected) { return Err(format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")); }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
-    let mut a = current()?;
+    let mut a = look(pane, agent, expected).ok_or(CHANGED)?.1;
     if agent == "codex" && takes_note(expected) { return codex::reply(&prompt, expected, reply); }
     let (ns, custom) = match reply {
         Reply::Note(..) => return Err("This question does not take notes".into()),
@@ -327,6 +365,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
         let previous = std::cell::Cell::new(a.selected);
+        let hooked = permission(pane).is_some();
         return mallee_driver::asks::answer(agent, n, || mux.capture(pane), |keys| {
             // Line-oriented pickers echo the chosen number on its own input line.
             if keys == ["Enter"] && a.numbered
@@ -334,13 +373,27 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                 && echo == n.to_string() && parse(pane, agent, body).is_some_and(|q| same_content(&q, expected)) {
                 return prompt.keys(keys, true);
             }
+            // the number was enough: its hook says it goes on, its box is drawn a moment longer
+            if keys == ["Enter"] && hooked && permission(pane).is_none() { return Ok(()); }
             let live = current()?;
+            asks_it()?;
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
             if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" {
                 return Err("The menu moved. Check the selected option.".into());
             }
             let changed = previous.replace(live.selected) != live.selected;
-            prompt.keys(keys, changed && (keys == ["Enter"] || !live.numbered))
+            let redraw = changed && (keys == ["Enter"] || !live.numbered);
+            // claude takes the number as the answer. With no hook to name each question, one standing there now may
+            // be another in the same words that nobody has seen, its cursor on this number as if moved there
+            if keys == ["Enter"] && a.numbered && agent == "claude" && !hooked {
+                prompt.check(redraw)?;
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if current().is_err() { return Ok(()); }
+                }
+                return Err("claude still asks this, or asks it again. Look before you answer.".into());
+            }
+            prompt.keys(keys, redraw)
         });
     }
     if keys.iter().any(|&n| n > 9) { return Err(mallee_driver::asks::PAST_NINE.into()); }
@@ -392,7 +445,7 @@ fn written(before: &Asks, after: &Asks, n: u64, text: &str) -> bool {
 
 #[test]
 fn only_an_expected_redraw_can_advance_a_pane_counter() {
-    let stamp = |s: &str, n| Appearance { owner: s.into(), generation: n };
+    let stamp = |s: &str, n| Appearance { owner: s.into(), generation: n, called: false };
     let old = stamp("pane", Some(12));
     assert!(old.accepts(&old, false));
     assert!(old.accepts(&stamp("pane", Some(13)), true));
@@ -403,8 +456,16 @@ fn only_an_expected_redraw_can_advance_a_pane_counter() {
 }
 
 #[test]
+fn a_yes_is_to_the_command_and_folder_it_was_shown_with() {
+    let shown = |command: &str, cwd: &str| json!({"request": "one-hook", "text": "Run it?", "options": ["Yes", "No"], "whole": true, "command": command, "cwd": cwd});
+    let first = shown("ls build", "~/shop");
+    assert!(unchanged(&first, &first));
+    assert!(!unchanged(&first, &shown("rm -rf build", "~/shop")) && !unchanged(&first, &shown("ls build", "~")));
+}
+
+#[test]
 fn groks_review_is_the_same_question_however_often_it_is_drawn() {
-    let at = |n| Appearance { owner: "p:grok".into(), generation: Some(n) };
+    let at = |n| Appearance { owner: "p:grok".into(), generation: Some(n), called: false };
     let review = Asks { text: mallee_driver::asks::GROK_PLAN.into(), ..Default::default() };
     let other = Asks { text: "Allow this?".into(), ..Default::default() };
     assert_eq!(steady(at(1), &review), steady(at(9), &review));
@@ -558,9 +619,12 @@ pub fn auto_notice(a: &Asks) -> bool {
     a.text.starts_with(AUTO_NOTICE) && a.keys == ["Enter", "Escape"] && a.options.len() == 2
 }
 
+/// The notice, which changes what is allowed from then on, or the approval that follows it.
+pub fn unchecked(a: &Asks) -> bool { a.text.contains(AUTO_NOTICE) }
+
 /// The approval that follows the notice also explicitly requires the person to check the action.
 pub fn manual_only(a: &Asks) -> bool {
-    a.ambiguous_tab || a.text.contains(AUTO_NOTICE)
+    a.ambiguous_tab || unchecked(a)
 }
 
 /// The unnumbered notice precedes the command approval. Leave permission changes in Terminal.
@@ -588,6 +652,12 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
         for said in std::iter::once(&mut a.text).chain(&mut a.options).chain(&mut a.notes) { *said = visible(said); }
     }
     Some(a)
+}
+
+/// Before anything is typed on a screen with no draft on it: whether it may be asking, where on_screen says only
+/// what surely is. A question drawn beside the message box counts. agy's lists do not: its chooser has its own keys.
+pub(crate) fn may_ask(agent: &str, screen: &str) -> bool {
+    on_screen(agent, screen).is_some() || (agent != "agy" && mallee_driver::asks::on(screen).is_some())
 }
 
 #[test]

@@ -198,6 +198,15 @@ pub(crate) fn needless(line: &[u8]) -> bool {
     })
 }
 
+/// What claude adds to the refusal of a call that was stopped while it ran, and to no other.
+const CORRECTION: &str = "this call was stopped while running, not refused before it ran.";
+
+/// Whether the claude that wrote this line is one that does so: 2.1.351 or later, by the line's own word.
+fn corrects(e: &Value) -> bool {
+    let mut parts = e["version"].as_str().unwrap_or("").split('.').map(|n| n.parse::<u32>().ok());
+    matches!((parts.next().flatten(), parts.next().flatten(), parts.next().flatten()), (Some(a), Some(b), Some(c)) if (a, b, c) >= (2, 1, 351))
+}
+
 pub(crate) fn line(e: &Value, ctx: &mut Ctx) {
     // a side task's (a subagent's, read from its own transcript), or a headless run another
     // program made (a title for its chat): not yours
@@ -264,7 +273,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
         }
         Some("user") => {
             // stopped mid tool: claude says it was rejected, as when you decline one; it was interrupted
-            if e["message"]["content"].as_array().into_iter().flatten().any(|b| b["text"].as_str().is_some_and(|t| t.starts_with("[Request interrupted by user for tool use]")))
+            if !corrects(e) && e["message"]["content"].as_array().into_iter().flatten().any(|b| b["text"].as_str().is_some_and(|t| t.starts_with("[Request interrupted by user for tool use]")))
                 && let Some(t) = ctx.turns.iter_mut().rev().find(|t| t.kind == "tool").filter(|t| t.status == "rejected") {
                     t.status = "interrupted".into();
                 }
@@ -289,11 +298,16 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                     };
                     let failed = b["is_error"] == true;
                     if failed && (e["toolUseResult"] == "User rejected tool use" || out.starts_with("The user doesn't want to proceed with this tool use.")) {
-                        ctx.outcome(id, "rejected");
+                        ctx.outcome(id, if corrects(e) && out.contains(CORRECTION) { "interrupted" } else { "rejected" });
                     } else {
                         ctx.result(id, failed);
                     }
                     ctx.output(id, out.trim_end(), &at);
+                    // what the person said at its plan instead of a yes stands in that result alone
+                    if let Some((_, said)) = out.split_once("To tell you how to proceed, the user said:\n").filter(|(_, s)| failed && !s.trim().is_empty())
+                        && ctx.calls.get(id).is_some_and(|&i| ctx.turns[i].name == "ExitPlanMode") {
+                        ctx.push(Turn { kind: "asked".into(), at: at.clone(), text: said.trim().into(), ..Default::default() });
+                    }
                     // what the person chose, of the questions asked (AskUserQuestion's result says)
                     let r = &e["toolUseResult"];
                     // an edit's own hunks, line numbers and all
@@ -425,6 +439,18 @@ pub fn refresh(c: &mut Conversation) {
         .unwrap_or_else(|| fresh_head(&c.file, c.active, len)) {
         (c.asked, c.said, c.turns, c.model) = head;
     }
+}
+
+/// The folder it works in now, as its last line says: a cd in a command moves it.
+pub fn folder_now(c: &Conversation) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(&c.file).ok()?;
+    let from = f.metadata().ok()?.len().saturating_sub(256 * 1024);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut end = vec![];
+    f.read_to_end(&mut end).ok()?;
+    let end = String::from_utf8_lossy(&end);
+    end.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()?["cwd"].as_str().filter(|c| !c.is_empty()).map(String::from))
 }
 
 pub fn list(cwds: &[String]) -> Vec<Conversation> {
@@ -732,12 +758,47 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_that_tells_a_stopped_call_from_a_refused_one_is_believed() {
+        let status = |version: Value, correction: &str| {
+            let mut ctx = Ctx::default();
+            ctx.call("c", Turn { kind: "tool".into(), ..Default::default() });
+            line(&json!({"type":"user","version":version,"toolUseResult":"User rejected tool use","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true,
+                "content":format!("The user doesn't want to proceed with this tool use. The tool use was rejected.{correction}")}]}}), &mut ctx);
+            line(&json!({"type":"user","version":version,"message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}), &mut ctx);
+            ctx.turns[0].status.clone()
+        };
+        let stopped = " Correction to the text above: this call was stopped while running, not refused before it ran.";
+        for new in ["2.1.351", "2.1.355", "2.2.0", "3.0.1"] {
+            assert_eq!((status(json!(new), ""), status(json!(new), stopped)), ("rejected".into(), "interrupted".into()), "{new}");
+        }
+        for old in [json!("2.1.350"), json!("2.1.99"), json!("2.0.400"), json!("2.1"), json!("new"), Value::Null] {
+            assert_eq!((status(old.clone(), ""), status(old.clone(), stopped)), ("interrupted".into(), "interrupted".into()), "{old}");
+        }
+    }
+
+    #[test]
     fn declining_a_permission_is_not_a_failed_command() {
         let mut ctx = Ctx::default();
         ctx.call("c", Turn::default());
         line(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true,
             "content":"The user doesn't want to proceed with this tool use. The tool use was rejected."}]}}), &mut ctx);
         assert_eq!(ctx.turns[0].status, "rejected");
+    }
+
+    #[test]
+    fn what_was_said_at_its_plan_is_a_message() {
+        let refused = |name: &str, said: &str| {
+            let mut ctx = Ctx::default();
+            line(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"p","name":name,"input":{"plan":"# Beds"}}]}}), &mut ctx);
+            line(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p","is_error":true,
+                "content":format!("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).{said}")}]}}), &mut ctx);
+            ctx.turns.iter().map(|t| (t.kind.clone(), t.status.clone(), if t.kind == "asked" { t.text.clone() } else { String::new() })).collect::<Vec<_>>()
+        };
+        let row = |kind: &str, status: &str, text: &str| (kind.to_string(), status.to_string(), text.to_string());
+        let words = " To tell you how to proceed, the user said:\nWhich tap?\nThe north one?";
+        assert_eq!(refused("ExitPlanMode", words), [row("tool", "rejected", ""), row("asked", "", "Which tap?\nThe north one?")]);
+        assert_eq!(refused("ExitPlanMode", " STOP what you are doing and wait for the user to tell you how to proceed."), [row("tool", "rejected", "")]);
+        assert_eq!(refused("Bash", words).len(), 1);
     }
 
     #[test]

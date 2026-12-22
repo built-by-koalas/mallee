@@ -3,77 +3,73 @@ import SwiftUI
 struct Steps: View {
     let exchange: Exchange
     let chat: Chat
-    let live: Bool
+    let now: Exchange.Moment
     @State private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if live {
-                HStack(spacing: 6) {
-                    Grove(animated: true).frame(width: 24, height: 24)
-                    Text(chat.session?.stopping == true ? "Stopping" : "Working").fontWeight(.medium)
-                }
-                .accessibilityElement(children: .combine)
-            } else {
-                Button { expanded.toggle() } label: {
-                    HStack(spacing: 6) {
-                        let count = exchange.steps.count
-                        Text(count == 1 ? "1 step" : "\(count) steps")
-                            .fontWeight(.medium)
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.caption2).foregroundStyle(.secondary)
+            Button { expanded.toggle() } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if !agent.isEmpty {
+                        AgentLogo(agent, size: 18).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+                        Text(agent).fontWeight(.semibold).foregroundStyle(Color.ink)
                     }
-                    .frame(minHeight: 44).contentShape(Rectangle())
+                    Text(exchange.summary(now: now, agent: agent, ended: chat.ended)).multilineTextAlignment(.leading)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 11, weight: .semibold)).accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .padding(.vertical, -10)
-                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .sized(14).foregroundStyle(Color.second).frame(minHeight: 44).contentShape(Rectangle())
             }
-            if live || expanded {
+            .buttonStyle(.plain)
+            .padding(.vertical, -10)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            if expanded {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(exchange.steps) { turn in
-                        let status: Status = switch turn.status {
-                        case "error", "rejected", "interrupted": .failed
-                        case "" where live: .running
-                        default: .done
+                        let phase = exchange.phase(of: turn, now: now, agent: agent, ended: chat.ended)
+                        let status: Status = switch phase {
+                        case .done: turn.status == "error" ? .failed : .done
+                        case .running: .running
+                        case .wanted: .waiting
+                        case .stopped: .stopped
+                        case .unsure: .unsure
+                        case .refused: .refused
                         }
-                        let title = turn.text.isEmpty ? turn.subject ?? turn.name ?? turn.kind : turn.text
+                        let title = turn.title(phase)
                         let detail = chat.transcript.detail(for: turn)
                         row(title, status: status, detail: detail == title ? nil : detail)
                     }
-                    if live {
-                        if let doing = chat.session?.doing, !doing.isEmpty, exchange.steps.last?.text != doing {
-                            row(doing, status: .running)
-                        }
-                    }
                 }
                 .background(alignment: .leading) {
-                    Rectangle().fill(Color(uiColor: .systemGray5)).frame(width: 1.5).padding(.leading, 8)
+                    Rectangle().fill(Color.softer).frame(width: 1.5).padding(.leading, 8)
                 }
+                .sized(15)
             }
         }
-        .font(.subheadline)
     }
 
-    private enum Status: String { case done, running, failed }
+    private var agent: String { chat.session?.agent ?? "" }
+
+    private enum Status: String { case done, running, failed, waiting = "waits for your OK", stopped, unsure = "refused or stopped", refused = "not run" }
 
     private func row(_ text: String, status: Status, detail: String? = nil) -> some View {
         HStack(spacing: 10) {
             Group {
                 switch status {
-                case .done: Image(systemName: "checkmark.circle").foregroundStyle(.green)
-                case .running: ProgressView().controlSize(.small).tint(.mint)
-                case .failed: Image(systemName: "xmark.circle").foregroundStyle(.red)
+                case .done: Image(systemName: "checkmark.circle").foregroundStyle(Color.running)
+                case .running: ProgressView().controlSize(.small).tint(.running)
+                case .waiting: Image(systemName: "shield").foregroundStyle(Color.amber)
+                case .stopped, .unsure, .refused: Image(systemName: "nosign").foregroundStyle(Color.second)
+                case .failed: Image(systemName: "xmark.circle").foregroundStyle(Color.removed)
                 }
             }
-            .font(.body).frame(width: 18, height: 18).background(Color(uiColor: .systemBackground))
+            .font(.body).frame(width: 18, height: 18).background(Color.page)
             .accessibilityLabel(status.rawValue)
             let parts = text.split(separator: "`", omittingEmptySubsequences: false)
             if parts.count == 3 && parts[2].isEmpty {
                 Text(parts[0])
                 Text(parts[1]).font(.system(.footnote, design: .monospaced))
                     .padding(.vertical, 1).padding(.horizontal, 6)
-                    .background(Color(uiColor: .systemGray6), in: RoundedRectangle(cornerRadius: 6))
+                    .background(Color.soft, in: RoundedRectangle(cornerRadius: 6))
             } else {
                 Text(text)
             }
@@ -82,8 +78,31 @@ struct Steps: View {
                 Text(detail).font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .foregroundStyle(.primary.opacity(0.76))
+        .foregroundStyle(Color.second)
         .padding(.vertical, 7)
         .accessibilityElement(children: .combine)
+    }
+}
+
+// How long this turn has run, and what it does right now.
+struct WorkingLine: View {
+    let chat: Chat
+    @ScaledMetric(relativeTo: .subheadline) private var mark = 20.0
+
+    var body: some View {
+        TimelineView(.everyMinute) { clock in
+            let start = chat.session?.since.flatMap { $0 > 0 ? $0 : nil }
+            let stopping = chat.session?.stopping == true
+            let minutes = start.map { max(0, Int(clock.date.timeIntervalSince1970 - $0)) / 60 } ?? 0
+            HStack(alignment: .top, spacing: 8) {
+                Grove(size: min(mark, 42), animated: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text((stopping ? "Stopping" : "Working") + (minutes > 0 ? " · \(minutes) min" : ""))
+                    if let doing = chat.session?.doing, !doing.isEmpty { Text(doing).foregroundStyle(Color.second) }
+                }
+            }
+            .sized(14).foregroundStyle(Color.second)
+            .accessibilityElement(children: .combine)
+        }
     }
 }

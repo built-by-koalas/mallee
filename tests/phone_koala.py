@@ -189,7 +189,7 @@ fi
     # legitimately types a missing-reply notice, interleaving it with our lock test.
     for dummy in mux("list-panes", "-a", "-F", "#{pane_id}", "-f", "#{@mallee_parent}").split():
         sent = mux("display", "-pt", dummy, "#{@mallee_sent}")
-        mux("set", "-pt", dummy, "@mallee_reported", sent + ":replied")
+        mux("set", "-pt", dummy, "@mallee_reported", sent + ":replied:")
     print("PASS  sub already has a name and parent when discovery can first identify its agent")
 
     phone = Phone(home)
@@ -228,7 +228,9 @@ fi
     (home / "bin/pi").write_text('#!/bin/sh\ntest "$1" = --list-models || exit 1\nwhile test -d "$HOME" && ! test -e "$HOME/let-pi-finish"; do sleep .05; done\nprintf "example current\\n"\n')
     phone = Phone(home, "--sessions")
     try:
-        assert phone.hello == {"connect": 1, "koala": 1, "sessions": True}
+        host = phone.hello.pop("host")
+        assert host and host != "this Mac"
+        assert phone.hello == {"connect": 1, "koala": 1, "sessions": True, "home": 1}
 
         def event(name):
             return next((r for r in phone.events if r.get("event") == name), None) or phone.until(lambda r: r.get("event") == name)
@@ -349,7 +351,10 @@ fi
         assert "error" in phone.request("answer", n=[1], target=b, question=q)
         choice = home / (b["conv"] + ".choice")
         assert not choice.exists()
-        q2 = phone.request("state")["result"]["asks"]
+        # the screen is read again a moment after the hook: until then the question is still the old one
+        end = time.monotonic() + 8
+        while (q2 := phone.request("state")["result"]["asks"])["prompt"] != q2["request"] and time.monotonic() < end:
+            time.sleep(.1)
         assert q["request"] != q2["request"]
         assert phone.request("answer", n=[2], target=b, question=q2).get("result") is True
         select(a, "Reply to first koala")
@@ -358,7 +363,7 @@ fi
         select(b, "Reply to ask")
         assert (home / (a["conv"] + ".input")).read_text() == "first koala\n"
         assert (home / (b["conv"] + ".input")).read_text() == "ask\n"
-        assert (home / (old + ".input")).read_text() == "desktop\nphone\n"
+        assert (home / (old + ".input")).read_text() == "desktop\nphone\n", repr((home / (old + ".input")).read_text())
         assert owner == mux("display", "-pt", pane, "#{@mallee_follower}")
         assert not (home / "unexpected-agent").exists()
         print("PASS  created two koalas, switched among three, rejected late input and stale permission, answered current prompt")
@@ -386,7 +391,7 @@ fi
             recorded = (home / (old + ".input")).read_text()
             assert recorded == "desktop\nphone\n", repr(recorded)
         desktop.expect("Reply to desktop again")
-        assert (home / (old + ".input")).read_text() == "desktop\nphone\ndesktop again\n"
+        assert (home / (old + ".input")).read_text() == "desktop\nphone\ndesktop again\n", repr((home / (old + ".input")).read_text())
         print("PASS  selected the same chat twice, found a hookless transcript, stopped only the active fake, desktop input survived contention")
 
         desktop.keys("raw-again", "Enter")
@@ -430,6 +435,39 @@ fi
             assert "error" in phone.request("answer", target=target, question=q, text=text)
         assert (home / "grok.input").stat().st_size == 0
         print("PASS  no text delivered to an unverifiable write-in field")
+
+        # opencode fades its tab bar as it asks: only the redraw counter names its question, and one that rested is told
+        for name, redraws in [("fades", 6), ("spins", 10**6)]:
+            pane = extra(space, name, r"""stty -icanon -echo; i=0
+printf '\033[2J\033[H tab\n  ┃  Questions\n  ┃\n  ┃  Which plum?\n  ┃\n  ┃  1. Red\n  ┃     The red one.\n  ┃  2. Blue\n  ┃     The blue one.\n  ┃  3. Type your own answer\n  ┃\n  ┃  ↑↓ select  enter submit  esc dismiss\n  ┃\n'
+(while [ $i -lt %d ]; do printf '\0337\033[H\033[48;5;%%dm tab\033[0m\0338' $((232 + i %% 9)); i=$((i+1)); sleep .1; done) &
+cat > "$HOME/%s.input" """ % (redraws, name))
+            mux("set", "-p", "-t", pane, "@mallee_agent", "opencode")
+            mux("set", "-pu", "-t", pane, "@mallee_session")
+            target = dict(agent="opencode", pane=pane, pid=int(mux("display", "-pt", pane, "#{pane_pid}")), conv="")
+            assert phone.request("select", target=target).get("result") is True
+            mine = lambda r: r.get("event") == "state" and r.get("target") == target and r.get("asks")
+            if name == "spins":
+                end = time.monotonic() + 2
+                while time.monotonic() < end:
+                    q = phone.request("state")["result"]["asks"]
+                    assert not q or q["request"] is None, q
+                    time.sleep(.1)
+                mux("kill-pane", "-t", pane)
+                continue
+            seen = len(phone.events)
+            q = phone.until(lambda r: mine(r) and r["asks"]["request"])["asks"]
+            asked = {r["asks"]["request"] for r in phone.events[seen:] if mine(r)}
+            time.sleep(1.2)
+            again = phone.request("state")["result"]["asks"]
+            assert asked <= {None, q["request"]} and again["request"] == q["request"], (asked, q, again)
+            q = again
+            # what this older stream's state last read can be a second behind its request
+            end = time.monotonic() + 3
+            while q["prompt"] != q["request"] and time.monotonic() < end: q = phone.request("state")["result"]["asks"]
+            assert q["request"] == again["request"]
+            assert phone.request("answer", target=target, question=q, n=[1]).get("result") is True, phone.events[-1]
+        print("PASS  a question still being drawn has no request, and the one told after is the one answered")
 
         def interrupted(name, line, agent="codex"):
             banner = "■ Conversation interrupted - tell the model what to do differently." if agent == "codex" else "⎿ Interrupted · What should Claude do instead?"

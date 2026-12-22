@@ -51,6 +51,12 @@ pub struct Turn {
     /// Full (+, −) counts when the reader kept only part of a patch. Most turns are not edits.
     #[serde(skip)]
     pub truncated_patch_totals: Option<Box<(u64, u64)>>,
+    /// of a command: the agent's own words for it, as its call gives them, which its approval may show under it
+    #[serde(skip)]
+    pub described: Option<Box<str>>,
+    /// of a command: the folder its call names, where it names one
+    #[serde(skip)]
+    pub folder: Option<Box<str>>,
     /// how long a thought took, in seconds, where the agent says (opencode)
     #[serde(skip_serializing_if = "is_zero")]
     pub seconds: u64,

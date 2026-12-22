@@ -1,0 +1,201 @@
+//! Where every thread on this machine comes from: the projects, their checkouts, the agents' panes and what
+//! finished unread. The desktop app and the phone's home list both make their threads of it.
+use crate::{alone, config_file, mux, readers, session, sub::{self, State}, tmux, types::ConversationHead};
+use std::{collections::HashMap, path::Path};
+
+/// Old sub IDs still address panes, but are not names for the UI.
+pub fn work_name(label: &str) -> Option<&str> {
+    let label = label.trim();
+    let (first, rest) = label.split_once(" · ").unwrap_or((label, ""));
+    let pane =
+        first.len() > 1 && first.starts_with(['s', '%']) && mux::pane_of(first).starts_with('%');
+    let name = if pane { rest } else { label };
+    (!name.is_empty()).then_some(name)
+}
+
+#[derive(Clone, Default)]
+pub struct Sources {
+    pub roots: Vec<String>,
+    pub folders: HashMap<String, usize>,
+    pub branches: HashMap<String, String>,
+    pub unread: Vec<(String, String)>,
+    pub home: String,
+    pub panes: Vec<mux::Pane>,
+    pub states: HashMap<String, State>,
+}
+
+impl Sources {
+    pub fn read(cwd: &Path) -> (Vec<String>, Self) {
+        let home = config_file("agent").to_string_lossy().into_owned();
+        // Read again each round: the agents' folders only once, and only while nothing else names a project.
+        static FOUND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let roots: Vec<String> = alone::app_projects(cwd, alone::projects(&config_file("projects")), &user_home, || FOUND.get_or_init(readers::folders).clone())
+            .into_iter()
+            .filter(|root| Path::new(root) != Path::new(&home))
+            .collect();
+        let mut folders = HashMap::new();
+        let mut branches = HashMap::new();
+        for (i, root) in roots.iter().enumerate() {
+            for (path, branch) in session::project_checkouts(root) {
+                if !branch.is_empty() {
+                    branches.insert(path.clone(), branch);
+                }
+                folders.insert(path, i);
+            }
+        }
+        let mut sources = Self { roots, folders, branches, home, ..Default::default() };
+        sources.look();
+        let Self { folders, panes, home, .. } = &sources;
+        let mut paths: Vec<_> = folders.keys().cloned().collect();
+        paths.push(home.clone());
+        // Transcript providers filter by exact cwd, including agents started in a subfolder.
+        let local = panes
+            .iter()
+            .filter(|p| p.machine.is_empty())
+            .map(mux::Pane::folder);
+        for dir in local.chain(cwd.to_str()) {
+            if !dir.is_empty()
+                && !paths.iter().any(|p| p == dir)
+                && alone::checkout_path(dir, folders.keys().map(Path::new)).is_some()
+            {
+                paths.push(dir.into());
+            }
+        }
+        (paths, sources)
+    }
+
+    /// The panes, what each does and what is unread, as they are now.
+    pub fn look(&mut self) {
+        let file = config_file("unread");
+        self.unread = self.folders.keys()
+            .flat_map(|path| alone::unread(&file, path).into_iter().map(|t| (path.clone(), t)))
+            .collect();
+        self.panes = mux::all_panes();
+        // A run's agent is looked at on its screen: one it left open can wait there, for a sign-in too, though its
+        // hooks say it is done.
+        self.states = self.panes.iter().map(|p| (p.id.clone(), if p.factory.is_empty() { sub::state(p) } else { sub::observe(p).0 })).collect();
+    }
+
+    pub fn heads(&self, conversations: Vec<readers::Conversation>, now: i64) -> Vec<ConversationHead> {
+        let mut panes = self.panes.clone();
+        let mut subs: Vec<_> = panes
+            .extract_if(.., |p| !p.parent.is_empty() && p.machine.is_empty())
+            .collect();
+        for p in &mut subs {
+            if p.agent_session.is_empty() {
+                p.agent_session.clone_from(&p.conv);
+            }
+        }
+        sub::place_sessions_with(&mut subs, &conversations);
+        panes.extend(subs);
+        let mut heads = session::list_heads(conversations, panes);
+        // A pane can have subs or be waiting before its first local transcript exists.
+        let home_session = tmux::session(&self.home);
+        for p in &self.panes {
+            let h = match heads.iter().position(|h| h.pane == p.id) {
+                Some(i) => &mut heads[i],
+                // An ended agent whose conversation is listed with another pane: that thread is its.
+                None if p.alive == Some(false)
+                    && p.parent.is_empty()
+                    && p.machine.is_empty()
+                    && heads.iter().any(|h| !h.id.is_empty() && h.id == p.conversation() && h.agent == p.agent) =>
+                {
+                    continue;
+                }
+                None => {
+                    // A remote agent never has a local transcript; it keeps its thread after it finishes.
+                    // One started with a message says since when.
+                    if p.parent.is_empty()
+                        && p.since.is_none()
+                        && p.machine.is_empty()
+                        && p.session != home_session
+                        && self.states[&p.id] < State::Working
+                        && !self.panes.iter().any(|s| s.parent == p.id)
+                    {
+                        continue;
+                    }
+                    let active = p
+                        .since
+                        .and_then(|t| i64::try_from(t).ok())
+                        .filter(|t| *t > 0)
+                        .unwrap_or(now);
+                    heads.push(ConversationHead {
+                        pane: p.id.clone(),
+                        id: p.conversation().into(),
+                        active: readers::rfc3339(active),
+                        conv: readers::Conversation {
+                            active,
+                            ..Default::default()
+                        },
+                        running: true,
+                        agent: p.agent.clone(),
+                        cwd: p.folder().into(),
+                        window: Some(crate::types::WinRef { index: p.window }),
+                        ..Default::default()
+                    });
+                    heads.last_mut().unwrap()
+                }
+            };
+            if (!p.parent.is_empty() || work_name(h.title()).is_none())
+                && let Some(name) = [&p.name, &p.task].into_iter().find(|s| !s.is_empty())
+            {
+                h.asked.clone_from(name);
+            }
+            if h.model.is_empty() {
+                h.model.clone_from(&p.model);
+            }
+        }
+        // Preserve the original cwd on the conversation for the reader.
+        for head in &mut heads {
+            if head.cwd != self.home
+                && !self.folders.contains_key(&head.cwd)
+                && let Some(path) =
+                    alone::checkout_path(&head.cwd, self.folders.keys().map(Path::new))
+            {
+                head.cwd = path.to_string_lossy().into_owned();
+            }
+        }
+        heads
+    }
+
+    /// The checkouts by the tmux session mallee keeps for each.
+    pub fn sessions(&self) -> HashMap<String, (&str, usize)> {
+        self.folders.iter().map(|(path, &i)| (tmux::session(path), (path.as_str(), i))).collect()
+    }
+
+    /// The checkout here a thread belongs to, and its project (its place in `roots`): by its folder, else
+    /// by its pane's session, which is all that places an agent running on another machine.
+    pub fn placed(&self, sessions: &HashMap<String, (&str, usize)>, cwd: &str, pane: Option<&mux::Pane>) -> Option<(String, usize)> {
+        let local = pane.is_none_or(|p| p.machine.is_empty());
+        if local && let Some(&i) = self.folders.get(cwd) {
+            return Some((cwd.to_owned(), i));
+        }
+        sessions.get(&pane?.session).map(|&(path, i)| (path.to_owned(), i))
+    }
+
+    /// The `(checkout, target)` lines on disk that say this finished thread was not looked at yet; `machine`
+    /// is "" for one here. The TUI keys a remote agent by its own machine's pane, which is never seen here.
+    pub fn unread_of(&self, machine: &str, cwd: &str, pane: &str) -> Vec<(String, String)> {
+        let host = if machine.is_empty() { "local" } else { machine };
+        self.unread
+            .iter()
+            .filter(|(_, target)| {
+                target
+                    .split_once(':')
+                    .filter(|(at, _)| *at == host)
+                    .and_then(|(_, rest)| rest.rsplit_once('#'))
+                    .is_some_and(|(path, id)| path == cwd && (!machine.is_empty() || id == pane))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+#[test]
+fn pane_ids_never_replace_work_names() {
+    assert_eq!(work_name("s23"), None);
+    assert_eq!(work_name("%23"), None);
+    assert_eq!(work_name("s23 · relay-tests"), Some("relay-tests"));
+    assert_eq!(work_name("s3-checks"), Some("s3-checks"));
+}

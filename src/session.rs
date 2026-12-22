@@ -54,6 +54,8 @@ pub enum Msg {
     Request(Option<String>),
     /// A connect snapshot alongside the session events.
     Snapshot(String),
+    /// The phone's list of threads: what is here, or what another machine said.
+    Home(crate::home::News),
     /// what the dashboard's reader read of each worktree here
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),
@@ -258,6 +260,9 @@ pub struct Target {
     pub epoch: u64,
     /// Pin the process and the conversation selected by the phone, even before the first poll.
     pub observing: Option<(u32, String)>,
+    /// Of a thread a phone opened: the folder its conversation is kept in ("" koala's own), and its pane then.
+    pub folder: String,
+    pub opened: Option<Arc<mux::Pane>>,
     /// the agent's tmux pane, "" on the home
     pub pane: String,
     /// A terminal's shell outlives the job we joined. Only that job may receive input.
@@ -307,7 +312,7 @@ impl Target {
             "agy" => prompt == ">",
             _ => false,
         };
-        if !empty || asks::on_screen(&self.agent, &screen).is_some() || live::sign_in(&screen) {
+        if !empty || asks::may_ask(&self.agent, &screen) || live::sign_in(&screen) {
             return Err("Finish the current prompt in Terminal".into());
         }
         mux::under().press(&self.pane, command)
@@ -325,12 +330,20 @@ impl Target {
         mux::keys(&self.pane, &["Escape"])
     }
 
-    pub(crate) fn check_input(&self) -> Result<(), String> {
+    pub(crate) fn check_input(&self) -> Result<(), String> { self.check(false) }
+
+    /// Before a key that only stops its turn, no words.
+    pub(crate) fn check_stop(&self) -> Result<(), String> { self.check(true) }
+
+    fn check(&self, stop: bool) -> Result<(), String> {
         if let Some((pid, _)) = &self.observing {
-            if mux::pid(&self.pane) != Some(*pid) || mux::tagged(&self.pane, "agent") != self.agent
-                || mux::tagged(&self.pane, "started") != "1" || !mux::tagged(&self.pane, "parent").is_empty()
-                || !crate::koala::matches(self, *pid) {
-                return Err("This koala changed. Open it again before sending.".into());
+            let (parent, stream) = self.opened.as_ref().map_or(("", ""), |p| (p.parent.as_str(), p.stream.as_str()));
+            // an agent started by hand in a terminal is known by that terminal's job, looked at below
+            let own = self.terminal.is_some() || (mux::tagged(&self.pane, "agent") == self.agent
+                && mux::tagged(&self.pane, "started") == "1" && crate::koala::matches(self, *pid, stop));
+            if mux::pid(&self.pane) != Some(*pid) || !own
+                || mux::tagged(&self.pane, "parent") != parent || mux::tagged(&self.pane, "stream") != stream {
+                return Err(if self.opened.is_some() { "This thread changed. Open it again before sending." } else { "This koala changed. Open it again before sending." }.into());
             }
             tmux::check_unattached(&self.pane)?;
         }
@@ -470,9 +483,10 @@ pub fn children<'a>(ps: &'a str, parent: &str) -> Vec<&'a str> {
 /// mallee began following it and not another pane's; else the one it was tagged with.
 pub fn find(t: &Target, root: &str) -> Option<Conversation> {
     // An observer follows the desktop's exact transcript, never a newer sibling's.
-    if let Some((pid, _)) = &t.observing {
+    if let Some((pid, _)) = &t.observing && t.terminal.is_none() {
         let id = crate::koala::identity(&t.pane, &t.agent, *pid);
         if id.is_empty() { return None; }
+        let root = if t.folder.is_empty() { root } else { &t.folder };
         return readers::find(Some(&t.agent), &[root.to_owned()], &id).or_else(|| {
             // agy can hold the transcript open before recording its workspace.
             if t.agent == "agy" && said_session(*pid, "agy").as_ref() == Some(&id) {
@@ -559,6 +573,32 @@ pub(crate) fn claude_interrupted(screen: &str) -> bool {
     false
 }
 
+/// A screen that will do, looked at for half a second: an agent draws in pieces. The last look when none does.
+pub(crate) fn settled(read: impl Fn() -> String, will_do: impl Fn(&str) -> bool) -> String {
+    let mut screen = read();
+    for _ in 0..5 {
+        if will_do(&screen) { break; }
+        thread::sleep(Duration::from_millis(100));
+        screen = read();
+    }
+    screen
+}
+
+/// Whether an agent whose hooks said last that it asks or works does neither: claude or codex, stopped or refused a
+/// permission, and no hook says so. Its screen does, with nothing asked on it.
+pub(crate) fn stopped_short(agent: &str, screen: &str) -> bool {
+    (match agent { "claude" => claude_interrupted(screen) && !live::working(agent, screen), "codex" => codex_status(screen).1, _ => false })
+        && !asks::may_ask(agent, screen)
+}
+
+/// Whether an agent whose hooks said last that it asks works on: no hook says that what it asked was allowed, and the
+/// next word comes when the command ends. Its screen shows it at work, with nothing on it that may be a question.
+/// Not agy: what says it works stands under its questions too.
+pub(crate) fn asks_but_works(agent: &str, screen: &str) -> bool {
+    agent != "agy" && if agent == "codex" { codex_status(screen).0 } else { live::working(agent, screen) }
+        && !live::sign_in(screen) && !asks::may_ask(agent, screen)
+}
+
 fn background_jobs(screen: &str) -> usize {
     screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(8).find_map(|l| {
         let (n, rest) = l.split_once(' ')?;
@@ -570,7 +610,7 @@ fn background_jobs(screen: &str) -> usize {
 /// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
 /// each change (and again each second, for what waits on time), so an answer comes in as it is written.
 fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
-    let (mut epoch, mut stream, mut screen) = (None, None, None);
+    let (mut epoch, mut stream, mut screen, mut asked) = (None, None, None, false);
     loop {
         let t = target.lock().unwrap().clone();
         if epoch != Some(t.epoch) {
@@ -603,13 +643,21 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             thread::sleep(Duration::from_millis(300));
             seen = mux::capture(&t.pane);
         }
+        // a phone's question does not go and come back while its box is drawn again
+        if asked && t.opened.is_some() { seen = settled(|| mux::capture(&t.pane), |now| asks::on_screen(&t.agent, now).is_some()); }
         let (working, interrupted) = match t.agent.as_str() {
             "codex" => codex_status(&seen),
             "claude" => (live::working(&t.agent, &seen), claude_interrupted(&seen)),
             _ => (live::working(&t.agent, &seen), false),
         };
         let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
-        let state = WindowState { working, interrupted, background, asks: asks::on_pane(&t.pane, &t.agent, &seen), live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen) };
+        // a sub with no screen of its own asks in its stream
+        let asks = match t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
+            Some(p) => sub::observe(p).1.map(|q| types::Asks { prompt: q.request, ..q.asks }),
+            None => asks::on_pane(&t.pane, &t.agent, &seen),
+        };
+        asked = asks.is_some();
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen) };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
@@ -734,7 +782,7 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         let t = target.lock().unwrap().clone();
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
-        } else if let Some((pid, _)) = &t.observing
+        } else if let Some((pid, _)) = &t.observing && t.terminal.is_none()
             // no pid once the program ended (tmux 3.8): its last words are told below
             && (mux::pid(&t.pane).map_or(!mux::there(&t.pane), |now| now != *pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
             let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
@@ -1214,6 +1262,9 @@ pub struct Session {
     /// The checkout on koala's home screen. Its conversation directory is shared across projects.
     pub koala_project: Option<PathBuf>,
     pub(crate) phone_lease: Option<std::fs::File>,
+    /// the thread a phone opened off its list, and where it goes back to after a checkout's: koala's home and project
+    pub(crate) opened: Option<Box<crate::open::Opened>>,
+    koala_home: Option<(PathBuf, PathBuf)>,
     /// panes this session followed and moved on from without releasing them
     left: HashSet<String>,
     pub(crate) sessions: bool,
@@ -1248,13 +1299,19 @@ pub struct Session {
     /// a part read since from before)
     /// the version of the plan Start was sent for, until it fails
     plan_starting: Option<(u64, String)>,
+    /// what a phone answered last, whether its agent named it (asks::named), and when: its box can be read once more
+    /// as it goes
+    pub(crate) answered: Option<(types::Asks, bool, Instant)>,
+    /// the request of what is asked where only the redraw counter names it, since when it stands, and
+    /// whether it was told: once it rested
+    resting: std::cell::RefCell<Option<(String, Instant, bool)>>,
     /// replies about a plan on their way
     plan_replies: usize,
     /// the next message asks pi for a plan (it has no plan mode)
     pub plan_next: bool,
     /// the message on its way took plan_next: given back if it does not arrive
     plan_asked: bool,
-    plan_read: std::cell::RefCell<Option<(Instant, Option<PlanText>)>>,
+    pub(crate) plan_read: std::cell::RefCell<Option<(Instant, Option<PlanText>)>>,
     frozen: Vec<Frozen>,
     /// a long transcript read from its end: where what is read of it begins, the number of its first turn
     /// (the next part before it is numbered beneath), and whether that part is being read
@@ -1541,6 +1598,40 @@ impl Session {
         Ok(())
     }
 
+    /// The plan last given here, started or not, its markdown, and what names this version of it to a phone.
+    pub(crate) fn phone_plan(&self) -> Option<(crate::plan::Plan, String, String)> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let file = self.conv.as_ref().map(|c| c.file.as_path()).unwrap_or(Path::new(""));
+        let mut plan = crate::plan::find(&self.agent, file, self.live.values().map(Box::as_ref))?;
+        plan.started |= self.plan_starting.as_ref() == Some(&plan.key());
+        let text = plan.text();
+        let mut hash = DefaultHasher::new();
+        (plan.key(), &text).hash(&mut hash);
+        Some((plan, text, format!("{:016x}", hash.finish())))
+    }
+
+    /// A phone's reply about that plan, to the agent that runs: through its own approval, else as a phone's words.
+    pub(crate) fn phone_reply_plan(&mut self, plan: &crate::plan::Plan, reply: &crate::plan::Reply) -> Result<(), String> {
+        let target = self.target();
+        target.check_input()?;
+        let pane = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or("The agent exited. Nothing was sent.")?;
+        let approval = self.state.asks.as_ref().is_some_and(|a| crate::plan::approval(&self.agent, a));
+        let asked = self.state.asks.clone().map(|a| { let named = asks::named(&target.pane, &self.agent, &a); (a, named, Instant::now()) });
+        let start = *reply == crate::plan::Reply::Start;
+        let mut typed = false;
+        crate::plan::deliver(&pane, plan, reply, |words| {
+            typed = true;
+            // put away just now, it is still what was last read of the screen
+            if approval { self.state.asks = None; }
+            // several comments in a row reach it while it works on the first
+            self.phone_prompt(words, !start)
+        })?;
+        if approval { self.answered = asked; }
+        if !typed { self.record_send("", None, true); }
+        if start { self.plan_starting = Some(plan.key()); }
+        Ok(())
+    }
+
     /// Words as an agent with no plan of its own is asked for one, while it is in its plan mode (opencode)
     /// or the next message is to be a plan (pi); the words as they are otherwise.
     pub fn planned(&mut self, text: String) -> String {
@@ -1608,10 +1699,27 @@ impl Session {
     }
 
     /// A phone prompt may never double as a choice in a newly appeared permission dialog.
-    pub(crate) fn phone_prompt(&mut self, words: &str) -> Result<(), String> {
+    /// `steer`: said while it works, as Enter in its own screen does.
+    pub(crate) fn phone_prompt(&mut self, words: &str, steer: bool) -> Result<(), String> {
+        const CHECK: &str = "Check the active koala and any pending question before sending.";
         let target = self.target();
+        let helper = target.opened.as_ref().is_some_and(|p| !p.parent.is_empty());
+        if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err(CHECK.into()); }
+        if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
+            // no screen of its own: its stream takes each message as its next turn
+            target.check_input()?;
+            let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
+            if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(CHECK.into()); }
+            mux::reach(&p.id)?;
+            crate::headless::say(Path::new(&p.stream), words)?;
+            mux::tag(&p.id, "sent", &now().to_string());
+            self.record_send(words, None, false);
+            return Ok(());
+        }
         let _input = mux::input(&target.pane)?;
         target.check_input()?;
+        // the last permission its hooks told of: another one can come before its box is drawn
+        let permission = asks::permission(&target.pane);
         let ready = |screen: &str| {
             let hook = mux::tagged(&target.pane, "state");
             let interrupted = self.stopped.is_some() && match self.agent.as_str() {
@@ -1619,16 +1727,21 @@ impl Session {
                 "claude" => claude_interrupted(screen),
                 _ => false,
             };
-            hook != "asks" && (hook != "busy" || interrupted)
-                && !screen.trim().is_empty() && !detail_of(&self.agent, screen).working
-                && asks::on_pane(&target.pane, &self.agent, screen).is_none()
+            let refused = hook == "asks" && stopped_short(&self.agent, screen) && asks::permission(&target.pane) == permission;
+            (hook != "asks" || refused) && (steer || hook != "busy" || interrupted)
+                // the call it stopped at still stands above, as if it did that
+                && !screen.trim().is_empty() && (steer || refused || interrupted || !detail_of(&self.agent, screen).working)
+                && !asks::may_ask(&self.agent, screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
-        let screen = mux::capture(&target.pane);
-        if self.busy || self.state.asks.is_some() || self.state.sign_in || self.first.is_some() || !ready(&screen)
-            || words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
-            return Err("Check the active koala and any pending question before sending.".into());
+        // the question just answered can still be what was last read: the screen looked at now says whether it is there
+        let asks = self.state.asks.is_some() && !self.answered_just_now(&serde_json::Value::Null);
+        if (self.busy && !steer) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
+            return Err(CHECK.into());
         }
+        let read = || tmux::screen(&target.pane, &self.agent);
+        let screen = settled(read, |screen| ready(screen) && tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok());
+        if !ready(&screen) { return Err(CHECK.into()); }
         tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
         let canonical = tmux::line_input(&target.pane)?;
         if canonical && words.contains('\n') {
@@ -1648,8 +1761,10 @@ impl Session {
             mux::under().paste(&target.pane, words)?;
             thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
             target.check_input()?;
-            let shown = mux::capture(&target.pane);
-            if !tmux::after_paste(&self.agent, &screen, &shown, words, canonical).is_some_and(|ui| ready(&ui)) {
+            let sent = |shown: &str| tmux::after_paste(&self.agent, &screen, shown, words, canonical).is_some_and(|ui| ready(&ui));
+            // each look is at the same thread still: Enter follows the last one at once
+            let look = || target.check_input().map(|()| read());
+            if !tmux::arrived(&self.agent, words, look, sent)? {
                 return Err("The prompt changed after paste. Check the draft in Terminal.".into());
             }
             mux::keys(&target.pane, &["Enter"])
@@ -1658,6 +1773,7 @@ impl Session {
             if first { mux::untag(&target.pane, "phone_first"); }
             return Err(e);
         }
+        if helper { mux::tag(&target.pane, "sent", &now().to_string()); }
         self.record_send(words, None, false);
         Ok(())
     }
@@ -1674,13 +1790,83 @@ impl Session {
         if self.phone_lease.is_some() && tmux::line_input(&target.pane)? {
             return Err("Finish this line-mode question in Terminal.".into());
         }
-        asks::reply_locked(&target.pane, &self.agent, a, reply, request)?;
+        asks::reply_locked(&target.pane, &self.agent, a, reply, request, None)?;
         let choice = match reply {
             asks::Reply::Choices(ns) if a.ticked.is_empty() => ns.first().copied(),
             _ => None,
         };
         self.record_send("", choice, true);
         Ok(())
+    }
+
+    /// Answers what an opened thread asks, if it still does: a sub's or a stream's as `mallee sub answer` does.
+    /// False, nothing sent: it changed, closed, or was asked again.
+    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, command: Option<&str>, refuses: bool) -> Result<bool, String> {
+        let target = self.target();
+        target.check_input()?;
+        let stream = target.opened.as_ref().is_some_and(|p| !p.stream.is_empty());
+        if !stream {
+            if asks::pane_prompt(&target.pane, &self.agent, a).as_deref() != Some(request) { return Ok(false); }
+            if tmux::line_input(&target.pane)? { return Err("Finish this line-mode question in Terminal.".into()); }
+            // several keys, and no hook that says it is still the same one between them
+            if asks::permission(&target.pane).is_none() && (!a.ticked.is_empty() || !matches!(reply, asks::Reply::Choices(_))) {
+                return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
+            }
+        }
+        let Some(pane) = mux::all_panes().into_iter().find(|p| p.id == target.pane) else { return Ok(false) };
+        let asks = types::Asks { prompt: (!stream).then(|| request.to_owned()), ..a.clone() };
+        let shown = sub::Question { asks, request: stream.then(|| request.to_owned()), custom: false };
+        let choice = match &reply {
+            asks::Reply::Choices(ns) if a.ticked.is_empty() => ns.first().copied(),
+            _ => None,
+        };
+        let named = !stream && asks::named(&target.pane, &self.agent, a);
+        // the transcript as it is by then, not as this thread last read it
+        let run = || {
+            let turns = self.conv.as_ref().map(|c| readers::read_end(c, 256 * 1024)).unwrap_or_default();
+            let now = |screen: &str| asks::leave::on_pane(&target.pane, &self.agent, screen, turns.iter()).filter(|r| r.whole);
+            now(&settled(|| mux::capture(&target.pane), |screen| now(screen).is_some_and(|r| Some(r.command.as_str()) == command)))
+        };
+        let first = command.filter(|_| !stream).map(|_| run());
+        if first.as_ref().is_some_and(|r| r.as_ref().map(|r| r.command.as_str()) != command) { return Ok(false); }
+        // a no to a command that could not be read whole stops nothing but that
+        let asked = (first.is_some() || refuses && !stream).then_some(|| first.as_ref().is_none_or(|first| run() == *first));
+        match sub::answer_for(&pane, &shown, a.ticked.clone(), reply, asked.as_ref().map(|f| f as &dyn Fn() -> bool)) {
+            Err(e) if e == sub::CHANGED => return Ok(false),
+            said => said?,
+        }
+        self.answered = Some((types::Asks { prompt: Some(request.to_owned()), ..a.clone() }, named, Instant::now()));
+        self.record_send("", choice, true);
+        Ok(true)
+    }
+
+    /// An agent can draw on as it asks (opencode fades its tab bar), each time another request where nothing but the
+    /// redraw counter names one: only one that stood still a while is told. None: not yet, looked at again at `rests`.
+    pub(crate) fn rested(&self, request: Option<String>, a: &types::Asks) -> Option<String> {
+        let was = self.resting.take();
+        let request = request?;
+        let since = match was {
+            Some((id, since, _)) if id == request => since,
+            _ if asks::named(&self.pane(), &self.agent, a) => return Some(request),
+            _ => Instant::now(),
+        };
+        let still = since.elapsed() >= RESTS;
+        *self.resting.borrow_mut() = Some((request.clone(), since, still));
+        still.then_some(request)
+    }
+
+    /// When the request held back is to be looked at again.
+    pub(crate) fn rests(&self) -> Option<Instant> {
+        self.resting.borrow().as_ref().filter(|(_, _, told)| !told).map(|(_, since, _)| *since + RESTS)
+    }
+
+    /// Whether what is asked is what was just answered, drawn a moment longer: the same words with no `request`, with
+    /// the one answered, or no longer named by its agent. Asked anew it has a request of its own. One that stays, its
+    /// key lost, is told again after these seconds.
+    pub(crate) fn answered_just_now(&self, request: &serde_json::Value) -> bool {
+        let (Some((was, named, at)), Some(now)) = (&self.answered, &self.state.asks) else { return false };
+        at.elapsed() < Duration::from_secs(3) && asks::same_content(was, now)
+            && request.as_str().is_none_or(|r| was.prompt.as_deref() == Some(r) || (*named && !asks::named(&self.pane(), &self.agent, now)))
     }
 
     pub fn question_tab(&self, i: usize) -> Result<(), String> {
@@ -1754,6 +1940,8 @@ impl Session {
             root,
             koala_project: None,
             phone_lease: None,
+            opened: None,
+            koala_home: None,
             left: HashSet::new(),
             sessions: false,
             preview: true,
@@ -1800,6 +1988,8 @@ impl Session {
             before_revision: 0,
             live: BTreeMap::new(),
             plan_starting: None,
+            answered: None,
+            resting: Default::default(),
             plan_replies: 0,
             plan_next: false,
             plan_asked: false,
@@ -1856,7 +2046,9 @@ impl Session {
         // again: three times a second they laid a long thread out whole. (settle says when being at work changes.)
         // ponytail: the screen compared as its Debug text, Asks having no PartialEq
         let same = match &msg {
-            Msg::State(e, s) => *e != epoch || format!("{s:?}") == format!("{:?}", self.state),
+            // what a phone is told of a question is read off the screen as it is told, which may be half drawn:
+            // read again each second while it asks
+            Msg::State(e, s) => *e != epoch || (format!("{s:?}") == format!("{:?}", self.state) && !(self.opened.is_some() && s.asks.is_some())),
             Msg::Pane(e, hook, title) => *e != epoch || (*hook == self.hook && *title == self.title),
             Msg::Tabs(tabs, board) => *tabs == self.tabs && *board == self.board,
             _ => false,
@@ -2370,6 +2562,15 @@ impl Session {
         }
     }
 
+    /// A stop it has not followed for a while, so that it is said and can be tried again.
+    pub fn stop_failed(&mut self) -> bool {
+        if self.stopping.is_none_or(|when| when.elapsed() < STOP_TIMEOUT) { return false; }
+        self.stopping = None;
+        self.note = "Stop not confirmed · check the agent's screen or try again".into();
+        self.dirty = true;
+        true
+    }
+
     pub fn interrupt(&mut self) {
         if self.stopping.is_some() || self.stopped.is_some() { return; }
         if self.state.asks.is_some() || self.state.sign_in {
@@ -2381,43 +2582,56 @@ impl Session {
             return;
         }
         let t = self.target();
-        let keys = slash::stop_keys(&self.agent);
         let (tx, sent) = (self.tx.clone(), Instant::now());
-        thread::spawn(move || {
-            let stop = || {
-                // after a message still being typed in
-                let _input = mux::queued_input(&t.pane)?;
-                t.check_input()?;
-                // a menu the last look missed closes, as its own words say; anything else is a turn to stop
-                let screen = mux::capture(&t.pane);
-                if t.observing.is_none() && t.recipient.is_none() && closes_with_esc(&screen)
-                    && asks::on_pane(&t.pane, &t.agent, &screen).is_some_and(|a| !asks::auto_notice(&a)) {
-                    mux::keys(&t.pane, &["Escape"])?;
-                    return Err(String::new());
-                }
-                if t.observing.is_some() {
-                    let screen = mux::capture(&t.pane);
-                    let detail = detail_of(&t.agent, &screen);
-                    if detail.sign_in || detail.asks.is_some() || screen.trim().is_empty()
-                        || (!detail.working && mux::tagged(&t.pane, "state") != "busy") {
-                        return Err("This koala is no longer working.".into());
-                    }
-                    tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
-                }
-                if let Some(p) = &t.recipient {
-                    let panes = mux::all_panes();
-                    let live = p.current(&panes)?;
-                    if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
-                    if !live.stream.is_empty() { return sub::interrupt(live); }
-                }
-                mux::keys(&t.pane, keys)
-            };
-            if let Err(why) = stop() {
-                let _ = tx.send(Msg::InterruptFailed(t.epoch, sent, why));
-            } else if t.recipient.is_some() {
-                let _ = tx.send(Msg::Delivered(t.epoch));
+        let phone = self.phone();
+        let (epoch, delivered) = (t.epoch, t.recipient.is_some());
+        let stop = move || {
+            // after a message still being typed in; a phone is told at once, and can try again
+            let _input = if phone { mux::input(&t.pane)? } else { mux::queued_input(&t.pane)? };
+            t.check_stop()?;
+            // a menu the last look missed closes, as its own words say; anything else is a turn to stop
+            let screen = mux::capture(&t.pane);
+            if t.observing.is_none() && t.recipient.is_none() && closes_with_esc(&screen)
+                && asks::on_pane(&t.pane, &t.agent, &screen).is_some_and(|a| !asks::auto_notice(&a)) {
+                mux::keys(&t.pane, &["Escape"])?;
+                return Err(String::new());
             }
-        });
+            if let Some(p) = t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
+                if mux::tagged(&t.pane, "state") != "busy" { return Err("The turn has ended".into()); }
+                return crate::headless::interrupt(Path::new(&p.stream), &format!("mallee-{}", now()));
+            }
+            if t.observing.is_some() {
+                let screen = tmux::screen(&t.pane, &t.agent);
+                let detail = detail_of(&t.agent, &screen);
+                if detail.sign_in || asks::may_ask(&t.agent, &screen) || screen.trim().is_empty()
+                    || (!detail.working && mux::tagged(&t.pane, "state") != "busy") {
+                    return Err("This koala is no longer working.".into());
+                }
+                tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
+            }
+            if let Some(p) = &t.recipient {
+                let panes = mux::all_panes();
+                let live = p.current(&panes)?;
+                if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
+                if !live.stream.is_empty() { return sub::interrupt(live); }
+            }
+            mux::stop(&t.pane, &t.agent)
+        };
+        if phone {
+            // a phone is told true only once the key went
+            if let Err(why) = stop() {
+                self.note = format!("Couldn't stop {} · {}", self.agent, if why.is_empty() { "a menu was open, and is closed" } else { &why });
+                return;
+            }
+        } else {
+            thread::spawn(move || {
+                if let Err(why) = stop() {
+                    let _ = tx.send(Msg::InterruptFailed(epoch, sent, why));
+                } else if delivered {
+                    let _ = tx.send(Msg::Delivered(epoch));
+                }
+            });
+        }
         self.stopping = Some(sent);
         self.note.clear();
         self.dirty = true;
@@ -2819,7 +3033,8 @@ impl Session {
         let just_sent = self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
         if self.state.interrupted && self.stopping.is_some() && self.steered && self.pending.is_some() { return self.goes_on(); }
         if self.state.interrupted && (!just_sent || self.stopping.is_some()) && self.state.asks.is_none() {
-            if self.hook == "busy" {
+            // stopped from here in a command it was allowed, its hook still says it asks
+            if self.hook == "busy" || (self.hook == "asks" && self.stopping.is_some()) {
                 if !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
                 self.hook = "done".into();
             }
@@ -2848,10 +3063,7 @@ impl Session {
                 self.confirm_stop();
                 return;
             }
-            if when.elapsed() < STOP_TIMEOUT { return; }
-            self.stopping = None;
-            self.note = "Stop not confirmed · check the agent's screen or try again".into();
-            self.dirty = true;
+            if !self.stop_failed() { return; }
         }
         // The agent's own pane says first: what mallee's hooks
         // last said there, or a braille spinner before its title. (claude puts
@@ -2869,7 +3081,7 @@ impl Session {
             self.hook = "done".into();
         }
         let pane_says = match mark {
-            _ if !self.hook.is_empty() => Some(self.hook == "busy"),
+            _ if !self.hook.is_empty() => Some(self.hook == "busy" || (self.hook == "asks" && self.state.works_on)),
             Some(c) if ('\u{2800}'..='\u{28ff}').contains(&c) => Some(true),
             _ => None,
         };
@@ -3196,6 +3408,20 @@ pub fn model_name(m: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_request_is_told_once_it_stood_still_and_a_redraw_begins_again() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = Session::new("/x".into(), "opencode".into(), Default::default(), tx, rx);
+        let told = |id: &str| s.rested(Some(id.into()), &types::Asks::default());
+        assert!(told("a").is_none() && s.rests().is_some());
+        thread::sleep(RESTS);
+        assert!(told("b").is_none(), "it was drawn again");
+        thread::sleep(RESTS);
+        assert_eq!(told("b").as_deref(), Some("b"));
+        assert!(s.rests().is_none() && told("b").is_some(), "nothing more to wait for");
+        assert!(told("c").is_none() && s.rested(None, &types::Asks::default()).is_none() && s.rests().is_none(), "its question is gone");
+    }
+
+    #[test]
     fn only_a_menu_that_says_so_closes_with_esc() {
         assert!(closes_with_esc("  ❯ Manage permissions\n    Turn off\n\n  ↑/↓ to navigate · enter to select · Esc to close\n\n"));
         assert!(!closes_with_esc("  ❯ 1. Yes\n    2. No\n  Esc to cancel"));
@@ -3388,10 +3614,19 @@ mod tests {
     }
 
     #[test]
+    fn a_half_drawn_screen_is_looked_at_again() {
+        let left = std::cell::RefCell::new(vec!["whole", "half", ""]);
+        assert_eq!(settled(|| left.borrow_mut().pop().unwrap().into(), |s| s == "whole"), "whole");
+        assert_eq!(settled(|| "draft".into(), |s| s.is_empty()), "draft");
+    }
+
+    #[test]
     fn claude_stopped_says_so_just_above_its_prompt() {
         let rule = "─".repeat(40);
         let stopped = format!("❯ run the bash command: sleep 45\n  ⎿  $ sleep 45\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n");
-        assert!(claude_interrupted(&stopped));
+        assert!(claude_interrupted(&stopped) && stopped_short("claude", &stopped) && !stopped_short("codex", &stopped));
+        let asked = format!("{stopped}\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n");
+        assert!(!stopped_short("claude", &asked) && !stopped_short("claude", ""));
         let asked_again = format!("  ⎿  Interrupted · What should Claude do instead?\n\n❯ go on\n\n✻ Thinking…\n{rule}\n❯ \n{rule}\n  ? for shortcuts\n");
         assert!(!claude_interrupted(&asked_again), "an interruption before the last turn: not this one's");
         let working = format!("⏺ Sleeping\n  ⎿  $ sleep 45 (11s)\n✻ Coalescing… (19s)\n{rule}\n❯ \n{rule}\n  esc to interrupt\n");
@@ -3586,6 +3821,28 @@ mod tests {
     }
 
     #[test]
+    fn a_command_allowed_at_its_box_is_work_while_its_hook_still_says_asks() {
+        let rule = "─".repeat(40);
+        let works = format!("● Bash(count)\n  ⎿  Running…\n\n✻ Crystallizing… (10s · ↓ 110 tokens)\n\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on\n");
+        assert!(asks_but_works("claude", &works) && asks_but_works("claude", &format!("{works}{}", "\n".repeat(30))));
+        assert!(asks_but_works("codex", "› run\n• Working (7m 11s • esc to interrupt)\n───\n›"));
+        let asks = format!("✻ Crystallizing… (10s)\n{rule}\n Bash command\n   rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel\n");
+        assert!(!asks_but_works("claude", &asks) && !asks_but_works("claude", &works.replace("Crystallizing… (10s · ↓ 110 tokens)", "Churned for 1s")));
+        // its questions have that foot as well
+        assert!(!asks_but_works("agy", "Something new to choose\nesc to cancel   auto · Gemini Neon · high\n"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+        s.take(Msg::Pane(0, "asks".into(), String::new()));
+        s.see(WindowState { working: true, ..Default::default() });
+        assert!(!s.busy, "it may be asking");
+        s.see(WindowState { working: true, works_on: true, ..Default::default() });
+        assert!(s.working());
+        s.stopping = Some(Instant::now());
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        assert!(!s.busy && s.stopped.is_some() && s.hook == "done");
+    }
+
+    #[test]
     fn claude_stopped_goes_on_with_the_message_that_steered_it() {
         let banner = || WindowState { interrupted: true, ..Default::default() };
         let steered = || {
@@ -3711,7 +3968,8 @@ pub const STILL: Duration = Duration::from_secs(2);
 
 pub const AWAITS: Duration = Duration::from_secs(90);
 const SENT_GRACE: Duration = Duration::from_millis(1500);
-const STOP_TIMEOUT: Duration = Duration::from_secs(6);
+pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(6);
+const RESTS: Duration = Duration::from_millis(300);
 const STALLED: Duration = Duration::from_secs(10);
 
 /// What waits for the agent's turn to end (alt enter in the TUI, ⌥⏎ on the desktop) goes once the turn
@@ -3748,13 +4006,14 @@ pub struct Open {
 
 impl Session {
     pub(crate) fn phone(&self) -> bool {
-        !self.preview && self.koala_project.is_some()
+        !self.preview && (self.sessions || self.koala_project.is_some())
     }
 
     /// Keep the SSH connection, model catalog and pollers. Everything else, including a
     /// pending answer and transcript, belongs to the old koala. Discard its late events.
     pub(crate) fn phone_home(&mut self) {
         self.unfollow();
+        if let Some((root, project)) = self.koala_home.take() { (self.root, self.koala_project) = (root, Some(project)); }
         let mut t = self.target.lock().unwrap();
         *t = Target { epoch: t.epoch + 1, ..Default::default() };
         drop(t);
@@ -3765,6 +4024,14 @@ impl Session {
             agents: std::mem::take(&mut self.agents),
             ..Session::new(self.root.clone(), String::new(), self.target.clone(), self.tx.clone(), rx)
         };
+    }
+
+    /// From there to a thread kept in `folder`. One in a checkout is told nothing of koala's home or project.
+    pub(crate) fn phone_open(&mut self, folder: &str) {
+        self.phone_home();
+        if Path::new(folder) == self.root { return; }
+        self.target.lock().unwrap().folder = folder.into();
+        self.koala_home = self.koala_project.take().map(|project| (std::mem::replace(&mut self.root, folder.into()), project));
     }
 
     pub(crate) fn project_panes(root: &str, project: Option<&Path>) -> Vec<mux::Pane> {
