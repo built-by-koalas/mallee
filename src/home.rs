@@ -313,9 +313,11 @@ fn latest(rows: Vec<Row>) -> (Vec<Row>, u64) {
 fn read(project: PathBuf, host: String, tx: Sender<Msg>) {
     let latest: Arc<Mutex<Option<(Sources, Vec<Conversation>)>>> = Arc::default();
     let listening = Arc::new(());
+    let (tell, told) = std::sync::mpsc::channel();
     let (heard, open) = (latest.clone(), Arc::downgrade(&listening));
     thread::spawn(move || session::watch_histories(|| Sources::read(&project), |sources, conversations| {
         *heard.lock().unwrap() = Some((sources.clone(), conversations));
+        let _ = tell.send(());
         open.strong_count() > 0
     }));
     thread::spawn(move || {
@@ -336,7 +338,9 @@ fn read(project: PathBuf, host: String, tx: Sender<Msg>) {
             let threads = threads(&sources, heads, &host, current.as_deref(), session::now(), &mut seen, closer);
             let jobs = crate::jobs::list().ok().map(|all| all.into_iter().filter(|j| j.status.live()).collect());
             if tx.send(Msg::Home(News::Here(Box::new(sources), threads, jobs))).is_err() { return; }
-            thread::sleep(Duration::from_secs(2));
+            // what was read meanwhile is told at once, all of it together
+            if told.recv_timeout(Duration::from_secs(2)) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) { thread::sleep(Duration::from_secs(2)); }
+            while told.try_recv().is_ok() {}
         }
     });
 }
