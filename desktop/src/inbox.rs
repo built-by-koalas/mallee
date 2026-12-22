@@ -552,6 +552,10 @@ fn ago(at: i64) -> String {
 
 impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn after what is behind it, which may have taken the keyboard: a thread that opened by itself does.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let asked = self.asked.iter().filter_map(|(id, q)| Some((id.clone(), q.clone()?)));
         self.shown = (asked.collect(), self.open.as_ref().map(|(id, _)| id.clone()));
         let t = cx.global::<Theme>();

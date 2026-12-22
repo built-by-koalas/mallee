@@ -406,6 +406,10 @@ impl Field for Palette {
 
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn after what is behind it, which may have taken the keyboard: a thread that opened by itself does.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let t = cx.global::<Theme>();
         let dark = t.bg.l < 0.5;
         let mut list = div()

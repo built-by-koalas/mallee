@@ -339,6 +339,34 @@ fn an_open_menu_has_the_keyboard_and_nothing_reaches_the_draft_or_is_sent() {
     assert_eq!(fs::read(repo.join("parent")).unwrap(), b"");
 }
 
+/// A new thread that is listed while the Inbox or ⌘K is open opens behind it, and takes no key from it.
+#[test]
+fn a_thread_that_opens_behind_the_inbox_or_the_palette_gets_none_of_its_keys() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, "/dev/null/mallee");
+    for inbox in [true, false] {
+        click(cx, "New thread");
+        new(&view, cx).update(cx, |v, _| v.pane = Some("%1".into()));
+        view.update_in(cx, |s, window, cx| if inbox { s.toggle_inbox(window, cx) } else { s.toggle_palette(window, cx) });
+        cx.run_until_parked();
+        view.update(cx, |s, cx| {
+            assert!(!s.follow_new_thread(cx));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("2");
+        cx.run_until_parked();
+        let doc = view.read_with(cx, |s, _| {
+            assert_eq!((s.inbox.is_some(), s.palette.is_some()), (inbox, !inbox));
+            s.document.clone().unwrap()
+        });
+        assert!(!cx.update(|window, cx| doc.read(cx).compose.focus.is_focused(window)));
+        doc.read_with(cx, |v, _| assert!(v.compose.draft.buf.text.is_empty() && !v.compose.sending));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
 #[test]
 fn words_typed_while_the_agent_starts_wait_in_its_threads_composer() {
     let Some(repo) = fixture() else { return };
