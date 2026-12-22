@@ -210,7 +210,22 @@ fn in_quotes(words: &str) -> String {
 
 /// A pane's @<key>, "" when it has none.
 pub fn labelled(pane: &str, key: &str) -> String {
-    run(&["display", "-p", "-t", pane, &format!("#{{@{key}}}")]).map(|o| o.trim_end_matches('\n').to_string()).unwrap_or_default()
+    let said = run(&["display", "-p", "-t", pane, &format!("$a#{{@{key}}}")]).unwrap_or_default();
+    as_kept(said.trim_end_matches('\n'))
+}
+
+/// A value as it was kept, printed after "$a": tmux 3.4 puts a \ before each $ that a name could follow, and that shows
+/// on this one too.
+fn as_kept(said: &str) -> String {
+    let Some(said) = said.strip_prefix("\\$a") else { return said.strip_prefix("$a").unwrap_or_default().into() };
+    let mut parts = said.split('$');
+    let mut kept = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        if part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '{') { kept.pop(); }
+        kept.push('$');
+        kept.push_str(part);
+    }
+    kept
 }
 
 /// Takes a pane's @<key> off.
@@ -841,6 +856,17 @@ mod tests {
             [("%4", 0, Some(false), "", "claude"), ("%5", 77, Some(true), "/shop", "codex")]);
         let ended = session_pane("2\ttests\t\tcargo\t1700000000\t0\t%4\t\t\tits title").unwrap();
         assert_eq!((ended.pid, &*ended.window, &*ended.command, &*ended.id, &*ended.title), (0, "tests", "cargo", "%4", "its title"));
+    }
+
+    #[test]
+    fn a_value_reads_as_it_was_kept_whichever_tmux_prints_it() {
+        for (kept, by_3_4) in [
+            ("", ""), ("$HOME", r"\$HOME"), (r"a \$HOME \\$b", r"a \\$HOME \\\$b"), ("$$x ${y} $_ $1 $ é$é $", r"$\$x \${y} \$_ $1 $ é$é $"),
+        ] {
+            assert_eq!(as_kept(&format!("$a{kept}")), kept);
+            assert_eq!(as_kept(&format!(r"\$a{by_3_4}")), kept);
+        }
+        assert_eq!(as_kept(""), "", "its pane is gone");
     }
 
     #[test]
