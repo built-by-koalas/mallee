@@ -399,7 +399,9 @@ fn start_and_line_comment_deliver_to_private_agent_and_keep_draft_on_start() {
     // A comment that cannot be delivered comes back with its line still picked.
     let screen = |n: &str| {
         let control = repo.join("parent.screen");
-        fs::write(&control, n).unwrap();
+        // Whole at once: the agent ends if it reads the file while it is still empty.
+        fs::write(repo.join("parent.tmp"), n).unwrap();
+        fs::rename(repo.join("parent.tmp"), &control).unwrap();
         while control.exists() {
             std::thread::sleep(Duration::from_millis(5));
         }
