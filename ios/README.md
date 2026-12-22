@@ -42,7 +42,7 @@ An agent that a thread runs on another machine keeps its conversation there. The
 
 ### Notifications
 
-Turn them on in the menu on Home. mallee has no push server, so they come only while the app still holds its link: for a short time after you leave it. iOS then pauses the app, and what happens later waits until you open it again. A short command that fits the notice whole can be approved from the lock screen, always with Face ID, Touch ID or the passcode first.
+Turn them on in the menu on Home. mallee has no push server, so they come only while the app still holds its link: for a short time after you leave it. iOS then pauses the app, and what happens later waits until you open it again. A short command that fits the notice whole can be approved from the lock screen, always with Face ID, Touch ID or the passcode first. That notice shows the command, its folder and the machine; set **Show Previews** to **When Unlocked** or **Never** in iOS Settings to hide them on a locked phone. Every other notice shows only the name of the thread.
 
 ### Older hosts
 

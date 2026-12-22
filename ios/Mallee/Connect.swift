@@ -108,6 +108,8 @@ struct ConnectView: View {
             title("Let this phone in")
             Text("This phone made its own key, and the secret half never leaves it. Open Terminal on your Mac, paste this line and press Return.")
                 .sized(16).lineSpacing(3).foregroundStyle(Color.second)
+            Text("With this key the phone can run any command on that Mac as you, not only mallee. To take it back, delete the line that ends in \(Identity.comment) from ~/.ssh/authorized_keys.")
+                .sized(16).lineSpacing(3)
             if let key {
                 let line = Identity.setup(key)
                 Text(line).sized(13, .regular, .monospaced).textSelection(.enabled).padding(14).frame(maxWidth: .infinity, alignment: .leading)

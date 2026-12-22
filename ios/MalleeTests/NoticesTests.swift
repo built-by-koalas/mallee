@@ -7,6 +7,10 @@ import UserNotifications
 
 private let run = #","asks":{"text":"Run the tests?","options":["Yes","No"],"notes":[],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":true,"write_in":null,"kind":"permission","whole":true,"command":"cargo test","request":"r1","once":1,"deny":2,"asked_by":{"name":"relay-tests","agent":"codex"},"machine":"box","cwd":"~/src/mallee"}"#
 
+private func shown(_ request: String = "r1", command: String = "cargo test", cwd: String = "~/src/mallee") -> Notices.Shown? {
+    Notices.Shown(["request": request, "command": command, "cwd": cwd])
+}
+
 @MainActor private func asking() async throws -> (Phone, Notices) {
     let phone = try Phone()
     let notices = Notices()
@@ -19,7 +23,7 @@ private let run = #","asks":{"text":"Run the tests?","options":["Yes","No"],"not
 @MainActor @Test(.timeLimit(.minutes(1))) func anApprovalFromTheLockScreenSendsOnlyTheQuestionItShowed() async throws {
     let (phone, notices) = try await asking()
     defer { phone.close() }
-    await notices.act("once", thread: "a", request: "r1") {
+    await notices.act("once", thread: "a", shown: shown()) {
         #expect($0 == "Run once on box, in ~/src/mallee: cargo test")
         return true
     }
@@ -30,12 +34,24 @@ private let run = #","asks":{"text":"Run the tests?","options":["Yes","No"],"not
 @MainActor @Test(.timeLimit(.minutes(1))) func nothingIsApprovedWithoutTheOwnerOrForAnotherQuestion() async throws {
     let (phone, notices) = try await asking()
     defer { phone.close() }
-    await notices.act("once", thread: "a", request: "r1") { _ in false }
+    await notices.act("once", thread: "a", shown: shown()) { _ in false }
     #expect(!phone.chat.answering && phone.chat.notice != nil)
-    await notices.act("once", thread: "a", request: "r0") { _ in Issue.record("Asked for Face ID for a stale question"); return true }
+    await notices.act("once", thread: "a", shown: shown("r0")) { _ in Issue.record("Asked for Face ID for a stale question"); return true }
     #expect(!phone.chat.answering)
+    // Asked under the same request, as codex does, for another command or in another folder.
+    for other in [shown(command: "ls"), shown(cwd: "~")] {
+        await notices.act("once", thread: "a", shown: other) { _ in Issue.record("Asked for Face ID for another command"); return true }
+        await notices.act("deny", thread: "a", shown: other) { _ in true }
+        #expect(!phone.chat.answering)
+    }
+    await notices.act("once", thread: "a", shown: shown()) { _ in
+        try? phone.receive(phone.state("a", more: run.replacing("cargo test", with: "rm -rf /")))
+        return true
+    }
+    #expect(!phone.chat.answering && phone.chat.session?.asks?.command == "rm -rf /")
+    try phone.receive(phone.state("a", more: run))
     // It changes while Face ID is on screen.
-    await notices.act("once", thread: "a", request: "r1") { _ in
+    await notices.act("once", thread: "a", shown: shown()) { _ in
         try? phone.receive(phone.state("a", more: run.replacing("cargo test", with: "rm -rf /").replacing("r1", with: "r2")))
         return true
     }
@@ -45,7 +61,7 @@ private let run = #","asks":{"text":"Run the tests?","options":["Yes","No"],"not
 @MainActor @Test(.timeLimit(.minutes(1))) func refusingNeedsNoFaceID() async throws {
     let (phone, notices) = try await asking()
     defer { phone.close() }
-    await notices.act("deny", thread: "a", request: "r1") { _ in Issue.record("Asked"); return false }
+    await notices.act("deny", thread: "a", shown: shown()) { _ in Issue.record("Asked"); return false }
     #expect(try await phone.call().params.n == [2])
 }
 
@@ -53,7 +69,7 @@ private let run = #","asks":{"text":"Run the tests?","options":["Yes","No"],"not
     let (phone, notices) = try await asking()
     defer { phone.close() }
     phone.chat.suspend()
-    await notices.act("once", thread: "b", request: "r1") { _ in true }
+    await notices.act("once", thread: "b", shown: shown()) { _ in true }
     #expect(phone.chat.thread == "b" && !phone.chat.answering)
 }
 
@@ -98,11 +114,16 @@ private let run = #","asks":{"text":"Run the tests?","options":["Yes","No"],"not
     // The list first: the plain one rings, the one that takes its place does not.
     try phone.receive(home("asks"), phone.state("a", more: run))
     #expect(posted.map(\.content.categoryIdentifier) == ["", "run"] && posted.map { $0.content.sound != nil } == [true, false])
+    #expect(posted[0].content.title == "A needs you" && posted[0].content.subtitle.isEmpty && posted[0].content.body.isEmpty, "What it asks can hold a command")
+    #expect(Notices.Shown(posted[0].content.userInfo) == nil && Notices.Shown(posted[1].content.userInfo) == shown())
     // The thread first: it rings, and the list does not replace it.
     try phone.receive(phone.state("a"), home("working"))
     posted = []
     try phone.receive(phone.state("a", more: run.replacing("r1", with: "r2")), home("asks"))
     #expect(posted.map(\.content.categoryIdentifier) == ["run"] && posted.first?.content.sound != nil)
+    // Another command under the same request takes its place.
+    try phone.receive(phone.state("a", more: run.replacing("r1", with: "r2").replacing("cargo test", with: "rm -rf /")))
+    #expect(posted.count == 2 && posted.last?.content.body == "rm -rf /\nin ~/src/mallee")
 }
 
 @Test func connectionErrorsSayWhatToDo() {

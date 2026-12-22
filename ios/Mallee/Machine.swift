@@ -97,7 +97,10 @@ enum Identity {
         return try NIOSSHPrivateKey(ed25519Key: Curve25519.Signing.PrivateKey(rawRepresentation: data))
     }
 
+    // How its line ends, so that it can be found again.
+    static let comment = "mallee-iphone"
+
     static func authorizedKey(_ key: NIOSSHPublicKey) -> String {
-        "restrict " + String(openSSHPublicKey: key) + " mallee-iphone"
+        "restrict " + String(openSSHPublicKey: key) + " " + comment
     }
 }

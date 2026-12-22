@@ -26,7 +26,7 @@ import UserNotifications
         center.setNotificationCategories([UNNotificationCategory(identifier: "run", actions: [
             UNNotificationAction(identifier: "deny", title: "Don’t run", options: options),
             UNNotificationAction(identifier: "once", title: "Run once", options: options)
-        ], intentIdentifiers: [])])
+        ], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: "A command needs your OK", options: [])])
     }
 
     func moved(to phase: ScenePhase, _ chat: Chat) {
@@ -116,11 +116,12 @@ import UserNotifications
         for item in news {
             switch item {
             case .done(let thread):
-                post(thread.thread, title: thread.label + (thread.state == .failed ? " failed" : " is done"), subtitle: "", body: thread.doing ?? "")
+                post(thread.thread, title: thread.label + (thread.state == .failed ? " failed" : " is done"))
             case .asks(let thread):
                 // The open thread can tell its question before the list does. The fuller notice stays.
-                if thread.thread == chat.thread, let request = chat.session?.asks?.request, request == told { continue }
-                post(thread.thread, title: thread.headline, subtitle: thread.detail, body: "")
+                if thread.thread == chat.thread, let told, chat.session?.asks.flatMap({ Shown($0) }) == told { continue }
+                // Not what it asks: that can hold a command, and whatever secret is in it.
+                post(thread.thread, title: thread.label + " needs you")
                 rang.insert(thread.thread)
                 if chat.thread != thread.thread, peek == nil, chat.canNavigate, chat.draft.isEmpty {
                     peek = (thread.thread, chat.thread)
@@ -129,17 +130,17 @@ import UserNotifications
             }
         }
         // The command arrives with the thread. It takes the place of the plain notice.
-        if let id = chat.thread, let ask = chat.session?.asks, let request = ask.request, let shown = Self.approvable(ask), told != request {
-            told = request
+        if let id = chat.thread, let ask = chat.session?.asks, let asked = Shown(ask), let shown = Self.approvable(ask), told != asked {
+            told = asked
             // The agent’s own words can be long, and would push the command out of sight.
-            post(id, title: "Needs your OK", subtitle: shown.by, body: shown.body, request: request, sound: rang.remove(id) == nil)
+            post(id, title: "Needs your OK", subtitle: shown.by, body: shown.body, asking: asked, sound: rang.remove(id) == nil)
         }
     }
-    private var told: String?
+    private var told: Shown?
     // Threads whose plain notice made its sound. The one that takes its place is silent.
     private var rang = Set<String>()
 
-    private func post(_ thread: String, title: String, subtitle: String, body: String, request: String? = nil, sound: Bool = true) {
+    private func post(_ thread: String, title: String, subtitle: String = "", body: String = "", asking: Shown? = nil, sound: Bool = true) {
         let content = UNMutableNotificationContent()
         content.title = Plain.string(title)
         content.subtitle = Plain.string(subtitle)
@@ -147,9 +148,9 @@ import UserNotifications
         content.sound = sound ? .default : nil
         content.threadIdentifier = thread
         content.userInfo = ["thread": thread]
-        if let request {
+        if let asking {
             content.categoryIdentifier = "run"
-            content.userInfo["request"] = request
+            content.userInfo.merge(["request": asking.request, "command": asking.command, "cwd": asking.cwd]) { $1 }
         }
         add(UNNotificationRequest(identifier: thread, content: content, trigger: nil))
     }
@@ -158,22 +159,37 @@ import UserNotifications
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
         guard let thread = info["thread"] as? String else { return done() }
-        let action = response.actionIdentifier, request = info["request"] as? String
+        let action = response.actionIdentifier, shown = Shown(info)
         Task {
-            await act(action, thread: thread, request: request)
+            await act(action, thread: thread, shown: shown)
             done()
         }
     }
 
-    func act(_ action: String, thread: String, request: String?, confirm: (String) async -> Bool = Notices.confirm) async {
+    // What a notification asked for. Two approvals can share a request, so the command itself is part of it.
+    struct Shown: Equatable {
+        let request, command, cwd: String
+
+        init?(_ info: [AnyHashable: Any]) {
+            guard let request = info["request"] as? String, let command = info["command"] as? String, let cwd = info["cwd"] as? String else { return nil }
+            (self.request, self.command, self.cwd) = (request, command, cwd)
+        }
+
+        init?(_ question: Question) {
+            guard let request = question.request, let command = question.command, let cwd = question.cwd else { return nil }
+            (self.request, self.command, self.cwd) = (request, command, cwd)
+        }
+    }
+
+    func act(_ action: String, thread: String, shown: Shown?, confirm: (String) async -> Bool = Notices.confirm) async {
         guard let chat else { return }
         tapped = true
-        guard action == "once" || action == "deny", let request else { return await go(to: thread, chat) }
-        let shown = Self.choice(action, chat, thread, request)?.0
-        var allowed = shown != nil
-        if let shown, action == "once" { allowed = await confirm(Self.reason(shown)) }
+        guard action == "once" || action == "deny", let shown else { return await go(to: thread, chat) }
+        let asked = Self.choice(action, chat, thread, shown)?.0
+        var allowed = asked != nil
+        if let asked, action == "once" { allowed = await confirm(Self.reason(asked)) }
         // Face ID takes a moment. What was asked is looked at again after it.
-        if allowed, let (question, target, n) = Self.choice(action, chat, thread, request) {
+        if allowed, let (question, target, n) = Self.choice(action, chat, thread, shown) {
             chat.answer(question, target: target, choices: [n])
             if chat.answering { return }
         }
@@ -189,9 +205,9 @@ import UserNotifications
     }
 
     // Only the very question the notification showed, on the thread it named, over a link that is still up.
-    private static func choice(_ action: String, _ chat: Chat, _ thread: String, _ request: String) -> (Question, KoalaTarget, Int)? {
+    private static func choice(_ action: String, _ chat: Chat, _ thread: String, _ shown: Shown) -> (Question, KoalaTarget, Int)? {
         guard chat.canSend, chat.thread == thread, let question = chat.session?.asks, let target = chat.session?.target,
-              question.request == request, approvable(question) != nil, case .run(let once, let deny, _) = question.buttons else { return nil }
+              Shown(question) == shown, approvable(question) != nil, case .run(let once, let deny, _) = question.buttons else { return nil }
         return (question, target, action == "once" ? once : deny)
     }
 
@@ -213,6 +229,8 @@ struct NoticesView: View {
                 Text("mallee tells you when a thread needs you or is done, for a short time after you leave the app. Then iOS pauses it, and closes the link to your machine. What happens later waits until you open mallee again.")
                     .sized(16).lineSpacing(3)
                 Text("You can approve a short command from the lock screen. It always asks for Face ID or your passcode first.")
+                    .sized(16).lineSpacing(3).foregroundStyle(Color.second)
+                Text("That notification shows the command, its folder and the machine, so anything secret in the command is in it too. To hide them while the iPhone is locked, set Show Previews to When Unlocked or Never in iOS Settings, Notifications. Other notifications show only the name of the thread.")
                     .sized(16).lineSpacing(3).foregroundStyle(Color.second)
                 switch status {
                 case .authorized, .provisional, .ephemeral: Label("Notifications are on", systemImage: "checkmark.circle").sized(16, .semibold).foregroundStyle(Color.leaf)
