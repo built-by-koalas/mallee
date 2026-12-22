@@ -1,7 +1,7 @@
 //! `follow_projects`, one connection to a machine for all projects: behind a fake ssh that runs the lines here, with
 //! this mallee as the one there. Its own test binary: it sets this process's environment.
 use mallee::places::Machine;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -43,7 +43,12 @@ exec sh -c "exec $*"
 "#).unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::create_dir_all(dir.join(".local/bin")).unwrap();
-    symlink(env!("CARGO_BIN_EXE_mallee"), dir.join(".local/bin/mallee")).unwrap();
+    // the mallee there takes 20 s to read the project `slow`
+    let slow = dir.join("slow");
+    git(&["clone", "-q", "here", "slow"], &dir);
+    let mallee_there = dir.join(".local/bin/mallee");
+    std::fs::write(&mallee_there, format!("#!/bin/sh\ncase \"$1 $PWD\" in 'worktrees '*/slow) sleep 20 ;; esac\nexec {} \"$@\"\n", env!("CARGO_BIN_EXE_mallee"))).unwrap();
+    std::fs::set_permissions(&mallee_there, std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
     // SAFETY: set before any thread of this test binary's single test starts
     unsafe {
@@ -98,6 +103,9 @@ exec sh -c "exec $*"
     // what it was on. Until then nothing old is said as if it held; the new one says it, changed or not.
     std::fs::write(dir.join("dead"), "").unwrap();
     signal("-STOP", &stands);
+    // with what says `.` for it while a project is read
+    let under = Command::new("pgrep").args(["-P", &stands]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    for pid in under.lines() { let _ = Command::new("kill").args(["-STOP", pid]).status(); }
     while heard.recv_timeout(Duration::from_secs(1)).is_ok() {}
     follow.send(all.clone()).unwrap();
     let asked = Instant::now();
@@ -105,6 +113,7 @@ exec sh -c "exec $*"
     while pid() == stands {
         assert!(asked.elapsed() < Duration::from_secs(40), "the dead connection was kept");
     }
+    for pid in under.lines() { let _ = Command::new("kill").args(["-CONT", pid]).status(); }
     assert!(!dir.join("dead").exists(), "the new one shares the dead connection");
     until(&heard, "said by the new connection", there);
 
@@ -115,6 +124,20 @@ exec sh -c "exec $*"
     std::fs::rename(dir.join("kept.git"), here.join(".git")).unwrap();
     follow.send(all.clone()).unwrap();
     until(&heard, "heard again", there);
+
+    // One that takes 20 s to read comes first, and all are asked for meanwhile: the connection is kept through it, and
+    // the one after it is heard.
+    while heard.recv_timeout(Duration::from_secs(1)).is_ok() {}
+    let before = pid();
+    let both = vec![slow.to_string_lossy().into_owned(), all[0].clone()];
+    follow.send(both.clone()).unwrap();
+    while pid() == before {}
+    let stands = pid();
+    follow.send(both).unwrap();
+    until(&heard, "heard after a slow one", |m| there(m) && m.worktrees[0].name == "there");
+    assert_eq!(pid(), stands, "a slow project is not a dead connection");
+    follow.send(all.clone()).unwrap();
+    until(&heard, "heard without the slow one", there);
 
     // Asked for while an attempt is failing, and back since: tried again at once, not after the wait that has grown.
     let stands = pid();

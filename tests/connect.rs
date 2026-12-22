@@ -63,7 +63,7 @@ exec sh -c "exec $*"
     let root = here.to_string_lossy().into_owned();
     std::thread::spawn(move || mallee::alone::follow_machines(&root, asks, move |ms| tx.send(ms).is_ok()));
     let until_on = |name: &str, what: &str, ok: &dyn Fn(&mallee::places::Machine) -> bool| loop {
-        let ms = heard.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("{name} never {what}"));
+        let ms = heard.recv_timeout(Duration::from_secs(40)).unwrap_or_else(|_| panic!("{name} never {what}"));
         if let Some(m) = ms.into_iter().find(|m| m.name == name && ok(m)) { return m; }
     };
     let until = |what: &str, ok: &dyn Fn(&mallee::places::Machine) -> bool| until_on("lab", what, ok);
@@ -80,6 +80,13 @@ exec sh -c "exec $*"
 
     // and it is opened again
     until("heard again", &|m| m.answers == Some(true));
+
+    // it goes quiet and nothing says that it ended: what it said last is not kept as if it held, and it is opened again
+    let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+    assert!(Command::new("kill").args(["-STOP", pid.trim()]).status().unwrap().success());
+    let quiet = until("away when quiet", &|m| m.answers == Some(false));
+    assert_eq!(quiet.worktrees.len(), 1);
+    until("heard after the quiet", &|m| m.answers == Some(true));
 
     // a branch checked out there already: with nothing to run in it, that; with something, started in that worktree, once
     let new = |more: &[&str]| {
