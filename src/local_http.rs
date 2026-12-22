@@ -138,11 +138,15 @@ pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?
         .write_all(format!("<!doctype html><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"refresh\" content=\"0;url={to}\"><title>Mallee</title>").as_bytes())?;
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let mut opener = Command::new(opener).arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let mut opener = Command::new(opener).arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        .inspect_err(|_| { let _ = std::fs::remove_file(&file); })?;
     // one that finds no browser says so at once; one that is still there after this may be the browser itself
     for _ in 0..20 {
         match opener.try_wait()? {
-            Some(how) if !how.success() => return Err(std::io::Error::other(format!("no browser was opened ({how})"))),
+            Some(how) if !how.success() => {
+                let _ = std::fs::remove_file(&file);
+                return Err(std::io::Error::other(format!("no browser was opened ({how})")));
+            }
             Some(_) => break,
             None => std::thread::sleep(Duration::from_millis(100)),
         }

@@ -285,6 +285,12 @@ impl Home {
         Some(match method {
             // (`local`: another machine's host asks, and reaches the rest itself)
             "watch" => { self.watch(p["local"] == true, p["changes"] == true, &s.tx); Ok(json!(true)) }
+            // for `mallee web`: an agent was installed since, or is gone
+            "look" => {
+                let tx = s.tx.clone();
+                std::thread::spawn(move || crate::agents::discover(|list| { let _ = tx.send(Msg::Agents(list)); }));
+                Ok(json!(true))
+            }
             "read" => match self.mark_read(thread.unwrap_or("")) {
                 None => Err(Refusal::Gone),
                 Some(done) => done.map(|()| json!(true)).map_err(Refusal::from),

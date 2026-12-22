@@ -52,7 +52,7 @@ pub struct Turn {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub patch: String,
     /// Full (+, −) counts when the reader kept only part of a patch. Most turns are not edits.
-    #[serde(skip)]
+    #[serde(rename = "cut", skip_serializing_if = "Option::is_none")]
     pub truncated_patch_totals: Option<Box<(u64, u64)>>,
     /// of a command: the agent's own words for it, as its call gives them, which its approval may show under it
     #[serde(skip)]

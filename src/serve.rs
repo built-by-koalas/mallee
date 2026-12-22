@@ -268,6 +268,7 @@ fn sessions_greeting(only_mallee: Option<bool>) -> Value {
 fn with_home(mut hello: Value, host: &str) -> Value {
     hello["home"] = json!(1);
     hello["host"] = json!(host);
+    hello["version"] = json!(env!("CARGO_PKG_VERSION"));
     hello
 }
 

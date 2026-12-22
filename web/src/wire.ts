@@ -86,6 +86,8 @@ export interface Turn {
   wrote?: string[];
   /** "@@ -1,5 +1,5 @@", then lines that begin with " ", "-" or "+" */
   patch?: string;
+  /** the patch is only its beginning: the lines added and removed in all */
+  cut?: [number, number];
   /** of a thought */
   seconds?: number;
   /** Markdown */
@@ -206,8 +208,14 @@ export type FromServer =
   | { event: "still" }
   /** the last line: why this stream ends. The page connects again by itself, also where a new mallee takes the old one's
    *  place (the key stays good). `windows`: too many are open, so only when pressed. `stopped`: mallee in the browser was
-   *  stopped, here or elsewhere; it has to be opened from mallee again, with a new address */
-  | { event: "over"; error: string; code?: "windows" | "stopped" };
+   *  stopped, here or elsewhere, or updated; it has to be opened from mallee again, with a new address. `elsewhere`: let go
+   *  for another window, or this tab was copied and goes on in the copy: not again by itself, but where the person presses
+   *  "Use this window", with `x-mallee-opens: 1` */
+  | { event: "over"; error: string; code?: "windows" | "stopped" | "elsewhere" };
+
+/** `GET /api/stream` has these headers beside the key: `x-mallee-tab`, a name of its own that a tab keeps in sessionStorage,
+ *  so that after a reload its past gives way; and `x-mallee-opens: 1` where a person opened this window or pressed "Use this
+ *  window", not where it connects again by itself: then the one nobody looked at for longest makes room. */
 
 /** The address `/#c=<code>` has a code that is good once and for a few minutes: `POST /api/enter` with it, as JSON and
  *  without a key, gives the key. The page takes the code from the address first, keeps the key, and goes to `thread`. */
@@ -233,7 +241,7 @@ export interface Changes {
   files: number;
   /** more lines were left out than its `skip` rows say */
   cut: boolean;
-  stops: { title: string; why: string; file: string; added: number; removed: number; rows: DiffRow[] }[];
+  stops: { title: string; why: string; file: string; added: number; removed: number; rows: DiffRow[]; /** some of its lines, or all, aren't in `rows` */ cut: boolean }[];
 }
 export interface Places {
   machines: {
@@ -257,7 +265,8 @@ export interface Waiting {
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
 export interface Calls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
-   *  where another window has it, which lets it go */
+   *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
+   *  or loaded again are still on their way there: after a second the page says "Still sending" */
   open: { params: { thread: ThreadId; take?: true }; result: true };
   /** 1. Follows none */
   home: { params: Record<string, never>; result: true };
@@ -293,6 +302,8 @@ export interface Calls {
   folders: { params: { folder?: FolderId }; result: { path: string; up?: FolderId; folders: Folder[] } };
   /** 5. Makes a project of it: it comes in `places` from then on */
   add: { params: { folder: FolderId }; result: { project: string } };
+  /** Whether someone looks at this window: said as that changes. One is looked at from its start */
+  looked: { params: { away: boolean }; result: true };
   /** 5. Ends mallee in the browser, in every window. The agents go on */
   stop: { params: Record<string, never>; result: true };
   /** 6. The changes of the open thread's checkout */
