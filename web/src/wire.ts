@@ -331,7 +331,8 @@ export interface Calls {
   kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; never?: string[] } };
   /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough. In the same write `done` leave
    *  `sent` and `unqueue` leave the queue. Refused as `changed`, with nothing written: overtaken by a later one (`n`), another
-   *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`. (One this window took back already is done.)
+   *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`. With `over` one that is gone or
+   *  `maybe` refuses nothing: its words are taken out of `text`, where they were sent or can have been, and the rest is kept.
    *  `over`: every text mallee can have from this window's view: the one it told or saved last, and those of each save since
    *  with no answer. Is it none of these by now, another window wrote, and the two are joined: then `draft` is what is kept.
    *  Without `over` it is written over.
