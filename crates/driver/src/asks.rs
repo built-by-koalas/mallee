@@ -381,7 +381,7 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
         asks.text.clone_from(&asks.drawn);
     }
     // the top of its box is off the screen: its question whole, however it wraps, says at least that it is one
-    if leave && asks.drawn.is_empty() {
+    if leave && asks.drawn.is_empty() && !letters(&asks.text).contains("Doyouwantto") {
         let said = above[asked..].join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some(i) = said.rfind("Do you want to") { asks.text = said[i..].to_string(); }
     }
@@ -736,6 +736,9 @@ mod tests {
         let a = on(perm).unwrap();
         assert!(a.text.contains("rm -rf build") && a.text.ends_with("Do you want to proceed?"));
         assert_eq!((a.options.len(), a.selected, a.numbered), (3, 1, true));
+        // claude draws its edge over the box: with none on the screen its top is off it, and only Terminal answers
+        let whole = by("claude", &format!("{}\n{perm}", "─".repeat(80))).unwrap();
+        assert!(unread("claude", &a) && !unread("claude", &whole) && whole.text.contains("rm -rf build") && whole.text.ends_with("Do you want to proceed?"), "{whole:?}");
         let confirm = "▔▔▔▔▔▔▔▔\n  Switch model?\n  Slower next turn.\n  ❯ 1. Yes, switch\n    2. No\n  Enter to confirm · Esc to cancel\n";
         assert_eq!(on(confirm).unwrap().text, "Switch model?");
         // a numbered list in what it said, its prompt under it, asks nothing
@@ -821,12 +824,14 @@ mod tests {
     /// One approval, as each agent draws it for `command`.
     fn approvals(command: &str) -> [String; 5] {
         let rule = "─".repeat(40);
+        // opencode's and grok's bar stands before every line of the box, the command's too
+        let barred = |bar: &str| command.lines().map(|l| if l.trim_start().starts_with('┃') { l.to_string() } else { format!("{bar}{l}") }).collect::<Vec<_>>().join("\n");
         [
             format!("• Ran ls\n\n  Would you like to run the following command?\n\n  Reason: Needs the network\n\n  $ {command}\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for this command in this session (a)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"),
             format!("{rule}\nRequesting permission for:\n{command}\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate · enter Select · esc Skip\n"),
             format!("⏺ I'll look.\n{rule}\n Tool use\n\n   shop - run (MCP)\n   command: \"{command}\"\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"),
-            format!("  ┃  △ Permission required\n  ┃\n  ┃  $ {command}\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n"),
-            format!("  ┃  ›  Tidy up\n  ┃  │ {command}\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n"),
+            format!("  ┃  △ Permission required\n  ┃\n{}\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n", barred("  ┃  ").replacen("  ┃  ", "  ┃  $ ", 1)),
+            format!("  ┃  ›  Tidy up\n{}\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n", barred("  ┃  │ ")),
         ]
     }
 
@@ -935,6 +940,10 @@ mod tests {
         let pressed = std::cell::RefCell::new(vec![]);
         assert!(answer("opencode", 1, || screen.into(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).is_err());
         assert!(!pressed.borrow().contains(&"Enter".to_string()));
+        // a line without the bar cuts its box: nothing of the command is told, and nothing is answered
+        let broken = screen.replace("  ┃  E\n", "E\n");
+        let a = by("opencode", &format!("  ┃  △ Permission required\n{broken}")).unwrap();
+        assert!(a.drawn.is_empty() && unread("opencode", &a), "{a:?}");
     }
 
     #[test]
