@@ -717,7 +717,11 @@ pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
 fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if under() != Mux::Tmux {
-        owner.current(&all_panes())?;
+        let panes = all_panes();
+        // its Enter would take the choice marked there
+        if owner.current(&panes)?.state == "asks" || crate::asks::on_screen(agent, &capture(pane)).is_some() {
+            return Err("The agent is no longer at a chat prompt. Check Terminal.".into());
+        }
         return under().say(pane, agent, text);
     }
     tmux::check_draft(pane, agent)?;

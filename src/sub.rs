@@ -441,6 +441,59 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
 }
 
+/// Stops the turn of an agent at the question shown, for one that can't be answered where it is shown. Ok only once it
+/// rests: opencode's no can ask for a reason first, and another request can come next.
+// ponytail: that ⌃C is no yes at claude's, agy's and grok's own boxes was not tried.
+pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
+    let input = mux::queued_input(&p.id)?;
+    let panes = mux::all_panes();
+    let live = p.current(&panes)?;
+    let same = |q: &Question| if shown.verified() { shown.same(q) } else { q.request == shown.request && asks::same_content(&shown.asks, &q.asks) };
+    observe(live).1.filter(same).ok_or("The question changed or closed. Nothing was stopped.")?;
+    if !live.stream.is_empty() { return interrupt(live); }
+    mux::keys(&live.id, crate::slash::stop_keys_asking(&live.agent))?;
+    drop(input);
+    let (began, mut rests, mut last) = (Instant::now(), None::<Instant>, String::new());
+    while began.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+        let Ok(panes) = mux::try_all_panes() else { continue };
+        let now = match p.current(&panes) {
+            Ok(now) => now,
+            Err(_) if !mux::alive(&p.id) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let screen = mux::capture(&p.id);
+        // by its screen: claude and codex say nothing to their hooks when a turn is stopped
+        let looks = screen_state(now, "", &screen, &crate::detail_of(&p.agent, &screen));
+        if looks != State::Idle || screen.trim().is_empty() || asking(&p.id, &p.agent, &screen).is_some() || wants_reason(&p.agent, &screen) {
+            rests = None;
+            continue;
+        }
+        let hook = State::word(&now.state);
+        let stale = matches!(hook, Some(State::Waiting | State::Working));
+        let says_so = hook.is_some() && !stale || match p.agent.as_str() {
+            "codex" => crate::session::codex_status(&screen).1,
+            "claude" => crate::session::claude_interrupted(&screen),
+            _ => false,
+        };
+        // not every sign of work is known: unless it says that it stopped, its screen must stand still too
+        if !says_so && screen != last { rests = None; }
+        last = screen;
+        let wait = Duration::from_millis(if says_so { 500 } else { 2000 });
+        if rests.get_or_insert_with(Instant::now).elapsed() < wait { continue; }
+        // else it would be taken to ask, or to work, for good; not over what a message typed meanwhile made it say
+        if stale && tag(&p.id, "state") == now.state { mux::tag(&p.id, "state", "done"); }
+        return Ok(());
+    }
+    Err(format!("{} hasn't stopped yet. It may be asking something else.", p.agent))
+}
+
+/// opencode's page after a no to one of its own subagents' requests, where nothing is refused until it is sent; or a
+/// request whose choices are off the screen.
+fn wants_reason(agent: &str, screen: &str) -> bool {
+    agent == "opencode" && screen.lines().any(|l| l.trim_start().starts_with('┃') && (l.contains("Reject permission") || l.contains("△ Permission required")))
+}
+
 /// The subs an agent started, and those they started: no other agent's.
 pub fn under<'a>(panes: &'a [mux::Pane], agent: &str) -> Vec<&'a mux::Pane> {
     // (a pane named its own parent is no sub of itself)
@@ -1893,6 +1946,14 @@ mod tests {
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
+    }
+
+    #[test]
+    fn opencodes_page_for_a_reason_is_not_a_stopped_turn() {
+        let page = "  ┃  △ Reject permission\n  ┃\n  ┃  Tell OpenCode what to do differently\n";
+        assert!(wants_reason("opencode", page) && !wants_reason("codex", page) && !wants_reason("opencode", "Reject permission"));
+        assert_eq!(crate::slash::stop_keys_asking("opencode"), ["Escape"], "a second one goes back to the request");
+        assert_eq!(crate::slash::stop_keys_asking("codex"), ["Escape"]);
     }
 
     #[test]

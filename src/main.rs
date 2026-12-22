@@ -3057,6 +3057,9 @@ impl App {
 
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
+        if self.session.state.asks.as_ref().is_some_and(|a| asks::only_terminal(&self.session.agent, a)) {
+            return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
+        }
         if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
         self.question.sending = true;
         self.question.error = None;
