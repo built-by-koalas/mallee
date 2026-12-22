@@ -472,7 +472,7 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     // a permission: nothing but the question shown is answered, and once
     window.until(|v| v["turn"]["text"] == "Done: Then the search");
     std::thread::sleep(Duration::from_secs(3));
-    let told = web.press(&stream, "say", say("run npm test", &target), Some("say-run"));
+    let told = web.press(&stream, "say", say("run npm test", &target), Some("say-run-first"));
     assert!(told["result"].is_object(), "{told}");
     let asks = window.until(|v| v["asks"]["request"].is_string() && v["asks"]["whole"] == true)["asks"].clone();
     assert_eq!((asks["kind"].as_str(), asks["command"].as_str(), asks["deny"].as_u64()), (Some("permission"), Some("npm test"), Some(3)), "{asks}");
