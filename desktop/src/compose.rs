@@ -37,7 +37,7 @@ pub(crate) struct Compose {
     session: Option<Box<mallee::session::Session>>,
     pub(crate) replaced: bool,
     pub(crate) awaiting_advance: Option<Task<()>>,
-    pending: Vec<gpui::SharedString>,
+    pending: Vec<Sent>,
     /// Without a transcript nothing retires a delivered message: only the latest stays in view.
     sent: Option<gpui::SharedString>,
     /// When this view first saw the current question or state, for agents without a transcript time.
@@ -47,6 +47,14 @@ pub(crate) struct Compose {
     /// What waits for the agent's turn to end (⌥⏎), sent one at a time as each turn ends.
     pub(crate) queue: Vec<String>,
     hold: Hold,
+}
+
+/// A message on its way, until its turn shows in the thread.
+#[derive(Clone, Debug)]
+struct Sent {
+    words: gpui::SharedString,
+    /// Its agent ended with no turn for it: it had it at most in its prompt.
+    unread: bool,
 }
 
 /// What keeps the queue back between turns.
@@ -130,6 +138,13 @@ impl Compose {
         }
     }
 
+    /// The agent ended: what it was sent and shows no turn for, it never read. True when that is new.
+    fn mark_unread(&mut self) -> bool {
+        let ended = self.state == State::Failed && !self.sending;
+        let new = self.pending.iter_mut().filter(|sent| ended && !sent.unread);
+        new.map(|sent| sent.unread = true).count() > 0
+    }
+
     pub(crate) fn unfinished(&self) -> bool {
         self.sending
             || self.awaiting_advance.is_some()
@@ -211,7 +226,7 @@ impl Compose {
             return;
         }
         for t in turns.filter(|t| t.kind == "asked") {
-            if let Some(i) = self.pending.iter().position(|words| t.text.trim() == words.trim()) {
+            if let Some(i) = self.pending.iter().position(|sent| t.text.trim() == sent.words.trim()) {
                 self.pending.remove(i);
             }
         }
@@ -250,9 +265,13 @@ impl ThreadView {
             _ => true,
         };
         if !changed && live.state == c.state {
+            if c.mark_unread() {
+                self.update_tail(false, cx);
+            }
             return self.send_queued(cx);
         }
         c.state = live.state;
+        c.mark_unread();
         c.since = Some(mallee::now());
         if let Some(s) = c.session.as_mut() {
             s.observe_turn(live.state);
@@ -343,6 +362,20 @@ impl ThreadView {
             let words = self.compose.queue.remove(i);
             self.dispatch(Action::Say(words), None, cx);
         }
+    }
+
+    fn send_again(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.compose.pending.get(i).is_some_and(|sent| sent.unread) && self.takes_message(cx) {
+            let words = self.compose.pending.remove(i).words;
+            self.dispatch(Action::Say(words.to_string()), None, cx);
+        }
+    }
+
+    fn let_go(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.compose.pending.get(i).is_some_and(|sent| sent.unread) {
+            self.compose.pending.remove(i);
+        }
+        self.update_tail(false, cx);
     }
 
     /// Whether a message can go now; the page says why not.
@@ -536,7 +569,7 @@ impl ThreadView {
         };
         if let Some(text) = said {
             let words = gpui::SharedString::from(text);
-            self.compose.pending.push(words.clone());
+            self.compose.pending.push(Sent { words: words.clone(), unread: false });
             sent = Some(words);
             if pane.is_none() || self.compose.state == State::Failed && delivery::resumable(&head, pane.as_deref()) {
                 self.notice(format!("Taking it up with {}…", head.agent), cx);
@@ -575,7 +608,7 @@ impl ThreadView {
                         }
                         if let Some(words) = sent
                             && (!typed || this.file.as_os_str().is_empty())
-                            && let Some(i) = c.pending.iter().position(|text| text == &words)
+                            && let Some(i) = c.pending.iter().rposition(|sent| sent.words == words)
                         {
                             c.pending.remove(i);
                             // Answered at the agent's own approval, it is no message in the thread.
@@ -608,15 +641,15 @@ impl ThreadView {
                             c.hold = Hold::Turn;
                         }
                         if let Some(sent) = sent
-                            && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
+                            && let Some(i) = c.pending.iter().rposition(|p| p.words == sent)
                         {
                             c.pending.remove(i);
                         }
                     }
                     Err(why) => {
                         let raw = sent
-                            .and_then(|sent| c.pending.iter().rposition(|text| text == &sent))
-                            .map(|i| c.pending.remove(i).to_string());
+                            .and_then(|sent| c.pending.iter().rposition(|p| p.words == sent))
+                            .map(|i| c.pending.remove(i).words.to_string());
                         if raw.is_some() || approving {
                             c.hold = Hold::Turn;
                         }
@@ -663,8 +696,13 @@ impl ThreadView {
                 div().text_color(t.t3).text_size(px(13.)).pb(px(8.)).child("Click or press Tab to continue here."),
             );
         }
-        for text in c.sent.iter().chain(&c.pending) {
+        for text in c.sent.iter().chain(c.pending.iter().filter(|sent| !sent.unread).map(|sent| &sent.words)) {
             footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(self.plan_person_body(text, &[], t)));
+        }
+        for (i, sent) in c.pending.iter().enumerate().filter(|(_, sent)| sent.unread) {
+            let says = format!("Not read by {}", c.head.agent);
+            let ids = ["unread", "unread-send", "unread-drop"];
+            footer = footer.child(self.unsent(ids, i, &sent.words, says, Some(("Send again", Self::send_again)), ("Let it go", Self::let_go), t, cx));
         }
         let queue = || c.queue.iter().enumerate().map(|(i, words)| self.queued(i, words, t, cx));
         if let Some(q) = &c.open {

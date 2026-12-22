@@ -244,6 +244,56 @@ fn a_conversation_taken_up_again_is_listed_once_with_its_living_agent() {
     }
 }
 
+// 4. What was sent stayed grey for good, and what was queued went with the composer.
+#[test]
+fn what_a_dead_agent_never_read_stays_to_be_sent_again() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let first = l.start("Export notes");
+    l.works_on("a long job");
+    // Typed into its terminal while it works: only in its memory.
+    l.keys("then the tests", "enter");
+    l.until("the steering", |l| l.compose(|c| !c.sending && c.pending.len() == 1));
+    l.keys("queued one", "alt-enter");
+    assert_eq!(l.compose(|c| c.queue.clone()), ["queued one"]);
+    assert!(l.cx.debug_bounds("unread-0").is_none());
+    l.dies(&first);
+    l.read();
+    let there = |l: &mut Life| {
+        assert_eq!(l.compose(|c| c.queue.clone()), ["queued one"], "{}", l.says());
+        assert!(l.cx.debug_bounds("unread-0").is_some() && l.cx.debug_bounds("queued-0").is_some());
+    };
+    there(&mut l);
+    l.view.update(l.cx, |s, cx| s.open_new_thread(false, "", cx));
+    l.cx.run_until_parked();
+    l.select("Export notes");
+    there(&mut l);
+    // Nothing goes by itself: not on a look, nor as time passes.
+    for _ in 0..20 {
+        l.tick();
+    }
+    assert_eq!(l.told(), ["Export notes", "a long job"]);
+    // Sent again by the person: once, and the queued one after its turn.
+    l.click("unread-send-0");
+    l.until("both", |l| l.told().len() == 4);
+    assert_eq!(l.told()[2..], ["then the tests", "queued one"]);
+    l.until("rest", |l| l.compose(|c| c.state == State::Done && c.pending.is_empty() && c.queue.is_empty()));
+    for _ in 0..20 {
+        l.tick();
+    }
+    assert_eq!(l.told().len(), 4);
+    // Or let go.
+    l.works_on("another long job");
+    l.keys("never mind", "enter");
+    l.until("the steering", |l| l.compose(|c| !c.sending && c.pending.len() == 1));
+    let second = l.compose(|c| c.pane.as_ref().unwrap().id.clone());
+    l.dies(&second);
+    l.read();
+    l.click("unread-drop-0");
+    assert!(l.compose(|c| c.pending.is_empty()) && l.cx.debug_bounds("unread-0").is_none());
+}
+
 // 18. It said only "Queued", with nothing running that would let it go.
 #[test]
 fn a_queue_held_by_a_stop_says_so_and_can_be_sent() {
