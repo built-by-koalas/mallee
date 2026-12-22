@@ -4,6 +4,7 @@ use crate::{
     Msg, asks, delivery,
     home::{HOST, Home, Link, News, Reach, Row, Thread, Word},
     koala, mux,
+    job::Job,
     serve::{Refusal, session_request},
     session::Session,
     start::PLACES,
@@ -21,6 +22,8 @@ pub(crate) struct Opened {
     asked: String,
     t: Thread,
     helpers: Vec<Row>,
+    /// the background commands that run in its checkout
+    jobs: Vec<Job>,
     /// what was said to it at rest, while its agent starts
     starting: Option<String>,
     /// whether a review is kept of its checkout, and when that was looked for
@@ -74,6 +77,13 @@ impl Opened {
         }
         state["cwd"] = json!(tilde(folder));
         state["helpers"] = json!(self.helpers);
+        // (its program alone: a job's arguments are kept nowhere, they can hold a secret)
+        let jobs = self.jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started}));
+        if !self.jobs.is_empty() { state["jobs"] = jobs.collect(); }
+        // only where the agent says how much it can hold: codex. Its input counts what was cached, and what it wrote there
+        if let Some(u) = s.live.values().rev().find_map(|t| t.usage.as_ref()).filter(|u| u.window > 0) {
+            state["context"] = json!({"held": u.input + u.cache_read + u.out, "most": u.window});
+        }
         // run on another machine from a pane here: its conversation is kept there
         if self.elsewhere().is_some() { state["transcript"] = json!(false); }
         // ponytail: counted again at each change; kept per turn if a thread of many thousand edits is slow to tell
@@ -294,7 +304,7 @@ impl Home {
                 return self.pass(&machine, method, json!({}), id).err().map(Err);
             }
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
-            "plan" | "plan-comment" | "plan-start" | "review" | "fix" => return self.to_open(s, method, p, id),
+            "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
     }
@@ -312,6 +322,18 @@ impl Home {
         if method == "plan" { return Some(plan(s)); }
         if matches!(method, "review" | "fix") && let Some(machine) = o.elsewhere() {
             return Some(Err(Refusal::Unsupported(format!("Its changes are on {machine}. Open the thread there."))));
+        }
+        if method == "agents" {
+            if let Some(machine) = o.elsewhere() {
+                return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}. Open the thread there."))));
+            }
+            let (folder, host, tx, id) = (o.folder().to_owned(), self.host.clone(), s.tx.clone(), id.clone());
+            // a list of models can take its agent some seconds
+            self.phone.work.go(move || {
+                let told = crate::serve::composer(&crate::agents::all(), &host, Path::new(&folder));
+                let _ = tx.send(Msg::Home(News::Reviewed(id, Ok(told))));
+            });
+            return None;
         }
         if method == "review" {
             let (folder, tx, id) = (o.folder().to_owned(), s.tx.clone(), id.clone());
@@ -420,7 +442,7 @@ impl Home {
                 s.found(head(t));
             }
         }
-        s.opened = Some(Box::new(Opened { asked: asked.into(), t: t.clone(), helpers: self.helpers(&t.row.thread),
+        s.opened = Some(Box::new(Opened { asked: asked.into(), t: t.clone(), helpers: self.helpers(&t.row.thread), jobs: self.jobs_of(t),
             starting: self.phone.resuming.get(&t.row.thread).cloned(), review: Default::default() }));
         s.dirty = true;
         Ok(())
@@ -430,7 +452,7 @@ impl Home {
     #[cfg(test)]
     pub(crate) fn sample_open(&self, s: &mut Session) {
         let t = self.threads[0].clone();
-        s.opened = Some(Box::new(Opened { asked: "pane:7:%2".into(), helpers: self.helpers(&t.row.thread), t, starting: None, review: Default::default() }));
+        s.opened = Some(Box::new(Opened { asked: "pane:7:%2".into(), helpers: self.helpers(&t.row.thread), jobs: vec![], t, starting: None, review: Default::default() }));
     }
 
     /// A codex helper's approval, of a command longer than a screen.
@@ -478,15 +500,21 @@ impl Home {
         self.threads.iter().filter(|t| t.row.parent.as_deref() == Some(parent)).map(|t| Row { at: None, was: None, ..t.row.clone() }).collect()
     }
 
+    /// Those of its checkout, when that is on this machine.
+    fn jobs_of(&self, t: &Thread) -> Vec<Job> {
+        if t.pane.as_ref().is_some_and(|p| !p.machine.is_empty()) { return vec![]; }
+        self.jobs.iter().filter(|j| j.run.wt == t.head.cwd).cloned().collect()
+    }
+
     /// The open thread as the list now has it: named, with other helpers, taken up on the desktop.
     fn refresh(&self, s: &mut Session) {
         let Some(o) = &mut s.opened else { return };
         let Some(t) = self.threads.iter().find(|t| t.row.is(&o.t.row.thread)) else { return };
-        let helpers = self.helpers(&t.row.thread);
+        let (helpers, jobs) = (self.helpers(&t.row.thread), self.jobs_of(t));
         // a review can come while its thread does nothing
         let review = o.review.get().is_some_and(|(_, was)| o.kept() != was);
-        if t.row != o.t.row || helpers != o.helpers || review { s.dirty = true; }
-        (o.t, o.helpers) = (t.clone(), helpers);
+        if t.row != o.t.row || helpers != o.helpers || jobs != o.jobs || review { s.dirty = true; }
+        (o.t, o.helpers, o.jobs) = (t.clone(), helpers, jobs);
         if o.starting.is_none() && s.home() && let Some(p) = running(t) && let Ok(lease) = lease(&p) {
             attach(s, lease, p, t);
         }
@@ -666,6 +694,10 @@ impl Home {
                 return;
             }
             if a.dropped { return if !failed || a.stray { self.undo_open(name) }; }
+            if line["result"]["agents"].is_array() {
+                line["result"]["machine"] = json!(link.name);
+                crate::serve::say_missing(&mut line["result"]["agents"], &link.name);
+            }
             if line["result"]["event"] == "state" { link.adopt_state(&mut line["result"]); }
             else if let Some(thread) = line["result"]["thread"].as_str() { line["result"]["thread"] = json!(link.id(thread)); }
             if let Some((thread, _)) = a.open && !failed {
@@ -808,6 +840,72 @@ mod tests {
         for id in ["claude:a", "pane:7:%1"] { assert!(s.opened.as_ref().unwrap().is(id)); }
     }
 
+    #[test]
+    fn an_opened_thread_tells_the_jobs_of_its_checkout_and_what_codex_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read) = (true, true);
+        home.threads = vec![at_rest("a", dir.path())];
+        let job = |name: &str, wt: &str| Job { session: String::new(), pane: "%9".into(), status: crate::job::Status::Running,
+            run: crate::job::Run { id: "1".into(), name: name.into(), wt: wt.into(), cwd: wt.into(), owner: "claude %1".into(), thread: None, program: "cargo".into(), head: String::new(), branch: None, started: 1796032000 } };
+        let here = dir.path().to_str().unwrap();
+        home.jobs = vec![job("phone-tests", here), job("others", "/src/elsewhere")];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        let state = crate::serve::state(&s);
+        assert_eq!(state["jobs"], json!([{"name": "phone-tests", "program": "cargo", "status": "running", "started": 1796032000}]));
+        assert!(state.get("context").is_none());
+        // over: told, and no field where none runs
+        (home.jobs, s.dirty) = (vec![], false);
+        home.refresh(&mut s);
+        assert!(s.dirty && crate::serve::state(&s).get("jobs").is_none());
+        // a job here is none of a thread that works on another machine, in a folder of the same name
+        home.jobs = vec![job("phone-tests", here)];
+        let mut away = at_rest("a", dir.path());
+        away.pane = Some(mux::Pane { machine: "box".into(), ..Default::default() });
+        assert!(home.jobs_of(&away).is_empty());
+
+        let said = |n, window| Box::new(types::Turn { n, kind: "said".into(), usage: Some(Box::new(types::Usage { input: 700, cache_read: 95_000, cache_write: 200, out: 300, window, ..Default::default() })), ..Default::default() });
+        s.live.insert(1, said(1, 258_000));
+        s.live.insert(2, Box::new(types::Turn { n: 2, kind: "asked".into(), ..Default::default() }));
+        assert_eq!(crate::serve::state(&s)["context"], json!({"held": 96_000, "most": 258_000}));
+        // one that doesn't say how much it can hold is not guessed at
+        s.live.insert(3, said(3, 0));
+        assert!(crate::serve::state(&s).get("context").is_none());
+    }
+
+    #[test]
+    fn the_agents_of_a_thread_are_those_of_its_machine_by_the_name_it_has_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read) = (true, true);
+        home.threads = vec![at_rest("a", dir.path())];
+        home.links = vec![Link::new("box".into())];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        assert_eq!(ask(&mut home, &mut s, 2, "agents", json!({"thread": "claude:b"}))[0]["code"], "gone");
+        // run on another machine from a pane here: what is installed here says nothing of it
+        home.sample_elsewhere(&mut s);
+        let refused = ask(&mut home, &mut s, 3, "agents", json!({"thread": "claude:a"}));
+        assert!(refused[0]["code"] == "unsupported" && refused[0]["error"].as_str().unwrap().contains("box"), "{refused:?}");
+
+        let box_ = far(&mut home, &mut s, "box");
+        let said = |home: &mut Home, s: &mut Session, line: Value| { home.news(s, News::There("box".into(), Word::Said(line))); home.tick(s).0 };
+        ask(&mut home, &mut s, 4, "open", json!({"thread": "@box/claude:c"}));
+        said(&mut home, &mut s, json!({"id": 4, "result": true}));
+        assert!(ask(&mut home, &mut s, 5, "agents", json!({"thread": "@box/claude:c"})).is_empty());
+        let sent: Value = serde_json::from_str(&box_.try_iter().last().unwrap()).unwrap();
+        assert_eq!(sent, json!({"id": 5, "method": "agents", "params": {"thread": "claude:c"}}));
+        let told = said(&mut home, &mut s, json!({"id": 5, "result": {"machine": "box.local", "agents": [
+            {"name": "claude", "installed": true}, {"name": "pi", "installed": false, "missing": "Not installed on box.local"}]}}));
+        assert_eq!(told[0]["result"], json!({"machine": "box", "agents": [{"name": "claude", "installed": true}, {"name": "pi", "installed": false, "missing": "Not installed on box"}]}));
+        // where a thread can start, too: also of a host that doesn't say it itself yet
+        home.links[0].places = Some(json!({"projects": [], "agents": [{"name": "pi", "installed": false}]}));
+        let pi = crate::agents::AgentInfo { name: "pi".into(), ..Default::default() };
+        home.host = "MacBook".into();
+        let places = home.places(&[pi]);
+        assert_eq!(places["machines"][0]["agents"][0]["missing"], "Not installed on MacBook");
+        assert_eq!(places["machines"][1]["agents"][0]["missing"], "Not installed on box");
+    }
+
     /// Another machine: what it is sent, and a way to say what it answers.
     fn far(home: &mut Home, s: &mut Session, name: &str) -> mpsc::Receiver<String> {
         let (send, sent) = mpsc::channel();
@@ -884,7 +982,7 @@ mod tests {
             (s.agent, s.state.asks) = (agent.into(), Some(a.clone()));
             let mut asks = asks::describe(a, agent);
             let before = asks.clone();
-            Opened { asked: "claude:a".into(), t: at_rest("a", &dir), helpers: vec![], starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", &dir), helpers: vec![], jobs: vec![], starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert!(asks::unchanged(&asks, &before) && asks::unchanged(&before, &asks), "echoed with or without it");
             asks.get("plan").cloned()
         };
@@ -954,7 +1052,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.jsonl");
         std::fs::write(&file, "{\"cwd\":\"/srv/shop\"}\n{\"cwd\":\"/srv/shop/packages/api\"}\n{\"type\":\"summary\"}\n").unwrap();
-        let mut o = Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], starting: None, review: Default::default() };
+        let mut o = Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: vec![], starting: None, review: Default::default() };
         (o.t.head.cwd, o.t.head.conv.cwd, o.t.head.conv.agent, o.t.head.conv.file) = ("/srv/shop".into(), "/srv/shop".into(), "claude", file);
         assert_eq!(o.works_in(), "/srv/shop/packages/api");
         // of another agent, the folder it began in, not its checkout
@@ -971,7 +1069,7 @@ mod tests {
         s.state.asks = Some(types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], prompt: Some("r1".into()), numbered: true, ..Default::default() });
         let told = |s: &Session| {
             let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude");
-            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], starting: None, review: Default::default() }.tell_leave(s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: vec![], starting: None, review: Default::default() }.tell_leave(s, &mut asks, "/srv/shop");
             asks
         };
         let lost = told(&s);
@@ -994,7 +1092,7 @@ mod tests {
         for a in boxes {
             let mut asks = asks::describe(&a, "claude");
             s.state.asks = Some(a);
-            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: vec![], starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert_eq!((asks["kind"].as_str(), asks.get("once")), (Some("permission"), None), "{asks}");
         }
     }
@@ -1071,7 +1169,7 @@ mod tests {
         home.threads = vec![at_rest("a", dir.path())];
         let looked = |ago, kept| std::cell::Cell::new(Some((Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), kept)));
         for (ago, kept, told) in [(11, true, true), (11, false, false), (1, true, false)] {
-            s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: home.threads[0].clone(), helpers: vec![], starting: None, review: looked(ago, kept) }));
+            s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: home.threads[0].clone(), helpers: vec![], jobs: vec![], starting: None, review: looked(ago, kept) }));
             s.dirty = false;
             home.refresh(&mut s);
             assert_eq!(s.dirty, told, "{ago} {kept}");
