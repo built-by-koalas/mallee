@@ -8,22 +8,39 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-/// claude's empty box: what is typed there, and what was sent with Enter.
+/// claude's box: what is typed there and what was sent with Enter, done at once. "run …" asks for leave first.
 const AGENT: &str = r#"#!/usr/bin/env python3
-import json, os, re, sys, tty
+import json, os, re, subprocess, sys, tty
 from pathlib import Path
 home, typed = Path.home(), ""
+kept = next((home / ".claude/projects").glob("*/c1.jsonl"))
 tty.setraw(0)
 os.write(1, b"\033[?2004h")
-def draw(): os.write(1, f"\033[2J\033[H──────────\r\n❯ {typed}\r\n──────────\r\n? for shortcuts".encode())
+def tag(key, value): subprocess.run(["tmux", "set", "-p", "-t", os.environ["TMUX_PANE"], "@mallee_" + key, value], check=True)
+def write(role, *content):
+    with kept.open("a") as f: print(json.dumps(dict(type=role, cwd=os.getcwd(), sessionId="c1", version="2.1.355", message=dict(role=role, model="opus", content=content))), file=f)
+def show(text): os.write(1, ("\033[2J\033[H" + text).replace("\n", "\r\n").encode())
+def draw(): show(f"──────────\n❯ {typed}\n──────────\n? for shortcuts")
+def run(command):
+    write("assistant", dict(type="tool_use", id="t1", name="Bash", input=dict(command=command)))
+    tag("permission", command)
+    tag("state", "asks")
+    show("─" * 100 + f"\n Bash command\n\n   {command}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again\n   3. No\n\n Esc to cancel")
+    with (home / "keys").open("ab", buffering=0) as f: f.write(os.read(0, 1))
+    write("user", dict(type="tool_result", tool_use_id="t1", content="ok"))
 (home / "typed").touch()
 draw()
 while got := os.read(0, 65536):
     with (home / "typed").open("ab") as f: f.write(got)
     for part in re.split(r"(\033\[20[01]~|\r)", got.decode()):
         if part == "\r":
-            with (home / "sent").open("a") as f: print(typed, file=f)
-            typed = ""
+            words, typed = typed, ""
+            with (home / "sent").open("a") as f: print(words, file=f)
+            tag("state", "busy")
+            write("user", dict(type="text", text=words))
+            if words.startswith("run "): run(words[4:])
+            write("assistant", dict(type="text", text="Done: " + words))
+            tag("state", "done")
         elif not part.startswith("\033"): typed += part
     draw()
 "#;
@@ -211,7 +228,7 @@ fn a_window_gets_the_list_then_a_thread_and_can_do_nothing_more() {
     let listed = |v: &Value| v["event"] == "home" && v["threads"].as_array().is_some_and(|t| t.iter().any(|t| t["thread"] == "claude:c1"));
     let list = window.until(listed);
     assert_eq!(list["threads"][0]["title"], "Fix the empty search");
-    for method in ["answer", "fix", "plan-start", "select", "new", "quit", "watch"] {
+    for method in ["fix", "plan-start", "select", "new", "quit", "watch"] {
         assert_eq!(web.call(stream, method, json!({"thread": "claude:c1", "text": "x"}))["code"], "unsupported", "{method}");
     }
     assert_eq!(web.call(&json!("another"), "home", json!({}))["code"], "stream");
@@ -243,7 +260,7 @@ fn a_window_gets_the_list_then_a_thread_and_can_do_nothing_more() {
     left(1);
     drop(window);
     left(0);
-    let windows: Vec<Window> = (0..4).map(|_| { let mut w = web.window(); assert_eq!(w.next()["event"], "hello"); w }).collect();
+    let windows: Vec<Window> = (0..3).map(|_| { let mut w = web.window(); assert_eq!(w.next()["event"], "hello"); w }).collect();
     let mut one_more = web.window();
     let over = one_more.next();
     assert_eq!((&over["event"], &over["code"]), (&json!("over"), &json!("windows")));
@@ -308,22 +325,42 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     soon("it did not arrive", || sent() == "Fix the cart\n");
 
     // a second one waits, also for another window, and goes once
-    assert_eq!(web.press(&stream, "queue", json!({"thread": "claude:c1", "text": "Then the search"}), Some("wait-first")), json!({"result": {"id": "wait-first"}}));
+    assert_eq!(web.press(&stream, "queue", json!({"thread": "claude:c1", "text": "Then the search", "target": target}), Some("wait-first")), json!({"result": {"id": "wait-first"}}));
     let kept = || web.call(&json!("any"), "kept", json!({"thread": "claude:c1"}))["result"].clone();
     assert_eq!(kept(), json!({"draft": "", "queue": [{"id": "wait-first", "text": "Then the search"}]}));
     let at_rest = web.press(&stream, "say", json!({"thread": "claude:c1", "queued": "wait-first"}), Some("send-rest"));
     assert_eq!(at_rest["code"], "gone", "it starts no agent");
     let go = |key: &str| web.press(&stream, "say", json!({"thread": "claude:c1", "target": target, "queued": "wait-first"}), Some(key));
-    // its transcript is not written here, so mallee may still take it to be at work: then it stays, and says why
+    window.until(|v| v["turn"]["text"] == "Done: Fix the cart");
+    // (until its screen was looked at again as well)
+    std::thread::sleep(Duration::from_secs(3));
     let told = go("send-first");
-    if told["result"].is_object() {
-        soon("it did not arrive", || sent() == "Fix the cart\nThen the search\n");
-        assert_eq!(kept()["queue"], json!([]));
-    } else {
-        assert_eq!(kept()["queue"][0]["held"], told["error"], "{told}");
-    }
-    assert_eq!(go("send-again")["code"], "changed", "never a second time by itself");
-    assert_eq!(sent().matches("search").count(), usize::from(told["result"].is_object()));
+    assert!(told["result"].is_object(), "{told}");
+    soon("it did not arrive", || sent() == "Fix the cart\nThen the search\n");
+    assert_eq!(kept()["queue"], json!([]));
+    assert_eq!(go("send-again")["code"], "changed", "never a second time");
+
+    // a permission: nothing but the question shown is answered, and once
+    window.until(|v| v["turn"]["text"] == "Done: Then the search");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(web.press(&stream, "say", say("run npm test", &target), Some("say-run"))["result"].is_object());
+    let asks = window.until(|v| v["asks"]["request"].is_string() && v["asks"]["whole"] == true)["asks"].clone();
+    assert_eq!((asks["kind"].as_str(), asks["command"].as_str(), asks["deny"].as_u64()), (Some("permission"), Some("npm test"), Some(3)), "{asks}");
+    let answer = |question: &Value, key: &str| web.press(&stream, "answer", json!({"thread": "claude:c1", "target": target, "question": question, "n": [1]}), Some(key));
+    let keys = || std::fs::read_to_string(web.dir.join("keys")).unwrap_or_default();
+    let mut other = asks.clone();
+    other["command"] = json!("npm start");
+    assert_eq!(answer(&other, "yes-other")["code"], "changed");
+    other.as_object_mut().unwrap().remove("command");
+    assert_eq!(answer(&other, "yes-blind")["code"], "changed", "shown without its command");
+    assert_eq!(keys(), "");
+    let yes = answer(&asks, "yes-first");
+    assert_eq!(yes, json!({"result": true}));
+    assert_eq!(answer(&asks, "yes-first"), yes, "the same press again");
+    window.until(|v| v["turn"]["text"] == "Done: run npm test");
+    assert_eq!(answer(&asks, "yes-later")["code"], "changed");
+    assert_eq!(keys(), "1");
+    assert_eq!(sent().lines().count(), 3, "and nothing was typed besides");
 
     // "Use it here"
     let mut two = web.window();

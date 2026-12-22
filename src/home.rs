@@ -380,7 +380,7 @@ pub(crate) fn checkout_name(root: &str, path: &str) -> String {
 }
 
 /// A thread's id until its agent has named the conversation.
-pub(crate) fn unnamed(p: &mux::Pane) -> String { format!("pane:{}:{}", p.pid, p.id) }
+pub fn unnamed(p: &mux::Pane) -> String { format!("pane:{}:{}", p.pid, p.id) }
 
 fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current: Option<&str>, now: i64, seen: &mut Seen,
     closer: impl Fn(&mux::Pane, sub::State) -> (String, Option<String>)) -> Vec<Thread> {

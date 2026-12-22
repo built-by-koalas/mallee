@@ -76,6 +76,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **H** | Thinking |
 | **T** | Tool calls |
 | **U** | Popups |
+| **K** | Open this thread in the browser |
 | **C** | Switch Chat and Canvas |
 | **X** | Inbox |
 | **G** | Agents, board and memory |
