@@ -94,7 +94,7 @@ fn finish(s: &mut Session) -> Result<(), String> {
     }
 }
 
-fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action) -> Result<(), String> {
+fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action) -> Result<bool, String> {
     if let Action::Plan(plan, _) = &action
         && !plan.current()
     {
@@ -130,10 +130,10 @@ fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>
         match action {
             Action::Say(words) => {
                 s.say(&words);
-                finish(s)
+                finish(s).map(|()| true)
             }
             // As to a running one: taken up again, opencode can still be in its Plan agent.
-            Action::Plan(plan, reply) => plan::deliver(p, &plan, &reply, |words| {
+            Action::Plan(plan, reply) => plan_reply(p, &plan, &reply, |words| {
                 s.say(words);
                 finish(s)
             }),
@@ -204,12 +204,23 @@ pub(crate) fn start(new: Start) -> (Option<String>, Result<(), String>) {
     (Some(id), result)
 }
 
+/// A word about the plan, sent: whether as a message (true), or by answering the agent's own approval.
+fn plan_reply(p: &Pane, plan: &plan::Plan, reply: &plan::Reply, say: impl FnOnce(&str) -> Result<(), String>) -> Result<bool, String> {
+    let mut typed = false;
+    plan::deliver(p, plan, reply, |words| {
+        typed = true;
+        say(words)
+    })?;
+    Ok(typed)
+}
+
+/// Whether what was sent is a message of its own, one the thread will show.
 pub(super) fn deliver(
     head: &ConversationHead,
     pane: &mut Option<Arc<Pane>>,
     saved: &mut Option<Box<Session>>,
     action: Action,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let Some(bound) = pane.as_ref() else {
         if !matches!(action, Action::Say(_) | Action::Plan(..)) {
             return Err("The agent is offline. Nothing was sent.".into());
@@ -232,16 +243,16 @@ pub(super) fn deliver(
                 return Err("The sub no longer belongs to this thread.".into());
             }
             if !owner.parent.is_empty() || q.request.is_some() {
-                return sub::answer_to(owner, &q.asks, q.request.as_deref(), reply).map(|_| ());
+                return sub::answer_to(owner, &q.asks, q.request.as_deref(), reply).map(|_| false);
             }
-            saved.get_or_insert_with(create).reply(&q.asks, &reply, None)
+            saved.get_or_insert_with(create).reply(&q.asks, &reply, None).map(|()| false)
         }
-        Action::Plan(plan, reply) => plan::deliver(p, &plan, &reply, |words| say(p, saved, create, words)),
+        Action::Plan(plan, reply) => plan_reply(p, &plan, &reply, |words| say(p, saved, create, words)),
         Action::Say(words) => {
             if sub::observe(p).0 == State::Waiting {
                 return Err("The agent is waiting for an answer. Your message was not sent.".into());
             }
-            say(p, saved, create, &words)
+            say(p, saved, create, &words).map(|()| true)
         }
         Action::Stop => {
             let state = sub::observe(p).0;
@@ -251,13 +262,13 @@ pub(super) fn deliver(
             let s = saved.get_or_insert_with(create);
             s.observe_turn(state);
             if s.stopping.is_some() {
-                return Ok(());
+                return Ok(false);
             }
             s.interrupt();
             if !s.note.is_empty() {
                 return Err(s.note.clone());
             }
-            finish(s)
+            finish(s).map(|()| false)
         }
     }
 }

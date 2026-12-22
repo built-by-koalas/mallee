@@ -486,7 +486,8 @@ impl ThreadView {
         let revision = self.compose.revision;
         let answering = matches!(action, Action::Answer(..));
         // Words about the plan, through the agent's own approval.
-        let approving = matches!(action, Action::Plan(..)) && self.compose.asking();
+        let planning = matches!(action, Action::Plan(..));
+        let approving = planning && self.compose.asking();
         let stopping = matches!(action, Action::Stop);
         let mut sent = None;
         let mut commented = None;
@@ -519,7 +520,7 @@ impl ThreadView {
         cx.spawn(async move |this, cx| {
             let (pane, session, result) = task.await;
             if let Some(tell) = &tell {
-                tell.try_send(result.clone()).ok();
+                tell.try_send(result.clone().map(|_| ())).ok();
             }
             this.update(cx, |this, cx| {
                 let c = &mut this.compose;
@@ -532,16 +533,17 @@ impl ThreadView {
                     c.pane = pane;
                 }
                 match result {
-                    Ok(()) => {
+                    Ok(typed) => {
                         if !stopping {
                             c.hold = Hold::Until(cx.background_executor().now() + TURN_GRACE);
                         }
                         if let Some(words) = sent
-                            && this.file.as_os_str().is_empty()
+                            && (!typed || this.file.as_os_str().is_empty())
                             && let Some(i) = c.pending.iter().position(|text| text == &words)
                         {
                             c.pending.remove(i);
-                            c.sent = Some(words);
+                            // Answered at the agent's own approval, it is no message in the thread.
+                            c.sent = typed.then_some(words);
                         }
                         if (answering || approving) && c.revision == revision {
                             if approving {
@@ -566,6 +568,9 @@ impl ThreadView {
                         }
                     }
                     Err(_) if tell.is_some() => {
+                        if planning {
+                            c.hold = Hold::Turn;
+                        }
                         if let Some(sent) = sent
                             && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
                         {
@@ -576,7 +581,7 @@ impl ThreadView {
                         let raw = sent
                             .and_then(|sent| c.pending.iter().rposition(|text| text == &sent))
                             .map(|i| c.pending.remove(i).to_string());
-                        if raw.is_some() {
+                        if raw.is_some() || approving {
                             c.hold = Hold::Turn;
                         }
                         // One that was queued says its line in its words.

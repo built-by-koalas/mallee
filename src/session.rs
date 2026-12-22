@@ -349,7 +349,7 @@ pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
         },
         window: pane.map(|p| types::WinRef { index: p.window }),
         model: c.model.clone(),
-        asked: c.asked.clone(),
+        asked: crate::plan::title(&c.asked).into(),
         said: c.said.clone(),
         active: types::rfc3339(c.active),
         worktree: c.cwd.rsplit('/').next().unwrap_or("").into(),
@@ -1426,8 +1426,7 @@ impl Session {
             }
             match result {
                 Err(e) => { let _ = tx.send(Msg::SendFailed(target.epoch, e)); }
-                Ok(()) if target.recipient.is_some() => { let _ = tx.send(Msg::Delivered(target.epoch)); }
-                Ok(()) => {}
+                Ok(()) => { let _ = tx.send(Msg::Delivered(target.epoch)); }
             }
         });
         if !answered { self.record_send(&words, None, false); }
@@ -1721,6 +1720,8 @@ impl Session {
     // The JSON stream needs the turns changed in a batch, including edits to older tool calls.
     pub(crate) fn take_with_changes(&mut self, msg: Msg, mut changed: impl FnMut(u64, Option<Turn>)) -> Option<Msg> {
         self.plan_read.take();
+        // from the agent as it was before a switch, too: Start can be pressed again
+        if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
         let epoch = self.target().epoch;
         // a look at the agent's screen, its pane or its tabs that says what is known already lays nothing out
         // again: three times a second they laid a long thread out whole. (settle says when being at work changes.)
@@ -1734,6 +1735,7 @@ impl Session {
         if !same { self.dirty = true; }
         match msg {
             Msg::Turns(e, turns) if e == epoch => {
+                if turns.iter().any(|t| t.kind == "asked") { self.plan_asked = false; }
                 if self.frozen.last().is_some_and(|f| turns.iter().any(|t| t.n <= f.last)) {
                     self.thaw();
                 }
@@ -1850,6 +1852,7 @@ impl Session {
                 self.dirty = true;
             }
             Msg::Ended(e, last) if e == epoch => {
+                self.plan_not_sent();
                 if self.sessions { self.phone_lease = None; }
                 {
                     self.unfollow();
@@ -1899,10 +1902,7 @@ impl Session {
             Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Ended(..) | Msg::Join(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
             // said even when the question has gone since: nothing else tells that a plan's Start did not go
-            Msg::Answered(e, _, Err(why)) if e == epoch => {
-                self.plan_starting = None;
-                self.note = why;
-            }
+            Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
             Msg::Answered(e, expected, Ok(choice)) if e == epoch && self.state.asks.as_ref().is_some_and(|q| asks::same(q, &expected)) => self.record_send("", choice, true),
             Msg::Pane(e, state, title) if e == epoch => {
                 if self.stopped.is_some() && !self.state.interrupted && state == "busy" && self.hook != "busy" {
@@ -2173,6 +2173,11 @@ impl Session {
 
     pub fn disconnected(&self) -> bool {
         self.stopped.is_some() && self.home() && (self.conv.is_some() || self.target().terminal.is_some())
+    }
+
+    /// Another thread comes next: asking for a plan was this one's.
+    pub fn plan_left(&mut self) {
+        (self.plan_next, self.plan_asked) = (false, false);
     }
 
     /// What was on its way did not arrive: a Start can be pressed again, and a message that was to ask for a plan still is.

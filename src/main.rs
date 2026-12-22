@@ -1835,7 +1835,8 @@ impl App {
         self.draft = None;
         self.outgoing = None;
         self.question = Question::default();
-        (self.plan_sent, self.plan_words, self.session.plan_next) = (None, None, false);
+        (self.plan_sent, self.plan_words) = (None, None);
+        self.session.plan_left();
         self.nav = None;
         self.vim = false;
         true
@@ -1956,7 +1957,7 @@ impl App {
             // it arrived: a later failure is not this comment's
             if matches!(&msg, Msg::Delivered(e) | Msg::Answered(e, _, Ok(_)) if *e == mine) {
                 (self.plan_sent, self.plan_words) = (None, None);
-                self.question.on_plan &= self.question.sending;
+                if matches!(msg, Msg::Answered(..)) { self.question.on_plan &= self.question.sending; }
             }
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
@@ -5256,6 +5257,7 @@ impl App {
                         let reply = if text.starts_with('/') { None } else { self.plan_commented(&text) };
                         let plan = self.session.plan();
                         self.session.queue.push(reply.zip(plan).map_or(text, |(r, p)| p.words(&r)));
+                        self.plan_sent = None;
                         self.session.dirty = true;
                     } else {
                         self.input.set(text);

@@ -248,6 +248,17 @@ fn bare(text: &str) -> &str {
     text.strip_prefix("/plan ").map_or(text, str::trim_start)
 }
 
+/// A thread's title without the request `ask` put after your words, which a title can hold in part.
+pub fn title(asked: &str) -> &str {
+    let request = ASKED.trim();
+    let at = asked.find(request).or_else(|| {
+        // cut short: what it ends with is how the request begins
+        let end = asked.trim_end_matches('…');
+        (end.len() < asked.len()).then(|| (8..request.len()).rev().filter(|&n| request.is_char_boundary(n)).find(|&n| end.ends_with(&request[..n])).map(|n| end.len() - n)).flatten()
+    });
+    at.map_or(asked, |at| asked[..at].trim_end())
+}
+
 /// Words said to an agent with no plan of its own, asking for one in a file mallee then shows. None where
 /// the agent has its own. The file is new for each ask, in a folder only the person reads.
 pub fn ask(agent: &str, words: &str) -> Option<String> {
