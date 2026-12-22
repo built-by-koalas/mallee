@@ -589,6 +589,7 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
         return under().say(pane, agent, text);
     }
     tmux::check_draft(pane, agent)?;
+    crate::sub::at_prompt(owner)?;
     mallee_mux::tmux::say_checked(pane, agent, text, || {
         let panes = all_panes();
         let p = owner.current(&panes)?;

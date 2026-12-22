@@ -30,6 +30,9 @@ if "TMUX_PANE" not in os.environ:  # on another machine
     with (home / "argv").open("a") as f: f.write(json.dumps(sys.argv[1:]) + "\n")
     if "--resume" in sys.argv and not (folder / f"{sid}.jsonl").exists():
         print("Welcome to box", flush=True); time.sleep(2); print("No conversation found with session ID"); sys.exit(1)
+    if "--resume" in sys.argv and (home / "slow").exists():
+        print("Welcome to box", flush=True)
+        while (home / "slow").exists(): time.sleep(.05)
 def tag(k, v):
     if "TMUX_PANE" not in os.environ: return  # on another machine no hook of its reaches this one
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set-option", "-pt", os.environ["TMUX_PANE"], "@mallee_" + k, v])
@@ -97,6 +100,7 @@ while True:
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -O) exit 255;; -*) shift;; *) shift; break;; esac; done
 [ "$1" = -- ] && shift
 if [ -e "$BOX/away" ]; then echo "ssh: connect to host box port 22: Connection timed out" >&2; exit 255; fi
+[ -e "$BOX/drops" ] && case "$*" in *"mallee-own running"*) exit 255;; esac  # lost while it is looked up
 cd "$BOX"; exec env -i HOME="$BOX" SHELL=/bin/bash TERM=xterm LANG=C.UTF-8 PATH=/usr/bin:/bin sh -c "$*"
 ''')
     ssh.chmod(0o700)

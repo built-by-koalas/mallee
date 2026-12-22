@@ -949,7 +949,7 @@ impl ThreadView {
         if c.state == State::Failed && c.offline.is_none() && !c.sending {
             let agent = &c.head.agent;
             let says = if resumable && c.elsewhere() {
-                format!("{agent} ended, or the connection to {machine} was lost. Your next message starts it again there, in the same conversation.")
+                format!("{agent} ended, or the connection to {machine} was lost. Your next message starts it again there, in the same conversation. If it still runs there, that ends it first, even in the middle of a turn.")
             } else if resumable {
                 format!("{agent} stopped. Your next message starts it again.")
             } else {
