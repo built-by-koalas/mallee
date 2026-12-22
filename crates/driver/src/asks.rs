@@ -1212,9 +1212,16 @@ mod tests {
             let said = "  Would you like to keep the old file?\n\n  - Move it …\n\n";
             let after = by(agent, &format!("{said}  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back\n")).unwrap();
             assert!(after.text == "Implement this plan?" && !approval(agent, &after) && !unread(agent, &after), "{agent}: {after:?}");
-            let runs = by(agent, "  Would you like to run the following command?\n\n  $ rm -rf …\n\n  Implement this plan?\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
-            assert!(unread(agent, &runs), "a command that ends in the plan's words is still a command: {runs:?}");
         }
+        // a command that ends in the plan's words is still a command, wherever leave is asked in these words; claude's never is
+        let runs = "  Would you like to run the following command?\n\n  $ rm -rf …\n\n  Implement this plan?\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n";
+        for agent in ["codex", "agy", ""] {
+            let a = by(agent, runs).unwrap();
+            assert!(approval(agent, &a) && unread(agent, &a) && a.drawn.contains("rm -rf …"), "{agent}: {a:?}");
+        }
+        let claudes = format!("{}\n Bash command\n\n   rm -rf …\n\n   Implement this plan?\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", "─".repeat(80));
+        let a = by("claude", &claudes).unwrap();
+        assert!(approval("claude", &a) && unread("claude", &a), "{a:?}");
         assert!(file("/etc/passwd").text.contains("/etc/passwd") && !unread("agy", &file("/etc/passwd")));
         for left in ["⋯ (12 lines hidden)", "↓ 12 more lines"] { assert!(unread("agy", &file(&format!("/etc/passwd\n{left}"))), "{left}"); }
     }
