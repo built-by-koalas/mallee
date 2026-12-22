@@ -2748,7 +2748,7 @@ impl App {
         self.session.agent = t.agent.clone();
         self.session.model.clear();
         self.session.skills = slash::skills(&self.session.agent, &self.session.root);
-        let conv = mux::tagged(&t.pane, "conv");
+        let conv = mux::last_conv(&t.pane, &t.agent);
         self.session.retarget(t.pane.clone());
         // its conversation as tagged on its pane; else looked for from when it began
         let root = self.session.root.to_string_lossy().to_string();
