@@ -883,7 +883,9 @@ impl App {
     }
 
     pub(super) fn click_left(&mut self, i: usize, column: u16, width: u16) {
-        let Some(row) = self.sidebar.drawn.get(i).cloned() else { return };
+        let Some(mut row) = self.sidebar.drawn.get(i).cloned() else { return };
+        // beside a page the thread behind it isn't drawn as the one shown, but a click must not take it up again
+        if self.page.is_some() { row.selected = self.left_rows().iter().any(|r| r.selected && r.item == row.item); }
         if let Some(open) = row.open && column < row.arrow_end(width) {
             self.sidebar.folds.set(row.item.clone(), !open);
             if self.left_at.is_some() { self.left_at = Some(row.item); }

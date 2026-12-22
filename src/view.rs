@@ -4808,6 +4808,8 @@ pub fn side_w(app: &App) -> u16 {
 
 /// The agent's plan for review, while it is not started nor closed: shown in the right sidebar.
 pub fn plan_shown(app: &App) -> Option<mallee::plan::Plan> {
+    // never started from beside a page
+    if app.page.is_some() { return None; }
     app.session.plan().filter(|p| app.plan_closed.as_ref() != Some(&p.key()))
 }
 
@@ -5340,7 +5342,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     app.tabs.clear_body();
     if app.overlay == Overlay::Stack { return stack_page(app, frame); }
     if app.overlay == Overlay::NewWorktree { return new_wt_card(app, frame); }
-    if let Some(says) = opening(app) {
+    if app.page.is_none() && let Some(says) = opening(app) {
         return loading_screen(frame, &says);
     }
     crate::right::draw(app, frame);

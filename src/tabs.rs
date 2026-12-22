@@ -294,7 +294,8 @@ impl App {
         } else if let pane = self.session.pane() && !pane.is_empty() {
             Thread::Pane(pane)
         } else { Thread::New };
-        if thread == self.tabs.thread { return; }
+        // (a thread's tabs come back with one in front: not while a page is there)
+        if thread == self.tabs.thread || self.page.is_some() { return; }
         self.change_thread_tabs(thread);
         let row = &self.tabs.strip;
         if let Thread::Conversation(id) = &self.tabs.thread
@@ -332,6 +333,8 @@ impl App {
     /// The review beside the thread (⌃R) has no tab of its own. A file or diff tab follows the file its
     /// review shows, in place: moving through the tree never adds a tab (Enter does, `review_entered`).
     pub(super) fn sync_review_tab(&mut self) {
+        // (on_agent is the page's then, not the thread's)
+        if self.page.is_some() { return; }
         let Some(r) = &self.review else { return };
         let row = &mut self.tabs.strip;
         match row.open[row.active] {
@@ -427,7 +430,7 @@ impl App {
 
     pub(super) fn close_tab(&mut self, i: usize) {
         let active = self.tabs.strip.active;
-        if i == 0 || i == active && self.writing_review() { return; }
+        if i == 0 || i == active && (self.writing_review() || !self.leave_page()) { return; }
         if let Some(&Tab::Terminal(n)) = self.tabs.strip.open.get(i) { self.close_shell(n); }
         // the closed tab's review put away as a tab's, before the one left of it is shown
         if i == active { self.put_away_review(); }
@@ -437,7 +440,7 @@ impl App {
     }
 
     pub(super) fn document_key(&mut self, c: char) {
-        if self.overlay != Overlay::None || self.dash || self.writing_review() { return; }
+        if self.overlay != Overlay::None || self.dash || self.writing_review() || !self.leave_page() { return; }
         self.sync_review_tab();
         match c {
             'X' => self.close_tab(self.tabs.strip.active),
@@ -479,7 +482,7 @@ impl App {
             return true;
         }
         match hit {
-            Some(Hit::Document(i)) if i == self.tabs.strip.active && !self.split_review() => return true,
+            Some(Hit::Document(i)) if i == self.tabs.strip.active && !self.split_review() && self.page.is_none() => return true,
             Some(Hit::Document(i)) => self.select_tab(i),
             Some(Hit::CloseDocument(i)) => self.close_tab(i),
             Some(Hit::Palette) => self.open_palette(),
@@ -506,7 +509,7 @@ impl App {
         match key.code {
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.tabs.list = Some((pick + 1) % n),
             KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.tabs.list = Some((pick + n - 1) % n),
-            KeyCode::Enter if pick != self.tabs.strip.active => self.select_tab(pick),
+            KeyCode::Enter if pick != self.tabs.strip.active || self.page.is_some() => self.select_tab(pick),
             KeyCode::Char('x') => {
                 self.close_tab(pick);
                 self.tabs.list = Some(pick.min(self.tabs.strip.open.len() - 1));

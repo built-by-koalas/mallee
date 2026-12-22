@@ -420,7 +420,7 @@ impl App {
         if panel.section == section { return; }
         let root = panel.root.clone();
         // The review section is the review beside the thread, not one in a document tab.
-        if section == Section::Review && !self.split_review() { self.show_tab(tabs::Tab::Thread); }
+        if section == Section::Review && self.tabs.strip.active != 0 { self.show_tab(tabs::Tab::Thread); }
         self.close_right();
         if section == Section::Review {
             let mut r = if let Some(mut review) = self.parked.take_if(|r| !r.browse && r.root == root) {
@@ -438,6 +438,11 @@ impl App {
 
     fn open_right_row(&mut self) {
         let Some(panel) = &mut self.right else { return };
+        // a tab reads this thread's checkout, and a page's can be another
+        let tab = match panel.selected() { Some(Row::File(e)) => e.file.is_some(), row => matches!(row, Some(Row::Change(..))) };
+        if tab && self.page.is_some() && panel.root != self.opened_in.as_deref().unwrap_or(&self.session.root) {
+            return self.session.note = "Open this checkout's own thread to read its files".into();
+        }
         match panel.selected() {
             Some(Row::File(e)) if e.file.is_none() => {
                 let path = e.path.clone();

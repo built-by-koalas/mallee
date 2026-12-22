@@ -1,6 +1,7 @@
 //! Pages that stand in the thread's place, under the tab line and beside the sidebar: the one place they are
 //! hooked in. Each is a file of its own in pages/, whose `open` says nothing until it is written: what its row or
 //! command did before is done then. A page draws, takes keys, clicks and pastes, and keeps its own words.
+#![allow(dead_code)] // until every page is written
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
@@ -101,6 +102,8 @@ impl App {
         self.close_right();
         self.overlay = crate::Overlay::None;
         self.left_at = None;
+        // (a shell beside the thread had the keys)
+        self.tabs.typing = None;
         self.page = Some((kind.clone(), page));
         self.session.dirty = true;
         true
@@ -209,8 +212,8 @@ impl App {
         let dirty = self.session.dirty;
         let (again, did) = self.with_page(|page, app| page.tick(app)).unwrap_or((false, Did::Kept));
         self.session.dirty = dirty || again;
-        // (not from under someone who types in ⌃K, the sidebar or the one on the right)
-        if self.overlay == crate::Overlay::None && self.left_at.is_none() && (self.right.is_none() || self.on_agent) { self.did(Some(did)); }
+        // (not from under someone who types in ⌃K, the sidebar or the one on the right, nor under help or a menu)
+        if self.overlay == crate::Overlay::None && self.left_at.is_none() && (self.right.is_none() || self.on_agent) && !crate::view::covered(self, self.cols) { self.did(Some(did)); }
     }
 }
 
@@ -335,6 +338,47 @@ mod tests {
             app.go(crate::Go::Do("Show or fold tool calls", ""));
             app.show_tab(Tab::Thread);
             assert!(app.page.is_some() && app.unfold_tools == was, "its words can't be kept: nothing is done");
+        });
+    }
+
+    #[test]
+    fn no_key_or_click_reaches_the_thread_behind_a_page_that_stays() {
+        crate::plan_comments::alone("pages::tests::no_key_or_click_reaches_the_thread_behind_a_page_that_stays", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            assert!(crate::view::plan_shown(&app).is_some());
+            app.page = Some((Kind::Designs, Box::new(Field { words: "beans".into(), stuck: true, ..Default::default() })));
+            assert!(crate::view::plan_shown(&app).is_none(), "its plan is not started from beside a page");
+            assert!(app.unsaved(), "mallee does not end, nor give its agent up");
+            for c in ['g', 'X', 'n', 'p'] { app.document_key(c); }
+            for c in ['T', 'C'] { app.terminal_key(c); }
+            for c in ['v', '['] { app.pane_key(KeyCode::Char(c)); }
+            for hit in [Hit::Document(0), Hit::Subs, Hit::Stop, Hit::Recap, Hit::PlanStart] {
+                crate::plan_comments::click(&mut app, hit);
+                assert!(app.page.is_some() && app.overlay == crate::Overlay::None && app.stop.is_none() && !app.recap_open, "{hit:?}");
+            }
+            assert!(app.review.is_none() && app.nav.is_none() && app.foreground.is_none() && app.tabs.strip.open.len() == 1);
+        });
+    }
+
+    #[test]
+    fn a_click_on_the_threads_tab_goes_back_to_it() {
+        crate::plan_comments::alone("pages::tests::a_click_on_the_threads_tab_goes_back_to_it", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            crate::plan_comments::click(&mut app, Hit::Document(0));
+            assert!(app.page.is_none() && app.thread_visible());
+        });
+    }
+
+    #[test]
+    fn a_thread_that_comes_free_does_not_take_a_pages_place() {
+        crate::plan_comments::alone("pages::tests::a_thread_that_comes_free_does_not_take_a_pages_place", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.asking = Some(crate::Asking { thread: "t1".into(), from: app.session.pane(), typed: false });
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            app.freed(std::env::temp_dir(), "t1".into(), Ok(()));
+            assert!(app.page.is_some() && app.switch_to.is_none());
+            assert_eq!(app.session.note, "That thread is free now, open it again");
         });
     }
 

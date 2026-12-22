@@ -878,6 +878,7 @@ struct App {
     pub dash: bool,
     /// a page in the thread's place (pages.rs)
     pub(crate) page: Option<(pages::Kind, Box<dyn pages::Page>)>,
+    #[allow(dead_code)] // until the factory's page is written
     pub(crate) factory: pages::factory::Runs,
     /// the line of it in hand
     /// the card is typed in; else keys are the list's
@@ -3516,7 +3517,8 @@ impl App {
         match said {
             Err(why) => self.session.note = why,
             // the rest of a sentence would go to the other thread's agent
-            Ok(()) if asked.typed || asked.from != self.session.pane() => self.session.note = "That thread is free now, open it again".into(),
+            // (nor is a page taken from under you)
+            Ok(()) if asked.typed || self.page.is_some() || asked.from != self.session.pane() => self.session.note = "That thread is free now, open it again".into(),
             Ok(()) if path == self.session.root && self.session.heads.iter().any(|h| h.id == thread) => self.take_up(&thread, false),
             Ok(()) => self.open_checkout(path, Some(thread)),
         }
@@ -4152,7 +4154,8 @@ impl App {
     /// left with you; what it is and why said in the note.
     fn watch_show(&mut self) {
         let pane = self.session.pane();
-        if pane.is_empty() {
+        // (shown once the page in its place has gone)
+        if pane.is_empty() || self.page.is_some() {
             return;
         }
         let Some((what, why)) = show::take(&pane) else { return };
@@ -4265,7 +4268,7 @@ impl App {
     /// Every second: a review an agent opened shows beside it, and the one open follows what is
     /// filed in it, as the review records change.
     fn watch_reviews(&mut self) {
-        if self.reviews_looked.elapsed() < Duration::from_secs(1) {
+        if self.page.is_some() || self.reviews_looked.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.reviews_looked = Instant::now();
@@ -5892,7 +5895,7 @@ impl App {
         if answers || matches!(hit, Some(Hit::QuestionBody)) { self.question.given = true; }
         if answers && !self.question.sending && !self.question_shown() { return; }
         // the head stays drawn over a page, and is the thread's
-        if matches!(hit, Some(Hit::Picker | Hit::Mode | Hit::Stop | Hit::Control(_) | Hit::Custom(_) | Hit::Native | Hit::TurnStats | Hit::Recap)) && !self.leave_page() { return; }
+        if matches!(hit, Some(Hit::Picker | Hit::Mode | Hit::Stop | Hit::Control(_) | Hit::Custom(_) | Hit::Native | Hit::TurnStats | Hit::Recap | Hit::Subs)) && !self.leave_page() { return; }
         match hit {
             Some(Hit::Picker) if self.overlay == Overlay::Ribbon => self.overlay_key(KeyCode::Esc.into()),
             Some(Hit::Picker) => self.open_ribbon(),
@@ -6082,6 +6085,8 @@ impl App {
     /// Chords belong to the host of this TUI. Never bind keys in the agent's tmux or the user's editor.
     fn pane_key(&mut self, key: KeyCode) {
         use KeyCode::*;
+        // the thread's own screen, and reading it
+        if matches!(key, Char('v' | '[')) && !self.leave_page() { return; }
         if matches!(key, Char(':' | '[')) { self.close_right(); }
         let dir = self.checkout().to_string_lossy().into_owned();
         match key {
@@ -6209,7 +6214,7 @@ impl App {
             return;
         }
         if !self.leader && self.keys.starts_workspace(key) && self.overlay == Overlay::None
-            && (self.left_at.is_some() || (self.right.is_some() || self.nav.is_none() && !self.vim)
+            && (self.left_at.is_some() || (self.right.is_some() || self.page.is_some() || self.nav.is_none() && !self.vim)
                 && (self.on_agent || self.review.as_ref().is_none_or(|r| r.writing.is_none() && !r.filtering))) {
             self.leader = true;
             return;
@@ -6379,6 +6384,8 @@ impl App {
                     self.fix_findings(&[]);
                 }
                 review::Out::Agent => self.on_agent = true,
+                // (what this thread's agent showed is not for beside a page)
+                review::Out::Shown(_) if self.page.is_some() => {}
                 review::Out::Shown(by) => self.step_shown(by),
                 review::Out::Edit(path, line) => self.editing = Some((path, line)),
                 // a checklist's item: where it says so, the keys kept on the review
@@ -7567,6 +7574,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         app.put_words_back();
         app.follow_thread_tabs();
         app.sync_job_tabs();
+        // nothing goes on without a page's words
+        if app.switch_to.is_some() && !app.leave_page() { app.switch_to = None; }
         if let Some((path, ..)) = &app.switch_to {
             if !path.is_dir() || !mallee::executable().is_ok_and(|exe| exe.is_file()) {
                 app.session.note = format!("Cannot switch to {} · check the folder and Mallee installation", path.display());
@@ -7601,7 +7610,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
         }
         app.sync_review_tab();
-        app.keep_in_hand();
+        // (the tabs of a thread that came meanwhile are not back yet: `follow_thread_tabs`)
+        if app.page.is_none() { app.keep_in_hand(); }
         if let Some((at, opening)) = app.review_slide
             && at.elapsed() >= view::SLIDE
         {
