@@ -24,6 +24,9 @@ for (const [name, svg] of [['mallee',small], ['mallee-light',light(small)]]) {
 // The Linux launcher's icon has a rounded tile of its own.
 const launcher = drawMark(256, {margin:24, tile:{ink:[12,22,19], radius:48}});
 write('../linux/mallee-desktop.png', png(256,256, (x,y) => launcher[y*256+x]));
+// The Mac app's is the same tile on Apple's icon grid: 824 of 1024, with clear space around it.
+const dock = drawMark(824, {margin:77, tile:{ink:[12,22,19], radius:185}});
+write('../macos/mallee-desktop.png', png(1024,1024, (x,y) => Math.min(x,y) < 100 || Math.max(x,y) >= 924 ? null : dock[(y-100)*824+x-100]));
 
 // Index the (glyph, colour) pairs once. Blank cells leave the user's background alone.
 const palette = [[' ', 0]], ids = new Map(), interval = 100, intro = growMs/interval;
