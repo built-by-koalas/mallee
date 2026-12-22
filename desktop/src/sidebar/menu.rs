@@ -24,6 +24,8 @@ pub(crate) enum Target {
     Thread(ThreadKey, bool),
     /// A section's label.
     Section(String),
+    /// A team thread, as `org/thread`.
+    Team(String),
 }
 
 pub(crate) struct Menu {
@@ -71,6 +73,7 @@ pub(crate) enum Act {
     Copy(Copied),
     Stop,
     Delete,
+    Leave,
     /// A section moved before the one named.
     Before(String, String),
 }
@@ -387,6 +390,13 @@ impl Shell {
         self.menu = Some(Menu { target: Target::Section(name), at, open: None, note: None, focus });
     }
 
+    pub(crate) fn open_team_menu(&mut self, log: String, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menus(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.menu = Some(Menu { target: Target::Team(log), at, open: None, note: None, focus });
+    }
+
     pub(crate) fn toggle_list_options(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.list_options.is_none();
         self.close_menus(cx);
@@ -420,6 +430,11 @@ impl Shell {
                     self.marks_changed(done, cx);
                 }
                 return;
+            }
+            Target::Team(log) => {
+                let log = log.clone();
+                self.close_menus(cx);
+                return self.leave_team(log, cx);
             }
         };
         let at = menu.at;
@@ -510,7 +525,7 @@ impl Shell {
                     return cx.notify();
                 }
             }
-            Act::Before(..) => return,
+            Act::Before(..) | Act::Leave => return,
         };
         self.marks_changed(done, cx);
     }
@@ -925,6 +940,10 @@ impl Shell {
             let content = match &m.target {
                 Target::Thread(key, sub) => self.thread_menu(m, key, *sub, cx),
                 Target::Section(name) => self.section_menu(name, cx),
+                Target::Team(_) => {
+                    let t = cx.global::<Theme>();
+                    Some(rows(panel("team-menu", 150., t), vec![item("Leave…", "", Act::Leave)], false, None, t, self.goer(cx)))
+                }
             }?;
             (m.at, content, Some(m.focus.clone()))
         } else if let Some(m) = &self.list_options {

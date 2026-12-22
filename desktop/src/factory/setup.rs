@@ -320,7 +320,7 @@ impl Setup {
         }
         let argv = self.now().and_then(|w| w.checks.get(name)).map(|c| factory::shown_line(&c.argv)).unwrap_or_default();
         let line = Line::new("Command", "run at the checkout's root, with no shell", "./check all", cx);
-        line.update(cx, |l, _| l.set(&argv));
+        line.update(cx, |l, cx| l.set(&argv, cx));
         cx.subscribe(&line, |v, _, _: &Entered, cx| v.keep_check(cx)).detach();
         window.focus(&line.read(cx).focus.clone(), cx);
         self.writing = Some((name.to_owned(), line));

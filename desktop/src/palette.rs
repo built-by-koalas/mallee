@@ -83,6 +83,8 @@ enum Command {
 enum Go {
     /// A thread, with the root of the project whose list holds it (None for koala's).
     Thread(Option<String>, ThreadKey),
+    /// A team thread, as `org/thread`.
+    Team(String),
     Tab(Tab),
     Do(Command),
     /// The project's list narrowed to a worktree.
@@ -563,6 +565,10 @@ impl Shell {
                 }
             }
         }
+        for team in self.relay.iter().flat_map(|r| r.read(cx).threads(&self.marks.archived)) {
+            let (org, name) = team.log.split_once('/').unwrap_or(("", &team.log));
+            rows.push(Row::new(Group::Threads, format!("◇ {name}"), org.to_owned(), "team", Go::Team(team.log.clone())));
+        }
         let place = self.thread().map(|t| {
             let project = self.status_project().map(|p| p.name().to_owned());
             project.into_iter().chain([t.place()]).collect::<Vec<_>>().join(" · ")
@@ -773,6 +779,7 @@ impl Shell {
     fn palette_go(&mut self, go: Go, cx: &mut Context<Self>) {
         match go {
             Go::Thread(list, key) => self.go_thread(list, key, cx),
+            Go::Team(log) => self.open_team(log, cx),
             Go::Tab(tab) => self.open_tab(tab, cx),
             Go::New { .. } => {}
             Go::Worktree(key) => {

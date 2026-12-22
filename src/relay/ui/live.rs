@@ -12,6 +12,7 @@ use super::{LOCKED, Post, QUARANTINED, Reader, ThreadRow, one_line, parts, sql};
 use crate::relay::keychain::{self, Forget};
 use rusqlite::params;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -185,6 +186,7 @@ impl Relay {
             end(Some(child));
             return Err(STOPPED.into());
         }
+        debug_assert!(state.child.is_none(), "one call at a time");
         state.child = Some(child);
         drop(state);
         let result = remote::greet(stdin, stdout, route.pinned.as_deref())
@@ -193,6 +195,39 @@ impl Relay {
         let child = self.lock().child.take();
         end(child);
         result
+    }
+}
+
+/// The relay calls one piece of work makes, so that another thread can end them.
+#[derive(Default)]
+pub struct Calls(Relay);
+
+thread_local! {
+    static CALLS: RefCell<Arc<Calls>> = RefCell::default();
+}
+
+impl Calls {
+    /// Every [`Session`] call `work` makes on this thread belongs to these. Signing out is not one of them.
+    pub fn within<T>(self: &Arc<Self>, work: impl FnOnce() -> T) -> T {
+        let before = CALLS.replace(self.clone());
+        let done = work();
+        CALLS.set(before);
+        done
+    }
+
+    fn current() -> Arc<Self> {
+        CALLS.with_borrow(Clone::clone)
+    }
+
+    /// Kill the running call's process and refuse the next ones.
+    pub fn end(&self) {
+        self.0.stop();
+    }
+
+    /// Whether the calls this thread's work makes were ended.
+    #[doc(hidden)]
+    pub fn ended() -> bool {
+        Self::current().0.stopped()
     }
 }
 
@@ -209,7 +244,7 @@ impl Session {
         keychain::load_with_device(root)
     }
 
-    /// Announce this device in `log` for 60 seconds and list the other devices here. Call it again within that
+    /// Announce this device in `log` for 90 seconds and list the other devices here. Call it again within that
     /// time to stay listed; a live subscription never announces. The thread needs a verified local copy.
     /// Blocks on the network, so call it off the UI thread.
     pub fn presence_peers(&self, root: &Path, log: &str, remote: Option<&str>) -> Result<Vec<PresencePeer>, String> {
@@ -313,7 +348,7 @@ impl Session {
         route: &Route,
         op: impl FnOnce(&mut Input, &mut Output) -> Result<T, SyncError>,
     ) -> Result<T, String> {
-        Relay::default().exchange(route, op).map_err(|e| self.explain(root, e))
+        Calls::current().0.exchange(route, op).map_err(|e| self.explain(root, e))
     }
 
     /// The error to show. A refused session is also forgotten, if it came from the keychain.

@@ -440,7 +440,9 @@ impl Shell {
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
             tabs.resize(window.viewport_size().width, self.hidden);
         }
-        let first = self.new_thread.is_some() && self.project().is_none();
+        let on = |kind: fn(&crate::relay::Page) -> bool| self.page.as_ref().is_some_and(kind);
+        let (team, factory) = (on(|p| matches!(p, crate::relay::Page::Team(_))), on(|p| matches!(p, crate::relay::Page::Factory(_))));
+        let first = self.new_thread.is_some() && self.project().is_none() && !team;
         let bar = top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 8. }))
             .pr(px(14.))
@@ -464,8 +466,9 @@ impl Shell {
                     .h_full()
                     .items_center()
                     .map(|bar| match page {
+                        // A project's workflows: where the page is, in grey before its own name.
                         Some(title) => {
-                            let (above, last) = title.rsplit_once(" › ").map_or((None, title.as_str()), |(a, l)| (Some(format!("{a} ›")), l));
+                            let (above, last) = title.rsplit_once(" › ").filter(|_| factory).map_or((None, title.as_str()), |(a, l)| (Some(format!("{a} ›")), l));
                             bar.child(self.tab(0, title.clone(), cx).children(above.map(|a| div().text_color(t.t3).child(a))).child(last.to_owned()))
                         }
                         None => bar.child(self.thread_tab(cx)),
@@ -492,9 +495,9 @@ impl Shell {
                     .when(!paged && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
                     .child(drag()),
             )
-            // Nothing to share on the relay's own pages, nor on the first page, which has nothing beside it either.
-            .children((!paged && !first).then(|| {
-                div()
+            // Nothing to share on a project's workflows, nor on the first page, which has nothing beside it either.
+            .when(!factory && !first, |bar| {
+                let share = div()
                     .debug_selector(|| "share".into())
                     .flex_none()
                     .flex()
@@ -505,9 +508,9 @@ impl Shell {
                     .text_size(px(13.))
                     .text_color(t.t2)
                     .child(icon!("share", t.t2).size(px(14.)))
-                    .child("Share")
-            }))
-            .when(!first, |bar| bar.child(self.panel_toggle(cx)))
+                    .child("Share");
+                bar.child(self.share_button(share, cx)).child(self.panel_toggle(cx))
+            })
             .children(window_controls(window, t))
     }
 

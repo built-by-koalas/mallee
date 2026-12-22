@@ -4,21 +4,22 @@ mod account;
 mod api;
 pub(crate) mod form;
 mod org;
+mod share;
 mod sign_in;
 mod steps;
+mod team;
 
 use crate::{Shell, Theme};
 use api::{Api, Door};
 use account::{Account, OpenOrg};
 use form::blocking;
-use gpui::{Context, Div, Entity, FontWeight, Role, Task, div, prelude::*, px, rgb};
-use mallee::relay::ui::{AccountInfo, OrgRow, Refreshed, session_over};
+use gpui::{Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, Role, Task, WeakEntity, div, prelude::*, px, rgb};
+use mallee::relay::ui::{AccountInfo, Calls, OrgRow, Refreshed, ThreadRow, session_over};
 use org::OrgPage;
+use share::Share;
 use sign_in::SignIn;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, Weak};
+use team::Team;
 
 /// How often the organizations and the threads nobody is looking at are read again.
 const ROUND: std::time::Duration = std::time::Duration::from_secs(60);
@@ -38,6 +39,17 @@ pub(crate) struct Relay {
     leaving: Option<Task<()>>,
     /// Signing out failed: the relay may be gone, so the session can be forgotten here alone.
     stuck: Option<String>,
+    /// The team thread on screen, which follows itself.
+    open: Option<WeakEntity<Team>>,
+}
+
+/// A team thread's sidebar row.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TeamRow {
+    pub log: String,
+    /// What keeps new posts from this device, in a word.
+    pub state: Option<&'static str>,
+    pub unread: i64,
 }
 
 /// Who is signed in, until they are signed out.
@@ -45,30 +57,62 @@ pub(crate) struct Relay {
 pub(crate) struct Me {
     api: Arc<dyn Api>,
     pub info: AccountInfo,
-    here: Arc<AtomicBool>,
+    /// What it still reads from the relay. None once signed out.
+    open: Arc<Mutex<Option<Vec<Weak<Calls>>>>>,
 }
 
 impl Me {
     fn new(api: Arc<dyn Api>) -> Self {
-        Self { info: api.info(), api, here: Arc::new(true.into()) }
+        Self { info: api.info(), api, open: Arc::new(Mutex::new(Some(vec![]))) }
     }
 
     /// False once signed out, also for whoever signs in next, as the same account or another.
     fn here(&self) -> bool {
-        self.here.load(Ordering::Relaxed)
+        self.open.lock().unwrap().is_some()
     }
 
-    /// Asks off the UI thread. Everything the relay or this machine's copy answers an account comes back this way.
+    /// Reads off the UI thread. Everything the relay or this machine's copy answers an account comes back this way.
     fn ask<T: Send + 'static>(&self, job: impl FnOnce(&dyn Api) -> T + Send + 'static) -> Late<T> {
-        let api = self.api.clone();
-        Late { answer: blocking(move || job(&*api)), me: self.clone() }
+        self.start(false, job)
+    }
+
+    /// The same for a change. Cut off half-way it could leave the relay and this machine disagreeing, so it runs to
+    /// its end whether its page closes or the session does. Its answer still goes to nobody else.
+    fn act<T: Send + 'static>(&self, job: impl FnOnce(&dyn Api) -> T + Send + 'static) -> Late<T> {
+        self.start(true, job)
+    }
+
+    fn start<T: Send + 'static>(&self, kept: bool, job: impl FnOnce(&dyn Api) -> T + Send + 'static) -> Late<T> {
+        let (api, calls) = (self.api.clone(), Arc::new(Calls::default()));
+        match &mut *self.open.lock().unwrap() {
+            Some(open) if !kept => {
+                open.retain(|c| c.strong_count() > 0);
+                open.push(Arc::downgrade(&calls));
+            }
+            Some(_) => {}
+            None => calls.end(),
+        }
+        let own = calls.clone();
+        Late { answer: blocking(move || own.within(|| job(&*api))), me: self.clone(), calls, kept }
     }
 }
 
-/// An answer on its way to the account that asked.
+/// An answer on its way to the account that asked. Nobody waiting for it any more ends the relay calls it needs.
 pub(crate) struct Late<T> {
     answer: async_channel::Receiver<T>,
     me: Me,
+    calls: Arc<Calls>,
+    kept: bool,
+}
+
+impl<T> Drop for Late<T> {
+    fn drop(&mut self) {
+        // Closed once the work is over. Ending a process waits for it, so not here.
+        if !self.kept && !self.answer.is_closed() {
+            let calls = self.calls.clone();
+            std::thread::spawn(move || calls.end());
+        }
+    }
 }
 
 impl<T> Late<T> {
@@ -91,12 +135,24 @@ impl Relay {
             })
             .ok();
         });
-        Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), page: None, leaving: None, stuck: None }
+        Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), open: None, page: None, leaving: None, stuck: None }
     }
 
     fn enter(&mut self, me: Me, cx: &mut Context<Self>) {
+        let local = me.ask(|api| api.threads());
         self.end(Some(me));
         (self.note, self.page, self.stuck) = (None, None, None);
+        // What this machine holds shows at once, and all there is without a connection.
+        cx.spawn(async move |this, cx| {
+            if let Some(Ok(index)) = local.get().await {
+                this.update(cx, |r, cx| {
+                    r.seen.get_or_insert(Refreshed { orgs: vec![], index, waiting: vec![], readable: vec![] });
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
         self.refresh(cx);
     }
 
@@ -119,10 +175,12 @@ impl Relay {
         cx.notify();
     }
 
-    /// The account before `next` is over, and so is all it still waits for.
+    /// The account before `next` is over, and so is all it still reads.
     fn end(&mut self, next: Option<Me>) {
         if let Some(old) = std::mem::replace(&mut self.me, next) {
-            old.here.store(false, Ordering::Relaxed);
+            let calls = old.open.lock().unwrap().take();
+            // Ending a process waits for it.
+            std::thread::spawn(move || calls.iter().flatten().filter_map(Weak::upgrade).for_each(|c| c.end()));
         }
     }
 
@@ -144,7 +202,8 @@ impl Relay {
         let Some(me) = self.me.clone() else { return };
         self.rounds = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Some(seen) = me.ask(|api| api.refresh(None)).get().await else { return };
+                let open = this.read_with(cx, |r, cx| Some(r.open.as_ref()?.upgrade()?.read(cx).log.clone())).ok().flatten();
+                let Some(seen) = me.ask(move |api| api.refresh(open.as_deref())).get().await else { return };
                 let on = this.update(cx, |r, cx| r.took(seen, cx));
                 if !matches!(on, Ok(true)) {
                     return;
@@ -153,6 +212,51 @@ impl Relay {
             }
         }));
         cx.notify();
+    }
+
+    /// The open thread's own word on its row, newer than the last round's.
+    fn now(&mut self, log: &str, row: Option<ThreadRow>, cx: &mut Context<Self>) {
+        if let (Some(seen), Some(row)) = (&mut self.seen, row) {
+            if row.verified && !row.frozen {
+                seen.waiting.retain(|w| w != log);
+            }
+            match seen.index.threads.iter_mut().find(|t| t.log == log) {
+                Some(old) => *old = row,
+                None => seen.index.threads.push(row),
+            }
+            cx.notify();
+        }
+    }
+
+    /// The team threads to list. One the person left stays out, until the relay lets them read it again.
+    pub fn threads(&self, archived: &[String]) -> Vec<TeamRow> {
+        let (Some(seen), Some(me)) = (&self.seen, &self.me) else { return vec![] };
+        let known = |log: &String| seen.index.threads.iter().any(|t| t.log == *log);
+        let mut rows: Vec<_> = seen
+            .index
+            .threads
+            .iter()
+            .filter(|t| seen.readable.contains(&t.log) || !archived.contains(&kept_as(&me.info, &t.log)))
+            .map(|t| TeamRow {
+                log: t.log.clone(),
+                state: if t.quarantined {
+                    Some("quarantined")
+                } else if t.locked {
+                    Some("locked")
+                } else if seen.waiting.contains(&t.log) {
+                    Some("not in yet")
+                } else if t.frozen {
+                    Some("frozen")
+                } else {
+                    None
+                },
+                unread: t.unread,
+            })
+            .collect();
+        let new = seen.waiting.iter().filter(|log| !known(log));
+        rows.extend(new.map(|log| TeamRow { log: log.clone(), state: Some("not in yet"), unread: 0 }));
+        rows.sort_by(|a, b| a.log.cmp(&b.log));
+        rows
     }
 
     /// False once the session is over.
@@ -197,6 +301,13 @@ pub(crate) enum Page {
     /// A project's workflows: not the relay's, and there with nobody signed in.
     Factory(Entity<crate::factory::setup::Setup>),
     Org(Entity<OrgPage>),
+    Share(Entity<Share>),
+    Team(Entity<Team>),
+}
+
+/// The name a team thread's marks are kept under on this machine.
+fn kept_as(me: &AccountInfo, log: &str) -> String {
+    format!("relay/{}/{}/{log}", me.origin, me.account)
 }
 
 impl Page {
@@ -206,6 +317,8 @@ impl Page {
             Self::Account(v) => v.clone().into_any_element(),
             Self::Factory(v) => v.clone().into_any_element(),
             Self::Org(v) => v.clone().into_any_element(),
+            Self::Share(v) => v.clone().into_any_element(),
+            Self::Team(v) => v.clone().into_any_element(),
         }
     }
 
@@ -215,6 +328,8 @@ impl Page {
             Self::Account(_) => "Account".into(),
             Self::Org(_) => "Organization".into(),
             Self::Factory(v) => v.read(cx).title(),
+            Self::Share(_) => "New team thread".into(),
+            Self::Team(v) => v.read(cx).title().into(),
         }
     }
 }
@@ -228,11 +343,16 @@ impl Page {
             Self::Account(p) => p.read(cx).settled(cx),
             Self::Factory(_) => true,
             Self::Org(p) => p.read(cx).settled(cx),
+            Self::Share(p) => p.read(cx).settled(cx),
+            Self::Team(p) => p.read(cx).settled(cx),
         }
     }
 }
 
-/// A round picture with someone's initial.
+/// The frame's faces.
+const FACES: [u32; 4] = [0x5e6ad2, 0xc2557a, 0x3f8f7a, 0xb0713a];
+
+/// A round picture with someone's initial, the same colour everywhere.
 pub(crate) fn initial(name: &str, size: f32) -> Div {
     // The first is the person's own, as in their threads.
     let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
@@ -243,7 +363,7 @@ pub(crate) fn initial(name: &str, size: f32) -> Div {
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(rgb(0x5e6ad2))
+        .bg(rgb(FACES[name.bytes().map(usize::from).sum::<usize>() % FACES.len()]))
         .text_color(rgb(0xffffff))
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -321,7 +441,7 @@ impl Shell {
     /// The organizations this device may act in, over the sidebar. Nothing without one.
     pub(crate) fn org_row(&self, row: Div, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
         let t = cx.global::<Theme>();
-        let orgs: Vec<_> = self.relay.as_ref()?.read(cx).orgs().iter().filter(|o| o.approved).map(|o| o.org.clone()).collect();
+        let orgs: Vec<_> = self.relay.as_ref()?.read(cx).orgs().iter().filter(|o| o.approved).map(|o| o.org.to_string()).collect();
         let open = match &self.page {
             Some(Page::Org(page)) => Some(page.read(cx).org.clone()),
             _ => None,
@@ -350,12 +470,148 @@ impl Shell {
         )
     }
 
+    pub(crate) fn open_team(&mut self, log: String, cx: &mut Context<Self>) {
+        let Some(relay) = self.relay.clone() else { return };
+        let Some(me) = relay.read(cx).me.clone() else { return };
+        if matches!(&self.page, Some(Page::Team(v)) if v.read(cx).log == log) {
+            return;
+        }
+        let mark = kept_as(&me.info, &log);
+        let page = cx.new(|cx| Team::new(relay.clone(), me, log, cx));
+        cx.subscribe(&page, move |shell, _, _: &team::Left, cx| {
+            // Its posts stay on this machine; the row goes.
+            let kept = mallee::kept::set("archived", &mark, true);
+            shell.marks = crate::sidebar::Marks::read();
+            if let Err(e) = kept {
+                eprintln!("mallee: {e}");
+            }
+            shell.page = None;
+            relay.update(cx, |r, cx| r.refresh(cx));
+            cx.notify();
+        })
+        .detach();
+        if let Some(relay) = &self.relay {
+            relay.update(cx, |r, _| r.open = Some(page.downgrade()));
+        }
+        self.show_page(Page::Team(page), cx);
+    }
+
+    pub(crate) fn leave_team(&mut self, log: String, cx: &mut Context<Self>) {
+        self.open_team(log, cx);
+        if let Some(Page::Team(page)) = &self.page {
+            page.update(cx, |v, cx| v.leave(cx));
+        }
+    }
+
+    /// The title bar's Share: who is in the team thread on screen, else a new one, after whatever that still needs.
+    fn share(&mut self, cx: &mut Context<Self>) {
+        if let Some(Page::Team(page)) = &self.page {
+            return page.update(cx, |v, cx| v.toggle_people(cx));
+        }
+        let Some(relay) = self.relay.clone() else { return };
+        let me = relay.read(cx).me.clone().filter(|_| relay.read(cx).orgs().iter().any(|o| o.approved));
+        let Some(me) = me else { return self.open_account(cx) };
+        let title = self.thread().map(|t| self.marks.name(t).to_owned()).unwrap_or_default();
+        let page = cx.new(|cx| Share::new(&relay, me, &title, cx));
+        cx.subscribe(&page, |shell, _, share::Started(log), cx| shell.open_team(log.clone(), cx)).detach();
+        self.show_page(Page::Share(page), cx);
+    }
+
+    pub(crate) fn share_button(&self, bar: Div, cx: &Context<Self>) -> Div {
+        let t = cx.global::<Theme>();
+        let (hover, focus) = (t.hov, t.tint_s);
+        let team = match &self.page {
+            Some(Page::Team(v)) => Some(v.read(cx).faces()),
+            // Nothing to share on the sign-in, account and organization pages.
+            Some(_) => return div(),
+            None => None,
+        };
+        let signed_in = self.relay.as_ref().is_some_and(|r| r.read(cx).me.is_some());
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .children(team.map(|names| {
+                let label = format!("Here now: {}", names.join(", "));
+                div()
+                    .id("faces")
+                    .debug_selector(|| "faces".into())
+                    .role(Role::Label)
+                    .aria_label(label)
+                    .flex()
+                    .children(names.iter().take(5).enumerate().map(|(i, n)| initial(n, 20.).when(i > 0, |d| d.ml(px(-4.)))))
+            }))
+            .child(
+                bar.id("share")
+                    .role(Role::Button)
+                    .aria_label(if signed_in { "Share" } else { "Share with your team, after signing in" })
+                    .focusable()
+                    .tab_stop(true)
+                    .h(px(26.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .focus_visible(move |s| s.bg(focus))
+                    .on_click(cx.listener(|shell, _, _, cx| shell.share(cx))),
+            )
+    }
+
+    /// Team threads over the projects, each with ◇. Nothing without one.
+    pub(crate) fn team_rows(&self, heading: impl Fn(&'static str) -> Div, row: impl Fn() -> Div, cx: &Context<Self>) -> Option<Div> {
+        let t = cx.global::<Theme>();
+        let relay = self.relay.as_ref()?.read(cx);
+        let rows = relay.threads(&self.marks.archived);
+        if rows.is_empty() {
+            return None;
+        }
+        let several = relay.orgs().iter().filter(|o| o.approved).count() > 1;
+        let open = match &self.page {
+            Some(Page::Team(v)) => Some(v.read(cx).log.clone()),
+            _ => None,
+        };
+        let hover = t.hov;
+        Some(div().flex_none().child(heading("Team")).children(rows.into_iter().map(|r| {
+            let selected = open.as_ref() == Some(&r.log);
+            let (org, name) = r.log.split_once('/').unwrap_or(("", &r.log));
+            let (org, name) = (org.to_owned(), name.to_owned());
+            let unread = r.unread > 0 && !selected;
+            let label = format!("{name}, team thread{}{}", r.state.map_or(String::new(), |s| format!(", {s}")), if unread { ", unread" } else { "" });
+            let (go, menu) = (r.log.clone(), r.log.clone());
+            row()
+                .id(format!("team-{}", r.log))
+                .debug_selector(|| format!("team-{}", r.log))
+                .role(Role::Button)
+                .aria_label(label)
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .when(selected, |d| d.bg(t.sel))
+                .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                .child(div().w(px(14.)).flex_none().text_center().text_color(t.tint).child("◇"))
+                .child(div().min_w_0().flex_1().truncate().when(unread, |d| d.font_weight(FontWeight::SEMIBOLD)).child(name))
+                .map(|d| match r.state {
+                    Some(state) => d.child(div().flex_none().text_size(px(12.)).text_color(t.wait).child(state)),
+                    None if unread => d.child(div().flex_none().text_size(px(12.)).text_color(t.t2).child(r.unread.to_string())),
+                    None => d.when(several, |d| d.child(div().flex_none().text_size(px(12.)).text_color(t.t3).child(org))),
+                })
+                .on_click(cx.listener(move |shell, _, _, cx| shell.open_team(go.clone(), cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |shell, e: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        shell.open_team_menu(menu.clone(), e.position, window, cx);
+                    }),
+                )
+        })))
+    }
+
     pub(crate) fn account_row(&self, row: Div, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let t = cx.global::<Theme>();
         let me = self.relay.as_ref().and_then(|r| r.read(cx).me.as_ref());
         let hover = t.hov;
         let open = !self.in_notes && matches!(self.page, Some(Page::Account(_) | Page::SignIn(_) | Page::Org(_)));
-        let name = me.map_or("Sign in…", |m| &m.info.name).to_owned();
+        let name = me.map_or("Sign in…", |m| &*m.info.name).to_owned();
         row.id("account-row")
             .debug_selector(|| "account-row".into())
             .role(Role::Button)

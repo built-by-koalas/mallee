@@ -83,10 +83,7 @@ impl NewThread {
             && let Some(line) = self.factory.branch.clone()
             && let Some(branch) = self.tree.take()
         {
-            line.update(cx, |l, cx| {
-                l.set(&branch);
-                cx.notify();
-            });
+            line.update(cx, |l, cx| l.set(&branch, cx));
         }
     }
 
@@ -117,7 +114,7 @@ impl NewThread {
                 // Its own notice reads the run again.
                 self.factory.suggested.clone_from(&name);
                 return line.update(cx, |l, cx| {
-                    l.set(&name);
+                    l.set(&name, cx);
                     cx.notify();
                 });
             }
