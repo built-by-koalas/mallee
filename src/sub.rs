@@ -1142,7 +1142,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !machine.is_empty() && matches!(agent.as_str(), "claude" | "codex" | "pi") { let _ = up(&p); }
     // it asks before it takes anything (a folder to trust): the task waits for the answer. A question
     // can come a moment after a screen that looked settled (codex's), so it is looked for a while,
-    // and again once the task is typed (taken by the question, the task is held for after it)
+    // and again once the task is typed: the question may have taken it, or be about it, so it is not given again
     let asks_now = |wait_ms: u64| -> Result<Option<Asks>, String> {
         let began = Instant::now();
         loop {
@@ -1175,8 +1175,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     crate::trace("sub told");
     if let Some(a) = asks_now(1500 * late)? {
-        keep(&pane, &task)?;
-        return Ok(held(a));
+        return Ok(format!("{} {} started, and may have its task already, look there before you give it again: mallee sub read {}\nIt asks:\n{}\n", p.name, agent, p.name, said_asks(&p.name, &p, &a, None)));
     }
     let there = if machine.is_empty() { String::new() } else { format!(" on {machine}") };
     let at = if branch.is_empty() { String::new() } else { format!(" in {cwd}{there} (branch {branch}; mallee sub stop takes it away if the sub leaves nothing in it)") };

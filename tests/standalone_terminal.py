@@ -197,6 +197,27 @@ def failed_sub(root):
     print("PASS  failed starts, headless and typed")
 
 
+def asked_at_once(root):
+    """A codex that asks the moment it is told may have its task: it is said so, and not kept to be told twice."""
+    home, repo, _, _ = prepare(root)
+    agent = home / "bin/codex"
+    agent.write_text(r'''#!/bin/sh
+echo "$TMUX_PANE" > "$HOME/pane"
+echo "? for shortcuts"
+read line; echo "$line" >> "$HOME/told"
+printf '\033[2J\033[H  Question 1/1 (1 unanswered)\n  Do you want to keep the old API?\n\n  › 1. Yes (Recommended)  Nothing breaks.\n    2. No                 Less to keep.\n\n  tab to add notes | enter to submit answer\n'
+while read line; do echo "$line" >> "$HOME/told"; done
+''')
+    agent.chmod(0o700)
+    env = environment(home)
+    said = subprocess.run([BIN, "sub", "start", "codex", "Trim the API"], cwd=repo, env=env, capture_output=True, text=True, timeout=20)
+    assert said.returncode == 0 and "may have its task already" in said.stdout and "keep the old API?" in said.stdout, said
+    kept = subprocess.check_output(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "display", "-pt", (home / "pane").read_text().strip(),
+                                    "#{@mallee_pending}"], env=env, text=True).strip()
+    assert (kept, (home / "told").read_text()) == ("", "Trim the API\n"), kept
+    print("PASS  a task that may have arrived is not given again by itself")
+
+
 def gone_folder(root):
     """+ New tab in a checkout that is gone: tmux opens the menu, and would open the agent, in the home folder."""
     home, repo, _, agent = prepare(root)
@@ -586,5 +607,5 @@ def run_exercise():
 
 if __name__ == "__main__":
     ends_cleanly()
-    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, gone_folder)), run_exercise]):
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, gone_folder)), run_exercise]):
         sys.exit(1)
