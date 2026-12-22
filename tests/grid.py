@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BIN = str(Path(sys.argv[1]).resolve())
 SIZES = [(160, 48), (100, 30), (96, 30), (80, 24)]
-SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review"]
+SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review", "thread-ask", "thread-subs", "thread-compare", "thread-stop"]
 SIDEBAR = 32            # its columns are 0 to 31, the rule after it at 32
 MARGIN = 2              # clear columns at each side of the main area
 RULE = 1                # the row of the rule under the tabs
@@ -177,6 +177,16 @@ def check(shot: Shot) -> None:
         shot.main(left, cols)
         end = next(y for y in range(shot.rows) if "╯" in shot.words(y))
         shot.want(end == shot.rows - 3, "the question not one blank row over its keys", end)
+    elif name.startswith("thread-"):
+        end = rules[-1] if rules else cols
+        shot.main(left, end)
+        rows = [bool(shot.words(y, left, end).strip()) for y in range(shot.rows)]
+        if name in ("thread-subs", "thread-subs-up", "thread-subs-folded", "thread-compare", "thread-stopped"): shot.foot(left, end)
+        else:
+            shot.want(rows[-1] and not rows[-2] and shot.first(shot.rows - 1, left, end) == left + MARGIN, "the keys not at the margin, one blank row over them", shot.rows - 1)
+        # one blank row between blocks; more only where the thread leaves the room over the message box empty
+        runs = [m.span() for m in re.finditer("0{2,}", "".join("1" if r else "0" for r in rows[RULE + 2:]))]
+        shot.want(len(runs) <= 1, f"two blank rows in the thread, over rows {[RULE + 2 + b for _, b in runs]}", RULE + 2)
     elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
     else: shot.main(left, rules[-1]); shot.foot(left, rules[-1])     # the agents beside the thread
 

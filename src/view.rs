@@ -5967,8 +5967,8 @@ fn overlays(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item])
 }
 
 #[cfg(test)]
-mod tests {
-    fn content() -> super::Content<'static> {
+pub(crate) mod tests {
+    pub(crate) fn content() -> super::Content<'static> {
         static THREAD: std::sync::LazyLock<crate::tui::Thread> = std::sync::LazyLock::new(Default::default);
         super::Content { chat: false, thread: &THREAD, copy: "Y" }
     }

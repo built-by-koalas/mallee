@@ -409,4 +409,44 @@ mod tests {
         let all: Vec<_> = subs.iter().map(|s| (s, Now::Quiet("at rest"))).collect();
         assert_eq!(summary(&all, true, 80).width(), summary(&all, false, 80).width());
     }
+
+    #[test]
+    fn two_replies_stand_in_boxes_of_one_width_from_edge_to_edge() {
+        crate::plan_comments::alone("subs::tests::two_replies_stand_in_boxes_of_one_width_from_edge_to_edge", || {
+            let (app, _tx) = crate::plan_comments::app();
+            let sub = |name: &str, agent: &str| Sub { name: name.into(), agent: agent.into(), key: name.into(), compared: true, ..Default::default() };
+            let (a, b) = (sub("save-claude", "claude"), sub("save-codex", "codex"));
+            let long = "A reply of many words that has to wrap in its own box, 東京 in it, and ends with a list.\n\n- one\n- two";
+            let all = [(&a, Now::Replied(long.into())), (&b, Now::Replied("Short.".into()))];
+            for width in [90, 91, 96, 123] {
+                let (mut out, mut keys) = (Vec::new(), Vec::new());
+                compare(&app, view::tests::content(), &all, width, &mut Page { out: &mut out, keys: &mut keys });
+                let top = out.iter().position(|l| text(l).starts_with('╭')).unwrap();
+                let end = out.iter().position(|l| text(l).starts_with('╰')).unwrap();
+                assert!(end > top + 3);
+                // where the bars of a row stand, in columns
+                let bars = |l: &Line| { let s = text(l); s.char_indices().filter(|(_, c)| "╭╮│╰╯".contains(*c)).map(|(i, _)| Span::raw(&s[..i]).width()).collect::<Vec<_>>() };
+                let half = (width - 2) / 2;
+                for l in &out[top..=end] {
+                    assert_eq!((l.width(), bars(l)), (width, vec![0, half - 1, width - half, width - 1]), "{width}: {}", text(l));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_click_for_the_question_before_answers_nothing() {
+        crate::plan_comments::alone("subs::tests::a_click_for_the_question_before_answers_nothing", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = |text: &str| sub::Question { asks: crate::types::Asks { prompt: Some("seen".into()), text: text.into(), options: vec!["Yes".into(), "No".into()], ..Default::default() }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            app.sidebar.panes = vec![pane.clone()];
+            // its state is news already, the row clicked is the one drawn before it
+            app.session.tabs = vec![sub::Tab { question: Some(question("Delete the new log?")), ..tab.unwrap() }];
+            app.open_row(&format!("send|{}|{}|1", pane.id, question("Delete the old log?").key()));
+            assert_eq!(app.session.note, CHANGED);
+            assert!(app.sending_choice.is_empty());
+        });
+    }
 }

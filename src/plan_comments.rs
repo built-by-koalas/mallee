@@ -24,7 +24,7 @@ pub(super) fn alone(name: &str, test: impl FnOnce()) {
 }
 
 /// codex with a plan of two lines waiting, and the sender its news comes by.
-fn app() -> (App, mpsc::Sender<Msg>) {
+pub(super) fn app() -> (App, mpsc::Sender<Msg>) {
     let (tx, rx) = mpsc::channel();
     let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: "codex".into(), ..Default::default() }));
     let root = std::env::current_dir().unwrap();
