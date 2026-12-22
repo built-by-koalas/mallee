@@ -7075,6 +7075,8 @@ fn run() -> Result<(), String> {
     }
     if all.first().is_some_and(|a| a == "connect") {
         if all.get(1).is_some_and(|a| a == "--koala") {
+            // the phone's key runs this and nothing else, whatever is asked over it
+            if all.iter().any(|a| a == "--phone") { mallee::serve::enter_asked()?; }
             return mallee::serve::run_with_project(&all[2..], Some(enter_koala()?));
         }
         if all.len() > 2 { return Err("mallee connect [<dir> | --koala [--new | --sessions]]".into()); }

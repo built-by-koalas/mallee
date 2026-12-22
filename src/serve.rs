@@ -175,7 +175,8 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     });
     let out = Output::new(std::fs::File::from(stdout), &s, Duration::from_secs(45));
     let home = project.as_ref().filter(|_| sessions).map(|dir| Home::new(dir.clone()));
-    let hello = project.as_ref().map(|_| if let Some(home) = &home { with_home(sessions_greeting(), &home.host) }
+    let key = only_mallee(args.iter().any(|a| a == "--phone"), std::env::var_os("SSH_ORIGINAL_COMMAND").is_some());
+    let hello = project.as_ref().map(|_| if let Some(home) = &home { with_home(sessions_greeting(key), &home.host) }
         else { greeting(machines, crate::alone::projects(&crate::config_file("projects"))) });
     let inbox = project.map(|dir| {
         let tx = s.tx.clone();
@@ -214,8 +215,42 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     }
 }
 
-fn sessions_greeting() -> Value {
-    json!({"connect": crate::alone::CONNECT, "koala": 1, "sessions": true})
+/// What the phone asks sshd to run, up to its folder in base64 (`command` in `ios/Mallee/Machine.swift`; a test on
+/// each side holds the text). The folder is under the home in the first, as given in the second.
+const ASKED: [&str; 2] = [
+    r#"exec sh -c 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; dir=$(printf %s "$1" | base64 -d) || exit 1; cd -- "$HOME$dir" || exit 1; exec mallee connect --koala --sessions' mallee "#,
+    r#"exec sh -c 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; dir=$(printf %s "$1" | base64 -d) || exit 1; cd -- "$dir" || exit 1; exec mallee connect --koala --sessions' mallee "#,
+];
+
+/// The folder in what a phone asked for, or nothing when it is any other command.
+fn asked_folder(asked: &str, home: &str) -> Option<std::path::PathBuf> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (under, dir) = ASKED.iter().enumerate().find_map(|(i, start)| Some((i == 0, asked.strip_prefix(start)?)))?;
+    let dir = String::from_utf8(STANDARD.decode(dir).ok()?).ok()?;
+    if dir.contains(char::is_control) || under && (home.is_empty() || !dir.starts_with('/')) { return None; }
+    Some(if under { format!("{home}{dir}") } else { dir }.into())
+}
+
+/// `--phone`, in the line of the phone's key (`command="… mallee connect --koala --sessions --phone"`): sshd runs that
+/// whatever is asked, and hands over what was asked as text. It is never run. Only the folder is read from it, and
+/// anything but the phone's own request is refused.
+pub fn enter_asked() -> Result<(), String> {
+    let asked = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+    let dir = asked_folder(&asked, &std::env::var("HOME").unwrap_or_default()).ok_or("This key can only run mallee.")?;
+    // the phone knows a missing folder by `cd:`
+    std::env::set_current_dir(dir).map_err(|e| format!("cd: {e}"))
+}
+
+/// Whether the key the phone came with can run only mallee. Not known where some other line or wrapper chose the
+/// command.
+fn only_mallee(phone: bool, wrapped: bool) -> Option<bool> {
+    if phone { Some(true) } else if wrapped { None } else { Some(false) }
+}
+
+fn sessions_greeting(only_mallee: Option<bool>) -> Value {
+    let mut hello = json!({"connect": crate::alone::CONNECT, "koala": 1, "sessions": true});
+    if let Some(only) = only_mallee { hello["only_mallee"] = json!(only); }
+    hello
 }
 
 /// A phone that sees `home` may send `watch`, and gets the list of every thread instead of koala's alone.
@@ -726,7 +761,7 @@ mod tests {
             ticked: vec![true, false], tabs: vec![("Build".into(), false)], ..Default::default() });
         s.state.live.writing = "Checking".into();
         let mut out = Vec::new();
-        say(&mut out, &sessions_greeting()).unwrap();
+        say(&mut out, &sessions_greeting(None)).unwrap();
         say(&mut out, &opened(&s)).unwrap();
         Said::default().tell(&s, &mut out).unwrap();
         let agent = agents::AgentInfo { name: s.agent.clone(), installed: true, efforts: vec!["medium".into()],
@@ -750,7 +785,7 @@ mod tests {
     fn phone_v2_fixture() {
         let mut home = crate::home::sample();
         let mut out = Vec::new();
-        say(&mut out, &with_home(sessions_greeting(), &home.host)).unwrap();
+        say(&mut out, &with_home(sessions_greeting(None), &home.host)).unwrap();
         say(&mut out, &Answer { id: json!(2), result: true }).unwrap();
         say(&mut out, &home.changed().unwrap()).unwrap();
         assert!(home.changed().is_none());
