@@ -549,6 +549,7 @@ pub(crate) fn state(s: &Session) -> Value {
         }
         shown
     });
+    let asks = asks.filter(|shown| !s.answered_just_now(&shown["request"]));
     let mut value = json!({
         "event": "state", "agent": s.agent, "model": s.model, "effort": s.effort, "pane": s.pane(), "mode": s.mode,
         "conv": s.conv.as_ref().map_or(String::new(), |c| c.id.clone()),

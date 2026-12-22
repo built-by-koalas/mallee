@@ -95,6 +95,11 @@ pub(crate) fn permission(pane: &str) -> Option<String> {
     None
 }
 
+/// Whether the agent itself says which question `a` is, by its hook or the call in its transcript, not only its screen.
+pub(crate) fn named(pane: &str, agent: &str, a: &Asks) -> bool {
+    permission(pane).is_some() || appearance(pane, agent, a).is_some_and(|now| now.called)
+}
+
 /// The hook survives cursor redraws. Without one, only the next expected redraw can advance the counter.
 #[derive(Debug, PartialEq)]
 struct Appearance {
@@ -299,6 +304,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
         let previous = std::cell::Cell::new(a.selected);
+        let hooked = permission(pane).is_some();
         return mallee_driver::asks::answer(n, || mux.capture(pane), |keys| {
             // Line-oriented pickers echo the chosen number on its own input line.
             if keys == ["Enter"] && a.numbered
@@ -306,6 +312,8 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                 && echo == n.to_string() && parse(pane, agent, body).is_some_and(|q| same_content(&q, expected)) {
                 return prompt.keys(keys, true);
             }
+            // the number was enough: its hook says it goes on, its box is drawn a moment longer
+            if keys == ["Enter"] && hooked && permission(pane).is_none() { return Ok(()); }
             let live = current()?;
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
             if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" {

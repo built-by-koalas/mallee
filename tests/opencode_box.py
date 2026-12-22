@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""opencode's own box, made up: a long paste is drawn folded, and only Enter sends what is in it.
+opencode_box.py <file>: what is sent, a JSON string a line. For the tests of every way words are sent."""
+import json, os, sys, textwrap, tty
+
+out = open(sys.argv[1], "a", buffering=1)
+tty.setraw(0)
+rows, box, folds = [], "", []
+
+
+def lines(words):
+    """As wide as its box."""
+    return [row for line in words.split("\n") for row in textwrap.wrap(line, 84) or [""]]
+
+
+def draw():
+    shown = box
+    for words, label in folds: shown = shown.replace(words, label)
+    typed = "".join(f"  ┃  {line}\r\n" for line in lines(shown))
+    os.write(1, ("\033[2J\033[H" + "".join(rows[-24:]) + f"{typed}  ┃\r\n  ┃  Build · Kimi K3.1 Pro OpenCode Go\r\n  ╹{'▀' * 90}\r\n  ~/src/garden:main").encode())
+
+
+def said(words):
+    print(json.dumps(words), file=out)
+    rows.extend(["  ┃\r\n", *(f"  ┃  {line}\r\n" for line in lines(words)), "  ┃\r\n\r\n", *(f"     {line}\r\n" for line in lines("Reply to " + words)), "\r\n", "     Build · Kimi K3.1 Pro · 3.0s · 40 tok/s\r\n\r\n"])
+
+
+def main(sent=lambda words: None):
+    """`sent` is told each message too."""
+    global box
+    os.write(1, b"\033[?2004h")
+    draw()
+    typed = b""
+    while piece := os.read(0, 65536):
+        typed += piece
+        while typed:
+            if b"\033[200~".startswith(typed[:6]) and len(typed) < 6: break
+            if typed.startswith(b"\033[200~"):
+                if b"\033[201~" not in typed: break
+                pasted, typed = typed[6:].split(b"\033[201~", 1)
+                words = pasted.decode().replace("\r\n", "\n").replace("\r", "\n")
+                count = words.strip().count("\n") + 1
+                if count >= 3 or len(words.strip()) > 150:
+                    folds.append((words.strip(), f"[Pasted ~{count} lines]"))
+                    words = words.strip()
+                box += words
+            elif typed[:1] == b"\r":
+                typed = typed[1:]
+                if box.strip():
+                    sent(box)
+                    said(box)
+                box = ""
+                folds.clear()
+            else:
+                n = next((i for i, c in enumerate(typed) if c in (13, 27)), len(typed)) or 1
+                try: words = typed[:n].decode()
+                except UnicodeDecodeError: break
+                box, typed = box + words, typed[n:]
+        draw()
+
+
+if __name__ == "__main__": main()

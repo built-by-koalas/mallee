@@ -71,6 +71,7 @@ A first line with `"home":1` can also list every thread, not only koalas. `host`
 - Known limit: an agent whose hooks report no session (opencode, and pi or codex without mallee’s hook) is matched to its conversation by its screen. While it works and your last message has scrolled off, `say` with `steer` is refused. It is accepted again once the reply is complete.
 - `state.asks` of an open thread says who asks (`asked_by`, `machine`, `cwd`) and its `kind`, `permission` or `question`. A permission has `command`, the text it would run, and `whole`: true only when all of it is known from the agent’s transcript or its own request, not just from its screen. `once` and `deny` are the one-based options that allow only this run and refuse it. They are missing when mallee does not know the agent’s words for sure. Do not offer to approve when `whole` is false or `request` is missing.
 - An `answer` in an open thread goes only to the question it echoes. If that changed, closed or was asked again, the answer is `"code":"changed"` and nothing is sent.
+- An answered question is not told again while its box goes from the agent’s screen. One still there after three seconds is, as its key did not arrive.
 - `"transcript":false` in `state` means the agent runs on another machine from a pane here. Its conversation is there: open it on `machine`. Its state, questions and input work as usual.
 - Add `"changes":true` to the `params` of `watch` to be sent the whole list once and then only what changed: new and different rows in `threads`, IDs no longer listed in `gone`.
 

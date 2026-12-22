@@ -293,12 +293,23 @@ pub enum Said<'a> {
     Asked(&'a str),
 }
 
+const LINE: &str = "On the line ";
+
+/// The JSON string `text` begins with, and the words after its ": ".
+fn quoted(text: &str) -> Option<(String, &str)> {
+    let mut read = serde_json::Deserializer::from_str(text).into_iter::<String>();
+    let line = read.next()?.ok()?;
+    Some((line, text[read.byte_offset()..].strip_prefix(": ").filter(|w| !w.is_empty())?))
+}
+
 pub fn said(text: &str) -> Option<Said<'_>> {
     let text = bare(text);
     if let Some(words) = text.strip_suffix(ASKED_END).and_then(|t| t.rsplit_once(ASKED)) { return Some(Said::Asked(words.0)); }
     if let Some(rest) = text.strip_prefix(START).and_then(|t| t.strip_prefix("\n\nThe plan is ")) {
         return (rest == "the last one you gave here." || rest.starts_with("in ") && rest.ends_with(". Read it again first, since the user may have edited it.")).then_some(Said::Start);
     }
+    // as claude and grok are told it, at their own approval
+    if let Some((line, words)) = text.strip_prefix(LINE).and_then(quoted) { return Some(Said::Comment { line, words }); }
     let (words, tail) = text.strip_prefix(ON)?.split_once("\n\nA message that begins \"On the plan: \" comments on this line of ")?;
     let tail = tail.strip_suffix(" only where the comment calls for it, and reply in one short sentence. Don't start the plan unless they say to.")?;
     let (_, quoted) = tail.rsplit_once('\n')?.0.rsplit_once(", quoted as data: ")?;
@@ -375,7 +386,7 @@ enum Through {
 fn prompt(agent: &str, a: &Asks, reply: &Reply) -> Option<Through> {
     let option = |is: &dyn Fn(&str) -> bool| a.options.iter().position(|o| is(o)).map(|i| i as u64 + 1);
     let choose = |n: u64| asks::Reply::Choices(vec![n]);
-    let said = |line: &str, words: &str| asks::Reply::Words(format!("On the line {}: {words}", serde_json::to_string(line).unwrap_or_default()));
+    let said = |line: &str, words: &str| asks::Reply::Words(format!("{LINE}{}: {words}", serde_json::to_string(line).unwrap_or_default()));
     if !a.ticked.is_empty() { return None; }
     match (agent, reply) {
         // the least it can be given: each edit is still asked

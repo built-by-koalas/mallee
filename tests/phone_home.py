@@ -13,7 +13,7 @@ import tui_terminal
 
 binary = tui_terminal.BIN
 AGENT = r'''#!/usr/bin/env python3
-import json, os, re, select, subprocess, sys, termios, tty
+import json, os, re, select, subprocess, sys, termios, time, tty
 from pathlib import Path
 home, pane, cwd = Path.home(), os.environ["TMUX_PANE"], os.getcwd()
 cid = sys.argv[sys.argv.index("--resume")+1] if "--resume" in sys.argv else "chat-" + home.name + "-" + pane[1:]
@@ -156,6 +156,10 @@ while words := todo.pop() if todo else sys.stdin.readline():
         key = os.read(0, 1)
         with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(key)
         termios.tcsetattr(0, termios.TCSANOW, previous)
+        # its hook says it goes on before its box is gone
+        if what == "again":
+            tag("state", "busy")
+            time.sleep(1.6)
         if what != "clip": write("user", [dict(type="tool_result", tool_use_id="t2", is_error=key == b"4", content="ok")])
         if key == b"4":
             write("user", [dict(type="text", text="[Request interrupted by user for tool use]")])
@@ -241,13 +245,20 @@ def keep(id, words, at):
     info = dict(id=id, title="", location=dict(directory=os.getcwd()), time=dict(created=at, updated=at + 9, busy=at, idle=at + 9))
     messages = [dict(type="user", text=words, time=dict(created=at)), dict(type="assistant", time=dict(created=at), content=[dict(type="text", text="Reply to " + words)])]
     (data / (id + ".json")).write_text(json.dumps(dict(info=info, messages=messages)))
-    (data / "opencode.db").write_text(id)
-print("❯ ", flush=True)
-while words := sys.stdin.readline().strip():
+    # it grows, as a database's log does: two writes in one second are told apart by that
+    with (data / "opencode.db").open("a") as db: print(id, file=db)
+def sent(words):
     now = int(time.time() * 1000)
     keep("ses_old" + pane, words, now - 3600000)
     keep("ses_new" + pane, words, now)
     with (home / ("chat-" + home.name + "-" + pane + ".input")).open("a") as log: print(words, file=log)
+if (home / "opencode-boxed").exists():
+    sys.path.insert(0, str(home / "bin"))
+    sys.argv[1:] = [str(home / f"opencode-{pane}.sent")]
+    import opencode_box
+    opencode_box.main(sent)
+print("❯ ", flush=True)
+while words := sys.stdin.readline().strip(): sent(words)
 '''
 
 
@@ -339,6 +350,7 @@ def prepare(root):
             (h / "bin" / name).chmod(0o700)
         (h / "bin/agy").write_text(AGY)
         (h / "bin/opencode").write_text(OPENCODE)
+        shutil.copy(Path(__file__).with_name("opencode_box.py"), h / "bin")
         (h / ".local/bin/mallee").symlink_to(binary)
     old = root / "old"
     old.mkdir()
@@ -375,7 +387,7 @@ def agent(home, cwd, *said, resume=None, program="claude", **tags):
     for key, value in dict(started="1", space=session, agent=program, **tags).items(): mux(home, "set", "-p", "-t", pane, "@mallee_" + key, value)
     mux(home, "set", "-t", session, "@mallee", "1")
     mux(home, "set", "-p", "-t", pane, "@mallee", "1")
-    wait_for(lambda: "❯" in mux(home, "capture-pane", "-pt", pane), "the agent did not start")
+    wait_for(lambda: any(ready in mux(home, "capture-pane", "-pt", pane) for ready in ("❯", "┃  Build")), "the agent did not start")
     for words in said:
         mux(home, "send-keys", "-t", pane, words, "Enter")
         wait_for(lambda: words in (home / f"chat-{home.name}-{pane[1:]}.input").read_text() if (home / f"chat-{home.name}-{pane[1:]}.input").exists() else False, words)
@@ -532,7 +544,12 @@ def thread_part(home, repo, box, phone, panes):
     second = phone.state(lambda r: r.get("asks") and r["asks"].get("request") not in (None, first["request"]))["asks"]
     assert phone.ask("answer", question=second, n=[1], **here).get("result") is True, phone.events[-1]
     keys += b"1"
+    at = len(phone.events)
+    phone.turn("Reply to ask again")
+    wait_for(lambda: "? for shortcuts" in mux(home, "capture-pane", "-pt", asker) and mux(home, "display", "-pt", asker, "#{@mallee_state}").strip() == "done", "it did not come to rest")
+    phone.home(lambda h: next(t for t in h["threads"] if t["thread"] == shop["thread"])["state"] == "idle")
     settled(keys)
+    assert not [r for r in phone.events[at:] if r.get("event") == "state" and r["asks"]], "the answered question came once more"
     # refused, then told what to do instead: once. A real question under that old mark gets no key
     asks = asked("edit")
     assert phone.ask("answer", question=asks, n=[4], **here).get("result") is True, phone.events[-1]
@@ -680,6 +697,48 @@ def hookless_part(home, repo, phone, lead):
     print("PASS  agy's box stays one question through its redraws, and the same command asked again is another; opencode's thread is found without a hook")
 
 
+def paste_part(home, repo, phone):
+    """Several lines to opencode, which draws them folded: from a phone, `mallee sub ask` and the terminal app's session."""
+    (home / "opencode-boxed").touch()
+    now = str(int(time.time()))
+    lead = agent(home, repo, "Lead the plums")
+    pane = agent(home, str(repo) + ".cart", "Pick the red plums", program="opencode", parent=lead, name="plums", task="Pick the red plums", since=now)
+    said = lambda pane: [json.loads(l) for l in (home / f"opencode-{pane[1:]}.sent").read_text().splitlines()]
+    thread = "opencode:ses_new" + pane[1:]
+    phone.home(lambda h: any(t["thread"] == thread and t["live"] for t in h["threads"]))
+    assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+    target = phone.state(lambda r: r.get("thread") == thread and r["target"] and r["target"]["conv"])["target"]
+    words = ["Which plums?\n\nThe red ones\nor the blue?", "One long line, " * 20 + "end", "Two\nlines", "From the lead:\n1. wash\n2. dry\n3. eat"]
+    for n, text in enumerate(words[:3], 2):
+        assert "through" in phone.ask("say", thread=thread, target=target, text=text, steer=True).get("result", {}), phone.events[-1]
+        wait_for(lambda: len(said(pane)) == n, "it was not sent")
+        phone.turn("Reply to " + text)
+    env = dict(tui_terminal.environment(home), TMUX=f"{home}/private.sock,1,0", TMUX_PANE=lead)
+    out = subprocess.run([binary, "sub", "ask", "plums", words[3]], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out
+    wait_for(lambda: len(said(pane)) == 5, "sub ask did not send it")
+    assert said(pane) == ["Pick the red plums", *words], said(pane)
+    # words already in the box: nothing is entered, whoever sends
+    mux(home, "send-keys", "-t", pane, "-l", "mine")
+    out = subprocess.run([binary, "sub", "ask", "plums", words[0]], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 5, out
+    # the terminal app's session, which its composer sends by
+    own = home / "own-plot"
+    shutil.copytree(repo, own)
+    pane = agent(home, own, "Dig here", program="opencode", since=now)
+    with subprocess.Popen([binary, "serve"], cwd=own, env=tui_terminal.environment(home), text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as tab:
+        try:
+            opened = json.loads(tab.stdout.readline())
+            assert opened["event"] == "opened", opened
+            time.sleep(2)
+            print(json.dumps(dict(id=1, method="say", params=dict(text=words[0]))), file=tab.stdin, flush=True)
+            wait_for(lambda: said(pane) == ["Dig here", words[0]], "the terminal's session did not send it")
+        finally:
+            tab.kill()
+    (home / "opencode-boxed").unlink()
+    print("PASS  several lines reach opencode once, as they are, from a phone, sub ask and the terminal's session; never beside a draft")
+
+
 def plan_part(home, repo, phone):
     def planner(words):
         pane = agent(home, repo, words)
@@ -741,6 +800,7 @@ def exercise(root):
     thread_part(home, repo, box, phone, panes)
     plan_part(home, repo, phone)
     hookless_part(home, repo, phone, panes["lead"])
+    paste_part(home, repo, phone)
     phone.close()
 
 

@@ -294,6 +294,11 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                         ctx.result(id, failed);
                     }
                     ctx.output(id, out.trim_end(), &at);
+                    // what the person said at its plan instead of a yes stands in that result alone
+                    if let Some((_, said)) = out.split_once("To tell you how to proceed, the user said:\n").filter(|(_, s)| failed && !s.trim().is_empty())
+                        && ctx.calls.get(id).is_some_and(|&i| ctx.turns[i].name == "ExitPlanMode") {
+                        ctx.push(Turn { kind: "asked".into(), at: at.clone(), text: said.trim().into(), ..Default::default() });
+                    }
                     // what the person chose, of the questions asked (AskUserQuestion's result says)
                     let r = &e["toolUseResult"];
                     // an edit's own hunks, line numbers and all
@@ -738,6 +743,22 @@ mod tests {
         line(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true,
             "content":"The user doesn't want to proceed with this tool use. The tool use was rejected."}]}}), &mut ctx);
         assert_eq!(ctx.turns[0].status, "rejected");
+    }
+
+    #[test]
+    fn what_was_said_at_its_plan_is_a_message() {
+        let refused = |name: &str, said: &str| {
+            let mut ctx = Ctx::default();
+            line(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"p","name":name,"input":{"plan":"# Beds"}}]}}), &mut ctx);
+            line(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p","is_error":true,
+                "content":format!("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).{said}")}]}}), &mut ctx);
+            ctx.turns.iter().map(|t| (t.kind.clone(), t.status.clone(), if t.kind == "asked" { t.text.clone() } else { String::new() })).collect::<Vec<_>>()
+        };
+        let row = |kind: &str, status: &str, text: &str| (kind.to_string(), status.to_string(), text.to_string());
+        let words = " To tell you how to proceed, the user said:\nWhich tap?\nThe north one?";
+        assert_eq!(refused("ExitPlanMode", words), [row("tool", "rejected", ""), row("asked", "", "Which tap?\nThe north one?")]);
+        assert_eq!(refused("ExitPlanMode", " STOP what you are doing and wait for the user to tell you how to proceed."), [row("tool", "rejected", "")]);
+        assert_eq!(refused("Bash", words).len(), 1);
     }
 
     #[test]

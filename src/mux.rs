@@ -507,7 +507,9 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
         return under().say(pane, agent, text);
     }
     tmux::check_draft(pane, agent)?;
-    mallee_mux::tmux::say_checked(pane, agent, text, || {
+    // a terminal that takes whole lines echoes them, and has no editor to look in
+    let lines = !matches!(tmux::line_input(pane), Ok(false));
+    let ready = || {
         let panes = all_panes();
         let p = owner.current(&panes)?;
         let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane])?;
@@ -517,6 +519,17 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
             return Err("The agent is no longer at a chat prompt. Check Terminal.".into());
         }
         Ok(())
+    };
+    mallee_mux::tmux::say_checked(pane, agent, text, |typed| {
+        ready()?;
+        let Some(typed) = typed.filter(|_| !lines) else { return Ok(()) };
+        // a slow agent draws the words late: Enter before that would be part of them
+        for _ in 0..20 {
+            if tmux::pasted(agent, &tmux::screen(pane, agent), typed) != Some(false) { return ready(); }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            ready()?;
+        }
+        Err("The prompt changed after paste.".into())
     })
 }
 

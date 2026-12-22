@@ -1217,6 +1217,9 @@ pub struct Session {
     /// a part read since from before)
     /// the version of the plan Start was sent for, until it fails
     plan_starting: Option<(u64, String)>,
+    /// what a phone answered last, whether its agent named it (asks::named), and when: its box can be read once more
+    /// as it goes
+    pub(crate) answered: Option<(types::Asks, bool, Instant)>,
     /// the next message asks pi for a plan (it has no plan mode)
     pub plan_next: bool,
     /// the message on its way took plan_next: given back if it does not arrive
@@ -1500,6 +1503,7 @@ impl Session {
         target.check_input()?;
         let pane = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or("The agent exited. Nothing was sent.")?;
         let approval = self.state.asks.as_ref().is_some_and(|a| crate::plan::approval(&self.agent, a));
+        let asked = self.state.asks.clone().map(|a| { let named = asks::named(&target.pane, &self.agent, &a); (a, named, Instant::now()) });
         let start = *reply == crate::plan::Reply::Start;
         let mut typed = false;
         crate::plan::deliver(&pane, plan, reply, |words| {
@@ -1509,6 +1513,7 @@ impl Session {
             // several comments in a row reach it while it works on the first
             self.phone_prompt(words, !start)
         })?;
+        if approval { self.answered = asked; }
         if !typed { self.record_send("", None, true); }
         if start { self.plan_starting = Some(plan.key()); }
         Ok(())
@@ -1600,7 +1605,9 @@ impl Session {
                 && !asks::may_ask(&self.agent, screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
-        if (self.busy && !steer) || self.stopping.is_some() || self.state.asks.is_some() || self.state.sign_in || self.first.is_some() {
+        // the question just answered can still be what was last read: the screen looked at now says whether it is there
+        let asks = self.state.asks.is_some() && !self.answered_just_now(&serde_json::Value::Null);
+        if (self.busy && !steer) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
             return Err(CHECK.into());
         }
         let read = || tmux::screen(&target.pane, &self.agent);
@@ -1684,12 +1691,23 @@ impl Session {
             asks::Reply::Choices(ns) if a.ticked.is_empty() => ns.first().copied(),
             _ => None,
         };
+        let named = !stream && asks::named(&target.pane, &self.agent, a);
         match sub::answer_shown(&pane, &shown, a.ticked.clone(), reply) {
             Err(e) if e == sub::CHANGED => return Ok(false),
             said => said?,
         }
+        self.answered = Some((types::Asks { prompt: Some(request.to_owned()), ..a.clone() }, named, Instant::now()));
         self.record_send("", choice, true);
         Ok(true)
+    }
+
+    /// Whether what is asked is what was just answered, drawn a moment longer: the same words with no `request`, with
+    /// the one answered, or no longer named by its agent. Asked anew it has a request of its own. One that stays, its
+    /// key lost, is told again after these seconds.
+    pub(crate) fn answered_just_now(&self, request: &serde_json::Value) -> bool {
+        let (Some((was, named, at)), Some(now)) = (&self.answered, &self.state.asks) else { return false };
+        at.elapsed() < Duration::from_secs(3) && asks::same_content(was, now)
+            && request.as_str().is_none_or(|r| was.prompt.as_deref() == Some(r) || (*named && !asks::named(&self.pane(), &self.agent, now)))
     }
 
     pub fn question_tab(&self, i: usize) -> Result<(), String> {
@@ -1809,6 +1827,7 @@ impl Session {
             before_revision: 0,
             live: BTreeMap::new(),
             plan_starting: None,
+            answered: None,
             plan_next: false,
             plan_asked: false,
             plan_read: Default::default(),
