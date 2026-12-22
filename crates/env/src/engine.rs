@@ -399,8 +399,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mallee-env-compose-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("engine");
-        std::fs::write(&fake, "#!/bin/sh\necho \"$MALLEE_WORKTREE $*\"\n").unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // written by another process: a test forking beside this one would hold our open file, and Linux
+        // refuses to run a file that is open for writing ("Text file busy")
+        let wrote = std::process::Command::new("sh").arg("-c")
+            .arg(r#"printf '%s\n' '#!/bin/sh' 'echo "$MALLEE_WORKTREE $*"' > "$0" && chmod 755 "$0""#).arg(&fake).status().unwrap();
+        assert!(wrote.success());
         let here = Engine { binary: fake.to_string_lossy().into(), at: crate::at::At::default() };
         assert_eq!(here.compose("/src/shop.b", "mallee-b", "/src/shop.b/compose.yaml", &["stop"]).unwrap(), "/src/shop.b compose -p mallee-b -f /src/shop.b/compose.yaml stop");
         // on a machine, through its prefix: the variable goes with the command

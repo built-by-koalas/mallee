@@ -220,3 +220,22 @@ fn a_queued_comment_is_not_picked_again_by_another_messages_failure() {
         assert_eq!((app.input.text.as_str(), app.plan_pick()), ("", None));
     });
 }
+
+#[test]
+fn a_mallee_with_something_on_its_way_does_not_end() {
+    alone("a_mallee_with_something_on_its_way_does_not_end", || {
+        let ends = |with: fn(&mut App)| { let (mut app, _tx) = app(); with(&mut app); app.can_end() };
+        assert!(ends(|_| {}));
+        assert!(!ends(|a| a.question.sending = true), "an answer");
+        assert!(!ends(|a| { a.sending_choice.insert("shop".into()); }), "an answer from the Inbox");
+        assert!(!ends(|a| a.queued.push(super::Queued { target: "shop".into(), words: "hi".into(), telling: super::Telling::Look })), "a message queued for another worktree");
+        assert!(!ends(|a| a.later = Some(Box::new(|_: &mut App| {}))), "what comes after this frame");
+        assert!(!ends(|a| a.new_wt.busy = true), "a worktree being made");
+        assert!(!ends(|a| a.auto.push("shop".into())), "answers given for you");
+        assert!(!ends(|a| {
+            a.input.set("hi");
+            assert!(a.can_end(), "a draft is kept");
+            a.outgoing = Some((a.draft.take().unwrap(), std::mem::take(&mut a.input)));
+        }), "a message");
+    });
+}

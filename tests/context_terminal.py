@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from tui_terminal import BIN, Terminal, environment
+from tui_terminal import BIN, Terminal, end_servers, ends_cleanly, environment
 
 
 def check(root):
@@ -155,11 +155,11 @@ exec sleep 60
     print("PASS  removal, exact remote open, machine identity guard and disconnect")
 
 
+ends_cleanly()
 with tempfile.TemporaryDirectory(dir="/tmp") as temp:
     base = Path(temp).resolve()
     try:
         check(base)
     finally:
-        for sock in [base / "mux", *base.glob("*/private.sock")]:
-            subprocess.run(["tmux", "-S", str(sock), "kill-server"], capture_output=True)
+        end_servers(base)
         time.sleep(.4)

@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from tui_terminal import environment, isolated, prepare
+from tui_terminal import ends_cleanly, environment, isolated, prepare
 
 
 def run(root):
@@ -20,4 +20,5 @@ def run(root):
                    timeout=120, check=True)
 
 
+ends_cleanly()
 isolated(run)
