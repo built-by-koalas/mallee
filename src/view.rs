@@ -2421,7 +2421,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
             "tell the main agent what to do".to_string()
         } else if app.koala_welcome() {
             " What should koala work on?".to_string()
-        } else if app.session.home() {
+        } else if app.session.home() && !app.session.disconnected() {
             format!("What should {} work on?", app.session.agent)
         } else if app.session.working() {
             format!("{} · {}", app.keys.hint("enter", "steers"), app.keys.hint("alt-enter", "queues"))
@@ -2490,7 +2490,7 @@ fn draft(app: &App, w: u16) -> Draft {
     let mode = vim_mode(app);
     let label = mode.map_or_else(|| format!(" {} ", app.keys.button("Send", "enter")), |m| format!(" {m} "));
     let len = Span::raw(&label).width() as u16;
-    let send = (draft_visible(app) && w >= len + 16 && (mode.is_some() || !app.session.disconnected() && !app.session.unconfirmed())).then_some(label);
+    let send = (draft_visible(app) && w >= len + 16 && (mode.is_some() || !app.session.unconfirmed())).then_some(label);
     let w = if send.is_some() { w - len - 2 } else { w };
     if app.koala_welcome() || !draft_visible(app) || app.input.text.is_empty() {
         return Draft { lines: Vec::new(), cursor: (0, 0), width: w, send };

@@ -366,7 +366,35 @@ def queued(root: Path):
     print("PASS  queued messages wait again after quitting and after a kill, and each goes once")
 
 
-CHECKS = [steered, esc, shell, inbox, unsent, queued]
+def ended(root: Path):
+    g = Garden(root)
+    # Dead at rest, then in a turn with a message waiting.
+    g.signal_agent(signal.SIGKILL)
+    g.t.expect("goes on")
+    screen = g.t.expect("Message claude")
+    assert "Send" in screen, screen
+    g.say("water the beans")
+    g.t.expect("Done: water the beans")
+    g.works("work on the beds")
+    g.say("then the corn", key="M-Enter")
+    g.t.expect("waits")
+    g.signal_agent(signal.SIGKILL)
+    g.t.expect("goes on")
+    g.say("go on please")
+    g.t.expect("Done: then the corn", absent="waits")
+    # Nothing typed: what waits goes.
+    g.works("work on the fence")
+    g.say("then the gate", key="M-Enter")
+    g.t.expect("waits")
+    g.signal_agent(signal.SIGKILL)
+    g.t.expect("sends · alt ↑")
+    g.t.keys("Enter")
+    g.t.expect("Done: then the gate", absent="waits")
+    g.tells("Plant the peas", "water the beans", "work on the beds", "go on please", "then the corn", "work on the fence", "then the gate")
+    print("PASS  a message to an agent that ended takes the conversation up again, what waited after it, each once")
+
+
+CHECKS = [steered, esc, shell, inbox, unsent, queued, ended]
 
 if __name__ == "__main__":
     for check in CHECKS:

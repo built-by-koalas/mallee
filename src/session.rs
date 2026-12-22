@@ -1391,8 +1391,13 @@ impl Session {
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
         if self.disconnected() && self.starting.is_none() {
-            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, "Agent exited · Reconnect or /resume".into()));
-            return;
+            // its conversation taken up again, these words said to it once it runs
+            if let Some(c) = self.conv.clone() { self.take_up(head(c, &[]), false); }
+            if self.home() && self.starting.is_none() {
+                let why = if self.conv.is_some() { std::mem::take(&mut self.note) } else { "Agent exited · Reconnect or /resume".into() };
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, why));
+                return;
+            }
         }
         if let Some(h) = self.hand_next.take() {
             return self.hand_now(h, text);
@@ -1907,11 +1912,8 @@ impl Session {
                 }
                 // it is not at work: it is gone; what it last said is why
                 if self.stopped.is_none() || self.busy {
-                    self.note = if last.is_empty() {
-                        format!("{} exited · /resume to reconnect", self.agent)
-                    } else {
-                        format!("{} ended: {last}", self.agent)
-                    };
+                    self.note = format!("{} ended · your next message goes on", self.agent);
+                    if !last.is_empty() { self.note += &format!(" · {last}"); }
                 }
                 // A prompt waiting for trust or sign-in belonged only to the old pane.
                 self.first = None;
@@ -3191,7 +3193,7 @@ mod tests {
         s.first_after = Some(Instant::now());
         s.take(Msg::Ended(s.target().epoch, String::new()));
         assert!(s.pending.is_none() && s.first.is_none() && s.first_after.is_none());
-        assert!(s.note.contains("/resume"));
+        assert!(s.note.contains("goes on"));
     }
 
     #[test]
