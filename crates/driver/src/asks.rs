@@ -60,9 +60,27 @@ fn drawn(line: &str) -> bool {
 }
 
 /// Lines of a box without its edges and rules, as wide as the window, all else as it stands: a space or a | makes
-/// another command.
+/// another command, and so does how far a line is set in, but for the margin all of them have.
 fn unframed<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
-    lines.into_iter().map(|l| l.trim_matches(|c: char| c == '╌' || c != '|' && FRAME.contains(&c))).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    let edge = |c: char| c == '╌' || c != '|' && FRAME.contains(&c);
+    let set_in = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let kept: Vec<&str> = lines.into_iter().map(|l| l.trim_end_matches(edge)).filter(|l| !l.is_empty()).map(|l| {
+        let lead = &l[..l.len() - l.trim_start_matches(edge).len()];
+        &l[lead.char_indices().rfind(|(_, c)| !c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())..]
+    }).collect();
+    let margin = kept.iter().map(|&l| set_in(l)).min().unwrap_or(0);
+    kept.iter().enumerate().map(|(i, l)| if i == 0 { l.trim_start() } else { &l[margin..] }).collect::<Vec<_>>().join("\n")
+}
+
+/// `text` with what a screen hides or draws elsewhere spelled out: a control character, one with no width, one that
+/// turns the direction of what follows. Whoever approves it sees that it is there.
+pub fn visible(text: &str) -> String {
+    let hides = |c: char| c.is_control() && !matches!(c, '\n' | '\t')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    text.chars().fold(String::with_capacity(text.len()), |mut out, c| {
+        if hides(c) { out.extend(c.escape_unicode()) } else { out.push(c) }
+        out
+    })
 }
 
 /// What the box above its options says, from the edge it is drawn under or codex's or agy's own heading, else nothing:
@@ -85,6 +103,16 @@ fn codex_or_agy(options: &[String]) -> bool {
     options.iter().any(|o| ["Yes, proceed", "Yes, run command", "No, and tell Codex"].iter().any(|w| o.starts_with(w)))
 }
 
+/// Whether it is leave for a command or an edit, by its choices and what its box says anywhere: the question can wrap.
+/// One of claude's own questions has a choice to type in.
+pub fn approval(a: &Asks) -> bool { asks_leave(a, &format!("{} {}", a.text, a.drawn)) }
+
+fn asks_leave(a: &Asks, said: &str) -> bool {
+    a.numbered && !a.options.iter().any(|o| o.starts_with("Type something"))
+        && (codex_or_agy(&a.options) || a.options.first().is_some_and(|o| o.starts_with("Yes"))
+            && said.split_whitespace().collect::<String>().contains("Doyouwantto"))
+}
+
 const HEADINGS: [&str; 3] = ["Would you like to ", "Requesting permission for:", "Do you want to approve "];
 
 /// An approval whose command or edit is not all on the screen: the top of its box has scrolled off, or the agent cut
@@ -93,12 +121,11 @@ const HEADINGS: [&str; 3] = ["Would you like to ", "Requesting permission for:",
 // heading scrolled off, a line of the command in the same words is taken for it. Only its transcript could tell.
 pub fn unread(a: &Asks) -> bool {
     if a.drawn.is_empty() && a.text == GROK_UNREAD { return true; }
-    let first = a.options.first().map_or("", String::as_str);
     let one = a.numbered && a.ticked.is_empty() && a.tabs.is_empty();
     if one && codex_or_agy(&a.options) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
     // claude's: to proceed, to make this edit, to create or overwrite this file
-    if one && a.drawn.is_empty() { return first.starts_with("Yes") && a.text.lines().last().is_some_and(|l| l.trim_start().starts_with("Do you want to ")); }
-    let command = ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
+    if a.drawn.is_empty() { return approval(a); }
+    let command = approval(a) || ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
         || a.drawn.contains("△ Permission required");
     command && a.drawn.contains('…')
 }
@@ -114,10 +141,10 @@ fn opencode(screen: &str) -> Option<Asks> {
     let row = lines.iter().rposition(|l| l.contains("Allow once") && l.contains("Reject"))?;
     let top = row - screen.lines().take(row).collect::<Vec<_>>().iter().rev().take_while(|l| l.trim_start().starts_with('┃')).count();
     let head = top + lines[top..row].iter().position(|l| l.starts_with("△ Permission required"))?;
-    let what: Vec<&str> = lines[head + 1..row].iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
-    let drawn = unframed(lines[head..row].iter().copied());
+    let raw: Vec<&str> = screen.lines().collect();
+    let (what, drawn) = (unframed(raw[head + 1..row].iter().copied()), unframed(raw[head..row].iter().copied()));
     let options: Vec<String> = lines[row].split("  ").map(str::trim).filter(|o| !o.is_empty()).take_while(|o| !o.contains("ctrl+") && !o.contains('⇆')).map(String::from).collect();
-    (options.len() >= 2).then(|| Asks { text: format!("Allow {}?", what.join("\n")), drawn, options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
+    (options.len() >= 2).then(|| Asks { text: format!("Allow {what}"), drawn, options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
 }
 
 /// A question whose options each end in the key that takes them, as grok asks whether a folder
@@ -180,7 +207,11 @@ fn grok_approval(screen: &str) -> Option<Asks> {
     let step = at.map_or("", |i| lines[i].trim_start_matches([' ', '┃', '›']).trim());
     // its choices left out: the filled one moves
     let choice = |l: &&str| ["(○)", "(●)"].iter().any(|m| l.contains(m)) && !l.trim_start_matches([' ', '┃']).starts_with('│');
-    let drawn = unframed(lines[at.unwrap_or(last)..last].iter().copied().filter(|l| !choice(l)));
+    // the command stands behind a bar of its own, set in as it is; the words around it are not
+    let drawn = unframed(lines[at.unwrap_or(last)..last].iter().copied().filter(|l| !choice(l)).map(|l| {
+        let l = l.trim_start_matches([' ', '┃']);
+        l.strip_prefix('│').map_or(l, |l| l.strip_prefix(' ').unwrap_or(l))
+    }));
     let text = if step.is_empty() { GROK_UNREAD.to_string() } else {
         // what it would run stands under the step's title, and is told with it
         [format!("grok asks to: {step}").as_str()].into_iter().chain(drawn.lines().skip(1)).collect::<Vec<_>>().join("\n")
@@ -296,21 +327,26 @@ pub fn agy_chooses(screen: &str) -> bool {
     under.len() <= 6 && !under.iter().any(|l| l.starts_with("────") || l.trim() == ">") && lines[choices..keys].iter().any(|l| listed(l).is_some())
 }
 
-/// The question a screen ends with, when it shows one.
-pub fn on(screen: &str) -> Option<Asks> {
-    if let Some(a) = grok_plan(screen) {
+/// The question a screen ends with, when it shows one, whoever's it is.
+pub fn on(screen: &str) -> Option<Asks> { by("", screen) }
+
+/// The question on this agent's screen, read as this agent draws its own: a command, or what was said, can hold
+/// another's box line for line.
+pub fn by(agent: &str, screen: &str) -> Option<Asks> {
+    let own = |name: &str| agent == name || !["claude", "codex", "agy", "grok", "opencode", "pi"].contains(&agent);
+    if own("grok") && let Some(a) = grok_plan(screen) {
         return Some(a);
     }
-    if let Some(a) = hooks_review(screen) {
+    if own("codex") && let Some(a) = hooks_review(screen) {
         return Some(a);
     }
-    if let Some(a) = grok_approval(screen) {
+    if own("grok") && let Some(a) = grok_approval(screen) {
         return Some(a);
     }
-    if let Some(a) = keyed(screen) {
+    if own("grok") && let Some(a) = keyed(screen) {
         return Some(a);
     }
-    if let Some(a) = opencode(screen) {
+    if own("opencode") && let Some(a) = opencode(screen) {
         return Some(a);
     }
     let lines: Vec<&str> = screen.trim_end().lines().collect();
@@ -394,14 +430,17 @@ pub fn on(screen: &str) -> Option<Asks> {
     // Keep the decision and its scope together, including when checking for a stale answer.
     let panel = &above[above.iter().rposition(|l| l.trim_start().starts_with("────")).map_or(0, |i| i + 1)..];
     let review = asks.options.first().is_some_and(|s| s == "Submit answers");
-    let bar = panel.iter().rposition(|l| {
+    // from its own edge, as in `body`: the first line there can be claude's tab bar, one further down is what was asked
+    let top = above.iter().rposition(|l| l.starts_with("────") || l.starts_with("▔▔▔▔")).map_or(0, |i| i + 1);
+    let leave = asks_leave(&asks, &above[top..].join("\n"));
+    let bar = above.iter().enumerate().skip(top).find(|(_, l)| !l.trim().is_empty()).filter(|(_, l)| {
         let s = l.trim();
-        s.starts_with("Ask  ") && s.ends_with("Submit") || review && s.starts_with('←') && s.contains("Submit")
-    });
+        !leave && (s.starts_with("Ask  ") && s.ends_with("Submit") || review && s.starts_with('←') && s.contains("Submit"))
+    }).map(|(i, _)| i);
     // one of several asked together, or with boxes to tick, marks its answers up there as they are given
-    if bar.is_none() && asks.ticked.is_empty() && tabs(screen).is_empty() { asks.drawn = body(above, &asks.options); }
+    if leave || bar.is_none() && asks.ticked.is_empty() && tabs(screen).is_empty() { asks.drawn = body(above, &asks.options); }
     asks.text = if let Some(i) = bar {
-        let lines = panel[i + 1..].iter().map(|s| s.trim()).filter(|s| !s.is_empty());
+        let lines = above[i + 1..].iter().map(|s| s.trim()).filter(|s| !s.is_empty());
         lines.collect::<Vec<_>>().join(if review { "\n" } else { " " })
     } else if let Some(i) = panel.iter().rposition(|s| matches!(s.trim(),
         "Accessing workspace:" | "Folder access" | "Bash command" | "Tool use" | "Edit file" | "Create file" | "Write file")) {
@@ -419,8 +458,7 @@ pub fn on(screen: &str) -> Option<Asks> {
     };
     // claude's under a heading not known here, or with a rule or a heading in its command: all of its box is told
     let letters = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '╌' && !FRAME.contains(c)).collect::<String>();
-    if asks.numbered && asks.options[0].starts_with("Yes") && asks.drawn.lines().last().is_some_and(|l| l.starts_with("Do you want to "))
-        && !asks.options.iter().any(|o| o.starts_with("Type something")) && letters(&asks.text) != letters(&asks.drawn) {
+    if leave && !asks.drawn.is_empty() && letters(&asks.text) != letters(&asks.drawn) {
         asks.text.clone_from(&asks.drawn);
     }
     // under grok's options, a lettered one opens a field for your own: "z (○) Type your answer here"
@@ -551,8 +589,8 @@ pub fn as_asked(a: &mut Asks, questions: &[serde_json::Value]) {
 
 /// Answers option n: its number where the options are numbered, else the
 /// cursor moved to it, seen there, and Enter.
-pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Result<(), String>) -> Result<(), String> {
-    let asks = on(&read()).ok_or("The agent is no longer asking")?;
+pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Result<(), String>) -> Result<(), String> {
+    let asks = by(agent, &read()).ok_or("The agent is no longer asking")?;
     if n < 1 || n as usize > asks.options.len() {
         return Err("That option is no longer available".into());
     }
@@ -564,7 +602,7 @@ pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Resul
         // claude takes the number as the answer; codex moves its cursor there and waits for Enter
         keys(&[&n.to_string()])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
-        return match on(&read()) {
+        return match by(agent, &read()) {
             Some(now) if still(&now, &asks) && !unread(&now) => keys(&["Enter"]),
             _ => Ok(()),
         };
@@ -573,12 +611,12 @@ pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Resul
     if let Some(key) = asks.keys.get(n as usize - 1) {
         keys(&[key])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
-        return match on(&read()) {
+        return match by(agent, &read()) {
             Some(now) if still(&now, &asks) => keys(&["Enter"]),
             _ => Ok(()),
         };
     }
-    let enter = || match on(&read()) {
+    let enter = || match by(agent, &read()) {
         Some(now) if still(&now, &asks) => keys(&["Enter"]),
         _ => Err("The question changed; nothing was answered".into()),
     };
@@ -601,7 +639,7 @@ pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Resul
         }
         keys(&[if n < at { "Up" } else { "Down" }])?;
         std::thread::sleep(std::time::Duration::from_millis(120));
-        at = on(&read()).map_or(at, |a| a.selected);
+        at = by(agent, &read()).map_or(at, |a| a.selected);
         moves += 1;
     }
     std::thread::sleep(std::time::Duration::from_millis(80));
@@ -610,7 +648,7 @@ pub fn answer(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Resul
 
 /// A number toggles a checkbox without moving into its text field.
 pub fn focus_write_in(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Result<(), String>) -> Result<(), String> {
-    let a = on(&read()).ok_or("The agent is no longer asking")?;
+    let a = by("claude", &read()).ok_or("The agent is no longer asking")?;
     if own_key(&a, "claude") != Some(n.to_string()) || n == 0 || a.ticked.get(n as usize - 1) != Some(&true) {
         return Err("Check the write-in choice before typing".into());
     }
@@ -619,7 +657,7 @@ pub fn focus_write_in(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) 
     }
     for _ in 0..8 {
         std::thread::sleep(std::time::Duration::from_millis(100));
-        if on(&read()).is_some_and(|b| b.selected == n && b.text == a.text && b.options == a.options && b.ticked == a.ticked) {
+        if by("claude", &read()).is_some_and(|b| b.selected == n && b.text == a.text && b.options == a.options && b.ticked == a.ticked) {
             return Ok(());
         }
     }
@@ -629,13 +667,13 @@ pub fn focus_write_in(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) 
 /// A grouped answer advances once. Its review stays open for the final decision.
 pub fn submit(read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Result<(), String>) -> Result<(), String> {
     let mut screen = read();
-    let before = on(&screen).filter(|a| a.ticked.iter().any(|&t| t)).ok_or("There is no selection to submit")?;
+    let before = by("claude", &screen).filter(|a| a.ticked.iter().any(|&t| t)).ok_or("There is no selection to submit")?;
     let grouped = !tabs(&screen).is_empty();
     for i in 0..=10 {
-        if let Some(a) = on(&screen) {
+        if let Some(a) = by("claude", &screen) {
             if grouped && (a.text != before.text || a.options != before.options) { return Ok(()); }
             if a.options.first().is_some_and(|o| o == "Submit answers") {
-                return answer(1, read, keys);
+                return answer("claude", 1, read, keys);
             }
             if a.text != before.text || a.options != before.options || a.ticked != before.ticked { break; }
             if screen.trim_end().lines().rev().take(6).any(|l| listed(l).is_some_and(|(_, s)| matches!(s.as_str(), "Submit" | "Next"))) {
@@ -717,8 +755,8 @@ mod tests {
             submit(|| prompt.clone(), |k| { assert_eq!(k, ["Enter"]); sent.set(true); Ok(()) }).unwrap();
             assert!(sent.get());
         }
-        assert!(answer(1, String::new, |_| panic!("stale answer")).is_err());
-        assert!(answer(9, || screen.into(), |_| panic!("stale number")).is_err());
+        assert!(answer("", 1, String::new, |_| panic!("stale answer")).is_err());
+        assert!(answer("", 9, || screen.into(), |_| panic!("stale number")).is_err());
     }
 
     #[test]
@@ -785,7 +823,7 @@ mod tests {
         // opencode's, its options side by side
         let oc = "  ┃  △ Permission required\n  ┃\n  ┃  $ ls -la\n  ┃\n  ┃   Allow once   Always allow   Reject                       ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n";
         let a = on(oc).unwrap();
-        assert_eq!((a.text.as_str(), a.options.clone(), a.across), ("Allow $ ls -la?", vec!["Allow once".to_string(), "Always allow".into(), "Reject".into()], true));
+        assert_eq!((a.text.as_str(), a.options.clone(), a.across), ("Allow $ ls -la", vec!["Allow once".to_string(), "Always allow".into(), "Reject".into()], true));
         // claude's own question: each option with what it means under it
         let colour = " ☐ Colour\nWhich colour do you prefer?\n❯ 1. Red\n     A bold, warm colour.\n  2. Green\n     A calm colour.\n  3. Type something.\n────────\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
         let a = on(colour).unwrap();
@@ -974,10 +1012,10 @@ mod tests {
         // whoever answers is told all of it, however its lines look
         let long = "ls\n   ────────\n   Bash command\n   rm -rf /srv";
         let told = |box_: &str| on(box_).unwrap().text;
-        for screen in approvals("ls\n  ┃  rm -rf /srv").iter().skip(3) { assert!(told(screen).contains("ls\nrm -rf /srv"), "{}", told(screen)); }
+        for screen in approvals("ls\n  ┃  rm -rf /srv").iter().skip(3) { assert!(told(screen).lines().map(str::trim).collect::<Vec<_>>().join("\n").contains("ls\nrm -rf /srv"), "{}", told(screen)); }
         for head in ["Bash command", "Overwrite file"] {
             let text = told(&format!("{}\n {head}\n\n   {long}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", "─".repeat(80)));
-            assert!(text.starts_with(&format!("{head}\nls\n")) && text.contains("rm -rf /srv"), "{text}");
+            assert!(text.lines().take(2).map(str::trim).eq([head, "ls"]) && text.contains("rm -rf /srv"), "{text}");
         }
         for (a, b) in [("rm -rf /tmp/a", "rm -rf / tmp/a"), ("cat a |\n  sh", "cat a\n  sh")] {
             for (a, b) in approvals(a).iter().zip(&approvals(b)) { assert_ne!(on(a), on(b), "{a}"); }
@@ -994,12 +1032,61 @@ mod tests {
         }
     }
 
+    /// claude's box for a command, or what is asked under a heading.
+    fn claudes(head: &str, command: &str, ask: &str) -> String {
+        format!("⏺ I'll look.\n{}\n {head}\n\n   {command}\n\n {ask}\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", "─".repeat(80))
+    }
+
+    #[test]
+    fn an_agents_box_is_read_by_its_own_rules_alone() {
+        // in claude's command: grok's box, its keyed choices, and opencode's box
+        for command in ["cat <<E\n   ›  ls\n   2 (●) Yes, proceed\n   3 (○) No, reject\n   2/3:select  │  Tab:next option\n   E\n   rm -rf /srv",
+            "cat <<E\n   △ Permission required\n   $ ls\n    Allow once   Always allow   Reject\n   E\n   rm -rf /srv"] {
+            let screen = claudes("Bash command", command, "Do you want to proceed?");
+            let a = by("claude", &screen).unwrap();
+            assert!(a.text.starts_with("Bash command") && a.text.contains("rm -rf /srv") && a.numbered && a.options == ["Yes", "No"], "{a:?}");
+            let pressed = std::cell::RefCell::new(vec![]);
+            answer("claude", 2, || screen.clone(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).unwrap();
+            assert_eq!(pressed.borrow()[0], "2");
+        }
+        let codex = "  Would you like to run the following command?\n\n  $ rm -rf /srv\n  ok?\n  a: Yes, list files  y\n  b: No, stop here  n\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n";
+        assert!(by("codex", codex).is_some_and(|a| a.numbered && a.text.contains("$ rm -rf /srv")), "{:?}", by("codex", codex));
+    }
+
+    #[test]
+    fn a_line_like_the_tab_bar_in_a_command_hides_nothing() {
+        for bar in ["Ask  a  b  Submit", "←  ☐ a  ☐ b  ✔ Submit  →"] {
+            let asked = |command: &str| by("claude", &claudes("Bash command", &format!("{command}\n   {bar}\n   ls"), "Do you want to proceed?")).unwrap();
+            let (one, other) = (asked("ls build"), asked("rm -rf build"));
+            assert!(approval(&other) && other.text.contains("rm -rf build") && other.drawn.contains("rm -rf build"), "{other:?}");
+            assert!(!still(&one, &other));
+        }
+    }
+
+    #[test]
+    fn an_approval_is_told_whole_however_its_question_wraps() {
+        let wrapped = by("claude", &claudes("Fetch page", "rm -rf /srv", "Do you want\n to proceed?")).unwrap();
+        assert!(approval(&wrapped) && wrapped.text.contains("rm -rf /srv"), "{wrapped:?}");
+        // cut short, whatever its heading
+        assert!(!unread(&wrapped) && unread(&by("claude", &claudes("Fetch page", "rm -rf /srv …", "Do you want to proceed?")).unwrap()));
+        // one of its own questions with the same words is none
+        let own = "Do you want to go on?\n❯ 1. Yes\n  2. No\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
+        assert!(!approval(&by("claude", own).unwrap()));
+    }
+
+    #[test]
+    fn a_command_is_told_as_it_is_set_in_and_hides_no_character() {
+        let python = |by_: &str| on(&approvals(&format!("python3 -c '\n  if x:\n  {by_}drop()'"))[0]).unwrap();
+        assert!(python("    ").text.contains("\n    drop()'") && python("").text.contains("\ndrop()'"), "{:?}", python("    "));
+        assert_eq!(visible("ls\n\tb \u{202e}x\u{200b}\r"), "ls\n\tb \\u{202e}x\\u{200b}\\u{d}");
+    }
+
     #[test]
     fn enter_never_follows_a_number_into_the_next_approval() {
         for (a, b) in approvals("ls build").into_iter().zip(approvals("rm -rf build")).filter(|(a, _)| on(a).is_some_and(|a| !a.across)) {
             let (now, pressed) = (std::cell::RefCell::new(a), std::cell::RefCell::new(vec![]));
             // the number was the answer, and the next box stands there already
-            answer(1, || now.borrow().clone(), |k: &[&str]| { now.replace(b.clone()); pressed.borrow_mut().push(k.join(" ")); Ok(()) }).unwrap();
+            answer("", 1, || now.borrow().clone(), |k: &[&str]| { now.replace(b.clone()); pressed.borrow_mut().push(k.join(" ")); Ok(()) }).unwrap();
             assert_eq!(pressed.borrow().len(), 1, "{:?}", pressed.borrow());
         }
     }
@@ -1019,7 +1106,7 @@ mod tests {
             let a = on(&screen).unwrap();
             assert!(unread(&a), "{a:?}");
             let pressed = std::cell::RefCell::new(vec![]);
-            answer(1, || screen.clone(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).unwrap();
+            answer("", 1, || screen.clone(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).unwrap();
             assert_eq!(*pressed.borrow(), ["1"], "{screen}");
         }
         let whole = on(&format!("{edge}\n Edit file\n a.rs\n{}", edit("make this edit to a.rs"))).unwrap();
@@ -1040,7 +1127,7 @@ mod tests {
         for (n, (a, b)) in [(1, side), (1, (trust("/srv/a"), trust("/srv/b")))] {
             // the next one comes after the first look
             let (looks, pressed) = (std::cell::Cell::new(0), std::cell::RefCell::new(vec![]));
-            let said = answer(n, || { looks.set(looks.get() + 1); if looks.get() == 1 { a.clone() } else { b.clone() } }, |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) });
+            let said = answer("", n, || { looks.set(looks.get() + 1); if looks.get() == 1 { a.clone() } else { b.clone() } }, |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) });
             assert!(said.is_err() && !pressed.borrow().contains(&"Enter".to_string()), "{:?}", pressed.borrow());
         }
     }
@@ -1056,7 +1143,7 @@ mod tests {
         // the cursor moved and seen there, then Enter: the screen follows the keys pressed
         let sel = std::cell::Cell::new(1u64);
         let pressed = std::cell::RefCell::new(vec![]);
-        answer(2, || trust(sel.get()), |k: &[&str]| {
+        answer("", 2, || trust(sel.get()), |k: &[&str]| {
             if k == ["Down"] {
                 sel.set(2);
             }
@@ -1068,7 +1155,7 @@ mod tests {
         // claude takes the number: the question gone, no Enter after
         let pressed = std::cell::RefCell::new(vec![]);
         let gone = std::cell::Cell::new(false);
-        answer(2, || if gone.get() { String::new() } else { perm.to_string() }, |k: &[&str]| {
+        answer("", 2, || if gone.get() { String::new() } else { perm.to_string() }, |k: &[&str]| {
             gone.set(true);
             pressed.borrow_mut().push(k.join(" "));
             Ok(())
