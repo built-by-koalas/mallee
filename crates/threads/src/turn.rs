@@ -103,6 +103,7 @@ pub struct Asking {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub many: bool,
     /// once answered: the choices picked, by their number from 1, and what was said in the person's own words
+    /// (neither where the record doesn't tell them apart: then only `answer` says it)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub picked: Vec<usize>,
     #[serde(skip_serializing_if = "String::is_empty")]

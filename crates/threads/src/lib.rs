@@ -598,25 +598,28 @@ impl std::ops::IndexMut<usize> for Turns {
     }
 }
 
-/// `text` taken apart into the choices it is joined of, and last whatever is none of them. A label can hold ", " and
-/// can be how another begins: the way that leaves the least over is the one.
-// ponytail: words typed after a tick that begin with another label and ", " count as that choice; claude's record can't tell
-fn split<'a>(options: &[String], text: &'a str) -> Vec<&'a str> {
-    // how far the labels reach, nearest first; each place is looked at once
-    let mut reached = BTreeMap::from([(0, vec![])]);
-    let mut best = (0, vec![]);
-    while let Some((at, said)) = reached.pop_first() {
-        for label in options.iter().filter(|o| !o.is_empty()) {
-            let Some(rest) = text[at..].strip_prefix(label.as_str()) else { continue };
-            let end = at + label.len();
-            let next = if rest.is_empty() { end } else if rest.starts_with(", ") { end + 2 } else { continue };
-            reached.entry(next).or_insert_with(|| said.iter().copied().chain([&text[at..end]]).collect());
+/// `text` taken apart into the choices it is joined of by ", ", which a label can hold itself; or whole, as the person's
+/// own words, where no label stands in it. None where it does not say: it can be read in two ways, or something was typed
+/// beside a choice.
+fn split<'a>(options: &[String], text: &'a str) -> Option<Vec<&'a str>> {
+    // where the next part begins if this label is all of the one at `at`
+    let next = |at: usize, label: &str| {
+        let rest = text[at..].strip_prefix(label).filter(|_| !label.is_empty())?;
+        if rest.is_empty() { return Some(text.len()); }
+        (rest.len() > 2 && rest.starts_with(", ")).then_some(at + label.len() + 2)
+    };
+    // how far the labels reach, nearest first: by which, and whether by others too
+    let mut reached = BTreeMap::from([(0, (Vec::<&str>::new(), false))]);
+    while let Some((at, (said, twice))) = reached.pop_first() {
+        if at == text.len() { return (!twice).then_some(said); }
+        for label in options {
+            let Some(to) = next(at, label) else { continue };
+            reached.entry(to).and_modify(|(_, twice)| *twice = true)
+                .or_insert_with(|| (said.iter().copied().chain([&text[at..at + label.len()]]).collect(), twice));
         }
-        best = (at, said);
     }
-    let (at, mut said) = best;
-    if at < text.len() { said.push(&text[at..]); }
-    said
+    let mut parts = std::iter::once(0).chain(text.match_indices(", ").map(|(i, _)| i + 2));
+    (!parts.any(|at| options.iter().any(|label| next(at, label).is_some()))).then(|| vec![text])
 }
 
 impl Ctx {
@@ -722,24 +725,32 @@ impl Ctx {
     /// An answer kept as one text, several choices joined by ", " (claude's), to the question asked under `id`.
     pub fn answer(&mut self, id: &str, text: &str, at: &str) {
         let said = match self.asks.get(id).and_then(|&i| self.turns.get(i)) {
-            Some(q) if q.asking.as_ref().is_some_and(|a| a.many) && !q.options.iter().any(|o| o == text) => split(&q.options, text),
-            _ => vec![text],
-        }.into_iter().map(String::from).collect::<Vec<_>>();
-        self.chosen(id, &said, at);
+            Some(q) if q.asking.as_ref().is_some_and(|a| a.many) => split(&q.options, text),
+            _ => Some(vec![text]),
+        };
+        let said = said.map(|s| s.into_iter().map(String::from).collect());
+        self.answered(id, text.into(), said, at);
     }
 
-    /// What the person chose for the question asked under `id`, each choice or words of their own apart: an answer
-    /// turn, saying which question (0 where it was not read), and the question saying it too.
-    pub fn chosen(&mut self, id: &str, said: &[String], at: &str) {
-        let text = said.join(", ");
+    /// An answer kept as a list, each choice or words of the person's own apart (opencode's).
+    pub fn chosen(&mut self, id: &str, said: Vec<String>, at: &str) {
+        self.answered(id, said.join(", "), Some(said), at);
+    }
+
+    /// An answer turn, saying which question (0 where it was not read), and the question saying it too. `said` is its
+    /// parts, where the record tells them.
+    fn answered(&mut self, id: &str, text: String, said: Option<Vec<String>>, at: &str) {
         if text.trim().is_empty() { return; }
+        // two choices in the same words, or one given twice: which is meant is not told
+        let once = |all: &[String], s: &String| all.iter().filter(|o| *o == s).count() < 2;
         let mut question = 0;
         if let Some(i) = self.asks.remove(id) {
             let q = self.edit(i);
-            if let Some(asking) = &mut q.asking {
-                let own: Vec<&str> = said.iter().filter(|s| !q.options.contains(s)).map(String::as_str).collect();
+            if let Some(asking) = &mut q.asking
+                && let Some(said) = said.filter(|all| all.iter().all(|s| once(all, s) && once(&q.options, s))) {
+                let (picked, own): (Vec<_>, Vec<_>) = said.into_iter().partition(|s| q.options.contains(s));
+                asking.picked = picked.iter().filter_map(|s| Some(q.options.iter().position(|o| o == s)? + 1)).collect();
                 asking.own = own.join(", ");
-                asking.picked = said.iter().filter_map(|s| Some(q.options.iter().position(|o| o == s)? + 1)).collect();
             }
             q.answer.clone_from(&text);
             question = self.turns[i].n;
@@ -1752,15 +1763,38 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_of_several_choices_is_taken_apart_by_their_labels() {
-        let said = |labels: &[&str], text| split(&labels.iter().map(|l| l.to_string()).collect::<Vec<_>>(), text).join("|");
-        assert_eq!(said(&["Unit", "Lint", "Types"], "Unit, Types"), "Unit|Types");
-        assert_eq!(said(&["Red, ripe", "Blue"], "Red, ripe, Blue"), "Red, ripe|Blue", "a label with a comma of its own");
-        assert_eq!(said(&["A", "A, B", "B, C"], "A, B, C"), "A|B, C", "the longest first label is not always the one");
-        assert_eq!(said(&["Unit", "Lint"], "Lint, and the slow ones, please"), "Lint|and the slow ones, please");
-        assert_eq!(said(&["Unit"], "Units"), "Units", "a label is whole");
-        assert_eq!(said(&["", "A"], "none, of them"), "none, of them");
-        assert_eq!(said(&["é", "ß"], "é, ß, ü"), "é|ß|ü");
+    fn an_answer_of_several_choices_is_taken_apart_only_where_it_says_them() {
+        let said = |labels: &[&str], text| split(&labels.iter().map(|l| l.to_string()).collect::<Vec<_>>(), text).map(|s| s.join("|"));
+        let is = |said: &str| Some(said.to_string());
+        assert_eq!(said(&["Unit", "Lint", "Types"], "Unit, Types"), is("Unit|Types"));
+        assert_eq!(said(&["Red, ripe", "Blue"], "Red, ripe, Blue"), is("Red, ripe|Blue"), "a label with a comma of its own");
+        assert_eq!(said(&["A", "A, B", "B, C"], "A, B, C"), is("A|B, C"), "the longest first label is not always the one");
+        assert_eq!(said(&["é", "ß"], "é, ß"), is("é|ß"));
+        // the person's own words, whole
+        assert_eq!(said(&["Unit"], "Units, all of them"), is("Units, all of them"), "a label is whole");
+        assert_eq!(said(&["", "A"], "none, of them"), is("none, of them"));
+        // it does not say
+        assert_eq!(said(&["A", "B", "A, B"], "A, B"), None, "two choices, or one");
+        assert_eq!(said(&["A", "A, B", "B, C", "C"], "A, B, C"), None);
+        assert_eq!(said(&["Unit", "Lint"], "Lint, and the slow ones"), None, "typed beside a choice, or typed whole");
+        assert_eq!(said(&["Unit", "Lint"], "the slow ones, Lint"), None);
+        assert_eq!(said(&["Docs", "Tests"], "Docs, Tests, but only the slow ones"), None);
+    }
+
+    #[test]
+    fn a_choice_that_stands_there_twice_is_not_told_by_its_number() {
+        let asked = |labels: Value, said: &[&str]| {
+            let mut ctx = Ctx::default();
+            ctx.ask("c", 0, &[json!({"question": "Which?", "multiple": true, "options": labels})], "multiple", "t");
+            ctx.chosen("c#0", said.iter().map(|s| s.to_string()).collect(), "t");
+            let q = ctx.turns[0].clone();
+            let asking = q.asking.unwrap();
+            (q.answer, asking.picked, asking.own)
+        };
+        let labels = json!([{"label": "Here"}, {"label": "Here"}, {"label": "There"}]);
+        assert_eq!(asked(labels.clone(), &["Here"]), ("Here".into(), vec![], String::new()));
+        assert_eq!(asked(labels.clone(), &["There", "There"]), ("There, There".into(), vec![], String::new()));
+        assert_eq!(asked(labels, &["There"]), ("There".into(), vec![3], String::new()));
     }
 
     #[test]

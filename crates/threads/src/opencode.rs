@@ -342,7 +342,7 @@ fn part_tool(part: &Value, at: &str, ctx: &mut Ctx) {
         for i in 0..qs.len() {
             let chosen: Vec<String> = answers[i].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
             ctx.ask(id, i, qs, "multiple", at);
-            ctx.chosen(&format!("{id}#{i}"), &chosen, at);
+            ctx.chosen(&format!("{id}#{i}"), chosen, at);
         }
         return;
     }

@@ -725,7 +725,7 @@ mod tests {
             ("SQLite (Recommended)", &[1][..], ""),
             ("Unit, fast, Types", &[1, 3][..], ""),
             ("The app, then the host", &[][..], "The app, then the host"),
-            ("Docs, and a word on keys", &[1][..], "and a word on keys"),
+            ("Docs, and a word on keys", &[][..], ""),
             ("", &[][..], "")]);
         assert_eq!(t.iter().filter(|t| t.kind == "answer").map(|t| t.question).collect::<Vec<_>>(), [1, 2, 3, 4], "each to its own, none for the one left out");
         // not answered yet, refused, or stopped at: no answer
