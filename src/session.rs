@@ -495,13 +495,9 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
             if t.agent == "agy" { readers::agy::pending(&id) } else { None }
         });
     }
-    // opencode without mallee's plugin says it in its title, and not after /new: no guess then
-    if t.agent == "opencode" && let Some(shown) = crate::sub::opencode_shows(&mux::state_and_title(&t.pane).unwrap_or_default().1, all.iter()) {
-        return shown.cloned();
-    }
     // agy's process says it, or it has none yet: another agy's here (one it started, a reviewer) was
-    // taken for its own, and what that one said was told as its reply
-    if t.agent == "agy" { return None; }
+    // taken for its own, and what that one said was told as its reply. So does opencode's window
+    if t.agent == "agy" || mux::says_itself(&t.agent) { return None; }
     // the guess needs every pane: one in a worktree's folder is not among the repository's
     let panes = mux::all_panes();
     // its own labels read from it: the list of every pane may lack it (a multiplexer that could not list

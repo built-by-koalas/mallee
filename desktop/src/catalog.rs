@@ -196,7 +196,7 @@ pub struct Catalog {
     pub unread: HashMap<ThreadKey, Vec<(String, String)>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Sources {
     roots: Vec<String>,
     folders: HashMap<String, usize>,
@@ -400,7 +400,9 @@ impl Catalog {
         session::watch_histories(
             || Sources::read(cwd),
             |sources, conversations| {
-                publish(Self::listed(sources.clone(), conversations))
+                let now = Zoned::now();
+                let heads = sources.heads(conversations, now.timestamp().as_second());
+                publish(Self::group(sources, heads, &now))
             },
         );
     }
@@ -409,13 +411,8 @@ impl Catalog {
     #[cfg(test)]
     pub fn once(cwd: &Path) -> Self {
         let (roots, sources) = Sources::read(cwd);
-        Self::listed(sources, readers::list_all(&roots))
-    }
-
-    fn listed(mut sources: Sources, conversations: Vec<readers::Conversation>) -> Self {
-        sub::place_opencode(&mut sources.panes, &conversations);
         let now = Zoned::now();
-        let heads = sources.heads(conversations, now.timestamp().as_second());
+        let heads = sources.heads(readers::list_all(&roots), now.timestamp().as_second());
         Self::group(&sources, heads, &now)
     }
 
