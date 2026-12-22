@@ -103,6 +103,9 @@ pub fn open(p: &Popup, root: &Path, agent: &str) -> Result<Option<Command>, Stri
     Ok(Some(program))
 }
 
+/// The folder a new tab opens in, as tmux says it: the checkout the mallee in front shows, else where its shell is.
+pub const TAB_FOLDER: &str = "#{?@mallee_checkout,#{@mallee_checkout},#{pane_current_path}}";
+
 /// Runs inside the private host's popup. Every entry opens a real tmux window.
 pub fn tab_menu() -> Result<(), String> {
     use ratatui::crossterm::{event::{self, Event, KeyCode::*, MouseButton, MouseEventKind}, execute};
@@ -110,7 +113,9 @@ pub fn tab_menu() -> Result<(), String> {
     use ratatui::{layout::Rect, text::{Line, Span}};
     use ratatui::widgets::{List, ListState, Paragraph};
 
-    let root = std::env::current_dir().map_err(|e| e.to_string())?;
+    // the folder it was asked for: where that is gone, tmux opens the popup in the home folder, without a word
+    let asked = Command::new("tmux").args(["display-message", "-p", TAB_FOLDER]).output().map_err(|e| e.to_string())?;
+    let root = std::path::PathBuf::from(String::from_utf8_lossy(&asked.stdout).trim_end_matches('\n'));
     let window = || {
         let mut cmd = Command::new("tmux");
         cmd.args(["new-window", "-c"]).arg(&root);
@@ -126,6 +131,7 @@ pub fn tab_menu() -> Result<(), String> {
             rows.push((Some((b'1' + rows.len() as u8) as char), agent.to_string(), cmd));
         }
     }
+    let agents = rows.len();
     let mut shell = window();
     shell.args(["-n", "Terminal"]);
     rows.push((Some('t'), "Terminal".into(), shell));
@@ -188,6 +194,8 @@ pub fn tab_menu() -> Result<(), String> {
             };
             if let Some(i) = pick {
                 selection.select(Some(i));
+                // the folder is named above the list
+                if i < agents && !root.is_dir() { note = " Folder gone. Nothing started.".into(); continue; }
                 match rows[i].2.output() {
                     Ok(o) if o.status.success() => break,
                     Ok(o) => note = String::from_utf8_lossy(&o.stderr).trim().to_string(),

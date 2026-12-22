@@ -1,0 +1,196 @@
+"""Every view's drawn cells against the one grid (src/grid.rs), in each scene of design/screens.py at four sizes.
+
+  python3 tests/grid.py target/debug/mallee [scene …]
+
+The numbers are written out here, not read from the code: moving a column in src/grid.rs must fail this.
+"""
+from __future__ import annotations
+
+import os, re, subprocess, sys, tempfile, unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN = str(Path(sys.argv[1]).resolve())
+SIZES = [(160, 48), (100, 30), (96, 30), (80, 24)]
+SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review"]
+SIDEBAR = 32            # its columns are 0 to 31, the rule after it at 32
+MARGIN = 2              # clear columns at each side of the main area
+RULE = 1                # the row of the rule under the tabs
+LOGO = "\U0010EEEE"     # a cell of a drawn logo (kitty's placeholder)
+STATES = "●◆✓✕○◇ "
+
+
+def cells(line: str, cols: int) -> list[str]:
+    """One string a column: a wide character's second column is empty, a combining mark belongs to its cell."""
+    out: list[str] = []
+    for ch in line.replace("\u00a0", " "):
+        if out and (unicodedata.combining(ch) or ch == "\ufe0f"): out[-1] += ch
+        else: out += [ch, ""] if unicodedata.east_asian_width(ch) in "WF" else [ch]
+    return out + [" "] * (cols - len(out))
+
+
+class Shot:
+    def __init__(self, scene: str, text: str, cols: int, rows: int):
+        self.scene, self.cols, self.rows, self.wrong = scene, cols, rows, []
+        lines = text.split("\n")[:rows]
+        self.grid = [cells(l, cols) for l in lines + [""] * (rows - len(lines))]
+        # standalone, mallee's own window bar is the first row and all else stands one lower
+        if self.words(0).startswith(" Mallee") or "+ New tab" in self.words(0): self.grid = self.grid[2:]; self.rows -= 2
+
+    def words(self, y: int, a: int = 0, b: int | None = None) -> str:
+        return "".join((c or " ")[:1] for c in self.grid[y][a:b])
+
+    def first(self, y: int, a: int = 0, b: int | None = None) -> int | None:
+        return next((x for x, c in enumerate(self.grid[y][a:b], a) if c.strip()), None)
+
+    def want(self, ok: bool, why: str, y: int) -> None:
+        if not ok: self.wrong.append(f"{self.scene} {self.cols}x{self.rows} row {y}: {why}\n      {self.words(y).rstrip()}")
+
+    # ---- the left sidebar, `w` columns of it
+    def sidebar(self, w: int) -> None:
+        self.want(set(self.words(RULE, 0, w)) <= {"─"}, "the sidebar's rule is broken", RULE)
+        seen, koala, levels = set(), True, set()
+        foot = next(y for y in range(self.rows - 1, RULE, -1) if set(self.words(y, 0, w)) == {"─"})
+        end = max(y for y in range(foot) if self.words(y, 0, w).strip())    # under the list all is empty
+        for y in [*range(RULE + 1, end + 1), *range(foot + 1, self.rows - 1)]:
+            row = self.words(y, 0, w)
+            self.want(row[w - 1] == " ", "a right-hand mark past the last but one column", y)
+            words = row.strip()
+            if not words: self.want(self.words(y - 1, 0, w).strip() != "", "two blank rows", y); continue
+            logo = [x for x in range(w) if self.grid[y][x].startswith(LOGO)]
+            if words == "PROJECTS":
+                koala = False; seen.add("projects")
+                self.want(row.index("P") == 1, "PROJECTS not at column 1", y)
+                self.want(not self.words(y - 1, 0, w).strip(), "no blank row over PROJECTS", y)
+            elif logo:
+                at = logo[0]; seen.add("logo")
+                self.want(at in ((4, 7) if koala else (4, 7, 10)) and logo == [at, at + 1], f"a logo at {logo}", y)
+                levels.add(at)
+                self.want(row[at + 2] in STATES, "no state right beside the logo", y)
+                self.want(row[at + 3] == " " and row[at + 4] != " ", "the title not two columns after the state", y)
+                if koala or at > 4: self.want(row[at - 2] in "│▾▸", "a sub hangs from no rail two columns before its logo", y)
+                else: self.want(row[2] in " ▾▸", "a sub level with the thread it hangs from", y)
+            elif re.search(r"\b(Search|Inbox|koala|Notes|Designs|Machines)\b", words) and row[1] != " " and y != 0:
+                seen.add("name"); self.want(row[2] == " " and row[3].isalpha(), "an icon at 1 and its name at 3 wanted", y)
+            elif row[1] in "▾▸":
+                seen.add("project"); self.want(row[2] == " " and row[3] != " ", "a project's name not at 3", y)
+            elif re.match(r"(Earlier|Hidden|New thread|\d+ (other|in other))", words.lstrip("›▌ ")):
+                seen.add("quiet"); self.want(self.first(y, 1, w) == 4, "a quiet row not at column 4", y)
+                self.want("+" not in row, "a quiet row with a plus", y)
+            elif "⑂" in row:
+                self.want((row[5], row[7], row[8]) == ("│", "⑂", " ") and row[9] != " ", "a checkout not hung as a sub is", y)
+            else:   # a selected thread's second row
+                self.want(self.first(y, 1, w) == 8, "a second row not under its title", y)
+        agents = set() if self.scene in ("home", "koala", "jobs") else {"logo"}
+        self.want({"name", "projects", "project", "quiet"} | agents <= seen, f"only saw {seen}", 2)
+        if self.scene == "sidebar": self.want(levels == {4, 7, 10}, f"threads and subs of subs at {levels}", 2)
+
+    # ---- the main area: its columns are x to w
+    def main(self, x: int, w: int, marks: bool = False) -> None:
+        self.want(set(self.words(RULE, x, w)) <= {"─", "━"}, "the tab rule is broken", RULE)
+        self.want(self.first(0, x, w) == x + MARGIN, "the first tab not at the margin", 0)
+        self.want(self.grid[0][w - MARGIN - 1] == "◨", "no ◨ at the right end", 0)
+        plus = self.words(0, x, w).find(" + ")
+        self.want(plus > 0 and self.words(0, x + plus - 2, x + plus + 1) == "   " and self.words(0)[x + plus - 3] != " ", "+ not three columns after the last tab", 0)
+        for y in range(RULE + 1, self.rows):
+            lead, tail = self.words(y, x, x + MARGIN), self.words(y, w - MARGIN, w)
+            self.want(not lead.strip() or marks and set(lead) <= set("▌▎ "), "something in the left margin", y)
+            self.want(not tail.strip(), "something in the right margin", y)
+        self.want(not self.words(RULE + 1, x, w).replace("│", " ").strip(), "no blank row under the tab rule", RULE + 1)
+        self.want(bool(self.words(RULE + 2, x, w).strip()) or not marks, "two blank rows under the tab rule", RULE + 2)
+
+    def foot(self, x: int, w: int) -> None:
+        """The message box, one blank row, the status line on the last row."""
+        last = self.rows - 1
+        self.want(self.first(last, x, w) == x + MARGIN, "the status line not at the margin", last)
+        self.want(not self.words(last - 1, x, w).strip(), "no blank row over the status line", last - 1)
+        box = [y for y in range(self.rows) if "Send ↵" in self.words(y, x, w)]
+        self.want(box == [last - 3], f"the message box is on rows {box}", last)
+
+    def right(self, x: int) -> None:
+        """The right sidebar, its rule at x (or the whole screen, x = 0)."""
+        self.want(set(self.words(RULE, x + 1)) <= {"─", "━"}, "the right sidebar's rule is broken", RULE)
+        self.want(self.first(0, x + 1) == x + 2 and self.first(2, x + 1) == x + 2, "its tabs and title not at one column", 2)
+        blank = 0
+        for y in range(2, self.rows - 1):
+            at = self.first(y, x + 1)
+            if at is not None and blank: self.want(at == x + 2, "a block not at the title's column", y)
+            blank = 0 if at is not None else blank + 1
+            head = re.match(r"(Uncommitted|On this branch|READ NEXT|NEEDS YOU|FILES)", self.words(y, x + 2))
+            if head:
+                self.want(not self.words(y - 1, x + 1).strip() and self.words(y - 2, x + 1).strip() != "", "not one blank row over a heading", y)
+                self.want(self.first(y + 1, x + 1) is not None, "a blank row under a heading", y)
+            self.want(at is None or at >= x + 2 or self.grid[y][at] in "▌▎", "a row left of the title's column", y)
+        self.want(all(not self.words(y, self.cols - 1).strip() for y in range(RULE + 1, self.rows)), "something in the last column", 2)
+
+
+def check(shot: Shot) -> None:
+    name, cols = shot.scene, shot.cols
+    left = SIDEBAR + 1 if shot.words(3)[SIDEBAR:SIDEBAR + 1] == "│" and "Search" in shot.words(2) else 0
+    if left: shot.sidebar(SIDEBAR)
+    elif cols < 100 and name.startswith("sidebar") and name != "sidebar-inbox": return shot.sidebar(cols)
+    rules = [x for x in range(left + 20, cols) if all(shot.grid[y][x] == "│" for y in range(3, shot.rows - 3))]
+    if name == "sidebar-inbox":
+        shot.want(shot.first(0) == MARGIN and shot.first(3) == MARGIN and shot.first(shot.rows - 1) == MARGIN, "the inbox not at the margin", 3)
+        rows = [y for y in range(5, shot.rows) if shot.grid[y][2].startswith(LOGO)]
+        shot.want(bool(rows), "no agent in the inbox", 5)
+        for y in rows: shot.want(shot.words(y)[4] in STATES.strip() and shot.words(y)[5] == " " and shot.words(y)[6] != " ", "its state not beside its logo, its name not at 6", y)
+    elif name.startswith("right-") and cols < 100: shot.right(0)
+    elif name.startswith("right-"):
+        shot.right(rules[-1]); shot.main(left, rules[-1]); shot.foot(left, rules[-1])
+    elif name == "review" and cols < 96:
+        shot.want(shot.first(0) == MARGIN and shot.first(RULE) == MARGIN, "the review not at the margin", 0)
+        shot.want(not shot.words(0, cols - MARGIN).strip(), "the review runs into the right margin", 0)
+    elif name == "review":
+        shot.main(left, rules[-1]); shot.foot(left, rules[-1])
+        shot.want(shot.first(0, rules[-1] + 1) == rules[-1] + 1 + MARGIN, "the review's head not at its margin", 0)
+    elif name in ("tabs", "tabs-diff"):
+        shot.main(left, cols, marks=True)
+        end = rules[-1] if cols >= 140 else cols
+        if name == "tabs": shot.want([bool(shot.words(y, left, end).strip()) for y in (3, 4, 5)] == [True, False, True], "not one blank row under the file's header", 4)
+        if cols >= 140:     # the review's own list of files, at the right
+            files = [shot.first(y, end + 1) for y in (3, 4, 5)]
+            shot.want(files == [end + 2, None, end + 2], "the files not in their title's column, one blank row under it", 4)
+    elif name == "tabs-list":
+        shot.want("╭" in shot.words(RULE + 1) and "7 tabs" in shot.words(RULE + 2), "the tab list not just under the rule", RULE + 1)
+    elif name in ("terminal-tab", "terminal-job", "terminal-split-fallback"): shot.main(left, cols, marks=True)
+    elif name == "terminal-split":
+        shot.main(left, cols); shot.foot(left, rules[-1])
+        shot.want(shot.first(3, rules[-1] + 1) == rules[-1] + 2, "the terminal's header not one column off its rule", 3)
+    elif name == "statusbar-jobs":
+        shot.main(left, cols)
+        top = next(y for y in range(shot.rows) if "Jobs · mallee run" in shot.words(y))
+        end = next(y for y in range(top, shot.rows) if "╯" in shot.words(y))
+        shot.want(end == shot.rows - 3, "the jobs popup not one blank row over the status line", end)
+        shot.want(shot.words(end).rindex("╯") == cols - MARGIN - 1, "the jobs popup not at the right margin", end)
+        shot.want(shot.words(end).index("╰") >= left, "the jobs popup over the sidebar", end)
+    elif name == "tabs-waiting":
+        shot.main(left, cols)
+        end = next(y for y in range(shot.rows) if "╯" in shot.words(y))
+        shot.want(end == shot.rows - 3, "the question not one blank row over its keys", end)
+    elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
+    else: shot.main(left, rules[-1]); shot.foot(left, rules[-1])     # the agents beside the thread
+
+
+def run(out: Path, size: tuple[int, int], scene: str) -> str:
+    """One scene in its own made-up home and tmux; what went wrong taking it."""
+    env = {**os.environ, "MALLEE_SCREENS_TEXT": "1", "MALLEE_SCREENS_LOGOS": "1", "MALLEE_SCREENS_SIZE": "%dx%d" % size,
+           "MALLEE_SCREENS_OUT": str(out / ("%dx%d" % size))}
+    p = subprocess.run([sys.executable, str(ROOT / "design/screens.py"), BIN, scene], env=env, text=True, capture_output=True, timeout=240)
+    return "" if p.returncode == 0 else f"{scene} {size}: could not be taken\n{p.stdout}{p.stderr}"
+
+
+with tempfile.TemporaryDirectory(prefix="mallee-grid-") as tmp:
+    out = Path(tmp)
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 2)) as pool:
+        wrong = [w for w in pool.map(lambda job: run(out, *job), [(s, c) for s in SIZES for c in SCENES]) if w]
+    taken = 0
+    for cols, rows in SIZES:
+        for file in sorted((out / f"{cols}x{rows}").glob("*.txt")):
+            shot = Shot(file.stem, file.read_text(), cols, rows); taken += 1
+            try: check(shot)
+            except (StopIteration, IndexError, ValueError) as e: shot.want(False, f"a part the check looks for is missing ({e!r})", 0)
+            wrong += shot.wrong
+print("\n".join(wrong) or f"PASS grid: {taken} screens")
+sys.exit(bool(wrong))

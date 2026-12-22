@@ -120,7 +120,7 @@ struct Layout {
 }
 
 fn counter(n: usize) -> usize {
-    if n == 0 { 0 } else { n.to_string().len() + 3 }
+    if n == 0 { 0 } else { n.to_string().len() + 1 + GAP }
 }
 
 fn layout(width: usize, widths: &[usize], active: usize) -> Layout {
@@ -145,14 +145,22 @@ fn layout(width: usize, widths: &[usize], active: usize) -> Layout {
     Layout { pin, room: available(&visible) - pin, visible }
 }
 
-pub(super) fn job_status(status: &Status) -> Span<'static> {
+/// A job's state, as an agent's is marked: live, ended well, failed.
+pub(super) fn job_dot(status: &Status) -> Span<'static> {
     match status {
-        Status::Running => Span::styled("●", view::home_key()),
-        Status::Ready => Span::raw("●").green(),
+        Status::Running | Status::Ready => Span::styled("●", view::home_key()),
         Status::Exited(0) => Span::raw("✓").green(),
-        Status::Exited(_) | Status::Signal(_) => Span::raw(format!("✕ {}", status.label())).red(),
+        Status::Exited(_) | Status::Signal(_) => Span::raw("✕").red(),
     }
 }
+
+fn job_status(status: &Status) -> Span<'static> {
+    let dot = job_dot(status);
+    if dot.content == "✕" { Span::styled(format!("✕ {}", status.label()), dot.style) } else { dot }
+}
+
+/// Blank cells between two tabs.
+const GAP: usize = 3;
 
 const DIM: Style = Style::new().fg(Color::Indexed(246));
 
@@ -164,32 +172,41 @@ pub(super) struct Label {
 }
 
 impl Label {
-    fn width(&self, pinned: bool) -> usize {
-        self.prefix.iter().map(|s| s.width() + 1).sum::<usize>()
+    /// Its words and the gap after them, the same after every tab; × has room of its own on the tab in front.
+    fn width(&self, close: bool) -> usize {
+        self.marks().iter().map(Span::width).sum::<usize>()
             + Span::raw(&self.name).width().min(32)
             + self.detail.as_ref().map_or(0, |s| Span::raw(s).width())
-            + if pinned { 2 } else { 3 }
+            + GAP + if close { 2 } else { 0 }
+    }
+
+    /// The marks before its name, a space after each; a drawn logo's state stands right beside it.
+    fn marks(&self) -> Vec<Span<'static>> {
+        let last = self.prefix.len().saturating_sub(1);
+        self.prefix.iter().enumerate().flat_map(|(i, mark)| {
+            let beside = i < last && mark.width() == 2;
+            [Some(mark.clone()), (!beside).then(|| Span::raw(" "))].into_iter().flatten()
+        }).collect()
     }
 
     fn line(self, mut room: usize, active: bool) -> Line<'static> {
         let mut parts = vec![];
-        for mark in self.prefix {
-            if mark.width() + 1 >= room { break; }
-            room -= mark.width() + 1;
-            parts.extend([mark, Span::raw(" ")]);
+        for mark in self.marks() {
+            if mark.width() >= room { break; }
+            room -= mark.width();
+            parts.push(mark);
         }
         let detail = self.detail.map(|s| Span::styled(s, DIM))
             .filter(|s| s.width() + Span::raw(&self.name).width().min(32) <= room);
         let name = view::cut(&self.name, room - detail.as_ref().map_or(0, Span::width));
         parts.push(Span::styled(name, if active { view::HOME_TEXT.bold() } else { DIM }));
         parts.extend(detail);
-        let line = Line::from(parts);
-        if active { line.underlined() } else { line }
+        Line::from(parts)
     }
 }
 
 impl Tabs {
-    pub(super) fn update_jobs(&mut self, mut jobs: Vec<Job>) -> Vec<Job> {
+    pub(super) fn update_jobs(&mut self, jobs: Vec<Job>) {
         // a live job's port: the last local address it printed; a job that ended has none
         self.ports.retain(|id, _| jobs.iter().any(|j| j.run.id == *id && j.status.live()));
         for j in jobs.iter().filter(|j| j.status.live()) {
@@ -197,9 +214,7 @@ impl Tabs {
                 self.ports.insert(j.run.id.clone(), p);
             }
         }
-        self.jobs = jobs.clone();
-        jobs.retain(|j| j.status.live());
-        jobs
+        self.jobs = jobs;
     }
 
     pub(super) fn has_thread(&self) -> bool {
@@ -475,11 +490,11 @@ impl App {
         let Some(pick) = self.tabs.list else { return };
         let line = self.tabs.line.get();
         let row = &self.tabs.strip;
-        let rows: Vec<(Vec<Span<'static>>, Span<'static>, Vec<Span<'static>>)> = self.labels().into_iter().zip(&row.open).enumerate().map(|(i, (l, tab))| {
+        let mut rows: Vec<(Vec<Span<'static>>, Span<'static>, Vec<Span<'static>>)> = self.labels().into_iter().zip(&row.open).enumerate().map(|(i, (l, tab))| {
             let mut left = vec![];
             let mut right = vec![Span::styled(kind(tab), DIM)];
             match tab {
-                Tab::Thread => for mark in l.prefix { left.extend([mark, Span::raw(" ")]); },
+                Tab::Thread => left = l.marks(),
                 Tab::Job(_) => right.extend(l.prefix.last().cloned().map(|state| [Span::raw(" "), state]).into_iter().flatten()),
                 _ => {}
             }
@@ -487,15 +502,18 @@ impl App {
             (left, Span::styled(name, if i == row.active { view::HOME_TEXT.bold() } else { view::HOME_TEXT }), right)
         }).collect();
         let width = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+        // every name in one column: the thread's marks keep their room in the rows without any
+        let marks = rows.iter().map(|(l, _, _)| width(l)).max().unwrap_or(0);
+        for (left, _, _) in &mut rows { left.push(Span::raw(" ".repeat(marks - width(left)))); }
         let kinds = rows.iter().map(|(_, _, r)| width(r)).max().unwrap_or(0);
         let names = rows.iter().map(|(l, name, _)| width(l) + name.width()).max().unwrap_or(0);
         let area = frame.area();
         // as wide as its longest name, up to a long title's worth: a longer one is cut
         let w = ((names + kinds + 7) as u16).clamp(30, 46).min(line.width.saturating_sub(1));
-        let room = area.height.saturating_sub(3);
+        let room = area.height.saturating_sub(crate::grid::RULE + 3);
         let shown = (rows.len() as u16).min(room.saturating_sub(4)) as usize;
         if w < 16 || shown == 0 { return; }
-        let rect = Rect::new(line.right().saturating_sub(w + 1), 1, w, shown as u16 + 4);
+        let rect = Rect::new(line.right().saturating_sub(w + 1), crate::grid::RULE + 1, w, shown as u16 + 4);
         frame.render_widget(ratatui::widgets::Clear, rect);
         frame.buffer_mut().set_style(rect, Style::new().bg(view::MENU_BG));
         frame.render_widget(ratatui::widgets::Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).border_style(DIM), rect);
@@ -565,7 +583,7 @@ impl App {
         // it runs on when not this one
         if let Some(t) = self.current_sub() {
             let parent = &self.session.tabs[0].name;
-            if self.cols as usize >= parent.len() + t.name.len() + 32 {
+            if self.cols as usize >= Span::raw(parent).width() + Span::raw(&t.name).width() + 32 {
                 labels[0].prefix.push(Span::styled(format!("{parent} ›"), DIM));
             }
             if t.place.starts_with('@') {
@@ -575,12 +593,18 @@ impl App {
         labels
     }
 
+    /// Whether tab `i` is on screen: the active one, or the terminal beside the thread.
+    fn in_front(&self, i: usize) -> bool {
+        let row = &self.tabs.strip;
+        i == row.active || self.split_terminal() && self.split_tab() == row.open.get(i)
+    }
+
     /// The tabs from `x`; where they end, for what the title row says after them.
     pub(super) fn tab_line(&self, frame: &mut Frame, x: u16, width: u16, labels: Vec<Label>) -> u16 {
         let width = self.checkout_label(frame, x, width);
         self.tabs.line.set(Rect::new(x, 0, width, 1));
         let row = &self.tabs.strip;
-        let widths: Vec<_> = labels.iter().enumerate().map(|(i, l)| l.width(i == 0)).collect();
+        let widths: Vec<_> = labels.iter().enumerate().map(|(i, l)| l.width(self.in_front(i) && i > 0)).collect();
         let plan = layout(width as usize, &widths, row.active);
         let end = x + width;
         let mut at = x;
@@ -593,30 +617,41 @@ impl App {
         };
         for (i, label) in labels.into_iter().enumerate() {
             if i == 1 && plan.visible.start > 1 {
-                button(frame, &mut at, format!("‹{}  ", plan.visible.start - 1), Hit::Document(plan.visible.start - 1));
+                button(frame, &mut at, format!("‹{}{:GAP$}", plan.visible.start - 1, ""), Hit::Document(plan.visible.start - 1));
             }
             if i != 0 && !plan.visible.contains(&i) { continue; }
             let w = if i == 0 { plan.pin } else { widths[i].min(plan.room) };
-            let area = Rect::new(at, 0, (w as u16).saturating_sub(1).min(end - at), 1);
-            // the terminal beside the thread is in front too
-            let active = i == row.active || self.split_terminal() && self.split_tab() == row.open.get(i);
-            let close = i > 0 && area.width >= 3 && (active || self.tabs.hover == Some(i));
-            let room = area.width.saturating_sub(if i > 0 && area.width >= 3 { 2 } else { 0 });
+            let active = self.in_front(i);
+            let w = (w as u16).min(end - at);
+            // the gap is not the tab's, but the hovered one's × stands in it
+            let area = Rect::new(at, 0, w.saturating_sub(GAP as u16), 1);
+            let mark = if active && i > 0 { 2 } else { 0 };
+            let line = label.line(area.width.saturating_sub(mark) as usize, active);
+            // a detail left out takes its room with it: the next tab stands as near as any
+            let room = area.width.saturating_sub(mark).min(line.width() as u16);
+            let area = Rect { width: area.width.min(room + mark), ..area };
+            let close = i > 0 && room > 0 && (active || self.tabs.hover == Some(i));
+            let hovered = Rect { width: room + 2, ..area };
             if i == 0 && active && !self.split_review() {
                 if self.session.recap.is_some() { self.hits.borrow_mut().push((area, Hit::Recap)); }
             } else {
-                self.hits.borrow_mut().push((area, Hit::Document(i)));
+                self.hits.borrow_mut().push((if i > 0 { hovered } else { area }, Hit::Document(i)));
             }
-            frame.render_widget(label.line(room as usize, active), area);
+            frame.render_widget(line, Rect { width: room, ..area });
             if close {
-                let button = Rect::new(area.right() - 1, 0, 1, 1);
+                let button = Rect::new(at + room + 1, 0, 1, 1);
                 frame.render_widget(Span::styled("×", DIM), button);
                 self.hits.borrow_mut().push((button, Hit::CloseDocument(i)));
             }
-            if area.width > 0 { at = area.right().saturating_add(1).min(end); }
+            // the rule under the tab in front is lit; under the terminal beside the thread, only heavier
+            if active && area.width > 0 && frame.area().height > 1 && matches!(self.overlay, Overlay::None | Overlay::Modes | Overlay::Split(_)) {
+                let style = if i == row.active { Style::new().fg(view::accent()) } else { DIM };
+                frame.render_widget(Span::styled("━".repeat(area.width as usize + 2), style), Rect::new(at - 1, crate::grid::RULE, area.width + 2, 1));
+            }
+            at += w.min(area.width + GAP as u16);
         }
         let after = row.open.len() - plan.visible.end;
-        if after > 0 { button(frame, &mut at, format!("{after}›  "), Hit::Document(plan.visible.end)); }
+        if after > 0 { button(frame, &mut at, format!("{after}›{:GAP$}", ""), Hit::Document(plan.visible.end)); }
         button(frame, &mut at, "+".into(), Hit::Palette);
         at
     }
@@ -698,14 +733,14 @@ impl App {
     pub(super) fn tab_action_space(&self, width: u16, labels: &[Label]) -> u16 {
         // the branch and machine controls take what the tabs leave, never room they need: the tabs and their +
         if !self.only_thread() {
-            let tabs = labels.iter().enumerate().map(|(i, l)| l.width(i == 0)).sum::<usize>() as u16 + 2;
+            let tabs = labels.iter().enumerate().map(|(i, l)| l.width(self.in_front(i) && i > 0)).sum::<usize>() as u16 + 2;
             return (width / 2).min(width.saturating_sub(tabs));
         }
         if self.opened_in.is_some() { return width.saturating_sub(76); }
         if self.host_socket.is_some() && self.canvas_on() && self.current_sub().is_none() {
             return width.saturating_sub(if self.active_title().is_some() { 42 } else { 18 });
         }
-        let keep = self.current_sub().map_or(20, |t| t.name.len() as u16 + 10);
+        let keep = self.current_sub().map_or(20, |t| Span::raw(&t.name).width() as u16 + 10);
         (width / 2).min(width.saturating_sub(keep))
     }
 
@@ -716,7 +751,7 @@ impl App {
             let root = &self.session.root;
             let mut text = format!("koala in {}", view::home_path(root));
             let both = format!("{text}   Project {}", view::home_path(project));
-            if Span::raw(&both).width() + 20 <= width as usize { both }
+            if Span::raw(&both).width() + 24 <= width as usize { both }
             else {
                 if Span::raw(&text).width() + 6 > width as usize && let Some(dir) = root.ancestors().nth(2) {
                     text = format!("koala in …{}", root.strip_prefix(dir).unwrap_or(root).display());
@@ -760,6 +795,8 @@ impl App {
             Tab::File(_) | Tab::Diff { .. } => {
                 let Some(r) = &self.review else { return false };
                 if area.width < 8 || area.height < 4 { return true; }
+                // the review keeps its first two columns for its marks: they stand in the margin
+                let area = Rect { x: area.x - crate::grid::MARGIN, width: area.width + crate::grid::MARGIN, ..area };
                 self.tabs.body = Some(area);
                 r.x.set(area.x);
                 // Review lays out both its cells and click targets relative to its own origin.
@@ -791,8 +828,8 @@ mod tests {
         let widths = [27, 14, 12, 10, 14];
         assert_eq!(layout(79, &widths, 2).visible, 1..5);
         assert_eq!(layout(61, &widths, 2).visible, 1..3);
-        assert_eq!(layout(55, &widths, 2), Layout { pin: 27, visible: 2..3, room: 18 });
-        assert_eq!(layout(45, &widths, 3), Layout { pin: 25, visible: 3..4, room: 10 });
+        assert_eq!(layout(55, &widths, 2), Layout { pin: 27, visible: 2..3, room: 16 });
+        assert_eq!(layout(45, &widths, 3), Layout { pin: 23, visible: 3..4, room: 10 });
         assert_eq!(layout(50, &widths, 0).visible, 1..2);
         for width in 0..100 {
             for active in 0..widths.len() {
@@ -864,7 +901,7 @@ mod tests {
     #[test]
     fn jobs_show_their_state() {
         assert_eq!(job_status(&Status::Running), Span::styled("●", view::home_key()));
-        assert_eq!(job_status(&Status::Ready), Span::raw("●").green());
+        assert_eq!(job_status(&Status::Ready), job_status(&Status::Running), "a live job is one colour everywhere");
         assert_eq!(job_status(&Status::Exited(0)), Span::raw("✓").green());
         assert_eq!(job_status(&Status::Exited(2)), Span::raw("✕ exit 2").red());
         assert_eq!(job_status(&Status::Signal("TERM".into())).content, "✕ stopped TERM");
@@ -900,9 +937,9 @@ mod tests {
     fn logo_width_includes_both_kitty_cells_not_the_combining_marks() {
         let mark = Span::raw("\u{10eeee}\u{305}\u{305}\u{10eeee}\u{305}\u{30d}");
         let label = Label { prefix: vec![mark, Span::raw("◆")], name: "界".into(), detail: None };
-        assert_eq!(label.width(true), 9);
-        let line = label.line(7, true);
-        assert_eq!(line.width(), 7);
-        assert!(line.to_string().ends_with(" ◆ 界"));
+        assert_eq!((label.width(false), label.width(true)), (6 + GAP, 8 + GAP));
+        let line = label.line(6, true);
+        assert_eq!(line.width(), 6);
+        assert!(line.to_string().ends_with("◆ 界"));
     }
 }

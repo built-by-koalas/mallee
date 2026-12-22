@@ -115,22 +115,7 @@ impl Thread {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Button {
-    Worktrees, New, Terminal, Mode, Review, Servers, Popups, Inbox, Sidebar, Projects,
-    Agents, Shell, Commands, Shortcuts, Layout,
-}
-
-impl Button {
-    pub const ALL: &[Self] = &[
-        Self::Worktrees, Self::New, Self::Terminal, Self::Mode, Self::Review, Self::Servers, Self::Popups,
-        Self::Inbox, Self::Sidebar, Self::Projects, Self::Agents, Self::Shell,
-        Self::Commands, Self::Shortcuts, Self::Layout,
-    ];
-}
-
-/// A button of your own on the thread toolbar: one of send, action or run.
+/// An action of your own, in ⌃K and on ⌃Z 1–9: one of send, action or run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Custom {
@@ -180,9 +165,6 @@ pub struct Layout {
     pub branches: bool,
     pub tabs: Bar,
     pub background: Background,
-    pub toolbar: Bar,
-    pub home_buttons: Vec<Button>,
-    pub thread_buttons: Vec<Button>,
     pub hints: bool,
     pub mode: Mode,
     pub width: u16,
@@ -211,7 +193,6 @@ impl Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        use Button::{New, Popups, Review, Servers, Terminal, Worktrees};
         let width = fs::read_to_string(config_file("width")).ok()
             .and_then(|s| s.trim().parse().ok()).filter(|n| *n == 0 || *n >= 40).unwrap_or(100);
         Self {
@@ -222,13 +203,10 @@ impl Default for Layout {
             branches: true,
             tabs: Bar::Top,
             background: Background::Black,
-            toolbar: Bar::Top,
-            home_buttons: vec![Worktrees, New, Review, Servers, Popups],
-            thread_buttons: vec![Terminal, Button::Mode, Review, Servers, Popups],
             hints: true,
             mode: if fs::read_to_string(config_file("write")).is_ok_and(|s| s.trim() == "canvas") { Mode::Canvas } else { Mode::Chat },
             width,
-            centered: true,
+            centered: false,
             canvas: Thread::default(),
             chat: Thread::default(),
             questions: Questions::default(),
@@ -250,8 +228,14 @@ pub fn source() -> Result<String, String> {
     }
 }
 
+const GONE: &[&str] = &["toolbar", "home-buttons", "thread-buttons"];
+
 pub fn parse(text: &str) -> Result<Layout, String> {
-    let l: Layout = toml::from_str(text).map_err(|e| format!("tui.toml · {}", e.message()))?;
+    let wrong = |e: toml::de::Error| format!("tui.toml · {}", e.message());
+    let mut table: toml::Table = toml::from_str(text).map_err(wrong)?;
+    // the menu row went away: a file that still sets it up loads, and nothing reads it
+    for gone in GONE { table.remove(*gone); }
+    let l: Layout = table.try_into().map_err(wrong)?;
     if l.sidebar_width != 0 && !(24..=80).contains(&l.sidebar_width) {
         return Err("tui.toml · sidebar-width needs 24–80 columns or 0 for auto".into());
     }
@@ -274,12 +258,6 @@ pub fn parse(text: &str) -> Result<Layout, String> {
             if name.starts_with(':') || name.contains(char::is_control) || !extra_event(kind) {
                 return Err("tui.toml · expected an extra event kind such as claude:command".into());
             }
-        }
-    }
-    if l.home_buttons.contains(&Button::Terminal) { return Err("tui.toml · terminal needs an open thread. Use shell on Home.".into()); }
-    for list in [&l.home_buttons, &l.thread_buttons] {
-        if list.iter().enumerate().any(|(i, b)| list[..i].contains(b)) {
-            return Err("tui.toml · duplicate toolbar button".into());
         }
     }
     for b in &l.buttons {
@@ -383,9 +361,8 @@ mallee layout test                   Check settings and drive a disposable TUI w
 mallee layout set KEY VALUE …        Apply one or more pairs together
 mallee layout undo                   Restore the last save unless the file has since changed
 
-mallee layout set sidebar right toolbar bottom mode canvas
+mallee layout set sidebar right mode canvas
 mallee layout set background solid
-mallee layout set home-buttons '["worktrees","new","inbox","layout"]'
 mallee layout set canvas.tools folded canvas.tool.claude:Edit expanded
 mallee layout set canvas.tool.claude:PreviewMaps markdown
 mallee layout set canvas.event.claude:command text
@@ -402,9 +379,7 @@ For one named tool, text, markdown or diff shows its recorded output, even when
 output-lines is 0. Previews are limited to 8 lines. Use TOML or unquoted words.
 Use event.agent:kind for extra records in mallee thread show <id> --last 20 --json.
 Extra records stay hidden until you select text, markdown or diff.
-Buttons can include worktrees, new, terminal, mode, review, servers, inbox, sidebar,
-projects, agents, shell, nvim, commands, shortcuts and layout. Changes reload live.
-Add your own thread buttons in tui.toml, each with a label and one of:
+Changes reload live. Add actions of your own to ⌃K and ⌃Z 1–9 in tui.toml, each with a label and one of:
   [[buttons]]  label = "Compact"  send = "/compact"     # a message or any /command
   [[buttons]]  label = "Tools"    action = "tools"      # a workspace action from keys.toml
   [[buttons]]  label = "Tests"    run = "cargo test"    # a job in this checkout, output opened"#;
@@ -414,6 +389,7 @@ fn setting(layout: &Layout, args: &[String]) -> Result<Layout, String> {
     let mut values = toml::Table::try_from(layout).map_err(|e| e.to_string())?;
     for pair in args.as_chunks::<2>().0 {
         let (path, value) = (&pair[0], &pair[1]);
+        if GONE.contains(&path.as_str()) { return Err(format!("{path} was removed with the menu row. Its buttons are in ⌃Z and ⌃K")); }
         let mut parts = path.splitn(3, '.').peekable();
         let mut target = &mut values;
         while let Some(name) = parts.next() {
@@ -468,18 +444,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page { Window, Canvas, Chat, HomeBar, ThreadBar, Questions }
+pub enum Page { Window, Canvas, Chat, Questions }
 
 pub const PAGES: &[(Page, &str)] = &[
     (Page::Window, "Window"), (Page::Canvas, "Canvas"), (Page::Chat, "Chat"),
-    (Page::HomeBar, "Home bar"), (Page::ThreadBar, "Thread bar"),
     (Page::Questions, "Questions"),
 ];
 
 pub struct Row {
     pub label: String,
     pub value: String,
-    pub button: Option<Button>,
     path: String,
     choices: &'static [&'static str],
 }
@@ -494,7 +468,6 @@ const WINDOW: &[Field] = &[
     ("projects", "Projects", TOGGLE),
     ("branches", "Branch labels", TOGGLE),
     ("tabs", "Standalone tabs", &["top", "bottom", "hidden"]),
-    ("toolbar", "Toolbar", &["top", "bottom", "hidden"]),
     ("hints", "Home hints", TOGGLE),
     ("mode", "Composer", &["canvas", "chat"]),
     ("width", "Thread width", &["0", "40", "60", "80", "90", "100", "120", "140", "160", "200"]),
@@ -567,7 +540,7 @@ impl Editor {
         Ok(())
     }
 
-    pub fn find(&mut self, layout: &Layout, label: impl Fn(&Row) -> String) -> Result<(), String> {
+    pub fn find(&mut self, layout: &Layout) -> Result<(), String> {
         self.error = None;
         self.selected = 0;
         self.rows.clear();
@@ -575,11 +548,10 @@ impl Editor {
         let query = self.search.get_or_insert_with(Default::default).text.to_lowercase();
         for &(page, section) in PAGES {
             for (i, mut row) in self.rows_for(layout, page)?.into_iter().enumerate() {
-                let name = format!("{section} · {}", label(&row));
+                let name = format!("{section} · {}", row.label);
                 let text = format!("{name} {}", row.path).to_lowercase();
                 if query.split_whitespace().all(|word| text.contains(word)) {
                     row.label = name;
-                    row.button = None;
                     self.rows.push(row);
                     self.results.push((page, i));
                 }
@@ -591,15 +563,6 @@ impl Editor {
     fn rows_for(&self, layout: &Layout, page: Page) -> Result<Vec<Row>, String> {
         let mut rows = Vec::new();
         let section = match page {
-            Page::HomeBar | Page::ThreadBar => {
-                let buttons = if page == Page::HomeBar { &layout.home_buttons } else { &layout.thread_buttons };
-                for b in buttons.iter().chain(Button::ALL.iter().filter(|b| !buttons.contains(b))) {
-                    if page == Page::HomeBar && *b == Button::Terminal { continue; }
-                    let value = buttons.iter().position(|x| b == x).map(|i| (i + 1).to_string()).unwrap_or_else(|| "off".into());
-                    rows.push(Row { label: String::new(), value, button: Some(*b), path: String::new(), choices: &[] });
-                }
-                return Ok(rows);
-            }
             Page::Window => "",
             Page::Chat => "chat",
             Page::Canvas => "canvas",
@@ -613,20 +576,20 @@ impl Editor {
             let value = if path == "questions.confirm" && layout.questions.notes == Notes::Focused {
                 "required".into()
             } else { v.as_str().map(String::from).unwrap_or_else(|| v.to_string()) };
-            rows.push(Row { label: label.into(), value, path, choices, button: None });
+            rows.push(Row { label: label.into(), value, path, choices });
         }
         if matches!(page, Page::Canvas | Page::Chat) {
             let rules = values[section]["tool"].as_table().ok_or("Missing tool rules")?;
             for name in &self.tools {
                 let value = rules.get(name).and_then(toml::Value::as_str).unwrap_or("inherit");
                 rows.push(Row { label: name.clone(), path: format!("{section}.tool.{name}"), value: value.into(),
-                    choices: &["inherit", "folded", "expanded", "hidden", "text", "markdown", "diff"], button: None });
+                    choices: &["inherit", "folded", "expanded", "hidden", "text", "markdown", "diff"] });
             }
             let events = values[section]["event"].as_table().ok_or("Missing event rules")?;
             for name in &self.events {
                 let value = events.get(name).and_then(toml::Value::as_str).unwrap_or("inherit");
                 rows.push(Row { label: format!("Event · {name}"), path: format!("{section}.event.{name}"), value: value.into(),
-                    choices: &["inherit", "text", "markdown", "diff"], button: None });
+                    choices: &["inherit", "text", "markdown", "diff"] });
             }
         }
         Ok(rows)
@@ -637,26 +600,10 @@ impl Editor {
         if row.path == "questions.confirm" && layout.questions.notes == Notes::Focused {
             return Err("Set Option details to all for one-click answers".into());
         }
-        let next = if let Some(button) = row.button {
-            let mut next = layout.clone();
-            let buttons = if self.page == Page::HomeBar { &mut next.home_buttons } else { &mut next.thread_buttons };
-            if let Some(i) = buttons.iter().position(|b| *b == button) {
-                if direction == 0 { buttons.remove(i); }
-                else {
-                    self.selected = i.saturating_add_signed(direction as isize).min(buttons.len() - 1);
-                    buttons.swap(i, self.selected);
-                }
-            } else if direction == 0 {
-                self.selected = buttons.len();
-                buttons.push(button);
-            }
-            next
-        } else {
-            let n = row.choices.len();
-            let i = row.choices.iter().position(|v| *v == row.value).unwrap_or(if direction < 0 { 0 } else { n - 1 });
-            let value = row.choices[if direction < 0 { (i + n - 1) % n } else { (i + 1) % n }];
-            setting(layout, &[row.path.clone(), value.into()])?
-        };
+        let n = row.choices.len();
+        let i = row.choices.iter().position(|v| *v == row.value).unwrap_or(if direction < 0 { 0 } else { n - 1 });
+        let value = row.choices[if direction < 0 { (i + n - 1) % n } else { (i + 1) % n }];
+        let next = setting(layout, &[row.path.clone(), value.into()])?;
         self.refresh(&next)?;
         Ok(next)
     }
@@ -711,9 +658,15 @@ mod tests {
         assert!(output.starts_with("# custom\nwidth = 100 # wide\n[canvas]\n# keep\nimages = true"), "{output}");
         assert!(!output.contains("sidebar") && !output.contains("output-lines"));
         assert_eq!(parse(&output).unwrap(), after);
-        let text = "home-buttons = [\n 'review', # keep\n]\n";
+    }
+
+    #[test]
+    fn a_file_that_still_sets_up_the_menu_row_loads_and_keeps_its_words() {
+        let text = "toolbar = 'lower'\nhome-buttons = ['new', 'gone']\nthread-buttons = 3\nwidth = 92\n";
         let before = parse(text).unwrap();
-        assert!(edited(text, &before, &set(&before, &["home-buttons", "[]"]).unwrap()).is_err());
+        assert_eq!(before, parse("width = 92").unwrap());
+        assert_eq!(edited(text, &before, &set(&before, &["width", "100"]).unwrap()).unwrap(), text.replace("92", "100"));
+        assert!(WINDOW.iter().all(|(field, ..)| !GONE.contains(field)));
     }
 
     #[test]
@@ -758,11 +711,10 @@ mod tests {
     #[test]
     fn mistakes_reject_the_entire_change() {
         let before = parse("sidebar = 'left'").unwrap();
-        for (k, v) in [("toolbar", "lower"), ("home-buttons", "['new', 'new']"), ("home-buttons", "['terminal']"),
-                       ("mode", "a"), ("chat.tools", "bad"), ("chat.output-lines", "9"), ("chat.tool", "inherit"),
+        for (k, v) in [("mode", "a"), ("chat.tools", "bad"), ("chat.output-lines", "9"), ("chat.tool", "inherit"),
                        ("chat.event.claude:question", "text"), ("canvas.event.asked", "diff"), ("chat.event.claude:", "text"),
                        ("canvas.event.command", "execute"), ("chat.event", "inherit"),
-                       ("canvas.nonexistent", "true"), ("sidebar-width", "1"), ("width", "39"), ("accent", "#1")] {
+                       ("canvas.nonexistent", "true"), ("toolbar", "bottom"), ("home-buttons", "[]"), ("sidebar-width", "1"), ("width", "39"), ("accent", "#1")] {
             assert!(set(&before, &["sidebar", "right", k, v]).is_err(), "{k}");
         }
         assert_eq!(before.sidebar, Side::Left);
