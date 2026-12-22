@@ -6273,6 +6273,9 @@ fn run() -> Result<(), String> {
     result
 }
 
+/// The wait for what is typed already: at zero, crossterm's reader keeps back what it has read.
+const NOW: Duration = Duration::from_micros(100);
+
 /// How often an open review or file list is read again, looked at and not.
 const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(30));
 
@@ -6739,7 +6742,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
             // Measure wrapped rows before handling a navigation key queued with Ctrl+W.
             if !places_open && app.overlay == Overlay::Places { break; }
-            waiting = event::poll(Duration::ZERO).map_err(|e| e.to_string())?;
+            waiting = event::poll(NOW).map_err(|e| e.to_string())?;
         }
         input = taken > 0;
         if app.overlay == Overlay::None && app.picker_draft.is_some() { app.close_filter(); }
@@ -6950,5 +6953,36 @@ mod says_error_tests {
         assert!(!super::says_error("3 -import ServerError from \"../ServerError\";"));
         assert!(!super::says_error("  on_error: retry()"));
         assert!(!super::says_error("handles the error case"));
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    #[test]
+    fn keys_that_come_with_a_resize_are_all_taken_at_once() {
+        crate::plan_comments::alone("input_tests::keys_that_come_with_a_resize_are_all_taken_at_once", || {
+            use ratatui::crossterm::{event::{self, Event, KeyCode}, terminal};
+            use rustix::{process, pty};
+            use std::{fs::File, thread::sleep, time::Duration};
+            let keyboard = pty::openpt(pty::OpenptFlags::RDWR | pty::OpenptFlags::NOCTTY).unwrap();
+            pty::grantpt(&keyboard).unwrap();
+            pty::unlockpt(&keyboard).unwrap();
+            let tty = File::options().read(true).write(true).open(pty::ptsname(&keyboard, Vec::new()).unwrap().to_str().unwrap()).unwrap();
+            rustix::stdio::dup2_stdin(&tty).unwrap();
+            terminal::enable_raw_mode().unwrap();
+            assert!(!event::poll(super::NOW).unwrap());
+            // the resize first, then the keys, both there before anyone looks
+            process::kill_process(process::getpid(), process::Signal::WINCH).unwrap();
+            sleep(Duration::from_millis(50));
+            rustix::io::write(&keyboard, b"abc").unwrap();
+            sleep(Duration::from_millis(50));
+            let mut keys = String::new();
+            let mut waiting = event::poll(Duration::from_secs(1)).unwrap_or(false);
+            while waiting {
+                if let Event::Key(key) = event::read().unwrap() && let KeyCode::Char(c) = key.code { keys.push(c); }
+                waiting = event::poll(super::NOW).unwrap_or(false);
+            }
+            assert_eq!(keys, "abc");
+        });
     }
 }
