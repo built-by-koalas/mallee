@@ -1,6 +1,8 @@
 def inbox_agent(name, who, shows, parent="a1b2c3d4", **tags):
     """An agent under the thread in front, its question on a screen high enough for all of it."""
     host, main = pane_of(parent)
+    # (claude's hook says which question it is: without that the page leads to the thread)
+    if "❯" in shows: tags = {"permission": name + "-1", **tags}
     pane = agent(host, main, name, who, "asks", since=str(int(time.time()) - 360), **tags)
     private("resize-window", "-t", pane, "-x", "120", "-y", "70")
     private("respawn-pane", "-k", "-t", pane, "sh", "-c", 'printf "%s" "$0"; exec sleep 3000', shows)
@@ -9,6 +11,8 @@ def inbox_agent(name, who, shows, parent="a1b2c3d4", **tags):
 def inbox_open(*asked):
     s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass")
     for name, who, shows, tags in asked: inbox_agent(name, who, shows, **tags)
+    # the page alone, without the agents that open beside it
+    if asked and COLS >= 100: s.wait("hides this"); s.keys("C-s"); s.wait("Both tests pass", gone="hides this")
     s.keys("C-l")
     return s
 
