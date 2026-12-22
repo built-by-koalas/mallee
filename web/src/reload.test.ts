@@ -108,7 +108,7 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
       if (luck === 2) return alive() ? read(JSON.stringify({ error: "The connection was lost on the way.", code: "maybe" })) : new Promise<never>(() => {});
       if (back && alive() && "result" in told) own.read = true;
       // (named meanwhile, it is read once more)
-      if (method === "kept" && alive() && owner === me && (params as { thread: string }).thread === name) own.read = true;
+      if (method === "kept" && alive() && owner === me && (params as { thread: string }).thread === name) setTimeout(() => (params as { thread: string }).thread === name && (own.read = true), 1);
       return alive() ? read(JSON.stringify(told)) : new Promise<never>(() => {});
     }) as unknown as Link["ask"];
     const desk = new Desk(ask, () => {}, { read: () => memory.kept, write: (text) => void (alive() && (memory.kept = text)) });

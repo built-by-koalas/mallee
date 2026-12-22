@@ -65,7 +65,7 @@ interface Kept extends Box {
   done: readonly string[];
   /** What mallee has can be another than this knows: nothing is saved or sent until it is read. */
   stale: boolean;
-  /** Opened, and not read since: another window can have written, so not even the last save goes. */
+  /** Opened, or asked for, and not read since: another window can have written, so not even the last save goes. */
   opened: boolean;
 }
 
@@ -206,10 +206,12 @@ export class Desk {
   /** The thread being started, or why it was not. */
   begin: Begin = { at: "idle" };
   private readonly ask: Link["ask"];
-  private readonly changed: () => void;
+  /** `now`: a box was changed by this and not by the person. Shown in the same moment, no key can fall between: a field
+   *  gives all that it shows, and would undo it. */
+  private readonly changed: (now: boolean) => void;
   private readonly memory: Memory;
 
-  constructor(ask: Link["ask"], changed: () => void, memory: Memory) {
+  constructor(ask: Link["ask"], changed: (now: boolean) => void, memory: Memory) {
     this.ask = ask;
     this.changed = changed;
     this.memory = memory;
@@ -257,11 +259,12 @@ export class Desk {
     return this.boxes.get(this.at(thread)) ?? EMPTY;
   }
 
-  private set(thread: ThreadId, more: Partial<Kept>): void {
-    const box = { ...this.kept(thread), ...more };
+  private set(thread: ThreadId, more: Partial<Kept>, typed = false): void {
+    const before = this.kept(thread);
+    const box = { ...before, ...more };
     this.boxes.set(this.at(thread), box);
     this.typing(this.at(thread), box);
-    this.changed();
+    this.changed(!typed && box.text !== before.text);
   }
 
   // --- What outlasts this window
@@ -285,15 +288,21 @@ export class Desk {
     this.remember();
   }
 
+  /** It is asked for: mallee can have given it before this hears so, and another window can have had it until then. */
+  opens(thread: ThreadId): void {
+    this.set(thread, { opened: true });
+  }
+
   /** It was opened, again after a lost connection too: what mallee keeps for it. */
   load(thread: ThreadId): Promise<void> {
-    this.set(thread, { opened: true });
+    this.names.delete(thread); // it is really this one now
+    this.opens(thread);
     return this.reads(thread);
   }
 
   /** `named` just now: a draft that isn't under that name yet is no reason to drop it here. */
   private reads(thread: ThreadId, named = false): Promise<void> {
-    if (!named) this.names.delete(thread); // it is really this one now
+    if (!named) this.names.delete(thread);
     this.mine.add(thread);
     this.set(thread, { worked: false, ...(!named && { stale: true }) });
     const loading = this.loads(thread, named).finally(() => this.loading.get(thread) === loading && this.loading.delete(thread));
@@ -563,8 +572,8 @@ export class Desk {
 
   // --- Sending
 
-  type(thread: ThreadId, text: string): void {
-    this.set(thread, { text, error: undefined });
+  type(thread: ThreadId, text: string, typed = true): void {
+    this.set(thread, { text, error: undefined }, typed);
     this.save(thread, PAUSE);
   }
 
@@ -817,7 +826,7 @@ export class Desk {
     const box = this.kept(thread);
     const sent = box.sent.findLast((s) => s.at === "sent");
     if (sent) this.back(thread, sent.key);
-    else if (pending !== undefined) this.type(thread, words(pending, box.text));
+    else if (pending !== undefined) this.type(thread, words(pending, box.text), false);
   }
 
   /** Whether this is the key of the start of which nobody knows. */
@@ -835,13 +844,13 @@ export class Desk {
     this.start = start;
     this.begin = { at: "starting" };
     this.remember();
-    this.changed();
+    this.changed(true);
     await this.write(NEW); // (mallee takes them out of the draft as it begins)
     const told = await this.ask("start", { ...params, n: ++this.n }, start.key);
     if ("error" in told) {
       this.begin = { at: told.code === "maybe" ? "maybe" : "failed", error: told.error };
       this.remember();
-      this.changed();
+      this.changed(false);
       return undefined;
     }
     this.start = undefined;
@@ -857,7 +866,7 @@ export class Desk {
     this.set(thread, { sent: [sent] });
     const box = this.kept(NEW);
     this.set(NEW, { sent: box.sent.filter((s) => s.key !== key) });
-    if (box.text === text) this.type(NEW, "");
+    if (box.text === text) this.type(NEW, "", false);
     this.save(NEW, 0);
     setTimeout(() => this.mark(sent.key, { late: true }), LATE * 5);
   }

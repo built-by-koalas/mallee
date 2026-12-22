@@ -92,7 +92,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           {box.text === "" && !starting && (
             <div class="ideas">
               <p>Not sure how to begin?</p>
-              {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(NEW, idea)}>{idea}</button>)}
+              {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(NEW, idea, false)}>{idea}</button>)}
             </div>
           )}
         </div>
