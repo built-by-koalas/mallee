@@ -44,6 +44,8 @@ async function keys(): Promise<string[]> {
       .catch(() => undefined);
     if (told && "key" in told) {
       given = told.key;
+      // (at once: the code is used up and out of the address, so a reload before mallee says hello would have neither)
+      local.set(KEY, given);
       if (told.thread !== undefined) history.replaceState(undefined, "", href({ at: "thread", thread: told.thread }));
     }
   }
@@ -68,7 +70,7 @@ class Page implements Does {
   private status: Status = { at: "connecting" };
   private route: Route = route(location.pathname);
   private readonly link: Link;
-  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), () => this.draw(), SENT);
+  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT);
   private readonly root: Element;
   private drawing = false;
   private looked = "";
@@ -85,6 +87,8 @@ class Page implements Does {
     });
     // Another tab was given a new key: it is good for this one too.
     addEventListener("storage", (e) => e.key === KEY && e.newValue !== null && this.status.at === "key" && this.link.retry(e.newValue));
+    // (two windows side by side: this one stays in sight as the person goes to the other)
+    addEventListener("blur", () => this.desk.flush());
     addEventListener("pagehide", () => this.desk.closes());
     // (kept by the browser and shown again, it has no stream, and its last word was that it closes)
     addEventListener("pageshow", (e) => e.persisted && location.reload());
@@ -210,11 +214,15 @@ class Page implements Does {
     this.drawing = true;
     setTimeout(() => {
       this.drawing = false;
-      const shown: Shown = { world: this.world, status: this.status, route: this.route, now: Date.now() };
-      document.title = titleOf(shown);
-      render(<App {...shown} does={this} />, this.root);
-      this.focus();
+      this.shows();
     }, 16);
+  }
+
+  private shows(): void {
+    const shown: Shown = { world: this.world, status: this.status, route: this.route, now: Date.now() };
+    document.title = titleOf(shown);
+    render(<App {...shown} does={this} />, this.root);
+    this.focus();
   }
 }
 

@@ -192,6 +192,28 @@ test("words that were given aren't shown again as the question goes, only others
   assert.equal(leaves(settles(sending, "k", { error: "", code: "maybe" }, "Green") as Draft)?.text, "Green");
 });
 
+test("drawn again without its command and its request, as claude does it, a question keeps its choice", () => {
+  const q = leave();
+  const { command: _, request: __, ...bare } = q;
+  const redrawn = { ...bare, whole: false };
+  const no = pick(fresh(q), q, 3);
+  const now = meets(no, at, redrawn);
+  assert.deepEqual([now.picks, now.note, reply(redrawn, now, true)], [[3], undefined, undefined], "kept, and nothing can be sent");
+  assert.deepEqual(reply(q, meets(now, at, q), true), { n: [3] });
+  assert.equal(leaves(now)?.over, true);
+  // what comes after it is another one: by its request, or by its command
+  for (const other of [{ ...q, request: "r2" }, { ...q, command: "npm publish" }]) assert.deepEqual([meets(now, at, other).picks, meets(now, at, other).note], [[], { of: "new" }]);
+  assert.deepEqual(meets(no, at, { ...bare, command: "npm publish" }).picks, []);
+});
+
+test("a permission seen first as it is drawn, without its command, is no new question once it is whole", () => {
+  const q = leave();
+  const { request: _, command: __, ...bare } = q;
+  assert.equal(meets(fresh(bare), at, q).note, undefined);
+  const other = { ...q, request: "r9", command: "make bread" };
+  assert.deepEqual(meets(meets(fresh(q), at, bare), at, other).note, { of: "new" }, "another one, drawn after it");
+});
+
 test("the question goes back whole and as it came, and nothing goes without a connection", () => {
   const q = leave();
   const yes = pick(fresh(q), q, 1);

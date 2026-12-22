@@ -60,6 +60,10 @@ test("a press goes again with the same key after a lost connection, but a Stop n
   assert.deepEqual(asked.map((a) => a.key), ["press-1", "press-1"]);
   const stop = await link.ask("interrupt", { thread: "a", target: { pane: "%1", pid: 1, agent: "claude", conv: "c" } }, "press-2");
   assert.deepEqual(["code" in stop && stop.code, asked.length], ["maybe", 3]);
+  // (lost on the way, and not "nothing is connected": so the desk asks for it again)
+  asked.push({ method: "" });
+  const kept = await link.ask("kept", { thread: "a" });
+  assert.equal("code" in kept && kept.code, "maybe");
 });
 
 test("once mallee was stopped nothing more is asked, whatever keys there are", async (t) => {

@@ -68,8 +68,8 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           </div>
           {begin.at === "failed" && <p class="note bad" role="alert">{begin.error} Your words are kept.</p>}
           {box.sent.map((s) => (
-            <p key={s.key} class="note bad">
-              “{s.text}” {s.at === "failed" ? <>did not start. {s.error}</> : <>may have begun already. Look for it in the list first.</>}{" "}
+            <p key={s.key} class="note bad" role="status">
+              “{s.text.length > 200 ? `${s.text.slice(0, 200)}…` : s.text}” {s.at === "failed" ? <>did not start. {s.error}</> : <>may have begun already. Look for it in the list first.</>}{" "}
               {desk.own(s.key) && desk.undecided && <button class="plain" disabled={!up} onClick={() => desk.undecided && props.onStart(desk.undecided)}>Ask for it again: it begins only once</button>}{" "}
               <button class="plain" onClick={() => desk.back(NEW, s.key)}>Put it back in the box</button>
             </p>
@@ -92,7 +92,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           {box.text === "" && !starting && (
             <div class="ideas">
               <p>Not sure how to begin?</p>
-              {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(NEW, idea)}>{idea}</button>)}
+              {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(NEW, idea, false)}>{idea}</button>)}
             </div>
           )}
         </div>
