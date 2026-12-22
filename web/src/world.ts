@@ -77,6 +77,8 @@ function told(open: Open, line: Extract<FromServer, { event: "opened" | "taken" 
     case "taken":
       return { ...open, refused: { error: "This thread was opened in another window.", code: "occupied" } };
     case "note":
+      // C32: ignore a Stop note arriving right after the agent came to rest so it never leaks into the next turn.
+      if (isStopNote(line.text) && open.state !== undefined && !open.state.busy && !open.state.starting) return open;
       return { ...open, note: line.text };
     case "state": {
       // Of this one, or it says nothing here: one thread's question must never stand under another's name.

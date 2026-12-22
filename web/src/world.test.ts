@@ -97,4 +97,8 @@ test("after Stop not confirmed, once the agent ends by itself, a new turn shows 
   // Non-stop notes are not cleared by a state update
   w = after(w, { event: "note", text: "Cancelled before sending" }, stateOf("a", { busy: false }));
   assert.equal(w.open?.note, "Cancelled before sending");
+
+  // C32: a Stop note arriving right after a resting state is ignored so it never leaks into the next turn
+  w = after(w, { event: "note", text: "Stop not confirmed · check the agent's screen or try again" });
+  assert.equal(w.open?.note, "Cancelled before sending");
 });
