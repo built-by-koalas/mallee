@@ -408,6 +408,18 @@ impl Target {
     }
 }
 
+/// `check` between a paste and its Enter, for 5 seconds until it passes: it reads tmux several times, and one read that
+/// failed looks like an agent that is gone, whose words would be left in its box. Someone seen at its own screen is no such.
+fn looked_again(check: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    let began = Instant::now();
+    loop {
+        match check() {
+            Err(e) if e != tmux::OWN_SCREEN && began.elapsed() < Duration::from_secs(5) => thread::sleep(Duration::from_millis(100)),
+            said => return said,
+        }
+    }
+}
+
 /// One line in ~/.cache/mallee/log: what mallee did and what came back, to find out after where a window
 /// was lost; with the process's id, as every mallee writes there.
 pub fn log(what: impl AsRef<str>) {
@@ -1937,7 +1949,8 @@ impl Session {
         // the last permission its hooks told of: another one can come before its box is drawn
         let permission = asks::permission(&target.pane);
         let ready = |screen: &str| {
-            let hook = mux::tagged(&target.pane, "state");
+            // (not read, it may ask)
+            let Ok(hook) = mux::try_tagged(&target.pane, "state") else { return false };
             let interrupted = self.stopped.is_some() && match self.agent.as_str() {
                 "codex" => codex_status(screen).1,
                 "claude" => claude_interrupted(screen),
@@ -1980,13 +1993,16 @@ impl Session {
         crate::acts::mark(&target.pane, act);
         let deliver = || {
             mux::under().paste(&target.pane, words)?;
+            // from here the words are there: whoever sent them hears that they didn't go
+            let unsent = |why: String| format!("Text may already be in Terminal. Check it before retrying. It was not sent: Enter wasn't pressed. {}", why.trim_end_matches("Nothing was sent.").trim_end());
             thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
-            target.check_input()?;
+            let there = || looked_again(|| target.check_input());
+            there().map_err(unsent)?;
             let sent = |shown: &str| tmux::after_paste(&self.agent, &screen, shown, words, canonical).is_some_and(|ui| ready(&ui));
             // each look is at the same thread still: Enter follows the last one at once
-            let look = || target.check_input().map(|()| read());
-            if !tmux::arrived(&self.agent, words, look, sent)? {
-                return Err("The prompt changed after paste. Check the draft in Terminal.".to_string());
+            let look = || there().map(|()| read());
+            if !tmux::arrived(&self.agent, words, look, sent).map_err(unsent)? {
+                return Err(unsent("The prompt changed after paste.".into()));
             }
             // the words stand in its message box: a question answered before them is gone (as in `mux::stands`)
             if !canonical { mux::untag(&target.pane, "tried"); }

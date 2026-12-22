@@ -60,6 +60,8 @@ pub fn terminal(pane: &str) -> Option<crate::terminal_link::Shell> {
     crate::terminal_link::Shell::parse(row).filter(|sh| sh.pane == pane && sh.group != 0)
 }
 
+pub(crate) const OWN_SCREEN: &str = "The agent's own screen is open in the terminal. Close it there first.";
+
 /// Direct terminal input bypasses Mallee's lock. Include linked native views.
 pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
     let rows = run(&["list-panes", "-a", "-F", "#{pane_id} #{window_active} #{session_attached}"])?;
@@ -69,7 +71,7 @@ pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
         if fields.next() != Some(pane) { continue; }
         found = true;
         if fields.next() == Some("1") && fields.next() != Some("0") {
-            return Err("The agent's own screen is open in the terminal. Close it there first.".into());
+            return Err(OWN_SCREEN.into());
         }
     }
     if found { Ok(()) } else { Err("The koala is no longer running.".into()) }
