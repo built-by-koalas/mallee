@@ -300,7 +300,8 @@ impl Shell {
 
     /// Another panel takes the place of the picker, or of New thread's: what has the keyboard once that closes.
     pub(crate) fn close_worktrees(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<FocusHandle> {
-        let page = self.new_thread.as_ref().and_then(|page| page.update(cx, |v, _| v.leave_places()));
+        let page = self.new_thread.as_ref().and_then(|page| page.update(cx, |v, cx| v.leave_places(cx)));
+        cx.notify();
         page.or_else(|| window.focused(cx).filter(|_| self.worktrees.picker.take().is_none()))
     }
 

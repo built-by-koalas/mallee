@@ -1214,7 +1214,7 @@ fn no_key_reaches_the_message_from_the_opening_of_the_list_to_its_close() {
     press(cx, "escape");
     click(cx, "chip-checkout");
     view.update_in(cx, |s, window, cx| s.open_told("", window, cx));
-    assert!(list(cx).is_none(), "and a notification that was clicked");
+    assert!(list(cx).is_none() && focused(cx), "and a notification that was clicked");
     click(cx, "chip-checkout");
     click(cx, "chip-checkout");
     assert!(list(cx).is_none() && focused(cx), "its own chip closes it");

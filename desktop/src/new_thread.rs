@@ -236,7 +236,8 @@ impl NewThread {
     }
 
     /// Closes its list for a panel over the window: what gets the keyboard back after it.
-    pub(crate) fn leave_places(&mut self) -> Option<FocusHandle> {
+    pub(crate) fn leave_places(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        cx.notify();
         self.places.take().map(|_| self.focus.clone())
     }
 

@@ -81,7 +81,8 @@ impl Shell {
             self.toggle_palette(window, cx);
         }
         self.leave_menus(window, cx);
-        self.close_worktrees(window, cx);
+        let back = self.close_worktrees(window, cx);
+        self.focus_back(back, window, cx);
         // Its pane may have closed since, or have a transcript now.
         let told = self.told.get(tag).cloned();
         let now = told.zip(self.data.as_ref()).and_then(|((list, key), data)| {
