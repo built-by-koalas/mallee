@@ -797,10 +797,20 @@ def paste_part(home, repo, phone):
     out = subprocess.run([binary, "sub", "ask", "plums", half], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 7, out
     mux(home, "send-keys", "-t", pane, "C-u")
+    # two Escapes stop it, one after the other
+    keys = home / f"opencode-{pane[1:]}.sent.keys"
+    def writing(n):
+        mux(home, "send-keys", "-t", pane, "-l", f"write long {n}")
+        mux(home, "send-keys", "-t", pane, "Enter")
+        wait_for(lambda: "esc interrupt" in mux(home, "capture-pane", "-pt", pane), "it does not write")
+    writing(1)
+    out = subprocess.run([binary, "sub", "interrupt", "plums"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and [json.loads(l) for l in keys.read_text().splitlines()] == ["\x1b", "\x1b"], (out, keys.read_text())
+    wait_for(lambda: "esc " not in mux(home, "capture-pane", "-pt", pane), "it did not stop")
     # words already in the box: nothing is entered, whoever sends
     mux(home, "send-keys", "-t", pane, "-l", "mine")
     out = subprocess.run([binary, "sub", "ask", "plums", words[0]], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
-    assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 7, out
+    assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 8, out
     # the terminal app's session, which its composer sends by
     own = home / "own-plot"
     shutil.copytree(repo, own)

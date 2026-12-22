@@ -2441,7 +2441,6 @@ impl Session {
             return;
         }
         let t = self.target();
-        let keys = slash::stop_keys(&self.agent);
         let (tx, sent) = (self.tx.clone(), Instant::now());
         let (epoch, delivered) = (t.epoch, t.recipient.is_some());
         let stop = move || {
@@ -2473,7 +2472,7 @@ impl Session {
                 if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
                 if !live.stream.is_empty() { return sub::interrupt(live); }
             }
-            mux::keys(&t.pane, keys)
+            mux::stop(&t.pane, &t.agent)
         };
         if self.phone() {
             // a phone is told true only once the key went

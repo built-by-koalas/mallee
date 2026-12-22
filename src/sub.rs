@@ -427,10 +427,9 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
     match p.stream.as_str() {
         s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
         _ => {
-            let keys = crate::slash::stop_keys(&p.agent);
             // ⌃C on one at rest is on its way to ending it
-            if keys == ["C-c"] && observe(p).0 != State::Working { return Err(format!("{} is not working", p.name)); }
-            mux::keys(&p.id, keys)?;
+            if crate::slash::stop_keys(&p.agent) == ["C-c"] && observe(p).0 != State::Working { return Err(format!("{} is not working", p.name)); }
+            mux::stop(&p.id, &p.agent)?;
             let since = std::time::Instant::now();
             loop {
                 std::thread::sleep(Duration::from_millis(300));

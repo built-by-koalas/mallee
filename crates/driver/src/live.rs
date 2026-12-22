@@ -180,7 +180,7 @@ fn agy_writing(screen: &str) -> String {
 /// what was said to it (┃  …), its spinner and its footer (Build · …) left out.
 fn opencode_writing(screen: &str) -> String {
     let lines: Vec<&str> = screen.lines().collect();
-    if !lines.iter().any(|l| l.contains("esc interrupt")) {
+    if !lines.iter().any(|l| opencode_foot(l)) {
         return String::new();
     }
     let footer = |t: &str| t.starts_with("Build ·") || t.starts_with("Plan ·");
@@ -310,6 +310,9 @@ pub fn sign_in(screen: &str) -> bool {
     })
 }
 
+/// opencode at work says how to interrupt it, and after a first Escape that it takes another.
+fn opencode_foot(line: &str) -> bool { line.contains("esc interrupt") || line.contains("esc again to interrupt") }
+
 /// Whether the agent's own screen says it is at work, for an agent whose
 /// pane says nothing else (no hook, no spinner in its title).
 pub fn working(agent: &str, screen: &str) -> bool {
@@ -318,7 +321,7 @@ pub fn working(agent: &str, screen: &str) -> bool {
         // grok says how to cancel under its prompt only while it works
         "grok" => screen.lines().rev().filter(|l| !l.trim().is_empty()).take(3).any(|l| l.contains("Ctrl+c:cancel")),
         // opencode's footer says how to interrupt it only while it works
-        "opencode" => screen.lines().rev().filter(|l| !l.trim().is_empty()).take(2).any(|l| l.contains("esc interrupt")),
+        "opencode" => screen.lines().rev().filter(|l| !l.trim().is_empty()).take(2).any(opencode_foot),
         // claude's spinner over its prompt, a glyph and a word still going (· Smooshing… (4s · ↓ 186 tokens));
         // done, it says for how long (✻ Churned for 1s), no …
         // (counted from its last line: a pane it has not filled yet is empty below)
@@ -432,7 +435,7 @@ mod tests {
         assert_eq!(read("opencode", &side).writing, "");
         // at work, a command running; at rest, not
         let running = "  ┃  run it\n     ⠹ 1 thought\n     Press ctrl+b to move running work to the background\n  ┃\n  ┃  Build · DeepSeek\n  ╹▀▀▀▀\n   ⬝⬝■■ esc interrupt                ctrl+p commands\n";
-        assert!(working("opencode", running));
+        assert!(working("opencode", running) && working("opencode", &running.replace("esc interrupt", "esc again to interrupt")));
         assert_eq!(read("opencode", running).doing, "Running a command");
         assert!(!working("opencode", rest) && !working("opencode", "  ┃  Build · DeepSeek\n  ╹▀▀▀▀\n  /tmp/r:main\n"));
     }
