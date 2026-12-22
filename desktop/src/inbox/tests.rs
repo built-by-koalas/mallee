@@ -141,6 +141,14 @@ fn the_inbox_lists_who_waits_newest_first_then_unread_ones_and_opens_their_threa
     let _ = fs::remove_file(transcript());
 }
 
+/// Keys with no frame drawn between them.
+fn press(i: &mut Inbox, keys: &[&'static str], window: &mut Window, cx: &mut Context<Inbox>) {
+    for key in keys {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        i.key_down(&KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }, window, cx);
+    }
+}
+
 #[test]
 fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     let gone = |id: &str| Pane { id: id.into(), agent: "codex".into(), alive: Some(false), ..Default::default() };
@@ -218,6 +226,31 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
         i.reading = None; // these panes are not there to read
     });
     assert_eq!(inbox.read_with(cx, |i, _| i.picked), 1, "back above it");
+    // Another question comes to the open line, and the keys meant for the last one before the next frame: it is
+    // opened to be read, and nothing is chosen or sent.
+    inbox.update_in(cx, |i, window, cx| {
+        assert_eq!(i.open.as_ref().map(|(id, stage)| (id.as_str(), stage.pick)), Some(("%2", Some(2))));
+        i.asked_now(vec![("%2".to_owned(), ask("Delete it all?", true, Some("d")))], cx);
+        press(i, &["2", "enter"], window, cx);
+        assert_eq!(i.open.as_ref().map(|(id, stage)| (id.as_str(), stage.pick)), Some(("%2", None)));
+        assert!(i.sending.is_none() && i.note.is_none());
+        // chosen in the same breath as it opened, it waits to be seen
+        i.collapse(cx);
+    });
+    cx.run_until_parked();
+    inbox.update_in(cx, |i, window, cx| {
+        press(i, &["2", "enter"], window, cx);
+        assert_eq!(i.open.as_ref().map(|(id, stage)| (id.as_str(), stage.pick)), Some(("%2", Some(2))));
+        assert!(i.sending.is_none() && i.note.is_none());
+    });
+    cx.run_until_parked();
+    inbox.update_in(cx, |i, window, cx| {
+        press(i, &["enter"], window, cx);
+        assert!(i.sending.is_some(), "seen, it goes");
+    });
+    until(cx, &view, |i| i.sending.is_none());
+    inbox.update(cx, |i, _| i.reading = None);
+    tell(cx);
     // A question that cannot be verified is only shown, and stays open while it is unchanged.
     click(cx, "inbox-row-3");
     tell(cx);

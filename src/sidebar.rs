@@ -934,6 +934,7 @@ impl App {
                 // A page serves until Ctrl-C. Give it a window so stopping it leaves the draft alive.
                 if std::env::var_os("TMUX").is_some() {
                     let dir = self.checkout().to_string_lossy().into_owned();
+                    if row.item == Item::New && let Err(e) = mux::folder(&dir) { return self.session.note = e; }
                     self.host(&["new-window", "-c", &dir, &exe.to_string_lossy(), args[0], args[1]], &[]);
                 } else {
                     let mut cmd = Command::new(exe);

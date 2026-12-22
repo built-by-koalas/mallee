@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, mpsc};
 
-use mallee::session::{Msg, Target};
+use mallee::session::{Msg, Target, Warm};
 use mallee::types::{Asks, Turn, WindowState};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -237,5 +237,35 @@ fn a_mallee_with_something_on_its_way_does_not_end() {
             assert!(a.can_end(), "a draft is kept");
             a.outgoing = Some((a.draft.take().unwrap(), std::mem::take(&mut a.input)));
         }), "a message");
+    });
+}
+
+#[test]
+fn words_for_an_agent_whose_folder_is_gone_stay_in_the_composer() {
+    alone("words_for_an_agent_whose_folder_is_gone_stay_in_the_composer", || {
+        let gone = std::env::current_dir().unwrap().join("gone").to_string_lossy().into_owned();
+        let why = mallee::mux::folder(&gone).unwrap_err();
+        assert!(why.contains(&gone), "{why}");
+        // said on the home, to one being started and to the one started as mallee opened
+        for warm in [false, true] {
+            let (mut app, tx) = app();
+            app.session.live.clear();
+            app.session.target.lock().unwrap().pane.clear();
+            app.session.root = gone.clone().into();
+            app.session.warm = warm.then(|| Warm::Starting("codex".into(), String::new(), String::new()));
+            app.input.set("fix the save");
+            app.submit();
+            assert_eq!((app.input.text.as_str(), app.session.starting.is_some()), ("", true));
+            hear(&mut app, &tx, if warm { Msg::Warmed(Err(why.clone())) } else { Msg::Started(Err(why.clone())) });
+            assert_eq!((app.input.text.as_str(), &app.session.note), ("fix the save", &why), "warm: {warm}");
+        }
+        // a thread picked with a draft here: the draft and the thread on screen stay
+        let (mut app, _tx) = app();
+        let conv = mallee::readers::Conversation { agent: "claude", id: "old".into(), cwd: gone.clone(), ..Default::default() };
+        app.session.heads = vec![mallee::session::head(conv, &[])];
+        app.input.set("not sent yet");
+        app.take_up("old", false);
+        assert_eq!((app.input.text.as_str(), &app.session.note, app.session.live.len()), ("not sent yet", &why, 1));
+        assert!(app.session.starting.is_none());
     });
 }

@@ -1970,6 +1970,8 @@ impl App {
         if !hand_to_mine && !h.gone && h.cwd != self.session.root.to_string_lossy() && Path::new(&h.cwd).is_dir() {
             return self.open_checkout(h.cwd.into(), Some(h.id));
         }
+        // refused before the draft here is put away
+        if !hand_to_mine && h.pane.is_empty() && let Err(e) = mux::folder(&h.cwd) { return self.session.note = e; }
         if !self.leave_thread() { return; }
         self.session.take_up(h, hand_to_mine);
     }
@@ -2089,6 +2091,8 @@ impl App {
                     }
                     Msg::SendFailed(e, _) | Msg::Ended(e, _) if *e == epoch => self.return_draft(),
                     Msg::Started(Err(_)) => self.return_draft(),
+                    // the one started as mallee opened, which these words wait for
+                    Msg::Warmed(Err(_)) if self.session.warm_awaited() => self.return_draft(),
                     _ => {}
                 }
             }
@@ -3976,6 +3980,7 @@ impl App {
         let argv: Vec<String> = match pick.checked_sub(agents.len()) {
             // an agent: a mallee of its own beside this one, on a new thread with it
             None => {
+                if let Err(e) = mux::folder(&root) { return self.session.note = e; }
                 let me = mallee::executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "mallee".into());
                 vec![me, agents[pick].clone(), "--new".into()]
             }
