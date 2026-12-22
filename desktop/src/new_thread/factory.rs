@@ -87,6 +87,13 @@ impl NewThread {
         }
     }
 
+    /// The branch the person named for the run, not the one its words suggest.
+    pub(super) fn named_branch(&self, cx: &App) -> Option<String> {
+        self.factory.picked.as_ref()?;
+        let name = self.factory.branch.as_ref()?.read(cx).text();
+        (!name.is_empty() && name != self.factory.suggested).then(|| name.to_owned())
+    }
+
     fn run_input(&self, cx: &App) -> Input {
         let branch = self.factory.branch.as_ref().map(|b| b.read(cx).text().to_owned());
         Input {

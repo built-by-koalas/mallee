@@ -16,7 +16,7 @@ pub struct Composer {
 
 /// Something attached with @: named in the message with the command that reads it, so the agent
 /// reads it itself, in full and as it is when it does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Attachment {
     Note { slug: String, title: String },
     Frame { design: String, frame: String },

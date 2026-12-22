@@ -1035,3 +1035,41 @@ fn the_first_page_gives_way_to_a_project_that_turns_up_and_says_when_nothing_can
     assert!(welcome::keep(Path::new("/"), home).is_err());
     assert!(!mallee::config_file("projects").exists());
 }
+
+/// Sent after a restart, the words would have gone to a plain agent, in the checkout and not in a worktree of their own.
+#[test]
+fn a_draft_comes_back_with_its_new_worktree_or_its_workflow_and_branch() {
+    let Some(root) = fixture() else { return };
+    let root = root.to_str().unwrap();
+    let bug_fix = Some((mallee::factory::Origin::Template, "bug_fix".to_owned()));
+    for workflow in [None, bug_fix] {
+        let mut app = TestAppContext::single();
+        app.executor().allow_parking();
+        let (view, cx) = shell(&mut app, root);
+        view.update(cx, |s, cx| {
+            s.restore_new_threads(cx);
+            s.kept_new.clear();
+            s.open_new_thread(false, "Keep my draft", cx);
+        });
+        let n = new(&view, cx);
+        n.update(cx, |v, cx| {
+            v.pick_workflow(workflow.clone(), cx);
+            v.tree = Some("me/keep".into());
+            v.run_takes_tree(cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        let was = n.read_with(cx, |v, cx| v.unsent(cx).unwrap());
+        assert_eq!((was.tree.as_deref(), &was.workflow), (Some("me/keep"), &workflow));
+        let mut app = TestAppContext::single();
+        app.executor().allow_parking();
+        let (view, cx) = shell(&mut app, root);
+        view.update(cx, |s, cx| {
+            s.restore_new_threads(cx);
+            s.open_new_thread(false, "", cx);
+        });
+        cx.run_until_parked();
+        let n = new(&view, cx);
+        n.read_with(cx, |v, cx| assert_eq!((v.unsent(cx), v.starting.is_none()), (Some(was), true)));
+    }
+}

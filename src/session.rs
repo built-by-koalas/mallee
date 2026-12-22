@@ -369,10 +369,15 @@ pub fn resume_recipient(p: &mux::Pane, c: &Conversation, launched: bool) -> bool
         && (p.conversation() == c.id || (launched && p.conversation().is_empty()))
 }
 
-/// A conversation as the timeline lists it, with the pane of mallee's that has it open.
+/// A conversation as the timeline lists it, with the pane of mallee's that has it open. tmux keeps the panes of
+/// agents that ended: the one it was taken up in again comes before those, else the last of them.
 pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
-    let mut matching = panes.iter().filter(|p| matches_conversation(p, &c));
-    let pane = matching.next().filter(|_| matching.next().is_none());
+    let (ended, live): (Vec<_>, Vec<_>) = panes.iter().filter(|p| matches_conversation(p, &c)).partition(|p| p.alive == Some(false));
+    let pane = match live[..] {
+        [] => ended.last().copied(),
+        [p] => Some(p),
+        _ => None,
+    };
     ConversationHead {
         id: c.id.clone(),
         agent: c.agent.into(),
@@ -3330,6 +3335,10 @@ mod tests {
         assert!(resume_recipient(&pane("%1", "/a"), &copy("/a"), false));
         assert_eq!(head(copy("/b"), &[sub]).pane, "%7");
         assert!(!head(copy("/a"), &[pane("%7", "/a"), pane("%8", "/a")]).running);
+        // Taken up again after its agents ended: the one that runs has it, else the last.
+        let ended = |id| mux::Pane { alive: Some(false), ..pane(id, "/a") };
+        assert_eq!(head(copy("/a"), &[ended("%7"), pane("%9", "/a"), ended("%8")]).pane, "%9");
+        assert_eq!(head(copy("/a"), &[ended("%7"), ended("%8")]).pane, "%8");
     }
 
     #[test]
