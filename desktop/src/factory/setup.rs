@@ -60,7 +60,6 @@ pub(crate) struct Setup {
     agents: Arc<Vec<AgentInfo>>,
     note: Option<String>,
     task: Option<Task<()>>,
-    _agents: Option<Task<()>>,
 }
 
 /// A command line as its words. Mallee runs it with no shell, so quotes only hold spaces together.
@@ -147,23 +146,7 @@ impl Setup {
         &self.root
     }
 
-    pub fn new(root: &str, project: &str, agents: Option<Arc<Vec<AgentInfo>>>, cx: &mut Context<Self>) -> Self {
-        // The agents known without asking any come first, as in New thread.
-        let _agents = agents.is_none().then(|| {
-            let (send, found) = async_channel::unbounded();
-            cx.background_spawn(async move { mallee::agents::discover(|list| drop(send.send_blocking(list))) }).detach();
-            cx.spawn(async move |this, cx| {
-                while let Ok(list) = found.recv().await {
-                    let set = this.update(cx, |v: &mut Self, cx| {
-                        v.agents = Arc::new(list);
-                        cx.notify();
-                    });
-                    if set.is_err() {
-                        return;
-                    }
-                }
-            })
-        });
+    pub fn new(root: &str, project: &str, agents: Arc<Vec<AgentInfo>>, cx: &mut Context<Self>) -> Self {
         let mut v = Self {
             root: root.into(),
             project: project.to_owned(),
@@ -175,13 +158,23 @@ impl Setup {
             menu: None,
             writing: None,
             draft: None,
-            agents: agents.unwrap_or_default(),
+            agents,
             note: None,
             task: None,
-            _agents,
         };
         v.reload(cx);
         v
+    }
+
+    /// As the shell reads them.
+    pub fn set_agents(&mut self, agents: Arc<Vec<AgentInfo>>, cx: &mut Context<Self>) {
+        self.agents = agents;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn agents(&self) -> usize {
+        self.agents.len()
     }
 
     /// Runs `job` off the main thread; `then` has what it gives.

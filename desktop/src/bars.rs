@@ -575,9 +575,13 @@ impl Shell {
         self.hidden || self.narrow && self.panel_shows()
     }
 
-    /// Notes, Designs and Machines have the window's width: an open right sidebar waits behind them.
+    /// Notes, Designs, Machines and a project's Factory have the window's width: an open right sidebar waits behind them.
+    pub(crate) fn whole_width(&self) -> bool {
+        self.in_notes || self.in_designs || self.machines.is_some() || matches!(self.page, Some(crate::relay::Page::Factory(_)))
+    }
+
     fn panel_shows(&self) -> bool {
-        self.panel.is_some() && !self.in_notes && !self.in_designs && self.machines.is_none()
+        self.panel.is_some() && !self.whole_width()
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {

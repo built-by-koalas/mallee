@@ -381,13 +381,13 @@ impl Shell {
     }
 
     pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        self.machines = None;
-        // It is beside a thread: from Designs it is shown, not hidden unseen.
-        if self.in_designs {
+        // It is beside a thread: from a page that has the window's width it is shown, not hidden unseen.
+        if self.whole_width() {
+            (self.in_notes, self.machines, self.page) = (false, None, None);
             self.leave_designs(cx);
             self.offer_new_thread(cx);
             if self.panel.is_some() {
-                return;
+                return cx.notify();
             }
         }
         if self.panel.take().is_none() {

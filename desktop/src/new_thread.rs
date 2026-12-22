@@ -926,9 +926,11 @@ impl Shell {
         let view = view.unwrap_or_else(|| Self::new_page(koala, &root, &cwd, words, cx));
         view.update(cx, |v, cx| {
             (v.focus_on_open, v.places) = (true, None);
-            // Kept since: its worktrees may be others now.
+            // Kept since: its worktrees may be others now, and its workflow set up.
             if again {
                 v.read_trees(cx);
+                v.factory.shown = None;
+                v.read_run(cx);
             }
         });
         if let Some(agents) = self.agents.clone() {
@@ -1037,6 +1039,9 @@ impl Shell {
                 let alive = this.update(cx, |shell, cx| {
                     shell.agents = Some(agents.clone());
                     shell.accounts.clone_from(&accounts);
+                    if let Some(crate::relay::Page::Factory(page)) = &shell.page {
+                        page.update(cx, |v, cx| v.set_agents(agents.clone(), cx));
+                    }
                     if let Some(view) = &shell.new_thread {
                         view.update(cx, |v, cx| v.set_agents(agents, accounts, cx));
                     }
@@ -1109,8 +1114,8 @@ impl Shell {
             if !koala && !self.in_filter(&cwd) {
                 self.show_worktree(None, cx);
             }
-            if made {
-                self.reread_worktrees(cx);
+            if made && let Some(root) = self.project().map(|p| p.root.clone()) {
+                self.reread_worktrees(&root, false, cx);
             }
             let machines = self.machines.take();
             self.select(key, cx);

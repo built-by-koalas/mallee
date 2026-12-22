@@ -528,8 +528,8 @@ impl Render for Shell {
         let (notes, designs) = (self.notes_place(cx), self.designs_place(cx));
         let frame = || div().flex_1().min_w_0().min_h_0();
         let new = self.new_thread.is_some() || self.page.is_some();
-        // Notes, Designs and Machines have the window's width; the panel stays beside the relay's pages.
-        let away = notes.is_some() || designs.is_some() || self.machines.is_some();
+        // The panel stays beside the relay's pages.
+        let away = self.whole_width();
         let (bar, content) = if let Some(view) = &notes {
             (self.notes_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone()))
         } else if let Some(view) = &designs {

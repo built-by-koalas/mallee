@@ -136,6 +136,11 @@ fn place(data: &mut Catalog, runs: &HashMap<String, Vec<Run>>) {
     }
 }
 
+/// Whether the run got its worktree since these were read.
+fn placed_since(had: &[Run], run: &Run) -> bool {
+    run.worktree.is_some() && !had.iter().any(|h| h.id == run.id && h.worktree == run.worktree)
+}
+
 impl Shell {
     /// Every project's runs, read from their files every two seconds for as long as the window is open.
     // ponytail: every run.json is read each time. Whether a run's process died is in no file, so skipping unchanged
@@ -168,14 +173,17 @@ impl Shell {
     }
 
     pub(crate) fn took_runs(&mut self, read: Vec<(String, Vec<Run>)>, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let (mut changed, mut placed) = (false, vec![]);
         for (root, mut runs) in read {
-            let had = self.factory.runs.entry(root).or_default();
+            let had = self.factory.runs.entry(root.clone()).or_default();
             for run in &mut runs {
                 // An answer's own result can be later than a read begun before it.
                 if let Some(later) = had.iter().find(|h| h.id == run.id && h.revision > run.revision) {
                     *run = later.clone();
                 }
+            }
+            if runs.iter().any(|run| placed_since(had, run)) {
+                placed.push(root);
             }
             if *had != runs {
                 (*had, changed) = (runs, true);
@@ -184,6 +192,7 @@ impl Shell {
         if changed {
             self.runs_changed(cx);
         }
+        placed.iter().for_each(|root| self.reread_worktrees(root, false, cx));
         // The last run of the app may have been left on one of these.
         if self.resume.on {
             self.show_listed(cx);
@@ -198,13 +207,18 @@ impl Shell {
     pub(crate) fn took_run(&mut self, run: Run, cx: &mut Context<Self>) {
         self.factory.taken += 1;
         let root = self.factory.runs.iter().find(|(_, runs)| runs.iter().any(|r| r.id == run.id)).map(|(root, _)| root.clone());
-        let runs = self.factory.runs.entry(root.unwrap_or_else(|| run.root.clone())).or_default();
+        let root = root.unwrap_or_else(|| run.root.clone());
+        let runs = self.factory.runs.entry(root.clone()).or_default();
+        let placed = placed_since(runs, &run);
         match runs.iter_mut().find(|r| r.id == run.id) {
             Some(had) if had.revision > run.revision => return,
             Some(had) => *had = run,
             None => runs.insert(0, run),
         }
         self.runs_changed(cx);
+        if placed {
+            self.reread_worktrees(&root, false, cx);
+        }
     }
 
     fn runs_changed(&mut self, cx: &mut Context<Self>) {
@@ -302,7 +316,10 @@ impl Shell {
     pub(crate) fn open_factory(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(project) = self.data.as_ref().and_then(|d| d.projects.get(i)) else { return };
         let (root, name, agents) = (project.root.clone(), project.name().to_owned(), self.agents.clone());
-        let page = cx.new(|cx| setup::Setup::new(&root, &name, agents, cx));
+        if agents.is_none() {
+            self.read_agents(cx);
+        }
+        let page = cx.new(|cx| setup::Setup::new(&root, &name, agents.unwrap_or_default(), cx));
         cx.subscribe(&page, move |shell, _, setup::Event::Try(id), cx| {
             // The project's place may have moved in a reading since.
             let Some(i) = shell.data.as_ref().and_then(|d| d.projects.iter().position(|p| p.root == root)) else { return };

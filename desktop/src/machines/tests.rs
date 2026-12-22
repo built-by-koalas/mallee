@@ -355,8 +355,18 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     cx.simulate_input("worktree switch");
     enter(cx);
     cx.simulate_input("fix login");
+    let known = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.worktree_entries().iter().any(|e| e.branch == "fix-login"));
+    assert!(!known(cx));
     enter(cx);
     assert!(Path::new(&format!("{root}.fix-login")).is_dir());
+    for _ in 0..500 {
+        settle(cx);
+        if known(cx) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(known(cx), "⌘K has it too");
     assert!(cx.debug_bounds("worktree-fix-login").is_some());
 
     // From a thread in another checkout it starts from the branch there, once that is read.

@@ -217,7 +217,6 @@ impl Shell {
     }
 
     pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        (self.in_notes, self.page) = (false, None);
         if let Some(key) = self.selected.clone() {
             // Asked for again, a page in a window of its own comes forward. Only showing its tab leaves it where it is.
             #[cfg(not(target_os = "macos"))]
@@ -250,7 +249,11 @@ impl Shell {
     }
 
     fn tab_changed(&mut self, cx: &mut Context<Self>) {
-        self.machines = None;
+        // With no thread there are no tabs to show in a page's place.
+        if self.selected.is_none() {
+            return;
+        }
+        (self.in_notes, self.machines, self.page) = (false, None, None);
         self.leave_designs(cx);
         self.adding_tab = None;
         // A terminal starts when its tab is shown, not when the window next draws.
