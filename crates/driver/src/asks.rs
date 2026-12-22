@@ -104,7 +104,8 @@ fn body(agent: &str, above: &[&str], options: &[String]) -> String {
 }
 
 fn codex_or_agy(options: &[String]) -> bool {
-    options.iter().any(|o| ["Yes, proceed", "Yes, run command", "Yes, grant these permissions", "No, and tell Codex", "No, continue without permissions"].iter().any(|w| o.starts_with(w)))
+    options.iter().any(|o| ["Yes, proceed", "Yes, run command", "Yes, grant these permissions", "Yes, just this once",
+        "No, and tell Codex", "No, continue without permissions", "No, continue without running it"].iter().any(|w| o.starts_with(w)))
 }
 
 /// Whether it is leave for a command or an edit, by its choices and what its box says anywhere: the question can wrap.
@@ -114,7 +115,7 @@ pub fn approval(agent: &str, a: &Asks) -> bool { asks_leave(agent, a, &format!("
 fn asks_leave(agent: &str, a: &Asks, said: &str) -> bool {
     let question = a.own == "Tab" || a.options.iter().any(|o| ["Type something", "Chat about this", "Yes, manually approve edits"].iter().any(|w| o.starts_with(w)));
     let claude = agent == "claude" || !known(agent);
-    a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow"))
+    a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow") || o.starts_with("Allow once"))
         || agent != "claude" && (codex_or_agy(&a.options) || HEADINGS.iter().any(|h| a.drawn.starts_with(h)))
         || claude && a.options.first().is_some_and(|o| o.starts_with("Yes"))
             && said.split_whitespace().collect::<String>().contains("Doyouwantto"))
@@ -1084,6 +1085,14 @@ mod tests {
     }
 
     #[test]
+    fn codexs_network_box_is_known_by_its_other_choices_too() {
+        let screen = "  Do you want to approve network access to \"example.com\"?\n\n  Reason: fetch it\n\n› 1. Yes, just this once (y)\n  2. No, continue without running it (n)\n\n  Press enter to confirm or esc to cancel\n";
+        let whole = by("codex", screen).unwrap();
+        assert!(whole.text.contains("example.com") && approval("codex", &whole) && !unread("codex", &whole), "{whole:?}");
+        assert!(unread("codex", &by("codex", screen.split_once('?').unwrap().1).unwrap()));
+    }
+
+    #[test]
     fn a_question_in_the_words_of_an_approval_is_none() {
         let codex = Asks { text: "Do you want to keep the old API?".into(), options: vec!["Yes (Recommended)".into(), "No".into()], numbered: true, own: "Tab".into(), ..Default::default() };
         assert!(!approval("codex", &codex) && !unread("codex", &codex));
@@ -1092,6 +1101,8 @@ mod tests {
         let file = |path: &str| by("agy", &format!("File access\n{}\n\nRead: {path}\n\nAllow access to this file?\n\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\n", "─".repeat(8))).unwrap();
         let off = by("agy", "Allow access to this file?\n\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\n").unwrap();
         assert!(unread("agy", &off), "whose path is off the screen: {off:?}");
+        let off = by("agy", "Allow this?\n\n> 1. Allow once\n  2. Deny\n\n  ↑/↓ Navigate\n").unwrap();
+        assert!(unread("agy", &off), "{off:?}");
         // the same words in the plan above a question
         for agent in ["codex", "claude", ""] {
             let plan = by(agent, "  Do you want to keep the old file?\n\n  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back\n").unwrap();

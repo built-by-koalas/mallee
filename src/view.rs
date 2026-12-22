@@ -148,7 +148,7 @@ fn asking(app: &App) -> Option<&crate::types::Asks> {
 
 /// Approvals can include commands. Keep the literal quotes, spacing and newlines.
 fn question_lines(text: &str, w: usize) -> Vec<String> {
-    // the screen's own wraps undone: a line begun in lower case carries on the one above; one
+    // the screen's own wraps undone in a question about a folder: a line begun in lower case carries on the one above; one
     // indented further (a command, code) stays as it is
     // a blank line (or several) parts two paragraphs by one empty row
     let mut said: Vec<String> = Vec::new();
