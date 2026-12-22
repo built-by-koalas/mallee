@@ -457,10 +457,10 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     assert!(web.press(&stream, "say", say("late npm ci", &target), Some("say-late-one"))["result"].is_object());
     let late = window.until(|v| v["asks"]["command"] == "npm ci" && v["asks"]["request"].is_string() && v["asks"]["whole"] == true)["asks"].clone();
     assert_eq!(answer(&late, "late-first"), json!({"result": true}));
-    let mut presses = 0;
+    let presses = std::cell::Cell::new(0);
     soon("it is not said that it may be there", || {
-        presses += 1;
-        let told = answer(&late, &format!("late-again-{presses}"));
+        presses.set(presses.get() + 1);
+        let told = answer(&late, &format!("late-again-{}", presses.get()));
         assert!(told["result"].is_null(), "{told}");
         told["code"] == "answered"
     });
