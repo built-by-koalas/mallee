@@ -6344,14 +6344,28 @@ fn run() -> Result<(), String> {
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
+    // it ended among keys just taken: what they wrote is kept too
+    if result.is_err() && app.overlay == Overlay::None && !app.input.text.is_empty() && !app.input.text.trim_start().starts_with('/') {
+        let scope = app.draft_path();
+        let _ = drafts::checkpoint(&mut app.draft, &scope, &app.input);
+    }
     app.save_place();
-    print!("\x1b[>4;0m");
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture, ratatui::crossterm::event::DisableBracketedPaste, ratatui::crossterm::event::DisableFocusChange, ratatui::crossterm::event::PopKeyboardEnhancementFlags);
-    ratatui::restore();
+    // its terminal went and no hang-up was heard: nothing can be put back or said there, where print! would abort
+    let mut out = std::io::stdout();
+    let gone = std::io::Write::write_all(&mut out, b"\x1b[>4;0m").and_then(|()| std::io::Write::flush(&mut out)).is_err();
+    if !gone {
+        let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture, ratatui::crossterm::event::DisableBracketedPaste, ratatui::crossterm::event::DisableFocusChange, ratatui::crossterm::event::PopKeyboardEnhancementFlags);
+        ratatui::restore();
+    }
     app.session.unfollow();
     // ponytail: one still starting as mallee quits is left open; closed when its launch ends would need the thread waited for
     if let Some(Warm::Ready(.., pane)) = app.session.warm.take() {
         mux::close(&pane);
+    }
+    if gone {
+        // as a hang-up ends it: its agent and shells run on
+        mallee_mux::tmux::let_go();
+        std::process::exit(129);
     }
     app.close_shells();
     // tmux's client let go of as a client asks (one lost as mallee ends crashes the server of tmux 3.4 to 3.7b)
@@ -6376,6 +6390,9 @@ fn run() -> Result<(), String> {
     }
     result
 }
+
+/// The wait for what is typed already: at zero, crossterm's reader keeps back what it has read.
+const NOW: Duration = Duration::from_micros(100);
 
 /// How often an open review or file list is read again, looked at and not.
 const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(30));
@@ -6457,6 +6474,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let mut laid = Duration::ZERO;
     // when the screen was last drawn, and whether keys or the mouse came since
     let (mut framed, mut input) = (Instant::now(), true);
+    let mut resized: Option<Instant> = None;
     let (mut drawn, mut drawn_turns) = (false, false);
     let opened = Instant::now();
     let mut pictures = false;
@@ -6662,6 +6680,13 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // agent works, to take what it writes at once, it drew the whole screen each time
         let due = input || relaid || framed.elapsed() >= Duration::from_millis(40);
         if due { framed = Instant::now(); }
+        // another size is drawn whole by itself, but not one made smaller and back before a look, where what was
+        // drawn between is cut: whole once more as the size has settled, not at each step of a window dragged
+        if due && resized.is_some_and(|t| t.elapsed() >= Duration::from_millis(100)) {
+            resized = None;
+            let size = terminal.size().map_err(|e| e.to_string())?;
+            terminal.resize(size.into()).map_err(|e| e.to_string())?;
+        }
         if due { terminal.draw(|f| {
             view::draw(app, f);
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
@@ -6769,6 +6794,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 review::send_again();
                 app.session.dirty = true;
             }
+            if matches!(ev, Term::Resize(..)) { resized = Some(Instant::now()); }
             if matches!(ev, Term::Paste(_) | Term::FocusLost) { app.home_pick = None; }
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
@@ -6846,7 +6872,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if app.dash && app.dash_held.as_ref().map(|r| &r.key) != inbox_row.as_ref() { break; }
             // Measure wrapped rows before handling a navigation key queued with Ctrl+W.
             if !places_open && app.overlay == Overlay::Places { break; }
-            waiting = event::poll(Duration::ZERO).map_err(|e| e.to_string())?;
+            waiting = event::poll(NOW).map_err(|e| e.to_string())?;
         }
         input = taken > 0;
         if app.overlay == Overlay::None && app.picker_draft.is_some() { app.close_filter(); }
@@ -7079,5 +7105,36 @@ mod says_error_tests {
         assert!(!super::says_error("3 -import ServerError from \"../ServerError\";"));
         assert!(!super::says_error("  on_error: retry()"));
         assert!(!super::says_error("handles the error case"));
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    #[test]
+    fn keys_that_come_with_a_resize_are_all_taken_at_once() {
+        crate::plan_comments::alone("input_tests::keys_that_come_with_a_resize_are_all_taken_at_once", || {
+            use ratatui::crossterm::{event::{self, Event, KeyCode}, terminal};
+            use rustix::{process, pty};
+            use std::{fs::File, thread::sleep, time::Duration};
+            let keyboard = pty::openpt(pty::OpenptFlags::RDWR | pty::OpenptFlags::NOCTTY).unwrap();
+            pty::grantpt(&keyboard).unwrap();
+            pty::unlockpt(&keyboard).unwrap();
+            let tty = File::options().read(true).write(true).open(pty::ptsname(&keyboard, Vec::new()).unwrap().to_str().unwrap()).unwrap();
+            rustix::stdio::dup2_stdin(&tty).unwrap();
+            terminal::enable_raw_mode().unwrap();
+            assert!(!event::poll(super::NOW).unwrap());
+            // the resize first, then the keys, both there before anyone looks
+            process::kill_process(process::getpid(), process::Signal::WINCH).unwrap();
+            sleep(Duration::from_millis(50));
+            rustix::io::write(&keyboard, b"abc").unwrap();
+            sleep(Duration::from_millis(50));
+            let mut keys = String::new();
+            let mut waiting = event::poll(Duration::from_secs(1)).unwrap_or(false);
+            while waiting {
+                if let Event::Key(key) = event::read().unwrap() && let KeyCode::Char(c) = key.code { keys.push(c); }
+                waiting = event::poll(super::NOW).unwrap_or(false);
+            }
+            assert_eq!(keys, "abc");
+        });
     }
 }
