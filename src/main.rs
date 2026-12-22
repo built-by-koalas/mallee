@@ -11,6 +11,7 @@ pub use mallee::{agents, alone, asks, board, commands, compose, drafts, handoff,
 pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
+mod ask_card;
 mod factory_cli;
 mod grid;
 mod hosted;
