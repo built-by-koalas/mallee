@@ -688,6 +688,8 @@ struct Question {
     given: bool,
     /// something was chosen, and then the question changed: nothing goes till something is chosen in this one
     stale: bool,
+    /// an answer to the question before is still on its way: refused, it leaves this one stale
+    pending: bool,
     typing: bool,
     sending: bool,
     /// Esc pressed while an answer was on its way: for this question, if it is still up once that lands
@@ -2379,7 +2381,7 @@ impl App {
             if self.session.state.asks.is_some() && let Msg::State(e, state) = &msg && *e == self.session.target().epoch {
                 let q = &mut self.question;
                 if state.asks.is_none() && !state.sign_in && !state.interrupted
-                    && !state.working && (q.words.is_some() || q.paused.is_some() || q.ticks.is_some() || q.pick.is_some() || q.stale) {
+                    && !state.working && (q.words.is_some() || q.paused.is_some() || q.ticks.is_some() || q.pick.is_some() || q.stale || q.pending) {
                     if q.missing_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(750) { continue; }
                 } else {
                     q.missing_since = None;
@@ -2393,13 +2395,19 @@ impl App {
                 self.question.sending = false;
                 self.question.error = result.as_ref().err().cloned();
             }
+            if let Msg::Answered(e, _, result) = &msg && *e == self.session.target().epoch && std::mem::take(&mut self.question.pending) && result.is_err() {
+                self.question.stale = true;
+                self.question.error = Some(CHOOSE_AGAIN.into());
+            }
             let mine = self.session.target().epoch;
             let answered = matches!(&msg, Msg::Answered(e, ..) if *e == mine).then(|| matches!(msg, Msg::Answered(_, _, Err(_))));
             let failed = matches!(&msg, Msg::SendFailed(e, _) | Msg::Answered(e, _, Err(_)) if *e == mine);
             // it arrived: a later failure is not this comment's
             if matches!(&msg, Msg::Delivered(e) | Msg::Answered(e, _, Ok(_)) if *e == mine) {
                 (self.plan_sent, self.plan_words) = (None, None);
-                if matches!(msg, Msg::Answered(..)) { self.question.on_plan &= self.question.sending; self.question.sent = true; }
+                if matches!(msg, Msg::Answered(..)) { self.question.on_plan &= self.question.sending; }
+                // (the next question may be up already: that one is not answered)
+                if let Msg::Answered(_, expected, _) = &msg && asked.as_ref().is_some_and(|q| asks::same(q, expected)) { self.question.sent = true; }
             }
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
@@ -2424,6 +2432,7 @@ impl App {
                 // the card keeps the keys for the next one, till the message box takes one
                 let old = std::mem::take(&mut self.question);
                 self.question.given = old.given;
+                self.question.pending = old.sending || old.pending;
                 // (another tab of the same questions is where you went yourself)
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
@@ -3166,7 +3175,7 @@ impl App {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
-        if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
+        if (self.question.stale || self.question.pending) && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_AGAIN.into());
         }
         if let Some(no) = self.there() {

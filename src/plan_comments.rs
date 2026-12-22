@@ -898,6 +898,33 @@ fn a_choice_for_a_question_that_changed_is_not_sent_as_the_agents_own() {
 }
 
 #[test]
+fn an_answer_refused_for_a_question_that_changed_leaves_no_yes_to_enter() {
+    alone("an_answer_refused_for_a_question_that_changed_leaves_no_yes_to_enter", || {
+        let asked = |id: &str| Asks { prompt: Some(id.into()), ..runs("npm test") };
+        for refused in [true, false] {
+            let (mut app, tx) = app();
+            app.session.state.asks = Some(asked("as first drawn"));
+            app.question.given = true;
+            screen(&mut app);
+            app.key(KeyCode::Down.into());
+            types(&mut app, "\n");
+            assert!(app.question.sending);
+            // the next look comes before word of the answer
+            hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(asked("its call written")), ..Default::default() }));
+            screen(&mut app);
+            types(&mut app, "\n");
+            assert!(!app.question.sending, "nobody knows yet how the answer went");
+            let result = if refused { Err("the question changed".into()) } else { Ok(None) };
+            hear(&mut app, &tx, Msg::Answered(0, Box::new(asked("as first drawn")), result));
+            screen(&mut app);
+            types(&mut app, "\n");
+            // refused, it is chosen again; gone, this is the next question, answered as it is drawn
+            assert_eq!(app.question.sending, !refused);
+        }
+    });
+}
+
+#[test]
 fn words_typed_at_an_approval_never_answer_it() {
     alone("words_typed_at_an_approval_never_answer_it", || {
         for given in [false, true] {
