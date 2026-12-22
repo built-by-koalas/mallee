@@ -2,6 +2,7 @@
 //! Each test drives the app's own clicks, keys and messages; what the session would send goes nowhere.
 
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use mallee::session::{Msg, Target, Warm};
 use mallee::types::{Asks, Turn, WindowState};
@@ -75,6 +76,8 @@ fn closes(app: &mut App, tx: &mpsc::Sender<Msg>) {
 }
 
 pub(super) fn click(app: &mut App, hit: Hit) {
+    // (its Send has stood where it is for a while)
+    if let Some((at, _)) = app.question.send.get() { app.question.send.set(Some((at, Instant::now() - Duration::from_secs(1)))); }
     *app.hits.borrow_mut() = vec![(Rect::new(5, 5, 1, 1), hit)];
     app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 5, row: 5, modifiers: KeyModifiers::NONE });
 }
@@ -914,6 +917,62 @@ fn a_held_enter_never_gets_into_an_agents_terminal_that_may_ask() {
         let kept = app.foreground.is_none() && app.offered.is_some();
         tmux(&["kill-server"]);
         assert!(kept, "{}", app.session.note);
+    });
+}
+
+#[test]
+fn a_click_where_send_came_to_stand_just_now_sends_nothing() {
+    alone("a_click_where_send_came_to_stand_just_now_sends_nothing", || {
+        let place = |app: &App, hit: Hit| app.hits.borrow().iter().rev().find(|(_, h)| *h == hit).map(|(r, _)| *r);
+        let press = |app: &mut App, at: Rect| app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: at.x, row: at.y, modifiers: KeyModifiers::NONE });
+        let old = |app: &App| app.question.send.set(app.question.send.get().map(|(at, _)| (at, Instant::now() - Duration::from_secs(1))));
+        let held = |app: &App| !app.question.sending && app.question.error.as_deref() == Some(super::CARD_MOVED);
+        let terminal = Hit::Leader('o');
+
+        // refused: "Sending…" is the longer Send again, over where the terminal's button stood, and the choice is still there
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(runs("npm test"));
+        app.question.given = true;
+        app.question.pick = Some(0);
+        app.question.sending = true;
+        screen(&mut app);
+        old(&app);
+        let at = place(&app, terminal).unwrap();
+        app.question.sending = false;
+        screen(&mut app);
+        assert!(place(&app, Hit::Submit).unwrap().contains((at.x, at.y).into()));
+        press(&mut app, at);
+        assert!(held(&app), "{:?}", app.question.error);
+        // a moment later it is what it says
+        old(&app);
+        screen(&mut app);
+        press(&mut app, at);
+        assert!(app.question.sending, "{:?}", app.question.error);
+
+        // a sub's name comes late: the button stays as it is
+        let (mut app, _tx) = self::app();
+        app.session.state.asks = Some(runs("npm test"));
+        app.question.given = true;
+        screen(&mut app);
+        let before = (place(&app, Hit::Submit), place(&app, terminal));
+        app.session.tabs = vec![Default::default(), crate::sub::Tab { pane: app.session.pane(), agent: "codex".into(), name: "a-sub-with-a-long-name".into(), ..Default::default() }];
+        assert_eq!(app.agent_name(), "a-sub-with-a-long-name");
+        screen(&mut app);
+        assert_eq!((place(&app, Hit::Submit), place(&app, terminal)), before);
+
+        // one that only its terminal answers, then an ordinary one: Send stands where the terminal's button stood
+        let (mut app, tx) = self::app();
+        let only = Asks { text: "Allow edit?".into(), drawn: String::new(), across: true, numbered: false, options: ["Allow once", "Reject"].map(String::from).into(), ..runs("") };
+        app.session.state.asks = Some(only);
+        app.question.given = true;
+        screen(&mut app);
+        let at = place(&app, terminal).unwrap();
+        let epoch = app.session.target().epoch;
+        hear(&mut app, &tx, Msg::State(epoch, WindowState { asks: Some(runs("npm test")), ..Default::default() }));
+        screen(&mut app);
+        assert_eq!(place(&app, Hit::Submit).map(|r| (r.x, r.y)), Some((at.x, at.y)));
+        press(&mut app, at);
+        assert!(held(&app), "{:?}", app.question.error);
     });
 }
 

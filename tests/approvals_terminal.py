@@ -127,6 +127,7 @@ def sees(t: Terminal, what: str, test: Callable[[str], object]) -> str:
 
 def click(t: Terminal, words: str) -> None:
     """On the last row that has them: the card stands under the conversation, the Inbox beside the sidebar."""
+    if words.startswith(("Send ", "Don't run")): time.sleep(.8)  # a click where Send came to stand just now does nothing
     screen = t.tmux("capture-pane", "-pt", t.target)
     found = [(m, y) for y, row in enumerate(screen.splitlines(), 1) if (m := re.search(words, row))]
     assert found, f"nothing to click: {words}\n{screen}"
