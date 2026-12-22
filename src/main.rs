@@ -7814,6 +7814,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             looks = mallee::attention::looks();
             app.refreshed_at = Instant::now().checked_sub(REFRESH.1).unwrap_or(app.refreshed_at);
             let _ = app.refresh_projects.send(());
+            app.sidebar.polled = None; // the focus another tab set meanwhile, from the first picture on
         }
         if let Some(start) = app.pending_projects.take() {
             let (here, keys, fill) = (app.checkout().to_path_buf(), app.keys.clone(), app.host_socket.is_none().then(|| view::background(app.layout.background)).flatten());

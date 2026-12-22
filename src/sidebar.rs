@@ -813,7 +813,7 @@ pub(super) struct State {
     pub(super) panes: Vec<mux::Pane>,
     /// The panes, and the focus this session's host has.
     reading: Option<std::thread::JoinHandle<(Vec<mux::Pane>, Option<String>)>>,
-    polled: Option<Instant>,
+    pub(super) polled: Option<Instant>,
 }
 
 fn checkout(w: &places::Worktree, branches: bool) -> &str {
@@ -870,7 +870,7 @@ impl App {
             if !old { self.take_focus(focus); }
         }
         // a new tab has its session's focus from its first picture on
-        if self.sidebar.polled.is_none() { self.take_focus(host_focus()); }
+        if self.sidebar.polled.is_none() && self.sidebar.telling.is_none() { self.take_focus(host_focus()); }
         let state = &mut self.sidebar;
         if state.reading.is_none() && state.polled.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
             state.polled = Some(Instant::now());
@@ -881,8 +881,8 @@ impl App {
                 (state.marks, self.pinned, self.archived) = (marks, pinned, archived);
                 self.session.dirty = true;
             }
-            // (one changed here and not told yet would be read as it was)
-            let told = state.telling.is_none();
+            // (one changed here and not told yet would be read as it was; nobody sees it while no one looks)
+            let told = state.telling.is_none() && mallee::attention::on();
             state.reading = Some(std::thread::spawn(move || (mux::all_panes(), told.then(host_focus).flatten())));
             self.read_wt_folds();
             if open { self.take_back_hidden(); }

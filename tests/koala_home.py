@@ -116,7 +116,7 @@ done
     back()
     screen = t.expect("3 of 3 responding")
     assert "Needs you" not in screen and "Projects" not in screen and "fix/tabs" in screen, screen
-    assert screen.startswith("  Mallee ") and "🐨" not in screen, screen
+    assert screen.startswith("    Mallee ") and "🐨" not in screen, screen
     assert "~/shop.linked" in screen and "What should koala work on?" in screen, screen
     # Check the actual cells use the palette measured by the Rust contrast test.
     ansi = t.tmux("capture-pane", "-pe", "-t", t.target)

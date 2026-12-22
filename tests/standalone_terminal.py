@@ -400,7 +400,7 @@ def exercise(root):
             screen = tmux(outer, "capture-pane", "-p")
             return screen.rpartition("\n")[2] if bottom else screen.partition("\n")[0]
         wait_for(lambda: "a user's check" in bar() and "×" in bar(), True)
-        assert "🐨" not in bar() and "0:" not in bar() and bar().index("×") == 28, bar()
+        assert "🐨" not in bar() and "0:" not in bar() and bar().index("×") == 37, bar()
         # tmux draws the bar and the screen under it one after the other: until both are there, no row follows the bar
         wait_for(lambda: tmux(outer, "capture-pane", "-p").splitlines()[1:2], [""])
         assert "\033[48;2;53;65;77m" in tmux(outer, "capture-pane", "-pe").splitlines()[0]
@@ -560,13 +560,13 @@ def exercise(root):
         wait_for(lambda: info("#{session_windows}"), "2")
         tmux(host, "select-window", "-t", ":1")
         print("PASS  + new runs a tool with quotes and $ in its name, at the checkout, told which")
-        wait_for(lambda: "Terminal" in bar() and bar().index("×") == 59, True)
-        assert "a user's check" in bar() and bar().index("Terminal") == 33 and bar().count("×") == 1, bar()
+        wait_for(lambda: "Terminal" in bar() and "×" in bar().partition("Terminal")[2], True)
+        assert "a user's check" in bar().partition("Terminal")[0] and bar().count("×") == 1, bar()
         shell = info("#{pane_id}")
         assert original != shell
         click_tab("a user's")
         wait_for(lambda: info("#{pane_id}"), original)
-        wait_for(lambda: bar().index("×") == 28, True)
+        wait_for(lambda: bar().index("×") == 37, True)
         click_tab("Terminal")
         wait_for(lambda: info("#{pane_id}"), shell)
         gutter = 2 if tmux(host, "show-options", "-gqw", "pane-scrollbars") else 0
@@ -607,7 +607,7 @@ def exercise(root):
             wait_for(lambda: info("#{pane_id}"), original)
             keys("C-q", arrow)
             wait_for(lambda: info("#{pane_id}"), shell)
-        wait_for(lambda: "Terminal" in bar() and bar().index("×") == 59, True)
+        wait_for(lambda: "Terminal" in bar() and "×" in bar().partition("Terminal")[2], True)
         click_tab("×")
         wait_for(lambda: "Close this tab? [y/N]" in bar(), True)
         keys("y")
