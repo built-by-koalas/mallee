@@ -740,7 +740,9 @@ pub fn run(args: &[String]) -> Result<String, String> {
             [target, label] => (target.as_str(), label.trim()),
             _ => return Err(RENAME.into()),
         };
-        let tree = mallee_branches::Repo::open(Path::new("."))?.resolve(target)?;
+        // an app is in no folder of the project: a full path says which
+        let at = if target.starts_with('/') { target } else { "." };
+        let tree = mallee_branches::Repo::open(Path::new(at))?.resolve(target)?;
         let path = tree.git_dir.join("mallee-label");
         if label == "--clear" {
             match std::fs::remove_file(path) {
