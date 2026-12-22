@@ -249,11 +249,19 @@ fn own(ask: &Value, wait: Duration) -> Option<Value> {
     serde_json::from_str(&line).ok()
 }
 
+/// The tmux server this terminal is in, which one started without TMUX would not find by itself.
+fn this_tmux(named: Option<String>, tmux: Option<String>) -> Option<String> {
+    if named.is_some_and(|s| !s.is_empty()) { return None; }
+    tmux?.rsplitn(3, ',').nth(2).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
 fn begin_server() -> Result<(), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
     let mut child = Command::new(exe);
     // it goes on for days: in no worktree's folder, and with no pane of this terminal's for its own
     if let Some(home) = std::env::var_os("HOME") { child.current_dir(home); }
+    let var = |k| std::env::var(k).ok();
+    if let Some(socket) = this_tmux(var("MALLEE_MUX_TMUX_SOCKET"), var("TMUX")) { child.env("MALLEE_MUX_TMUX_SOCKET", socket); }
     for k in ["TMUX", "TMUX_PANE", "MALLEE_UI_HOST"] { child.env_remove(k); }
     let mut child = child.args(["web", "--serve"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let mut said = String::new();
@@ -349,7 +357,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "unsupported" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "answered" | "not_started" | "unsupported" | "stream"))
 }
 
 impl Server {
@@ -525,7 +533,10 @@ impl Server {
             "home" => stream.ask(method, params, Some(json!({"event": "opened"})), false),
             "start" => {
                 params["key"] = json!(key);
-                stream.ask(method, params, None, true)
+                let mut told = stream.ask(method, params, None, true);
+                // it says `maybe` where one can have begun
+                if told.get("error").is_some() && told.get("code").is_none() { told["code"] = json!("not_started"); }
+                told
             }
             // a message that waited, with nobody there who pressed anything: only to the agent that was looked at, at rest
             "say" if let Some(queued) = p.get("queued") => {
@@ -535,8 +546,8 @@ impl Server {
                     Ok(text) => json!(text),
                     Err(e) => return refused(&e, "changed"),
                 };
-                // it goes by itself: not after a Stop, nor into a turn that began since
-                params["waited"] = json!(true);
+                // by itself it doesn't go after a Stop. Nor, pressed or not, into a turn that began since
+                params["waited"] = json!(p["pressed"] != true);
                 let told = stream.ask(method, params, None, true);
                 // (not written down, it stays held: never twice)
                 let _ = self.words.settle(thread, id, &told);
@@ -744,7 +755,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             let mut hello: Value = serde_json::from_str(&line).unwrap_or_default();
             // mallee was updated under this server: what that child says, this one may not know how to check
             if hello["version"].as_str().is_some_and(|v| v != VERSION) {
-                let _ = stream.out.set(json!({"event": "over", "code": "stopped", "error": "Mallee was updated. Open it again."}));
+                let _ = stream.out.set(json!({"event": "over", "code": "stopped", "error": "Mallee was updated. Close it in the terminal and open it once, then open it here again."}));
                 return;
             }
             let host = hello["host"].take();
@@ -886,6 +897,14 @@ mod tests {
             drop(on_its_way);
         });
         assert_eq!(ask()["error"], STOPPED);
+    }
+
+    #[test]
+    fn the_server_looks_at_the_tmux_it_was_opened_from() {
+        let at = |named: Option<&str>, tmux: Option<&str>| this_tmux(named.map(Into::into), tmux.map(Into::into));
+        assert_eq!(at(None, Some("/tmp/tmux-501/shop,7,0")).as_deref(), Some("/tmp/tmux-501/shop"));
+        assert_eq!(at(Some(""), Some("/tmp/a,b/shop,7,0")).as_deref(), Some("/tmp/a,b/shop"));
+        assert_eq!((at(Some("/tmp/own"), Some("/tmp/tmux-501/shop,7,0")), at(None, None)), (None, None));
     }
 
     #[test]

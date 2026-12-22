@@ -73,6 +73,9 @@ fn draws_work(p: &mux::Pane) -> bool {
     !crate::session::stopped_short(&p.agent, &screen) && crate::session::detail_of(&p.agent, &screen).working
 }
 
+/// Words in the agent's box can be a message that was sent this moment, not drawn away yet.
+pub(crate) fn just_sent(pane: &str) -> bool { last(pane).is_some_and(|m| m.act != Act::Stopped && m.within(FRESH, now())) }
+
 pub(crate) fn said_to(p: &mux::Pane) -> Act { if works(p) { Act::Steered } else { Act::Began } }
 
 fn rests(p: &mux::Pane, own: bool) -> Result<(), String> {

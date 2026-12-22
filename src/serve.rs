@@ -40,7 +40,7 @@ struct Answer<T> {
     result: T,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Refusal {
     Gone,
     Occupied,
@@ -55,6 +55,10 @@ pub(crate) enum Refusal {
     /// Nothing was typed: words stand in the agent's own box, or its own screen is open. Those are the person's.
     Draft(String),
     OwnScreen(String),
+    /// No key went: one that went for this question before may still be read.
+    Answered(String),
+    /// Nobody knows whether it was done.
+    Maybe(String),
     /// No key went: another message had just begun a turn.
     AnotherTurn(String),
     /// Anything else. Words that were being sent can stand in the agent's box.
@@ -81,6 +85,8 @@ impl Refusal {
             Self::Held(error) => json!({"id": id, "code": "held", "error": error}),
             Self::Draft(error) => json!({"id": id, "code": "draft", "error": error}),
             Self::OwnScreen(error) => json!({"id": id, "code": "own_screen", "error": error}),
+            Self::Answered(error) => json!({"id": id, "code": "answered", "error": error}),
+            Self::Maybe(error) => json!({"id": id, "code": "maybe", "error": error}),
             Self::AnotherTurn(error) => json!({"id": id, "code": "another_turn", "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
@@ -634,7 +640,8 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                 let refuses = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["deny"].clone()]));
                 if shown["kind"] == "permission" && shown["whole"] != true && !refuses { return Err("Answer this on its machine: the whole request is shown there.".into()); }
                 let command = shown["command"].as_str().filter(|_| shown["whole"] == true);
-                return if s.phone_answer(&expected, reply, request, command, refuses)? { Ok(json!(true)) } else { Err(Refusal::Changed) };
+                let said = s.phone_answer(&expected, reply, request, command, refuses).map_err(|e| if e == Session::MAY_HAVE_IT { Refusal::Answered(e) } else { e.into() });
+                return if said? { Ok(json!(true)) } else { Err(Refusal::Changed) };
             }
             s.reply(&expected, &reply, p["question"]["request"].as_str())?;
         }
