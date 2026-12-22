@@ -811,6 +811,7 @@ impl Session {
 
     /// No conversation's turns.
     pub fn clear_turns(&mut self) {
+        self.plan_read.take();
         self.live.clear();
         self.frozen.clear();
         self.unread = None;
@@ -1381,6 +1382,7 @@ impl Session {
         if self.pane().is_empty() && plan.agent == "opencode" && reply == crate::plan::Reply::Start {
             return Err("opencode is not running: /resume, then Start. Nothing was sent.".into());
         }
+        self.plan_asked = false;
         let words = plan.words(&reply);
         if reply == crate::plan::Reply::Start { self.plan_starting = Some(plan.key()); }
         if self.pane().is_empty() || self.home() || self.starting.is_some() || self.hand_next.is_some() || self.withheld_context.is_some() {
@@ -1415,11 +1417,14 @@ impl Session {
     /// Words as an agent with no plan of its own is asked for one, while it is in its plan mode (opencode)
     /// or the next message is to be a plan (pi); the words as they are otherwise.
     pub fn planned(&mut self, text: String) -> String {
+        self.plan_asked = false;
         if text.starts_with('/') { return text; }
-        self.plan_asked = std::mem::take(&mut self.plan_next);
-        let wants = self.plan_asked || (self.agent == "opencode" && self.mode == "plan");
+        let next = std::mem::take(&mut self.plan_next);
+        let wants = next || (self.agent == "opencode" && self.mode == "plan");
         if !wants || self.plan().is_some() || self.state.asks.is_some() { return text; }
-        crate::plan::ask(&self.agent, &text).unwrap_or(text)
+        let asked = crate::plan::ask(&self.agent, &text);
+        self.plan_asked = next && asked.is_some();
+        asked.unwrap_or(text)
     }
 
     /// Says `text` to the agent: a number while it asks answers that, words where it takes your own
@@ -1804,8 +1809,7 @@ impl Session {
                 }
             }
             Msg::SendFailed(at, e) if at == epoch => {
-                self.plan_starting = None;
-                self.plan_next |= std::mem::take(&mut self.plan_asked);
+                self.plan_not_sent();
                 self.pending = None;
                 self.sent = None;
                 self.awaiting = false;
@@ -2150,9 +2154,16 @@ impl Session {
         self.stopped.is_some() && self.home() && (self.conv.is_some() || self.target().terminal.is_some())
     }
 
+    /// What was on its way did not arrive: a Start can be pressed again, and a message that was to ask for a plan still is.
+    fn plan_not_sent(&mut self) {
+        self.plan_starting = None;
+        self.plan_next |= std::mem::take(&mut self.plan_asked);
+    }
+
     /// During startup no terminal key can retract the words held for first delivery.
     pub fn withdraw_prompt(&mut self) -> bool {
         let Some(words) = self.starting.as_mut().and_then(|st| st.words.take()).or_else(|| self.first.take()) else { return false; };
+        self.plan_not_sent();
         if !self.handed.is_empty() && words.starts_with(&self.handed) {
             self.withheld_context = self.handed.split_once(handoff::SAID).map(|(context, _)| context.to_string());
             self.handed.clear();
@@ -2302,6 +2313,7 @@ impl Session {
 
     fn retarget_with(&mut self, pane: String, terminal: Option<crate::terminal_link::Shell>) {
         log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
+        self.plan_read.take();
         if self.preview && self.koala_project.is_some() && self.pane() != pane {
             mux::release(&self.pane());
         } else if self.pane() != pane {
@@ -2457,16 +2469,24 @@ impl Session {
                 Ok(lock) => lock,
                 Err(e) => return drop(tx.send(Msg::Failed(e))),
             };
+            let was = live::mode(&agent, &mux::capture(&pane));
+            let mut now = was.clone();
             for _ in 0..=live::modes(&agent).len() {
-                if live::mode(&agent, &mux::capture(&pane)).as_deref() == Some(mode.as_str()) {
+                if now.as_deref() == Some(mode.as_str()) {
                     let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
                     let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
                     return;
                 }
                 if target.check_input().is_err() { return; }
-                let _ = mux::next_mode(&pane, &agent);
+                now = mux::next_mode(&pane, &agent).unwrap_or(None);
+                // once round without it: left in the mode it was in
+                if now == was { break; }
             }
-            let _ = tx.send(Msg::Failed(format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")));
+            let _ = tx.send(Msg::Failed(if agent == "claude" && mode == "plan" {
+                "claude's plan mode cannot be set from here: ask it for a plan in words".into()
+            } else {
+                format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")
+            }));
         });
     }
 
@@ -2734,6 +2754,7 @@ impl Session {
                 self.hand_started = None;
                 self.handed.clear();
                 self.withheld_context = None;
+                self.plan_not_sent();
                 return self.note = e;
             }
         };
@@ -3157,6 +3178,12 @@ mod tests {
         s.planned("and more".into());
         s.take(Msg::SendFailed(0, "offline".into()));
         assert!(!s.plan_next, "that one was an ordinary message");
+        s.plan_next = true;
+        s.planned("add div".into());
+        s.live.insert(1, Box::new(Turn { n: 1, kind: "said".into(), plan: Some("# Plan".into()), ..Default::default() }));
+        let _ = s.reply_plan(crate::plan::Reply::Start);
+        s.take(Msg::SendFailed(0, "offline".into()));
+        assert!(!s.plan_next, "the Start failed, not that message");
     }
 
     #[test]

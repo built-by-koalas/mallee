@@ -1936,6 +1936,11 @@ impl App {
             }
             let mine = self.session.target().epoch;
             let failed = matches!(&msg, Msg::SendFailed(e, _) | Msg::Answered(e, _, Err(_)) if *e == mine);
+            // it arrived: a later failure is not this comment's
+            if matches!(&msg, Msg::Delivered(e) | Msg::Answered(e, _, Ok(_)) if *e == mine) {
+                (self.plan_sent, self.plan_words) = (None, None);
+                self.question.on_plan &= self.question.sending;
+            }
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
             }
@@ -2338,7 +2343,7 @@ impl App {
             Some(reply) => {
                 self.plan_words = None;
                 if let Err(why) = self.session.reply_plan(reply) {
-                    self.input.set(text.to_string());
+                    if self.outgoing.is_some() { self.return_draft(); } else { self.input.set(text.to_string()); }
                     self.plan_line = self.plan_sent.take();
                     self.session.note = why;
                 }
@@ -2597,6 +2602,7 @@ impl App {
         self.question.digit = None;
         if self.session.own_key() == Some(n.to_string()) {
             self.question.type_words("");
+            self.question.on_plan = false;
         } else if !a.ticked.is_empty() {
             let ticks = self.question.ticks.get_or_insert_with(|| a.ticked.clone());
             if let Some(t) = ticks.get_mut(i) { *t = !*t; }
@@ -2617,7 +2623,7 @@ impl App {
             if self.question.on_plan && self.plan_pick().is_none() {
                 return self.question.error = Some("The plan changed. Pick its line again".into());
             }
-            if mallee::plan::approval(&self.session.agent, a) && self.plan_pick().is_some() {
+            if self.question.on_plan && mallee::plan::approval(&self.session.agent, a) {
                 let text = words.text.clone();
                 if let Some(reply) = self.plan_commented(&text) {
                     let sent = self.session.reply_plan(reply);
@@ -4680,6 +4686,7 @@ impl App {
             Some(Hit::Stop) if self.session.working() => self.session.interrupt(),
             // what you were writing kept, and the line it comments on
             Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
+                (self.plan_sent, self.plan_words) = (None, None);
                 match self.session.reply_plan(Reply::Start) {
                     Ok(()) => self.wave_next = true,
                     Err(why) => self.session.note = why,
