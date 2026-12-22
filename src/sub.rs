@@ -1215,14 +1215,15 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
     let Phase::Asks(a, request) = phase(&p).0 else {
         return Err(format!("{} asks nothing now", p.name));
     };
+    let refused = |why: &str| format!("{why} Nothing was sent. {} asks now:\n{}", p.name, said_asks(id, &p, &a, request.as_deref()));
+    let now = asks::shown_id(&p.id, &p.agent, &a, request.as_deref()).ok_or_else(|| refused("Cannot verify this question. Answer it in Terminal."))?;
     let reply = match params {
         Some(params) => asks::Reply::read(params, &describe(&a, &p.agent, request.as_deref()))?,
         None => {
             // it may have been answered since, and ask another: only the one that was read is answered
-            let refused = |why: &str| format!("{why} Nothing was sent. {} asks now:\n{}", p.name, said_asks(id, &p, &a, request.as_deref()));
             let [flag, seen, words @ ..] = words else { return Err(refused("Say which question you answer.")) };
             if flag != "--ask" { return Err(refused("Say which question you answer.")); }
-            if *seen != asks::shown_id(&p.id, &p.agent, &a, request.as_deref()) { return Err(refused("The question changed.")); }
+            if *seen != now { return Err(refused("The question changed. If you read this again and again, answer it in its own terminal.")); }
             asks::Reply::cli(&words.join(" "), &a)?
         }
     };
@@ -1328,7 +1329,9 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     let who = if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
-    format!("{}\n{}\nanswer it ({who}): mallee sub answer {target} --ask {} {how}", a.text, opts.join("\n"), asks::shown_id(&p.id, &p.agent, a, request))
+    let to = asks::shown_id(&p.id, &p.agent, a, request).map_or_else(|| "in its own terminal, for another in the same words can't be told from it".into(),
+        |id| format!("mallee sub answer {target} --ask {id} {how}"));
+    format!("{}\n{}\nanswer it ({who}): {to}", a.text, opts.join("\n"))
 }
 
 /// Whether a question asks leave to do something (run a command, trust a folder, edit a file) rather
@@ -2210,9 +2213,9 @@ mod tests {
         assert_eq!(id_of(&p.id), "s23");
         assert_eq!(said_phase(&Phase::Working("Running cargo test".into())), "working: Running cargo test");
         let a = Asks { text: "Where should the tests go?".into(), options: vec!["one file".into(), "beside each".into()], ..Default::default() };
-        let id = asks::shown_id(&p.id, &p.agent, &a, None);
-        assert_eq!(said_asks(&p.name, &p, &a, None), format!("Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer test-plan --ask {id} <number | words of your own>"));
-        assert!(said_asks(&id_of(&p.id), &p, &a, None).contains("mallee sub answer s23 --ask "));
+        let id = asks::shown_id(&p.id, &p.agent, &a, Some("r1")).unwrap();
+        assert_eq!(said_asks(&p.name, &p, &a, Some("r1")), format!("Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer test-plan --ask {id} <number | words of your own>"));
+        assert!(said_asks(&id_of(&p.id), &p, &a, Some("r1")).contains("mallee sub answer s23 --ask "));
     }
 
     #[test]
