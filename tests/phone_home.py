@@ -400,6 +400,7 @@ def thread_part(home, repo, box, phone, panes):
         assert phone.ask("answer", question=asks, n=[asks["deny"]], **here).get("result") is True, phone.events[-1]
         keys += b"4"
         settled(keys)
+        phone.home(lambda h: next(t for t in h["threads"] if t["thread"] == shop["thread"])["state"] == "idle")
         assert mux(home, "display", "-pt", asker, "#{@mallee_state}") == "asks", "claude says nothing of a refusal"
         assert phone.ask("answer", question=asks, n=[1], **here)["code"] == "changed", "a closed one"
     asks = asked("clip")
