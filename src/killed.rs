@@ -65,11 +65,21 @@ fn wait(app: &mut App, words: &[&str]) {
     assert!(app.keep_queue());
 }
 
+/// Nothing kept from the round before. Its messages are told by threads of their own, which can still put a lock in there:
+/// the folder isn't empty then as it is taken away, and what was kept would come back.
+fn fresh() {
+    let folder = mallee::config_file("");
+    let began = std::time::Instant::now();
+    while let Err(e) = std::fs::remove_dir_all(&folder) {
+        if e.kind() == std::io::ErrorKind::NotFound && !folder.exists() { return; }
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "{e}");
+    }
+}
+
 /// `does` ended at its n-th step, for every n it has; `then` sees what is left. How many steps there were.
 fn at_every_step(set_up: impl Fn() -> App, does: impl Fn(&mut App), then: impl Fn(u32, App)) -> u32 {
     for n in 0.. {
-        let folder = mallee::config_file("");
-        let _ = std::fs::remove_dir_all(&folder);
+        fresh();
         let mut app = set_up();
         drafts::STEPS_LEFT.set(Some(n));
         let killed = catch_unwind(AssertUnwindSafe(|| does(&mut app))).is_err();
@@ -171,7 +181,7 @@ fn a_waiting_message_that_is_refused_waits_again_in_one_place() {
             app.put_words_back();
             assert_eq!((places(&app, "one"), places(&app, "two")), ((0, 1), (1, 0)), "step {n}");
         });
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
         let mut app = ended();
         refused(&mut app, "one");
         assert_eq!((app.input.text.as_str(), places(&app, "one"), places(&app, "two")), ("", (0, 1), (1, 0)));
@@ -199,7 +209,7 @@ fn the_same_words_said_twice_are_two_messages() {
         drop(app);
         assert_eq!(places(&again(), "go on"), (1, 1));
         // written, and not sent
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
         let mut app = open("c1", PANE);
         wait(&mut app, &["go on"]);
         for c in "go on".chars() { key(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
@@ -292,7 +302,7 @@ fn a_message_to_an_agent_that_ended_is_yours_to_send_again_or_not() {
         let line = |at: &str| serde_json::json!({ "type": "user", "uuid": "u", "timestamp": at, "message": { "role": "user", "content": "one" } }).to_string() + "\n";
         // typed to it: it can't be known. Its turn written at the last: it arrived
         for (at, left) in [("2020-01-01T00:00:00.000Z", 1), ("2099-01-01T00:00:00.000Z", 0)] {
-            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            fresh();
             std::fs::write(&transcript, line(at)).unwrap();
             let mut app = open("c1", PANE);
             app.session.conv = Some(Conversation { agent: "claude", id: "c1".into(), file: transcript.clone(), ..Default::default() });
@@ -306,7 +316,7 @@ fn a_message_to_an_agent_that_ended_is_yours_to_send_again_or_not() {
             assert!(app.session.note.contains("out of credits"), "{}", app.session.note);
         }
         // held for one that was starting: it never went
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
         let mut app = open("c1", PANE);
         app.input.set("one");
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -510,7 +520,7 @@ fn what_is_kept_of_an_agent_not_known_or_dead_is_offered() {
             assert!(app.session.note.contains("recover private draft"), "{what}: {}", app.session.note);
             app.recover_draft();
             assert!(app.input.text == "one" || !app.draft_choices.is_empty(), "{what}");
-            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            fresh();
         };
         // its process is not known: with this mallee only, until the thread has its id
         let mut app = open("", "%9");
@@ -530,7 +540,7 @@ fn what_is_kept_of_an_agent_not_known_or_dead_is_offered() {
         app.keep_queue();
         assert_eq!((app.input.text.as_str(), app.session.queue.len()), ("one", 1));
         drop(app);
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
 
         // a pane kept open after its agent ended
         let socket = std::env::current_dir().unwrap().join("s");
@@ -698,7 +708,7 @@ fn a_thread_is_left_stopped_or_ended_under_one_rule() {
                 assert!(!does(&mut app), "{how} with {what}");
             }
             // a palette is open over a draft: the draft is kept, what it is searched for is not
-            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            fresh();
             let mut app = open("c1", PANE);
             app.input.set("one");
             app.open_palette();
@@ -801,7 +811,7 @@ fn words_for_another_agent_are_said_once_at_most() {
         assert!(steps >= 2, "{steps}");
         // refused, it waits again; one that may be there is yours, now and after a restart
         for (said, goes) in [("mini is offline.".to_string(), true), (slow(), false)] {
-            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            fresh();
             let mut app = set_up();
             rests(&mut app, "t1");
             assert!(app.queued[0].telling == Telling::Now);
@@ -811,7 +821,7 @@ fn words_for_another_agent_are_said_once_at_most() {
             assert_eq!(for_side(&beside("t1")), [("one", goes), ("two", true)]);
         }
         // a second window of the project does not say them as well
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
         let _first = set_up();
         assert!(beside("t1").queued.is_empty());
     });
@@ -821,7 +831,7 @@ fn words_for_another_agent_are_said_once_at_most() {
 fn words_for_another_agent_go_to_no_other_conversation() {
     alone("killed::words_for_another_agent_go_to_no_other_conversation", || {
         let queue = |thread: &str| {
-            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            fresh();
             let mut app = beside(thread);
             app.say_next("side", "one".into());
             app
@@ -858,7 +868,7 @@ fn words_for_another_agent_go_to_no_other_conversation() {
             assert!(app.session.note.contains("conversation"), "{}", app.session.note);
         }
         // an opencode whose window does not say it, whatever is remembered of it
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
         let opencode = || {
             let mut app = beside("t1");
             app.world.as_mut().unwrap().worktrees[1].windows[0].agent = "opencode".into();
@@ -880,7 +890,7 @@ fn words_for_another_agent_taken_back_are_not_lost_or_doubled() {
             assert_eq!(for_side(&beside("t1")).len(), 1, "step {n}");
         });
         // in the field when Mallee ended: yours, not said by itself
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
         let mut app = set_up();
         takes_it_back(&mut app);
         assert_eq!((app.input.text.as_str(), app.queued.len()), ("/next side one", 0));
@@ -901,7 +911,7 @@ fn words_for_another_agent_taken_back_are_not_lost_or_doubled() {
         });
         // made into another command, or one that is refused: there till its words are somewhere else
         for typed in ["/all one", "/next side", "/next", "/all", "/theme one"] {
-            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            fresh();
             app = set_up();
             takes_it_back(&mut app);
             app.input.set(typed);
@@ -926,7 +936,7 @@ fn words_for_another_agent_taken_back_are_not_lost_or_doubled() {
             assert!(!there.is_empty() && there.iter().all(|(words, goes)| *words == "one" && !goes), "step {n}: {there:?}");
         });
         // a message of this thread now: its draft has the words
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
         app = set_up();
         takes_it_back(&mut app);
         app.input.set("on");
@@ -935,7 +945,7 @@ fn words_for_another_agent_taken_back_are_not_lost_or_doubled() {
         drop(app);
         assert!(beside("t1").queued.is_empty());
         // let go of by you
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
         app = set_up();
         takes_it_back(&mut app);
         app.input.clear();
@@ -984,7 +994,7 @@ fn words_for_every_agent_are_each_a_message_of_its_own() {
         });
 
         // the same words twice to one agent: the second is refused first
-        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        fresh();
         let mut app = beside("t1");
         for _ in 0..2 { tells_all(&mut app, "go on"); }
         let (first, second) = (app.queued[0].id, app.queued[1].id);
