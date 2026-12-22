@@ -246,7 +246,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     // chosen or sent for a question that is no longer this one (agy's gets another key once its call is written): nothing goes
     // till something is chosen in this one, for the agent's own mark can stand on a yes
     // (not while an answer is on its way: it may have gone, and this is the next question already)
-    let stale = pane.zip(question).filter(|(p, _)| !app.sending_choice.contains(&p.id)).is_some_and(|(p, q)| app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && *asked != q.key())
+    let stale = pane.zip(question).filter(|(p, _)| !app.sending_choice.contains(&p.id)).is_some_and(|(p, q)| app.sub_changed.get(&p.id).is_some_and(|asked| *asked != q.key())
         || quick.is_some() && app.sub_answer.get(&p.id).is_some_and(|(asked, _)| *asked != q.key()));
     let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
@@ -283,11 +283,17 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
                 // where it goes gives way before whom it goes to
                 (if Span::raw(&whole).width() > inner { format!(" Send {pick} to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
             } else { (opens_label(&s.name), Some(format!("tab|{}", p.id))) };
+        let sends = key.as_ref().is_some_and(|k| k.starts_with("send|"));
         rows.push((button(&label, inner), key));
-        // the keys are the message box's: how it is answered is said here, with hints off as well
+        // the message box has the keys while the agent works: how the card gets them is said here, with hints off as well
         if quick.is_some() && !app.sending_choice.contains(&p.id) {
-            let refused = [crate::CLICK_FIRST, crate::CARD_MOVED].into_iter().find(|w| app.session.note == *w);
-            let how = format!("Click a choice, then Send · {}", app.keys.hint("ctrl-l", "to answer with keys"));
+            let refused = [crate::CLICK_FIRST, crate::CHOOSE, crate::CARD_MOVED].into_iter().find(|w| app.session.note == *w);
+            let keys = |action, label| app.keys.questions.hint(&app.keys, action, label);
+            use ratatui::crossterm::event::KeyCode;
+            let how = if app.session.state.asks.is_some() { "Click to answer".to_string() }
+                else if app.sub_card.as_deref() == Some(p.id.as_str()) {
+                    format!("{}{} or number · {} · {}", keys(KeyCode::Up, ""), keys(KeyCode::Down, ""), keys(KeyCode::Enter, if sends { "sends" } else { "opens its thread" }), keys(KeyCode::Esc, "back"))
+                } else { app.keys.hint("tab", if sends || stale || fits { "or click to answer" } else { "or click to answer · a yes needs all of it shown" }) };
             rows.push((view::one_row(vec![Span::styled(refused.map_or(how, String::from), if refused.is_some() { Style::new().fg(Color::Yellow) } else { view::grey() })], inner), None));
         }
     }
@@ -568,7 +574,7 @@ mod tests {
                 t.draw(|f| view::draw(app, f)).unwrap();
                 t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
             };
-            assert!(draw(&mut app, "two").contains("Click a choice, then Send"));
+            assert!(draw(&mut app, "two").contains("Tab or click to answer"));
             assert!(app.folds.iter().filter(|(_, k)| k.starts_with("pick|") && k.ends_with("|2")).count() > 1);
             // a click right after the card moved was meant for what stood there before
             let row = |app: &App, of: &str| crate::Hit::Row(view::row_id(app.folds.iter().map(|(_, k)| k).find(|k| k.starts_with(of) && k.ends_with("|2")).unwrap()));
@@ -587,6 +593,65 @@ mod tests {
     }
 
     #[test]
+    fn a_subs_card_takes_keys_after_tab_and_sends_only_what_was_chosen_in_it() {
+        crate::plan_comments::alone("subs::tests::a_subs_card_takes_keys_after_tab_and_sends_only_what_was_chosen_in_it", || {
+            use ratatui::crossterm::event::KeyCode;
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), ..crate::plan_comments::runs("npm test") }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            app.sidebar.panes = vec![pane];
+            let tab = tab.unwrap();
+            let draw = |app: &mut App, id: &str| {
+                app.session.tabs = vec![sub::Tab { question: Some(question(id)), ..tab.clone() }];
+                (app.cols, app.reading) = (80, 74);
+                app.layout_thread();
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 60)).unwrap();
+                t.draw(|f| view::draw(app, f)).unwrap();
+                t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+            };
+            assert!(draw(&mut app, "one").contains("Tab or click to answer"));
+            // a number is the message box's till the card has the keys
+            app.key(KeyCode::Char('2').into());
+            assert!(app.input.text == "2" && app.sub_answer.is_empty());
+            app.input.clear();
+            app.key(KeyCode::Tab.into());
+            assert!(draw(&mut app, "one").contains("Enter sends"));
+            // the sub's own mark is no choice of yours
+            app.key(KeyCode::Enter.into());
+            assert!(app.sending_choice.is_empty() && draw(&mut app, "one").contains(crate::CHOOSE));
+            app.key(KeyCode::Char('2').into());
+            assert_eq!(app.sub_answer.get("%docs"), Some(&(question("one").key(), 2)));
+            // its button is still drawn for the yes: enter in the same moment sends neither
+            app.key(KeyCode::Enter.into());
+            assert!(app.sending_choice.is_empty());
+            assert!(draw(&mut app, "one").contains("Send 2 to docs"));
+            // the thread asks as well: enter meant for the sub is no answer to that
+            app.session.state.asks = Some(crate::plan_comments::runs("rm -rf build"));
+            app.key(KeyCode::Enter.into());
+            assert!(!app.question.sending && app.sending_choice.is_empty());
+            app.session.state.asks = None;
+            app.key(KeyCode::Tab.into());
+            // another question in its place: enter sends nothing
+            assert!(draw(&mut app, "two").contains(CHANGED));
+            app.key(KeyCode::Enter.into());
+            assert!(app.sending_choice.is_empty());
+            // chosen in this one and drawn: enter sends it, and the card keeps the keys, so a second enter is no draft's
+            app.key(KeyCode::Down.into());
+            draw(&mut app, "two");
+            app.input.set("half written");
+            app.key(KeyCode::Enter.into());
+            assert!(app.sending_choice.contains("%docs"), "{}", app.session.note);
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text == "half written" && app.session.pending.is_none());
+            app.input.clear();
+            // letters are the message box's again, and enter after them no answer
+            app.key(KeyCode::Char('n').into());
+            assert!(app.sub_card.is_none() && app.input.text == "n");
+        });
+    }
+
+    #[test]
     fn the_next_question_does_not_say_that_nothing_went_while_an_answer_is_on_its_way() {
         crate::plan_comments::alone("subs::tests::the_next_question_does_not_say_that_nothing_went_while_an_answer_is_on_its_way", || {
             let (mut app, _tx) = crate::plan_comments::app();
@@ -598,7 +663,7 @@ mod tests {
             app.session.tabs = vec![sub::Tab { question: Some(question("two")), ..tab.unwrap() }];
             let first = question("one").key();
             app.sub_answer.insert("%docs".into(), (first, 2));
-            app.sub_changed = Some(("%docs".into(), first));
+            app.sub_changed.insert("%docs".into(), first);
             app.sending_choice.insert("%docs".into());
             let rows = |app: &mut App| { (app.cols, app.reading) = (80, 74); app.layout_thread(); view::plain(&app.shown).join("\n") };
             let seen = rows(&mut app);

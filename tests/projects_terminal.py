@@ -3252,14 +3252,23 @@ while True:
     ask("Keep the log append-only?", "Yes, append-only", "Allow checkpoints")
     docs = sub(main, "docs", "agy", "asks", sys.executable, str(asker), str(root))
     t.expect("Yes, append-only")
-    t.expect("Click a choice, then Send")
+    t.expect("Tab or click to answer")
     assert "⏎ Send" not in t.expect("Send 1 to docs")
+    # by keys: Tab gives them to the card, Enter alone sends nothing, Esc gives them back
+    t.keys("Tab")
+    t.expect("Enter sends")
+    t.keys("Enter")
+    t.expect("Choose first")
+    t.keys("Escape")
+    t.expect("Tab or click to answer")
+    # (a card just come takes no click for a moment)
+    time.sleep(.9)
     # Send alone sends nothing: a click meant for a choice can land on it
     t.click("Send 1 to docs")
     t.expect("Click a choice first")
     assert not (root / "sent").exists(), (root / "sent").read_bytes()
     t.click("Yes, append-only")
-    t.expect("Click a choice, then Send")
+    t.expect("Enter sends")
     time.sleep(.9)
     # clicked just as it asks something else: that is not answered, and its card says so
     ask("Delete the old log?", "Yes, delete it", "Keep it")
@@ -3281,6 +3290,20 @@ while True:
         if (root / "sent").exists(): break
         time.sleep(.05)
     else: raise AssertionError("the sub was not answered\n" + t.tmux("capture-pane", "-pt", t.target))
+    # the next by keys alone
+    ask("Rotate the key?", "Yes, rotate it", "Not now")
+    t.expect("Not now")
+    t.expect("Tab or click to answer")
+    before = (root / "sent").read_bytes()
+    t.keys("Tab")
+    t.expect("Enter sends")
+    t.keys("2")
+    t.expect("Send 2 to docs")
+    t.keys("Enter")
+    for _ in range(100):
+        if (root / "sent").read_bytes() != before: break
+        time.sleep(.05)
+    else: raise AssertionError("the sub was not answered by keys\n" + t.tmux("capture-pane", "-pt", t.target))
     print("PASS  a sub's question answered from the thread, and never the one that took its place")
     # windows too small for a sub, its question or the menu
     size = lambda x, y: (t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y)), time.sleep(.3))
