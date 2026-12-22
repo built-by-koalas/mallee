@@ -307,6 +307,7 @@ export interface Calls {
    *  were left out */
   folders: { params: { folder?: FolderId }; result: { path: string; up?: FolderId; folders: Folder[]; more?: number } };
   /** 5. Makes a project of it: it comes in `places` from then on */
+  /** `project` is its id, as in `places`: a whole path, not a name to show */
   add: { params: { folder: FolderId }; result: { project: string } };
   /** After each hello, and as it changes. A window that hasn't said it counts as visible */
   visible: { params: { visible: boolean }; result: true };
