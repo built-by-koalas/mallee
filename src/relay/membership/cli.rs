@@ -707,11 +707,10 @@ impl Session {
         let wrap = self.wrap.as_ref().ok_or(NO_KEY)?;
         let me = self.device_record()?;
         let log = format!("{org}/{thread}");
-        let history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
+        let (_, history) = fetch_and_pin(self, root, org, thread, &log, &me, wrap, input, out)?;
         if history.heads.is_empty() {
             return Err("thread membership not initialized".into());
         }
-        pin(root, self, &log, &history)?;
         let Reply::ThreadState { surviving, accepted, pending, .. } =
             ask(Command::State { org: org.into(), thread: thread.into() }, input, out)?
         else {
