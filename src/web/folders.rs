@@ -49,6 +49,7 @@ impl Folders {
             .filter(|f| f.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && f.path().is_dir())))
             .filter_map(|f| f.file_name().into_string().ok()).filter(|n| !n.starts_with('.')).collect();
         names.sort_by_key(|n| n.to_lowercase());
+        let more = names.len().saturating_sub(MOST);
         names.truncate(MOST);
         let folders = names.into_iter().map(|name| {
             let path = dir.join(&name);
@@ -59,6 +60,7 @@ impl Folders {
             Ok(told)
         }).collect::<Result<Vec<_>, String>>()?;
         let mut told = json!({"path": self.shown(&dir), "folders": folders});
+        if more > 0 { told["more"] = json!(more); }
         if let Some(up) = dir.parent() { told["up"] = json!(self.id(up.to_owned())?); }
         Ok(told)
     }
@@ -88,7 +90,7 @@ fn refused(dir: &Path, e: &std::io::Error) -> String {
     let name = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
     match e.kind() {
         std::io::ErrorKind::NotFound => format!("{name} is no longer there."),
-        std::io::ErrorKind::PermissionDenied if cfg!(target_os = "macos") => format!("This Mac doesn't let Mallee open {name}. Allow it in System Settings, Privacy & Security, Files and Folders."),
+        std::io::ErrorKind::PermissionDenied if cfg!(target_os = "macos") => format!("This computer doesn't let Mallee open {name}. Allow it in System Settings, Privacy & Security, Files and Folders."),
         std::io::ErrorKind::PermissionDenied => format!("You are not allowed to open {name}."),
         _ => format!("{name}: {e}"),
     }

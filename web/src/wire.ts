@@ -280,9 +280,10 @@ export interface Calls {
   read: { params: { thread: ThreadId }; result: true };
   /** 3. `target` as in the state, left out at rest: then its agent is started, and `send_failed` can still follow. While
    *  it works only with `steer`. `queued`: the first of those that wait, by its id, which the page sends by itself as the
-   *  agent comes to rest: only with `target`. `through`: turns up to this number were there before */
+   *  agent comes to rest: only with `target`. `pressed`: a person pressed Send on it, so it goes after a Stop as well.
+   * `through`: turns up to this number were there before */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true } | { thread: ThreadId; target: Target; queued: string };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
   };
   /** 3. What is written and not sent, "new" for the thread that isn't there yet. After a `say` with `target` the draft that
@@ -302,8 +303,9 @@ export interface Calls {
     params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string };
     result: { thread: ThreadId };
   };
-  /** 5. The folders in one, the home folder first; `up` is the one around it, `path` is only to be read */
-  folders: { params: { folder?: FolderId }; result: { path: string; up?: FolderId; folders: Folder[] } };
+  /** 5. The folders in one, the home folder first; `up` is the one around it, `path` is only to be read, `more` how many
+   *  were left out */
+  folders: { params: { folder?: FolderId }; result: { path: string; up?: FolderId; folders: Folder[]; more?: number } };
   /** 5. Makes a project of it: it comes in `places` from then on */
   add: { params: { folder: FolderId }; result: { project: string } };
   /** After each hello, and as it changes. A window that hasn't said it counts as visible */
@@ -338,6 +340,13 @@ export type Code =
   /** words stand in the agent's own box in the terminal: to be sent or cleared there first. Nothing was sent. A waiting
    *  message is held */
   | "draft"
+  /** a waiting message after a Stop: nothing was sent. It waits on, first in its list, and the page doesn't try it again by
+   *  itself: it goes when a person presses it, or as a turn ends that a person's message began */
+  | "held"
+  /** an answer: one may have reached the agent already, which hasn't shown it yet. Nothing more was sent */
+  | "answered"
+  /** a start: surely none began, and `error` says why. The same key tries it again */
+  | "not_started"
   /** a Stop: another turn began just now, from elsewhere. Nothing was stopped; pressed again it stops that one */
   | "another_turn"
   | "unsupported"
