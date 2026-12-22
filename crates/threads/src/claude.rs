@@ -359,10 +359,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                         let input = &b["input"];
                         if let Some(qs) = input["questions"].as_array() {
                             let id = b["id"].as_str().unwrap_or("");
-                            for (i, q) in qs.iter().enumerate() {
-                                let options = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str().map(String::from)).collect();
-                                ctx.ask(&format!("{id}#{i}"), Turn { kind: "question".into(), at: at.clone(), text: q["question"].as_str().unwrap_or("").into(), options, ..Default::default() });
-                            }
+                            for i in 0..qs.len() { ctx.ask(id, i, qs, "multiSelect", &at); }
                             continue;
                         }
                         // files sent to the person: its caption said, each image drawn, as the chat shows them
@@ -700,6 +697,42 @@ mod tests {
         assert_eq!(kinds, ["question", "answer", "tool", "commit", "question", "answer"], "a task notification is not yours");
         assert_eq!((ctx.turns[0].answer.as_str(), ctx.turns[1].text.as_str(), ctx.turns[1].question), ("B", "B", 1));
         assert_eq!((ctx.turns[2].name.as_str(), ctx.turns[3].hash.as_str(), ctx.turns[3].subject.as_str()), ("Bash", "1a2b3c4", "fix"));
+    }
+
+    #[test]
+    fn questions_asked_together_keep_their_order_their_choices_and_whose_words_an_answer_is() {
+        let questions = json!([
+            {"question": "Which database?", "options": [{"label": "SQLite (Recommended)", "description": "One file"}, {"label": "Postgres", "description": ""}]},
+            {"question": "Which checks?", "multiSelect": true, "options": [{"label": "Unit, fast"}, {"label": "Lint"}, {"label": "Types"}]},
+            {"question": "Which first?", "options": [{"label": "The app"}, {"label": "The host"}]},
+            {"question": "Anything else?", "multiSelect": true, "options": [{"label": "Docs"}, {"label": "Shots"}]},
+            {"question": "When?", "options": [{"label": "Now"}, {"label": "Later"}]}]);
+        let ask = json!({"type": "assistant", "timestamp": "t1", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": questions}}]}});
+        let result = |result: Value, error: bool| json!({"type": "user", "timestamp": "t2", "toolUseResult": result, "message": {"content": [{"type": "tool_result", "tool_use_id": "q1", "is_error": error, "content": "x"}]}});
+        let read = |events: &[&Value]| {
+            let mut ctx = Ctx::default();
+            for e in events { line(e, &mut ctx); }
+            ctx.turns.into_vec()
+        };
+        let t = read(&[&ask, &result(json!({"questions": questions, "answers": {"Which first?": "The app, then the host", "Which database?": "SQLite (Recommended)",
+            "Which checks?": "Unit, fast, Types", "Anything else?": "Docs, and a word on keys", "When?": ""}}), false)]);
+        let asked: Vec<_> = t.iter().filter(|t| t.kind == "question").map(|t| (t, t.asking.as_deref().unwrap())).collect();
+        assert!(asked.iter().enumerate().all(|(i, (_, a))| (a.call.as_str(), a.place, a.of) == ("q1", i + 1, 5)), "{asked:?}");
+        assert_eq!((asked[0].0.options[0].as_str(), &asked[0].1.notes[..]), ("SQLite (Recommended)", &["One file".to_string(), String::new()][..]));
+        assert!(asked[1].1.notes.is_empty() && asked[1].1.many && !asked[2].1.many);
+        let answers: Vec<_> = asked.iter().map(|(t, a)| (t.answer.as_str(), &a.picked[..], a.own.as_str())).collect();
+        assert_eq!(answers, [
+            ("SQLite (Recommended)", &[1][..], ""),
+            ("Unit, fast, Types", &[1, 3][..], ""),
+            ("The app, then the host", &[][..], "The app, then the host"),
+            ("Docs, and a word on keys", &[1][..], "and a word on keys"),
+            ("", &[][..], "")]);
+        assert_eq!(t.iter().filter(|t| t.kind == "answer").map(|t| t.question).collect::<Vec<_>>(), [1, 2, 3, 4], "each to its own, none for the one left out");
+        // not answered yet, refused, or stopped at: no answer
+        for events in [vec![&ask], vec![&ask, &result(json!("User rejected tool use"), true)], vec![&ask, &result(json!("Error: [Request interrupted by user]"), true)]] {
+            let t = read(&events);
+            assert!(t.iter().all(|t| t.kind != "answer" && t.answer.is_empty() && t.asking.as_ref().is_none_or(|a| a.picked.is_empty() && a.own.is_empty())), "{t:?}");
+        }
     }
 
     #[test]

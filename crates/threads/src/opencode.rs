@@ -338,14 +338,11 @@ fn part_tool(part: &Value, at: &str, ctx: &mut Ctx) {
     }
     if let Some(qs) = input["questions"].as_array().filter(|q| !q.is_empty()) {
         let answers = &part["state"]["metadata"]["answers"];
-        for (i, q) in qs.iter().enumerate() {
-            let options = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str().map(String::from)).collect();
-            let chosen: Vec<&str> = answers[i].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let id = format!("{}#{i}", part["id"].as_str().unwrap_or(""));
-            ctx.ask(&id, Turn { kind: "question".into(), at: at.into(), text: q["question"].as_str().unwrap_or("").into(), options, ..Default::default() });
-            if !chosen.is_empty() {
-                ctx.answer(&id, &chosen.join(", "), at);
-            }
+        let id = part["id"].as_str().unwrap_or("");
+        for i in 0..qs.len() {
+            let chosen: Vec<String> = answers[i].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
+            ctx.ask(id, i, qs, "multiple", at);
+            ctx.chosen(&format!("{id}#{i}"), &chosen, at);
         }
         return;
     }
@@ -489,6 +486,29 @@ mod tests {
         let db = |at: u64| vec![("opencode.db".to_string(), at, 1)];
         assert_eq!(settled(db(1000), 10_000), db(1000));
         assert!(settled(db(9000), 10_000).is_empty() && settled(db(70_000), 10_000).is_empty());
+    }
+
+    #[test]
+    fn questions_asked_together_keep_whose_words_each_answer_is() {
+        let read = |state: Value| {
+            let mut ctx = Ctx::default();
+            part_tool(&json!({"type": "tool", "id": "p1", "name": "question", "state": state}), "t", &mut ctx);
+            ctx.turns.into_vec()
+        };
+        let input = json!({"questions": [
+            {"question": "Which?", "options": [{"label": "Red, ripe", "description": "Sweet"}, {"label": "Blue", "description": "Tart"}]},
+            {"question": "Which more?", "multiple": true, "options": [{"label": "Pears"}, {"label": "Figs"}]},
+            {"question": "When?", "options": [{"label": "Now"}]}]});
+        let t = read(json!({"status": "completed", "input": input, "metadata": {"answers": [["Red, ripe"], ["Figs", "Pears, but ripe"], []]}}));
+        let asked: Vec<_> = t.iter().filter(|t| t.kind == "question").map(|t| (t.answer.as_str(), t.asking.as_deref().unwrap())).collect();
+        assert!(asked.iter().enumerate().all(|(i, (_, a))| (a.call.as_str(), a.place, a.of) == ("p1", i + 1, 3)), "{asked:?}");
+        assert_eq!((&asked[0].1.notes[..], asked[1].1.many, asked[0].1.many), (&["Sweet".to_string(), "Tart".into()][..], true, false));
+        assert_eq!(asked.iter().map(|(said, a)| (*said, &a.picked[..], a.own.as_str())).collect::<Vec<_>>(),
+            [("Red, ripe", &[1][..], ""), ("Figs, Pears, but ripe", &[2][..], "Pears, but ripe"), ("", &[][..], "")]);
+        // still asked, or put aside
+        for state in [json!({"status": "running", "input": input}), json!({"status": "error", "input": input, "error": "dismissed"})] {
+            assert!(read(state).iter().all(|t| t.kind == "question" && t.answer.is_empty()));
+        }
     }
 
     #[test]
