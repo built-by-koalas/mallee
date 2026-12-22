@@ -1157,7 +1157,7 @@ mod tests {
             let _ = tmux::run(&["kill-server"]);
             let told: Vec<_> = told.iter().map(|(what, code)| (*what, code.as_deref())).collect();
             assert_eq!(told, [("a sign", Some("unsupported")), ("another agent", Some("gone")), ("a draft", Some("draft")), ("at work", Some("busy")),
-                ("another's message", Some("busy")), ("stopped, and it waited", Some("busy")), ("typed into", Some("busy")), ("its own screen open", Some("own_screen"))]);
+                ("another's message", Some("busy")), ("stopped, and it waited", Some("held")), ("typed into", Some("busy")), ("its own screen open", Some("own_screen"))]);
             assert_eq!(typed, (String::new(), String::new()));
         });
     }

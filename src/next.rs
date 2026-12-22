@@ -108,7 +108,9 @@ fn tell(tx: &Sender<Msg>, root: &str, r: &DashRow, pane: String, q: &Queued, wai
 
 /// A Mallee from before the check takes the conversation for a word too many: it types nothing, and says how it is used.
 pub(super) fn told_there(e: String) -> String {
-    if e.contains("mallee worktree <read|") { OLDER.into() } else { e }
+    if e.contains("mallee worktree <read|") { OLDER.into() }
+    else if e.contains(mallee::acts::HELD) { "Stopped there: open that thread and send something.".into() }
+    else { e }
 }
 
 impl App {
