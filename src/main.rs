@@ -6961,6 +6961,11 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
     let status = host.status().map_err(|e| format!("mallee: could not start tmux: {e}"))?;
     // tmux leaves the socket after its last pane exits. Never unlink a detached session.
     let socket = host_folder().join(&name);
+    // its last tab closed, this client ends a moment before the server does: one with no session left is let go first
+    let ending = || Command::new("tmux").arg("-S").arg(&socket).arg("list-sessions").output().is_ok_and(|o| o.stdout.is_empty())
+        && std::os::unix::net::UnixStream::connect(&socket).is_ok();
+    let since = Instant::now();
+    while ending() && since.elapsed() < Duration::from_secs(1) { thread::sleep(Duration::from_millis(10)); }
     match std::os::unix::net::UnixStream::connect(&socket) {
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
         // it stays for as long as it was told how to come back: not when the terminal is what went. Marked
