@@ -49,10 +49,20 @@ impl Queued {
         Some(Self { kept: Some(file), to, since, ..Self::new(&target, words.into(), telling) })
     }
 
+    fn written(&self) -> std::io::Result<String> {
+        Ok(format!("{}\n{}", serde_json::to_string(&(self.since, &self.target, &self.to))?, self.words))
+    }
+
     fn keep(&mut self, scope: &Path) -> std::io::Result<()> {
         let mut kept = compose::Composer::default();
-        kept.set(format!("{}\n{}", serde_json::to_string(&(self.since, &self.target, &self.to))?, self.words));
+        kept.set(self.written()?);
         drafts::checkpoint(&mut self.kept, scope, &kept)
+    }
+
+    /// The first time, and named as sent from the start if it is about to be: a kill never leaves it to go by itself.
+    fn keep_new(&mut self, scope: &Path, sent: bool) -> std::io::Result<()> {
+        self.kept = Some(drafts::unqueued(scope, &self.written()?.into(), sent)?.0);
+        Ok(())
     }
 
     fn mark(&mut self, as_: drafts::Kept) -> std::io::Result<()> {
@@ -138,10 +148,11 @@ impl App {
         let known = !to.is_empty();
         let telling = if known { Telling::Waits(Instant::now()) } else { Telling::Look };
         // one taken back is the same message still
-        let mut q = Queued { to, kept: self.next_taken.take(), ..Queued::new(target, words, telling) };
+        let mut q = Queued { to, kept: self.next_taken.take().and_then(|q| q.kept), ..Queued::new(target, words, telling) };
         if let Err(e) = q.keep(&self.next_scope()).and_then(|()| q.mark(drafts::Kept::Unsent)) {
-            self.next_taken = q.kept.take();
             self.input.set(format!("/next {target} {}", q.words));
+            self.next_for = Some(target.into());
+            self.next_taken = Some(q);
             return self.session.note = format!("Not queued: {e}");
         }
         self.session.note = format!("{target} is told once it stops working");
@@ -161,7 +172,7 @@ impl App {
             let (pane, to) = (pane_of(&r, d), conversation(&r, d));
             let known = !pane.is_empty() && !to.is_empty();
             let mut q = Queued { to, ..Queued::new(&r.target, words.into(), Telling::Look) };
-            if let Err(e) = q.keep(&scope).and_then(|()| if known { q.mark(drafts::Kept::Sent) } else { Ok(()) }) {
+            if let Err(e) = q.keep_new(&scope, known) {
                 why = format!(" · not saved: {e}");
                 unkept.push(q);
                 continue;
@@ -174,7 +185,6 @@ impl App {
             self.queued.push(q);
         }
         if self.queued.len() == before {
-            for file in unkept.into_iter().filter_map(|q| q.kept) { let _ = file.delivered(); }
             self.input.set(format!("/all {words}"));
             return self.session.note = format!("told nobody{why}");
         }
@@ -254,18 +264,33 @@ impl App {
         self.let_next_go();
         self.draft = None;
         let q = self.queued.remove(i);
-        self.next_taken = q.kept;
         self.input.clear();
         self.input.set(format!("/next {} {}", q.target, q.words));
+        self.next_for = Some(q.target.clone());
+        self.next_taken = Some(q);
+    }
+
+    /// A command mallee writes into the field for you: after /next the worktree you picked, whatever you say to it.
+    pub(super) fn fill(&mut self, command: String) {
+        self.next_for = command.strip_prefix("/next ").map(|name| name.trim_end().to_string()).filter(|name| !name.is_empty());
+        self.input.set(command);
+    }
+
+    /// Changed or emptied, what follows /next is typed by you.
+    pub(super) fn check_next_for(&mut self) {
+        let field = self.picker_draft.as_ref().unwrap_or(&self.input);
+        let said = |name: &String| field.text.strip_prefix("/next ").and_then(|rest| rest.strip_prefix(name.as_str()));
+        if !self.next_for.as_ref().and_then(said).is_some_and(|said| said.is_empty() || said.starts_with(char::is_whitespace)) { self.next_for = None; }
     }
 
     /// One taken back is let go of once the field is empty (you cleared it, or what it became was sent) or holds words
     /// that are a draft by now. Not while it holds a command, whichever: that is kept nowhere.
     pub(super) fn let_next_go(&mut self) {
+        self.check_next_for();
         let field = self.picker_draft.as_ref().unwrap_or(&self.input);
         let empty = field.text.trim().is_empty() && field.images.is_empty();
         let elsewhere = !field.text.trim_start().starts_with('/') && self.draft.is_some();
-        if (empty || elsewhere) && let Some(file) = self.next_taken.take() && let Err(e) = file.delivered() {
+        if (empty || elsewhere) && let Some(file) = self.next_taken.take().and_then(|q| q.kept) && let Err(e) = file.delivered() {
             log(format!("clear what was taken back: {e}"));
         }
     }

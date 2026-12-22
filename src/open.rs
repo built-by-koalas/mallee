@@ -227,9 +227,19 @@ fn lease(pane: &mux::Pane) -> Result<std::fs::File, Refusal> {
 /// Its agent's pane as it is now, when that is still the agent and conversation listed.
 fn running(t: &Thread) -> Option<mux::Pane> {
     let old = t.pane.as_ref().filter(|_| t.row.live)?;
-    mux::all_panes().into_iter().find(|p| p.id == old.id && p.pid == old.pid && p.agent == old.agent && p.alive != Some(false)
-        && (old.conversation().is_empty() || p.conversation() == old.conversation()
-            || matches!((&old.terminal, &p.terminal), (Some(a), Some(b)) if a.same_process(b))))
+    mux::all_panes().into_iter().find(|p| still(old, p))
+}
+
+/// Whether `p` is the agent listed as `old`, in the conversation it had then. One started by hand in a shell counts only
+/// while its job says what it said, codex without a hook by its title: /new changes no process, and the pane of a list
+/// doesn't hold which conversation a title told.
+fn still(old: &mux::Pane, p: &mux::Pane) -> bool {
+    p.id == old.id && p.pid == old.pid && p.agent == old.agent && p.alive != Some(false)
+        && match (&old.terminal, &p.terminal) {
+            (Some(a), Some(b)) => a.same_process(b) && a.session == b.session && (!a.session.is_empty() || a.title == b.title),
+            (None, None) => old.conversation().is_empty() || p.conversation() == old.conversation(),
+            _ => false,
+        }
 }
 
 /// The session follows this agent. Nothing is typed.
@@ -241,13 +251,14 @@ fn attach(s: &mut Session, lease: std::fs::File, p: mux::Pane, t: &Thread) {
     s.model = if p.model.is_empty() { t.head.model.clone() } else { p.model.clone() };
     s.effort.clone_from(&p.effort);
     s.phone_lease = Some(lease);
-    let pane = p.id.clone();
+    // its shell as it was compared: read again, a /new since would go unseen
+    let (pane, terminal) = (p.id.clone(), p.terminal.clone());
     {
         let mut target = s.target.lock().unwrap();
         target.observing = Some((p.pid, conv));
         target.opened = Some(Arc::new(p));
     }
-    s.retarget(pane);
+    s.retarget_with(pane, terminal);
     if known { s.found(head(t)); }
 }
 
@@ -908,6 +919,25 @@ mod tests {
         s.state.asks = Some(ask("Do you want to proceed?"));
         s.answered.as_mut().unwrap().2 = now.checked_sub(Duration::from_secs(4)).unwrap();
         assert!(told(&s), "it stayed: the key did not reach it");
+    }
+
+    #[test]
+    fn a_shells_agent_is_the_one_listed_only_while_it_says_the_same() {
+        let pane = |agent: &str, session: &str, title: &str| {
+            let shell = crate::terminal_link::Shell { pane: "%7".into(), agent: agent.into(), session: session.into(), title: title.into(), group: 9, ..Default::default() };
+            mux::Pane { id: "%7".into(), pid: 7, agent: agent.into(), agent_session: session.into(), terminal: Some(shell), ..Default::default() }
+        };
+        let listed = pane("opencode", "A", "");
+        assert!(still(&listed, &listed));
+        assert!(!still(&listed, &pane("opencode", "", "")), "/new took its label off");
+        assert!(!still(&listed, &pane("opencode", "B", "")));
+        let listed = pane("codex", "", "Fix it");
+        assert!(still(&listed, &listed) && !still(&listed, &pane("codex", "", "Another")));
+        assert!(!still(&listed, &pane("codex", "B", "Fix it")), "its hook says one: the next list tells which");
+        assert!(still(&pane("codex", "A", "Fix it"), &pane("codex", "A", "Fixed")), "named anew, in the same conversation");
+        // one mallee started, or a sub: its conversation can be known a moment later
+        let own = |conv: &str| mux::Pane { terminal: None, ..pane("claude", conv, "") };
+        assert!(still(&own(""), &own("A")) && still(&own("A"), &own("A")) && !still(&own("A"), &own("B")));
     }
 
     #[test]

@@ -102,7 +102,7 @@ fn keyboard_to_private_agent() {
     // A stale offline row cannot take a follower from this process or another live client.
     for owner in [child.pid.to_string(), std::process::id().to_string()] {
         mux::tag(&parent.id, "follower", &owner);
-        let result = delivery::deliver(&thread.head, &mut None, &mut None, Action::Say("wrong".into()));
+        let result = delivery::deliver(&thread.head, &mut None, &mut None, Action::Say("wrong".into()), &Default::default());
         assert!(result.unwrap_err().contains("already has a chat"));
         assert_eq!(mux::tagged(&parent.id, "follower"), owner);
         assert!(received("parent").is_empty());
@@ -117,8 +117,8 @@ fn keyboard_to_private_agent() {
     }
     for (k, v) in [("agent", "opencode"), ("started", "1"), ("session", "folded")] { mux::tag(id.trim(), k, v); }
     let folded = mux::all_panes().into_iter().find(|p| p.id == id.trim()).unwrap();
-    let head = session::head(Conversation { id: "folded".into(), agent: "opencode".into(), ..thread.head.conv.clone() }, &[folded.clone()]);
-    delivery::deliver(&head, &mut Some(Arc::new(folded)), &mut None, Action::Say("Which?\n\nThe red\nor the blue".into())).unwrap();
+    let head = session::head(Conversation { id: "folded".into(), agent: "opencode", ..thread.head.conv.clone() }, std::slice::from_ref(&folded));
+    delivery::deliver(&head, &mut Some(Arc::new(folded)), &mut None, Action::Say("Which?\n\nThe red\nor the blue".into()), &Default::default()).unwrap();
     expect("folded", b"\"Which?\\n\\nThe red\\nor the blue\"\n");
     mux::close(id.trim());
     // A copy resumed in another worktree keeps the session id, and its sub can sit in this
@@ -128,7 +128,7 @@ fn keyboard_to_private_agent() {
     let copied = Conversation { id: "copied".into(), file: repo.join("copied.jsonl"), ..thread.head.conv.clone() };
     fs::write(&copied.file, user("Start")).unwrap();
     let mut resumed = None;
-    delivery::deliver(&session::head(copied, &[]), &mut resumed, &mut None, Action::Say("local only".into())).unwrap();
+    delivery::deliver(&session::head(copied, &[]), &mut resumed, &mut None, Action::Say("local only".into()), &Default::default()).unwrap();
     expect("copied", b"local only\r");
     assert!(received("tests").is_empty());
     mux::tag(&child.id, "session", "tests");
@@ -393,7 +393,7 @@ fn keyboard_to_private_agent() {
     fs::copy(&conv.file, &nested.file).unwrap();
     let mut head = session::head(nested, &[]);
     head.cwd = repo.to_string_lossy().into_owned();
-    delivery::deliver(&head, &mut None, &mut None, Action::Say("local".into())).unwrap();
+    delivery::deliver(&head, &mut None, &mut None, Action::Say("local".into()), &Default::default()).unwrap();
     expect("feature/nested", b"local\r");
     assert!(!repo.join("nested").exists());
 
@@ -1062,7 +1062,7 @@ fn a_thread_answers_only_the_command_it_showed() {
 
     // A message that is a number, queued or on its way as the command came, is never the answer to it.
     let head = &thread.head;
-    let said = delivery::deliver(head, &mut Some(pane.clone()), &mut None, Action::Say("1".into())).unwrap_err();
+    let said = delivery::deliver(head, &mut Some(pane.clone()), &mut None, Action::Say("1".into()), &Default::default()).unwrap_err();
     assert!(said.contains("waiting for an answer") && received().is_empty(), "{said}");
     // It comes back to the message box, which the question has the place of, and shows there that it is kept.
     assert!(cx.debug_bounds("kept-words").is_none());
@@ -1254,14 +1254,14 @@ fn a_question_under_the_palette_or_the_inbox_is_not_read() {
     let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
     let read = |cx: &mut VisualTestContext| doc.read_with(cx, |v, cx| v.compose.stage.sight.read(cx).is_ok());
     for (n, toggle) in [crate::Shell::toggle_palette, crate::Shell::toggle_inbox].into_iter().enumerate() {
-        shell.update_in(cx, |s, window, cx| toggle(s, window, cx));
+        shell.update_in(cx, toggle);
         let asks = mallee::types::Asks { text: format!("$ ls {n}"), options: vec!["Yes".into(), "No".into()], prompt: Some(n.to_string()), ..Default::default() };
         let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
         doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: Some(open) }, cx));
         seen(cx);
         seen(cx);
         assert!(cx.debug_bounds("answer-1").is_some() && !read(cx), "{n}: drawn, and covered");
-        shell.update_in(cx, |s, window, cx| toggle(s, window, cx));
+        shell.update_in(cx, toggle);
         cx.run_until_parked();
         assert!(!read(cx), "{n}: just uncovered");
         seen(cx);

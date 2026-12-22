@@ -899,10 +899,15 @@ pub(crate) fn mallee_line(words: &[&str]) -> String {
 /// mallee run on a machine with these words: what it said, or its exit code and why not.
 fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> {
     if m.ssh.is_empty() || m.ssh.starts_with('-') { return Err((1, "invalid SSH target".into())); }
-    hosts::request(m, &mallee_line(words)).map_err(|e| (e.exit_code(), hosts::why_offline(m, &e).unwrap_or_else(|| match e {
-        mallee_machines::Error::TooLong(t) if t == hosts::WITHIN => format!("{} is slow to answer. What was sent {} there.", m.name, hosts::MAYBE_SENT),
-        _ => e.to_string(),
-    })))
+    hosts::request_checked(m, &mallee_line(words)).map_err(|(e, started)| {
+        // only an exit code of the line's own says how it ended: cut off (255 is ssh's), it may have done it, offline or not
+        let ended = matches!(&e, mallee_machines::Error::Failed(mallee_machines::Failure { code: Some(c), .. }) if *c != 255);
+        let why = hosts::why_offline(m, &e).unwrap_or_else(|| match &e {
+            mallee_machines::Error::TooLong(t) if *t == hosts::WITHIN => format!("{} is slow to answer.", m.name),
+            _ => e.to_string(),
+        });
+        (e.exit_code(), if started && !ended { format!("{why} What was sent {} there.", hosts::MAYBE_SENT) } else { why })
+    })
 }
 
 /// What another machine's mallee does to this repository's worktree there (`<worktree>@<machine>`):
@@ -1891,6 +1896,57 @@ mod tests {
             .env("XDG_CONFIG_HOME", dir.path().join("config"))
             .env("HOME", dir.path())
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn remote_drop_after_starting_says_maybe_sent_even_when_offline() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("MALLEE_TEST_MAYBE_SENT").is_some() {
+            let home = std::env::var("HOME").unwrap();
+            let ask = |name: &str, mode: &str| {
+                let ssh = format!("dev@{name}");
+                hosts::save(name, &ssh, None).unwrap();
+                std::fs::write(format!("{home}/mode"), mode).unwrap();
+                let m = mallee_machines::machines::Machine { name: name.into(), ssh, engine: None };
+                mallee_on(&m, &["worktree", "inbox-tell", "/repo", "side", "%1", "codex", "hi", "t1"]).unwrap_err().1
+            };
+            // First probe fails: the line never started, so it may be retried.
+            let before = ask("down", "down");
+            assert!(before.contains("offline") && !before.contains(hosts::MAYBE_SENT), "{before}");
+            // Line drops with 255 and the next probe marks it offline: still maybe sent.
+            let offline = ask("drop-off", "drop-offline");
+            assert!(offline.contains("offline") && offline.contains(hosts::MAYBE_SENT), "{offline}");
+            // Line drops with 255 while the machine still answers: also maybe sent.
+            let up = ask("drop-up", "drop-up");
+            assert!(up.contains(hosts::MAYBE_SENT), "{up}");
+            // The ssh here is killed: nobody said how the line ended.
+            let cut = ask("cut", "cut");
+            assert!(cut.contains(hosts::MAYBE_SENT), "{cut}");
+            // Remote mallee replied with exit 1: not maybe sent.
+            let refused = ask("refused", "refuse");
+            assert!(!refused.contains(hosts::MAYBE_SENT), "{refused}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let ssh = bin.join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) shift 2;; -*) shift;; *) break;; esac; done\nshift; [ \"$1\" = -O ] && exit 1; [ \"$1\" = -- ] && shift\nmode=$(cat \"$HOME/mode\")\nif [ \"$1\" = true ]; then\n  case \"$mode\" in\n    down|drop-offline-ran) echo 'ssh: connect to host mini port 22: No route to host' >&2; exit 255 ;;\n    drop-offline) echo drop-offline-ran >\"$HOME/mode\"; exit 0 ;;\n    *) exit 0 ;;\n  esac\nfi\ncase \"$mode\" in\n  drop-offline-ran|drop-up) echo 'Connection to mini closed by remote host.' >&2; exit 255 ;;\n  cut) kill -9 $$ ;;\n  refuse) echo 'no worktree' >&2; exit 1 ;;\nesac\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("MALLEE_TEST_MAYBE_SENT", "1")
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .env("HOME", dir.path())
+            .env("PATH", path)
             .output()
             .unwrap();
         assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

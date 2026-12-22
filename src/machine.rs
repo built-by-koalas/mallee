@@ -319,13 +319,18 @@ pub fn target(name: &str) -> Result<Machine, String> {
 /// How long a line run on a machine is given.
 pub(crate) const WITHIN: Duration = Duration::from_secs(15);
 
-/// A line run on a machine. It is looked for first, so one gone is said at once and not after the 15s.
-pub(crate) fn request(m: &Machine, line: &str) -> Result<String, Error> {
-    probe(&m.ssh)?;
+/// A line run on a machine, saying in `Err` whether the line itself started.
+pub(crate) fn request_checked(m: &Machine, line: &str) -> Result<String, (Error, bool)> {
+    probe(&m.ssh).map_err(|e| (e, false))?;
     let ran = mallee_machines::machines::run(&m.at(), &["sh", "-c", line], Some(WITHIN));
     // gone meanwhile, or what the line itself said: only ssh's own word is that it is offline
     if matches!(ran, Err(Error::TooLong(_) | Error::Failed(Failure { code: Some(255), .. }))) { let _ = probe(&m.ssh); }
-    ran
+    ran.map_err(|e| (e, true))
+}
+
+/// A line run on a machine. It is looked for first, so one gone is said at once and not after the 15s.
+pub(crate) fn request(m: &Machine, line: &str) -> Result<String, Error> {
+    request_checked(m, line).map_err(|(e, _)| e)
 }
 
 fn query(m: &Machine, line: &str) -> Result<String, String> {

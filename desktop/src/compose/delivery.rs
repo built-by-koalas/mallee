@@ -1,7 +1,7 @@
 //! Keep one session for the open thread. Only an explicit chat message may resume it.
 use mallee::{
     asks::Reply,
-    delivery::{finish, resume, session},
+    delivery::{Call, finish, resume, session},
     mux::{self, Pane},
     plan::{self, Plan},
     session::Session,
@@ -44,7 +44,11 @@ pub(crate) fn observe(pane: &Pane) -> Live {
     let Ok(p) = pane.current(&panes) else {
         return Live { state: State::Failed, open: None };
     };
-    let (state, ask) = sub::observe(p);
+    let (mut state, ask) = sub::observe(p);
+    // What moves on its screen as it starts is no turn: there is nothing to stop, nor an end to send what is queued at.
+    if state == State::Working && mux::starting(&p.id) {
+        state = State::Idle;
+    }
     if let Some(question) = ask {
         return Live { state, open: Some(Open { pane: Arc::new(p.clone()), question }) };
     }
@@ -78,23 +82,26 @@ pub(crate) fn resumable(head: &ConversationHead, pane: Option<&Pane>) -> bool {
 }
 
 /// The conversation taken up again, and told `action`.
-fn take_up(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action) -> Result<bool, String> {
+fn take_up(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action, call: &Call) -> Result<bool, String> {
     if let Action::Plan(plan, _) = &action
         && !plan.current()
     {
         return Err(plan::CHANGED.into());
     }
-    resume(s, head, pane, |s, p| match action {
-        Action::Say(words) => {
-            s.say(&words);
-            finish(s).map(|()| true)
+    resume(s, head, pane, |s, p| {
+        call.goes(&p.id)?;
+        match action {
+            Action::Say(words) => {
+                s.say(&words);
+                finish(s).map(|()| true)
+            }
+            // As to a running one: taken up again, opencode can still be in its Plan agent.
+            Action::Plan(plan, reply) => plan_reply(p, &plan, &reply, |words| {
+                s.say(words);
+                finish(s)
+            }),
+            _ => Err("The agent is offline. Nothing was sent.".into()),
         }
-        // As to a running one: taken up again, opencode can still be in its Plan agent.
-        Action::Plan(plan, reply) => plan_reply(p, &plan, &reply, |words| {
-            s.say(words);
-            finish(s)
-        }),
-        _ => Err("The agent is offline. Nothing was sent.".into()),
     })
 }
 
@@ -123,6 +130,7 @@ pub(super) fn deliver(
     pane: &mut Option<Arc<Pane>>,
     saved: &mut Option<Box<Session>>,
     action: Action,
+    call: &Call,
 ) -> Result<bool, String> {
     let panes = mux::all_panes();
     let message = matches!(action, Action::Say(_) | Action::Plan(..));
@@ -134,7 +142,7 @@ pub(super) fn deliver(
         }
         let ended = pane.as_ref().and_then(|p| panes.iter().find(|now| now.id == p.id && now.since == p.since && sub::can_go_on(now)));
         if let (Some(p), Action::Say(words)) = (ended, &action) {
-            let result = sub::again(p, words);
+            let result = sub::again(p, words, || call.goes(&p.id));
             // It can be up though it did not take the words.
             if let Some(now) = mux::all_panes().into_iter().find(|now| now.id == p.id) {
                 *pane = Some(Arc::new(now));
@@ -149,12 +157,19 @@ pub(super) fn deliver(
         }
         let mut s = session(head, None);
         let mut taken = None;
-        let result = take_up(&mut s, head, &mut taken, action);
+        let result = take_up(&mut s, head, &mut taken, action, call);
         // One that does not say what it shows is known to show this thread only now, as it starts: not kept for the next.
         if taken.as_ref().is_some_and(|p| p.conversation() == head.conv.id) {
             (*pane, *saved) = (taken, Some(s));
         }
         return result;
+    };
+    // Before anything is looked at for it: what the agent shows while it comes up is not what it is told at.
+    let panes = if message {
+        call.goes(&bound.id)?;
+        mux::all_panes()
+    } else {
+        panes
     };
     let p = bound.current(&panes)?;
     let create = || session(head, Some(bound));
@@ -185,6 +200,10 @@ pub(super) fn deliver(
             sub::stop_asking(owner, &open.question).map(|()| false)
         }
         Action::Stop => {
+            // A key could stop its start.
+            if mux::starting(&p.id) {
+                return Err(format!("{} is still starting: there is no turn to stop yet. Nothing was sent.", p.agent));
+            }
             let state = sub::observe(p).0;
             if state != State::Working {
                 return Err(format!("{} is no longer working.", p.agent));

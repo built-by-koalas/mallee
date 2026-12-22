@@ -13,7 +13,7 @@ use delivery::{Action, Live, Open};
 use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
 use input::Input;
 use refused::{Refused, refused, waits};
-use mallee::{asks::visible, drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
+use mallee::{asks::visible, delivery::Call, drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
 use sight::Sight;
 use stage::Stage;
 use std::{
@@ -36,13 +36,17 @@ pub(crate) struct Compose {
     open: Option<Open>,
     /// The words are a comment on a line of the plan, never an answer of their own.
     on_plan: bool,
-    stage: Stage,
+    pub(crate) stage: Stage,
     revision: u64,
     pub(crate) sending: bool,
     session: Option<Box<mallee::session::Session>>,
     pub(crate) replaced: bool,
     pub(crate) awaiting_advance: Option<Task<()>>,
     pending: Vec<Sent>,
+    /// The message `sending` is about, if it is one.
+    going: Option<Going>,
+    /// The stop to do once a message called off is out of the way.
+    then: Option<Action>,
     /// Without a transcript nothing retires a delivered message: the latest stays in view, and on another machine,
     /// whose transcript is not read here, all of them.
     said: Vec<gpui::SharedString>,
@@ -76,6 +80,17 @@ struct Sent {
     restored: bool,
     /// Its agent ended with no turn for it: it had it at most in its prompt.
     unread: bool,
+}
+
+/// The message being delivered: what calls it off, and what its words go back by.
+#[derive(Clone)]
+struct Going {
+    call: Call,
+    words: gpui::SharedString,
+    /// The plan line they comment on, and the comment.
+    commented: Option<(String, String)>,
+    /// Who sent them from elsewhere, and keeps them.
+    tell: Option<async_channel::Sender<Result<(), String>>>,
 }
 
 /// What keeps the queue back between turns.
@@ -116,6 +131,7 @@ pub(crate) fn keeps_words() -> bool {
 
 impl Drop for Compose {
     fn drop(&mut self) {
+        self.leave();
         self.keep().ok();
     }
 }
@@ -140,6 +156,8 @@ impl Compose {
             replaced: false,
             awaiting_advance: None,
             pending: vec![],
+            going: None,
+            then: None,
             said: vec![],
             offline: None,
             since: None,
@@ -249,6 +267,19 @@ impl Compose {
         self.state == State::Working
     }
 
+    /// Whether a message waits for its agent, and can be called off.
+    pub(crate) fn waits(&self) -> bool {
+        self.going.as_ref().is_some_and(|g| g.call.waits())
+    }
+
+    /// The page goes for good: what waits is not typed with nobody there to see it. Kept as sent and not read, it is
+    /// offered again when the thread is next opened.
+    pub(crate) fn leave(&self) {
+        if let Some(going) = &self.going {
+            going.call.off();
+        }
+    }
+
     fn editable(&self) -> bool {
         if self.replaced || !self.keyboard_ready {
             return false;
@@ -325,6 +356,12 @@ impl Compose {
         if self.asking() {
             self.keyboard_ready = false;
         }
+    }
+
+    /// Takes the last of these words from what is on its way.
+    fn not_pending(&mut self, words: &str) -> Option<String> {
+        let i = self.pending.iter().rposition(|sent| sent.words == words)?;
+        Some(self.pending.remove(i).words.to_string())
     }
 
     /// At the plan's own approval, a line picked opens the words for a comment on it.
@@ -676,7 +713,9 @@ impl ThreadView {
     }
 
     pub(crate) fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.compose.asking() {
+        if self.compose.waits() {
+            self.stop(cx);
+        } else if self.compose.asking() {
             self.compose.reset_stage();
             self.update_tail(false, cx);
         } else if self.plan.picked_line().is_some() {
@@ -688,20 +727,82 @@ impl ThreadView {
     }
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        let off = self.call_off(cx);
         if self.compose.working() {
-            self.dispatch(Action::Stop, None, cx);
+            self.stop_by(Action::Stop, off, cx);
         }
+    }
+
+    /// Now, or once the message called off is out of the way.
+    fn stop_by(&mut self, stop: Action, off: bool, cx: &mut Context<Self>) {
+        if off {
+            self.compose.then = Some(stop);
+        } else {
+            self.dispatch(stop, None, cx);
+        }
+    }
+
+    /// Calls off the message that still waits for its agent: true where there was one. Its words are back at once, not
+    /// when the agent is up.
+    fn call_off(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(going) = self.compose.going.clone().filter(|g| g.call.off()) else { return false };
+        if let Some(tell) = &going.tell {
+            tell.try_send(Err(mallee::session::CALLED_OFF.into())).ok();
+            self.compose.hold = Hold::Turn;
+            self.compose.not_pending(&going.words);
+        } else {
+            self.put_back(Some(&going.words), going.commented, false, mallee::session::CALLED_OFF.into(), cx);
+        }
+        self.keep(cx);
+        self.update_tail(false, cx);
+        true
+    }
+
+    /// What did not go is back where it was written, and the page says why. `approving`: said at the plan's own approval.
+    fn put_back(&mut self, sent: Option<&str>, commented: Option<(String, String)>, approving: bool, why: String, cx: &mut Context<Self>) {
+        let c = &mut self.compose;
+        let raw = sent.and_then(|words| c.not_pending(words));
+        if raw.is_some() || approving {
+            c.hold = Hold::Turn;
+        }
+        // One that was queued says its line in its words.
+        let queued = raw.as_deref().and_then(mallee::plan::said).and_then(|said| match said {
+            mallee::plan::Said::Comment { line, words } => Some((line, words.to_owned())),
+            _ => None,
+        });
+        if let Some((line, words)) = commented.or(queued) {
+            self.plan.repick(&line);
+            // Refused by the question it was typed at: still in that field.
+            if !(approving && c.asking() && c.words.buf.text == words) {
+                // Another line is picked by now, or the plan went: the words name theirs.
+                let same = self.plan.picked_line() == Some(line.as_str());
+                c.keep_words(if same { words } else { format!("On “{line}”: {words}") });
+            }
+        } else if let Some(raw) = raw {
+            // Not a comment: a line picked with nothing written yet must not make it one.
+            if c.draft.buf.text.is_empty() && c.draft.buf.attached.is_empty() {
+                self.plan.picked = None;
+            }
+            c.keep_words(raw);
+        }
+        // A quote it came back with may be gone by now.
+        let why = self.compose.sweep().map_or(why.clone(), |gone| format!("{why} {gone}"));
+        self.notice(why, cx);
     }
 
     /// Stops the turn of the agent whose question can't be answered here.
     fn stop_asking(&mut self, cx: &mut Context<Self>) {
         if let Some(q) = self.compose.open.clone().filter(|q| refused(&q.pane, &q.question).is_some()) {
-            self.dispatch(Action::StopAsking(Box::new(q)), None, cx);
+            let off = self.call_off(cx);
+            self.stop_by(Action::StopAsking(Box::new(q)), off, cx);
         }
     }
 
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
         let c = &self.compose;
+        if c.going.as_ref().is_some_and(|g| g.call.is_off()) {
+            return self.notice(format!("{} is still starting. Nothing was sent. Send again in a moment.", c.head.agent), cx);
+        }
         if c.sending || c.awaiting_advance.is_some() || (c.editable() && c.input().marked.is_some()) {
             return;
         }
@@ -781,8 +882,10 @@ impl ThreadView {
         let planning = matches!(action, Action::Plan(..));
         let approving = planning && self.compose.asking();
         let stopping = matches!(action, Action::Stop | Action::StopAsking(_));
+        let stops = matches!(action, Action::Stop);
         // What is queued for this agent waits for the person, as after any stop.
         let holds = matches!(&action, Action::StopAsking(q) if pane.as_ref().is_some_and(|p| p.id == q.pane.id));
+        let call = Call::default();
         let mut sent = None;
         let mut commented = None;
         let said = match &action {
@@ -800,7 +903,8 @@ impl ThreadView {
             let words = gpui::SharedString::from(text);
             self.compose.pending.push(Sent { words: words.clone(), at: now_ms(), restored: false, unread: false });
             self.keep(cx);
-            sent = Some(words);
+            sent = Some(words.clone());
+            self.compose.going = Some(Going { call: call.clone(), words, commented: commented.clone(), tell: tell.clone() });
             if pane.is_none() || self.compose.state == State::Failed && delivery::resumable(&head, pane.as_deref()) {
                 self.notice(format!("Taking it up with {}…", head.agent), cx);
             }
@@ -809,18 +913,22 @@ impl ThreadView {
         self.update_tail(true, cx);
         let mut session = self.compose.session.take();
         let was = pane.clone();
+        let its = call.clone();
         let task = cx.background_spawn(async move {
-            let result = delivery::deliver(&head, &mut pane, &mut session, action);
+            let result = delivery::deliver(&head, &mut pane, &mut session, action, &its);
             (pane, session, result)
         });
         cx.spawn(async move |this, cx| {
             let (pane, session, result) = task.await;
-            if let Some(tell) = &tell {
+            let off = call.is_off();
+            if let Some(tell) = tell.as_ref().filter(|_| !off) {
                 tell.try_send(result.clone().map(|_| ())).ok();
             }
             this.update(cx, |this, cx| {
                 let c = &mut this.compose;
                 c.sending = false;
+                c.going = None;
+                let then = c.then.take();
                 c.session = session;
                 if let Some(s) = c.session.as_mut() {
                     s.observe_turn(c.state);
@@ -873,14 +981,18 @@ impl ThreadView {
                             }));
                         }
                     }
+                    // Its words are back since it was called off; why its agent did not come up is still news.
+                    Err(why) if off => {
+                        if why != mallee::session::CALLED_OFF {
+                            this.notice(why, cx);
+                        }
+                    }
                     Err(_) if tell.is_some() => {
                         if planning {
                             c.hold = Hold::Turn;
                         }
-                        if let Some(sent) = sent
-                            && let Some(i) = c.pending.iter().rposition(|p| p.words == sent)
-                        {
-                            c.pending.remove(i);
+                        if let Some(sent) = sent {
+                            c.not_pending(&sent);
                         }
                     }
                     // Whether it has them can't be seen from here: the person looks, and sends them again or lets them go.
@@ -892,38 +1004,20 @@ impl ThreadView {
                         this.notice(why, cx);
                     }
                     Err(why) => {
-                        let raw = sent
-                            .and_then(|sent| c.pending.iter().rposition(|p| p.words == sent))
-                            .map(|i| c.pending.remove(i).words.to_string());
-                        if raw.is_some() || approving || holds {
+                        // Refused too: the person pressed Stop, and nothing is to go by itself after that.
+                        if holds || stops {
                             c.hold = Hold::Turn;
                         }
-                        // One that was queued says its line in its words.
-                        let queued = raw.as_deref().and_then(mallee::plan::said).and_then(|said| match said {
-                            mallee::plan::Said::Comment { line, words } => Some((line, words.to_owned())),
-                            _ => None,
-                        });
-                        if let Some((line, words)) = commented.or(queued) {
-                            this.plan.repick(&line);
-                            // Refused by the question it was typed at: still in that field.
-                            if !(approving && c.asking() && c.words.buf.text == words) {
-                                // Another line is picked by now, or the plan went: the words name theirs.
-                                let same = this.plan.picked_line() == Some(line.as_str());
-                                c.keep_words(if same { words } else { format!("On “{line}”: {words}") });
-                            }
-                        } else if let Some(raw) = raw {
-                            // Not a comment: a line picked with nothing written yet must not make it one.
-                            if c.draft.buf.text.is_empty() && c.draft.buf.attached.is_empty() {
-                                this.plan.picked = None;
-                            }
-                            c.keep_words(raw);
-                        }
-                        // A quote it came back with may be gone by now.
-                        let why = this.compose.sweep().map_or(why.clone(), |gone| format!("{why} {gone}"));
-                        this.notice(why, cx);
+                        this.put_back(sent.as_deref(), commented, approving, why, cx);
                     }
                 }
                 this.update_tail(false, cx);
+                match then {
+                    // The turn ended by itself meanwhile: what is queued still waits for the person, as after any stop.
+                    Some(Action::Stop) if !this.compose.working() => this.compose.hold = Hold::Turn,
+                    Some(stop) => this.dispatch(stop, None, cx),
+                    None => {}
+                }
             })
             .ok();
         })
@@ -1102,6 +1196,7 @@ impl ThreadView {
         let text = div().debug_selector(|| "asks-text".into()).child(visible(&a.text));
         let mut body = self.question_heading(text, format!("{name} asks"), "◆", t.wait, &status, t);
         if let Some(Refused { says, command }) = refused(&q.pane, &q.question) {
+            let stopping = c.sending && !c.waits();
             return body.child(div().debug_selector(|| "refused".into()).text_color(t.t2).child(says)).child(
                 div()
                     .mt(px(12.))
@@ -1111,7 +1206,7 @@ impl ThreadView {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
                         this.notice(format!("Copied: {command}"), cx);
                     })))
-                    .child(form::button("stop-asking", if c.sending { "Stopping…" } else { "Stop turn" }, Look::Plain, !c.sending, t).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(form::button("stop-asking", if stopping { "Stopping…" } else { "Stop turn" }, Look::Plain, !stopping, t).on_click(cx.listener(move |this, _, _, cx| {
                         if this.compose.revision == rev {
                             this.stop_asking(cx);
                         }
