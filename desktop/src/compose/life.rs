@@ -488,3 +488,89 @@ fn a_plan_comments_line_is_there_after_a_restart() {
         assert!(l.told()[1].contains("On “Keep the lock brief”: How brief?"));
     });
 }
+
+// The app killed outright, in a process of its own: its agent runs on in tmux, and is the one a message reaches.
+#[test]
+fn after_a_kill_the_running_agent_gets_the_message_and_the_queue() {
+    let Some(repo) = fixture() else { return };
+    let home = repo.parent().unwrap().join("home");
+    let (ready, finish) = (home.join("ready"), home.join("finish"));
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo.clone(), &mut app);
+    if let Ok(stage) = env::var("MALLEE_DESKTOP_KILLED") {
+        if stage == "rests" {
+            l.start("Export notes");
+        } else {
+            l.select("Export notes");
+            l.works_on(&format!("a long job while it {stage}"));
+            for words in ["one", "two"] {
+                l.keys(&format!("{words}, {stage}"), "alt-enter");
+            }
+            assert_eq!(l.compose(|c| c.queue.len()), 2);
+        }
+        l.tick();
+        fs::write(&ready, "").unwrap();
+        loop {
+            l.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    drop(l);
+    let killed = |stage: &str| {
+        let mut app = Command::new(env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env("MALLEE_DESKTOP_KILLED", stage)
+            .spawn()
+            .unwrap();
+        while !ready.exists() {
+            assert!(app.try_wait().unwrap().is_none(), "the app ended by itself");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.kill().unwrap();
+        app.wait().unwrap();
+        fs::remove_file(&ready).unwrap();
+    };
+    let agents = || mux::all_panes().into_iter().map(|p| (p.id.clone(), mux::pid(&p.id), p.alive)).collect::<Vec<_>>();
+    // Opened again: the thread picked, a message sent; what its agent was told since, and that it is the same one.
+    let again = |working: bool, told: &[&str]| {
+        let was = agents();
+        assert_eq!(was.len(), 1);
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        let before = l.told().len();
+        l.select("Export notes");
+        l.tick();
+        if working {
+            l.until("its work", |l| l.compose(|c| c.working()));
+            fs::write(&finish, "").unwrap();
+        } else {
+            l.keys("are you there", "enter");
+        }
+        l.until("the words", |l| l.told().len() >= before + told.len());
+        l.until("rest", |l| l.compose(|c| c.state == State::Done && !c.unfinished()));
+        for _ in 0..20 {
+            l.tick();
+        }
+        assert_eq!(l.told()[before..], *told);
+        l.read();
+        assert_eq!((agents(), l.rows()), (was, vec![("Export notes".to_owned(), State::Done)]));
+    };
+    killed("rests");
+    again(false, &["are you there"]);
+    // Held by another mallee that lives on, as a terminal app's does for a while after its window is closed.
+    let other = std::os::unix::process::parent_id().to_string();
+    let hold = ["set-option", "-pt", &agents()[0].0, "@mallee_follower", &other];
+    let socket = env::var("MALLEE_MUX_TMUX_SOCKET").unwrap();
+    assert!(Command::new("tmux").args(["-S", &socket]).args(hold).status().unwrap().success());
+    again(false, &["are you there"]);
+    // Two queued, and its turn ends while no app is there: they wait for the person, whose message goes first.
+    killed("ends");
+    fs::write(&finish, "").unwrap();
+    while finish.exists() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    again(false, &["are you there", "one, ends", "two, ends"]);
+    // It works still: they go as its turns end, as they would have.
+    killed("works");
+    again(true, &["one, works", "two, works"]);
+}
