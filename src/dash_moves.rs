@@ -324,3 +324,25 @@ fn two_commands_are_two_in_the_inbox_and_its_summary_takes_no_answer() {
         assert!(sent(&app).is_empty() && app.inbox_pick.is_none());
     });
 }
+
+#[test]
+fn a_number_typed_as_the_question_changes_answers_neither() {
+    alone("a_number_typed_as_the_question_changes_answers_neither", || {
+        let (mut app, tx) = dashboard();
+        // another command, or the same one asked again
+        for (prompt, command) in [("p1", "rm -rf ~"), ("p2", "ls")] {
+            let ask = |prompt: &str, command: &str| {
+                let asks = Asks { prompt: Some(prompt.into()), ..super::plan_comments::runs(command) };
+                Msg::Details([(inbox_key("local", "/w/near", "%2"), Detail { pane: "%2".into(), asks: Some(asks), ..Default::default() })].into())
+            };
+            hear(&mut app, &tx, ask("p1", "ls"));
+            draw(&mut app);
+            hear(&mut app, &tx, ask(prompt, command));
+            app.dash_key(KeyCode::Char('1').into());
+            assert!(sent(&app).is_empty() && app.session.note.contains("changed"), "{prompt} {command}: {}", app.session.note);
+        }
+        // drawn, it is answered
+        press(&mut app, '1');
+        assert_eq!(sent(&app), ["near"]);
+    });
+}

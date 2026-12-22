@@ -1811,6 +1811,9 @@ impl App {
                     if self.marks_first(&r) {
                         self.inbox_pick = Some((r.key, a, n));
                     } else { self.send_inbox(&r, n); }
+                } else if self.dash_shown.borrow().is_some() && self.shown_question().is_none() {
+                    self.session.note = "The question changed. Review the choices again.".into();
+                    self.session.dirty = true;
                 } else if r.state == "asks" {
                     self.session.note = format!("{} asks in {} · {}", r.actor(), r.name, self.keys.hint("enter", "open to answer"));
                 }
@@ -3020,7 +3023,7 @@ impl App {
             return self.reply(if note { asks::Reply::Note(n, words) } else { asks::Reply::Words(words) });
         }
         if !a.ticked.is_empty() { return self.submit_ticks(); }
-        if self.question.offscreen.get() {
+        if self.question.offscreen.get() && sub::grants(a, n) {
             self.question.pick = Some(n as usize - 1);
             self.question.follow.set(true);
             return;

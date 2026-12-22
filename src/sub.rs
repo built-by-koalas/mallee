@@ -1080,10 +1080,11 @@ pub(crate) fn permission(a: &Asks) -> bool {
     asks_leave || leave_options
 }
 
-/// Whether choosing `n` lets the agent do what it asks leave for: any choice of an approval that isn't plainly a no.
+/// Whether choosing `n` may let the agent do what it asks leave for: any choice that isn't plainly a no, of any question,
+/// as what isn't sure is taken as if. It waits until all of the question was shown.
 pub fn grants(a: &Asks, n: u64) -> bool {
     let Some(option) = (n as usize).checked_sub(1).and_then(|i| a.options.get(i)) else { return false };
-    leave(a) && !says_no(option)
+    !says_no(option)
 }
 
 /// Whether an option is plainly a no: "No, and say what to do", "Reject", never "No sandbox" or "Don't ask again".
@@ -1097,7 +1098,7 @@ fn says_no(option: &str) -> bool {
     }
 }
 
-/// Whether it may be an approval, as whoever draws it has to take it: any question of several lines that isn't surely
+/// Whether it may be an approval, whose own lines are told from the rows we make of them: any question of several lines that isn't surely
 /// one about the task (with boxes to tick, several together, or a field for words of your own) is taken as one.
 pub fn leave(a: &Asks) -> bool {
     let yes = |o: &String| {
@@ -1745,7 +1746,7 @@ mod tests {
         assert_eq!(grants("Allow rm -rf out?", &["Allow once", "Always allow", "Reject"]), [true, true, false]);
         assert_eq!(grants("Can I proceed?", &["Trust and continue", "Back to menu"]), [true, true], "only what is plainly a no");
         assert_eq!(grants("Allow it?", &["No sandbox", "Don't ask again", "No (esc)", "Cancel"]), [true, true, false, false]);
-        assert_eq!(grants("Which suite?", &["Unit", "All"]), [false, false]);
+        assert_eq!(grants("Which suite?", &["Unit", "None"]), [true, true], "whatever it asks");
         assert!(!super::grants(&Asks::default(), 1));
     }
 
