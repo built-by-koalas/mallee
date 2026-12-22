@@ -78,6 +78,13 @@ fn the_place_lists_searches_reads_answers_comments_and_restores_versions() {
     click(cx, "notes-sort");
     click(cx, "notes-sort-Title");
     assert_eq!(slugs(cx), ["plan/roadmap", "plan/relay"]);
+    // Back from a thread, the keys are the list's again.
+    let away_and_back = |cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| s.select(ThreadKey::Pane("%1".into()), cx));
+        cx.run_until_parked();
+        click(cx, "sidebar-notes");
+    };
+    away_and_back(cx);
     keys(cx, "down enter");
     assert_eq!(view.read_with(cx, |v, _| v.page.clone()), Page::Note("plan/relay".into()));
 
@@ -115,6 +122,7 @@ fn the_place_lists_searches_reads_answers_comments_and_restores_versions() {
     assert_eq!(changed(cx).0, 2);
     cx.simulate_keystrokes("down down");
     assert_eq!(changed(cx).0, 1);
+    away_and_back(cx);
     cx.simulate_keystrokes("up");
     assert_eq!(changed(cx).0, 2);
     click(cx, "notes-v1");

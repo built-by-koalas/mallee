@@ -415,9 +415,6 @@ impl NotesView {
         if std::mem::discriminant(&self.page) != std::mem::discriminant(&page) {
             self.scroll = ScrollHandle::new();
         }
-        if page == Page::List {
-            self.search.update(cx, |s, _| s.focus_on_open = true);
-        }
         if let Some(Ok(shelf)) = &mut self.shelf {
             // Another note's versions are not this one's.
             if !matches!((&self.page, &page), (Page::Versions(a, _), Page::Versions(b, _)) if a == b) {
@@ -425,12 +422,19 @@ impl NotesView {
             }
             shelf.old = None;
         }
-        // Up and down go over the versions.
-        self.focus_page = matches!(page, Page::Versions(..));
         (self.page, self.problem, self.menu) = (page, None, None);
+        self.take_keyboard(cx);
         self.turn += 1;
         self.watch(cx);
         cx.notify();
+    }
+
+    /// Up and down go over the list, or the versions, from when it is next drawn.
+    fn take_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.focus_page = matches!(self.page, Page::Versions(..));
+        if self.page == Page::List {
+            self.search.update(cx, |s, _| s.focus_on_open = true);
+        }
     }
 
     /// The next older version listed beside the note, or newer: what it says now has nothing to compare.
@@ -1475,6 +1479,8 @@ impl Shell {
                 }
             } else if here {
                 v.go(Page::List, cx);
+            } else {
+                v.take_keyboard(cx);
             }
         });
         cx.notify();
