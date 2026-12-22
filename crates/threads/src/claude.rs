@@ -376,7 +376,13 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                             ctx.call(id, Turn { kind: "sub".into(), at: at.clone(), text: input["description"].as_str().unwrap_or("").into(), from: kind.into(), to: id.into(), ..Default::default() });
                             continue;
                         }
-                        ctx.call(b["id"].as_str().unwrap_or(""), tool_turn(b["name"].as_str().unwrap_or(""), input, &at));
+                        let mut t = tool_turn(b["name"].as_str().unwrap_or(""), input, &at);
+                        // its plan mode's plan, for approval, and the file it keeps it in
+                        if t.name == "ExitPlanMode" && let Some(plan) = input["plan"].as_str().filter(|p| !p.trim().is_empty()) {
+                            t.plan = Some(plan.into());
+                            t.file = input["planFilePath"].as_str().unwrap_or("").into();
+                        }
+                        ctx.call(b["id"].as_str().unwrap_or(""), t);
                     }
                     _ => {}
                 }

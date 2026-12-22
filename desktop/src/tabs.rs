@@ -54,6 +54,8 @@ pub(super) struct Tabs {
     pub terminals: HashMap<Tab, Entity<TerminalView>>,
     /// Open previews by port; each holds its web view until its tab closes.
     pub previews: HashMap<u16, Entity<crate::preview::PreviewView>>,
+    /// Open notes, with any edit in them.
+    pub notes: HashMap<Tab, Entity<crate::notes::NotesView>>,
     /// While `.1`, a terminal, is the active tab, `.0` is shown beside it (None is the thread).
     pub split: Option<(Option<Tab>, Tab)>,
     /// The tab shown before the active one (None is the thread), which a split puts beside it.
@@ -112,6 +114,7 @@ impl Tabs {
             if let Tab::Preview(port) = tab {
                 self.previews.remove(&port);
             }
+            self.notes.remove(&tab);
             if tab == Tab::Review {
                 self.review = None;
             }
@@ -169,9 +172,10 @@ impl Shell {
                 self.tabs.insert(new, tabs);
             }
         }
+        // An open note may hold an edit not saved.
         // ponytail: a shell whose thread is gone keeps running unseen until the app quits; list them if that piles up.
         let selected = self.selected.as_ref();
-        self.tabs.retain(|key, tabs| listed.contains(key) || Some(key) == selected || !tabs.terminals.is_empty());
+        self.tabs.retain(|key, tabs| listed.contains(key) || Some(key) == selected || !tabs.terminals.is_empty() || !tabs.notes.is_empty());
     }
 
     pub(super) fn current_tabs(&self) -> Option<&Tabs> {
@@ -184,7 +188,15 @@ impl Shell {
     }
 
     pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.in_notes = false;
         if let Some(key) = self.selected.clone() {
+            // Asked for again, a page in a window of its own comes forward. Only showing its tab leaves it where it is.
+            #[cfg(not(target_os = "macos"))]
+            if let Tab::Preview(port) = tab
+                && let Some(view) = self.tabs.get(&key).and_then(|t| t.previews.get(&port)).cloned()
+            {
+                view.update(cx, |v, cx| v.show_window(cx));
+            }
             self.tabs.entry(key).or_default().open(tab);
             self.tab_changed(cx);
         }
@@ -198,6 +210,10 @@ impl Shell {
     }
 
     pub(super) fn close_tab(&mut self, cx: &mut Context<Self>) {
+        let note = self.active_tab().and_then(|tab| self.current_tabs()?.notes.get(tab).cloned());
+        if note.is_some_and(|view| !view.update(cx, |v, cx| v.settled(cx))) {
+            return;
+        }
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
             tabs.close();
         }
@@ -311,12 +327,10 @@ impl Shell {
                 let view = tabs.previews.entry(*port).or_insert_with(|| cx.new(|_| crate::preview::PreviewView::new(*port)));
                 pane.flex().child(view.clone())
             }
-            Tab::Note(_) => pane
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(cx.global::<Theme>().t3)
-                .child(tab.label()),
+            Tab::Note(slug) => match self.note_view(slug, cx) {
+                Some(view) => pane.child(view),
+                None => message(pane, "No local checkout for this thread.", cx),
+            },
         }
     }
 }

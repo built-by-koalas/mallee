@@ -112,6 +112,47 @@ fn hunk(rows: &[Row], at: usize) -> Range<usize> {
     start.max(at.saturating_sub(20))..end.min(at + 21)
 }
 
+/// A menu's rows, the chosen one ticked; `close` is called for a click outside it.
+pub(crate) fn menu<V: 'static>(
+    id: &'static str, items: Vec<(String, bool, gpui::Stateful<Div>)>, close: fn(&mut V), t: &Theme, cx: &Context<V>,
+) -> gpui::Deferred {
+    let hover = t.hov;
+    let menu = div()
+        .id(id)
+        .role(Role::Menu)
+        .min_w(px(170.))
+        .p(px(5.))
+        .rounded(px(8.))
+        .bg(t.pop)
+        .shadow_lg()
+        .border_1()
+        .border_color(t.line2)
+        .text_color(t.t1)
+        .occlude()
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| {
+                close(view);
+                cx.notify();
+            }),
+        )
+        .children(items.into_iter().map(move |(label, on, item)| {
+            item.role(Role::MenuItem)
+                .aria_label(label.clone())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(div().w(px(12.)).child(if on { "✓" } else { "" }))
+                .child(label)
+        }));
+    deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu))
+}
+
 impl ReviewView {
     pub(crate) fn new(root: PathBuf, step: usize, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
@@ -357,42 +398,8 @@ impl ReviewView {
             .rounded(px(5.))
     }
 
-    fn menu(&self, items: Vec<(String, bool, gpui::Stateful<Div>)>, t: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let hover = t.hov;
-        let menu = div()
-            .id("review-menu")
-            .role(Role::Menu)
-            .min_w(px(170.))
-            .p(px(5.))
-            .rounded(px(8.))
-            .bg(t.pop)
-            .shadow_lg()
-            .border_1()
-            .border_color(t.line2)
-            .text_color(t.t1)
-            .occlude()
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|view, _, _, cx| {
-                    view.menu = None;
-                    cx.notify();
-                }),
-            )
-            .children(items.into_iter().map(move |(label, on, item)| {
-                item.role(Role::MenuItem)
-                    .aria_label(label.clone())
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .child(div().w(px(12.)).child(if on { "✓" } else { "" }))
-                    .child(label)
-            }));
-        div().absolute().right_0().top(px(26.)).child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu)))
+    fn menu(&self, items: Vec<(String, bool, gpui::Stateful<Div>)>, t: &Theme, cx: &Context<Self>) -> Div {
+        div().absolute().right_0().top(px(26.)).child(menu("review-menu", items, |view: &mut Self| view.menu = None, t, cx))
     }
 
     fn path_bar(&self, state: &State, t: &Theme, cx: &Context<Self>) -> Div {

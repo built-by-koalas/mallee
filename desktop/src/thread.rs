@@ -293,17 +293,15 @@ impl Feed {
         }
     }
 
-    /// Reads Claude's active plan off the main thread whenever its file or mtime changes.
+    /// Reads the waiting plan off the main thread whenever its version or file changes.
     fn poll_plan(&mut self) -> Option<Option<crate::plan::Plan>> {
-        let now = mallee::session::plan_in(self.turns.values().map(|e| &e.turn));
-        if now == self.plan_key {
+        let now = mallee::plan::waiting(self.conv.agent, &self.conv.file, self.turns.values().map(|e| &e.turn));
+        let key = now.as_ref().map(|p| p.key());
+        if key == self.plan_key {
             return None;
         }
-        self.plan_key = now.clone();
-        Some(now.map(|(version, file)| {
-            let text = std::fs::read_to_string(&file).unwrap_or_else(|_| format!("{file} is gone"));
-            crate::plan::Plan { version, file, text }
-        }))
+        self.plan_key = key;
+        Some(now.map(|of| crate::plan::Plan { text: of.text(), of }))
     }
 
     fn poll(&mut self, near_top: bool, open: impl Fn() -> bool) -> Option<Document> {
@@ -439,9 +437,10 @@ impl ThreadView {
 
     pub(crate) fn reopen(&mut self, thread: &crate::Thread, cx: &mut Context<Self>) {
         if self.follow.is_none() || !self.follows(&thread.head.conv) {
-            let closed = self.plan.closed.clone();
+            // The draft comes along, and with it the plan line it comments on.
+            let (closed, picked, starting) = (self.plan.closed.take(), self.plan.picked.take(), self.plan.starting.take());
             let mut fresh = Self::new(thread.head.conv.clone(), cx);
-            fresh.plan.closed = closed;
+            (fresh.plan.closed, fresh.plan.picked, fresh.plan.starting) = (closed, picked, starting);
             std::mem::swap(&mut fresh.compose, &mut self.compose);
             *self = fresh;
             self.compose.refocus();
@@ -1022,6 +1021,11 @@ impl ThreadView {
 }
 
 pub(crate) fn rich(text: &str, theme: &Theme, mono: &'static str) -> StyledText {
+    marked(text, &[], theme, mono)
+}
+
+/// A line of Markdown, with `marks` (ranges of its words as shown) highlighted.
+pub(crate) fn marked(text: &str, marks: &[Range<usize>], theme: &Theme, mono: &'static str) -> StyledText {
     let mut words = String::new();
     let mut styles = Vec::new();
     let mut fonts = Vec::new();
@@ -1047,6 +1051,13 @@ pub(crate) fn rich(text: &str, theme: &Theme, mono: &'static str) -> StyledText 
             ));
         }
     });
+    let mark = HighlightStyle {
+        background_color: Some(theme.tint_s),
+        underline: Some(gpui::UnderlineStyle { thickness: px(1.), color: Some(theme.tint), wavy: false }),
+        ..Default::default()
+    };
+    let marks = marks.iter().map(|range| (range.clone(), mark));
+    let styles: Vec<_> = gpui::combine_highlights(styles, marks).collect();
     StyledText::new(words).with_highlights(styles).with_font_family_overrides(fonts)
 }
 
