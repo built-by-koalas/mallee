@@ -296,13 +296,11 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         }
     }
     // (never at the cost of the row a focused detail keeps: the choices would move under the mouse)
-    if q.airy.get() && (longest == 0 || rows.len() + longest + a.options.len().saturating_sub(1) <= room) {
+    if q.air.get() > 1 && (longest == 0 || rows.len() + longest + a.options.len().saturating_sub(1) <= room) {
         // a blank row between the choices, where the screen has room for them
         for n in (2..=a.options.len() as u64).rev() {
             if let Some(at) = rows.iter().position(|(_, h)| *h == Some(Hit::Answer(n))) { rows.insert(at, (Line::default(), None)); }
         }
-        // and one over what sends the answer
-        if notes == crate::tui::Notes::All { rows.push((Line::default(), None)); }
         if after > 0 { after += q.pick.unwrap_or(pick).min(a.options.len() - 1); }
     }
     // Keep mouse targets still. If the note won't fit below the list, scroll it with its option.
@@ -314,6 +312,8 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         rows.extend(detail);
         rows.resize_with(height, || (Line::default(), None));
     }
+    // and one over what sends the answer
+    if q.air.get() > 0 && rows.len() < room { rows.push((Line::default(), None)); }
     rows
 }
 
@@ -2312,6 +2312,17 @@ fn not_echo(writing: &str, sent: &str) -> String {
 pub use crate::handoff::is_handoff;
 
 /// Draws lines bottom-up into area, each wrapped, `scroll` rows up from the end.
+/// Whether the first row drawn is a blank one with more of the thread before it.
+fn blank_on_top(app: &App, area: Rect, scroll: usize) -> bool {
+    let want = area.height as usize + scroll;
+    let mut rows = 0;
+    for i in (0..app.shown.len()).rev() {
+        rows += app.height(i, area.width) as usize;
+        if rows >= want { return rows == want && i > 0 && app.shown[i].spans.iter().all(|s| s.content.trim().is_empty()); }
+    }
+    false
+}
+
 fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>], scroll: usize) {
     if area.height == 0 || area.width == 0 {
         return;
@@ -2633,7 +2644,7 @@ fn footer_spacing(height: u16) -> (u16, u16) {
 fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
     if let Some(a) = asking(app) {
         let prefs = app.layout.questions;
-        app.question.airy.set(height >= 28 && a.options.len() <= 5);
+        app.question.air.set(if height >= 28 && a.options.len() <= 5 { 2 } else { u8::from(height >= 20) });
         // laid out as wide as it is drawn: inside its bar and margins
         let w = w.saturating_sub(4);
         let room = height.saturating_sub(5 + composer_chips(app));
@@ -5402,8 +5413,15 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     if !welcome {
         let mut transcript = body;
         transcript.height -= visible.min(transcript.height as usize) as u16;
-        draw_lines(app, frame, transcript, &app.shown, app.scroll.saturating_sub(tail));
+        let scroll = app.scroll.saturating_sub(tail);
+        // a blank row at the top would make two with the one over it: the row before it shows there instead
+        if gap > 0 && opened.is_empty() && below > toolbar_y + 1 && blank_on_top(app, transcript, scroll) {
+            transcript.y -= 1;
+            transcript.height += 1;
+        }
+        draw_lines(app, frame, transcript, &app.shown, scroll);
     }
+    app.composer_at.set(if inline { (queue.y, input.bottom()) } else { (top, bottom) });
     if let Some(field) = field {
         draw_chips(app, frame, queue, first_chip);
         field.draw(app, frame, input, first, gap, quiet);
@@ -6089,13 +6107,15 @@ mod tests {
         assert_eq!(rows(44)[3..], ["  2  Android", "     needs the emulator on box, or a phone"]);
         // only an option that says so is recommended
         assert_eq!(super::recommended("Recommended by nobody"), ("Recommended by nobody", false));
-        q.airy.set(true);
+        q.air.set(1);
+        assert_eq!((rows(60)[3].is_empty(), rows(60).last().unwrap().as_str()), (false, ""), "one blank row over what sends it");
+        q.air.set(2);
         assert_eq!(rows(60)[3], "");
         // the blank rows never take the detail's: the choices stay where they are as you go through them
         for room in [5, 6, 7, 40] {
             let places = |pick| {
                 let q = crate::Question { pick: Some(pick), ..Default::default() };
-                q.airy.set(true);
+                q.air.set(2);
                 let focused = |room| super::question_body(&q, &a, None, 24, crate::tui::Notes::Focused, room);
                 let measured = focused(room);
                 assert_eq!(measured.len(), focused(measured.len()).len(), "drawn as measured");

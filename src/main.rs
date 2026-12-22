@@ -669,8 +669,8 @@ struct Question {
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
-    /// room for a blank row between its choices, as its height was measured with
-    airy: std::cell::Cell<bool>,
+    /// blank rows its card has room for: 1 over what sends the answer, 2 between the choices as well
+    air: std::cell::Cell<u8>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     sending: bool,
@@ -792,6 +792,8 @@ struct App {
     /// the recap opened under the title line
     pub recap_open: bool,
     stop: Option<stop::Menu>,
+    /// the composer's first row and the one after its last, as drawn: the stop menu keeps off them
+    composer_at: std::cell::Cell<(u16, u16)>,
     help: Option<Help>,
     jobs: Option<JobMenu>,
     /// where each thing a click can land on was drawn, as the screen was last drawn
@@ -1019,6 +1021,7 @@ impl App {
             unfold_tools: false,
             sub_answer: None,
             stop: None,
+            composer_at: Default::default(),
             opened_folds: Default::default(),
             sub_open: None,
             folds: Default::default(),

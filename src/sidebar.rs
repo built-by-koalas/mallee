@@ -1027,7 +1027,8 @@ pub(super) fn inbox_mark(state: &str) -> Span<'static> {
     state_mark(sub::State::word(state).unwrap_or(sub::State::Idle))
 }
 
-fn state_mark(glyph: sub::State) -> Span<'static> {
+/// How an agent stands, in the one mark and colour it has everywhere.
+pub(super) fn state_mark(glyph: sub::State) -> Span<'static> {
     match glyph {
         sub::State::Waiting => Span::styled("◆", Style::new().fg(Color::Yellow)),
         sub::State::Failed => Span::styled("✕", Style::new().fg(Color::Red)),

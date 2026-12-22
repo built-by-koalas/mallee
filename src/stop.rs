@@ -91,13 +91,18 @@ impl App {
     }
 }
 
+/// Its first row: right over the composer, else right under it; a window with room for neither shows it whole.
+fn place((top, bottom): (u16, u16), height: u16, rows: u16) -> u16 {
+    if top >= height { top - height } else if bottom + height <= rows { bottom } else { 0 }
+}
+
 pub(super) fn draw(app: &App, frame: &mut Frame, menu: &Menu) {
     let area = frame.area();
     let (x, w) = view::column(app, app.cols);
     let stays = "Its checkout, thread and jobs stay.";
     let width = (menu.acts.iter().map(|a| Span::raw(menu.label(*a)).width() as u16 + 12).max().unwrap_or(0)).max(stays.len() as u16 + 4).min(w);
     let height = menu.acts.len() as u16 + 5;
-    let rect = Rect::new((x + w).saturating_sub(width), area.height.saturating_sub(height + 5), width, height).intersection(area);
+    let rect = Rect::new((x + w).saturating_sub(width), place(app.composer_at.get(), height, area.height), width, height).intersection(area);
     frame.render_widget(Clear, rect);
     frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(view::grey()).style(Style::new().bg(Color::from_u32(0x1c1c1e))), rect);
     let (x, w) = (rect.x + 2, rect.width.saturating_sub(4));
@@ -118,6 +123,16 @@ pub(super) fn draw(app: &App, frame: &mut Frame, menu: &Menu) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_keeps_off_the_composer_and_shows_its_last_line() {
+        // 80x24: a message box, a tall draft, a question's card; then a draft at the top of a Canvas
+        for (top, bottom) in [(19, 22), (12, 22), (9, 23), (3, 6)] {
+            let y = place((top, bottom), 8, 24);
+            assert!((y + 8 <= top || y >= bottom) && y + 8 <= 24, "{top}: {y}");
+        }
+        assert_eq!(place((4, 11), 8, 12), 0);
+    }
 
     #[test]
     fn its_keys_say_what_they_stop_and_any_other_closes_it() {

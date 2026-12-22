@@ -747,6 +747,9 @@ def thread_stop():
     theirs = agent(other, koala, "relay-tests", "codex", "busy")
     private("set-option", "-p", "-t", main, "@mallee_state", "busy")
     s.wait("Esc stop"); s.keys("C-x"); s.wait("Stop this turn"); s.shot("thread-stop")
+    # over a tall draft it keeps off the message box, and shows its last line
+    s.keys("lit:n", "lit:First keep the old file", "C-j", "lit:then rename the new one", "C-j", "lit:and sync the folder", "C-j", "lit:before saying it is saved")
+    s.wait("before saying"); s.keys("C-x"); s.wait("End the thread"); s.wait("First keep"); s.shot("thread-stop-draft")
     s.keys("C-x"); s.wait("claude exited")
     left = private("list-panes", "-a", "-F", "#{pane_id}").split()
     assert koala in left and theirs in left and not {main, mine, deeper} & set(left), left
