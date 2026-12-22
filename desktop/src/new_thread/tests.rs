@@ -827,7 +827,7 @@ fn a_thread_starts_in_the_worktree_picked_or_in_a_new_one_made_when_it_is_sent()
     let main = known(cx, "garden").unwrap().key;
     view.update(cx, |s, cx| {
         s.show_worktree(Some(main), cx);
-        s.reread_worktrees(cx);
+        s.reread_worktrees(&root, false, cx);
     });
     until(cx, "the inner one", |cx| known(cx, "inner").is_some());
     click(cx, "New thread in garden");
@@ -1049,6 +1049,8 @@ fn a_draft_comes_back_with_its_new_worktree_or_its_workflow_and_branch() {
         view.update(cx, |s, cx| {
             s.restore_new_threads(cx);
             s.kept_new.clear();
+            // An older one is left behind: a start opens the one that was open.
+            s.open_new_thread(false, "Older", cx);
             s.open_new_thread(false, "Keep my draft", cx);
         });
         let n = new(&view, cx);

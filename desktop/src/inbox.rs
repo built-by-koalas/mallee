@@ -651,6 +651,7 @@ impl Shell {
             self.toggle_palette(window, cx);
         }
         let items = self.inbox_items();
+        self.leave_menus(window, cx);
         let picker = self.close_worktrees();
         let back = window.focused(cx).filter(|_| !picker);
         let inbox = cx.new(|cx| Inbox::new(items, back, cx));

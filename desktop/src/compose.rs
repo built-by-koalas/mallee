@@ -155,7 +155,10 @@ impl Compose {
         if key.is_empty() || !keeps_words() {
             return self;
         }
-        let was = Unsent::read(self.head.conv.agent, &key);
+        let conv = &self.head.conv;
+        // Kept before it had a transcript, or by an app that knew it by its id alone.
+        Unsent::adopt(conv.agent, &[&format!("{}\0{}", conv.id, conv.cwd), &conv.id], &key);
+        let was = Unsent::read(conv.agent, &key);
         self.draft.buf.set(was.text.clone());
         self.draft.buf.attached.clone_from(&was.attached);
         self.line.clone_from(&was.line);
@@ -175,11 +178,16 @@ impl Compose {
         self
     }
 
-    /// What its unsent words are kept for: its conversation, or its terminal where that is on another machine.
-    fn key(&self) -> String {
-        match &self.pane {
-            Some(p) if self.elsewhere() => format!("{} on {} since {}", p.id, p.machine, p.since.unwrap_or(0)),
-            _ => self.head.conv.id.clone(),
+    /// What its unsent words are kept by. Taken up in a second worktree a conversation keeps its id and has another
+    /// transcript, or none yet: those are two threads, each with an agent of its own. One on another machine is known
+    /// by its terminal here.
+    pub(super) fn key(&self) -> String {
+        let conv = &self.head.conv;
+        match (&self.pane, conv.file.to_string_lossy()) {
+            (Some(p), _) if self.elsewhere() => format!("{} on {} since {}", p.id, p.machine, p.since.unwrap_or(0)),
+            _ if conv.id.is_empty() => String::new(),
+            (_, file) if file.is_empty() => format!("{}\0{}", conv.id, conv.cwd),
+            (_, file) => format!("{}\0{file}", conv.id),
         }
     }
 
