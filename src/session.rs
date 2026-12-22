@@ -188,7 +188,7 @@ impl InboxPreview {
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
             if a.tabs.is_empty() && a.ticked.is_empty() {
                 if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
-                    preview.prompt.clone_from(&a.prompt);
+                    preview.prompt = a.prompt.as_ref().map(|p| asks::exact_id(p, &a));
                     preview.write_in = asks::own_key(&a, &win.agent).and_then(|k| k.parse().ok());
                 }
                 preview.options = a.options;
@@ -2620,10 +2620,11 @@ impl Session {
                     return self.note = "A remote agent cannot restart locally to switch models".into();
                 }
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
-                // (its own one is closed for the new one)
+                // (its own one is closed for the new one, and so is one started ahead of any message)
                 let own = self.pane();
+                let warm = if let Some(Warm::Ready(.., pane)) = &self.warm { pane.as_str() } else { "" };
                 let free = mux::try_all_panes().and_then(|mut now| {
-                    now.retain(|p| p.id != own);
+                    now.retain(|p| p.id != own && p.id != warm);
                     mux::can_resume(&self.agent, &conv.id, &conv.cwd, &now)
                 });
                 if let Err(e) = free { return self.note = e; }
