@@ -64,14 +64,26 @@ fn stop_at(state: &State, step: usize) -> Option<Stop> {
         line: f.line,
         side: f.side.clone(),
         why: f.first.clone(),
-        detached: f.state == "detached",
+        detached: outdated(f),
         ..Default::default()
     };
     state.path.get(step).cloned().or_else(|| finding_at(state, step).map(finding))
 }
 
+/// Open, or a fix claimed: whether its line is still there or not.
 fn live(f: &Finding) -> bool {
-    matches!(f.state.as_str(), "open" | "addressed")
+    matches!(f.standing.as_str(), "open" | "addressed")
+}
+
+/// Its line has changed since: no row has it any more.
+pub(crate) fn outdated(f: &Finding) -> bool {
+    f.state == "detached"
+}
+
+/// The row an outdated finding shows under on another step: the last one no further down than its line was, else the first.
+fn was_at(rows: &[Row], f: &Finding) -> usize {
+    let number = |r: &Row| if f.side == "old" { r.old } else { r.new };
+    rows.iter().rposition(|r| number(r).is_some_and(|n| n <= f.line)).unwrap_or(0)
 }
 
 /// How often an open Review tab checks whether its review changed: an agent files, answers and lays out the path.
@@ -452,9 +464,13 @@ impl ReviewView {
         self.line.or(self.stop_rows()?.1)
     }
 
-    /// The line a reply quotes: where it is, and its text.
+    /// The line a reply quotes: where it is, and its text; for an outdated finding, the line as it was.
     fn quote(&self) -> Option<(String, String)> {
         let stop = self.stop()?;
+        let opened = self.state().and_then(|s| finding_at(s, self.step));
+        if let Some(f) = opened.filter(|f| self.line.is_none() && outdated(f) && !f.anchor_text.trim().is_empty()) {
+            return Some((format!("{}:{} as it was", f.file, f.line), f.anchor_text.trim().to_owned()));
+        }
         let (rows, _) = self.stop_rows()?;
         let row = rows.get(self.quoted()?)?;
         let number = if row.kind == "del" { row.old } else { row.new };
@@ -464,8 +480,11 @@ impl ReviewView {
     /// The finding a reply answers: the one opened, else the first open one on the quoted line.
     fn answered(&self) -> Option<&Finding> {
         let state = self.state().filter(|_| self.quoting)?;
-        let row = self.stop_rows().and_then(|(rows, _)| rows.get(self.quoted()?));
-        let on = |f: &&Finding| row.is_some_and(|r| r.threads.contains(&f.id));
+        let row = self.stop_rows().and_then(|(rows, _)| Some((rows, self.quoted()?)));
+        let file = self.stop().map(|s| s.file);
+        let on = |f: &&Finding| row.is_some_and(|(rows, i)| {
+            rows.get(i).is_some_and(|r| r.threads.contains(&f.id)) || outdated(f) && file.as_ref() == Some(&f.file) && was_at(rows, f) == i
+        });
         // Another line clicked is about that line.
         let opened = finding_at(state, self.step).filter(|f| self.line.is_none() || on(f));
         opened.or_else(|| state.threads.iter().find(|f| live(f) && on(f)))
@@ -686,13 +705,30 @@ impl ReviewView {
                     .when(!f.severity.is_empty(), |d| {
                         d.child(div().text_color(t.wait).font_weight(FontWeight::MEDIUM).child(severity(&f.severity))).child("·")
                     })
+                    .when(outdated(f), |d| d.child(div().flex_none().text_color(t.wait).child("Outdated")).child("·"))
                     .when(agent, |d| d.child(crate::icons::agent_icon(&f.sender, 14., t)))
                     .child(div().min_w_0().truncate().child(who))
                     .child(div().flex_1())
                     .when(busy, |d| d.child("Resolving…"))
-                    .when(!live(f), |d| d.child(severity(&f.state)))
+                    .when(!live(f), |d| d.child(severity(&f.standing)))
                     .when(!busy && live(f), |d| d.child(resolve.on_click(cx.listener(move |view, _, _, cx| view.resolve(id.clone(), cx))))),
             )
+            .when(outdated(f) && !f.anchor_text.trim().is_empty(), |d| {
+                let selector = format!("was-{}", f.id);
+                let line = div().min_w_0().truncate().font_family(self.mono).text_color(t.t1).child(f.anchor_text.trim().to_owned());
+                d.child(
+                    div()
+                        .debug_selector(move || selector)
+                        .mt(px(5.))
+                        .flex()
+                        .gap(px(8.))
+                        .text_size(px(13.))
+                        .line_height(px(19.))
+                        .text_color(t.t2)
+                        .child(div().flex_none().child(format!("Line {} was", f.line)))
+                        .child(line),
+                )
+            })
             .child(
                 div()
                     .mt(px(5.))
@@ -807,7 +843,10 @@ impl ReviewView {
         let card = frame.child(header);
         let rows = match self.rows.get(&stop.file) {
             Some(Ok(rows)) => rows,
-            Some(Err(error)) => return card.child(div().p(px(14.)).text_color(t.t3).child(error.clone())),
+            // Its file can be out of the change altogether.
+            Some(Err(error)) => {
+                return card.children(opened.map(|f| self.finding(f, t, cx))).child(div().p(px(14.)).text_color(t.t3).child(error.clone()));
+            }
             None => return card.child(div().p(px(14.)).text_color(t.t3).child("Reading…")),
         };
         let row = stop_row(rows, stop);
@@ -842,6 +881,8 @@ impl ReviewView {
                     cx.notify();
                 }))
         };
+        let gone: Vec<_> = state.threads.iter().filter(|f| f.file == stop.file && outdated(f) && live(f) && opened.is_none_or(|o| o.id != f.id))
+            .map(|f| (was_at(rows, f), f)).collect();
         let mut code = div().py(px(7.)).font_family(self.mono).text_size(px(13.)).line_height(px(20.)).whitespace_nowrap();
         for i in range {
             let row = &rows[i];
@@ -876,6 +917,9 @@ impl ReviewView {
                 if let Some(f) = state.threads.iter().find(|f| f.id == *id && (live(f) || opened.is_some_and(|o| o.id == *id))) {
                     code = code.child(self.finding(f, t, cx));
                 }
+            }
+            for (_, f) in gone.iter().filter(|(at, _)| *at == i || self.split && facing == Some(*at)) {
+                code = code.child(self.finding(f, t, cx));
             }
         }
         card.child(code)

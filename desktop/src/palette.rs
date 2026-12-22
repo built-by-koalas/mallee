@@ -406,6 +406,12 @@ impl Field for Palette {
 
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn after what is behind it, which may have taken the keyboard: a thread that opened by itself does.
+        // It gets it back at the end: what had it before can be gone.
+        if !self.focus.contains_focused(window, cx) {
+            self.back = window.focused(cx).or(self.back.take());
+            window.focus(&self.focus, cx);
+        }
         let t = cx.global::<Theme>();
         let dark = t.bg.l < 0.5;
         let mut list = div()
@@ -681,8 +687,7 @@ impl Shell {
         }
         let rows = self.palette_rows(cx);
         self.leave_menus(window, cx);
-        let picker = self.close_worktrees();
-        let back = window.focused(cx).filter(|_| !picker);
+        let back = self.close_worktrees(window, cx);
         let palette = cx.new(|cx| Palette::new(rows, back, cx));
         cx.subscribe_in(&palette, window, |shell, _, event: &Event, window, cx| match event {
             Event::Dismiss => shell.close_palette(window, cx),
@@ -763,6 +768,12 @@ impl Shell {
 
     /// Focus as a popover found it; with none, the open thread's composer.
     pub(crate) fn focus_back(&mut self, back: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(doc) = &self.document {
+            doc.update(cx, |v, cx| {
+                v.compose.read_again();
+                cx.notify();
+            });
+        }
         match back {
             Some(back) => window.focus(&back, cx),
             None => self.focus_composer(cx),

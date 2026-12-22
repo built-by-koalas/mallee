@@ -380,8 +380,8 @@ fn merge(local: &mut Thread, node: &RemoteThread) -> bool {
         if let Some(r) = &mut local.remote {
             r.resolved = true;
         }
-        if local.state != "resolved" && local.state != "wontfix" {
-            local.state = "resolved".into();
+        if local.live() {
+            local.stand("resolved");
             changed = true;
         }
     }

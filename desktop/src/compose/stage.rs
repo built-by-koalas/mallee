@@ -1,4 +1,5 @@
 //! Choices stay local until the person presses Send.
+use super::sight::Sight;
 use mallee::{
     asks::{self, Reply},
     types::Asks,
@@ -10,6 +11,8 @@ pub(crate) struct Stage {
     pub writing: bool,
     pub ticks: Vec<bool>,
     pub own: Option<usize>,
+    /// What of its question has been on the screen.
+    pub sight: Sight,
 }
 
 impl Stage {
