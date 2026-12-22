@@ -2210,7 +2210,7 @@ def sidebar_mouse(root: Path):
     t.expect("Projects & tools")
     menu = t.expect("Keyboard shortcuts")   # its last row: all of it is painted
     for label in ("Switch worktree", "New worktree", "Right sidebar", "Review changes", "Inbox", "Agents, board, memory", "Jobs and servers",
-                  "Popups", "Agent terminal", "Shell", "Agent commands", "Switch to Canvas", "Commands", "Layout", "Keyboard shortcuts"):
+                  "Popups", "Open in the browser", "Agent terminal", "Shell", "Agent commands", "Switch to Canvas", "Commands", "Layout", "Keyboard shortcuts"):
         assert label in menu, (label, menu)
     t.keys("Escape")
     t.expect("keep my draft", absent="Projects & tools")

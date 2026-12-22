@@ -4885,7 +4885,7 @@ fn leader_rows(app: &App) -> Vec<(char, String)> {
     let stats = if app.layout.thread().turn_stats { "Hide turn stats" } else { "Show turn stats" };
     let mut rows = vec![('p', "Projects"), ('w', "Switch worktree"), ('n', "New worktree"), ('s', "Branch stack"),
         ('b', sidebar), ('e', "Focus sidebar"), ('i', "Right sidebar"), ('v', "Review changes"), ('x', "Inbox"), ('g', "Agents, board, memory"),
-        ('j', "Jobs and servers"), ('u', "Popups"), ('o', "Agent terminal"), ('$', "Shell"), ('/', "Agent commands"),
+        ('j', "Jobs and servers"), ('u', "Popups"), ('k', "Open in the browser"), ('o', "Agent terminal"), ('$', "Shell"), ('/', "Agent commands"),
         ('c', mode), ('y', stats), (':', "Commands"), (',', "Layout"), ('?', "Keyboard shortcuts")];
     if app.session.disconnected() { rows.push(('r', "Reconnect")); }
     if app.outgoing.is_some() { rows.push(('d', "Recover draft")); }

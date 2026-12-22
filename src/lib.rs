@@ -36,6 +36,7 @@ pub mod job;
 pub mod jobs;
 mod koala;
 mod home;
+pub use home::unnamed as pane_thread;
 mod open;
 mod phone_review;
 mod start;
