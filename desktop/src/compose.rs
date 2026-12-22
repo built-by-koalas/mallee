@@ -212,9 +212,7 @@ impl ThreadView {
             self.compose.refocus();
         }
         self.compose.head = thread.head.clone();
-        let pane = thread.pane.as_ref().filter(|p| {
-            p.alive != Some(false) || !p.parent.is_empty() || !p.machine.is_empty() || thread.conversation().is_none()
-        });
+        let pane = thread.running_pane();
         let same = match (&self.compose.pane, pane) {
             (Some(a), Some(b)) => a.same_recipient(b),
             // The catalog can predate a freshly resumed pane. Its live observer detects exit.
@@ -663,6 +661,17 @@ impl ThreadView {
             );
         }
         let working = c.working();
+        if c.state == State::Failed {
+            let agent = &c.head.agent;
+            let says = if delivery::resumable(&c.head, c.pane.as_deref()) {
+                format!("{agent} stopped. Your next message starts it again.")
+            } else {
+                format!("{agent} has ended and can't be taken up again from here. Start a new thread to go on.")
+            };
+            footer = footer.child(
+                div().debug_selector(|| "agent-stopped".into()).pb(px(18.)).text_size(px(14.)).text_color(t.t2).child(says),
+            );
+        }
         footer.children(queue()).children(self.plan_comment_bar(t, cx)).child(
             self.person()
                 .children(self.attached(t, cx))

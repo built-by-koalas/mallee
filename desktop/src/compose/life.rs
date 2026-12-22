@@ -88,6 +88,9 @@ impl<'a> Life<'a> {
             s.select(key, cx);
         });
         self.tick();
+        // As a click on its composer does.
+        let focus = self.compose(|c| c.focus.clone());
+        self.cx.update(|window, cx| window.focus(&focus, cx));
     }
 
     fn compose<T>(&mut self, read: impl FnOnce(&Compose) -> T) -> T {
@@ -178,4 +181,30 @@ fn words_go_to_the_living_agent_of_a_thread_whose_first_one_died() {
     // And the next, to the same one.
     l.works_on("another long job");
     assert_eq!(mux::all_panes().iter().filter(|p| p.alive == Some(true)).count(), 1);
+}
+
+// 5. It said "The agent changed. Select a thread to continue", with the thread selected and no composer.
+#[test]
+fn a_thread_whose_agent_dies_in_view_says_so_and_can_be_written_to() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let first = l.start("Export notes");
+    l.works_on("a long job");
+    l.keys("half a", "left");
+    l.dies(&first);
+    l.read();
+    assert!(!l.compose(|c| c.replaced), "{}", l.says());
+    assert!(l.cx.debug_bounds("agent-stopped").is_some());
+    // Left and come back to, the words are there still.
+    l.view.update(l.cx, |s, cx| s.open_new_thread(false, "", cx));
+    l.cx.run_until_parked();
+    l.select("Export notes");
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "half a");
+    l.cx.simulate_keystrokes("end");
+    l.keys(" thought", "enter");
+    l.until("the words", |l| l.told().len() == 3);
+    assert_eq!(l.told()[2], "half a thought");
+    l.until("rest", |l| l.compose(|c| c.state == State::Done));
+    assert!(l.cx.debug_bounds("agent-stopped").is_none());
 }

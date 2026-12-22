@@ -80,6 +80,13 @@ impl Thread {
         }
     }
 
+    /// Its pane, but not that of an agent of yours that ended with its conversation kept: a message starts it again.
+    pub fn running_pane(&self) -> Option<&Arc<mux::Pane>> {
+        self.pane.as_ref().filter(|p| {
+            p.alive != Some(false) || !p.parent.is_empty() || !p.machine.is_empty() || self.conversation().is_none()
+        })
+    }
+
     pub fn title(&self) -> &str {
         work_name(self.head.title()).unwrap_or("New Thread")
     }

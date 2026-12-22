@@ -418,7 +418,14 @@ pub struct ThreadView {
 impl ThreadView {
     pub(crate) fn belongs_to(&self, thread: &crate::Thread) -> bool {
         let c = &self.compose;
-        match (&c.pane, &thread.pane) {
+        // The pane of an agent that ended has lost its folder: it is this one's by its id.
+        if let (Some(old), Some(now)) = (&c.pane, &thread.pane)
+            && now.alive == Some(false)
+            && (&old.id, &old.agent, &old.machine) == (&now.id, &now.agent, &now.machine)
+        {
+            return self.file.as_os_str().is_empty() || thread.conversation().is_none_or(|conv| self.follows(conv));
+        }
+        match (&c.pane, &thread.running_pane()) {
             (Some(old), Some(now)) if !old.same_recipient(now) => false,
             (Some(p), Some(_)) if self.file.as_os_str().is_empty() => {
                 thread.conversation().is_none_or(|conv| p.agent == conv.agent && p.conversation() == conv.id)
