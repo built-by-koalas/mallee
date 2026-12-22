@@ -10,12 +10,22 @@ const isPlace = (v: unknown, of: number): v is number => Number.isInteger(v) && 
 export function understood(q: Question): boolean {
   const n = isTexts(q.options) ? q.options.length : 0;
   const place = (v: unknown): boolean => v === undefined || isPlace(v, n);
-  return isText(q.text) && isTexts(q.options) && isTexts(q.notes) && isText(q.machine) && isText(q.cwd)
+  return isText(q.text) && isText(q.asked_by?.name) && isText(q.asked_by?.agent) && isTexts(q.options) && isTexts(q.notes) && isText(q.machine) && isText(q.cwd)
     && (q.kind === "permission" || q.kind === "question")
     && typeof q.multi === "boolean" && typeof q.custom === "boolean"
     && Array.isArray(q.ticked) && q.ticked.every((t) => typeof t === "boolean") && (!q.multi || q.ticked.length === n)
     && Array.isArray(q.tabs) && (q.command === undefined || isText(q.command)) && (q.whole === undefined || typeof q.whole === "boolean")
     && place(q.once) && place(q.deny) && (q.write_in === undefined || Number.isInteger(q.write_in));
+}
+
+/** For the screen: what is missing in one that isn't understood is empty. Never what is sent. */
+export function drawable(q: Question, agent: string): Question {
+  if (understood(q)) return q;
+  const { command, cwd, machine } = q;
+  return {
+    ...q, text: isText(q.text) ? q.text : "", options: isTexts(q.options) ? q.options : [], notes: isTexts(q.notes) ? q.notes : [], tabs: [],
+    asked_by: { name: "", agent }, machine: isText(machine) ? machine : "", cwd: isText(cwd) ? cwd : "", command: isText(command) ? command : "",
+  };
 }
 
 export interface Offer {

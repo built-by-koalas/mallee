@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact
 import type { Link } from "../link.ts";
 import { Markdown } from "../Markdown.tsx";
 import { Logo } from "../Marks.tsx";
-import { offer, signs, Steady } from "../question.ts";
+import { drawable, offer, signs, Steady } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
 import { flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, write, type Draft, type Note } from "./answer.ts";
 import { change, draft, listen, moved, settle } from "./drafts.ts";
@@ -59,9 +59,9 @@ export function QuestionCard(props: QuestionProps) {
         if (e.relatedTarget instanceof Node) inside.current = e.currentTarget.contains(e.relatedTarget);
       }}
     >
-      {question && now && <Card {...props} question={question} plan={plan} now={now} />}
+      {question && now && <Card {...props} question={question} plan={plan} now={now} inside={inside} />}
       {!question && now?.over && <Over agent={state.agent} now={now} close={() => change(thread, () => undefined)} />}
-      <Says text={question && now ? spoken(question, now) : ""} />
+      <Says text={question && now ? spoken(drawable(question, state.agent), now) : ""} />
     </div>
   );
 }
@@ -96,7 +96,10 @@ function Exact({ of }: { of: string }) {
   );
 }
 
-function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionProps & { question: Question; now: Draft }) {
+/** `inside`: the keyboard is in the card, or was as what had it was taken away. */
+function Card({ thread, state, question, plan, ask, up, now: d, inside }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean } }) {
+  const q = drawable(question, state.agent);
+  const answered = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const send = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -110,7 +113,7 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
   const [early, setEarly] = useState(false);
 
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
-  const shown = `${d.id} ${d.opened} ${d.note?.of === "still"}`;
+  const shown = `${d.id} ${d.opened} ${d.round}`;
 
   /** Where all stands now. */
   const look = (): void => {
@@ -145,13 +148,11 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
     }
     look();
   });
-  const first = useRef(true);
   useLayoutEffect(() => {
     born.current = performance.now();
-    // Another question in the place of the one before: who was in it begins at its beginning.
-    if (!first.current && body.current?.parentElement?.contains(document.activeElement)) heading.current?.focus({ preventScroll: true });
-    first.current = false;
-  }, [d.id, d.sent === undefined]);
+    // Another question in the place of the one before, or the same after an answer that didn't go through: who was in it begins at its beginning.
+    if (inside.current) (heading.current ?? answered.current)?.focus({ preventScroll: true });
+  }, [d.id, d.round, d.sent === undefined]);
   useEffect(() => steady.moved(performance.now()), [up]);
   useEffect(() => {
     const box = body.current?.closest(".scroll");
@@ -189,11 +190,11 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
 
   const alter = (to: (was: Draft) => Draft): void => change(thread, (was) => (was?.id === d.id ? to(was) : was));
   const answerable = state.target !== undefined && (q.plan !== true || Boolean(plan));
-  const may = open(q, d, answerable);
-  const whole = offer(q);
+  const may = open(question, d, answerable);
+  const whole = offer(question);
   const none = !answerable || (whole.choices.length === 0 && !whole.words);
   const folded = folds(q) && !d.opened;
-  const ready = up && reply(q, d, answerable) !== undefined;
+  const ready = up && reply(question, d, answerable) !== undefined;
 
   const press = (e: MouseEvent): void => {
     // (detail 0: a key, not a pointer)
@@ -202,7 +203,7 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
     look();
     const mine = draft(thread);
     if (!mine || mine.id !== d.id) return;
-    const what = params(thread, state, q, mine, up && answerable);
+    const what = params(thread, state, question, mine, up && answerable);
     if (!what) return;
     if (!steady.counts(shown, performance.now(), repeat)) return setEarly(true);
     const key = crypto.randomUUID();
@@ -211,7 +212,7 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
     void ask("answer", what, key).then((was) => settle(key, (then) => settles(then, key, was, says)));
   };
 
-  if (d.sent !== undefined) return <section class="q" aria-label="Your answer"><p class="q-sent"><span aria-hidden="true">✓</span> You answered: <b><Exact of={d.sent} /></b></p></section>;
+  if (d.sent !== undefined) return <section class="q" ref={answered} tabIndex={-1} aria-label="Your answer"><p class="q-sent"><span aria-hidden="true">✓</span> You answered: <b><Exact of={d.sent} /></b></p></section>;
 
   const [, ...more] = q.text.split("\n");
   const under = q.kind === "permission" || q.plan ? q.text : more.join("\n").trim();
@@ -280,7 +281,7 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
                 type="button" ref={send} aria-disabled={!ready} aria-describedby="q-hint"
                 onKeyDown={(e) => { held.current = e.repeat; }} onClick={press}
               >
-                {d.flies ? "Sending…" : d.note?.of === "failed" && d.note.sure && !d.note.before ? "Try again" : "Send answer"}
+                {d.flies ? "Sending…" : "Send answer"}
               </button>
               <span id="q-hint" role={early ? "alert" : undefined}>{hint(q, d, { up, ready, seen, early })}</span>
             </div>
@@ -309,7 +310,7 @@ function Noted({ note, agent, text }: { note: Note; agent: string; text: string 
     note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still in the last line, but not picked."}`
     : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the conversation before you answer again.`
     : note.of === "still" ? `Your answer was given to ${agent}, but it still asks this, or asks it again. Read it before you answer again.`
-    : note.sure ? `${answer} was not sent. ${note.error}` : `${answer} may have arrived. ${note.error} Look in the thread before you answer again.`;
+    : note.sure ? `${answer} was not sent. ${note.error} Read the question as it stands now, and choose again.` : `${answer} may have arrived. ${note.error} Look in the thread before you answer again.`;
   return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={says} /></span></p>;
 }
 

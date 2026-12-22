@@ -101,7 +101,6 @@ test("what became of an answer is said, also where the next question stands alre
   const gone = flies(pick(fresh(q), q, 1), "k");
   assert.equal(reply(q, gone, true), undefined, "one at a time");
   assert.deepEqual(settles(gone, "k", closed, "Long")?.note, { of: "failed", error: closed.error, sure: true });
-  assert.deepEqual(settles(gone, "k", closed, "Long")?.picks, [1]);
   assert.deepEqual(settles(gone, "k", { error: "claude still asks this." }, "Long")?.note, { of: "failed", error: "claude still asks this.", sure: false });
   assert.deepEqual(settles(gone, "k", { error: "", code: "maybe" }, "Long")?.note, { of: "maybe" });
   assert.equal(settles(gone, "other", closed, "Long"), gone);
@@ -112,6 +111,19 @@ test("what became of an answer is said, also where the next question stands alre
   const over = leaves(gone);
   assert.equal(over && settles(over, "k", { result: true }, "Long"), undefined);
   assert.equal(over && settles(over, "k", closed, "Long")?.over, true);
+});
+
+test("after an answer that may have arrived the choice is gone, and the words stay unpicked", () => {
+  const q = asks();
+  for (const told of [{ error: "claude still asks this, or asks it again." }, { error: "", code: "maybe" as const }]) {
+    const now = settles(flies(write(fresh(q), q, "by the wall"), "k"), "k", told, "");
+    assert.deepEqual([now?.picks, now?.own, now?.text, now?.round], [[], false, "by the wall", 1]);
+    assert.equal(now && reply(q, now, true), undefined);
+    assert.deepEqual(settles(flies(pick(fresh(q), q, 2), "k"), "k", told, "")?.picks, []);
+  }
+  assert.deepEqual(settles(flies(pick(fresh(q), q, 2), "k"), "k", closed, "")?.picks, [2], "surely nothing was sent");
+  const sent = settles(flies(pick(fresh(q), q, 1), "k"), "k", { result: true }, "Long");
+  assert.deepEqual(sent && [stands(sent).picks, stands(sent).round], [[], 1]);
 });
 
 test("the question goes back whole and as it came, and nothing goes without a connection", () => {
