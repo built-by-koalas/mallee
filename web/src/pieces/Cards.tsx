@@ -57,7 +57,7 @@ function TermIcon(): JSX.Element {
   );
 }
 
-function CodeLine(props: { text: string; lang: string }): JSX.Element {
+export function CodeLine(props: { text: string; lang: string }): JSX.Element {
   const expanded = props.text.replaceAll("\t", "    ");
   return (
     <>
@@ -92,7 +92,7 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
         </span>
       </header>
       <div class="mc-body">
-        <div class="mc-scroll">
+        <div class="mc-scroll" tabIndex={0}>
           <div class="mc-rows">
             {shown.map((row, i) => {
               if (row.kind === "file") {
@@ -181,7 +181,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
           <span class={status.failed ? "mc-fail" : "mc-muted"}>{status.text}</span>
         )}
       </header>
-      <div class="mc-body mc-term-body">
+      <div class="mc-body mc-term-body" tabIndex={0}>
         <div class="mc-rows">
           {displayedCmd.length > 0 ? (
             <div class="mc-cmd">

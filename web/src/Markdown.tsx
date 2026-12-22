@@ -1,0 +1,60 @@
+import { Fragment } from "preact";
+import { memo } from "preact/compat";
+import { pieces, type Inline } from "./markdown.ts";
+import { CodeLine } from "./pieces/Cards.tsx";
+
+/** An agent's words, each piece an element and each text a text. */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  return (
+    <div class="prose">
+      {pieces(text).map((p, i) => {
+        switch (p.kind) {
+          case "gap":
+            return <div key={i} class="gap" />;
+          case "heading":
+            return <div key={i} class="heading" role="heading" aria-level={Math.min(p.level + 1, 6)}><Words of={p.of} /></div>;
+          case "item":
+            return (
+              <div key={i} class="item" style={{ paddingLeft: `${p.level * 7}px` }}>
+                <span class="mark">{p.mark}</span>
+                <span><Words of={p.of} /></span>
+              </div>
+            );
+          case "quote":
+            return <blockquote key={i}><Words of={p.of} /></blockquote>;
+          case "code":
+            return (
+              <pre key={i} tabIndex={0}>
+                <code>{p.text.split("\n").map((line, k) => <Fragment key={k}><CodeLine text={line} lang={p.lang} />{"\n"}</Fragment>)}</code>
+              </pre>
+            );
+          case "table":
+            return (
+              <div key={i} class="table" tabIndex={0}>
+                <table>
+                  <thead><tr>{p.head.map((c, k) => <th key={k} scope="col"><Words of={c} /></th>)}</tr></thead>
+                  <tbody>{p.rows.map((r, k) => <tr key={k}>{r.map((c, l) => <td key={l}><Words of={c} /></td>)}</tr>)}</tbody>
+                </table>
+              </div>
+            );
+          default:
+            return <div key={i}><Words of={p.of} /></div>;
+        }
+      })}
+    </div>
+  );
+});
+
+export function Words({ of }: { of: Inline[] }) {
+  return (
+    <>
+      {of.map((p, i) => {
+        const word =
+          p.kind === "code" ? <code key={i}>{p.text}</code>
+          : p.kind === "link" ? <a key={i} href={p.to} title={p.to} target="_blank" rel="noopener noreferrer">{p.text}</a>
+          : p.text;
+        return p.bold ? <strong key={i}>{word}</strong> : word;
+      })}
+    </>
+  );
+}

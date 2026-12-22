@@ -1,0 +1,152 @@
+import { render } from "preact";
+import { App, titleOf, type Does, type Shown } from "./App.tsx";
+import { connect, type Connect, type Link, type Status } from "./link.ts";
+import { href, route, type Route } from "./route.ts";
+import type { FromServer, ThreadId } from "./wire.ts";
+import { apply, ask, close, find, refuse, type World } from "./world.ts";
+import "./theme.css";
+import "./page.css";
+
+const KEY = "mallee-key";
+
+/** The key from the address, which it leaves at once, else the one this address was opened with before. */
+function key(): string {
+  const given = /^#k=([\w-]+)$/.exec(location.hash)?.[1];
+  if (given === undefined) return localStorage.getItem(KEY) ?? "";
+  history.replaceState(undefined, "", location.pathname + location.search);
+  localStorage.setItem(KEY, given);
+  return given;
+}
+
+class Page implements Does {
+  private world: World = {};
+  private status: Status = { at: "connecting" };
+  private route: Route = route(location.pathname);
+  private readonly link: Link;
+  private readonly root: Element;
+  private drawing = false;
+  private looked = "";
+  private upSince = 0;
+  /** Where a link was just followed from. */
+  private left: string | undefined;
+
+  constructor(root: Element, connect: Connect) {
+    this.root = root;
+    addEventListener("popstate", () => this.show(route(location.pathname)));
+    document.addEventListener("visibilitychange", () => this.look());
+    setInterval(() => this.draw(), 30_000); // "4 min" goes on
+    this.link = connect({ line: (line) => this.hear(line), status: (status) => this.stands(status) });
+    this.draw();
+  }
+
+  go = (to: Route): void => {
+    if (href(to) !== location.pathname) history.pushState(undefined, "", href(to));
+    this.left = href(this.route);
+    this.show(to);
+  };
+
+  retry = (): void => this.link.retry();
+
+  open = (thread: ThreadId, take: boolean): void => {
+    this.world = ask(this.world, thread);
+    this.draw();
+    if (this.status.at !== "up") return; // asked for once it is
+    void this.link.ask("open", { thread, ...(take && { take: true }) }).then((told) => {
+      // A stream that is over opens the thread again when it is back.
+      if (!("error" in told) || told.code === "stream") return;
+      // This window's own stream before a reload ends a moment later than the new one starts.
+      if (told.code === "occupied" && Date.now() - this.upSince < 3000) {
+        setTimeout(() => this.world.open?.thread === thread && this.world.open.asked && this.open(thread, false), 400);
+        return;
+      }
+      this.world = refuse(this.world, thread, told);
+      this.draw();
+    });
+  };
+
+  private show(to: Route): void {
+    this.route = to;
+    if (to.at === "thread") {
+      const thread = find(this.world.threads, to.thread)?.thread ?? to.thread;
+      if (this.world.open?.thread !== thread) this.open(thread, false);
+    } else if (this.world.open) {
+      this.world = close(this.world);
+      void this.link.ask("home", {});
+    }
+    this.draw();
+  }
+
+  private stands(status: Status): void {
+    this.status = status;
+    if (status.at === "up") this.upSince = Date.now();
+    if (status.at === "up" && this.route.at === "thread") this.open(this.world.open?.thread ?? this.route.thread, false);
+    this.draw();
+  }
+
+  private hear(line: FromServer): void {
+    this.world = apply(this.world, line);
+    const open = this.world.open;
+    // Its agent named the conversation: the address follows, without a step of its own for Back.
+    if (open && this.route.at === "thread" && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {
+      this.route = { at: "thread", thread: open.thread };
+      history.replaceState(undefined, "", href(this.route));
+    }
+    this.look();
+    this.draw();
+  }
+
+  /** What is on the screen of a window someone looks at was read. */
+  private look(): void {
+    const open = this.world.open;
+    if (document.hidden || !open?.entries || open.asked || open.refused) return;
+    const row = find(this.world.threads, open.thread);
+    const mark = row && `${row.thread} ${row.active}`;
+    if (row?.state !== "unread" || !mark || mark === this.looked) return;
+    this.looked = mark;
+    void this.link.ask("read", { thread: row.thread });
+  }
+
+  /** In a narrow window the link that was followed goes with its list: the keyboard goes on in what stands there now. */
+  private focus(): void {
+    const { left } = this;
+    this.left = undefined;
+    if (left === undefined || (document.activeElement !== document.body && document.activeElement?.checkVisibility())) return;
+    const to = this.route.at === "thread" ? ".main h1" : `.side a[href="${CSS.escape(left)}"]`;
+    document.querySelector<HTMLElement>(to)?.focus();
+  }
+
+  /** Once for all that came in the same moment. A timer, for a window behind another has its title kept too. */
+  private draw(): void {
+    if (this.drawing) return;
+    this.drawing = true;
+    setTimeout(() => {
+      this.drawing = false;
+      const shown: Shown = { world: this.world, status: this.status, route: this.route, now: Date.now() };
+      document.title = titleOf(shown);
+      render(<App {...shown} does={this} />, this.root);
+      this.focus();
+    }, 16);
+  }
+}
+
+// The same tab given a new address changes only what is behind its "#".
+addEventListener("hashchange", () => location.hash.startsWith("#k=") && location.reload());
+
+async function made(): Promise<Connect | undefined> {
+  if (!import.meta.env.DEV) return undefined;
+  const { KINDS, sample } = await import("./sample.ts");
+  const asked = new URLSearchParams(location.search).get("sample") ?? sessionStorage.getItem("sample");
+  const kind = KINDS.find((k) => k === asked);
+  if (!kind) return undefined;
+  sessionStorage.setItem("sample", kind);
+  return sample(kind);
+}
+
+const root = document.getElementById("page");
+if (root) {
+  const start = (link: Connect): void => {
+    root.replaceChildren();
+    new Page(root, link);
+  };
+  void made().then((link) => start(link ?? connect(key())));
+}
