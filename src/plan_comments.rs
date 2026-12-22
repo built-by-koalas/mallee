@@ -348,6 +348,31 @@ fn enter_after_a_question_that_is_gone_sends_no_draft() {
                 assert!(app.sub_card.is_none() && app.input.text.eq_ignore_ascii_case("see you at s"), "{given} {}", app.input.text);
             }
         }
+        // its answer was held, and it was finished in its own terminal: said as it goes, not at the next Enter
+        for given in [false, true] {
+            let held = |app: &mut App, tx: &mpsc::Sender<Msg>| {
+                drawn(app, runs("npm test"));
+                app.question.sending = true;
+                hear(app, tx, Msg::Answered(0, Box::new(runs("npm test")), Err(crate::asks::ANSWERED.into())));
+                assert_eq!(app.session.note, crate::asks::ANSWERED);
+                app.question.given = given;
+                app.input.set("see you at ");
+            };
+            let (mut app, tx) = self::app();
+            held(&mut app, &tx);
+            closes(&mut app, &tx);
+            assert_eq!(app.session.note, super::CARD_GONE, "{given}");
+            types(&mut app, "\n");
+            assert!(kept(&app) && app.session.note == super::CARD_GONE);
+            // typed on, the next Enter is the message's, and nothing says otherwise
+            types(&mut app, "s");
+            assert!(app.sub_card.is_none() && app.session.note.is_empty(), "{given} {}", app.session.note);
+            // another in its place: what was said is not of that one
+            let (mut app, tx) = self::app();
+            held(&mut app, &tx);
+            hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(runs("ls")), ..Default::default() }));
+            assert!(app.session.note.is_empty(), "{given} {}", app.session.note);
+        }
         // the card had the keys: a number was its as well
         let (mut app, _tx) = come(true);
         types(&mut app, "1\n");

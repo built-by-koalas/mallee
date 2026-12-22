@@ -238,7 +238,7 @@ fn redraws(pane: &str) -> Option<Appearance> {
 }
 
 const CHANGED: &str = "The question or agent changed. Check Terminal before answering.";
-pub(crate) const ANSWERED: &str = "The agent hasn't taken your answer yet. If it doesn't go on, finish it in its own terminal.";
+pub const ANSWERED: &str = "The agent hasn't taken your answer yet. If it doesn't go on, finish it in its own terminal.";
 
 /// This process, among all that press keys for a person, on other machines as well.
 fn me() -> &'static str {
