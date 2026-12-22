@@ -13,7 +13,7 @@ use mallee::{
     worktrees::{Agent, Key},
 };
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
     sync::mpsc::{Sender, channel},
     time::Duration,
@@ -165,12 +165,16 @@ impl There {
             let up: Vec<_> = up.cloned().collect();
             agents(root, &up).into_iter().map(|a| Away { since: f.since.get(&a.id).copied().unwrap_or_default(), ..a }).collect::<Vec<_>>()
         };
-        self.projects.iter().flat_map(of).collect()
+        // Two projects here can be one folder there: its agents are the first one's, and the same one's each time.
+        let mut projects: Vec<_> = self.projects.iter().collect();
+        projects.sort_by_key(|(root, _)| *root);
+        let mut once = HashSet::new();
+        projects.into_iter().flat_map(of).filter(|a| once.insert(a.id.clone())).collect()
     }
 
     /// Each machine that cannot be read now, once, however many projects it has.
     pub fn unread(&self) -> Vec<Unread> {
-        let mut out: Vec<Unread> = vec![];
+        let (mut out, mut once): (Vec<Unread>, HashSet<String>) = Default::default();
         for (root, f) in &self.projects {
             for m in &f.machines {
                 // One without mallee or without the project has no agents to miss.
@@ -179,7 +183,8 @@ impl There {
                 if m.answers == Some(true) && !refused && offline.is_none() {
                     continue;
                 }
-                let waited = agents(root, std::slice::from_ref(m)).iter().filter(|a| a.state == State::Waiting).count();
+                let waiting = agents(root, std::slice::from_ref(m)).into_iter().filter(|a| a.state == State::Waiting);
+                let waited = waiting.filter(|a| once.insert(a.id.clone())).count();
                 let i = out.iter().position(|u| u.machine == m.name).unwrap_or_else(|| {
                     out.push(Unread { machine: m.name.clone(), first: true, seen: None, waited: 0, why: String::new(), offline: offline.cloned() });
                     out.len() - 1
@@ -227,12 +232,13 @@ impl There {
     fn hear(&mut self, root: &str, machine: Machine) -> bool {
         let Some(f) = self.projects.get_mut(root) else { return false };
         let key = |m: &Machine| (m.answers, m.worktrees.iter().map(|w| w.path.clone()).collect::<Vec<_>>());
-        let new = key(&machine);
+        // That it is being asked is no news: what it then says is.
+        let (new, asked) = (key(&machine), machine.answers.is_none());
         let changed = match f.machines.iter_mut().find(|m| m.name == machine.name) {
-            Some(m) => key(&std::mem::replace(m, machine)) != new,
+            Some(m) => key(&std::mem::replace(m, machine)) != new && !asked,
             None => {
                 f.machines.push(machine);
-                true
+                !asked
             }
         };
         let waits = agents(root, &f.machines).into_iter().filter(|a| a.state == State::Waiting);
@@ -281,7 +287,8 @@ impl Shell {
         }));
     }
 
-    /// Everything that says a machine is away follows at once. True when one came back.
+    /// Everything that says a machine is away follows at once. True when one came back and the Machines page has to
+    /// ask it: a project that is followed is read again as its machine says it (`follow_there`).
     pub(super) fn hear_offline(&mut self, now: HashMap<String, Offline>, cx: &mut Context<Self>) -> bool {
         let there = &mut self.there;
         let back: Vec<String> = there.offline.keys().filter(|m| !now.contains_key(*m)).cloned().collect();
@@ -292,19 +299,21 @@ impl Shell {
         }
         there.offline = now;
         if !back.is_empty() {
-            // Its connection ended: it is asked again, and what was wrong before no longer holds.
+            // It is asked again, and what it said before no longer holds, good or bad: its connection may have died
+            // with nobody told, and an agent there been answered since.
             for m in there.projects.values_mut().flat_map(|f| &mut f.machines) {
-                if back.contains(&m.name) && m.answers == Some(false) {
+                if back.contains(&m.name) {
                     (m.answers, m.detail) = (None, String::new());
                 }
             }
             there.again();
+            self.worktrees.came_back(&back);
         }
         if changed {
             self.place_agents(cx);
             self.sync_inbox(cx);
         }
-        !back.is_empty()
+        !back.is_empty() && !self.machines.as_ref().is_some_and(|p| self.there.projects.contains_key(&p.root))
     }
 
     /// Follows every machine for the listed projects, over one connection to each, while this window is open.

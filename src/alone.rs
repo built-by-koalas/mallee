@@ -761,10 +761,13 @@ fn snapshot(line: &str) -> Result<Vec<places::Worktree>, String> {
     serde_json::from_str(line).map_err(|_| "its mallee said nothing mallee reads".to_string())
 }
 
+/// What a machine that answered has to say of a project it does not have.
+pub const NOT_THERE: &str = "this repository is not there";
+
 /// A machine as it said its worktrees, now.
 fn heard(m: &mut places::Machine, ws: Vec<places::Worktree>) {
     m.answers = Some(true);
-    m.detail = if ws.is_empty() { "this repository is not there".into() } else { String::new() };
+    m.detail = if ws.is_empty() { NOT_THERE.into() } else { String::new() };
     m.worktrees = ws.into_iter().map(|w| places::Worktree { machine: m.name.clone(), ..w }).collect();
     m.last_seen = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
 }
@@ -1153,7 +1156,7 @@ fn machine(name: &str, ssh: &str, said: Result<String, mallee_machines::Error>) 
     let mut m = places::Machine { name: name.into(), ssh: ssh.into(), answers: Some(true), ..Default::default() };
     match said {
         Ok(out) => match serde_json::from_str::<Vec<places::Worktree>>(&out) {
-            Ok(ws) if ws.is_empty() => m.detail = "this repository is not there".into(),
+            Ok(ws) if ws.is_empty() => m.detail = NOT_THERE.into(),
             Ok(ws) => m.worktrees = ws.into_iter().map(|w| places::Worktree { machine: name.into(), ..w }).collect(),
             Err(_) => m.detail = "its mallee said nothing mallee reads".into(),
         },

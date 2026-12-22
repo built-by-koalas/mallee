@@ -44,6 +44,17 @@ struct Places {
     read: u64,
 }
 
+impl Worktrees {
+    /// ssh reaches these machines again: that they did not answer no longer holds, whoever asked them.
+    pub fn came_back(&mut self, back: &[String]) {
+        for m in self.projects.values_mut().flat_map(|at| &mut at.machines) {
+            if m.answers == Some(false) && back.contains(&m.name) {
+                m.answers = None;
+            }
+        }
+    }
+}
+
 impl Places {
     fn entries(&self) -> Vec<Entry> {
         worktrees::entries(&self.machines, &self.agents)
@@ -53,10 +64,11 @@ impl Places {
         self.agents.iter().filter(|a| a.live).count()
     }
 
-    /// A machine's answer. One that did not answer keeps the worktrees it last had.
+    /// A machine's answer. One that did not answer, or whose mallee could not say them, keeps the worktrees it last had.
     fn hear(&mut self, mut m: Machine) {
         let Some(old) = self.machines.iter_mut().find(|o| o.name == m.name) else { return self.machines.push(m) };
-        if m.answers != Some(true) && !m.name.is_empty() {
+        let said = m.answers == Some(true) && (!m.worktrees.is_empty() || m.detail.is_empty() || m.detail == alone::NOT_THERE);
+        if !said && !m.name.is_empty() {
             m.worktrees = std::mem::take(&mut old.worktrees);
         }
         *old = m;
@@ -729,11 +741,15 @@ impl Picker {
         }
     }
 
+    /// Whether it is the shown worktree's line.
+    fn is_current(&self, line: &Line) -> bool {
+        self.tree(Some(line)).is_some_and(|e| Some(&e.key) == self.current.as_ref())
+    }
+
     /// The shown worktree's line, else the first worktree's, else the first.
     fn home(&self) -> usize {
         let lines = self.lines();
-        let current = |l: &Line| self.tree(Some(l)).is_some_and(|e| Some(&e.key) == self.current.as_ref());
-        lines.iter().position(current).or_else(|| lines.iter().position(|l| matches!(l, Line::Tree(_)))).unwrap_or(0)
+        lines.iter().position(|l| self.is_current(l)).or_else(|| lines.iter().position(|l| matches!(l, Line::Tree(_)))).unwrap_or(0)
     }
 
     pub fn set(&mut self, entries: Vec<Entry>, live: usize, cx: &mut Context<Self>) {
@@ -741,14 +757,15 @@ impl Picker {
         let key = self.tree(was.as_ref()).map(|e| e.key.clone());
         (self.entries, self.live) = (entries, live);
         // The shown one is never behind "more".
-        let shown = |l: &Line| self.tree(Some(l)).is_some_and(|e| Some(&e.key) == self.current.as_ref());
-        if self.current.is_some() && !self.lines().iter().any(shown) {
+        if self.current.is_some() && !self.lines().iter().any(|l| self.is_current(l)) {
             self.all = true;
         }
         let lines = self.lines();
         let same = was.and_then(|was| self.find(was, key.as_ref()));
-        // Never another in place of one picked by hand: Enter may be on its way.
-        self.at = if self.moved { same.unwrap_or(lines.len()) } else { self.home() };
+        // Never another in place of the one picked: Enter may be on its way. By hand, not even once that is gone.
+        // Told from what was drawn it could not be: gpui draws a change before it hands on a key, shown or not.
+        let stays = same.filter(|_| key.is_some() && !lines.iter().any(|l| self.is_current(l)));
+        self.at = if self.moved { same.unwrap_or(lines.len()) } else { stays.unwrap_or_else(|| self.home()) };
         // The menu is its row's: it goes with a row that is no longer picked, and never acts out of sight.
         let picked = self.tree(lines.get(self.at)).cloned();
         self.menu = self.menu.take().and(picked).filter(|e| Some(&e.key) == key.as_ref());

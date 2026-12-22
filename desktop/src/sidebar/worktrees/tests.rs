@@ -685,6 +685,46 @@ fn a_folder_named_after_its_branch_says_it_once_and_a_delete_refused_names_no_tm
 }
 
 #[test]
+fn what_is_typed_keeps_its_pick_as_the_list_is_sorted_again() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (picker, cx) = app.add_window_view(|_, cx| Picker::places("/app".into(), None, cx));
+    cx.update(|window, _| window.activate_window());
+    let set = |cx: &mut VisualTestContext, names: &[&str]| {
+        picker.update(cx, |p, cx| p.set(names.iter().map(|n| entry(n, "", 1)).collect(), 3, cx));
+        cx.run_until_parked();
+        picker.read_with(cx, |p, _| p.tree(p.lines().get(p.at)).map(|e| e.name.clone()))
+    };
+    set(cx, &["arusha", "tax-old"]);
+    cx.simulate_input("tax");
+    assert_eq!(set(cx, &["tax-new", "arusha", "tax-old"]).as_deref(), Some("tax-old"));
+    // The one it is in, once that is read, and the first again when the picked one is gone.
+    picker.update(cx, |p, _| p.current = Some(entry("tax-here", "", 1).key));
+    assert_eq!(set(cx, &["tax-new", "tax-old", "tax-here"]).as_deref(), Some("tax-here"));
+    assert_eq!(set(cx, &["tax-new", "tax-old"]).as_deref(), Some("tax-new"));
+}
+
+#[test]
+fn a_machine_that_cannot_say_its_worktrees_keeps_them_and_the_filter() {
+    let tree = mallee::places::Worktree { name: "moshi".into(), path: "/moshi".into(), machine: "box".into(), ..Default::default() };
+    let said = |answers, detail: &str, worktrees| Machine { name: "box".into(), answers, detail: detail.into(), worktrees, ..Default::default() };
+    let mut at = Places::default();
+    at.hear(said(Some(true), "", vec![tree]));
+    for (answers, why) in [(Some(false), "timed out"), (Some(true), "mallee is not installed there"), (Some(true), "its mallee said nothing mallee reads")] {
+        at.hear(said(answers, why, vec![]));
+        assert_eq!(at.entries().len(), 1, "{why}");
+    }
+    at.hear(said(Some(false), "timed out", vec![]));
+    assert!(at.entries()[0].unreachable);
+    let mut all = Worktrees { projects: HashMap::from([("/app".to_owned(), at)]), picker: None };
+    all.came_back(&["box".to_owned()]);
+    let at = all.projects.get_mut("/app").unwrap();
+    assert!(!at.entries()[0].unreachable);
+    at.hear(said(Some(true), alone::NOT_THERE, vec![]));
+    assert!(at.entries().is_empty());
+}
+
+#[test]
 fn the_pick_moves_by_hand_alone_and_enter_takes_no_other_once_its_worktree_is_gone() {
     let mut app = TestAppContext::single();
     app.set_global(Theme::dark());

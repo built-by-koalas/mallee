@@ -13,6 +13,23 @@ fn says(inbox: &str) -> String {
 }
 
 #[test]
+fn two_projects_that_are_one_folder_there_show_its_agent_once() {
+    let asks = says(r#""question":"Which format?","prompt":"p1","options":["CSV","JSON"]"#);
+    let machine = |answers| Machine { name: "box".into(), answers, worktrees: serde_json::from_str(&asks).unwrap(), ..Default::default() };
+    let mut there = There::default();
+    for root in ["/b", "/a"] {
+        there.projects.insert(root.into(), Followed::default());
+        assert!(!there.hear(root, Machine { name: "box".into(), ..Default::default() }), "being asked is no news");
+        assert!(there.hear(root, machine(Some(true))) && !there.hear(root, machine(Some(true))));
+    }
+    assert_eq!(there.agents().iter().map(|a| a.root.as_str()).collect::<Vec<_>>(), ["/a"]);
+    for root in ["/a", "/b"] {
+        there.hear(root, machine(Some(false)));
+    }
+    assert_eq!(there.unread().iter().map(|u| u.waited).collect::<Vec<_>>(), [1]);
+}
+
+#[test]
 fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_machine_is_said() {
     if !private() {
         return;
@@ -142,8 +159,11 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     look(cx);
     all_say_offline(cx);
     fs::write(&reach, format!(r#"{{"seen":{now},"lost":null}}"#)).unwrap();
+    // Back: what it said before may be long answered, so it is asked, and says it again though it is the same.
     look(cx);
-    assert!(waiting(cx) == 1 && unread(cx).is_empty() && !phone(cx).unwrap().unreachable);
+    assert_eq!((waiting(cx), unread(cx)), (0, vec!["Asking box who waits there…".to_owned()]));
+    assert!(!phone(cx).unwrap().unreachable);
+    wait!("box to say it again", waiting(cx) == 1 && unread(cx).is_empty());
 
     // Lost: it is no longer shown as asking, and which machine and what waited there is said instead.
     fs::write(there.join("away"), "").unwrap();
