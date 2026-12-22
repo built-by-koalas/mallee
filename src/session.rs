@@ -838,6 +838,11 @@ impl Session {
         self.frozen.iter().map(|f| f.count).sum()
     }
 
+    /// The end of the conversation as its transcript has it now, for one no longer followed.
+    pub fn read_again(&self) -> Vec<Turn> {
+        self.conv.clone().map_or(vec![], |c| readers::Follower::from_end(c, END_FIRST).0.changes())
+    }
+
     /// No conversation's turns.
     pub fn clear_turns(&mut self) {
         self.plan_read.take();
@@ -1220,7 +1225,7 @@ pub struct Session {
     pub pending: Option<String>,
     pub sent: Option<Instant>,
     /// what waits for the agent's turn to end (alt enter)
-    pub queue: Vec<String>,
+    pub queue: Vec<crate::drafts::Queued>,
     /// a turn ended and none has begun since: what waits may go
     pub rested: bool,
     /// the repository's conversations, for ↑
@@ -3077,7 +3082,7 @@ mod tests {
             ("one warming up", |s| s.warm = Some(Warm::Starting(String::new(), String::new(), String::new())), true),
             ("words not yet in the thread", |s| s.pending = Some("hi".into()), true),
             ("a first task", |s| s.first = Some("hi".into()), true),
-            ("a queued message", |s| s.queue.push("hi".into()), true),
+            ("a queued message", |s| s.queue.push("hi".to_string().into()), true),
             ("a recap", |s| s.recapping = true, true),
             ("a sub's news", |s| s.sub_news.push(Default::default()), true),
             ("one warmed up", |s| s.warm = Some(Warm::Ready(String::new(), String::new(), String::new(), String::new())), false),

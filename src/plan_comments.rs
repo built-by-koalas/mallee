@@ -214,7 +214,7 @@ fn a_queued_comment_is_not_picked_again_by_another_messages_failure() {
         app.session.busy = true;
         app.input.set("add retries");
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
-        let queued = &app.session.queue[0];
+        let queued = &app.session.queue[0].words;
         assert!(matches!(mallee::plan::said(queued), Some(mallee::plan::Said::Comment { line, words: "add retries" }) if line == "Step two"), "{queued}");
         hear(&mut app, &tx, Msg::SendFailed(0, "offline".into()));
         assert_eq!((app.input.text.as_str(), app.plan_pick()), ("", None));

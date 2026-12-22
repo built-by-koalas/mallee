@@ -572,7 +572,7 @@ fn chips(app: &App) -> Vec<Line<'static>> {
             Line::from(vec![
                 Span::styled("( ", Style::new().fg(Color::Indexed(240))),
                 Span::styled("waits  ", dim()),
-                Span::styled(q.clone(), grey().add_modifier(Modifier::ITALIC)),
+                Span::styled(q.words.clone(), grey().add_modifier(Modifier::ITALIC)),
                 Span::styled(if i == 0 && app.queue_waits_for_you() { format!("  {} · alt ↑ ", app.keys.hint("enter", "sends")) } else { "  alt ↑ ".into() }, dim()),
                 Span::styled(")", Style::new().fg(Color::Indexed(240))),
             ])

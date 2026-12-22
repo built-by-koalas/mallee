@@ -8,6 +8,49 @@ pub struct Draft {
     file: File,
 }
 
+/// A message that waits for the agent. Its id is the name of the draft it came from or becomes, sent or not: that
+/// alone says they are the same message, never its words or when it was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Queued {
+    pub id: String,
+    pub words: String,
+}
+
+impl From<String> for Queued {
+    fn from(words: String) -> Self {
+        Self { id: new_id().expect("random numbers"), words }
+    }
+}
+
+fn new_id() -> io::Result<String> {
+    getrandom::u64().map(|id| format!("{id:016x}")).map_err(|e| io::Error::other(e.to_string()))
+}
+
+/// A queue as its file holds it: a line for each file its messages were taken from, then their ids, and their words.
+pub fn queue_file(took: &[String], queue: &[Queued]) -> Composer {
+    let mut kept = Composer { images: queue.iter().map(|q| q.words.clone()).collect(), ..Default::default() };
+    let ids: Vec<&str> = queue.iter().map(|q| q.id.as_str()).collect();
+    kept.set(took.iter().map(|name| format!("{name}\n")).collect::<String>() + "=" + &ids.join(" "));
+    kept
+}
+
+/// What `queue_file` made: the files it was taken from, and its messages.
+pub fn queued(kept: Composer) -> (Vec<String>, Vec<Queued>) {
+    let (ids, took): (Vec<&str>, Vec<&str>) = kept.text.lines().partition(|l| l.starts_with('='));
+    let mut ids = ids.iter().flat_map(|l| l[1..].split(' ')).filter(|id| !id.is_empty());
+    // one written before they had ids is given one
+    let queue = kept.images.into_iter().map(|words| match ids.next() {
+        Some(id) => Queued { id: id.into(), words },
+        None => words.into(),
+    }).collect();
+    (took.into_iter().map(String::from).collect(), queue)
+}
+
+/// Whether a draft of this id is kept in a scope, sent or not.
+pub fn has(scope: &Path, id: &str) -> bool {
+    [id.to_string(), format!("{SENT}{id}")].iter().any(|name| scope.with_extension(name).exists())
+}
+
 const SENT: &str = "sent-";
 const CLEARED: &str = "cleared";
 
@@ -88,16 +131,22 @@ impl Draft {
         self.scope == scope
     }
 
+    /// What it is known by, sent or not.
+    pub fn id(&self) -> String {
+        let name = self.name();
+        name.strip_prefix(SENT).unwrap_or(&name).to_string()
+    }
+
     /// Its file named for what became of the words, so a mallee opened later knows.
     pub fn mark(&mut self, as_: Kept) -> io::Result<()> {
-        let id = match as_ {
+        let name = match as_ {
             Kept::Cleared => CLEARED.into(),
             Kept::Unsent | Kept::Sent => {
-                let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
-                format!("{}{id:016x}", if as_ == Kept::Sent { SENT } else { "" })
+                let id = Some(self.id()).filter(|id| !id.is_empty() && id != CLEARED).map_or_else(new_id, Ok)?;
+                format!("{}{id}", if as_ == Kept::Sent { SENT } else { "" })
             }
         };
-        let path = self.scope.with_extension(id);
+        let path = self.scope.with_extension(name);
         step();
         fs::rename(&self.path, &path)?;
         self.path = path;
@@ -179,8 +228,10 @@ pub fn checkpoint(active: &mut Option<Draft>, scope: &Path, input: &Composer) ->
         }
         return Ok(());
     }
-    let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
-    let path = active.as_ref().filter(|d| d.scope == scope).map_or_else(|| scope.with_extension(format!("{id:016x}")), |d| d.path.clone());
+    let path = match active.as_ref().filter(|d| d.scope == scope) {
+        Some(d) => d.path.clone(),
+        None => scope.with_extension(new_id()?),
+    };
     let new = write(scope, path, input)?;
     // begun before the conversation had an id: left under the old name too, it was offered again once sent
     if let Some(old) = active.replace(new) && old.scope != scope {
@@ -190,10 +241,12 @@ pub fn checkpoint(active: &mut Option<Draft>, scope: &Path, input: &Composer) ->
     Ok(())
 }
 
-/// Words about to be sent, written down as sent from the first.
-pub fn sent(scope: &Path, input: &Composer) -> io::Result<Draft> {
-    let id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
-    write(scope, scope.with_extension(format!("{SENT}{id:016x}")), input)
+/// A message that waited, written down as sent (about to be) or as yours again.
+pub fn unqueued(scope: &Path, q: &Queued, sent: bool) -> io::Result<(Draft, Composer)> {
+    let mut input = Composer::default();
+    input.set(q.words.clone());
+    let path = scope.with_extension(format!("{}{}", if sent { SENT } else { "" }, q.id));
+    Ok((write(scope, path, &input)?, input))
 }
 
 fn write(scope: &Path, path: PathBuf, input: &Composer) -> io::Result<Draft> {
@@ -322,6 +375,34 @@ mod tests {
             assert_eq!(draft.before(turn), Some(after), "{turn}");
         }
         assert_eq!(draft.before(""), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_queue_file_gives_its_messages_back_by_their_ids() {
+        let queue: Vec<Queued> = ["go on", "go on", "= two\nlines"].map(|w| w.to_string().into()).into();
+        assert_ne!(queue[0].id, queue[1].id);
+        for took in [vec![], vec!["0123456789abcdef".to_string(), "b".into()]] {
+            assert_eq!(queued(queue_file(&took, &queue)), (took, queue.clone()));
+        }
+        let old = Composer { images: vec!["one".into()], ..Default::default() };
+        assert_eq!(queued(old).1[0].words, "one");
+    }
+
+    #[test]
+    fn a_draft_keeps_its_id_sent_or_not() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let scope = dir.path().join("checkout");
+        let (mut draft, _) = unqueued(&scope, &"one".to_string().into(), true)?;
+        let id = draft.id();
+        for (as_, name) in [(Kept::Unsent, id.clone()), (Kept::Sent, format!("{SENT}{id}"))] {
+            draft.mark(as_)?;
+            assert_eq!((draft.id(), draft.name()), (id.clone(), name));
+            assert!(has(&scope, &id) && !has(&scope, "another"));
+        }
+        draft.mark(Kept::Cleared)?;
+        draft.mark(Kept::Unsent)?;
+        assert!(draft.id() != id && draft.id().len() == 16);
         Ok(())
     }
 
