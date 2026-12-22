@@ -34,6 +34,10 @@ pub struct Asks {
     #[serde(skip)]
     pub prompt: Option<String>,
     pub text: String,
+    /// all its box draws above the options, line by line without its edges: two approvals can ask in the same words, each
+    /// for a command of its own. Empty where the box has no edge or heading to begin at
+    #[serde(skip)]
+    pub drawn: String,
     pub options: Vec<String>,
     pub selected: u64,
     /// the options have numbers to press; without, the cursor is moved to one

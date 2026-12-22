@@ -14,7 +14,7 @@ fn valid(name: &str, hc: bool) -> bool {
         && !(hc && name.strip_prefix('s').unwrap_or(name).strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())))
 }
 
-pub(super) fn check(name: &str) -> Result<(), String> {
+pub(crate) fn check(name: &str) -> Result<(), String> {
     let hc = mux::through_hc();
     if valid(name, hc) { return Ok(()); }
     let ids = if hc { "s123, t<hex> and st<hex>" } else { "s123" };
@@ -32,7 +32,7 @@ fn stem(task: &str, branch: &str, agent: &str) -> String {
     if valid(agent, hc) { agent.into() } else { "task".into() }
 }
 
-pub(super) fn slug(source: &str) -> String {
+pub(crate) fn slug(source: &str) -> String {
     // A common assignment starts "You are the lead on GitHub issue #41 …".
     if let Some((_, issue)) = source.split_once("issue #") {
         let number: String = issue.chars().take_while(char::is_ascii_digit).take(10).collect();
@@ -51,7 +51,7 @@ pub(super) fn slug(source: &str) -> String {
     base
 }
 
-pub(super) fn suffix(base: &str, tail: &str) -> String {
+pub(crate) fn suffix(base: &str, tail: &str) -> String {
     let end = base.len().min(LIMIT - tail.len() - 1);
     format!("{}-{tail}", base[..end].trim_end_matches('-'))
 }
@@ -116,7 +116,7 @@ impl Compare {
     }
 }
 
-pub(super) struct Preparing {
+pub(crate) struct Preparing {
     group: Arc<Compare>,
     ready: bool,
 }
@@ -154,7 +154,7 @@ fn taken(panes: &[Pane], name: &str) -> bool {
     by_id(panes, name).is_some() || by_name(panes, name).next().is_some()
 }
 
-pub(super) fn available(panes: &[Pane], name: &str) -> Result<(), String> {
+pub(crate) fn available(panes: &[Pane], name: &str) -> Result<(), String> {
     if taken(panes, name) { return Err(format!("sub name {name} is taken: choose another name")); }
     Ok(())
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,10 @@ def environment(home: Path):
     return {"MALLEE_START": "here", "MALLEE_MUX_TMUX_SOCKET": str(home / "private.sock"), "TMUX_TMPDIR": str(home),
             "PATH": str(home / "bin") + os.pathsep + os.environ["PATH"], "HOME": str(home), "TERM": "xterm-256color",
             "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data")}
+
+
+# Always on the thread's tab line, whatever else is drawn: mallee is up and shows the thread.
+READY = "◨"
 
 
 class Terminal:
@@ -213,15 +218,15 @@ time.sleep(60)
 ''')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/mallee-hooks", "Enter")
     assert "current   claude" in t.expect("Auto-install on")
     t.keys("Escape")
-    t.expect("More ▾", absent="Agent hooks")
+    t.expect(READY, absent="Agent hooks")
     report = json.loads(subprocess.check_output([BIN, "hooks", "status", "--json"], cwd=repo, env=environment(home), timeout=5))
     assert report["auto_install"] and any(e["agent"] == "claude" and e["state"] == "current" for e in report["entries"])
     t.keys("/agent claude", "Enter", "Ask me before sending answers", "Enter")
-    t.expect("Open Terminal")
+    t.expect(READY)
     t.keys("next draft")
     t.expect("next draft")
     (repo / "ready").touch()
@@ -385,7 +390,7 @@ read(b"\r")
 ''')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/agent codex", "Enter", "ask me", "Enter")
     assert "F6 add note" in t.expect("Add note")
     t.tmux("resize-window", "-t", t.target, "-x", "40", "-y", "18")
@@ -427,15 +432,17 @@ read(b"\r")
 
 def buttons_flow(root: Path):
     home, repo, cfg, agent = prepare(root)
-    (cfg / "tui.toml").write_text('thread-buttons = []\n\n[[buttons]]\nlabel = "Settings"\nsend = "/layout"\n\n'
+    (cfg / "tui.toml").write_text('[[buttons]]\nlabel = "Settings"\nsend = "/layout"\n\n'
                                   '[[buttons]]\nlabel = "Mark it"\nrun = "touch marked"\n')
     agent.write_text('#!/bin/sh\nprintf "? for shortcuts\\n❯ "\nread line\nsleep 60\n')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo, args=("claude", "--say", "Hello"))
+    t.keys("C-z")
     t.click("Settings")
-    t.expect("Toolbar")
+    t.expect("Sidebar side")
     t.keys("Escape")
-    t.click("Mark it")
+    t.expect("Hello", absent="Sidebar side")
+    t.keys("C-z", "2")
     for _ in range(100):
         if (repo / "marked").exists(): break
         time.sleep(.05)
@@ -470,9 +477,22 @@ def end_servers(root: Path):
         subprocess.run(["tmux", "-S", str(socket), "kill-server"], capture_output=True, check=False)
 
 
+def cut_screen(root: Path):
+    """Its pane made smaller and back faster than mallee looks: the same size again, but what it drew is cut."""
+    home, repo, _, _ = prepare(root)
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("a draft")
+    t.expect("a draft")
+    pid = t.tmux("display-message", "-p", "-t", t.target, "#{pane_pid}").strip()
+    t.tmux("send-keys", "-R", "-t", t.target)
+    assert READY not in t.tmux("capture-pane", "-pt", t.target)
+    os.kill(int(pid), signal.SIGWINCH)
+    assert "a draft" in t.expect(READY)
+
+
 def ends_cleanly():
     """A stopped run still cleans up: without this, SIGTERM and SIGHUP skip every finally."""
-    import signal
 
     def interrupted(signum, _):
         raise SystemExit(128 + signum)
@@ -497,3 +517,4 @@ if __name__ == "__main__":
     isolated(codex_note)
     isolated(buttons_flow)
     isolated(drag_flow)
+    isolated(cut_screen)

@@ -28,7 +28,9 @@ mallee sub list [--all] [--json]           your subs here, or every folder's wit
 mallee sub rename <name> <new-name>        change a live name, keeping its ID and thread
 mallee sub wait [<name>…] [--timeout s]    wait for replies or a question (default 540 s)
 mallee sub ask <name> <words…>             tell a sub more as its next turn
-mallee sub answer <name> <n | words…>      answer by option number or in your own words
+mallee sub answer <name> --ask <id> <n | words…>
+                                          answer by option number or in your own words;
+                                          the id comes with the question
 mallee sub reply <name>                    answer a specific question using JSON on stdin
 mallee sub interrupt <name>                stop the current turn and leave the sub running
 mallee sub board [add <task…> | give <n> <name> | take [n] | done <n> [result…]]
@@ -109,7 +111,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "read" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
             let (phase, screen) = phase(&p);
-            println!("{} {} {}\n{}", p.name, p.agent, said_phase(&phase), reply(&root, &p, &screen).0);
+            let now = match &phase {
+                Phase::Asks(a, request) => format!("asks:\n{}\n", said_asks(&p.name, &p, a, request.as_deref())),
+                phase => said_phase(phase),
+            };
+            println!("{} {} {now}\n{}", p.name, p.agent, reply(&root, &p, &screen).0);
             Ok(())
         }
         "list" => {
@@ -469,7 +475,7 @@ fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &s
 }
 
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
-fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
+pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
     mux::missing()?;
@@ -651,8 +657,7 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     if !memory.is_empty() && (agent == "agy" || (!machine.is_empty() && agent != "grok")) {
         task = format!("{memory}\n{task}");
     }
-    let mut argv = crate::agents::argv(agent, &model, &effort, &then);
-    argv.extend(crate::agents::mode_flags(agent, &mode).map_err(|e| format!("mallee sub: {e}"))?);
+    let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
     if mode == "plan" {
         if agent == "opencode" { argv = crate::agents::opencode_as(argv, &model, "plan"); }
         if agent == "codex" { task = format!("/plan {task}"); }
@@ -759,7 +764,7 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     };
     let held = |a: Asks| {
         mux::tag(&pane, "pending", &task);
-        format!("{} {} started, and asks before it takes the task:\n{}\n", p.name, agent, said_asks(&p.name, &a))
+        format!("{} {} started, and asks before it takes the task:\n{}\n", p.name, agent, said_asks(&p.name, &p, &a, None))
     };
     // ready() returns on a question already on screen: only codex's comes after its prompt
     let late = if agent == "codex" { 1 } else { 0 };
@@ -889,6 +894,13 @@ fn idle(p: &mux::Pane) -> bool {
     matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || tag(&p.id, "reported").starts_with(&format!("{sent}:")))
 }
 
+/// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
+/// hooks and its screen both have to say so, as either can be first. No key is pressed to find out.
+pub(crate) fn at_rest(p: &mux::Pane) -> bool {
+    let p = mux::Pane { state: tag(&p.id, "state"), ..p.clone() };
+    matches!(observe(&p).0, State::Idle | State::Done | State::Failed) && tag(&p.id, "pending").is_empty()
+}
+
 fn describe(a: &Asks, agent: &str, request: Option<&str>) -> serde_json::Value {
     let mut q = asks::describe(a, agent);
     if let Some(id) = request {
@@ -918,7 +930,14 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
     };
     let reply = match params {
         Some(params) => asks::Reply::read(params, &describe(&a, &p.agent, request.as_deref()))?,
-        None => asks::Reply::cli(&words.join(" "), &a)?,
+        None => {
+            // it may have been answered since, and ask another: only the one that was read is answered
+            let refused = |why: &str| format!("{why} Nothing was sent. {} asks now:\n{}", p.name, said_asks(id, &p, &a, request.as_deref()));
+            let [flag, seen, words @ ..] = words else { return Err(refused("Say which question you answer.")) };
+            if flag != "--ask" { return Err(refused("Say which question you answer.")); }
+            if *seen != asks::shown_id(&p.id, &p.agent, &a, request.as_deref()) { return Err(refused("The question changed.")); }
+            asks::Reply::cli(&words.join(" "), &a)?
+        }
     };
     println!("{}", answer_to(&p, &a, request.as_deref(), reply)?);
     Ok(())
@@ -942,7 +961,7 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
         std::thread::sleep(Duration::from_secs(1));
         crate::ready(&p.id, &p.agent)?;
         if let Some(a) = asking(&p.id, &p.agent, &mux::capture(&p.id)) {
-            return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, &a)));
+            return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, p, &a, None)));
         }
         give_held(p, &pending)?;
         return Ok(format!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name));
@@ -1007,13 +1026,13 @@ fn asking(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
     asks::on_pane(pane, agent, screen).filter(|a| !a.options.is_empty())
 }
 
-fn said_asks(target: &str, a: &Asks) -> String {
+fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> String {
     let opts: Vec<String> = a.options.iter().enumerate().map(|(i, o)| format!("  {} {o}", i + 1)).collect();
     let how = if a.ticked.is_empty() { "<number | words of your own>" } else { "<numbers…> (several taken together: each is ticked, then sent)" };
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     let who = if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
-    format!("{}\n{}\nanswer it ({who}): mallee sub answer {target} {how}", a.text, opts.join("\n"))
+    format!("{}\n{}\nanswer it ({who}): mallee sub answer {target} --ask {} {how}", a.text, opts.join("\n"), asks::shown_id(&p.id, &p.agent, a, request))
 }
 
 /// Whether a question asks leave to do something (run a command, trust a folder, edit a file) rather
@@ -1180,6 +1199,12 @@ fn reply(root: &str, p: &mux::Pane, screen: &str) -> (String, String) {
     (crate::detail_of(&p.agent, screen).said, String::new())
 }
 
+/// The last thing it said, without what it said on the way there. None when its conversation is not found.
+pub(crate) fn final_words(root: &str, p: &mux::Pane) -> Option<String> {
+    let t = crate::Target { epoch: 0, pane: p.id.clone(), conversation: p.conv.clone(), agent: p.agent.clone(), since: tag(&p.id, "since").parse().unwrap_or(0), ..Default::default() };
+    readers::read(&crate::find(&t, root)?).into_iter().rfind(|t| t.kind == "said").map(|t| t.text)
+}
+
 /// Its reply to what it was told at `since` (seconds), from its conversation: None while what it was
 /// told is not in it yet, or nothing is said after it.
 fn answered(root: &str, p: &mux::Pane, since: i64) -> Option<(String, String)> {
@@ -1302,7 +1327,7 @@ pub struct Watch {
 impl Watch {
     /// Looks at a sub once: what it came to (replied, asks, ended) and its key (the same outcome
     /// has the same key, so it is told once), or None while its turn goes on.
-    fn step(&mut self, root: &str, p: &mux::Pane, target: &str) -> Option<(String, String)> {
+    pub(crate) fn step(&mut self, root: &str, p: &mux::Pane, target: &str) -> Option<(String, String)> {
         let (phase, screen) = phase(p);
         let sent = tag(&p.id, "sent");
         if sent != self.sent {
@@ -1365,14 +1390,16 @@ impl Watch {
                 let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {target} shows its screen)") } else { self.said.clone() };
                 done.then(|| (format!("{sent}:{}replied:{}", if old { "nothing new:" } else { "" }, self.turn), format!("{name} {agent} replied:\n{words}")))
             }
-            Phase::Asks(a, _) => {
-                let opts = format!("{}|{}", a.text, a.options.join("|"));
+            Phase::Asks(a, request) => {
+                // drawn at another width it is the same question
+                let text = asks::squeezed(&a.text);
+                let opts = format!("{text}|{}", a.options.join("|"));
                 if self.asked != opts {
                     self.asked = opts;
                     return None;
                 }
                 (self.state, self.said) = ("asks", a.text.clone());
-                Some((format!("{sent}:asks:{}", a.text), format!("{name} {agent} asks:\n{}", said_asks(target, a))))
+                Some((format!("{sent}:asks:{text}"), format!("{name} {agent} asks:\n{}", said_asks(target, p, a, request.as_deref()))))
             }
             Phase::Ended(why) => {
                 self.state = "ended";
@@ -1625,8 +1652,9 @@ mod tests {
         assert_eq!(id_of(&p.id), "s23");
         assert_eq!(said_phase(&Phase::Working("Running cargo test".into())), "working: Running cargo test");
         let a = Asks { text: "Where should the tests go?".into(), options: vec!["one file".into(), "beside each".into()], ..Default::default() };
-        assert_eq!(said_asks(&p.name, &a), "Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer test-plan <number | words of your own>");
-        assert!(said_asks(&id_of(&p.id), &a).contains("mallee sub answer s23 "));
+        let id = asks::shown_id(&p.id, &p.agent, &a, None);
+        assert_eq!(said_asks(&p.name, &p, &a, None), format!("Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer test-plan --ask {id} <number | words of your own>"));
+        assert!(said_asks(&id_of(&p.id), &p, &a, None).contains("mallee sub answer s23 --ask "));
     }
 
     #[test]

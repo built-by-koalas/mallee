@@ -12,6 +12,8 @@ pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
 mod drafts;
+mod factory_cli;
+mod grid;
 mod hosted;
 mod keys;
 mod nav;
@@ -89,6 +91,8 @@ pub enum Hit {
     RefreshMachines,
     ToggleLeft,
     TurnStats,
+    /// ⌃Z's keys, as the key shows them
+    ShowKeys,
     LayoutPage(tui::Page),
     LayoutExample(usize),
     LayoutRow(usize, KeyCode),
@@ -97,8 +101,6 @@ pub enum Hit {
     Document(usize),
     CloseDocument(usize),
     Popups,
-    More,
-    Tool(usize),
     Job(usize),
     /// a terminal, job or preview tab's button, or the jobs popup's
     Term(terminals::Act),
@@ -189,6 +191,8 @@ pub enum Overlay {
     Split(bool),
 }
 
+/// The agent's terminal in a tmux pane beside mallee; its own screen where there is no tmux.
+const SPLIT_TERMINAL: &str = "Agent terminal in a split";
 /// ⌃K's commands: what each is called, and its keys as keys.toml writes them (or the command that does it).
 pub const COMMANDS: &[(&str, &str)] = &[
     ("Conversations here", "up"),
@@ -208,6 +212,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Focus worktree / show all", "prefix f"),
     ("Jobs and servers", "ctrl-z j"),
     ("Popups", "/popup"),
+    ("Agent commands", "ctrl-z /"),
+    ("Reconnect", "ctrl-z r"),
     ("Keyboard shortcuts", "f1"),
     ("Agent hooks", "/mallee-hooks"),
     (keys::SETTINGS, "ctrl-z ,"),
@@ -222,6 +228,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Agents, board, memory", "ctrl-s"),
     ("Places on every machine", "ctrl-w"),
     ("The agent's own screen", "ctrl-\\"),
+    (SPLIT_TERMINAL, ""),
     ("Fork this thread", "ctrl-f"),
     ("Recap the thread", "/recap"),
     ("Memory", "/memory"),
@@ -767,7 +774,6 @@ struct App {
     question: Question,
     /// the recap opened under the title line
     pub recap_open: bool,
-    more: Option<view::Tools>,
     help: Option<Help>,
     jobs: Option<JobMenu>,
     /// where each thing a click can land on was drawn, as the screen was last drawn
@@ -884,7 +890,6 @@ struct App {
     pub left: bool,
     pub left_at: Option<sidebar::Item>,
     only_tree: Option<String>,
-    live_jobs: Vec<mallee::job::Job>,
     sidebar: sidebar::State,
     /// the recent threads on home, as last drawn (Hit::RecentThread is a place in it)
     pub recent: std::cell::RefCell<Vec<String>>,
@@ -988,7 +993,6 @@ impl App {
             place_height: std::cell::Cell::new(1),
             sub_pick: 0,
             reading: view::READING,
-            more: None,
             help: None,
             jobs: None,
             hits: Default::default(),
@@ -1047,7 +1051,6 @@ impl App {
             layout_edit: None,
             left_at: None,
             only_tree: None,
-            live_jobs: vec![],
             sidebar: Default::default(),
             recent: Default::default(),
             cols: 0,
@@ -2162,7 +2165,7 @@ impl App {
                         }
                     }
                 }
-                Msg::LiveJobs(jobs) => self.live_jobs = self.tabs.update_jobs(jobs),
+                Msg::LiveJobs(jobs) => self.tabs.update_jobs(jobs),
                 Msg::Sought(e, q, found) if e == self.session.target().epoch => {
                     if !found {
                         self.session.note = format!("{q} is not in the conversation");
@@ -2623,7 +2626,6 @@ impl App {
         }
         self.layout = layout;
         view::use_accent(&self.layout.accent);
-        self.more = None;
         self.selection = None;
         self.session.dirty = true;
     }
@@ -2654,7 +2656,6 @@ impl App {
         match tui::Editor::open(self.left, tools, events) {
             Ok(editor) => {
                 self.left_at = None;
-                self.more = None;
                 self.selection = None;
                 if editor.saved != self.layout { self.apply_layout(editor.saved.clone()); }
                 self.layout_edit = Some(editor);
@@ -2682,7 +2683,7 @@ impl App {
             _ => None,
         };
         if key == KeyCode::Char('/') {
-            if let Err(e) = edit.find(&self.layout, |row| view::layout_label(self, row).into()) { edit.error = Some(e); }
+            if let Err(e) = edit.find(&self.layout) { edit.error = Some(e); }
             self.layout_edit = Some(edit);
             return;
         }
@@ -3486,7 +3487,7 @@ impl App {
 
     fn leader_key(&mut self, c: char) {
         self.leader = false;
-        if !matches!(c, 'i' | 'v' | 'b') { self.close_right(); }
+        if !matches!(c, 'i' | 'v' | 'b' | 'c' | 'y') { self.close_right(); }
         match c {
             'r' if self.session.disconnected() && self.session.starting.is_none() => {
                 if let Some(c) = self.session.conv.clone() {
@@ -3501,6 +3502,16 @@ impl App {
                 menu.refresh(self.checkout());
                 self.jobs = Some(menu);
             }
+            // your own buttons (tui.toml), in their order
+            '1'..='9' if !self.session.home() => self.custom(c as usize - '1' as usize),
+            'u' => self.popup(""),
+            'c' => self.toggle_canvas(),
+            'x' => if !self.dash { self.toggle_dash(); },
+            'g' => self.open_subs(),
+            '$' => self.terminal(None),
+            '/' => self.native_menu("/".into()),
+            'y' => self.tool(Hit::TurnStats),
+            ':' => self.open_palette(),
             's' => self.open_stack(),
             'v' => self.tool(Hit::Control('r')),
             'p' => self.pending_projects = Some(projects::Start::Projects),
@@ -3932,6 +3943,7 @@ impl App {
     /// A shell in this worktree beside mallee: a tmux pane at its right, or (outside tmux) a Herdr tab.
     fn terminal(&mut self, tool: Option<&str>) {
         let root = self.checkout().to_string_lossy().into_owned();
+        if let Err(e) = mux::folder(&root) { return self.session.note = e; }
         let pane = std::env::var("TMUX_PANE").unwrap_or_default();
         if !pane.is_empty() {
             let mut args = vec!["split-window", "-t", &pane, "-h", "-l", "45%", "-c", &root];
@@ -3968,7 +3980,10 @@ impl App {
                 let me = mallee::executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "mallee".into());
                 vec![me, agents[pick].clone(), "--new".into()]
             }
-            Some(0) => vec![],
+            Some(0) => {
+                if let Err(e) = mux::folder(&root) { return self.session.note = e; }
+                vec![]
+            }
             Some(1) => {
                 let cmd = match tmux::agent_screen(&self.session.pane(), true) {
                     Ok(cmd) => cmd,
@@ -4281,6 +4296,8 @@ impl App {
             Go::Do(name, _) => match name {
                 "Conversations here" => self.open_filter(Overlay::Timeline),
                 "Popups" => self.popup(""),
+                "Agent commands" => self.leader_key('/'),
+                "Reconnect" => self.leader_key('r'),
                 "koala · runs your agents everywhere" => self.koala_agent(),
                 "Show the plan" if self.session.plan().is_some() => {
                     self.plan_closed = None;
@@ -4317,6 +4334,7 @@ impl App {
                 "Agents, board, memory" => self.open_subs(),
                 "Places on every machine" => self.open_places(),
                 "The agent's own screen" => self.own_screen(),
+                SPLIT_TERMINAL => self.tool(Hit::Terminal),
                 "Fork this thread" => self.session.fork_thread(),
                 "Recap the thread" => self.recap_thread(),
                 "Memory" => {
@@ -4660,6 +4678,7 @@ impl App {
             }
             Hit::ToggleLeft => self.toggle_left(),
             Hit::Palette => self.open_palette(),
+            Hit::ShowKeys => self.leader = true,
             Hit::Popups => self.popup(""),
             Hit::TurnStats => {
                 if let Err(e) = self.change_layout(|l| l.thread_mut().turn_stats = !l.thread().turn_stats) { self.session.note = e; }
@@ -4712,7 +4731,7 @@ impl App {
                 // the review's width: the screen's past its start (cols is mallee's own beside it)
                 let screen = ratatui::crossterm::terminal::size().map_or(cols, |(w, _)| w);
                 // in a tab: the tab's body, which a sidebar either side narrows
-                let w = self.tabs.body_width().unwrap_or(screen.saturating_sub(r.x.get()));
+                let w = self.tabs.body_width().unwrap_or(screen.saturating_sub(r.x.get() + if self.right.is_some() { 1 } else { grid::MARGIN }));
                 r.tree_width = Some(w.saturating_sub(x.saturating_sub(r.x.get()) + 1).clamp(20, w.saturating_sub(50).max(20)));
             },
             Edge::Nav => {
@@ -4720,7 +4739,7 @@ impl App {
                 self.nav_width = Some(w.clamp(24, cols.saturating_sub(room + agents).clamp(24, 80)));
             }
             Edge::Agents => {
-                let nav = if view::left_open(self, cols) { view::left_width(self, cols) } else { 0 };
+                let nav = if view::left_open(self, cols) { view::left_width(self) } else { 0 };
                 self.agents_width = Some(cols.saturating_sub(x).clamp(24, cols.saturating_sub(room + nav).clamp(24, 60)));
             }
         }
@@ -4805,16 +4824,6 @@ impl App {
                     self.key(KeyEvent::from(if m.kind == MouseEventKind::ScrollDown { KeyCode::Down } else { KeyCode::Up })),
                 (MouseEventKind::Down(_), _) => { self.jobs = None; self.leader = false; }
                 _ => {}
-            }
-            return;
-        }
-        if self.more.is_some() {
-            if let MouseEventKind::Down(button) = m.kind {
-                let menu = self.more.take();
-                if button == MouseButton::Left && let Some(Hit::Tool(i)) = hit
-                    && let Some(&(_, action)) = menu.as_ref().and_then(|m| m.items.get(i)) {
-                    self.tool(action);
-                }
             }
             return;
         }
@@ -4909,8 +4918,7 @@ impl App {
                 self.overlay = Overlay::None;
                 self.to_tab(i);
             }
-            Some(Hit::More) => self.more = Some(view::tools(self, m.row)),
-            Some(action @ (Hit::Leader(_) | Hit::Control(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::Native | Hit::Terminal | Hit::Shell | Hit::Custom(_))) => self.tool(action),
+            Some(action @ (Hit::ShowKeys | Hit::Leader(_) | Hit::Control(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::Native | Hit::Terminal | Hit::Shell | Hit::Custom(_))) => self.tool(action),
             Some(Hit::Send) if !self.input.text.trim().is_empty() => {
                 self.left_at = None;
                 self.submit();
@@ -5162,18 +5170,6 @@ impl App {
             return;
         }
         if self.tabs_listed() { return self.tab_list_key(key); }
-        if let Some(mut menu) = self.more.take() {
-            let i = menu.selected;
-            let n = menu.items.len();
-            match key.code {
-                KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => menu.selected = (i + 1) % n,
-                KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => menu.selected = (i + n - 1) % n,
-                KeyCode::Enter => return self.tool(menu.items[i].1),
-                _ => return,
-            }
-            self.more = Some(menu);
-            return;
-        }
         if std::mem::take(&mut self.prefix) {
             // CSI u can report the base key plus Shift instead of the printed symbol.
             let code = match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
@@ -5211,6 +5207,7 @@ impl App {
             return self.key(key);
         }
         if self.leader {
+            if let KeyCode::Char(c @ '1'..='9') = key.code { return self.leader_key(c); }
             if let Some(KeyCode::Char(c)) = self.keys.workspace.action(key.code) {
                 return self.leader_key(c);
             }
@@ -5613,11 +5610,11 @@ fn args() -> Result<Args, String> {
             "-h" | "--help" => {
                 println!(
                     "mallee version · mallee update [--check]\n\
-                     mallee layout [show | check | test | undo | set KEY VALUE …]  ·  customize Chat, Canvas, questions and toolbars\n\
+                     mallee layout [show | check | test | undo | set KEY VALUE …]  ·  customize Chat, Canvas, questions and the window\n\
                      mallee keys [show | check]  ·  terminal bindings and named actions in keys.toml\n\
 mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee dash [agent]  ·  mallee hooks [status] [--json]  ·  mallee hooks on|off [--dry-run]\n\
                      mallee run <name> [--wait | --ready <text>] -- <command…>  ·  mallee jobs [--all] [--json] [stop|clear|history <name>]  ·  mallee logs <name> [--lines N]  ·  mallee wait <name> [--timeout s]\n\
-                     mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
+                     mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee factory <list|preview|start|show|answer|stop> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
                      mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
@@ -5803,7 +5800,7 @@ fn new_tab_menu(exe: &str) -> String {
     let exe = exe.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
     // tmux rejects an oversized popup and only accepts literal dimensions.
     let fits = "#{&&:#{e|>=:#{client_width},40},#{e|>=:#{client_height},14}}";
-    let popup = format!(r##"-E -x R -y S -T " New tab " -d "#{{?@mallee_checkout,#{{@mallee_checkout}},#{{pane_current_path}}}}" "{exe}" --tab-menu"##);
+    let popup = format!(r##"-E -x R -y S -T " New tab " -d "{}" "{exe}" --tab-menu"##, popups::TAB_FOLDER);
     format!(r#"mallee-new=if-shell -F "{fits}" {{ display-popup -w 40 -h 13 {popup} }} {{ display-popup -w 34 -h 11 {popup} }}"#)
 }
 
@@ -5974,6 +5971,9 @@ fn run() -> Result<(), String> {
         }
     if all.first().is_some_and(|a| a == "sub") {
         return sub::run(&all[1..]);
+    }
+    if all.first().is_some_and(|a| a == "factory") {
+        return factory_cli::run(&all);
     }
     if all.first().is_some_and(|a| a == "memory") {
         return memory::run(&all[1..]);
@@ -6248,14 +6248,28 @@ fn run() -> Result<(), String> {
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
+    // it ended among keys just taken: what they wrote is kept too
+    if result.is_err() && app.overlay == Overlay::None && !app.input.text.is_empty() && !app.input.text.trim_start().starts_with('/') {
+        let scope = app.draft_path();
+        let _ = drafts::checkpoint(&mut app.draft, &scope, &app.input);
+    }
     app.save_place();
-    print!("\x1b[>4;0m");
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture, ratatui::crossterm::event::DisableBracketedPaste, ratatui::crossterm::event::DisableFocusChange, ratatui::crossterm::event::PopKeyboardEnhancementFlags);
-    ratatui::restore();
+    // its terminal went and no hang-up was heard: nothing can be put back or said there, where print! would abort
+    let mut out = std::io::stdout();
+    let gone = std::io::Write::write_all(&mut out, b"\x1b[>4;0m").and_then(|()| std::io::Write::flush(&mut out)).is_err();
+    if !gone {
+        let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture, ratatui::crossterm::event::DisableBracketedPaste, ratatui::crossterm::event::DisableFocusChange, ratatui::crossterm::event::PopKeyboardEnhancementFlags);
+        ratatui::restore();
+    }
     app.session.unfollow();
     // ponytail: one still starting as mallee quits is left open; closed when its launch ends would need the thread waited for
     if let Some(Warm::Ready(.., pane)) = app.session.warm.take() {
         mux::close(&pane);
+    }
+    if gone {
+        // as a hang-up ends it: its agent and shells run on
+        mallee_mux::tmux::let_go();
+        std::process::exit(129);
     }
     app.close_shells();
     // tmux's client let go of as a client asks (one lost as mallee ends crashes the server of tmux 3.4 to 3.7b)
@@ -6280,6 +6294,9 @@ fn run() -> Result<(), String> {
     }
     result
 }
+
+/// The wait for what is typed already: at zero, crossterm's reader keeps back what it has read.
+const NOW: Duration = Duration::from_micros(100);
 
 /// How often an open review or file list is read again, looked at and not.
 const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(30));
@@ -6361,6 +6378,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let mut laid = Duration::ZERO;
     // when the screen was last drawn, and whether keys or the mouse came since
     let (mut framed, mut input) = (Instant::now(), true);
+    let mut resized: Option<Instant> = None;
     let (mut drawn, mut drawn_turns) = (false, false);
     let opened = Instant::now();
     let mut pictures = false;
@@ -6566,6 +6584,13 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // agent works, to take what it writes at once, it drew the whole screen each time
         let due = input || relaid || framed.elapsed() >= Duration::from_millis(40);
         if due { framed = Instant::now(); }
+        // another size is drawn whole by itself, but not one made smaller and back before a look, where what was
+        // drawn between is cut: whole once more as the size has settled, not at each step of a window dragged
+        if due && resized.is_some_and(|t| t.elapsed() >= Duration::from_millis(100)) {
+            resized = None;
+            let size = terminal.size().map_err(|e| e.to_string())?;
+            terminal.resize(size.into()).map_err(|e| e.to_string())?;
+        }
         if due { terminal.draw(|f| {
             view::draw(app, f);
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
@@ -6672,8 +6697,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 review::send_again();
                 app.session.dirty = true;
             }
+            if matches!(ev, Term::Resize(..)) { resized = Some(Instant::now()); }
             if matches!(ev, Term::Paste(_) | Term::FocusLost) { app.home_pick = None; }
-            if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.more = None; app.jobs = None; app.leader = false; app.selection = None; }
+            if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
                 Term::Key(key) if key.kind == KeyEventKind::Press => {
                     if app.selection.take().is_some() && key.code == KeyCode::Esc { break; }
@@ -6747,7 +6773,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
             // Measure wrapped rows before handling a navigation key queued with Ctrl+W.
             if !places_open && app.overlay == Overlay::Places { break; }
-            waiting = event::poll(Duration::ZERO).map_err(|e| e.to_string())?;
+            waiting = event::poll(NOW).map_err(|e| e.to_string())?;
         }
         input = taken > 0;
         if app.overlay == Overlay::None && app.picker_draft.is_some() { app.close_filter(); }
@@ -6791,6 +6817,9 @@ fn near(said: &str, word: &str) -> String {
 
 #[cfg(test)]
 mod plan_comments;
+
+#[cfg(test)]
+mod sizes;
 
 #[cfg(test)]
 mod tests {
@@ -6955,5 +6984,36 @@ mod says_error_tests {
         assert!(!super::says_error("3 -import ServerError from \"../ServerError\";"));
         assert!(!super::says_error("  on_error: retry()"));
         assert!(!super::says_error("handles the error case"));
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    #[test]
+    fn keys_that_come_with_a_resize_are_all_taken_at_once() {
+        crate::plan_comments::alone("input_tests::keys_that_come_with_a_resize_are_all_taken_at_once", || {
+            use ratatui::crossterm::{event::{self, Event, KeyCode}, terminal};
+            use rustix::{process, pty};
+            use std::{fs::File, thread::sleep, time::Duration};
+            let keyboard = pty::openpt(pty::OpenptFlags::RDWR | pty::OpenptFlags::NOCTTY).unwrap();
+            pty::grantpt(&keyboard).unwrap();
+            pty::unlockpt(&keyboard).unwrap();
+            let tty = File::options().read(true).write(true).open(pty::ptsname(&keyboard, Vec::new()).unwrap().to_str().unwrap()).unwrap();
+            rustix::stdio::dup2_stdin(&tty).unwrap();
+            terminal::enable_raw_mode().unwrap();
+            assert!(!event::poll(super::NOW).unwrap());
+            // the resize first, then the keys, both there before anyone looks
+            process::kill_process(process::getpid(), process::Signal::WINCH).unwrap();
+            sleep(Duration::from_millis(50));
+            rustix::io::write(&keyboard, b"abc").unwrap();
+            sleep(Duration::from_millis(50));
+            let mut keys = String::new();
+            let mut waiting = event::poll(Duration::from_secs(1)).unwrap_or(false);
+            while waiting {
+                if let Event::Key(key) = event::read().unwrap() && let KeyCode::Char(c) = key.code { keys.push(c); }
+                waiting = event::poll(super::NOW).unwrap_or(false);
+            }
+            assert_eq!(keys, "abc");
+        });
     }
 }

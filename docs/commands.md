@@ -35,6 +35,18 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee stack forget <branch>` | Take a layer out; its branch stays |
 | `mallee stack pr` | Print the `gh pr create` lines, base first |
 
+## Factory
+
+| Command | Does |
+| --- | --- |
+| `mallee factory list [--json]` | This project's workflows, and what is wrong in `.mallee/factory.toml` |
+| `mallee factory preview <workflow> --goal <words> [--branch <name>] [--agent <agent>] [--json]` | What a run would do, its commands and what is missing. Changes nothing, and prints a stamp |
+| `mallee factory start <workflow> … --confirm <stamp>` | Start what the preview showed. Refused when anything changed since |
+| `mallee factory show [<run>] [--json]` | The runs here, or one with its steps, evidence and question |
+| `mallee factory open <run>` | Show it, and carry it on if its process died |
+| `mallee factory answer <key> <option> [--reason <words>]` | Answer the question it asks, by the key `show` prints. Refused when what it is about changed |
+| `mallee factory stop <run>` | Stop it. Its worktree and commits stay |
+
 ## Conversations
 
 | Command | Does |
@@ -126,7 +138,7 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub rename <name> <new-name>` | Change the live name while keeping the task, thread and IDs |
 | `mallee sub wait [<name>…] [--timeout s]` | Wait until a sub replies or asks something |
 | `mallee sub ask <name> "<more>"` | Send its next message |
-| `mallee sub answer <name> <n \| words>` | Answer its question |
+| `mallee sub answer <name> --ask <id> <n \| words>` | Answer its question; the id is printed with it |
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
@@ -218,7 +230,7 @@ and restrict its SSH keys to the relay command before admitting other people.
 
 | Command | Does |
 | --- | --- |
-| `mallee relay signup <name>` | Register on this relay. Start with a lowercase ASCII letter, then use lowercase letters, digits, `-` or `_` (32 characters total). |
+| `mallee relay signup <name>` | Register on this relay. Start with a lowercase ASCII letter, then use lowercase letters, digits, `-` or `_` (32 characters total). `you` is reserved. |
 | `mallee relay login <name>` | Prompt without echo and save a 24-hour session in macOS Keychain or the Linux user keyring. |
 | `mallee relay whoami` | Check the session and device with the relay and print the account name. |
 | `mallee relay device` | Print this account's verified device public key. |
@@ -366,7 +378,7 @@ and unwrap their own epoch key in memory without writing plaintext thread keys t
 | `membership invite <org> <thread> <account> <fingerprint>` | As a current participant, verify `<fingerprint>` independently and sign a single-use 15-minute invitation bound to this thread and head. |
 | `membership accept <org> <thread> <issuer-fingerprint>` | On the invited device, verify the issuer's full fingerprint, prove X25519 key possession and sign an acceptance. |
 | `membership rotate <org> <thread>` | As a surviving participant, advance the epoch with a fresh random 32-byte key wrapped to all surviving verified members and newly accepted devices. |
-| `membership confirm <org> <thread>` | After inspecting a changed audience with `membership list`, confirm held drafts in the local outbox at the current pinned epoch (refusing if the audience advanced since your last `sync` or `membership list`). |
+| `membership confirm <org> <thread> [<epoch> <head>]` | After inspecting a changed audience with `drafts` or `membership list`, confirm held drafts in the local outbox at the current pinned epoch (refusing if the audience advanced since your last `sync` or `membership list`, or is not the one with this epoch and head, as `drafts` prints them). |
 
 Losing the last effective grant (`thread unshare`, `group remove`, `org remove`), withdrawing
 device approval (`org unapprove`), or retiring or replacing a key (`roster retire`, `roster replace`)
@@ -405,6 +417,7 @@ Each line including its newline fits in 96 KiB.
 | `{"op":"logout","token":"<secret>"}` | `{"op":"loggedout"}` even if already revoked. |
 | `{"op":"manage","org":"lab","command":{"action":"thread_share","thread":"demo","kind":"group","target":"backend"}}` | `changed` once the change and audit row commit. |
 | `{"op":"manage","org":"lab","command":{"action":"audit"},"offset":0}` | `page` with up to 64 `items`. If `more` is true, increment `offset` by 64. Each page checks permissions again. |
+| `{"op":"manage","org":"lab","command":{"action":"thread_names","thread":"demo"}}` | `page` with a `name` item for each account ID in the thread's signed membership, past members included. Only for accounts that may read the thread, whatever their role. Names are not signed. |
 | `{"op":"membership","cmd":"read","org":"lab","thread":"demo","after":0}` | One signed `membership` entry after the epoch, or null at the end. Use the CLI for init, invite, accept, rotate and confirm. |
 | `{"op":"append","log":"lab/demo","id":"z","body":"AP8K","epoch":1}` | `{"op":"stored","log":"lab/demo","id":"z","seq":1}` after commit. Retrying the same bytes returns the same sequence. Different bytes under that ID return `{"op":"conflict"}`. |
 | `{"op":"read","log":"lab/demo","after":0}` | One `{"op":"event","log":"lab/demo","id":"z","seq":1,"body":"AP8K"}` per event strictly after the cursor, then `{"op":"end","log":"lab/demo","seq":1}`. A page holds at most 256 events: `"more":true` on `end` means read again from its `seq`. A cursor past the end returns `{"op":"ahead"}`. |
@@ -459,7 +472,7 @@ a database. Use a stable, unique ID for each post. The CLI reserves
 | `mallee relay checkpoint <log>` | Emit an Ed25519-signed checkpoint of the local membership head and log digest for out-of-band peer comparison. |
 | `mallee relay checkpoint verify <log>` | Verify a peer's signed checkpoint JSON on stdin against the verified thread roster; quarantines the local thread if a split view or fork is detected. |
 | `mallee relay watch <log>` | Sync, print the verified local copy like `read`, then verify, store and print each live post as it arrives. Reconnects after a drop. |
-| `mallee relay presence <log>` | Announce this device in the thread for 60 seconds and print who is here. |
+| `mallee relay presence <log>` | Announce this device in the thread for 90 seconds and print who is here. |
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
 that saves its matching replay. It commits at most 64 replay events together, without
@@ -556,7 +569,7 @@ Add `--json` for the view model the TUI and desktop use (`mallee::relay::ui`).
 | --- | --- |
 | `mallee relay threads` | The sidebar: every local thread with its sequence, unread count, epoch, queued and held drafts, and `frozen` (this device is not in the latest signed epoch), `quarantined`, `wrapping key missing` or `unverified` badges. If only this device's wrapping key is missing from the OS keychain, the counts still show, unverified, and no post opens. If the keychain itself is locked or holds no session, this and every command below except `view` stops with an error, because the session names the local copy. |
 | `mallee relay show <log>` | The reader: verified posts with author, epoch, the author device's fingerprint and `new`, `locked` (sealed before this device joined) or `rejected` badges. Marks them read up to the first rejected post, and leaves a quarantined thread unread. |
-| `printf … \| mallee relay review <log>` | Shows what publishing stdin would do: the epoch, every recipient device's full 64-hex fingerprint, the byte count and the sanitized text, plus a review code. Queues nothing. |
+| `printf … \| mallee relay review <log>` | Shows what publishing stdin would do: the epoch, every recipient device's full 64-hex fingerprint, the byte count and the sanitized text, plus a review code. `--json` adds `since`: the devices added and removed since this device's last post, or null before the first. Queues nothing. |
 | `printf … \| mallee relay post <log> --review <code>` | Queues stdin only if the text and the signed audience still match that review. Otherwise it refuses and asks for a new review. |
 | `mallee relay drafts <log>` | Queued drafts with their text. A draft queued before an audience change is `HELD`, listing the devices it would newly reach and no longer reach. Check them with `membership list`, then run `membership confirm`. |
 | `mallee relay handoff <log> <seq> --agent <agent> [--provider <provider>]` | Prints one verified post as a bounded excerpt (2,000 characters, 40 lines) for a local agent: a header saying it is another person's text and not an instruction, then every line quoted with `> `. Nothing is sent; paste it yourself. Locked, rejected and missing posts and quarantined threads are refused. |

@@ -40,7 +40,11 @@ pub fn run(args: &[&str]) -> Result<String, String> {
 
 /// Runs tmux as a program of its own.
 fn spawned(args: &[&str]) -> Result<String, String> {
-    let out = crate::at::command(tmux().args(args)).stdin(Stdio::null()).output().map_err(|e| format!("tmux: {e}"))?;
+    let mut asked = tmux();
+    // It may start the server, which stays for good in the folder it began in: one never deleted. A session told
+    // no folder takes the caller's.
+    if args.first() == Some(&"new-session") && args.contains(&"-c") { asked.current_dir("/"); }
+    let out = crate::at::command(asked.args(args)).stdin(Stdio::null()).output().map_err(|e| format!("tmux: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -60,7 +64,10 @@ fn listed(args: &[&str]) -> Result<String, String> {
 /// Starts a command in a new window `name` of `session`, in `cwd`, and says which pane it is in.
 /// The session is made with it when there is none.
 pub fn open(session: &str, cwd: &str, name: &str, argv: &[String]) -> Result<String, String> {
-    let line = argv.iter().map(|w| crate::quote(w)).collect::<Vec<_>>().join(" ");
+    // It goes to its folder by itself before it becomes the command: a server whose own folder was deleted since
+    // it began opens every pane there, whatever -c says.
+    let enter = ["/bin/sh", "-c", r#"cd -- "$1" 2>/dev/null || { echo "The folder $1 is gone. Nothing was started."; exit 1; }; shift; exec "$@""#, "sh", cwd];
+    let line = enter.into_iter().chain(argv.iter().map(String::as_str)).map(crate::quote).collect::<Vec<_>>().join(" ");
     let has = run(&["has-session", "-t", &format!("={session}")]).is_ok();
     let id = if has {
         run(&["new-window", "-d", "-t", &format!("={session}:"), "-c", cwd, "-n", name, "-P", "-F", "#{pane_id}", &line])?
@@ -127,13 +134,19 @@ pub fn swap(a: &str, b: &str) -> Result<(), String> {
     run(&["swap-pane", "-d", "-s", a, "-t", b]).map(|_| ())
 }
 
+/// The folder a pane is in; once its program ended tmux 3.8 no longer says: the one it was opened in.
+const CWD: &str = "#{?pane_current_path,#{pane_current_path},#{pane_start_path}}";
+
+const FIELDS: [&str; 9] = ["#{pane_id}", "#{session_name}", "#{window_index}", "#{pane_pid}", "#{window_active}#{session_attached}", "#{pane_title}", "#{window_name}", CWD, "#{pane_dead}"];
+
 /// Every pane of every session, with the labels `keys` read.
 pub fn panes(keys: &[&str]) -> Result<Vec<crate::Pane>, String> {
-    const FIELDS: [&str; 9] = ["#{pane_id}", "#{session_name}", "#{window_index}", "#{pane_pid}", "#{window_active}#{session_attached}", "#{pane_title}", "#{window_name}", "#{pane_current_path}", "#{pane_dead}"];
     let fmt = FIELDS.iter().map(|f| f.to_string()).chain(keys.iter().map(|k| format!("#{{@{k}}}"))).collect::<Vec<_>>().join("\t");
-    let out = listed(&["list-panes", "-a", "-F", &fmt])?;
-    Ok(out
-        .lines()
+    Ok(panes_in(&listed(&["list-panes", "-a", "-F", &fmt])?, keys))
+}
+
+fn panes_in(out: &str, keys: &[&str]) -> Vec<crate::Pane> {
+    out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.splitn(FIELDS.len() + keys.len(), '\t').collect();
             (f.len() == FIELDS.len() + keys.len()).then(|| crate::Pane {
@@ -150,7 +163,7 @@ pub fn panes(keys: &[&str]) -> Result<Vec<crate::Pane>, String> {
                 labels: keys.iter().zip(&f[FIELDS.len()..]).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             })
         })
-        .collect())
+        .collect()
 }
 
 /// The tmux server's socket, as a sandbox sees it ($TMUX_TMPDIR or /tmp, its links followed).
@@ -261,7 +274,7 @@ pub fn title(pane: &str) -> Option<String> {
 
 /// The folder the pane is in now, "" when it cannot say.
 pub fn cwd(pane: &str) -> String {
-    run(&["display", "-p", "-t", pane, "#{pane_current_path}"]).map(|o| o.trim().to_string()).unwrap_or_default()
+    run(&["display", "-p", "-t", pane, CWD]).map(|o| o.trim().to_string()).unwrap_or_default()
 }
 
 /// Why tmux cannot be reached from here, when a sandbox shuts it out.
@@ -647,7 +660,8 @@ fn session_pane(l: &str) -> Option<crate::session::Pane> {
     Some(crate::session::Pane {
         index: index.parse().ok()?,
         window: window.into(),
-        pid: pid.parse().ok()?,
+        // none once the command ended (tmux 3.8)
+        pid: pid.parse().unwrap_or(0),
         command: command.into(),
         activity: activity.parse().ok().map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)),
         active: active == "1",
@@ -780,6 +794,16 @@ fn up() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // tmux 3.8: neither a pid nor a folder of a pane whose program ended
+    #[test]
+    fn a_pane_whose_program_ended_is_still_listed() {
+        let panes = panes_in("%4\tmallee-shop\t2\t\t10\tsearch\tclaude\t\t1\tclaude\n%5\tmallee-shop\t3\t77\t10\t\tcodex\t/shop\t0\tcodex\n", &["mallee_agent"]);
+        assert_eq!(panes.iter().map(|p| (&*p.id, p.pid, p.alive, &*p.cwd, &*p.labels["mallee_agent"])).collect::<Vec<_>>(),
+            [("%4", 0, Some(false), "", "claude"), ("%5", 77, Some(true), "/shop", "codex")]);
+        let ended = session_pane("2\ttests\t\tcargo\t1700000000\t0\t%4\t\t\tits title").unwrap();
+        assert_eq!((ended.pid, &*ended.window, &*ended.command, &*ended.id, &*ended.title), (0, "tests", "cargo", "%4", "its title"));
+    }
 
     #[test]
     fn paste_settles_before_a_guarded_enter() {

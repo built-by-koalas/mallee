@@ -15,6 +15,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use crate::grid::{MARGIN, RULE};
 
 /// the review crate's: a review's files, and a file's lines
 pub use mallee_review::{File, Row, folds, pairs};
@@ -133,21 +134,21 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let read = r.files.iter().filter(|f| f.read).count();
     let open = r.findings.iter().filter(|f| f.state == "open").count();
     frame.render_widget(Paragraph::new(Line::styled(format!("  {} · {read} read · {open} open{}", files(r.files.len()), if r.path.is_empty() || w < 46 { String::new() } else { format!(" · a tour of {}", r.path.len()) }), dim())), at(2));
-    let pad = if w < 60 { 1 } else { 3 };
-    let card = w.saturating_sub(2 * pad);
+    let pad = 1;
+    let card = w.saturating_sub(pad);
     let mut y = 4;
     // what it is about: the summary written for whoever reads it, and a pull request's own words (their first lines)
     let mut about: Vec<Line> = vec![];
     for l in wrapped(&r.summary, card.saturating_sub(2)).into_iter().filter(|l| !l.is_empty()).take(4) {
-        about.push(Line::raw(format!("    {l}")));
+        about.push(Line::raw(format!("  {l}")));
     }
     if let Some(d) = &r.description {
-        about.push(Line::from(vec![Span::styled(format!("    #{} {}", d.number, d.title), Style::new().bold()), Span::styled(format!("  by {}", d.author), dim())]));
+        about.push(Line::from(vec![Span::styled(format!("  #{} {}", d.number, d.title), Style::new().bold()), Span::styled(format!("  by {}", d.author), dim())]));
         let body: String = d.body.lines().filter(|l| !l.trim_start().starts_with("<!--") && !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" ");
         for l in wrapped(&body, card.saturating_sub(2)).into_iter().take(3) {
-            about.push(Line::styled(format!("    {l}"), dim()));
+            about.push(Line::styled(format!("  {l}"), dim()));
         }
-        about.push(Line::styled("    P reads its GitHub threads in", dim()));
+        about.push(Line::styled("  P reads its GitHub threads in", dim()));
     }
     for l in about.into_iter().take(area.height.saturating_sub(11) as usize) {
         frame.render_widget(Paragraph::new(l), at(y));
@@ -161,7 +162,7 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let page = area.height.saturating_sub(y + 2) as usize;
     let rows = crate::right::review_rows(r.home_lines(), r.home_at, card, focused);
     if rows.is_empty() {
-        frame.render_widget(Paragraph::new(Line::styled("    nothing in this review yet", dim())), at(y));
+        frame.render_widget(Paragraph::new(Line::styled("  nothing in this review yet", dim())), at(y));
     }
     let start = crate::right::review_page(&rows, r.home_at, page);
     for (i, line) in rows.into_iter().skip(start).take(page) {
@@ -196,7 +197,7 @@ fn draw_checklist(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let hold = r.checks.iter().filter(|c| c.mark == '✓').count();
     let head = Style::new().bg(Color::Indexed(236));
     frame.render_widget(Paragraph::new(Line::from(vec![
-        Span::styled(format!(" {} ", r.label), head.bold()),
+        Span::styled(format!("  {} ", r.label), head.bold()),
         Span::styled(format!(" {} asked · {hold} hold · {} to look at", r.checks.len(), r.checks.len() - hold), head),
         Span::styled(" ".repeat(w), head),
     ])), at(0));
@@ -728,17 +729,23 @@ fn avatar() -> Option<image::RgbaImage> {
     Some(img)
 }
 
-/// Icons ship with the binary, including on clean installations.
+/// Icons ship with the binary, including on clean installations. Each gets a clear edge, a pixel or two on
+/// screen: a tile drawn to its cells' very ends touches the state mark beside it and the logo under it.
 fn logo(agent: &str) -> Option<image::RgbaImage> {
-    image::load_from_memory(mallee::icons::of(agent).png?).ok().map(|i| i.to_rgba8())
+    let icon = image::load_from_memory(mallee::icons::of(agent).png?).ok()?.to_rgba8();
+    let edge = icon.width() / 10;
+    let mut img = image::RgbaImage::new(icon.width() + 2 * edge, icon.height() + 2 * edge);
+    image::imageops::replace(&mut img, &icon, edge.into(), edge.into());
+    Some(img)
 }
 
 #[test]
 fn all_agent_icons_ship_with_the_terminal() {
     for name in crate::mux::AGENTS {
         let img = logo(name).unwrap();
-        assert_eq!(img.dimensions(), (64, 64));
+        assert_eq!(img.dimensions(), (76, 76));
         assert!(img.pixels().any(|pixel| pixel[3] != 0));
+        assert!(img.enumerate_pixels().all(|(x, y, pixel)| (6..70).contains(&x) && (6..70).contains(&y) || pixel[3] == 0), "{name} touches what is beside it");
     }
 }
 
@@ -2878,16 +2885,16 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let picture = r.slug == "picture";
     let head = if picture {
         // a picture an agent showed: what it is of
-        Line::from(vec![Span::styled(" ◇ ", Style::new().fg(Color::Yellow)), Span::styled(r.label.clone(), Style::new().bold()), Span::styled("   drawn by the agent", dim())])
+        Line::from(vec![Span::styled("  ◇ ", Style::new().fg(Color::Yellow)), Span::styled(r.label.clone(), Style::new().bold()), Span::styled("   drawn by the agent", dim())])
     } else if r.browse {
         Line::from(vec![
-            Span::styled(" files", Style::new().bold()),
+            Span::styled("  files", Style::new().bold()),
             Span::styled(format!("   {} in {}", r.files.len(), r.root.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())), dim()),
         ])
     } else {
         // a breadcrumb: the review, then the part of the tour it is on; the file heads the code
         let part = r.stop.and_then(|k| r.path.get(k)).map(|s| s.part.clone()).filter(|p| !p.is_empty());
-        let mut l = vec![Span::styled(format!(" {}", r.label), Style::new().bold()), Span::styled(" ⌄", dim())];
+        let mut l = vec![Span::styled(format!("  {}", r.label), Style::new().bold()), Span::styled(" ⌄", dim())];
         if let Some(p) = part {
             l.extend([Span::styled("  ›  ", Style::new().fg(Color::Indexed(240))), Span::raw(p)]);
         }
@@ -2895,24 +2902,26 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         l.push(Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow)));
         Line::from(l)
     };
-    hits.push((Rect { x: 0, y: 0, width: (r.label.chars().count() + 3) as u16, height: 1 }, Hit::Picker));
+    hits.push((Rect { x: 0, y: 0, width: Span::raw(&r.label).width() as u16 + 4, height: 1 }, Hit::Picker));
     put(frame, 0, 0, reviews, head);
     // how far through: a bar of the files read, then the count, and what is open (yellow while any is)
     let counts = if picture {
-        Line::styled("esc back ", dim())
+        Line::styled("esc back", dim())
     } else if r.browse {
-        Line::styled("v choose · c attach · E edit · / find a file · esc ", dim())
+        Line::styled("v choose · c attach · E edit · / find a file · esc", dim())
     } else {
         let walk = r.stop.filter(|k| *k < r.path.len()).map_or(String::new(), |k| format!("stop {} of {}   ", k + 1, r.path.len()));
         Line::from(vec![
             Span::styled(walk, dim()),
             Span::styled(format!("{read} of {} read", r.files.len()), dim()),
-            Span::styled(format!("   {open} open "), if open > 0 { Style::new().fg(Color::Yellow) } else { dim() }),
+            Span::styled(format!("   {open} open"), if open > 0 { Style::new().fg(Color::Yellow) } else { dim() }),
         ])
     };
     let cw = counts.width() as u16;
-    if reviews > cw + 30 {
-        put(frame, reviews - cw, 0, cw, counts);
+    // where the head and its rule end: a column short of the files' rule
+    let inner = reviews - u16::from(tw > 0);
+    if inner > cw + 30 {
+        put(frame, inner - cw, 0, cw, counts);
     }
     // under it, a thin line of how far through: the stops passed while walking, else the files read
     let bar = u16::from(!picture && !r.browse);
@@ -2921,10 +2930,12 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             Some(k) => (k + 1, r.path.len()),
             None => (read, r.files.len().max(1)),
         };
-        let span = reviews as usize - 2;
+        let span = inner.saturating_sub(MARGIN) as usize;
         let lit = span * k / of.max(1);
-        put(frame, 1, 1, reviews - 1, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(span - lit), Style::new().fg(Color::Indexed(239)))]));
+        put(frame, MARGIN, RULE, span as u16, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(span - lit), Style::new().fg(Color::Indexed(239)))]));
     }
+    // a file's own view has a blank row there
+    let under = 1 + u16::from(!picture);
     // under it: the tree's filter while there is one, or the walk's stop and why it is one
     let walking = r.stop.filter(|k| *k < r.path.len());
     let filtering = r.filtering || !r.filter.is_empty();
@@ -2934,13 +2945,13 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     };
     if filtering {
         let cursor = if r.filtering { "▍" } else { "" };
-        put(frame, 1, 1 + bar, reviews.saturating_sub(1), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
+        put(frame, MARGIN, under, reviews.saturating_sub(MARGIN), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
     }
     for (i, l) in tour.iter().enumerate() {
-        frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: 1 + bar + i as u16, width: reviews, height: 1 });
+        frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: under + i as u16, width: reviews, height: 1 });
     }
     // the file in hand heads the stream and stays there as it scrolls, as Zed's multibuffer does
-    let head_y = 1 + bar + if filtering { 1 } else { tour.len() as u16 };
+    let head_y = under + if filtering { 1 } else { tour.len() as u16 };
     if let Some(f) = r.files.get(r.file) {
         let head = if picture {
             Line::default()
@@ -3011,7 +3022,10 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 let kind = if f.state == "detached" { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
                 let mut head = vec![bar(c)];
                 head.extend(from_to(f));
-                head.extend([Span::raw("   "), Span::styled(kind.to_string(), Style::new().fg(c).bold()), Span::styled(format!("{sev} · {} · {id}", f.state), dim())]);
+                head.extend([Span::raw("   "), Span::styled(kind.to_string(), Style::new().fg(c).bold())]);
+                let more = format!("{sev} · {} · {id}", f.state);
+                let used: usize = head.iter().map(Span::width).sum();
+                head.push(Span::styled(crate::view::parts(&more, dw.saturating_sub(used)).to_owned(), dim()));
                 push(&mut drawn, Some(k), true, Line::from(head), Some(SHADE));
                 let mut said = vec![(f.by.clone(), f.first.clone())];
                 said.extend(f.replies.iter().cloned());
@@ -3216,12 +3230,13 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             ])
         };
         put(frame, tx + 1, 0, tw - 1, head);
+        let list_y = RULE + 1; // one blank row under it, whatever the tour beside it takes
         if r.issues {
             let list = r.issue_list();
             let tb = h.saturating_sub(3) as usize;
             let top = r.issue_at.saturating_sub(tb / 4).min(list.len().saturating_sub(tb / 2));
             let inner = tw.saturating_sub(2) as usize;
-            let mut y = top_y;
+            let mut y = list_y;
             if list.is_empty() {
                 put(frame, tx + 1, y, tw - 1, Line::styled("no issues", dim()));
             }
@@ -3236,7 +3251,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     }
                     let n = list.iter().filter(|g| g.tray_at() == tray).count();
                     let name = ["waiting for you", "going out", "just you", "done"][tray];
-                    if y > top_y {
+                    if y > list_y {
                         y += 1;
                     }
                     put(frame, tx + 1, y, tw - 1, Line::from(vec![Span::styled(name, Style::new().bold()), Span::styled(format!("  {n}"), Style::new().fg(if tray == 0 { Color::Yellow } else { Color::DarkGray }))]));
@@ -3281,19 +3296,20 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         let ttop = held.saturating_sub(tb / 2).min(rows.len().saturating_sub(tb));
         let inner = tw.saturating_sub(1) as usize;
         for (k, e) in rows.iter().enumerate().skip(ttop).take(tb) {
-            let y = top_y + (k - ttop) as u16;
-            let indent = "  ".repeat(e.depth);
+            let y = list_y + (k - ttop) as u16;
+            // from the title's column on, as the right sidebar's files
+            let indent = format!(" {}", "  ".repeat(e.depth));
             let mut line = match e.file {
                 None => Line::from(vec![Span::raw(indent), Span::styled(if r.folded.contains(&e.path) { "▸ " } else { "▾ " }, dim()), Span::styled(cut(&e.name, inner.saturating_sub(3 + 2 * e.depth)), dim())]),
-                Some(_) if r.browse => Line::from(vec![Span::raw(format!("{indent}  ")), Span::raw(cut(&e.name, inner.saturating_sub(2 + 2 * e.depth)))]),
+                Some(_) if r.browse => Line::from(vec![Span::raw(indent), Span::raw(cut(&e.name, inner.saturating_sub(1 + 2 * e.depth)))]),
                 Some(i) => {
                     let f = &r.files[i];
                     let status = Style::new().fg(match f.status.as_str() { "A" => Color::Green, "D" => Color::Red, _ => Color::Yellow });
                     let right = format!("+{} −{} {}", f.added, f.removed, f.status);
-                    let name_w = inner.saturating_sub(right.chars().count() + 3 + 2 * e.depth);
+                    let name_w = inner.saturating_sub(right.chars().count() + 2 + 2 * e.depth);
                     let name = cut_left(&e.name, name_w);
-                    let gap = inner.saturating_sub(2 + 2 * e.depth + name.chars().count() + right.chars().count());
-                    let mut spans = vec![Span::raw(format!("{indent}  ")), Span::styled(name, if f.read { dim() } else { Style::new() })];
+                    let gap = inner.saturating_sub(1 + 2 * e.depth + name.chars().count() + right.chars().count());
+                    let mut spans = vec![Span::raw(indent), Span::styled(name, if f.read { dim() } else { Style::new() })];
                     if f.threads > 0 {
                         spans.push(Span::styled(" ●", Style::new().fg(Color::Yellow)));
                     }
@@ -3392,7 +3408,7 @@ mod tests {
     #[test]
     fn mallee_badge_has_a_transparent_ground_and_leaves_on_stems() {
         let img = logo("mallee").unwrap();
-        assert_eq!(img.dimensions(), (64, 64));
+        assert_eq!(img.dimensions(), (76, 76));
         assert_eq!(img.get_pixel(0, 0)[3], 0);
         assert!(img.rows().take(25).flatten().any(|p| p[3] > 0 && p[1] > p[0]));
         assert!(img.rows().skip(48).flatten().any(|p| p[3] > 0 && p[0] > p[1]));
