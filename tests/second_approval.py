@@ -10,7 +10,8 @@ FAKE = r'''
 import os, signal, subprocess, sys, tty
 mode, log = sys.argv[1], open(sys.argv[2], "ab", buffering=0)
 tty.setcbreak(0)
-asked = iter(["ls build", "rm -rf build/" + "x" * 70, "touch last"])
+rule = "\n  " + "─" * 20 + "\n  echo done"
+asked = iter(["ls build" + rule, "rm -rf build" + rule] if mode == "rule" else ["ls build", "rm -rf build/" + "x" * 70, "touch last"])
 now = next(asked)
 def draw(*_):
     head = "" if mode == "cut" else "  Would you like to run the following command?\n\n"
@@ -75,6 +76,13 @@ def exercise(root):
         code, said = sub("answer", "cut", "--ask", shown, "1")
         assert code and "whole command" in said and log.read_bytes() == b"", said
         print("PASS  a command that can't be read whole gets no key")
+        _, log = codex("rule", "rule")
+        shown, _ = seen("rule")
+        code, said = sub("answer", "rule", "--ask", shown, "1")
+        time.sleep(.5)
+        assert code == 0 and log.read_bytes() == b"1", (said, log.read_bytes())
+        assert seen("rule")[0] != shown
+        print("PASS  a rule in the command hides nothing above it: the second gets no Enter and has an id of its own")
     finally:
         subprocess.run(["tmux", "-S", str(sock), "kill-server"], env=env, capture_output=True)
 

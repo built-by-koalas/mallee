@@ -71,6 +71,7 @@ pub fn same(a: &Asks, b: &Asks) -> bool {
 
 /// Whether two texts off a screen are one, a line broken elsewhere in another width: at a space or inside a word.
 /// Any other space counts: `rm -rf / tmp` is not `rm -rf /tmp`.
+// ponytail: a screen shows no difference between a line that was wrapped and one the command broke itself
 fn rewrapped(a: &str, b: &str) -> bool {
     let whole = |s: &str| s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     let (a, b) = (whole(a), whole(b));
@@ -210,18 +211,6 @@ pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     identity(pane, agent, a)
 }
 
-/// An approval whose command is not all on the screen: its heading has scrolled off, or the agent cut it short.
-// ponytail: a command with a … of its own counts as cut; it is answered in Terminal
-fn unread(a: &Asks) -> bool {
-    if a.drawn.is_empty() {
-        return a.numbered && (a.text.ends_with("Do you want to proceed?")
-            || a.options.iter().any(|o| ["Yes, proceed", "Yes, run command", "No, and tell Codex"].iter().any(|w| o.starts_with(w))));
-    }
-    let command = ["Would you like to run ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
-        || a.drawn.contains("Permission required");
-    command && a.drawn.contains('…')
-}
-
 /// The person can still answer an ambiguous tab locally, where the screen is in front of them.
 fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     let nonce = appearance(pane, a)?;
@@ -234,13 +223,21 @@ pub(crate) fn squeezed(s: &str) -> String { s.split_whitespace().collect() }
 /// What a caller that answers later passes back, to say which question it saw.
 pub(crate) fn shown_id(pane: &str, agent: &str, a: &Asks, request: Option<&str>) -> String {
     let nonce = request.map(String::from).or_else(|| permission(pane)).unwrap_or_default();
-    prompt_id(a, agent, &nonce)[..8].into()
+    exact_id(&prompt_id(a, agent, &format!("{pane} {nonce}")), a)[..8].into()
+}
+
+/// The id of a question for a caller that has only the id to go by: a space in the command counts.
+// A box wrapped at another space gets a new one: that answer is refused, and the question told again.
+pub(crate) fn exact_id(prompt: &str, a: &Asks) -> String {
+    use sha2::{Digest, Sha256};
+    let lines = |s: &str| s.lines().map(str::trim).collect::<String>();
+    crate::hex(&Sha256::digest(json!([prompt, lines(&a.text), lines(&a.drawn)]).to_string()))
 }
 
 fn prompt_id(a: &Asks, agent: &str, nonce: &str) -> String {
     use sha2::{Digest, Sha256};
     // a box drawn at another width is the same question
-    // ponytail: with only this id (the Inbox of another machine) two commands that differ in a space are one
+    // two commands that differ in a space share it: whoever has only an id gets exact_id
     let (text, drawn) = (squeezed(&a.text), squeezed(&a.drawn));
     let options: Vec<_> = (0..a.options.len().max(a.notes.len())).map(|i| squeezed(&offered(a, i))).collect();
     let prompt = json!([nonce, agent, text, drawn, options, a.numbered, a.keys, a.own, a.across,
@@ -269,7 +266,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
-    if unread(expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
+    if mallee_driver::asks::unread(expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
@@ -427,9 +424,13 @@ fn an_approval_is_for_the_command_its_box_draws() {
     let wrapped = on_screen("codex", &screen("ls\n    build").replace("again for", "again\n     for")).unwrap();
     assert!(id(&a) == id(&wrapped) && same_content(&a, &wrapped) && same_content(&wrapped, &a));
     for (one, other) in [("rm -rf /tmp/a", "rm -rf / tmp/a"), ("cat a |\n  sh", "cat a\n  sh")] { assert!(!same_content(&codex(one), &codex(other)), "{one}"); }
+    // with only the id, a space counts too, and so does whose question it is
+    let shown = |pane: &str, command: &str| shown_id(pane, "codex", &codex(command), Some("one hook"));
+    assert_eq!(shown("%1", "rm -rf /tmp"), shown("%1", "rm -rf /t\nmp"), "broken inside a word");
+    assert!(shown("%1", "rm -rf /tmp") != shown("%1", "rm -rf / tmp") && shown("%1", "ls") != shown("%2", "ls"));
     assert!(a.text.ends_with("\n$ ls build"), "told with the question: {}", a.text);
     let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
-    assert!(unread(&cut) && unread(&codex("cargo test …")) && !unread(&a));
+    assert!(mallee_driver::asks::unread(&cut) && mallee_driver::asks::unread(&codex("cargo test …")) && !mallee_driver::asks::unread(&a));
 }
 
 #[test]
