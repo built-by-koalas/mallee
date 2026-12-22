@@ -216,6 +216,33 @@ fn a_thread_whose_agent_dies_in_view_says_so_and_can_be_written_to() {
     assert!(l.cx.debug_bounds("agent-stopped").is_none());
 }
 
+// The same for an agent whose conversation is kept nowhere: only its pane says whose the page is.
+#[test]
+fn an_ended_pane_with_no_conversation_is_still_its_threads() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (view, cx) = app.add_window_view(|_, cx| ThreadView::new(mallee::readers::Conversation::default(), cx));
+    let pane = |id: &str, cwd: &str, alive: bool| {
+        Pane { id: id.into(), agent: "pi".into(), cwd: cwd.into(), pid: 7, alive: Some(alive), ..Default::default() }
+    };
+    let thread = |p: Pane| crate::Thread {
+        head: ConversationHead { pane: p.id.clone(), agent: p.agent.clone(), ..Default::default() },
+        pane: Some(Arc::new(p)),
+        state: State::Failed,
+        project: Some(0),
+        remote: None,
+        subs: vec![],
+        day: crate::catalog::Day::Today,
+        started: 0,
+    };
+    view.update(cx, |v, cx| {
+        v.bind(&thread(pane("%1", "/repo", true)), cx);
+        // tmux says no folder for it any more, and the newest none of its pid.
+        assert!(v.belongs_to(&thread(Pane { pid: 0, ..pane("%1", "", false) })));
+        assert!(!v.belongs_to(&thread(pane("%2", "", false))));
+    });
+}
+
 // 9. The dead pane and the one that took the conversation up are one thread.
 #[test]
 fn a_conversation_taken_up_again_is_listed_once_with_its_living_agent() {

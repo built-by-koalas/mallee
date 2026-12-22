@@ -36,6 +36,7 @@ def draw(s): os.write(1, ("\033[2J\033[H" + s).encode())
 until, waiting, held = None, [], b""
 def start(text):
     global until
+    tag("state", "busy")  # as its hook does, before the turn is anywhere to be seen
     with (home / "told").open("a") as f: f.write(json.dumps(text) + "\n")
     keep("user", text)
     if "plan" in text:
@@ -43,7 +44,7 @@ def start(text):
         plan.parent.mkdir(exist_ok=True)
         plan.write_text("# Save plan\n\n- Keep the lock brief\n- Rename last\n")
         keep("assistant", [{"type": "tool_use", "id": "call_plan", "name": "Write", "input": {"file_path": str(plan), "content": "# Plan"}}])
-    tag("state", "busy"); draw("✻ Working… (esc to interrupt)\r\n\r\n❯ ")
+    draw("✻ Working… (esc to interrupt)\r\n\r\n❯ ")
     until = float("inf") if "long" in text else time.time() + .3
 def rest(said):
     global until
@@ -63,8 +64,10 @@ while True:
     if not b: break
     if b == b"\x03": b, held = b"\x1b", b""
     held += b
-    if held.endswith(b"\r") and (b"\x1b[200~" not in held or b"\x1b[201~" in held):
-        text = re.sub(rb"\x1b\[20[01]~", b"", held).decode().replace("\r", "\n").strip().lstrip("\x15\x1b"); held = b""
+    # Each message by itself, however many came in one read: a paste may have line ends of its own.
+    while m := re.match(rb"((?:\x1b\[200~.*?\x1b\[201~|\x1b(?!\[200~)|[^\r\x1b])*)\r", held, re.S):
+        held = held[m.end():]
+        text = re.sub(rb"\x1b\[20[01]~", b"", m[1]).decode().replace("\r", "\n").strip().lstrip("\x15\x1b")
         if text: (waiting.append if until else start)(text)
 ''')
     agent.chmod(0o700)
