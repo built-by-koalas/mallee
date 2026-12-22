@@ -110,12 +110,14 @@ done
     until("say hi\nsay hi\nsay hi\n");
     // one that asks first has its task once that is answered, by whoever, and not before
     std::fs::write(lab.join("asks"), "").unwrap();
-    let task = r#"say "hi" to $HOME \n; it's ~ #{pane_id}"#;
+    // (pictures that are on this machine, which any other message would carry beside its words)
+    for picture in ["a.png", "b.png"] { std::fs::write(dir.join(picture), "").unwrap(); }
+    let task = &format!(r#"say "hi" to $HOME \n; it's ~ #{{pane_id}}. Compare {0}/a.png with {0}/b.png"#, dir.display());
     mallee(&["sub", "start", "claude", "--name", "asked", "--worktree", "asked", "--on", "lab", task]);
     let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").arg("-S").arg(dir.join("mux")).args(args).output().unwrap().stdout).unwrap();
     let pane = tmux(&["list-panes", "-a", "-f", "#{==:#{@mallee_name},asked}", "-F", "#{pane_id}"]).trim().to_owned();
     let kept = || tmux(&["display", "-p", "-t", &pane, "#{@mallee_pending}"]).trim_end().to_owned();
-    assert_eq!((kept().as_str(), told().matches("hi").count()), (task, 3));
+    assert_eq!((kept().as_str(), told().matches("hi").count()), (task.as_str(), 3));
     tmux(&["send-keys", "-t", &pane, "1", "Enter"]);
     until("picked 1\n");
     let wait = || Command::new(env!("CARGO_BIN_EXE_mallee")).args(["sub", "wait", "asked", "--timeout", "6"]).current_dir(&linked)
@@ -125,7 +127,7 @@ done
     wait();
     until(&format!("{task}\n"));
     wait();
-    assert_eq!((kept().as_str(), told().matches(task).count()), ("", 1));
+    assert_eq!((kept().as_str(), told().matches(task.as_str()).count()), ("", 1));
     let argv = std::fs::read_to_string(lab.join("argv")).unwrap();
     assert!(argv.lines().count() == 4 && !argv.contains("hi"), "{argv}");
     // (asked's worktree is there and not here, as the others' are)

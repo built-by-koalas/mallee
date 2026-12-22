@@ -548,14 +548,16 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 }
 
 /// Says words to a sub as its next turn, and when.
-pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
+pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> { tell_by(p, words, mux::say_to) }
+
+fn tell_by(p: &mux::Pane, words: &str, say: fn(&mux::Pane, &str) -> Result<(), String>) -> Result<(), String> {
     p.current(&mux::all_panes())?;
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
             crate::headless::say(std::path::Path::new(s), words)?;
         }
-        _ => mux::say_to(p, words)?,
+        _ => say(p, words)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
@@ -588,7 +590,7 @@ fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
         Err(format!("{} isn't at its prompt yet. Nothing was sent.", p.agent))
     } else {
         mux::tag(&p.id, "giving", &began);
-        if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) } else { tell(p, task).and_then(|()| left_its_box(p, task)) }
+        if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) } else { tell_by(p, task, mux::say_task).and_then(|()| left_its_box(p, task)) }
     };
     let unsure = told.as_ref().is_err_and(|e| maybe_sent(e));
     // followed as one that was told, for it may be at work on it

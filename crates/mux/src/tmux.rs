@@ -239,10 +239,19 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
 /// editor has to have.
 pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
     let (images, text) = images(text);
+    say_parts(pane, agent, &images, &text, check)
+}
+
+/// `say_checked`, word for word: a picture it names stays a path among the words.
+pub fn say_whole(pane: &str, agent: &str, text: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
+    say_parts(pane, agent, &[], text, check)
+}
+
+fn say_parts(pane: &str, agent: &str, images: &[String], text: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
     let mut pasted = false;
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
     check(None)?;
-    for path in &images {
+    for path in images {
         paste(pane, path)?;
         pasted = true;
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -251,16 +260,16 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn(Option<&s
     let bracketed = matches!(agent, "claude" | "codex");
     if !text.is_empty() {
         if bracketed || text.contains('\n') || text.ends_with(';') || text.len() > 4096 {
-            paste(pane, &text)?;
+            paste(pane, text)?;
         } else {
-            press(pane, &text)?;
+            press(pane, text)?;
         }
         pasted = true;
     }
     // Both Claude and Codex can treat an immediate Enter as part of the paste.
     if pasted {
         std::thread::sleep(std::time::Duration::from_millis(if bracketed { 400 } else { 80 }));
-        check(Some(&text).filter(|t| !t.is_empty()).map(|t| t.as_str())).map_err(partial)?;
+        check(Some(text).filter(|t| !t.is_empty())).map_err(partial)?;
     }
     keys(pane, &["Enter"]).map_err(partial)
 }
