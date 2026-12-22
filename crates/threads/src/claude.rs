@@ -52,7 +52,15 @@ pub fn open_calls(session: &str) -> Option<Vec<Call>> {
         if size > 64 << 20 { return None; }
         let calls = match was.get(&file) {
             Some((l, t, calls)) if (*l, *t) == (len, at) => calls.clone(),
-            _ => unanswered(&std::fs::read(&file).ok()?)?,
+            _ => {
+                let mut said = std::fs::read(&file).ok()?;
+                // (its last line is just being written)
+                if said.last().is_some_and(|b| *b != b'\n') {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    said = std::fs::read(&file).ok()?;
+                }
+                unanswered(&said)?
+            }
         };
         all.extend(calls.iter().cloned());
         now.insert(file, (len, at, calls));

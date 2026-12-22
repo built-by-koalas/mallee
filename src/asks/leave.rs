@@ -287,7 +287,8 @@ fn only<'a>(screen: &str, named: &str, calls: impl Iterator<Item = (&'a str, &'a
             "Read" => continue,
             "Edit" if given(&["file_path", "old_string", "new_string", "replace_all"]) => {
                 let (old, new, all) = (text("old_string")?, text("new_string")?, match &input["replace_all"] { serde_json::Value::Null => false, all => all.as_bool()? });
-                (there.as_deref().is_some_and(|was| edited(was, old, new, all).is_some_and(|e| e.shows(&rows))), json!({"old": old, "new": new, "all": all}))
+                // (claude can find words that aren't found here: then this may be the one that asks)
+                (edited(there.as_deref()?, old, new, all)?.shows(&rows), json!({"old": old, "new": new, "all": all}))
             }
             "Write" if given(&["file_path", "content"]) => {
                 let new = text("content")?;
@@ -345,7 +346,7 @@ fn lines(text: &str, touched: bool) -> Vec<(String, bool)> { text.lines().map(|l
 
 struct Edited { was: Vec<(String, bool)>, is: Vec<(String, bool)> }
 
-/// The file before and after it. None where claude itself would refuse the edit.
+/// The file before and after it. None where it can't be worked out here.
 fn edited(was: &str, old: &str, new: &str, all: bool) -> Option<Edited> {
     let places = if old.is_empty() { 0 } else { was.matches(old).count() };
     if places == 0 || places > 1 && !all { return None; }
@@ -438,6 +439,10 @@ mod tests {
         for bad in [" 43  line 42\n 44  line 43", " 41 +\n 43  line 42", " 40 +row 40\n 42 +row 42", " 42 +row 41\n 40 +row 40",
             " 40 +row 4…", "row 40\n 41 +row 41", " 42 +row 41\n 43  line 44x", " 40 -line 42", " 9 +row 9", ""] {
             assert_eq!(told(bad, &[("Edit", &first)]), None, "{bad}");
+        }
+        // nor beside one that can't be worked out: claude may find its words in another way
+        for asks in [edit("line “40”", "row 40"), edit("line 1", "row 1")] {
+            for calls in [[("Edit", &first), ("Edit", &asks)], [("Edit", &asks), ("Edit", &first)]] { assert_eq!(told(body, &calls), None); }
         }
         // a line that wraps, at a space or in a word
         assert!(told(" 40 +row 40\n 41 +\n 42 +ro\n    w 41", &[("Edit", &first)]).is_some());
