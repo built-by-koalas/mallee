@@ -431,6 +431,7 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     let live = p.current(&panes)?;
     if observe(live).0 != State::Working { return Err("The turn has ended".into()); }
     if !live.stream.is_empty() { return interrupt(live); }
+    mux::reach(&live.id)?;
     mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
 }
 
