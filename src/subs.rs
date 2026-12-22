@@ -250,7 +250,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
     let form = crate::Question { pick: Some(pick - 1), ..Default::default() };
-    form.air.set(match asked.options.len() { 0 => 0, 1..=5 => 2, _ => 1 });
+    form.air.set(asked.options.len().min(1) as u8);
     let lay = || view::question_body(&form, &asked, None, inner as u16, crate::tui::Notes::All, usize::MAX);
     let mut body = lay();
     // the text cut, never the question it is known by; once opened it stays so
@@ -278,11 +278,17 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
             // anything but a no to a text cut here is said in its own thread, which knows what of it was shown
             else if let Some(q) = quick.filter(|_| !stale && !own && (fits || !sub::grants(&asked, pick as u64))) {
                 // no enter's mark: enter is the message box's
-                let whole = format!(" Send to {}{host} ", s.name);
+                let whole = format!(" Send {pick} to {}{host} ", s.name);
                 // where it goes gives way before whom it goes to
-                (if Span::raw(&whole).width() > inner { format!(" Send to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
+                (if Span::raw(&whole).width() > inner { format!(" Send {pick} to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
             } else { (opens_label(&s.name), Some(format!("tab|{}", p.id))) };
         rows.push((button(&label, inner), key));
+        // the message box has the keys while the agent works: how the card gets them is said here, with hints off as well
+        if quick.is_some() && !app.sending_choice.contains(&p.id) {
+            let refused = [crate::CHOOSE_FIRST, crate::CHOOSE].into_iter().find(|w| app.session.note == *w);
+            let how = if app.sub_card.as_deref() == Some(p.id.as_str()) { "↑↓ or number · Enter sends · Esc back" } else if app.session.state.asks.is_some() { "Click to answer" } else { "Tab or click to answer" };
+            rows.push((view::one_row(vec![Span::styled(refused.unwrap_or(how), if refused.is_some() { Style::new().fg(Color::Yellow) } else { view::grey() })], inner), None));
+        }
     }
     rows.insert(0, (Line::default(), None));
     rows.push((Line::default(), None));
@@ -539,6 +545,47 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_subs_card_takes_keys_after_tab_and_sends_only_what_was_chosen_in_it() {
+        crate::plan_comments::alone("subs::tests::a_subs_card_takes_keys_after_tab_and_sends_only_what_was_chosen_in_it", || {
+            use ratatui::crossterm::event::KeyCode;
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), ..crate::plan_comments::runs("npm test") }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            app.sidebar.panes = vec![pane];
+            let tab = tab.unwrap();
+            let draw = |app: &mut App, id: &str| {
+                app.session.tabs = vec![sub::Tab { question: Some(question(id)), ..tab.clone() }];
+                (app.cols, app.reading) = (80, 74);
+                app.layout_thread();
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 60)).unwrap();
+                t.draw(|f| view::draw(app, f)).unwrap();
+                t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+            };
+            assert!(draw(&mut app, "one").contains("Tab or click to answer"));
+            // a number is the message box's till the card has the keys
+            app.key(KeyCode::Char('2').into());
+            assert!(app.input.text == "2" && app.sub_answer.is_empty());
+            app.input.clear();
+            app.key(KeyCode::Tab.into());
+            assert!(draw(&mut app, "one").contains("Enter sends"));
+            // the sub's own mark is no choice of yours
+            app.key(KeyCode::Enter.into());
+            assert!(app.sending_choice.is_empty() && draw(&mut app, "one").contains(crate::CHOOSE));
+            app.key(KeyCode::Char('2').into());
+            assert_eq!(app.sub_answer.get("%docs"), Some(&(question("one").key(), 2)));
+            assert!(draw(&mut app, "one").contains("Send 2 to docs"));
+            // another question in its place: enter sends nothing
+            assert!(draw(&mut app, "two").contains(CHANGED));
+            app.key(KeyCode::Enter.into());
+            assert!(app.sending_choice.is_empty());
+            // letters are the message box's again, and enter after them no answer
+            app.key(KeyCode::Char('n').into());
+            assert!(app.sub_card.is_none() && app.input.text == "n");
+        });
+    }
+
     /// agy draws its box again and again, on a tmux that counts that, and nobody knows which call it is about.
     #[test]
     fn a_choice_for_an_agy_that_draws_on_stands_and_answers_one_question() {
@@ -714,8 +761,8 @@ while True:
                 (rows, key.split('|').next().unwrap_or_default().to_owned())
             };
             let long = (1..=40).map(|n| format!("rm -rf build/part-{n:02}")).collect::<Vec<_>>().join("\n");
-            for (command, n, h, says, does) in [("rm -rf ~", 1, 60, "Send to docs", "send"), ("rm -rf ~", 1, 16, "Open docs to answer", "tab"),
-                ("rm -rf ~", 2, 16, "Send to docs", "send"), (&long, 1, 24, "Open docs to answer", "tab"), (&long, 1, 60, "Open docs to answer", "tab"), (&long, 2, 24, "Send to docs", "send")] {
+            for (command, n, h, says, does) in [("rm -rf ~", 1, 60, "Send 1 to docs", "send"), ("rm -rf ~", 1, 16, "Open docs to answer", "tab"),
+                ("rm -rf ~", 2, 16, "Send 2 to docs", "send"), (&long, 1, 24, "Open docs to answer", "tab"), (&long, 1, 60, "Open docs to answer", "tab"), (&long, 2, 24, "Send 2 to docs", "send")] {
                 let (rows, key) = under(|_| (), command, n, h);
                 assert!(rows.contains(says) && key == does, "{n} at {h}: {key} {rows}");
             }
@@ -768,7 +815,7 @@ while True:
             assert!(out.iter().filter(|l| text(l).trim_end().ends_with(['›', '⌄'])).count() >= 2);
             for name in ["docs", "tests"] {
                 let row = |start: String, end: &str| folds.iter().find(|(_, k)| k.starts_with(&start) && k.ends_with(end)).map(|(r, _)| text(&out[*r])).unwrap_or_default();
-                assert!(row(format!("send|%{name}|"), "|1").contains(&format!("Send to {name}")), "{folds:?}");
+                assert!(row(format!("send|%{name}|"), "|1").contains(&format!("Send 1 to {name}")), "{folds:?}");
                 assert!(row(format!("pick|%{name}|"), "|2").contains(&format!("{name} no")), "{folds:?}");
             }
         });

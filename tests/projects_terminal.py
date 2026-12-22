@@ -3252,17 +3252,24 @@ while True:
     ask("Keep the log append-only?", "Yes, append-only", "Allow checkpoints")
     docs = sub(main, "docs", "agy", "asks", sys.executable, str(asker), str(root))
     t.expect("Yes, append-only")
-    assert "⏎ Send to docs" not in t.expect("Send to docs")
+    t.expect("Tab or click to answer")
+    assert "⏎ Send" not in t.expect("Send 1 to docs")
     # clicked just as it asks something else: that is not answered, and its card says so
     ask("Delete the old log?", "Yes, delete it", "Keep it")
-    t.click("Send to docs")
+    t.click("Send 1 to docs")
     t.expect("The question changed. Nothing was sent.")
     t.expect("Yes, delete it")
     time.sleep(.5)
     assert not (root / "sent").exists(), (root / "sent").read_bytes()
+    # its keys: Tab gives them to the card, Esc back; a choice clicked has them too
+    t.keys("Tab")
+    t.expect("Enter sends")
+    t.keys("Escape")
+    t.expect("Tab or click to answer")
     t.click("Keep it")
     t.expect("❯ 2")
-    t.click("Send to docs")
+    t.expect("Send 2 to docs")
+    t.keys("Enter")
     for _ in range(100):
         if (root / "sent").exists(): break
         time.sleep(.05)
