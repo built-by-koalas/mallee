@@ -33,8 +33,11 @@ impl Section {
     fn heading(self, checkout: &str, host: &str, width: usize) -> Line<'static> {
         let name = self.label();
         let host = mallee::places::host_label(host);
-        let room = width.saturating_sub(name.len() + 5 + Span::raw(host.as_str()).width());
-        Line::from(vec![Span::raw(name).bold(), Span::styled(format!("  {} · {host}", cut(checkout, room)), dim())])
+        let room = width.saturating_sub(name.len() + 2);
+        let both = format!("{checkout} · {host}");
+        // no room for both: the checkout, without the machine
+        let place = if Span::raw(&both).width() <= room { both } else { cut(checkout, room) };
+        Line::from(vec![Span::raw(name).bold(), Span::styled(format!("  {place}"), dim())])
     }
 }
 
@@ -280,12 +283,10 @@ pub(super) fn review_rows(
             rows.push((None, Line::styled(format!(" {label}"), dim())));
         }
         let held = i == at;
-        let bg = match (held, focused, compact) {
-            (true, true, true) => SELECTED,
-            (true, true, _) => Color::Indexed(24),
-            (true, _, _) => Color::Indexed(239),
-            (_, _, true) => Color::Reset,
-            _ => Color::Indexed(235),
+        let bg = match (held, focused) {
+            (true, true) => SELECTED,
+            (true, _) => Color::Indexed(239),
+            _ => Color::Reset,
         };
         let text = if held { Style::new().bold() } else { Style::new() };
         let meta = if held && focused { Style::new().fg(Color::Gray) } else { dim() };
@@ -297,7 +298,7 @@ pub(super) fn review_rows(
             let name = cut(&left, room);
             let gap = " ".repeat(room.saturating_sub(Span::raw(&name).width()));
             rows.push((Some(i), Line::from(vec![
-                Span::styled(format!("  {name}{gap}"), text),
+                Span::styled(format!(" {name}{gap} "), text),
                 Span::styled(format!("  {right} ›"), meta),
             ]).bg(bg)));
         }
@@ -326,7 +327,8 @@ fn park_review(parked: &mut Option<review::Review>, current: Option<review::Revi
 }
 
 const SELECTED: Color = Color::Rgb(18, 49, 46);
-const DOCKED: u16 = 120;
+/// From here the thread keeps a readable width beside it (the left sidebar gives its room first).
+const DOCKED: u16 = 100;
 
 pub(super) fn width(cols: u16) -> u16 {
     if cols <= 80 { cols } else { (cols / 3).max(32) }
@@ -341,6 +343,8 @@ pub(super) fn main_width(app: &App, cols: u16) -> u16 {
         cols
     }
 }
+
+use crate::grid::MARGIN;
 
 const REVIEW_TOP: u16 = 3;
 
@@ -583,7 +587,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         if full.width < view::SPLIT_MIN {
             r.x.set(0);
             if app.on_agent { return view::screen(app, frame); }
-            return review::draw(r, frame, full, true);
+            return review::draw(r, frame, Rect { width: full.width.saturating_sub(MARGIN), ..full }, true);
         }
     }
     let main = main_width(app, full.width);
@@ -602,12 +606,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         r.x.set(x);
         if app.right.is_none() || (shown >= 8 && full.height >= 5) {
             let area = Rect::new(x, top, shown, full.height.saturating_sub(top));
-            pane(frame, area, cols, false, |f| review::draw(r, f, f.area(), !app.on_agent));
+            pane(frame, area, cols, false, |f| {
+                let margin = if app.right.is_some() { 1 } else { MARGIN };
+                review::draw(r, f, Rect { width: cols.saturating_sub(margin), ..f.area() }, !app.on_agent)
+            });
             if shown == cols && r.rule.get() > 0 { hit(app, x + r.rule.get(), top, 1, area.height, Hit::Edge(Edge::Files)); }
         }
     }
     if x > 0 && shown > 0 {
-        for y in 0..full.height { put(frame, x, y, 1, Line::styled("│", branch())); }
+        for y in 0..full.height { put(frame, x, y, 1, Line::styled("│", branch().bg(Color::Reset))); }
     }
 }
 
@@ -682,7 +689,6 @@ impl Sidebar {
                     if group != Some(*g) {
                         if group.is_some() { lines.push((None, Line::default())); }
                         lines.push((None, count(&self.rows, *g, group.is_none())));
-                        lines.push((None, Line::default()));
                         group = Some(*g);
                     }
                     change(file, w as usize)

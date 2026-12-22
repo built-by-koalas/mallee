@@ -18,6 +18,10 @@ def environment(home: Path):
             "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data")}
 
 
+# Always on the thread's tab line, whatever else is drawn: mallee is up and shows the thread.
+READY = "◨"
+
+
 class Terminal:
     def __init__(self, home: Path, target: str = "", *, cwd: Path | None = None, binary: str = BIN, args: tuple[str, ...] = ()):
         home.mkdir(exist_ok=True)
@@ -213,15 +217,15 @@ time.sleep(60)
 ''')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/mallee-hooks", "Enter")
     assert "current   claude" in t.expect("Auto-install on")
     t.keys("Escape")
-    t.expect("More ▾", absent="Agent hooks")
+    t.expect(READY, absent="Agent hooks")
     report = json.loads(subprocess.check_output([BIN, "hooks", "status", "--json"], cwd=repo, env=environment(home), timeout=5))
     assert report["auto_install"] and any(e["agent"] == "claude" and e["state"] == "current" for e in report["entries"])
     t.keys("/agent claude", "Enter", "Ask me before sending answers", "Enter")
-    t.expect("Open Terminal")
+    t.expect(READY)
     t.keys("next draft")
     t.expect("next draft")
     (repo / "ready").touch()
@@ -385,7 +389,7 @@ read(b"\r")
 ''')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/agent codex", "Enter", "ask me", "Enter")
     assert "F6 add note" in t.expect("Add note")
     t.tmux("resize-window", "-t", t.target, "-x", "40", "-y", "18")
@@ -427,15 +431,17 @@ read(b"\r")
 
 def buttons_flow(root: Path):
     home, repo, cfg, agent = prepare(root)
-    (cfg / "tui.toml").write_text('thread-buttons = []\n\n[[buttons]]\nlabel = "Settings"\nsend = "/layout"\n\n'
+    (cfg / "tui.toml").write_text('[[buttons]]\nlabel = "Settings"\nsend = "/layout"\n\n'
                                   '[[buttons]]\nlabel = "Mark it"\nrun = "touch marked"\n')
     agent.write_text('#!/bin/sh\nprintf "? for shortcuts\\n❯ "\nread line\nsleep 60\n')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo, args=("claude", "--say", "Hello"))
+    t.keys("C-z")
     t.click("Settings")
-    t.expect("Toolbar")
+    t.expect("Sidebar side")
     t.keys("Escape")
-    t.click("Mark it")
+    t.expect("Hello", absent="Sidebar side")
+    t.keys("C-z", "2")
     for _ in range(100):
         if (repo / "marked").exists(): break
         time.sleep(.05)

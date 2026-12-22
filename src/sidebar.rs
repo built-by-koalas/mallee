@@ -19,7 +19,6 @@ pub enum Item {
     Checkout(String),
     AllTrees,
     Archived,
-    Job(String),
     Pane(String),
     New,
     Notes,
@@ -32,6 +31,8 @@ pub struct Row {
     pub item: Item,
     pub label: String,
     pub depth: usize,
+    /// Hangs from the row above by a rail: a sub.
+    pub sub: bool,
     pub agent: Option<String>,
     pub glyph: Option<sub::State>,
     pub unread: bool,
@@ -43,7 +44,7 @@ pub struct Row {
 
 impl Row {
     pub fn new(item: Item, label: impl Into<String>) -> Self {
-        Self { item, label: label.into(), depth: 0, agent: None, glyph: None, unread: false,
+        Self { item, label: label.into(), depth: 0, sub: false, agent: None, glyph: None, unread: false,
             selected: false, subtitle: None, open: None, count: None }
     }
 
@@ -115,13 +116,6 @@ impl Thread {
             || self.children.iter().any(Self::keep)
     }
 
-    fn find(&mut self, id: &str) -> Option<&mut Thread> {
-        if matches!(&self.row.item, Item::Thread { id: key, .. } if key == id) {
-            return Some(self);
-        }
-        self.children.iter_mut().find_map(|t| t.find(id))
-    }
-
     fn urgency(&self) -> Option<sub::State> {
         self.row.urgency().max(self.children.iter().filter_map(Self::urgency).max())
     }
@@ -136,7 +130,10 @@ impl Thread {
         }
         rows.push(self.row);
         if open {
-            for child in self.children { child.emit(rows, depth + 1, folds); }
+            for mut child in self.children {
+                child.row.sub = true;
+                child.emit(rows, depth + 1, folds);
+            }
         }
     }
 }
@@ -167,14 +164,6 @@ pub struct Project {
 }
 
 impl Project {
-    pub fn job(&mut self, thread: Option<&str>, row: Row) {
-        if let Some(parent) = thread.and_then(|id| self.threads.iter_mut().find_map(|t| t.find(id))) {
-            parent.children.push(Thread::new(row));
-        } else {
-            self.extra.push(row);
-        }
-    }
-
     fn emit(mut self, rows: &mut Vec<Row>, selected: bool, here: &str, now: i64, folds: &Folds) {
         let name = self.path.rsplit('/').next().unwrap_or(&self.path);
         let mut row = Row::new(Item::Project(self.path.clone()), name);
@@ -265,7 +254,7 @@ pub fn rows(koala: Thread, projects: Vec<Project>, here: &str, now: i64, folds: 
     rows
 }
 
-use crate::{App, config_file, inbox_key, now, places, projects, tmux, view};
+use crate::{App, config_file, grid, inbox_key, now, places, projects, tmux, view};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -380,6 +369,7 @@ impl App {
                 let name = checkout(w, self.layout.branches);
                 let mut link = Row::new(Item::Checkout(w.path.clone()), name.strip_prefix(&format!("{repo}.")).unwrap_or(name));
                 link.depth = 2;
+                link.sub = true;
                 projects[0].checkouts.push(link);
             }
         }
@@ -465,12 +455,6 @@ impl App {
                 project.threads.push(t);
             }
         }
-        for job in &self.live_jobs {
-            if focus.is_some_and(|f| f != job.run.wt) { continue; }
-            let mut row = Row::new(Item::Job(job.run.id.clone()), format!("{} · {}", job.run.name, job.status.label()));
-            row.glyph = Some(sub::State::Working);
-            project.job(job.run.thread.as_deref(), row);
-        }
         if let Some(path) = focus {
             let name = trees.iter().find(|w| w.path == path).map(|w| w.name.as_str()).unwrap_or(path);
             let name = name.strip_prefix(&format!("{}.", project.path.rsplit('/').next().unwrap_or(&project.path))).unwrap_or(name);
@@ -527,7 +511,6 @@ impl App {
         match self.left_at.as_ref()? {
             Item::Project(path) if *path == self.sidebar_root() => Some(self.checkout().to_string_lossy().into_owned()),
             Item::Checkout(path) | Item::Project(path) | Item::Thread { path, .. } => Some(path.clone()),
-            Item::Job(id) => self.live_jobs.iter().find(|job| &job.run.id == id).map(|j| j.run.wt.clone()),
             _ => None,
         }
     }
@@ -677,14 +660,6 @@ impl App {
                 else { self.show_terminal(&pane); }
             }
             Item::Remote { target, pane } => self.go_pane(&target, &pane),
-            Item::Job(id) => {
-                if let Some(job) = self.live_jobs.iter().find(|j| j.run.id == id) {
-                    match mallee::jobs::preview(job) {
-                        Ok(_) => self.show_terminal(&job.pane.clone()),
-                        Err(e) => self.session.note = e,
-                    }
-                }
-            }
             Item::Pane(id) => self.host(&["select-pane", "-t", &id], &[]),
             Item::New | Item::Notes | Item::Designs => {
                 let exe = mallee::executable().unwrap_or_else(|_| "mallee".into());
@@ -751,51 +726,66 @@ fn state_mark(glyph: sub::State) -> Span<'static> {
 impl Row {
     fn height(&self) -> usize { 1 + usize::from(self.subtitle.is_some()) }
 
-    fn line(&self, width: usize, cursor: bool, search: &str) -> (Line<'static>, usize) {
+    /// Where the label starts, on the grid.
+    fn name_at(&self) -> u16 {
+        match self.item {
+            Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
+            Item::Checkout(_) => grid::LOGO + self.deeper() + 2,
+            Item::Earlier(_) | Item::Other(_) | Item::New | Item::Archived | Item::AllTrees | Item::Pane(_) => grid::LOGO,
+            _ => grid::NAME,
+        }
+    }
+
+    /// How far past a thread's columns a sub of one stands. koala's own subs use the thread's.
+    fn deeper(&self) -> u16 { grid::SUB * (self.depth as u16).saturating_sub(1) }
+
+    fn line(&self, width: usize, cursor: bool, search: &str) -> Line<'static> {
         let dim = Style::new().fg(Color::Indexed(245));
         let group = matches!(self.item, Item::Earlier(_) | Item::Other(_));
+        let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. });
+        // the narrowest sidebar still shows some of a deep sub's name
+        let name_at = (self.name_at() as usize).min(width.saturating_sub(8));
+        let shift = self.name_at() as usize - name_at;
+
         let mut right = Line::default();
         if let Some(n) = self.count { right.push_span(Span::styled(format!(" {n}"), dim)); }
-        if let Some(glyph) = self.glyph {
-            right.push_span(" ");
-            right.push_span(state_mark(glyph));
-        }
+        if !thread && let Some(glyph) = self.glyph { right.extend([Span::raw(" "), state_mark(glyph)]); }
         if group { right.push_span(Span::styled(if self.open == Some(true) { " ▾" } else { " ›" }, dim)); }
         if self.item == Item::Search { right.push_span(Span::styled(format!(" {search}"), dim)); }
         // every checkout listed is on this machine: its name has the room first ("this computer" is long)
         let host = format!(" {}", places::this_host());
-        if matches!(self.item, Item::Checkout(_)) && self.depth * 2 + 4 + Span::raw(&self.label).width() + host.len() <= width {
+        if matches!(self.item, Item::Checkout(_)) && name_at + Span::raw(&self.label).width() + host.len() < width {
             right.push_span(Span::styled(host, dim));
         }
         right.push_span(" ");
 
-        let bar = if cursor { "›" } else if self.selected { "▌" } else { " " };
-        let mut line = Line::from(Span::styled(bar, home_key().bold()));
-        let indent = (self.depth * 2).min(width.saturating_sub(right.width() + 8));
-        line.push_span(" ".repeat(indent));
-        let icon = match self.item {
-            Item::Search => "⌕ ",
-            Item::Inbox => "▤ ",
-            Item::Notes => "≡ ",
-            Item::Designs => "◫ ",
-            Item::Machines => "▭ ",
-            Item::New => "+ ",
-            Item::Checkout(_) => "⑂ ",
-            Item::Pane(_) | Item::Job(_) => "▸ ",
-            _ if group => "  ",
-            _ if self.open == Some(true) => "▾ ",
-            _ if self.open == Some(false) => "▸ ",
-            _ if self.depth > 1 || self.depth == 1 && matches!(self.item, Item::Agent(_)) => "│ ",
-            _ if self.depth > 0 => "  ",
-            _ => "",
+        let mut line = Line::from(Span::styled(if cursor { "›" } else if self.selected { "▌" } else { " " }, home_key().bold()));
+        let mut at = |col: u16, span: Span<'static>| {
+            let pad = (col as usize).saturating_sub(shift + line.width());
+            line.extend([Span::raw(" ".repeat(pad)), span]);
         };
-        line.push_span(Span::styled(icon, dim));
-        // A Kitty mark occupies two cells and its foreground encodes the image ID.
-        if let Some(agent) = &self.agent {
-            line.push_span(view::agent_mark(agent));
-            line.push_span(" ");
+        let arrow = self.open.map(|open| Span::styled(if open { "▾" } else { "▸" }, dim));
+        match self.item {
+            Item::Koala => at(grid::ICON, Span::styled("♣", home_key())),
+            Item::Search => at(grid::ICON, Span::styled("⌕", dim)),
+            Item::Inbox => at(grid::ICON, Span::styled("▤", dim)),
+            Item::Notes => at(grid::ICON, Span::styled("≡", dim)),
+            Item::Designs => at(grid::ICON, Span::styled("◫", dim)),
+            Item::Machines => at(grid::ICON, Span::styled("▭", dim)),
+            Item::Project(_) => if let Some(arrow) = arrow { at(grid::ICON, arrow) },
+            Item::Checkout(_) => {
+                at(grid::ARROW + self.deeper(), Span::styled("│", dim));
+                at(grid::LOGO + self.deeper(), Span::styled("⑂", dim));
+            }
+            _ if thread => {
+                let rail = self.sub.then(|| Span::styled("│", dim));
+                if let Some(mark) = arrow.or(rail) { at(grid::ARROW + self.deeper(), mark); }
+                // A Kitty mark occupies two cells and its foreground encodes the image ID.
+                if let Some(agent) = &self.agent { at(grid::LOGO + self.deeper(), view::agent_mark(agent)); }
+                if let Some(glyph) = self.glyph { at(grid::STATE + self.deeper(), state_mark(glyph)); }
+            }
+            _ => {}
         }
-        let name_at = line.width();
         let style = if self.selected || self.unread { HOME_TEXT.bold() }
             else if group || matches!(self.item, Item::New | Item::Checkout(_) | Item::Archived) { dim }
             else if matches!(self.item, Item::Project(_)) { HOME_TEXT.bold() }
@@ -803,9 +793,9 @@ impl Row {
         let cells = width.saturating_sub(name_at + right.width());
         let title = if matches!(self.item, Item::Remote { .. }) { view::middle(&self.label, cells) }
             else { cut(&self.label, cells) };
-        line.push_span(Span::styled(sidebar_field(&title, cells), style));
-        line.spans.extend(right.spans);
-        (line, name_at)
+        at(self.name_at(), Span::styled(sidebar_field(&title, cells), style));
+        line.extend(right.spans);
+        line
     }
 }
 
@@ -823,7 +813,7 @@ fn scroll(rows: &[Row], start: usize, at: usize, room: usize) -> usize {
 pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let full = frame.area();
     let drawer = !view::left_open(app, full.width);
-    let width = if drawer { full.width } else { view::left_width(app, full.width) };
+    let width = if drawer { full.width } else { view::left_width(app) };
     let right = !drawer && app.layout.sidebar == crate::tui::Side::Right;
     let origin = if right { full.width - width - if view::side_open(app, full.width) { view::side_w(app) } else { 0 } } else { 0 };
     if width < 8 || full.height < 7 {
@@ -842,33 +832,35 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let rows = app.left_rows();
     let footer = rows.len() - 3;
     let tall = full.height >= 16;
-    let top = if tall { 2 } else { 1 };
+    let top = if tall { grid::RULE + 1 } else { 1 };
     let end = bottom - 3 - u16::from(tall);
     let room = (end - top) as usize;
     let at = rows.iter().position(|r| Some(&r.item) == app.left_at.as_ref());
     let anchor = at.filter(|&i| i < footer).or_else(|| rows.iter().position(|r| r.selected)).unwrap_or(0);
-    let start = scroll(&rows, if app.left_at.is_some() { app.sidebar.start } else { 0 }, anchor, room);
+    // the blank row over PROJECTS: kept unless the window is too short to spare it
+    let gap = usize::from(tall || room > rows[..footer].iter().map(Row::height).sum::<usize>());
+    let start = scroll(&rows, if app.left_at.is_some() { app.sidebar.start } else { 0 }, anchor, room - gap);
     app.sidebar.start = start;
     let search = app.keys.shown("ctrl-k");
     let rule = || Line::styled("─".repeat(w as usize), branch());
     if tall {
-        put(frame, x, 1, w, rule());
+        put(frame, x, grid::RULE, w, rule());
         put(frame, x, end, w, rule());
     }
-    let gap = usize::from(room > rows[..footer].iter().map(Row::height).sum::<usize>());
     let mut y = top;
     for (i, row) in rows.iter().enumerate().skip(start) {
         if i >= footer {
             y = bottom - (rows.len() - i) as u16;
         } else if y >= end { continue; }
         if row.item == Item::Projects {
-            y += gap as u16;
-            put(frame, x, y, w, Line::styled(" PROJECTS", Style::new().fg(Color::Indexed(245)).bold()));
+            if i > start { y += gap as u16; }
+            if y >= end { continue; }
+            put(frame, x, y, w, Line::styled(format!("{}PROJECTS", " ".repeat(grid::ICON as usize)), Style::new().fg(Color::Indexed(245)).bold()));
             y += 1;
             continue;
         }
         let cursor = at == Some(i);
-        let (line, name_at) = row.line(w as usize, cursor, &search);
+        let line = row.line(w as usize, cursor, &search);
         let h = if i < footer { (row.height() as u16).min(end - y) } else { 1 };
         let area = Rect { x, y, width: w, height: h };
         if cursor || row.selected {
@@ -876,7 +868,10 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         }
         put(frame, x, y, w, line);
         if h == 2 && let Some(place) = &row.subtitle {
+            let name_at = (row.name_at() as usize).min((w as usize).saturating_sub(8));
             let cells = (w as usize).saturating_sub(name_at + 1);
+            // no room for both: the branch, without the machine
+            let place = if Span::raw(place).width() > cells { place.rsplit_once(" · ").map_or(place.as_str(), |(name, _)| name) } else { place };
             put(frame, x, y + 1, w, Line::from(vec![
                 Span::styled("▌", home_key()), Span::raw(" ".repeat(name_at - 1)),
                 Span::styled(view::middle(place, cells), HOME_META),
@@ -1045,13 +1040,11 @@ mod tests {
         let mut running = root("Run", "/mallee", 500_000);
         running.running = true;
         work.push(running);
-        let mut p = project(work);
-        p.job(Some("Run"), Row::new(Item::Job("j1".into()), "server"));
+        let p = project(work);
         let tree = rows(koala(), vec![p], "/mallee", NOW, &Folds::default());
-        assert_eq!(&labels(&tree)[5..16], ["Waiting","relay","relay-tests","Busy","relay","relay-tests",
-            "Selected","relay","relay-tests","Run","server"]);
+        assert_eq!(&labels(&tree)[5..15], ["Waiting","relay","relay-tests","Busy","relay","relay-tests",
+            "Selected","relay","relay-tests","Run"]);
         assert!(tree[13].selected);
-        assert_eq!(tree[15].depth, 2);
     }
 
     #[test]
@@ -1087,7 +1080,7 @@ mod tests {
         let line = |name: &str, width| {
             let mut row = Row::new(Item::Checkout("/src/shop.cart".into()), name);
             row.depth = 2;
-            let line = row.line(width, false, "").0;
+            let line = row.line(width, false, "");
             assert_eq!(line.width(), width);
             line.to_string()
         };

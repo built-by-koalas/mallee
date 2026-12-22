@@ -110,7 +110,7 @@ done
     assert "~/shop.linked" in screen and "What should koala work on?" in screen, screen
     # Check the actual cells use the palette measured by the Rust contrast test.
     ansi = t.tmux("capture-pane", "-pe", "-t", t.target)
-    for color, label in [(255, "~/shop.linked"), (250, "Review"), (117, "Ctrl+Z then L"), (117, " × ")]:
+    for color, label in [(255, "~/shop.linked"), (250, "inbox"), (117, "Ctrl+Z then L"), (117, " × ")]:
         assert f"\033[38;5;{color}m{label}" in ansi, (color, label, ansi)
     instructions = (config / "agent/AGENTS.md").read_text()
     assert "MALLEE_KOALA_PROJECT" in instructions and str(checkout) not in instructions
@@ -137,7 +137,7 @@ done
         assert "shop.linked" in screen and "fix/tabs" in screen, screen
         assert screen.splitlines()[1] == "" and screen.splitlines()[2].startswith("  ~/shop.linked"), screen
         assert "\n  ❯" in screen and screen.splitlines()[0].count("×") == 1, screen
-        assert screen.count("haiku 5.5") == 1 and "Review" in screen and "Canvas" in screen, screen
+        assert screen.count("haiku 5.5") == 1, screen
         assert "koala" in next(row for row in screen.splitlines() if "haiku 5.5" in row), screen
         actions = ["Resume conversation", "New worktree", "Switch project", "Find commands"]
         lines = [next(line for line in screen.splitlines() if a in line) for a in actions]
@@ -209,7 +209,7 @@ done
     assert "next line" in back()
     t.keys("C-u", "C-u")
     t.expect("What should koala work on?")
-    t.click("Canvas")
+    t.keys("C-n")
     t.expect("Chat")
     t.keys("C-n")
     t.expect("Canvas")
@@ -217,7 +217,7 @@ done
 
     (config / "tui.toml").write_text("mode='canvas'\nwidth=60\n")
     # Popup discovery and execution both use the displayed checkout.
-    t.click("Popups ▾")
+    t.keys("C-z", "u")
     t.expect("Typing game")
     back()
     output = home / "popup-result"
@@ -236,8 +236,8 @@ done
         time.sleep(.05)
     assert output.read_text() == f"{tool}|{checkout}|show status"
     print("PASS  home popup picker, project precedence, spaced filename and linked checkout")
-    t.click("More ▾")
-    t.expect("Servers")
+    t.keys("C-z")
+    t.expect("Jobs and servers")
     t.click("Shell")
     for _ in range(100):
         if info("#{window_panes} #{pane_current_path}") == f"2 {checkout}":
@@ -247,7 +247,7 @@ done
         raise AssertionError(host("list-panes", "-F", "#{pane_current_path}"))
     t.keys("exit", "Enter")
     t.expect("Resume conversation")
-    print("PASS  the default More menu retains Servers and opens Shell inside the linked checkout")
+    print("PASS  ⌃Z lists the servers and opens Shell inside the linked checkout")
 
     (config / "keys.toml").write_text("prefix='ctrl-b'\n[workspace]\nprojects='i'\n[panes]\nnew-tab='t'\n[terminal]\nctrl-y='ctrl-z'\nctrl-r='none'\n")
     screen = t.expect("Ctrl+Y then I")
