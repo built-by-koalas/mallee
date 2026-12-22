@@ -177,7 +177,7 @@ fn an_opencode_without_a_plugin_has_the_thread_its_title_names_until_new() {
     let run = format!("{}; read -r _; {}; sleep 100", shows("OC | Pick the plums"), shows("OpenCode"));
     let pane = mux::open(&at, &at, "opencode", &["sh".into(), "-c".into(), run]).unwrap();
     mux::tag(&pane, "since", &(mallee::now() - 60).to_string());
-    let ms = i64::try_from(mallee::now()).unwrap() * 1000;
+    let ms = mallee::now() * 1000;
     let info = serde_json::json!({ "id": "ses_1", "title": "Pick the plums", "location": { "directory": at }, "time": { "created": ms, "updated": ms, "busy": ms, "idle": ms } });
     let list = serde_json::json!({ "data": [info], "cursor": {} });
     let whole = serde_json::json!({ "info": info, "messages": [{ "type": "user", "text": "Pick the plums", "time": { "created": ms } }] });
@@ -197,9 +197,16 @@ fn an_opencode_without_a_plugin_has_the_thread_its_title_names_until_new() {
             threads.iter().map(|t| (t.head.conv.id.clone(), t.head.pane == pane)).collect::<std::collections::BTreeSet<_>>()
         })
     };
+    // The terminal app looks it up by the pane.
+    let found = || {
+        let t = mallee::session::Target { pane: pane.clone(), agent: "opencode".into(), conversation: "ses_1".into(), ..Default::default() };
+        mallee::session::find(&t, &at).map(|c| c.id)
+    };
     assert_eq!(rows(&mut l, "OC | Pick the plums"), [("ses_1".to_owned(), true)].into());
+    assert_eq!(found().as_deref(), Some("ses_1"));
     mux::keys(&pane, &["Enter"]).unwrap();
     assert_eq!(rows(&mut l, "OpenCode"), [("ses_1".to_owned(), false), (String::new(), true)].into());
+    assert_eq!(found(), None);
 }
 
 // 1. The page kept the dead pane while something was unsent, and refused every message for good.

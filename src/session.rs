@@ -495,6 +495,10 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
             if t.agent == "agy" { readers::agy::pending(&id) } else { None }
         });
     }
+    // opencode without mallee's plugin says it in its title, and not after /new: no guess then
+    if t.agent == "opencode" && let Some(shown) = crate::sub::opencode_shows(&mux::state_and_title(&t.pane).unwrap_or_default().1, all.iter()) {
+        return shown.cloned();
+    }
     // agy's process says it, or it has none yet: another agy's here (one it started, a reviewer) was
     // taken for its own, and what that one said was told as its reply
     if t.agent == "agy" { return None; }
@@ -1100,8 +1104,10 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
 }
 
 /// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
-/// when it shows no mode), something it asks first, or a sign-in.
+/// when it shows no mode), something it asks first, or a sign-in. Not opencode before its models are there: what is
+/// sent to it then opens its list of providers, and stays unsent.
 fn takes_words(agent: &str, screen: &str) -> bool {
+    if agent == "opencode" && screen.contains("No provider selected") { return false; }
     live::mode(agent, screen).is_some() || screen.contains("? for shortcuts") || asks::on_screen(agent, screen).is_some() || live::sign_in(screen)
 }
 
@@ -3562,6 +3568,7 @@ mod tests {
         assert!(takes_words("claude", "❯ \n  ? for shortcuts"));
         assert!(takes_words("claude", "❯ \n  ⏵⏵ auto mode on (shift+tab to cycle)"));
         assert!(takes_words("opencode", "┃ Build · gpt-5"));
+        assert!(!takes_words("opencode", "┃ Build · No provider selected Connect a provider"));
     }
 }
 
