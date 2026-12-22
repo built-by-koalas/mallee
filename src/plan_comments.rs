@@ -345,6 +345,20 @@ fn enter_after_a_question_that_is_gone_sends_no_draft() {
         assert!(kept(&app), "{}", app.session.note);
         types(&mut app, "10pm");
         assert_eq!(app.input.text, "see you at 10pm");
+        // the next message typed while the answer is on its way: its Enter sends it. Words from before the answer are held
+        for (before, after) in [("", "ask again"), ("see you", "")] {
+            let (mut app, tx) = self::app();
+            drawn(&mut app, approval());
+            app.input.set(before);
+            app.ahead = before.len();
+            types(&mut app, "1");
+            assert!(app.question.sending, "{:?}", app.question.error);
+            types(&mut app, after);
+            hear(&mut app, &tx, answered(Ok(Some(1))));
+            closes(&mut app, &tx);
+            types(&mut app, "\n");
+            assert_eq!(app.input.text, before, "{}", app.session.note);
+        }
         // vim's keys stay vim's, and with nothing in the box there is nothing to hold
         for (vim, draft) in [(true, "see you at "), (false, "")] {
             let (mut app, tx) = self::app();

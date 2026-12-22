@@ -2491,8 +2491,9 @@ impl App {
                 if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
                 // gone, answered or by itself: an Enter meant for it (held, or a moment late) is not the draft's. As with a sub's
                 // card whose question is gone, Esc, a click or a letter gives the message box the keys; to who writes, any key
-                // but Enter. (vim's keys stay vim's)
-                if self.session.state.asks.is_none() && !self.input.text.is_empty() && !self.vim { self.to_card("", writing.into()); }
+                // but Enter. (vim's keys stay vim's; and with words typed since the answer, the next Enter is theirs)
+                let typed_since = (old.sent || old.sending) && self.ahead > 0;
+                if self.session.state.asks.is_none() && !self.input.text.is_empty() && !self.vim && !typed_since { self.to_card("", writing.into()); }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
@@ -3192,6 +3193,8 @@ impl App {
         }
         if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
         self.question.sending = true;
+        // (from here on what is typed ahead is typed after the answer)
+        self.ahead = 0;
         self.question.error = None;
         self.session.note.clear();
         self.session.answer(answer, self.question.ticks.clone());
