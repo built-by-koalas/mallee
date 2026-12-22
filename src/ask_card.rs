@@ -298,21 +298,27 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
         0
     };
     let wide_desc = any_about && wide && label_col_w > 0 && text_w > prefix_w + label_col_w + desc_gap + 15;
-    let mut cut_about_for_picked: Option<&str> = None;
+    // Reserve room for `⏎ send` on every choice's first row regardless of `picked` or `keys`, so height never shifts.
+    let reserve_str = (!any_ticks).then(|| format!("⏎ {}", ask.send.unwrap_or("send")));
+    let reserve_w = reserve_str.as_deref().map_or(0, str_w);
+    let reserve_gap = if reserve_str.is_some() && text_w >= prefix_w + 1 + 2 + reserve_w { 2 } else { 1 };
+    let reserve_fits = reserve_str.is_some() && text_w >= prefix_w + 1 + reserve_gap + reserve_w;
+    let send_reserve = if reserve_fits { reserve_gap + reserve_w } else { 0 };
+    let mut detail_h = 0usize;
+    let mut picked_detail: Option<Vec<String>> = None;
 
     for (i, choice) in ask.choices.iter().enumerate() {
         let n = (i + 1) as u64;
         let is_picked = ask.picked == Some(i);
         let lit = ask.keys && is_picked;
-        let send_str = if !any_ticks && lit {
+        let send_str = if !any_ticks && lit && reserve_fits {
             ask.send.map(|s| format!("⏎ {s}"))
         } else {
             None
         };
         let send_w = send_str.as_deref().map_or(0, str_w);
-        let send_gap = if send_str.is_some() && text_w >= prefix_w + 1 + 2 + send_w { 2 } else { 1 };
-        let send_fits = send_str.is_some() && text_w >= prefix_w + 1 + send_gap + send_w;
-        let send_reserve = if send_fits { send_gap + send_w } else { 0 };
+        let send_fits = send_str.is_some();
+        let mut choice_detail: Option<Vec<String>> = choice.exact.map(|exact| wrap_exact(exact, text_w, text_w));
 
         let ind = if lit {
             Span::styled("❯ ", Style::new().fg(AMBER))
@@ -364,11 +370,11 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
             let desc_w = text_w.saturating_sub(desc_x);
             let label_lines = wrap_exact(choice.label, label_col_w.max(1), label_col_w.max(1));
             let first_desc_w = text_w.saturating_sub(desc_x + send_reserve);
-            let desc_lines = if send_fits && first_desc_w < 8 {
+            let desc_lines = if reserve_fits && first_desc_w < 8 {
                 let mut lines = vec![String::new()];
                 lines.extend(wrap_words(choice.about, desc_w));
                 lines
-            } else if send_fits {
+            } else if reserve_fits {
                 wrap_words_two(choice.about, first_desc_w, desc_w)
             } else {
                 wrap_words(choice.about, desc_w)
@@ -407,8 +413,8 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
             let inline_room = text_w.saturating_sub(prefix_w + lbl_w + desc_gap + send_reserve);
             if inline_room >= 8 && !choice.label.contains('\n') {
                 let shown_about = view::cut(choice.about, inline_room);
-                if is_picked && str_w(choice.about) > inline_room {
-                    cut_about_for_picked = Some(choice.about);
+                if choice_detail.is_none() && str_w(choice.about) > inline_room {
+                    choice_detail = Some(wrap_words(choice.about, text_w));
                 }
                 let mut spans = vec![ind.clone(), num.clone()];
                 if let Some(t) = &tick {
@@ -429,8 +435,8 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
                 };
                 push_choice_row(&mut out, Line::from(spans), send_span);
             } else {
-                if is_picked {
-                    cut_about_for_picked = Some(choice.about);
+                if choice_detail.is_none() {
+                    choice_detail = Some(wrap_words(choice.about, text_w));
                 }
                 let first_w = text_w.saturating_sub(prefix_w + send_reserve).max(1);
                 let next_w = text_w.saturating_sub(prefix_w).max(1);
@@ -489,34 +495,41 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
                 push_choice_row(&mut out, Line::from(spans), send_span);
             }
         }
+        if let Some(lines) = &choice_detail {
+            detail_h = detail_h.max(lines.len());
+        }
+        if is_picked {
+            picked_detail = choice_detail;
+        }
     }
 
-    // 6. Ticks summary send row under the choices.
+    // 6. Ticks summary send row under the choices (always reserves its row when ticks are used).
     let ticked_count = ask.choices.iter().filter(|c| c.ticked == Some(true)).count();
-    if any_ticks && ask.keys && ask.picked.is_some() && ask.send.is_some() && ticked_count > 0 {
-        let label = clip_str(&format!("⏎ Send {ticked_count} picked"), text_w.saturating_sub(2));
-        let lw = str_w(&label);
-        let content = Line::from(vec![
-            Span::raw("  "),
-            Span::styled(label, Style::new().fg(AMBER)),
-        ]);
-        let start = (BAR_W + 2) as u16;
-        let end = (BAR_W + 2 + lw) as u16;
-        let hits = if end > start { vec![(start..end, Part::Send)] } else { Vec::new() };
-        out.push(bar_row(&bar, content, text_w, hits));
+    if any_ticks {
+        if ask.keys && ask.picked.is_some() && ask.send.is_some() && ticked_count > 0 {
+            let label = clip_str(&format!("⏎ Send {ticked_count} picked"), text_w.saturating_sub(2));
+            let lw = str_w(&label);
+            let content = Line::from(vec![
+                Span::raw("  "),
+                Span::styled(label, Style::new().fg(AMBER)),
+            ]);
+            let start = (BAR_W + 2) as u16;
+            let end = (BAR_W + 2 + lw) as u16;
+            let hits = if end > start { vec![(start..end, Part::Send)] } else { Vec::new() };
+            out.push(bar_row(&bar, content, text_w, hits));
+        } else {
+            out.push(Row { line: Line::from(bar.clone()), hits: Vec::new() });
+        }
     }
 
-    // 7. Under-the-list `exact` (always whole) or cut description for the picked choice.
-    if let Some(choice) = ask.picked.and_then(|i| ask.choices.get(i)) {
-        if let Some(exact) = choice.exact {
-            out.push(Row { line: Line::from(bar.clone()), hits: Vec::new() });
-            for part in wrap_exact(exact, text_w, text_w) {
-                out.push(bar_row(&bar, Line::styled(part, view::HOME_META), text_w, Vec::new()));
-            }
-        } else if let Some(about) = cut_about_for_picked {
-            out.push(Row { line: Line::from(bar.clone()), hits: Vec::new() });
-            for part in wrap_words(about, text_w) {
-                out.push(bar_row(&bar, Line::styled(part, view::HOME_META), text_w, Vec::new()));
+    // 7. Fixed-height detail area under the list for the longest `exact` or cut description.
+    if detail_h > 0 {
+        out.push(Row { line: Line::from(bar.clone()), hits: Vec::new() });
+        for k in 0..detail_h {
+            if let Some(line) = picked_detail.as_ref().and_then(|v| v.get(k)) {
+                out.push(bar_row(&bar, Line::styled(line.clone(), view::HOME_META), text_w, Vec::new()));
+            } else {
+                out.push(Row { line: Line::from(bar.clone()), hits: Vec::new() });
             }
         }
     }
@@ -699,5 +712,57 @@ mod tests {
         let send_row = built.iter().find(|r| text_of(r).contains("⏎ Send 2 picked")).unwrap();
         assert_eq!(send_row.hits.len(), 1);
         assert_eq!(send_row.hits[0].1, Part::Send);
+    }
+
+    #[test]
+    fn height_and_choice_rows_never_depend_on_picked_or_keys() {
+        let plain = [choice("Yes", ""), choice("No", "")];
+        let with_about = [
+            choice("By weight", "one price list, the parcel is weighed at checkout; needs a weight on all 340 products"),
+            choice("One price", "same for every parcel"),
+            choice("Own words…", ""),
+        ];
+        let with_exact = [
+            Choice { label: "Yes", about: "", exact: None, ticked: None },
+            Choice {
+                label: "Yes, always",
+                about: "",
+                exact: Some("In agy's words: Yes, and always allow in this conversation for commands that start with 'sed -n 130,320p' in /home/shop/cache"),
+                ticked: None,
+            },
+            Choice { label: "No", about: "", exact: None, ticked: None },
+        ];
+        let with_ticks = [
+            Choice { label: "Search page", about: "", exact: None, ticked: Some(true) },
+            Choice { label: "Cart", about: "cart totals and rounding across shops", exact: None, ticked: Some(false) },
+            Choice { label: "Checkout", about: "the longest, about 40 tests covering shipping and discounts", exact: None, ticked: Some(true) },
+        ];
+        let starts = |built: &[Row], count: usize| -> Vec<usize> {
+            (0..count)
+                .map(|i| {
+                    let target = Part::Pick((i + 1) as u64);
+                    built.iter().position(|r| r.hits.iter().any(|(_, p)| *p == target)).expect("choice row")
+                })
+                .collect()
+        };
+        for width in [40usize, 74, 88, 120, 208] {
+            for choices in [&plain[..], &with_about[..], &with_exact[..], &with_ticks[..]] {
+                let base = rows(&Ask { picked: None, keys: true, ..base_ask(choices) }, width);
+                let want = (base.len(), starts(&base, choices.len()));
+                let no_send = rows(&Ask { picked: None, keys: true, send: None, ..base_ask(choices) }, width);
+                assert_eq!((no_send.len(), starts(&no_send, choices.len())), want, "w={width} send=None");
+                for keys in [false, true] {
+                    let none = rows(&Ask { picked: None, keys, ..base_ask(choices) }, width);
+                    assert_eq!((none.len(), starts(&none, choices.len())), want, "w={width} picked=None keys={keys}");
+                    for i in 0..choices.len() {
+                        let built = rows(&Ask { picked: Some(i), keys, ..base_ask(choices) }, width);
+                        assert_eq!((built.len(), starts(&built, choices.len())), want, "w={width} picked={i} keys={keys}");
+                        for row in &built {
+                            assert!(row.line.width() <= width, "w={width} got {}", row.line.width());
+                        }
+                    }
+                }
+            }
+        }
     }
 }
