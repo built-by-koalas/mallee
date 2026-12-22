@@ -394,8 +394,23 @@ pub fn said_session(pid: u32, agent: &str) -> Option<String> {
     crate::threads::session(&p, agent).or_else(|| {
         // ps, not pgrep -P: macOS's pgrep misses a claude under its shell
         let out = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).stdin(std::process::Stdio::null()).output().ok()?;
-        children(&String::from_utf8_lossy(&out.stdout), &p).into_iter().find_map(|c| crate::threads::session(c, agent))
+        let ps = String::from_utf8_lossy(&out.stdout);
+        let mut started = children(&ps, &p).into_iter();
+        if agent == "agy" {
+            // an agy with none open yet may have started another, whose is not its; so may its shell have
+            if program(&p).is_none_or(|c| c == agent) { return None; }
+            let mut agys = started.filter(|c| program(c).is_some_and(|c| c == agent));
+            let one = agys.next()?;
+            return if agys.next().is_none() { crate::threads::session(one, agent) } else { None };
+        }
+        started.find_map(|c| crate::threads::session(c, agent))
     })
+}
+
+/// The program a process runs, by its name; None when ps cannot say.
+fn program(pid: &str) -> Option<String> {
+    let out = Command::new("ps").args(["-o", "comm=", "-p", pid]).stdin(std::process::Stdio::null()).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().rsplit('/').next().filter(|c| !c.is_empty()).map(str::to_string)
 }
 
 /// The processes `ps -o pid=,ppid=` says `parent` started.
@@ -447,6 +462,9 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
             if t.agent == "agy" { readers::agy::pending(&id) } else { None }
         });
     }
+    // agy's process says it, or it has none yet: another agy's here (one it started, a reviewer) was
+    // taken for its own, and what that one said was told as its reply
+    if t.agent == "agy" { return None; }
     // the guess needs every pane: one in a worktree's folder is not among the repository's
     let panes = mux::all_panes();
     // its own labels read from it: the list of every pane may lack it (a multiplexer that could not list
@@ -462,12 +480,6 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
         }))
         .collect();
     all.retain(|c| c.id == t.conversation || c.id == mine.conv || owner(&starts, begun(c)) != Some(false));
-    // agy says a conversation's folder only late: one begun since, of no folder yet, is this one (only
-    // while none is found: any agy anywhere begins such ones)
-    if t.agent == "agy" && t.conversation.is_empty() {
-        all.extend(readers::agy::unplaced(t.since - 5));
-        all.sort_by(|a, b| b.active.cmp(&a.active));
-    }
     pick_conv(t, &mine.conv, &others, &all, begun)
 }
 

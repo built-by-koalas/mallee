@@ -1,0 +1,222 @@
+//! A comment on the agent's plan, in the terminal app: its words are never lost, doubled, or sent as something else.
+//! Each test drives the app's own clicks, keys and messages; what the session would send goes nowhere.
+
+use std::sync::{Arc, Mutex, mpsc};
+
+use mallee::session::{Msg, Target};
+use mallee::types::{Asks, Turn, WindowState};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
+
+use super::{App, Hit};
+
+/// Runs the test in a process of its own, with a home of its own: sending keeps drafts on disk.
+fn alone(name: &str, test: impl FnOnce()) {
+    if std::env::var_os("MALLEE_PLAN_COMMENTS").is_some() { return test(); }
+    let home = tempfile::tempdir().unwrap();
+    let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+    run.args(["--exact", &format!("plan_comments::{name}"), "--nocapture"]).current_dir(home.path()).env("MALLEE_PLAN_COMMENTS", "1");
+    for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+    for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
+    let out = run.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// codex with a plan of two lines waiting, and the sender its news comes by.
+fn app() -> (App, mpsc::Sender<Msg>) {
+    let (tx, rx) = mpsc::channel();
+    let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: "codex".into(), ..Default::default() }));
+    let root = std::env::current_dir().unwrap();
+    let mut session = mallee::Session::new(root, "codex".into(), target, tx.clone(), rx);
+    session.tx = mpsc::channel().0;
+    let (machines, projects) = (mpsc::sync_channel(1).0, mpsc::channel().0);
+    let mut app = App::new(session, Default::default(), Default::default(), Default::default(), machines, projects);
+    gives_plan(&mut app, 1);
+    *app.plan_lines.borrow_mut() = vec!["Step one".into(), "Step two".into()];
+    (app, tx)
+}
+
+fn gives_plan(app: &mut App, n: u64) {
+    let turn = Turn { n, kind: "said".into(), plan: Some("- Step one\n- Step two".into()), ..Default::default() };
+    app.session.live.insert(n, Box::new(turn));
+    app.session.take(Msg::Recapped); // any news: the plan is read again
+}
+
+fn approval() -> Asks {
+    Asks {
+        prompt: Some("seen".into()),
+        text: "Implement this plan?".into(),
+        options: ["Yes, implement this plan", "Yes, clear context and implement", "No, stay in Plan mode"].map(String::from).into(),
+        ..Default::default()
+    }
+}
+
+fn asks(app: &mut App) { app.session.state.asks = Some(approval()); }
+
+fn hear(app: &mut App, tx: &mpsc::Sender<Msg>, msg: Msg) {
+    tx.send(msg).unwrap();
+    app.drain();
+}
+
+fn answered(result: Result<Option<u64>, String>) -> Msg { Msg::Answered(0, Box::new(approval()), result) }
+
+/// The agent goes on: its question is gone at once (one only missing from its screen is waited for a moment).
+fn closes(app: &mut App, tx: &mpsc::Sender<Msg>) {
+    hear(app, tx, Msg::State(0, WindowState { working: true, ..Default::default() }));
+    assert!(app.session.state.asks.is_none());
+}
+
+fn click(app: &mut App, hit: Hit) {
+    *app.hits.borrow_mut() = vec![(Rect::new(5, 5, 1, 1), hit)];
+    app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 5, row: 5, modifiers: KeyModifiers::NONE });
+}
+
+fn field(app: &App) -> Option<&str> { app.question.words.as_ref().map(|w| w.text.as_str()) }
+
+/// A line picked at the agent's own approval and a comment on it typed.
+fn commenting(words: &str) -> (App, mpsc::Sender<Msg>) {
+    let (mut app, tx) = app();
+    asks(&mut app);
+    click(&mut app, Hit::PlanLine(1));
+    app.question.type_words(words);
+    (app, tx)
+}
+
+#[test]
+fn a_comment_that_arrived_is_not_put_in_the_message_box() {
+    alone("a_comment_that_arrived_is_not_put_in_the_message_box", || {
+        let (mut app, tx) = commenting("add retries");
+        app.submit_question();
+        assert!(app.question.sending);
+        hear(&mut app, &tx, answered(Ok(None)));
+        closes(&mut app, &tx);
+        assert_eq!(app.input.text, "");
+        // nor by what fails later: that is not this comment
+        hear(&mut app, &tx, Msg::SendFailed(0, "offline".into()));
+        assert_eq!((app.input.text.as_str(), app.plan_pick()), ("", None));
+    });
+}
+
+#[test]
+fn a_delivered_comment_is_not_picked_again_by_a_later_failure() {
+    alone("a_delivered_comment_is_not_picked_again_by_a_later_failure", || {
+        let (mut app, tx) = app();
+        click(&mut app, Hit::PlanLine(1));
+        app.input.set("add retries");
+        app.submit();
+        assert_eq!((app.input.text.as_str(), app.plan_pick()), ("", None), "{}", app.session.note);
+        hear(&mut app, &tx, Msg::Delivered(0));
+        hear(&mut app, &tx, answered(Err("another question".into())));
+        assert_eq!(app.plan_pick(), None);
+    });
+}
+
+#[test]
+fn a_comment_refused_after_the_approval_closed_comes_back_once_with_its_line() {
+    alone("a_comment_refused_after_the_approval_closed_comes_back_once_with_its_line", || {
+        let (mut app, tx) = commenting("add retries");
+        app.input.set("later");
+        app.submit_question();
+        closes(&mut app, &tx);
+        assert_eq!(app.input.text, "later", "still on its way");
+        hear(&mut app, &tx, answered(Err("codex is locked".into())));
+        assert_eq!((app.input.text.as_str(), app.plan_pick()), ("add retries\nlater", Some("Step two")));
+        assert_eq!(app.session.note, "codex is locked");
+        hear(&mut app, &tx, answered(Err("again".into())));
+        assert_eq!(app.input.text, "add retries\nlater");
+    });
+}
+
+#[test]
+fn a_comment_refused_while_the_approval_stays_is_kept_only_in_its_field() {
+    alone("a_comment_refused_while_the_approval_stays_is_kept_only_in_its_field", || {
+        let (mut app, tx) = commenting("add retries");
+        app.submit_question();
+        hear(&mut app, &tx, answered(Err("not now".into())));
+        assert_eq!((field(&app), app.input.text.as_str(), app.plan_pick()), (Some("add retries"), "", Some("Step two")));
+    });
+}
+
+#[test]
+fn a_comment_being_written_outlives_the_approval() {
+    alone("a_comment_being_written_outlives_the_approval", || {
+        let (mut app, tx) = commenting("add retr");
+        app.input.set("later");
+        closes(&mut app, &tx);
+        assert_eq!((app.input.text.as_str(), app.plan_pick()), ("add retr\nlater", Some("Step two")));
+    });
+}
+
+#[test]
+fn picking_another_line_or_closing_the_plan_keeps_what_was_typed() {
+    alone("picking_another_line_or_closing_the_plan_keeps_what_was_typed", || {
+        let (mut app, _tx) = commenting("add retries");
+        click(&mut app, Hit::PlanLine(0));
+        assert_eq!((field(&app), app.plan_pick()), (Some("add retries"), Some("Step one")));
+        click(&mut app, Hit::PlanClose);
+        assert_eq!((field(&app), app.question.on_plan), (None, false), "no field left to send it from as an answer");
+        app.question.type_words("");
+        assert_eq!(field(&app), Some("add retries"));
+    });
+}
+
+#[test]
+fn a_comment_on_a_plan_that_changed_is_not_sent_as_an_answer() {
+    alone("a_comment_on_a_plan_that_changed_is_not_sent_as_an_answer", || {
+        let (mut app, _tx) = commenting("add retries");
+        gives_plan(&mut app, 2);
+        app.submit_question();
+        assert!(!app.question.sending);
+        assert_eq!((field(&app), app.question.error.as_deref()), (Some("add retries"), Some("The plan changed. Pick its line again")));
+    });
+}
+
+#[test]
+fn an_answer_of_your_own_is_not_made_a_comment_by_a_line_picked_before() {
+    alone("an_answer_of_your_own_is_not_made_a_comment_by_a_line_picked_before", || {
+        let (mut app, _tx) = app();
+        click(&mut app, Hit::PlanLine(1));
+        asks(&mut app);
+        app.question.type_words("start over");
+        app.submit_question();
+        assert_eq!((app.plan_sent.is_none(), app.plan_words.as_deref(), app.plan_pick()), (true, None, Some("Step two")));
+    });
+}
+
+#[test]
+fn a_comment_refused_at_once_comes_back_once() {
+    alone("a_comment_refused_at_once_comes_back_once", || {
+        let (mut app, tx) = app();
+        click(&mut app, Hit::PlanStart);
+        click(&mut app, Hit::PlanLine(1));
+        app.input.set("add retries");
+        app.submit();
+        assert_eq!((app.input.text.as_str(), app.plan_pick(), app.session.note.as_str()), ("add retries", Some("Step two"), "Start is sent"));
+        // thrown away by the person, it stays away
+        app.input.clear();
+        hear(&mut app, &tx, Msg::SendFailed(0, "offline".into()));
+        assert_eq!(app.input.text, "");
+        // the same at the approval, where the words stay in their field
+        let (mut app, _tx) = commenting("add retries");
+        click(&mut app, Hit::PlanStart);
+        app.submit_question();
+        assert_eq!((field(&app), app.input.text.as_str(), app.plan_pick()), (Some("add retries"), "", Some("Step two")));
+        assert_eq!((app.question.sending, app.question.error.as_deref()), (false, Some("Start is sent")));
+    });
+}
+
+#[test]
+fn a_queued_comment_is_not_picked_again_by_another_messages_failure() {
+    alone("a_queued_comment_is_not_picked_again_by_another_messages_failure", || {
+        let (mut app, tx) = app();
+        click(&mut app, Hit::PlanLine(1));
+        app.session.busy = true;
+        app.input.set("add retries");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        let queued = &app.session.queue[0];
+        assert!(matches!(mallee::plan::said(queued), Some(mallee::plan::Said::Comment { line, words: "add retries" }) if line == "Step two"), "{queued}");
+        hear(&mut app, &tx, Msg::SendFailed(0, "offline".into()));
+        assert_eq!((app.input.text.as_str(), app.plan_pick()), ("", None));
+    });
+}
