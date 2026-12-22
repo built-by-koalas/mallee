@@ -3,12 +3,13 @@
 mod page;
 pub(crate) mod text;
 
-use crate::{Shell, Theme, icons::agent_icon, review::menu, settings::prose, tabs::Tab, thread};
+use crate::{Shell, Theme, restart::Keeps, icons::agent_icon, review::menu, settings::prose, tabs::Tab, thread};
 use gpui::{
     Context, Div, ElementId, Entity, FocusHandle, FontWeight, ListAlignment, ListState, MouseButton, Pixels, Role,
     ScrollHandle, Stateful, Task, TextLayout, Window, canvas, div, linear_color_stop, linear_gradient, list, prelude::*, px,
 };
 use jiff::Zoned;
+use mallee::drafts;
 use mallee::notes::{self, Comment, Note, Notes, PassageChange};
 use page::{Kind, Picked, Talk};
 use std::{
@@ -74,6 +75,8 @@ struct Shelf {
     old: Option<(i64, Vec<PassageChange>)>,
     /// The page's note and its version, when you have not read it yet.
     unseen: Option<(String, i64)>,
+    /// The page's edit from before, or on the list a new note's, not saved when the app ended.
+    unsaved: Option<Unsaved>,
 }
 
 fn changes(title: &str, summary: &str, body: &str, now: &Note) -> Vec<PassageChange> {
@@ -90,12 +93,14 @@ fn changes(title: &str, summary: &str, body: &str, now: &Note) -> Vec<PassageCha
 
 impl Shelf {
     /// Without a database there are only the files, and reading makes none.
-    fn read(dir: &Path, page: &Page) -> Result<Self, String> {
+    fn read(dir: &Path, page: &Page, keeps: Option<&Path>) -> Result<Self, String> {
+        let unsaved = keeps.map(|k| drafts::kept(&unsaved_file(k, dir, page.slug().unwrap_or_default())));
+        let unsaved = unsaved.filter(|u| *u != Unsaved::default());
         if !dir.join("notes.db").exists() {
-            return Ok(Self { notes: notes::read_files(dir)?, ..Self::default() });
+            return Ok(Self { notes: notes::read_files(dir)?, unsaved, ..Self::default() });
         }
         let store = Notes::open(dir)?;
-        let mut shelf = Self { notes: store.list()?, comments: store.comments(None)?, ..Self::default() };
+        let mut shelf = Self { notes: store.list()?, comments: store.comments(None)?, unsaved, ..Self::default() };
         let Some(note) = page.slug().and_then(|slug| shelf.notes.iter().find(|n| n.slug == slug)) else { return Ok(shelf) };
         shelf.unseen = store.unseen()?.into_iter().find(|n| n.slug == note.slug).map(|n| (n.slug, n.version));
         if let Page::Versions(slug, picked) = page {
@@ -120,11 +125,24 @@ fn stamp(dir: &Path, page: &Page) -> Stamp {
 }
 
 /// A note as its fields say it.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Words {
     title: String,
     summary: String,
     body: String,
+}
+
+/// An edit as typed, on disk until it is saved or cancelled: the app may be ended at any time.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Unsaved {
+    /// The version it was made from; 0 for a new note.
+    base: i64,
+    heading: bool,
+    words: Words,
+}
+
+fn unsaved_file(keeps: &Path, dir: &Path, slug: &str) -> PathBuf {
+    keeps.join("desktop-drafts").join(drafts::note_file(dir, slug))
 }
 
 struct Draft {
@@ -139,6 +157,8 @@ struct Draft {
     heading: bool,
     /// Someone else's newer version, met on save.
     moved: Option<(i64, String)>,
+    /// What is on disk of it.
+    kept: Unsaved,
     list: ListState,
 }
 
@@ -323,14 +343,15 @@ impl NotesView {
     /// Reads the page's notes now, and again whenever they change while it is open.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let (place, page, mut dir) = (self.place.clone(), self.page.clone(), self.dir.clone());
+        let keeps = cx.try_global::<Keeps>().map(|k| k.0.clone());
         self.read = Some(cx.spawn(async move |this, cx| {
             let mut seen = None;
             loop {
-                let (at, page, known, last) = (place.clone(), page.clone(), dir.clone(), seen);
+                let (at, page, keeps, known, last) = (place.clone(), page.clone(), keeps.clone(), dir.clone(), seen);
                 let read = cx.background_spawn(async move {
                     let dir = known.map_or_else(|| at.dir(), Ok)?;
                     let now = stamp(&dir, &page);
-                    let shelf = if last == Some(now) { None } else { Some(Shelf::read(&dir, &page)?) };
+                    let shelf = if last == Some(now) { None } else { Some(Shelf::read(&dir, &page, keeps.as_deref())?) };
                     Ok((dir, now, shelf))
                 });
                 let shelf = match read.await {
@@ -486,38 +507,84 @@ impl NotesView {
         }
     }
 
-    /// Edits the note as it is now, or a new one.
+    fn unsaved_at(&self, slug: &str, cx: &gpui::App) -> Option<PathBuf> {
+        let dir = self.dir.clone().or_else(|| self.place.dir().ok())?;
+        Some(unsaved_file(&cx.try_global::<Keeps>()?.0, &dir, slug))
+    }
+
+    /// Writes the edit down as it is typed.
+    fn keep_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else { return };
+        let words = draft.words(cx);
+        let base = draft.note.as_ref().map_or(0, |n| n.1);
+        let now = if words == draft.was { Unsaved::default() } else { Unsaved { base, heading: draft.heading, words } };
+        if now != draft.kept {
+            self.write_edit(now, cx);
+        }
+    }
+
+    fn write_edit(&mut self, now: Unsaved, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.draft else { return };
+        draft.kept = now.clone();
+        let slug = draft.note.as_ref().map_or(String::new(), |n| n.0.clone());
+        if let Some(Err(e)) = self.unsaved_at(&slug, cx).map(|file| drafts::keep(&file, &now)) {
+            self.problem = Some(format!("This edit can't be kept for a restart: {e}"));
+        }
+    }
+
+    /// Nothing of the edit is left to come back to: it was saved or cancelled.
+    fn forget_edit(&mut self, cx: &mut Context<Self>) {
+        self.write_edit(Unsaved::default(), cx);
+        if let Some(Ok(shelf)) = &mut self.shelf {
+            shelf.unsaved = None;
+        }
+    }
+
+    /// The edit from before, dropped without opening it.
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        let file = self.unsaved_at(self.page.slug().unwrap_or_default(), cx);
+        self.problem = file.and_then(|file| drafts::keep(&file, &Unsaved::default()).err()).map(|e| e.to_string());
+        self.watch(cx);
+    }
+
+    /// Edits the note as it is now, or a new one: with the edit from before, when one was not saved.
     fn edit(&mut self, cx: &mut Context<Self>) {
-        let Some(slug) = self.page.slug().map(str::to_owned) else { return self.draft(None, cx) };
+        let kept = self.unsaved_at(self.page.slug().unwrap_or_default(), cx);
+        let kept = move || kept.map(|file| drafts::kept::<Unsaved>(&file)).unwrap_or_default();
+        let Some(slug) = self.page.slug().map(str::to_owned) else { return self.draft(None, kept(), cx) };
         if !self.settled(cx) {
             return;
         }
         let turn = self.turn;
         self.act(
-            move |notes| notes.read(&slug)?.ok_or_else(|| format!("There is no note {slug} any more.")),
-            move |view, note, cx| {
+            move |notes| Ok((notes.read(&slug)?.ok_or_else(|| format!("There is no note {slug} any more."))?, kept())),
+            move |view, (note, kept), cx| {
                 if view.turn == turn {
-                    view.draft(Some(note), cx);
+                    view.draft(Some(note), kept, cx);
                 }
             },
             cx,
         );
     }
 
-    fn draft(&mut self, note: Option<Note>, cx: &mut Context<Self>) {
+    fn draft(&mut self, note: Option<Note>, kept: Unsaved, cx: &mut Context<Self>) {
         let new = note.is_none();
-        let at = note.as_ref().map(|n| (n.slug.clone(), n.version));
+        let back = kept != Unsaved::default();
+        // An edit from before goes on from the version it was made from, so it is never written over a newer one.
+        let at = note.as_ref().map(|n| (n.slug.clone(), if back { kept.base } else { n.version }));
+        let moved = note.as_ref().filter(|n| back && n.version != kept.base).map(|n| (n.version, n.by.clone()));
         let note = note.unwrap_or_default();
         let body = notes::body_without_title(&note.body, &note.title);
         let was = Words { title: note.title.trim().into(), summary: note.summary.trim().into(), body: body.to_owned() };
+        let words = if back { &kept.words } else { &was };
         let list = ListState::new(1, ListAlignment::Top, px(200.));
         let title = cx.new(|cx| {
-            let field = Text::new(&was.title, "Title", 35., cx);
+            let field = Text::new(&words.title, "Title", 35., cx);
             if new { field.focused() } else { field }
         });
-        let summary = cx.new(|cx| Text::new(&was.summary, "Summary", 21., cx));
+        let summary = cx.new(|cx| Text::new(&words.summary, "Summary", 21., cx));
         let text = cx.new(|cx| {
-            let field = Text::new(&was.body, "Write in Markdown", 26., cx).lines(list.clone());
+            let field = Text::new(&words.body, "Write in Markdown", 26., cx).lines(list.clone());
             if new { field } else { field.focused() }
         });
         for field in [&title, &summary, &text] {
@@ -533,12 +600,16 @@ impl NotesView {
                 _ => {}
             })
             .detach();
-            cx.observe(field, |_, _, cx| cx.notify()).detach();
+            cx.observe(field, |view, _, cx| {
+                view.keep_edit(cx);
+                cx.notify();
+            })
+            .detach();
         }
-        let heading = body.len() != note.body.len();
+        let heading = if back { kept.heading } else { body.len() != note.body.len() };
         (self.writing, self.selected, self.problem) = (None, None, None);
         self.turn += 1;
-        self.draft = Some(Draft { note: at, title, summary, body: text, was, heading, moved: None, list });
+        self.draft = Some(Draft { note: at, title, summary, body: text, was, heading, moved, kept, list });
         cx.notify();
     }
 
@@ -593,9 +664,15 @@ impl NotesView {
                     Saved::Moved(now) => draft.moved = Some((now.version, now.by)),
                     // Typed on while it saved: the edit goes on from the version just written.
                     Saved::Done(note) if draft.words(cx) != saved => {
-                        (draft.note, draft.was, draft.moved) = (Some((note.slug, note.version)), saved, None);
+                        // A new note's edit is kept under its name from now on.
+                        view.forget_edit(cx);
+                        if let Some(draft) = &mut view.draft {
+                            (draft.note, draft.was, draft.moved) = (Some((note.slug, note.version)), saved, None);
+                        }
+                        view.keep_edit(cx);
                     }
                     Saved::Done(note) => {
+                        view.forget_edit(cx);
                         view.draft = None;
                         view.go(Page::Note(note.slug), cx);
                     }
@@ -758,6 +835,42 @@ impl NotesView {
         bar.child(place.ml(px(6.)).text_size(px(12.)))
     }
 
+    /// The edit the app ended with, over the note it is of; a new note's over the list.
+    fn offer(&self, cx: &Context<Self>) -> Option<Div> {
+        let t = cx.global::<Theme>();
+        let shelf = self.shelf.as_ref()?.as_ref().ok()?;
+        let unsaved = shelf.unsaved.as_ref().filter(|_| self.draft.is_none())?;
+        let words = match &self.page {
+            Page::Versions(..) => return None,
+            Page::Note(_) => {
+                let now = self.note()?;
+                let by = if now.version == unsaved.base { String::new() } else { format!(" {} wrote v{} since.", who(&now.by), now.version) };
+                format!("Your edit of v{} was not saved.{by}", unsaved.base)
+            }
+            Page::List => match unsaved.words.title.as_str() {
+                "" => "A new note was not saved.".into(),
+                title => format!("The new note “{title}” was not saved."),
+            },
+        };
+        Some(
+            div()
+                .debug_selector(|| "notes-unsaved".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(20.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(t.line)
+                .text_size(px(13.))
+                .text_color(t.t2)
+                .child(div().flex_1().min_w_0().child(words))
+                .child(action("Discard", t).child("Discard").on_click(cx.listener(|view, _, _, cx| view.discard(cx))))
+                .child(primary("Continue", "Continue editing".into(), t).on_click(cx.listener(|view, _, _, cx| view.edit(cx)))),
+        )
+    }
+
     /// What can be done with the page.
     pub(crate) fn actions(&self, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
@@ -765,6 +878,7 @@ impl NotesView {
         if self.draft.is_some() {
             return bar
                 .child(action("Cancel", t).child("Cancel").on_click(cx.listener(|view, _, _, cx| {
+                    view.forget_edit(cx);
                     (view.draft, view.problem) = (None, None);
                     if view.page == Page::List {
                         view.search.update(cx, |s, _| s.focus_on_open = true);
@@ -1408,6 +1522,7 @@ impl Render for NotesView {
                         .child(problem),
                 )
             })
+            .children(self.offer(cx))
             .child(
                 div().relative().flex_1().min_h_0().child(content).child(
                     canvas(

@@ -1,5 +1,6 @@
-//! Where you were, so the next start opens there: the thread or page. Written as it changes, for the app may be ended at any time.
-use crate::{Shell, ThreadKey, relay};
+//! Where you were, so the next start opens there: the thread or page, and each thread's tabs. Written as it changes,
+//! for the app may be ended at any time.
+use crate::{Shell, ThreadKey, relay, tabs::Tab};
 use gpui::{Context, Global};
 use mallee::drafts;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,9 @@ impl Global for Keeps {}
 
 /// How long a thread that is not listed yet is waited for: some agents' histories are slow to read.
 const WAIT: Duration = Duration::from_secs(5);
+
+/// How many threads' tabs are kept, the ones opened last.
+const THREADS: usize = 200;
 
 /// What was shown in place of a thread.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -32,6 +36,8 @@ pub(crate) struct Kept {
     project: String,
     thread: Option<ThreadKey>,
     page: Option<Page>,
+    /// Each thread's tabs and which was in front, 0 being the thread.
+    tabs: Vec<(ThreadKey, Vec<Tab>, usize)>,
 }
 
 /// What the last run left, while it is brought back.
@@ -126,6 +132,19 @@ impl Shell {
         }
     }
 
+    /// The thread's tabs of the last run, the first time it is shown.
+    pub(crate) fn resume_tabs(&mut self) {
+        let (Some(key), Some(data)) = (&self.selected, &self.data) else { return };
+        if self.tabs.contains_key(key) {
+            return;
+        }
+        let kept = self.kept.tabs.iter_mut().find(|(old, ..)| data.now(old).as_ref() == Some(key));
+        if let Some((old, other, active)) = kept {
+            old.clone_from(key);
+            self.tabs.insert(key.clone(), crate::tabs::Tabs::back(other.clone(), *active));
+        }
+    }
+
     fn place(&self, cx: &gpui::App) -> Kept {
         let page = if self.in_notes {
             self.notes.as_ref().map(|v| v.read(cx).at()).map(|(root, slug)| Page::Notes(root, slug))
@@ -141,8 +160,19 @@ impl Shell {
                 (None, None) => None,
             }
         };
+        // Tabs of threads not opened since the start are kept as they were.
+        let mut tabs = self.kept.tabs.clone();
+        for (key, open) in &self.tabs {
+            let (other, active) = open.kept();
+            match tabs.iter_mut().find(|(k, ..)| k == key) {
+                Some(kept) => (kept.1, kept.2) = (other, active),
+                None => tabs.push((key.clone(), other, active)),
+            }
+        }
+        tabs.retain(|(_, other, _)| !other.is_empty());
+        tabs.drain(..tabs.len().saturating_sub(THREADS));
         let project = self.project().map_or_else(|| self.kept.project.clone(), |p| p.root.clone());
-        Kept { project, thread: self.selected.clone(), page }
+        Kept { project, thread: self.selected.clone(), page, tabs }
     }
 
     pub(crate) fn keep_place(&mut self, cx: &mut Context<Self>) {

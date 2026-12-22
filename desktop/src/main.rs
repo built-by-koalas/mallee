@@ -163,7 +163,7 @@ struct Shell {
     /// The sidebar's Designs, kept with its canvas while a thread is shown.
     designs: Option<gpui::Entity<designs::DesignsView>>,
     in_designs: bool,
-    /// Where the person is, as last written down for the next start.
+    /// Where the person is and each thread's tabs, as last written down for the next start.
     kept: restart::Kept,
     resume: restart::Resume,
     #[cfg(all(debug_assertions, feature = "proof"))]
@@ -324,6 +324,7 @@ impl Shell {
             self.adding_tab = None;
         }
         self.selected = key;
+        self.resume_tabs();
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, &self.marks, cx));
         }

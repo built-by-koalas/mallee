@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Catalog, Project, State, Theme, Thread, catalog::Day};
+use crate::{Catalog, Project, State, Theme, Thread, catalog::Day, tabs::Tabs};
 use gpui::{TestAppContext, VisualTestContext, px, size};
 use mallee::types::ConversationHead;
 use std::{fs, path::Path};
@@ -108,6 +108,53 @@ fn a_restart_opens_the_thread_or_page_you_were_in() {
     });
     run(&dir, &["old", "new"], |view, cx| {
         view.read_with(cx, |s, _| assert!(!s.in_notes && s.new_thread.is_some() && s.project == 1));
+    });
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+// 29. Nine tabs came back as one.
+#[test]
+fn a_restart_brings_back_each_threads_tabs_and_the_one_in_front() {
+    let dir = folder("tabs");
+    let tabs = |view: &gpui::Entity<Shell>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.current_tabs().map_or((vec![], None), |t| (t.other.clone(), s.active_tab().cloned())));
+    let (file, note) = (Tab::File(dir.join("new.jsonl")), Tab::Note("plan".into()));
+    run(&dir, &["new", "old"], |view, cx| {
+        for id in ["old", "new"] {
+            select(id, &dir, view, cx);
+            view.update(cx, |s, cx| {
+                s.open_tab(file.clone(), cx);
+                s.open_tab(note.clone(), cx);
+            });
+        }
+        // Put there as if opened, for none is started here.
+        view.update(cx, |s, cx| {
+            let Tabs { other, active, .. } = s.tabs.get_mut(&thread(&dir, "new").key()).unwrap();
+            other.splice(0..0, [Tab::Shell(1), Tab::Job("gone".into())]);
+            *active = 3;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        select("old", &dir, view, cx);
+    });
+    run(&dir, &["new", "old"], |view, cx| {
+        assert_eq!(tabs(view, cx), (vec![file.clone(), note.clone()], Some(note.clone())));
+        cx.run_until_parked();
+    });
+    // A thread not opened in the run between has kept its own.
+    run(&dir, &["new", "old"], |view, cx| {
+        select("new", &dir, view, cx);
+        assert_eq!(tabs(view, cx), (vec![file.clone(), note.clone()], Some(file.clone())), "no shell, nor a job with no run");
+        // Closed, they stay closed.
+        view.update(cx, |s, cx| {
+            s.close_tab(cx);
+            s.activate_tab(1, cx);
+            s.close_tab(cx);
+        });
+        cx.run_until_parked();
+    });
+    run(&dir, &["new", "old"], |view, cx| {
+        assert_eq!(at(view, cx).as_deref(), Some("new"));
+        assert_eq!(tabs(view, cx), (vec![], None));
     });
     fs::remove_dir_all(&dir).unwrap();
 }
