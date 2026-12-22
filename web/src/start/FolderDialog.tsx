@@ -52,15 +52,19 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
     });
   };
 
+  // A7: start cleanly from INITIAL_FOLDER_STATE at each opening (and reset on close) so a dialog
+  // closed mid-read never gets stuck loading forever, and newly created folders always appear.
   useEffect(() => {
     const dlg = dlgRef.current;
     if (!open || !dlg) return;
     if (!dlg.open) dlg.showModal();
-    dispatch({ type: "add_reset" });
+    loadedRef.current = false;
+    dispatch({ type: "reset" });
     return () => {
       listSeqRef.current++;
       addSeqRef.current++;
-      dispatch({ type: "add_reset" });
+      loadedRef.current = false;
+      dispatch({ type: "reset" });
       if (dlg.open) dlg.close();
     };
   }, [open]);
@@ -86,9 +90,11 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
   const usable = canUseFolder(state, up);
 
   const handleClose = (): void => {
-    // Never lock the user inside the dialog (A5): closing cancels waiting on any in-flight add.
+    // Never lock the user inside the dialog (A5): closing stops waiting on any in-flight read or add.
+    listSeqRef.current++;
     addSeqRef.current++;
-    dispatch({ type: "add_reset" });
+    loadedRef.current = false;
+    dispatch({ type: "reset" });
     onClose();
   };
 
@@ -218,6 +224,11 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       {shownError !== undefined && (
         <p class="ws-err" role="alert">
           {shownError}
+        </p>
+      )}
+      {state.adding && shownError === undefined && (
+        <p class="ws-note" role="status">
+          Adding this folder. Closing this window won’t stop it.
         </p>
       )}
 

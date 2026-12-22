@@ -1,5 +1,5 @@
-// Pure helpers and folder-chooser / new-thread state for the first-start pages.
-import type { Agent, AgentName, Code, Folder, FolderId, ThreadId } from "../wire.ts";
+// Pure helpers and folder-chooser state for the first-start page.
+import type { Agent, AgentName, Code, Folder, FolderId } from "../wire.ts";
 
 export interface AgentMeta {
   by: string;
@@ -46,7 +46,7 @@ export function summarizeStart(agents: readonly Agent[] | undefined): StartSumma
   if (installed.length === 0) {
     return { kind: "noagent", readyAgents: [] };
   }
-  // Unknown sign-in stays usable so we never block someone needlessly.
+  // Unknown sign-in stays usable so we never block someone needlessly (e.g. claude on Mac).
   const ready = installed.filter((a) => a.signed_in !== false);
   if (ready.length === 0) {
     const signInAgent = installed.find((a) => a.name === "claude") ?? installed[0];
@@ -65,38 +65,11 @@ export function formatReadyHeading(ready: readonly Agent[]): string {
   return `${names} ${ready.length === 1 ? "is" : "are"} ready`;
 }
 
-/** C2: singular and plural grammar for agents not yet installed. */
-export function formatMissingNote(missing: readonly Agent[]): string {
-  if (missing.length === 0) return "";
-  const names = joinList(missing.map((a) => a.name));
-  return missing.length === 1
-    ? `${names} works too, once it’s on this computer.`
-    : `${names} work too, once they’re on this computer.`;
-}
-
 /** Agents to list when none are installed. */
 export function installChoices(agents: readonly Agent[] | undefined): AgentName[] {
   const fromServer = (agents ?? []).map((a) => a.name);
   if (fromServer.length > 0) return fromServer;
   return [...DEFAULT_AGENT_NAMES];
-}
-
-/** B1: prefer an agent known to be signed in, then unknown (e.g. claude on Mac), then any installed. */
-export function pickDefaultAgent(agents: readonly Agent[]): Agent | undefined {
-  const installed = agents.filter((a) => a.installed);
-  return (
-    installed.find((a) => a.signed_in === true) ??
-    installed.find((a) => a.signed_in !== false) ??
-    installed[0] ??
-    agents[0]
-  );
-}
-
-/** Display-only label for an agent's current model. Never sent as an override when starting. */
-export function modelLabel(agent: Agent): string {
-  if (!agent.model) return "";
-  const match = agent.models.find((m) => m.id === agent.model);
-  return match?.label || agent.model;
 }
 
 /** Host OS from the server when given; otherwise a gentle browser fallback. */
@@ -175,6 +148,7 @@ export const INITIAL_FOLDER_STATE: FolderState = {
 };
 
 export type FolderEvent =
+  | { type: "reset" }
   | { type: "load_start"; folderId?: FolderId }
   | { type: "load_ok"; folderId?: FolderId; path: string; up?: FolderId; folders: Folder[] }
   | { type: "load_err"; error: string }
@@ -185,6 +159,8 @@ export type FolderEvent =
 
 export function reduceFolder(state: FolderState, event: FolderEvent): FolderState {
   switch (event.type) {
+    case "reset":
+      return INITIAL_FOLDER_STATE;
     case "load_start": {
       const { listError: _, addError: __, selected: ___, requestedId: ____, ...rest } = state;
       return {
@@ -265,128 +241,3 @@ export function folderUseLabel(state: FolderState): string {
   const name = targetFolderName(state);
   return name ? `Use “${name}”` : "Use this folder";
 }
-
-/* New thread helpers (A1-A4, B1, B2) */
-
-export type WorkPlace = "own" | "in";
-
-export interface StartRequest {
-  machine: string;
-  project?: string;
-  where: WorkPlace;
-  agent: AgentName;
-  /** "" lets the agent's own settings decide (A4). */
-  model: string;
-  /** "" lets the agent's own settings decide (A4). */
-  effort: string;
-  text: string;
-  /** Fresh idempotency key per new request; reused verbatim on retry/check (A1, A2). */
-  key: string;
-}
-
-export type StartResult =
-  | { ok: true; thread: ThreadId }
-  | { ok: false; error: string; code?: Code };
-
-export interface PendingStart {
-  req: StartRequest;
-  inFlight: boolean;
-  error?: string;
-  uncertain: boolean;
-  code?: Code;
-}
-
-/** A1: stable map key per destination so leaving `/new` and coming back preserves the pending start. */
-export function startPlaceKey(machine: string, projectId: string | undefined, project: string): string {
-  return JSON.stringify([machine, projectId ?? project]);
-}
-
-/** A4: build a new StartRequest leaving model and effort empty so the agent's own settings decide. */
-export function buildStartRequest(args: {
-  machine: string;
-  projectId?: string;
-  where: WorkPlace;
-  agent: AgentName;
-  text: string;
-  key: string;
-}): StartRequest {
-  return {
-    machine: args.machine,
-    ...(args.projectId !== undefined && { project: args.projectId }),
-    where: args.where,
-    agent: args.agent,
-    model: "",
-    effort: "",
-    text: args.text,
-    key: args.key,
-  };
-}
-
-/** A1 & A2: choose which request to send — always reuse the stored request verbatim for the same text/choice. */
-export function requestForSubmit(
-  pending: PendingStart | undefined,
-  draft: string,
-  agent: AgentName,
-  where: WorkPlace,
-  machine: string,
-  projectId: string | undefined,
-  newKey: () => string,
-): StartRequest {
-  const trimmed = draft.trim();
-  if (pending !== undefined && pending.req.text === trimmed && pending.req.agent === agent && pending.req.where === where) {
-    return pending.req;
-  }
-  return buildStartRequest({
-    machine,
-    ...(projectId !== undefined && { project: projectId }),
-    where,
-    agent,
-    text: trimmed,
-    key: newKey(),
-  });
-}
-
-/** A3: only clear the draft when it still holds the exact words that were started. */
-export function shouldClearDraft(currentDraft: string, sentText: string): boolean {
-  return currentDraft.trim() === sentText;
-}
-
-/** B2: never combine "did not start" with "may have started" in one line. */
-export function isUncertainStart(error: string, code?: Code): boolean {
-  return code === "maybe" || /may have started/i.test(error);
-}
-
-export function startErrorText(agent: AgentName, error: string, code?: Code): { text: string; uncertain: boolean } {
-  if (isUncertainStart(error, code)) {
-    return {
-      text: `${agent} may or may not have started. Check the list before you try again.`,
-      uncertain: true,
-    };
-  }
-  if (code === "stream") {
-    return {
-      text: "Not connected. Your words are kept.",
-      uncertain: false,
-    };
-  }
-  return {
-    text: error ? `${agent} did not start. Your words are kept. (${error})` : `${agent} did not start. Your words are kept.`,
-    uncertain: false,
-  };
-}
-
-/** Makes a short opaque idempotency key (8..64 letters, digits or "-"). */
-export function makeStartKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `st-${crypto.randomUUID()}`;
-  }
-  const time = Date.now().toString(36);
-  const rand = Math.random().toString(36).slice(2, 12);
-  return `st-${time}-${rand}`;
-}
-
-export const STARTER_IDEAS: readonly string[] = [
-  "Explain to me what is in this folder",
-  "Find something that doesn’t work, and tell me before you change it",
-  "Start it, so I can look at it",
-];
