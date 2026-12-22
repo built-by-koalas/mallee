@@ -2510,7 +2510,10 @@ impl App {
             }
             let (starts, looked, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), matches!(msg, Msg::State(..)), self.session.pane());
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
+            // (refused after its question had gone: there is nothing left to finish)
+            let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
             let msg = self.session.take(msg);
+            if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
             if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }
             if let Some(last) = unconfirmed {
@@ -6210,7 +6213,10 @@ impl App {
         // (a click beside it would take away what can't be shown again)
         if self.address.is_some() { return; }
         let card = self.sub_card.clone();
-        if matches!(m.kind, MouseEventKind::Down(_)) { (self.home_pick, self.sub_card, self.entered) = (None, None, false); }
+        if matches!(m.kind, MouseEventKind::Down(_)) {
+            (self.home_pick, self.sub_card, self.entered) = (None, None, false);
+            if self.session.note == CARD_GONE { self.session.note.clear(); }
+        }
         if let Some(help) = &mut self.help {
             match m.kind {
                 MouseEventKind::ScrollUp => help.offset = help.offset.saturating_sub(3),

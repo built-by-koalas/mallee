@@ -367,6 +367,16 @@ fn enter_after_a_question_that_is_gone_sends_no_draft() {
             // typed on, the next Enter is the message's, and nothing says otherwise
             types(&mut app, "s");
             assert!(app.sub_card.is_none() && app.session.note.is_empty(), "{given} {}", app.session.note);
+            // a click gives the keys back as well
+            let (mut app, tx) = self::app();
+            held(&mut app, &tx);
+            closes(&mut app, &tx);
+            app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 5, row: 5, modifiers: KeyModifiers::NONE });
+            assert!(app.sub_card.is_none() && app.session.note.is_empty(), "{given} {}", app.session.note);
+            // refused only after it had gone
+            let (mut app, tx) = come(given);
+            hear(&mut app, &tx, Msg::Answered(0, Box::new(runs("npm test")), Err(crate::asks::ANSWERED.into())));
+            assert_eq!(app.session.note, super::CARD_GONE, "{given}");
             // another in its place: what was said is not of that one
             let (mut app, tx) = self::app();
             held(&mut app, &tx);
