@@ -91,19 +91,18 @@ pub struct WorktreeSpec {
     pub say: String,
 }
 
-/// Mallee chooses the folder. Repo::create claims that exact name under the registry lock.
-pub fn next_place(repo: &Repo) -> Result<Option<String>, String> {
+/// The place names worktrees are named from, as places.toml has them, checked; none without the file.
+pub fn place_names() -> Result<Vec<String>, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Places { names: Vec<String> }
     let file = crate::session::config_file("places.toml");
     let text = match fs::read_to_string(&file) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(format!("{}: {e}", file.display())),
     };
     let Places { mut names } = toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    if names.is_empty() { return Ok(None); }
     for name in &mut names {
         name.make_ascii_lowercase();
         if !name.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -111,6 +110,13 @@ pub fn next_place(repo: &Repo) -> Result<Option<String>, String> {
             return Err(format!("{}: invalid place {name:?}. Use letters, numbers, - or _", file.display()));
         }
     }
+    Ok(names)
+}
+
+/// Mallee chooses the folder. Repo::create claims that exact name under the registry lock.
+pub fn next_place(repo: &Repo) -> Result<Option<String>, String> {
+    let names = place_names()?;
+    if names.is_empty() { return Ok(None); }
     let trees = repo.worktrees()?;
     let registry = mallee_branches::names::Names { path: &repo.home.join("names.json"), own: &[] };
     for round in 1..=1000 {
