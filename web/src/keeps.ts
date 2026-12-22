@@ -71,6 +71,11 @@ export class Keeps {
         if (back && !this.sent.some((s) => s.key === id)) this.sent = [...this.sent, { key: id, text: words, seen: 0 }];
       }
     }
+    // (after a loss nobody knows of a key that isn't known: named, its words stand beside the box)
+    if (this.mark !== undefined) for (const l of left) if (!this.past.has(l.key) && !this.none.has(l.key)) {
+      this.past.add(l.key);
+      this.sent = [...this.sent, { key: l.key, text: l.text, seen: 0 }];
+    }
     const lost = left.filter((l) => !this.past.has(l.key));
     for (const { key } of lost) this.none.add(key);
     const said = [...lost.map((l) => l.text), text].filter((t) => t !== "").join("\n\n");

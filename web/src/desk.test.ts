@@ -1582,3 +1582,29 @@ test("a 'Go on' that was refused in another window is nobody's words", async (t)
   await pass(1000);
   assert.deepEqual([desk.box("a").sent.length, mallee.draft, mallee.keeps.sent.length], [0, "", 0]);
 });
+
+for (const waits of [false, true]) test(`the thread's file was lost with ${waits ? "one that waits" : "one"} on its way: beside the box, never in it, and named to mallee once`, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  const notes = memory();
+  notes.write(JSON.stringify({ notes: { a: [{ key: "k", text: "Count the till" }] }, typed: {} }));
+  if (waits) mallee.queue = [{ id: "k", text: "Count the till" }];
+  mallee.keeps.loses();
+  const desk = new Desk(mallee.ask, () => {}, notes);
+  // (told twice, and with no answer to the save between)
+  mallee.told["draft"] = { error: "The connection was lost on the way.", code: "maybe" };
+  for (let i = 0; i < 2; i++) await desk.load("a");
+  assert.deepEqual([desk.box("a").text, desk.box("a").sent.map((s) => [s.text, s.at])], ["", [["Count the till", "maybe"]]]);
+  assert.match(notes.read() ?? "", /Count the till/, "noted until mallee has it");
+  delete mallee.told["draft"];
+  await desk.load("a");
+  for (let i = 0; i < 40; i++) {
+    t.mock.timers.tick(200);
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual([mallee.draft, mallee.keeps.sent.map((s) => s.text), desk.box("a").text, desk.box("a").sent.length], ["", ["Count the till"], "", 1]);
+  assert.doesNotMatch(notes.read() ?? "", /Count the till/);
+  const other = new Desk(mallee.ask, () => {}, memory());
+  await other.load("a");
+  assert.deepEqual([other.box("a").text, other.box("a").sent.map((s) => s.text)], ["", ["Count the till"]]);
+});
