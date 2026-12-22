@@ -657,7 +657,8 @@ export class Desk {
       const done = [...had, ...again];
       if (left.length === 0 && text === (box.saved ?? "") && box.asked.length === 0 && done.length === 0 && ids.length === 0) continue;
       const over = this.over(thread, box);
-      this.set(thread, { asked: [...box.asked, { text, ...(ids.length > 0 && { back: [...back.values()], ids }) }, ...(left.length > 0 ? [{ text: words(...left.map((l) => l.text), text) }] : [])] });
+      const taken = ids.length > 0 && { back: [...back.values()], ids };
+      this.set(thread, { asked: [...box.asked, { text, ...taken }, ...(left.length > 0 ? [{ text: words(...left.map((l) => l.text), text), ...taken }] : [])] });
       const { anyway } = this.leaves({ ...box, taking: ids });
       void this.ask("draft", { thread, text, over, ...(done.length > 0 && { done }), ...(ids.length > 0 && { unqueue: ids }), ...(anyway && { anyway }), ...(left.length > 0 && { left }), n: ++this.n });
     }
@@ -792,7 +793,10 @@ export class Desk {
 
   /** Each `say` and `queue` on its way, but for one in the place of another that still stands there. */
   private unanswered(thread: ThreadId): { key: string; text: string }[] {
-    return (this.notes[this.at(thread)] ?? []).filter((n) => ((this.out.has(n.key) && !n.unsure) || this.doubtful.has(n.key)) && n.from === undefined).map(({ key, text }) => ({ key, text }));
+    const at = this.at(thread);
+    // (before `kept` was read, those of the window before this one too, but for one that is still in what was typed)
+    const former = (n: Note): boolean => this.kept(at).saved === undefined && this.former.has(n.key) && !has(this.prior[at]?.text ?? "", n.text);
+    return (this.notes[at] ?? []).filter((n) => (((this.out.has(n.key) || former(n)) && !n.unsure) || this.doubtful.has(n.key)) && n.from === undefined).map(({ key, text }) => ({ key, text }));
   }
 
   private inLine(thread: ThreadId, work: () => Promise<void>): Promise<void> {

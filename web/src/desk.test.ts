@@ -1627,3 +1627,42 @@ test("not on its way yet as the window is loaded again, and another one wrote: i
   await anew.load("a");
   assert.deepEqual([anew.box("a").text, mallee.draft], ["Other words\n\nCount the till", "Other words\n\nCount the till"]);
 });
+
+test("loaded again and closed before anything was read: what was on its way is named, but not what never went", async () => {
+  for (const [typed, left] of [["", ["Sent"]], ["Sent", undefined]] as const) {
+    const mallee = new Mallee();
+    mallee.told["kept"] = new Promise(() => {});
+    mallee.draft = "Before\n\nSent";
+    const notes = memory();
+    notes.write(JSON.stringify({ notes: { a: [{ key: "k", text: "Sent" }] }, typed: { a: { text: typed, over: [{ text: "Before" }, { text: "Before\n\nSent" }], done: [] } } }));
+    const desk = new Desk(mallee.ask, () => {}, notes);
+    void desk.load("a");
+    desk.type("a", "Later");
+    desk.closes();
+    await new Promise(setImmediate);
+    assert.deepEqual((mallee.of("draft")[0]?.["left"] as { text: string }[] | undefined)?.map((l) => l.text), left);
+    assert.equal(mallee.draft, "Sent\n\nLater");
+  }
+});
+
+test("one on its way and another taken back, loaded again and closed at once: loaded once more, both are there, each once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  mallee.queue = [{ id: "q", text: "Waits" }];
+  const notes = memory();
+  notes.write(JSON.stringify({ notes: { a: [{ key: "k", text: "Sent" }] }, typed: { a: { text: "", over: [{ text: "" }, { text: "Waits", back: ["Waits"], ids: ["q"] }], done: [] } } }));
+  mallee.told["kept"] = new Promise(() => {});
+  const first = new Desk(mallee.ask, () => {}, notes);
+  void first.load("a");
+  first.closes();
+  await new Promise(setImmediate);
+  assert.deepEqual([mallee.draft, mallee.queue.length], ["Sent\n\nWaits", 0]);
+  delete mallee.told["kept"];
+  const anew = new Desk(mallee.ask, () => {}, notes);
+  await anew.load("a");
+  for (let i = 0; i < 20; i++) {
+    t.mock.timers.tick(100);
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual([anew.box("a").text.split("\n\n").sort(), mallee.draft.split("\n\n").sort()], [["Sent", "Waits"], ["Sent", "Waits"]]);
+});

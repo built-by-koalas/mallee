@@ -110,10 +110,12 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
     const desk = new Desk(ask, () => {}, { read: () => memory.kept, write: (text) => void (alive() && (memory.kept = text)) });
     own.desk = desk;
     here = own;
+    const called = name;
     setTimeout(() => {
       if (!alive()) return;
       owner = me;
       keeps.opened();
+      desk.wasCalled(called, name);
       void desk.load(name);
       looks();
     }, some(40));
@@ -288,5 +290,5 @@ test("whatever happens to its window, each message is in exactly one place, and 
     const told = await plays(seed, tick);
     if (told !== undefined) wrong.push(told);
   }
-  assert.equal(wrong.length, 0, `${wrong.length} of ${RUNS}, as\n${wrong.slice(0, 3).join("\n")}`);
+  assert.equal(wrong.length, 0, `${wrong.length} of ${RUNS}, as\n${wrong.join("\n")}`);
 });
