@@ -995,7 +995,14 @@ pub fn run(args: &[String]) -> Result<String, String> {
         let trees = repo.worktrees()?;
         let target = if repo.config.prefix.is_some() { crate::branch::Names::load(&repo)?.worktree(&branch) } else { branch.clone() };
         if let Some(w) = trees.iter().find(|w| w.branch.as_deref() == Some(&target)) {
-            return Err(format!("Already checked out as {} · open it in /worktrees", w.name));
+            let Some(with) = new.with else { return Err(format!("Already checked out as {} · choose an agent to start one in it", w.name)) };
+            // the worktree there is used as it is, if nothing runs in it yet
+            let path = w.path.to_string_lossy().into_owned();
+            if !windows(&path, &mux::all_panes()).is_empty() || tmux::run(&["has-session", "-t", &format!("={}", tmux::session(&path))]).is_ok() {
+                return Err(format!("Already checked out as {}, and in use", w.name));
+            }
+            start_in(&path, &with, new.say.as_deref().unwrap_or_default())?;
+            return Ok(path);
         }
         // Supply the displayed default without overriding a matching local or origin branch.
         if from.is_none() && repo.config.base.is_none() {
@@ -1005,7 +1012,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         let name = crate::branch::next_place(&repo)?.unwrap_or_else(|| worktree_name(&branch));
         let made = repo.create(&branch, from.as_deref(), Some(&name))?;
         if trees.iter().any(|w| w.path == made.path) {
-            return Err(format!("Already checked out as {} · open it in /worktrees", made.name));
+            return Err(format!("Already checked out as {}", made.name));
         }
         let path = made.path.to_string_lossy().into_owned();
         if let Some(with) = new.with {

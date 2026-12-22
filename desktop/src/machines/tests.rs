@@ -236,6 +236,18 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     settle(cx);
     assert_eq!(there(cx), 2);
 
+    // A worktree that is there already: the form for an agent in it.
+    let form = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, cx| {
+            let new = s.machines.as_ref().unwrap().new.as_ref()?;
+            Some((new.machine.clone(), new.branch.read(cx).text(), new.with.clone()))
+        })
+    };
+    click(cx, "worktree-main");
+    assert_eq!(form(cx), Some(("box".into(), "main".into(), Some("claude".into()))));
+    click(cx, "new-worktree-box");
+    assert_eq!(form(cx), None);
+
     // Run on it: a worktree made there with an agent in it and its first task.
     click(cx, "new-worktree-box");
     cx.simulate_input("phone login");

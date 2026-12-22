@@ -592,6 +592,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// The form for an agent in a worktree that is there already on another machine.
+    fn start_there(&mut self, machine: String, branch: String, cx: &mut Context<Self>) {
+        self.new_worktree(machine, false, cx);
+        if let Some(new) = self.machines.as_mut().and_then(|p| p.new.as_mut()).filter(|n| !n.busy) {
+            new.with = Some("claude".into());
+            new.branch.update(cx, |l, _| l.input.replace(None, &branch));
+        }
+    }
+
     fn create_worktree(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &mut self.machines else { return };
         let Some(new) = page.new.as_mut().filter(|n| !n.busy) else { return };
@@ -604,6 +613,8 @@ impl Shell {
             }
         };
         let with = new.with.clone();
+        let had: Vec<String> = page.machines.iter().filter(|m| m.name == new.machine).flat_map(|m| &m.worktrees).map(|w| w.path.clone()).collect();
+        let what = with.clone().unwrap_or_default();
         let spec = WorktreeSpec {
             checkout: context.checkout.clone(),
             branch: new.branch.read(cx).text(),
@@ -617,7 +628,7 @@ impl Shell {
         self.on_page(
             cx,
             move |say| say(alone::create_worktree(&spec)),
-            |s, made, cx| {
+            move |s, made, cx| {
                 if let Some(new) = s.machines.as_mut().and_then(|p| p.new.as_mut()) {
                     new.busy = false;
                     if made.is_ok() {
@@ -628,7 +639,10 @@ impl Shell {
                             });
                         }
                     }
-                    new.said = Some(made.map(|path| format!("Created {}", tilde(&path))));
+                    new.said = Some(made.map(|path| match had.contains(&path) {
+                        true => format!("Started {what} in {}", tilde(&path)),
+                        false => format!("Created {}", tilde(&path)),
+                    }));
                 }
                 s.read_machines(cx);
             },
@@ -1042,6 +1056,14 @@ impl Shell {
                 .on_click(cx.listener(|s, _, window, cx| s.toggle_inbox(window, cx)));
         }
         // ponytail: only worktrees here open their stack; one there needs a restack no lost connection can cut short.
+        let answers = page.machines.iter().any(|m| m.name == w.machine && m.answers == Some(true));
+        if !local && answers && there.is_empty() && !w.session && w.windows.is_empty() && !w.branch.is_empty() {
+            let (machine, branch) = (w.machine.clone(), w.branch.clone());
+            return button(row, id, &format!("worktree-{name}"), false, t)
+                .aria_label(format!("Start an agent in {name} on {machine}"))
+                .child(icon!("plus", t.t2).size(px(13.)))
+                .on_click(cx.listener(move |s, _, _, cx| s.start_there(machine.clone(), branch.clone(), cx)));
+        }
         if !local {
             return row.id(id).debug_selector(|| format!("worktree-{name}")).child(div().flex_none().w(px(13.)));
         }
