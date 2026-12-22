@@ -48,6 +48,7 @@ pub mod notes_page;
 pub mod notes_view;
 pub mod notify;
 pub mod serve;
+pub mod web;
 pub mod places;
 pub mod plan;
 pub mod mux;
