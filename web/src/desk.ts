@@ -48,6 +48,8 @@ interface Asked {
 export interface Held {
   text: string;
   maybe: boolean;
+  /** Sent, or to wait there, and no answer yet: never said to be not sent. */
+  going?: true;
 }
 
 interface Kept extends Box {
@@ -238,7 +240,7 @@ export class Desk {
     const going = [...box.sent.filter((s) => alone && s.at !== "waits" && s.at !== "failed"), ...box.queue].filter((w) => this.out.has("key" in w ? w.key : w.id));
     const own = [...box.sent.filter((s) => s.at === "waits" || s.at === "failed"), ...box.queue.filter((w) => this.soon.has(w.id)), { text: box.text }];
     return [
-      ...going.map(({ text }) => ({ text, maybe: true })),
+      ...going.map(({ text }) => ({ text, maybe: true, going: true as const })),
       ...(noted.trim() === "" ? [] : [{ text: noted, maybe: true }]),
       ...own.filter(({ text }) => text.trim() !== "" && text !== saved && !has(saved, text)).map((w) => ({ text: w.text, maybe: ("there" in w && w.there === true) || asked.some((a) => has(a.text, w.text)) })),
     ];

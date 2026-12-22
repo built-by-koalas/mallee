@@ -126,16 +126,16 @@ function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?
 }
 
 /** Words that stand only in this window, to take along: not in a box, for nothing can be written here. */
-function Left({ text, maybe }: Held) {
+function Left({ text, maybe, going }: Held) {
   const [copied, setCopied] = useState<boolean>();
   const copy = (): void => void Promise.resolve().then(() => navigator.clipboard.writeText(text)).then(() => setCopied(true), () => setCopied(false));
   return (
     <div class="own">
       <p>
-        <b>Not sent.</b> {maybe ? "These words may be in the other window already." : "These words are only in this window."}{" "}
+        <b>{going ? "This may have been sent." : "Not sent."}</b> {going ? "Look in the other window before you send it again." : maybe ? "These words may be in the other window already." : "These words are only in this window."}{" "}
         <button class="plain" onClick={copy}>Copy</button> <span role="status">{copied === undefined ? "" : copied ? "Copied" : "This browser doesn’t allow it. Select the words instead."}</span>
       </p>
-      <blockquote tabIndex={0} aria-label="Words not sent">{text}</blockquote>
+      <blockquote tabIndex={0} aria-label="Words from this window">{text}</blockquote>
     </div>
   );
 }
