@@ -325,6 +325,16 @@ final class FlowTests: XCTestCase {
         see(app.buttons["More"])
     }
 
+    func testAReviewThatChangedIsReadAgainAndNothingIsSent() {
+        launch("changing")
+        openAtomic("Review")
+        see(app.buttons["Ask codex to fix"])
+        app.buttons["Ask codex to fix"].tap()
+        see(app.staticTexts["The review changed. Nothing was sent. This is the new one."])
+        XCTAssertTrue(app.staticTexts["Stop 1 of 3"].exists)
+        XCTAssertFalse(button("to fix").exists || button("Sent to").exists)
+    }
+
     func testShotsOfThePlan() {
         looks("plan") {
             openAtomic("Plan")

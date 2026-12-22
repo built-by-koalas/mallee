@@ -197,8 +197,8 @@ private func threads(_ json: String) throws -> [AgentThread] {
         turn.name = name
         return turn
     }
-    func summary(_ steps: [Turn], _ now: Exchange.Moment, _ agent: String = "claude", refused: Set<String> = []) -> String {
-        Exchange(id: "1", steps: steps).summary(now: now, agent: agent, refused: refused)
+    func summary(_ steps: [Turn], _ now: Exchange.Moment, _ agent: String = "claude", ended: [String: Exchange.Phase] = [:]) -> String {
+        Exchange(id: "1", steps: steps).summary(now: now, agent: agent, ended: ended)
     }
     let two = [step(1, "ok"), step(2, "")]
     #expect(summary(two, .asking) == "Ran 1 command, wants to run 1 command")
@@ -208,14 +208,16 @@ private func threads(_ json: String) throws -> [AgentThread] {
     #expect(summary([step(1, "ok"), step(2, "rejected")], .past) == "Ran 1 command, did not run 1 command")
     #expect(summary([step(1, "rejected", "Edit")], .past) == "Did not write 1 file")
     // Refused here, or refused or stopped somewhere else: claude writes the same for both.
-    #expect(summary([step(1, "interrupted")], .past, refused: ["1"]) == "Did not run 1 command")
+    #expect(summary([step(1, "interrupted")], .past, ended: ["1": .refused]) == "Did not run 1 command")
+    #expect(summary([step(1, "interrupted")], .past, ended: ["1": .stopped]) == "Stopped 1 command")
+    #expect(summary([step(1, "interrupted", "Edit")], .past, ended: ["1": .stopped]) == "Stopped writing 1 file")
     #expect(summary([step(1, "interrupted")], .past) == "1 command refused or stopped")
     // A command that failed did run. Agents that never tell how a step ended have only their last one open.
     #expect(summary([step(1, "error")], .past) == "Ran 1 command")
     #expect(summary([step(1, ""), step(2, "")], .asking, "agy") == "Ran 1 command, wants to run 1 command")
     #expect(summary([step(1, ""), step(2, "")], .asking) == "Wants to run 2 commands")
-    #expect([.done, .running, .wanted, .refused, .stopped].map { step(1, "").title($0) }
-        == ["Ran rm -rf build", "Running rm -rf build", "Wants to run rm -rf build", "Did not run rm -rf build", "rm -rf build"])
+    #expect([.done, .running, .wanted, .refused, .stopped, .unsure].map { step(1, "").title($0) }
+        == ["Ran rm -rf build", "Running rm -rf build", "Wants to run rm -rf build", "Did not run rm -rf build", "rm -rf build", "rm -rf build"])
 }
 
 @Test func theCommandIsNotSaidTwiceAndNothingElseIsLost() throws {
@@ -663,9 +665,24 @@ private func question(_ fields: String, options: String = #""Yes","Yes, always",
     #expect(phone.chat.moment == .asking)
     phone.chat.answer(try #require(phone.chat.session?.asks), target: try #require(phone.chat.session?.target), choices: [2])
     let call = try await phone.call()
-    #expect(phone.chat.refused.isEmpty)
+    #expect(phone.chat.ended.isEmpty)
     try phone.receive(#"{"id":\#(call.id),"result":true}"#)
-    #expect(phone.chat.refused == ["3"])
+    #expect(phone.chat.ended == ["3": .refused])
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func stopIsSaidOfTheStepItReachedAndARefusedStopSaysWhy() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    phone.chat.open("a")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":1}"#,
+                      #"{"event":"turn","turn":{"n":3,"kind":"tool","name":"Bash","text":"Ran ls","status":"","at":"","note":"ls"}}"#,
+                      phone.state("a", busy: true))
+    phone.chat.stop()
+    try phone.receive(#"{"id":\#(try await phone.call().id),"error":"It has stopped already."}"#)
+    #expect(phone.chat.ended.isEmpty && phone.chat.notice == "It has stopped already.")
+    phone.chat.stop()
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#)
+    #expect(phone.chat.ended == ["3": .stopped])
 }
 
 private let homeFixture = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "home.jsonl")

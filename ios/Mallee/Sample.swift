@@ -55,6 +55,7 @@ extension Identity {
     private var open: String?
     private var answered = Set<String>()
     private var planned = 1
+    private var settled = false
 
     init(_ kind: Kind) { self.kind = kind }
 
@@ -106,7 +107,12 @@ extension Identity {
         case "plan-start" where kind == .changing && planned == 1:
             planned = 2
             emit(#"{"id":\#(call.id),"error":"The plan changed.","code":"changed"}"#)
-        case "review": emit(#"{"id":\#(call.id),"result":\#(Self.review)}"#)
+        case "review":
+            // Its finding is settled between the first look and the next.
+            emit(#"{"id":\#(call.id),"result":\#(settled ? Self.review.replacing(#""state":"open""#, with: #""state":"resolved""#) : Self.review)}"#)
+        case "fix" where kind == .changing:
+            settled = true
+            emit(#"{"id":\#(call.id),"error":"The review changed. Look at it again first. Nothing was sent.","code":"changed"}"#)
         case "start": emit(#"{"id":\#(call.id),"result":{"thread":"core"}}"#)
         case "answer":
             guard let id = open else { return }

@@ -14,7 +14,7 @@ struct Steps: View {
                         AgentLogo(agent, size: 18).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
                         Text(agent).fontWeight(.semibold).foregroundStyle(Color.ink)
                     }
-                    Text(exchange.summary(now: now, agent: agent, refused: chat.refused)).multilineTextAlignment(.leading)
+                    Text(exchange.summary(now: now, agent: agent, ended: chat.ended)).multilineTextAlignment(.leading)
                     Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 11, weight: .semibold)).accessibilityHidden(true)
                 }
                 .sized(14).foregroundStyle(Color.second).frame(minHeight: 44).contentShape(Rectangle())
@@ -25,12 +25,13 @@ struct Steps: View {
             if expanded {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(exchange.steps) { turn in
-                        let phase = exchange.phase(of: turn, now: now, agent: agent, refused: chat.refused)
+                        let phase = exchange.phase(of: turn, now: now, agent: agent, ended: chat.ended)
                         let status: Status = switch phase {
                         case .done: turn.status == "error" ? .failed : .done
                         case .running: .running
                         case .wanted: .waiting
                         case .stopped: .stopped
+                        case .unsure: .unsure
                         case .refused: .refused
                         }
                         let title = turn.title(phase)
@@ -48,7 +49,7 @@ struct Steps: View {
 
     private var agent: String { chat.session?.agent ?? "" }
 
-    private enum Status: String { case done, running, failed, waiting = "waits for your OK", stopped = "refused or stopped", refused = "not run" }
+    private enum Status: String { case done, running, failed, waiting = "waits for your OK", stopped, unsure = "refused or stopped", refused = "not run" }
 
     private func row(_ text: String, status: Status, detail: String? = nil) -> some View {
         HStack(spacing: 10) {
@@ -57,7 +58,7 @@ struct Steps: View {
                 case .done: Image(systemName: "checkmark.circle").foregroundStyle(Color.running)
                 case .running: ProgressView().controlSize(.small).tint(.running)
                 case .waiting: Image(systemName: "shield").foregroundStyle(Color.amber)
-                case .stopped, .refused: Image(systemName: "nosign").foregroundStyle(Color.second)
+                case .stopped, .unsure, .refused: Image(systemName: "nosign").foregroundStyle(Color.second)
                 case .failed: Image(systemName: "xmark.circle").foregroundStyle(Color.removed)
                 }
             }
