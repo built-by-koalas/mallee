@@ -6,16 +6,17 @@ use gpui::{
     Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, SharedString, Task,
     Transformation, Window, anchored, deferred, div, prelude::*, px, radians,
 };
-use mallee::review::{Listed, Reviews, Row, State, Thread as Finding};
+use mallee::review::{Listed, Reviews, Row, State, Stop, Thread as Finding};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
+    time::Duration,
 };
 
 /// Words for the thread's agent, quoting the line they are about.
 pub(crate) struct Reply(pub String);
-/// The review was written to (a finding resolved): the panel reads it again.
+/// The review shown changed, here or outside: the panel reads it again.
 pub(crate) struct Wrote;
 
 impl EventEmitter<Reply> for ReviewView {}
@@ -36,6 +37,47 @@ enum Menu {
     More,
 }
 
+/// What the page is asked to show: a stop on the reading path, or a finding by its id.
+#[derive(Clone)]
+pub(crate) enum Step {
+    Stop(usize),
+    Finding(String),
+}
+
+/// The page's steps are the path's stops, then the findings.
+fn index(state: &State, to: &Step) -> Option<usize> {
+    match to {
+        Step::Stop(n) => (*n < state.path.len()).then_some(*n),
+        Step::Finding(id) => state.threads.iter().position(|f| f.id == *id).map(|i| state.path.len() + i),
+    }
+}
+
+fn finding_at(state: &State, step: usize) -> Option<&Finding> {
+    state.threads.get(step.checked_sub(state.path.len())?)
+}
+
+/// The stop at `step`; a finding is a stop at its own line.
+fn stop_at(state: &State, step: usize) -> Option<Stop> {
+    let finding = |f: &Finding| Stop {
+        id: f.id.clone(),
+        file: f.file.clone(),
+        line: f.line,
+        side: f.side.clone(),
+        why: f.first.clone(),
+        detached: f.state == "detached",
+        ..Default::default()
+    };
+    state.path.get(step).cloned().or_else(|| finding_at(state, step).map(finding))
+}
+
+fn live(f: &Finding) -> bool {
+    matches!(f.state.as_str(), "open" | "addressed")
+}
+
+/// How often an open Review tab checks whether its review changed: an agent files, answers and lays out the path.
+// ponytail: a few git calls per open Review tab per recheck; watch the review's file if tabs pile up.
+const RECHECK: Duration = Duration::from_secs(2);
+
 pub(crate) struct ReviewView {
     root: PathBuf,
     /// The review chosen under "Against …"; none is the checkout's own.
@@ -45,6 +87,10 @@ pub(crate) struct ReviewView {
     kept: Vec<Listed>,
     base: String,
     pub step: usize,
+    /// Asked for before the review that has it was read.
+    want: Option<Step>,
+    /// The person went to this step or clicked a line on it: a path written meanwhile leaves them there.
+    chosen: bool,
     /// Stops passed on the way to this one.
     pub seen: HashSet<usize>,
     pub split: bool,
@@ -68,6 +114,10 @@ pub(crate) struct ReviewView {
     resolving: HashSet<String>,
     /// The reply is on its way to the agent.
     replying: bool,
+    /// The review, finding and words of the reply on its way, kept under the finding once the agent has it.
+    about: Option<(String, String, String)>,
+    /// Who has the last reply, until the next words or another step.
+    sent: Option<String>,
     mono: &'static str,
     read: Option<Task<()>>,
     rows_read: Option<Task<()>>,
@@ -96,7 +146,7 @@ pub(crate) fn by_agent(f: &Finding) -> bool {
 }
 
 /// The row of a stop's line, on its side; none for a detached stop or a line the rows don't have.
-fn stop_row(rows: &[Row], stop: &mallee::review::Stop) -> Option<usize> {
+fn stop_row(rows: &[Row], stop: &Stop) -> Option<usize> {
     let (line, old) = (stop.line, stop.side == "old");
     if stop.detached || line == 0 {
         return None;
@@ -154,14 +204,16 @@ pub(crate) fn menu<V: 'static>(
 }
 
 impl ReviewView {
-    pub(crate) fn new(root: PathBuf, step: usize, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             root,
             slug: None,
             state: None,
             kept: vec![],
             base: String::new(),
-            step,
+            step: 0,
+            want: None,
+            chosen: false,
             seen: HashSet::new(),
             split: false,
             rows: HashMap::new(),
@@ -176,11 +228,22 @@ impl ReviewView {
             reply_note: None,
             resolving: HashSet::new(),
             replying: false,
+            about: None,
+            sent: None,
             mono: crate::theme::mono(cx),
             read: None,
             rows_read: None,
         };
         view.read(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RECHECK).await;
+                if this.update(cx, |view, cx| view.refresh(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         view
     }
 
@@ -194,7 +257,28 @@ impl ReviewView {
     }
 
     pub(crate) fn stops(&self) -> usize {
-        self.state().map_or(0, |s| s.path.len())
+        self.state().map_or(0, |s| s.path.len() + s.threads.len())
+    }
+
+    fn stop(&self) -> Option<Stop> {
+        stop_at(self.state()?, self.step)
+    }
+
+    /// The step to show of `new`, just read: the one asked for, else the one shown before, else the first.
+    fn place(&mut self, new: &State) -> usize {
+        if let Some(step) = self.want.take().and_then(|to| index(new, &to)) {
+            return step;
+        }
+        let first = if new.path.is_empty() { new.threads.iter().position(live).unwrap_or(0) } else { 0 };
+        let Some(old) = self.state().filter(|s| s.slug == new.slug) else { return first };
+        if old.path.is_empty() && !new.path.is_empty() && !self.chosen && self.reply.buf.text.is_empty() {
+            return first;
+        }
+        match finding_at(old, self.step) {
+            Some(f) => index(new, &Step::Finding(f.id.clone())).unwrap_or(first),
+            None if old.path.is_empty() || new.path.is_empty() => first,
+            None => self.step.min(new.path.len() - 1),
+        }
     }
 
     /// The review read again: after a write, or another review picked.
@@ -215,24 +299,31 @@ impl ReviewView {
             let (state, kept, base) = task.await;
             this.update(cx, |view, cx| {
                 view.read = None;
+                let same = view.state.as_ref() == Some(&state) && view.kept == kept && view.base == base;
                 (view.kept, view.base) = (kept, base);
+                if view.state.as_ref().is_some_and(|s| *s != state) {
+                    cx.emit(Wrote);
+                }
                 if let Ok(s) = &state {
-                    view.step = view.step.min(s.path.len().saturating_sub(1));
+                    view.step = view.place(s);
                 }
                 view.state = Some(state);
                 // The stop's file shows as it was until it is read again; the others are read when shown.
-                let file = view.state().and_then(|s| Some(s.path.get(view.step)?.file.clone()));
+                let file = view.stop().map(|s| s.file);
                 view.rows.retain(|f, _| Some(f) == file.as_ref());
                 view.read_rows(true, cx);
-                cx.notify();
+                if !same {
+                    cx.notify();
+                }
             })
             .ok();
         }));
     }
 
-    /// The review read again unless a read is under way: the tab shown again, or another view wrote to it.
+    /// The review read again unless a read is under way: on every recheck, the tab shown again, or another view
+    /// wrote to it.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.read.is_none() {
+        if self.read.is_none() && self.rows_read.is_none() {
             self.read(cx);
         }
     }
@@ -245,7 +336,7 @@ impl ReviewView {
     /// The stop's file read: once, or `again`.
     fn read_rows(&mut self, again: bool, cx: &mut Context<Self>) {
         let Some(state) = self.state() else { return };
-        let Some(stop) = state.path.get(self.step) else { return };
+        let Some(stop) = self.stop().filter(|s| !s.file.is_empty()) else { return };
         if !again && self.rows.contains_key(&stop.file) {
             return;
         }
@@ -258,12 +349,25 @@ impl ReviewView {
             let (file, rows) = task.await;
             this.update(cx, |view, cx| {
                 view.rows_read = None;
-                view.rows.insert(file, rows);
+                if view.rows.get(&file) != Some(&rows) {
+                    view.follow_line(&file, &rows);
+                    view.rows.insert(file, rows);
+                    cx.notify();
+                }
                 view.read_rows(false, cx);
-                cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// The line clicked keeps its text as the file changes around it; one that is gone is no longer quoted.
+    fn follow_line(&mut self, file: &str, new: &Result<Vec<Row>, String>) {
+        let Some(i) = self.line.filter(|_| self.stop().is_some_and(|s| s.file == file)) else { return };
+        let Some(Ok(old)) = self.rows.get(file) else { return };
+        let same = |r: &Row| old.get(i).is_some_and(|o| (&o.kind, &o.text) == (&r.kind, &r.text));
+        let rows = new.as_deref().unwrap_or_default();
+        self.line = (0..rows.len()).filter(|&j| same(&rows[j])).min_by_key(|j| j.abs_diff(i));
+        self.quoting &= self.line.is_some();
     }
 
     /// The stop `step` of the path shown; the one left counts as seen.
@@ -271,10 +375,25 @@ impl ReviewView {
         if step >= self.stops() || step == self.step {
             return;
         }
-        self.seen.insert(self.step);
-        self.step = step;
-        (self.line, self.quoting, self.menu) = (None, true, None);
+        if self.state().is_some_and(|s| self.step < s.path.len()) {
+            self.seen.insert(self.step);
+        }
+        (self.step, self.chosen) = (step, true);
+        (self.line, self.quoting, self.menu, self.sent) = (None, true, None, None);
         self.read_rows(false, cx);
+        cx.notify();
+    }
+
+    /// The checkout's own review at `to`, read again when it is not in the one shown.
+    fn show(&mut self, to: Step, cx: &mut Context<Self>) {
+        if self.slug.is_none() && let Some(step) = self.state().and_then(|s| index(s, &to)) {
+            return self.go(step, cx);
+        }
+        if self.slug.take().is_some() {
+            self.seen.clear();
+        }
+        (self.want, self.chosen, self.line, self.quoting, self.menu) = (Some(to), true, None, true, None);
+        self.read(cx);
         cx.notify();
     }
 
@@ -290,7 +409,6 @@ impl ReviewView {
             this.update(cx, |view, cx| {
                 view.write_note = result.as_ref().err().map(|e| e.to_string());
                 view.read(cx);
-                cx.emit(Wrote);
             })
             .ok();
             // Resolve comes back, if it failed, once the review has been read again.
@@ -308,9 +426,9 @@ impl ReviewView {
 
     /// The stop's rows, and the one its line is on when they have it.
     fn stop_rows(&self) -> Option<(&[Row], Option<usize>)> {
-        let stop = self.state()?.path.get(self.step)?;
+        let stop = self.stop()?;
         let rows = self.rows.get(&stop.file)?.as_ref().ok()?;
-        Some((rows, stop_row(rows, stop)))
+        Some((rows, stop_row(rows, &stop)))
     }
 
     /// The row a reply quotes: the one clicked, else the stop's own.
@@ -320,11 +438,21 @@ impl ReviewView {
 
     /// The line a reply quotes: where it is, and its text.
     fn quote(&self) -> Option<(String, String)> {
-        let stop = self.state()?.path.get(self.step)?;
+        let stop = self.stop()?;
         let (rows, _) = self.stop_rows()?;
         let row = rows.get(self.quoted()?)?;
         let number = if row.kind == "del" { row.old } else { row.new };
         Some((format!("{}:{}", stop.file, number?), row.text.trim().to_owned()))
+    }
+
+    /// The finding a reply answers: the one opened, else the first open one on the quoted line.
+    fn answered(&self) -> Option<&Finding> {
+        let state = self.state().filter(|_| self.quoting)?;
+        let row = self.stop_rows().and_then(|(rows, _)| rows.get(self.quoted()?));
+        let on = |f: &&Finding| row.is_some_and(|r| r.threads.contains(&f.id));
+        // Another line clicked is about that line.
+        let opened = finding_at(state, self.step).filter(|f| self.line.is_none() || on(f));
+        opened.or_else(|| state.threads.iter().find(|f| live(f) && on(f)))
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
@@ -332,16 +460,24 @@ impl ReviewView {
         if text.is_empty() || self.replying || self.to.is_none() {
             return;
         }
-        let words = match self.quote().filter(|_| self.quoting) {
-            Some((place, line)) => format!("{place} `{line}`\n\n{text}"),
-            None => text.to_owned(),
-        };
+        let mut words = String::new();
+        if let Some((place, line)) = self.quote().filter(|_| self.quoting) {
+            words += &format!("{place} `{line}`\n\n");
+        }
+        let finding = self.answered();
+        if let Some(f) = finding {
+            let severity = if f.severity.is_empty() { String::new() } else { format!(", {}", f.severity) };
+            let body: Vec<_> = f.posts.first().map_or(f.first.as_str(), |p| &p.body).lines().map(|l| format!("> {l}")).collect();
+            words += &format!("Review finding {}{severity}, from {}:\n{}\n\n", f.id, f.sender, body.join("\n"));
+        }
+        words += text;
+        self.about = self.state().zip(finding).map(|(s, f)| (s.slug.clone(), f.id.clone(), text.to_owned()));
         cx.emit(Reply(words));
     }
 
     /// The thread is delivering the reply.
     pub(crate) fn replying(&mut self, cx: &mut Context<Self>) {
-        (self.replying, self.reply_note) = (true, None);
+        (self.replying, self.reply_note, self.sent) = (true, None, None);
         cx.notify();
     }
 
@@ -349,10 +485,30 @@ impl ReviewView {
     pub(crate) fn delivered(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
         self.replying = false;
         match outcome {
-            Ok(()) => (self.reply, self.reply_note) = (Input::default(), None),
+            Ok(()) => {
+                (self.reply, self.reply_note, self.sent) = (Input::default(), None, self.to.clone());
+                self.keep_reply(cx);
+            }
             Err(why) => self.reply_note = Some(format!("Not sent: {why}")),
         }
         cx.notify();
+    }
+
+    /// The reply sent, written under the finding it answers.
+    fn keep_reply(&mut self, cx: &mut Context<Self>) {
+        let Some((slug, id, words)) = self.about.take() else { return };
+        let root = self.root.clone();
+        let task = cx.background_spawn(async move { Reviews::at(&root).on(&slug).reply(&id, &words) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |view, cx| {
+                view.write_note = result.err().map(|e| format!("Sent, but not kept in the review: {e}"));
+                view.read(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -403,10 +559,12 @@ impl ReviewView {
     }
 
     fn path_bar(&self, state: &State, t: &Theme, cx: &Context<Self>) -> Div {
-        let n = state.path.len();
-        let stop = state.path.get(self.step);
-        let part = state.path[..(self.step + 1).min(n)].iter().rev().map(|s| s.part.as_str()).find(|p| !p.is_empty());
-        let crumb = part.or(stop.map(|s| title(&s.why).0)).unwrap_or_default().to_owned();
+        // The path and the findings are counted apart.
+        let stops = state.path.len();
+        let (what, from, n) = if self.step < stops { ("", 0, stops) } else { ("Finding ", stops, state.threads.len()) };
+        let stop = self.stop();
+        let part = state.path.get(..=self.step).into_iter().flatten().rev().map(|s| s.part.as_str()).find(|p| !p.is_empty());
+        let crumb = part.or(stop.as_ref().map(|s| title(&s.why).0)).unwrap_or_default().to_owned();
         let review = match state.target.number {
             Some(n) if state.target.kind == "pr" => format!("Review #{n}"),
             _ => "Review".to_owned(),
@@ -421,9 +579,8 @@ impl ReviewView {
                 .when(!enabled, |d| d.opacity(0.5))
                 .child(if back { chev.with_transformation(Transformation::rotate(radians(std::f32::consts::PI))) } else { chev })
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    let to = if back { view.step.checked_sub(1) } else { Some(view.step + 1) };
-                    if let Some(to) = to {
-                        view.go(to, cx);
+                    if enabled {
+                        view.go(if back { view.step - 1 } else { view.step + 1 }, cx);
                     }
                 }))
         };
@@ -476,9 +633,9 @@ impl ReviewView {
             .child(div().flex_1())
             .child(base)
             .when(n > 0, |d| {
-                d.child(div().flex_none().ml(px(6.)).debug_selector(|| "review-count".into()).child(format!("{} of {n}", self.step + 1)))
+                d.child(div().flex_none().ml(px(6.)).debug_selector(|| "review-count".into()).child(format!("{what}{} of {n}", self.step - from + 1)))
                     .child(arrow("review-previous", true, self.step > 0))
-                    .child(arrow("review-next", false, self.step + 1 < n))
+                    .child(arrow("review-next", false, self.step + 1 < from + n))
             })
     }
 
@@ -520,7 +677,8 @@ impl ReviewView {
                     .child(div().min_w_0().truncate().child(who))
                     .child(div().flex_1())
                     .when(busy, |d| d.child("Resolving…"))
-                    .when(!busy, |d| d.child(resolve.on_click(cx.listener(move |view, _, _, cx| view.resolve(id.clone(), cx))))),
+                    .when(!live(f), |d| d.child(severity(&f.state)))
+                    .when(!busy && live(f), |d| d.child(resolve.on_click(cx.listener(move |view, _, _, cx| view.resolve(id.clone(), cx))))),
             )
             .child(
                 div()
@@ -535,6 +693,15 @@ impl ReviewView {
             .when(!rest.trim().is_empty(), |d| {
                 d.child(div().text_size(px(14.)).line_height(px(21.)).text_color(t.t1).child(rest.trim().to_owned()))
             })
+            // What was said on it since.
+            .children(f.posts.iter().enumerate().skip(1).map(|(i, p)| {
+                let selector = format!("reply-{}-{i}", f.id);
+                div()
+                    .debug_selector(move || selector)
+                    .mt(px(8.))
+                    .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(t.t2).child(p.author.clone()))
+                    .child(div().text_size(px(14.)).line_height(px(21.)).text_color(t.t1).child(p.body.clone()))
+            }))
     }
 
     /// One side of a row: its number, sign and text, the quoted line lit.
@@ -556,7 +723,13 @@ impl ReviewView {
     }
 
     fn card(&self, state: &State, t: &Theme, cx: &Context<Self>) -> Div {
-        let stop = &state.path[self.step];
+        let Some(stop) = &self.stop() else { return div() };
+        // The finding opened, which shows whatever its state and even with no line to sit on.
+        let opened = finding_at(state, self.step);
+        let frame = div().flex().flex_col().border_1().border_color(t.line2).rounded(px(6.)).overflow_hidden();
+        if stop.file.is_empty() {
+            return frame.children(opened.map(|f| self.finding(f, t, cx)));
+        }
         let file = state.files.iter().find(|f| f.path == stop.file);
         let (folder, name) = stop.file.rsplit_once('/').map_or(("", stop.file.as_str()), |(d, n)| (d, n));
         let layout = if self.split { "Split" } else { "Unified" };
@@ -618,14 +791,22 @@ impl ReviewView {
                         d.child(self.menu(items, t, cx))
                     }),
             );
-        let card = div().flex().flex_col().border_1().border_color(t.line2).rounded(px(6.)).overflow_hidden().child(header);
+        let card = frame.child(header);
         let rows = match self.rows.get(&stop.file) {
             Some(Ok(rows)) => rows,
             Some(Err(error)) => return card.child(div().p(px(14.)).text_color(t.t3).child(error.clone())),
             None => return card.child(div().p(px(14.)).text_color(t.t3).child("Reading…")),
         };
-        let Some(at) = stop_row(rows, stop) else {
-            let why = if stop.detached { "This stop's line is gone from the change." } else { "This stop's line is not in the change." };
+        let row = stop_row(rows, stop);
+        let loose = opened.filter(|f| row.is_none_or(|i| !rows[i].threads.contains(&f.id)));
+        let card = card.children(loose.map(|f| self.finding(f, t, cx)));
+        let Some(at) = row else {
+            let what = if opened.is_some() { "finding" } else { "stop" };
+            let why = match (stop.line, stop.detached) {
+                (0, false) => format!("This {what} is about the whole file."),
+                (_, true) => format!("This {what}'s line is gone from the change."),
+                _ => format!("This {what}'s line is not in the change."),
+            };
             return card.child(div().p(px(14.)).text_color(t.t3).debug_selector(|| "review-no-line".into()).child(why));
         };
         let lang = stop.file.rsplit('.').next().unwrap_or_default();
@@ -643,7 +824,7 @@ impl ReviewView {
                 .cursor_pointer()
                 .child(line)
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    (view.line, view.quoting) = (Some(i), true);
+                    (view.line, view.quoting, view.chosen) = (Some(i), true, true);
                     window.focus(&view.focus, cx);
                     cx.notify();
                 }))
@@ -679,7 +860,7 @@ impl ReviewView {
             code = code.child(line);
             let ids = row.threads.iter().chain(facing.filter(|_| self.split).into_iter().flat_map(|j| &rows[j].threads));
             for id in ids {
-                if let Some(f) = state.threads.iter().find(|f| f.id == *id && matches!(f.state.as_str(), "open" | "addressed")) {
+                if let Some(f) = state.threads.iter().find(|f| f.id == *id && (live(f) || opened.is_some_and(|o| o.id == *id))) {
                     code = code.child(self.finding(f, t, cx));
                 }
             }
@@ -689,6 +870,12 @@ impl ReviewView {
 
     fn reply_bar(&self, t: &Theme, cx: &Context<Self>) -> Div {
         let quote = self.quote().filter(|_| self.quoting);
+        let finding = self.answered().map(|f| f.first.clone());
+        let hint = match (&finding, &quote) {
+            (Some(_), _) => "Reply to this finding…",
+            (None, Some(_)) => "Reply about this line…",
+            _ => "Reply…",
+        };
         let close = self
             .button("review-unquote", t)
             .debug_selector(|| "review-unquote".into())
@@ -714,8 +901,11 @@ impl ReviewView {
             .line_height(px(19.))
             .text_color(t.t2)
             .when_some(quote, |d, (place, line)| {
-                d.child(div().flex_none().child(place)).child(div().min_w_0().truncate().font_family(self.mono).text_color(t.t1).child(line))
+                // The finding's words say what the line is about.
+                let line = div().min_w_0().truncate().font_family(self.mono).text_color(t.t1).child(line);
+                d.child(div().flex_none().child(place)).when(finding.is_none(), |d| d.child(line))
             })
+            .when_some(finding, |d, first| d.child(div().min_w_0().truncate().text_color(t.t1).child(first)))
             .child(div().flex_1())
             .when_some(self.to.clone(), |d, to| d.child(div().flex_none().debug_selector(|| "review-to".into()).child(format!("To {to}"))))
             .when(self.quoting, |d| d.child(close));
@@ -737,7 +927,7 @@ impl ReviewView {
             .text_size(px(16.))
             .line_height(px(23.))
             .on_key_down(cx.listener(Self::key_down))
-            .child(self.field("Reply about this line…".into(), 23., t, cx));
+            .child(self.field(hint.into(), 23., t, cx));
         let bar = div().relative().mt(px(22.)).ml(px(40.)).mb(px(36.)).child(avatar).child(head);
         let Some(to) = self.to.clone() else {
             return bar.child(div().text_size(px(13.)).text_color(t.t3).debug_selector(|| "review-no-agent".into())
@@ -745,6 +935,7 @@ impl ReviewView {
         };
         bar.child(self.bind_field(field, cx).id("review-reply").debug_selector(|| "review-reply".into()).role(Role::TextInput).aria_label(format!("Reply to {to}")))
             .when(self.replying, |d| d.child(div().mt(px(6.)).text_size(px(12.5)).text_color(t.t3).child(format!("Sending to {to}…"))))
+            .when_some(self.sent.clone(), |d, to| d.child(div().mt(px(6.)).text_size(px(12.5)).text_color(t.t3).debug_selector(|| "review-sent".into()).child(format!("Sent to {to}."))))
             .when_some(self.reply_note.clone(), |d, note| d.child(div().mt(px(6.)).text_size(px(12.5)).text_color(t.t3).debug_selector(|| "review-reply-note".into()).child(note)))
     }
 }
@@ -761,6 +952,7 @@ impl Field for ReviewView {
     }
     fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
+        self.sent = None;
         cx.notify();
     }
 }
@@ -792,11 +984,12 @@ impl Render for ReviewView {
             None => return page.child(message("Reading the review…".into())),
         };
         let page = page.child(self.path_bar(state, t, cx));
-        let Some(stop) = state.path.get(self.step) else {
-            return page.child(message("This review has no reading path yet: `mallee review path set` writes one.".into()));
+        let Some(stop) = self.stop() else {
+            return page.child(message("Nothing to read here yet: no findings, and no reading path (`mallee review path set` writes one).".into()));
         };
         let (heading, why) = title(&stop.why);
-        page.child(
+        // A finding says itself under its line.
+        let page = if self.step >= state.path.len() { page } else { page.child(
             div()
                 .mt(px(5.))
                 .mb(px(6.))
@@ -810,16 +1003,16 @@ impl Render for ReviewView {
             format!("{}:{}", stop.file, stop.line)
         } else {
             why.to_owned()
-        }))
-        .when_some(self.write_note.clone(), |d, note| d.child(div().mb(px(10.)).text_size(px(12.5)).text_color(t.fail).child(note)))
+        })) };
+        page.when_some(self.write_note.clone(), |d, note| d.child(div().mb(px(10.)).text_size(px(12.5)).text_color(t.fail).child(note)))
         .child(self.card(state, t, cx))
         .child(self.reply_bar(t, cx))
     }
 }
 
 impl crate::Shell {
-    /// The selected thread's Review view, made for its checkout on first use; `step` goes to that stop.
-    pub(crate) fn review_view(&mut self, step: Option<usize>, cx: &mut Context<Self>) -> Option<gpui::Entity<ReviewView>> {
+    /// The selected thread's Review view, made for its checkout on first use; `step` goes there.
+    pub(crate) fn review_view(&mut self, step: Option<Step>, cx: &mut Context<Self>) -> Option<gpui::Entity<ReviewView>> {
         let root = self.tree.as_ref()?.path.clone();
         // A thread being switched away from (its composer replaced) takes no reply.
         let (to, initial) = self
@@ -832,7 +1025,7 @@ impl crate::Shell {
         let view = match &tabs.review {
             Some((read, view)) if *read == root => view.clone(),
             _ => {
-                let view = cx.new(|cx| ReviewView::new(root.clone().into(), step.unwrap_or(0), cx));
+                let view = cx.new(|cx| ReviewView::new(root.clone().into(), cx));
                 cx.subscribe(&view, |shell, view, Reply(words): &Reply, cx| {
                     let Some(outcome) = shell.document.as_ref().and_then(|doc| doc.update(cx, |d, cx| d.say(words.clone(), cx))) else {
                         let why = "the agent can't take a message now".to_owned();
@@ -864,7 +1057,7 @@ impl crate::Shell {
         };
         view.update(cx, |v, cx| {
             if let Some(step) = step {
-                v.go(step, cx);
+                v.show(step, cx);
             }
             if v.to != to || v.initial != initial {
                 (v.to, v.initial) = (to, initial);
@@ -874,8 +1067,8 @@ impl crate::Shell {
         Some(view)
     }
 
-    /// The Review tab shown, at stop `step` when one is given.
-    pub(crate) fn open_review(&mut self, step: Option<usize>, cx: &mut Context<Self>) {
+    /// The Review tab shown, at `step` when one is given.
+    pub(crate) fn open_review(&mut self, step: Option<Step>, cx: &mut Context<Self>) {
         self.open_tab(Tab::Review, cx);
         self.review_view(step, cx);
         self.sync_walk(cx);
@@ -950,9 +1143,9 @@ impl crate::Shell {
                     cx.notify();
                 });
                 // Back to the first stop from the panel's path, and on to the third again.
-                this.update(cx, |s, cx| s.open_review(Some(0), cx)).ok();
+                this.update(cx, |s, cx| s.open_review(Some(Step::Stop(0)), cx)).ok();
                 frames!(6);
-                this.update(cx, |s, cx| s.open_review(Some(2), cx)).ok();
+                this.update(cx, |s, cx| s.open_review(Some(Step::Stop(2)), cx)).ok();
                 frames!(4);
             }
             act(cx, &|v, w, cx| {

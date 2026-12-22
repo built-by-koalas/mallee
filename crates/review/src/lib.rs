@@ -526,11 +526,13 @@ impl Reviews {
         Self::rows(&repo, &review, path)
     }
 
-    /// Compare the working file with the branch point, without opening or changing a saved review.
-    pub fn checkout_diff(&self, base: &str, path: &str) -> Result<Vec<Row>> {
+    /// Compare the working file, or the one last `committed`, with the branch point, without opening or changing a
+    /// saved review.
+    pub fn checkout_diff(&self, base: &str, path: &str, committed: bool) -> Result<Vec<Row>> {
         let repo = engine::Repo::open(&self.root)?;
-        let (_, base, _) = repo.resolve(Some(&format!("{base}...HEAD")))?;
-        let review = engine::Review { checkout: repo.root.clone(), base, ..Default::default() };
+        let (_, base, head) = repo.resolve(Some(&format!("{base}...HEAD")))?;
+        let head = if committed { head } else { String::new() };
+        let review = engine::Review { checkout: repo.root.clone(), base, head, ..Default::default() };
         Self::rows(&repo, &review, path)
     }
 
