@@ -34,24 +34,79 @@ pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
     let Some(current) = threads.iter().find(|c| c.id == cached) else { return false };
     let panes = mux::panes(&root);
     let screen = crate::tmux::screen(&t.pane, &t.agent);
-    let shows = |c| visible_exchange(&t.agent, &screen, &readers::read_end(c, 32 * 1024));
+    let shows = |c| shown(&t.agent, &screen, &readers::read_end(c, 32 * 1024));
     // opencode's screen holds one conversation alone: another is this pane's only if it is the one drawn there
     let others = threads.iter().filter(|c| c.id != cached && c.active >= current.active && !other_owns(&panes, t, &c.id));
-    if others.into_iter().any(|c| t.agent != "opencode" || shows(c)) { return false; }
+    if others.into_iter().any(|c| t.agent != "opencode" || shows(c).is_some()) { return false; }
     // A hookless /new can replace the editor before there is a second file.
-    shows(current)
+    match shows(current) {
+        Some(Shown::End(end)) => !threads.iter().any(|c| c.id != cached && !other_owns(&panes, t, &c.id) && ends(c, &end)),
+        shown => shown.is_some(),
+    }
 }
 
+/// What on a screen says whose conversation it is: its last message with the reply, or that message being scrolled
+/// away, the end of the reply, in letters and digits.
+#[derive(Debug, PartialEq)]
+enum Shown { Exchange, End(String) }
+
+fn letters(text: &str) -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() }
+
+/// Whether the last thing said in a conversation ends so.
+fn ends(c: &readers::Conversation, end: &str) -> bool {
+    // the list has a short reply whole
+    if !c.said.ends_with('…') { return letters(&c.said).ends_with(end); }
+    // ponytail: each other long one of the folder is read once, one by one; the list could keep its end
+    static READ: std::sync::Mutex<Option<HashMap<(String, i64), String>>> = std::sync::Mutex::new(None);
+    let key = (format!("{}:{}", c.agent, c.id), c.active);
+    if let Some(said) = READ.lock().unwrap().get_or_insert_default().get(&key) { return said.ends_with(end); }
+    let said = readers::read_end(c, 32 * 1024).iter().rfind(|t| t.kind == "said").map(|t| letters(&t.text));
+    // one that could not be read may be the one
+    let Some(said) = said else { return true };
+    let same = said.ends_with(end);
+    READ.lock().unwrap().get_or_insert_default().insert(key, said);
+    same
+}
+
+/// The rows above the editor, when they are the end of this reply and enough of it to tell.
+fn end_of(agent: &str, rows: &[&str], reply: &str) -> Option<String> {
+    const ENOUGH: usize = 40;
+    let mut rows = rows.iter().rev().filter(|r| !r.is_empty()).peekable();
+    // "Build · Kimi K3.1 Pro · 3.0s · 109.5 tok/s", opencode's own under each reply
+    let took = |p: &str| p.ends_with('s') && p.starts_with(|c: char| c.is_ascii_digit()) && p.chars().all(|c| c.is_ascii_digit() || ". hms".contains(c));
+    if agent == "opencode" { rows.next_if(|r| r.split(" · ").skip(2).any(took)); }
+    let whole = letters(reply);
+    let mut left = whole.as_str();
+    for row in rows {
+        if command(row) || row.starts_with(['❯', '›', '┃']) { return None; }
+        left = left.strip_suffix(letters(row).as_str())?;
+        let end = &whole[left.len()..];
+        if end.chars().count() >= ENOUGH { return Some(end.into()); }
+    }
+    None
+}
+
+/// A line that leaves the conversation above it.
+fn command(line: &str) -> bool {
+    matches!(line.split_whitespace().next(), Some("/new" | "/clear" | "/reset" | "/resume" | "/fork" | "/session"))
+}
+
+#[cfg(test)]
 fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool {
-    let Some(asked) = turns.iter().rposition(|t| t.kind == "asked") else { return false };
-    let answer = turns[asked + 1..].iter().find(|t| t.kind == "said");
+    shown(agent, screen, turns) == Some(Shown::Exchange)
+}
+
+fn shown(agent: &str, screen: &str, turns: &[readers::Turn]) -> Option<Shown> {
+    let asked = turns.iter().rposition(|t| t.kind == "asked");
+    let answer = turns[asked.map_or(0, |n| n + 1)..].iter().find(|t| t.kind == "said");
     let lines: Vec<_> = screen.lines().collect();
     let end = crate::tmux::editor(agent, &lines).map_or(lines.len(), |r| r.start.saturating_sub(1));
     // Compare complete rows above the editor. A welcome banner or the pasted draft
     // is not a sent message. Pi can draw the user's row without a prompt marker.
     fn first(text: &str) -> &str { text.lines().map(str::trim).find(|s| !s.is_empty()).unwrap_or("") }
-    let question = first(&turns[asked].text);
-    if question.is_empty() { return false; }
+    // (none where only the end of a long turn was read)
+    let question = asked.map_or("", |n| first(&turns[n].text));
+    if asked.is_some() && question.is_empty() { return None; }
     let reply = answer.map(|t| first(&t.text));
     let whole = |text: &str| text.split_whitespace().collect::<String>();
     let (question, reply) = (whole(question), reply.map(whole));
@@ -70,7 +125,7 @@ fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool 
     // ponytail: counted in characters; double-width ones beside a sidebar keep some of it, and are refused
     let foot = lines.iter().rfind(|l| opencode && l.trim_start().starts_with("╹▀▀")).map_or(usize::MAX, |l| l.trim_end().chars().count());
     let lines: Vec<&str> = lines[..end].iter().map(|l| l.char_indices().nth(foot).map_or(*l, |(at, _)| &l[..at]).trim()).collect();
-    let (mut seen, mut matched, mut i) = (false, false, 0);
+    let (mut seen, mut matched, mut ever, mut i) = (false, false, false, 0);
     while i < lines.len() {
         // rows that belong together: up to an empty one, or all of a box's
         let boxed = lines[i].starts_with('┃');
@@ -79,7 +134,7 @@ fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool 
         let rows: Vec<&str> = lines[i..i + len].iter().enumerate()
             .map(|(n, l)| if boxed || n == 0 { l.trim_start_matches(['❯', '›', '>', '┃']).trim() } else { l }).collect();
         if len == 0 { i += 1; continue; }
-        if matches!(rows.iter().find_map(|r| r.split_whitespace().next()), Some("/new" | "/clear" | "/reset" | "/resume" | "/fork" | "/session")) {
+        if rows.iter().find(|r| !r.is_empty()).is_some_and(|r| command(r)) {
             (seen, matched) = (false, false);
             i += if boxed { len } else { 1 };
         } else if marked {
@@ -94,8 +149,11 @@ fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool 
             seen = true;
             i += n;
         } else { i += 1; }
+        ever |= seen;
     }
-    matched
+    if matched { return Some(Shown::Exchange); }
+    let last = turns.last().filter(|t| !ever && t.kind == "said")?;
+    end_of(agent, &lines, &last.text).map(Shown::End)
 }
 
 #[test]
@@ -140,6 +198,45 @@ fn a_long_message_and_opencodes_box_identify_their_conversation() {
     assert!(visible(&format!("> {wrapped}\nREADY")) && visible(&format!(" {wrapped}\n\n READY")));
     assert!(!visible(&format!("> {wrapped}")) && !visible(&format!("> {wrapped}\nREADY\n> /new")) && !visible(&format!("> {wrapped}\nREADY\n> Next")));
     assert!(!visible("> This is a check of a phone app. Never edit files and\nREADY"), "a part of it");
+}
+
+#[test]
+fn the_end_of_a_long_reply_identifies_its_conversation() {
+    let turn = |kind: &str, text: &str| readers::Turn { kind: kind.into(), text: text.into(), ..Default::default() };
+    let ones = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+    let tens = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+    let below = |n: usize| if n < 20 { ones[n - 1].to_string() } else if n % 10 == 0 { tens[n / 10 - 2].into() } else { format!("{}-{}", tens[n / 10 - 2], ones[n % 10 - 1]) };
+    let count = (1..=120).map(|n| match n { 100 => "one hundred".into(), 101.. => format!("one hundred {}", below(n - 100)), _ => below(n) }).collect::<Vec<_>>().join("\n");
+    let history = [turn("asked", "Count to one hundred twenty"), turn("said", &count)];
+    // opencode 2.5 itself, 120 lines written
+    let real = include_str!("testdata/opencode-long.screen");
+    let Some(Shown::End(end)) = shown("opencode", real, &history) else { panic!("its own end") };
+    assert!(end.chars().count() >= 40 && letters(&count).ends_with(&end), "{end}");
+    let refused = |screen: &str, turns: &[readers::Turn]| assert_eq!(shown("opencode", screen, turns), None);
+    refused(&real.replace("one hundred nineteen", "one hundred ninety"), &history);
+    refused(&real.replace("     Build · Kimi", "  ┃  /new\n\n     Build · Kimi"), &history);
+    for after in ["/new", "/clear", "  ┃  Something else", "Ask anything"] { refused(&real.replace("one hundred twenty\n", &format!("one hundred twenty\n\n{after}\n")), &history); }
+    // more was said or asked since
+    refused(real, &[&history[..], &[turn("asked", "And back")]].concat());
+    refused(real, &[&history[..], &[turn("said", "Done.")]].concat());
+    // a short reply is common to many: with its message or not at all; and a draft is no reply
+    let screen = |above: &str, draft: &str| format!("{above}\n────────\n{draft}\n────────");
+    let done = [turn("asked", "Fix it"), turn("said", "Done.")];
+    assert_eq!(shown("pi", &screen("Done.", " "), &done), None);
+    assert_eq!(shown("pi", &screen("> Fix it\nDone.", " "), &done), Some(Shown::Exchange));
+    let long = "The **tank** holds `40` litres, so water the beds twice a week and check the tap.";
+    let drawn = "holds 40 litres, so water the beds twice\n a week and check the tap.";
+    let told = [turn("asked", "How often?"), turn("said", long)];
+    for agent in ["pi", "codex"] {
+        assert!(matches!(shown(agent, &screen(drawn, " "), &told), Some(Shown::End(_))), "{agent}");
+        assert_eq!(shown(agent, &screen("", drawn), &told), None, "{agent}: a draft");
+    }
+    assert_eq!(shown("pi", &screen(&format!("How often?\n{drawn}"), " "), &told), None, "its message is there, with another reply");
+    // another thread that ends the same, its reply whole in the list or not read
+    let other = |said: &str| readers::Conversation { agent: "pi", id: "other".into(), said: said.into(), ..Default::default() };
+    let Some(Shown::End(end)) = shown("pi", &screen(drawn, " "), &told) else { panic!() };
+    assert!(ends(&other(&format!("Yes. {long}")), &end) && !ends(&other("Done."), &end));
+    assert!(ends(&other("Yes. The tank…"), &end), "one that cannot be read may be it");
 }
 
 // Legacy clients publish a follower instead of holding a phone lease. Serialize that claim
