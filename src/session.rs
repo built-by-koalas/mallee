@@ -42,6 +42,27 @@ impl Held {
     }
 }
 
+/// The messages on their way that nothing is typed of yet (their agent is still starting), and the last one called off.
+#[derive(Default)]
+struct Waits { now: u32, off: u32 }
+
+/// One of them, by its number (`Session::sends`).
+struct Waiting(Arc<Mutex<Waits>>, u32);
+
+impl Waiting {
+    /// Waits for its agent. Ok: it is typed now, and can't be called off any more.
+    fn goes(self, pane: &str) -> Result<(), String> {
+        let Waiting(waits, nth) = self;
+        let up = mux::wait_started(pane, || waits.lock().unwrap().off >= nth);
+        let mut w = waits.lock().unwrap();
+        w.now -= 1;
+        if w.off >= nth { Err(CALLED_OFF.into()) } else { up }
+    }
+}
+
+/// Why words you stopped as they waited are back.
+pub const CALLED_OFF: &str = "Cancelled before sending.";
+
 /// How long what could not go waits to be tried again.
 const AGAIN: Duration = Duration::from_secs(30);
 
@@ -1354,6 +1375,7 @@ pub struct Session {
     /// how many times something was sent: what a recap is compared by (sent itself goes back to none
     /// once a turn ends, or fails)
     pub sends: u32,
+    waits: Arc<Mutex<Waits>>,
     /// the conversation a coming-back recap was thought of for: once each
     pub recap_for: String,
     /// started as a platform (mallee dash): the agent here is the main one, and is told so
@@ -1525,6 +1547,7 @@ impl Session {
         let through = self.state.asks.clone();
         let answered = through.is_some();
         self.plan_replies += 1;
+        let waiting = (!answered).then(|| self.waits_to_go());
         thread::spawn(move || {
             let _replying = Replying(tx.clone());
             let say = |words: &str| match &target.recipient {
@@ -1532,7 +1555,7 @@ impl Session {
                 Some(p) => mux::say_to(p, words),
                 None => mux::say(&to.id, &agent, words),
             };
-            let result = target.check_input().and_then(|_| crate::plan::deliver(&to, &plan, &reply, say));
+            let result = waiting.map_or(Ok(()), |w| w.goes(&to.id)).and_then(|()| target.check_input()).and_then(|_| crate::plan::deliver(&to, &plan, &reply, say));
             if let Some(expected) = through {
                 let _ = tx.send(Msg::Answered(target.epoch, Box::new(expected), result.map(|_| None)));
                 return;
@@ -1565,6 +1588,27 @@ impl Session {
         self.send_held(text, None);
     }
 
+    /// The next message, as one that can still be called off.
+    fn waits_to_go(&self) -> Waiting {
+        self.waits.lock().unwrap().now += 1;
+        Waiting(self.waits.clone(), self.sends + 1) // as record_send counts it
+    }
+
+    /// Calls off what is on its way and not typed yet: true where there was any. Its words come back as they do when they
+    /// can't go (`Msg::SendFailed`, `Msg::Unsent`), and count as on their way until then.
+    pub fn call_off(&mut self) -> bool {
+        {
+            let mut w = self.waits.lock().unwrap();
+            if w.now == 0 { return false; }
+            w.off = self.sends;
+        }
+        let pending = self.pending.take();
+        self.confirm_stop();
+        self.pending = pending;
+        self.note = CALLED_OFF.into();
+        true
+    }
+
     fn send_held(&mut self, text: &str, held: Option<Held>) {
         let (pane, agent) = (self.pane(), self.agent.clone());
         // A number while it asks answers the question
@@ -1575,6 +1619,9 @@ impl Session {
         // typed into the agent off the screen's thread: the screen answers at once
         let line = text.to_string();
         let (tx, target) = (self.tx.clone(), self.target());
+        // (first words are for an agent this mallee started itself, up by now)
+        let waiting = (answer.is_none() && !owned && !matches!(held, Some(Held::First(_)))).then(|| self.waits_to_go());
+        let at = pane.clone();
         let owner = target.recipient.clone();
         let send = move || match (answer, question) {
             // Codex can draw its lock screen after the first prompt has settled.
@@ -1589,7 +1636,7 @@ impl Session {
         let nth = self.sends + 1; // as record_send counts it
         crate::drafts::step();
         thread::spawn(move || {
-            if let Err(e) = target.check_input().and_then(|_| send()) {
+            if let Err(e) = waiting.map_or(Ok(()), |w| w.goes(&at)).and_then(|()| target.check_input()).and_then(|_| send()) {
                 let _ = tx.send(match held {
                     // (some of it typed: it is on its screen, not to be typed again)
                     Some(held) if !sub::maybe_sent(&e) => Msg::Unsent(target.epoch, nth, held, e),
@@ -1831,6 +1878,7 @@ impl Session {
             recap_writing: false,
             recap_asked: 0,
             sends: 0,
+            waits: Default::default(),
             recap_for: String::new(),
             platform: false,
             recent: Vec::new(),
@@ -2377,6 +2425,12 @@ impl Session {
             self.note = format!("{} is waiting for you", self.agent);
             return;
         }
+        // an agent that starts has no turn of yours yet, and a key could stop its start
+        let busy = self.busy;
+        if self.call_off() {
+            if !busy || mux::starting(&self.pane()) { return; }
+            (self.stopped, self.busy) = (None, true);
+        }
         if self.home() || self.starting.is_some() || self.hand_next.is_some() || !self.busy {
             self.note = "No turn to stop".into();
             return;
@@ -2639,7 +2693,7 @@ impl Session {
             Some(lines) => {
                 let t = self.target();
                 later(&self.tx, move || {
-                    mux::wait_started(&t.pane)?;
+                    mux::wait_started(&t.pane, || false)?;
                     let _input = mux::input(&t.pane)?;
                     lines.iter().try_for_each(|l| t.check_input().and_then(|_| mux::say_locked(&t.pane, &t.agent, l)))
                 });

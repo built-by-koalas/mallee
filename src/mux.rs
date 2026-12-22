@@ -732,10 +732,11 @@ pub(crate) fn starting(pane: &str) -> bool {
     tagged(pane, "starting").parse::<i64>().is_ok_and(|at| (0..STARTING).contains(&(crate::session::now() - at)))
 }
 
-/// Before words are typed, never on a screen's thread: waits while the agent starts. Refused where it never said it was up.
-pub(crate) fn wait_started(pane: &str) -> Result<(), String> {
+/// Before words are typed, never on a screen's thread: waits while the agent starts, or until they are called `off`.
+/// Refused where it never said it was up.
+pub(crate) fn wait_started(pane: &str, off: impl Fn() -> bool) -> Result<(), String> {
     if !starting(pane) { return Ok(()); }
-    while starting(pane) { std::thread::sleep(std::time::Duration::from_millis(100)); }
+    while !off() && starting(pane) { std::thread::sleep(std::time::Duration::from_millis(100)); }
     if tagged(pane, "starting").is_empty() { Ok(()) } else { Err(STILL_STARTING.into()) }
 }
 
@@ -745,7 +746,7 @@ pub(crate) const STILL_STARTING: &str = "The agent is still starting. Nothing wa
 /// instead of dropping a queued message or sub report on lock contention.
 fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     reach(pane)?;
-    wait_started(pane)?;
+    wait_started(pane, || false)?;
     let file = pane_file(pane, "input")?;
     if let Err(e) = file.try_lock() {
         if let std::fs::TryLockError::Error(e) = e { return Err(e.to_string()); }

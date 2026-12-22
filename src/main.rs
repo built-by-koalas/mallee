@@ -3689,6 +3689,8 @@ impl App {
             return;
         }
         if self.outgoing.is_some() && self.session.pending.is_some() {
+            // not typed yet: it comes back in a moment, and only then can be sent again
+            if self.session.call_off() { return; }
             self.return_draft();
             self.session.note = if self.session.withdraw_prompt() {
                 "Draft recovered · send cancelled"
