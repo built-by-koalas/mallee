@@ -2834,8 +2834,8 @@ impl App {
         tabs.iter().find(|t| t.pane == pane)
     }
 
-    fn active_title(&self) -> Option<&str> {
-        self.current_sub().map(|s| s.name.as_str()).or_else(|| view::conversation_title(self))
+    fn active_title(&self) -> Option<String> {
+        self.current_sub().map(|s| s.name.clone()).or_else(|| view::conversation_title(self))
     }
 
     fn agent_name(&self) -> &str {
@@ -6823,6 +6823,13 @@ fn tab_label(app: &App, state: &str, subs: &[&str]) -> String {
         let place = app.session.root.file_name().unwrap_or_default().to_string_lossy();
         label.push_str(&format!("{} · {place}", app.session.agent));
     }
+    unstyled(label)
+}
+
+/// Without "#[", which begins a style for tmux however it is escaped: it leaves the words after it out as it cuts a
+/// tab, and counts them as it pads it.
+fn unstyled(mut label: String) -> String {
+    while label.contains("#[") { label = label.replace("#[", "["); }
     label
 }
 
@@ -7731,9 +7738,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         let mut tell = if in_herdr { herdr::status(state) } else { String::new() };
         if !in_tmux {
             // what the subs do first: the title is cut at 60
-            let asked = app.active_title().unwrap_or("");
+            let asked = app.active_title().unwrap_or_default();
             let said = herdr::subs(&subs);
-            tell += &herdr::title(&if said.is_empty() { asked.to_string() } else { format!("{said} · {asked}") });
+            tell += &herdr::title(&if said.is_empty() { asked } else { format!("{said} · {asked}") });
         }
         if tell != told {
             use std::io::Write;
@@ -7950,6 +7957,13 @@ mod sizes;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tabs_words_begin_no_style() {
+        for (title, tab) in [("Review #[bg=red] #3", "Review [bg=red] #3"), ("##[x", "[x"), ("#42", "#42")] {
+            assert_eq!(super::unstyled(title.into()), tab);
+        }
+    }
+
     #[test]
     fn what_waits_is_taken_back_past_what_is_being_sent() {
         use super::{Queued, Telling};
