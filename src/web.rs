@@ -517,7 +517,12 @@ impl Server {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
         }
         if method == "visible" {
-            if let Some(stream) = self.streams.lock().unwrap().get(&ask.stream) { *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now); }
+            let stream = self.streams.lock().unwrap().get(&ask.stream).cloned();
+            if let Some(stream) = stream {
+                *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now);
+                // (its child looks around less while nobody sees it)
+                stream.tell(&json!({"id": 0, "method": "visible", "params": {"visible": p["visible"] != false}}));
+            }
             return json!({"result": true});
         }
         let Some(mut params) = passed(method, p) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };

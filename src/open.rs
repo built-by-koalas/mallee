@@ -338,6 +338,8 @@ impl Home {
         Some(match method {
             // (`local`: another machine's host asks, and reaches the rest itself)
             "watch" => { self.watch(p["local"] == true, p["changes"] == true, &s.tx); Ok(json!(true)) }
+            // for `mallee web`: whether its window can be seen
+            "visible" => { crate::attention::looked(p["visible"] != false); Ok(json!(true)) }
             // for `mallee web`: an agent was installed since, or is gone
             "look" => {
                 let tx = s.tx.clone();
