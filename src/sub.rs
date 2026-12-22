@@ -322,12 +322,12 @@ pub fn folder_of(p: &mux::Pane) -> String {
     }
 }
 
-/// The thread of each sub whose agent's hooks do not say its session. agy's process says it, or it
-/// has none yet; another's is one of its agent's threads in its folder, begun since it started, that begins with its task and no other
+/// The thread of each sub whose agent's hooks do not say its session. agy's process says it, and opencode's
+/// window, or it has none yet; another's is one of its agent's threads in its folder, begun since it started, that begins with its task and no other
 /// sub holds (not by time alone: one waiting to be trusted begins its thread late). Found again
 /// each time, not kept.
 pub fn place_sessions(subs: &mut [mux::Pane]) {
-    let mut folders: Vec<_> = subs.iter().filter(|p| p.agent_session.is_empty() && p.agent != "agy").map(|p| p.folder().to_owned()).collect();
+    let mut folders: Vec<_> = subs.iter().filter(|p| p.agent_session.is_empty() && p.agent != "agy" && !mux::says_itself(&p.agent)).map(|p| p.folder().to_owned()).collect();
     folders.sort();
     folders.dedup();
     let threads = if folders.is_empty() { vec![] } else { readers::list_all(&folders) };
@@ -341,7 +341,7 @@ pub fn place_sessions_with(subs: &mut [mux::Pane], threads: &[readers::Conversat
     }
     let mut taken: Vec<String> = subs.iter().map(|p| p.agent_session.clone()).filter(|s| !s.is_empty()).collect();
     let born = |c: &readers::Conversation| std::fs::metadata(&c.file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let mut order: Vec<_> = subs.iter_mut().filter(|p| p.agent_session.is_empty() && p.agent != "agy").collect();
+    let mut order: Vec<_> = subs.iter_mut().filter(|p| p.agent_session.is_empty() && p.agent != "agy" && !mux::says_itself(&p.agent)).collect();
     order.sort_by_key(|p| std::cmp::Reverse(p.since));
     for p in order {
         if p.task.is_empty() { continue; }
@@ -1704,13 +1704,18 @@ mod tests {
     fn a_hookless_sub_uses_an_unclaimed_thread_in_its_checkout() {
         let mut subs = [
             mux::Pane { agent_session: "claimed".into(), ..Default::default() },
-            mux::Pane { agent: "opencode".into(), cwd: "/app".into(), worktree: "/app.fix/".into(), task: "Check".into(), ..Default::default() },
+            mux::Pane { agent: "pi".into(), cwd: "/app".into(), worktree: "/app.fix/".into(), task: "Check".into(), ..Default::default() },
         ];
         let thread = |id: &str, cwd: &str| readers::Conversation {
-            id: id.into(), agent: "opencode", cwd: cwd.into(), asked: "Check this".into(), ..Default::default()
+            id: id.into(), agent: "pi", cwd: cwd.into(), asked: "Check this".into(), ..Default::default()
         };
         place_sessions_with(&mut subs, &[thread("wrong", "/app"), thread("claimed", "/app.fix"), thread("right", "/app.fix")]);
         assert_eq!(subs[1].agent_session, "right");
+        // opencode's window says it has none, after /new: not the one it left, by its task
+        let mut left = [mux::Pane { agent: "opencode".into(), ..subs[1].clone() }];
+        left[0].agent_session.clear();
+        place_sessions_with(&mut left, &[readers::Conversation { agent: "opencode", ..thread("left", "/app.fix") }]);
+        assert_eq!(left[0].agent_session, "");
     }
 
     #[test]

@@ -496,8 +496,8 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
         });
     }
     // agy's process says it, or it has none yet: another agy's here (one it started, a reviewer) was
-    // taken for its own, and what that one said was told as its reply
-    if t.agent == "agy" { return None; }
+    // taken for its own, and what that one said was told as its reply. So does opencode's window
+    if t.agent == "agy" || mux::says_itself(&t.agent) { return None; }
     // the guess needs every pane: one in a worktree's folder is not among the repository's
     let panes = mux::all_panes();
     // its own labels read from it: the list of every pane may lack it (a multiplexer that could not list
@@ -1100,8 +1100,10 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
 }
 
 /// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
-/// when it shows no mode), something it asks first, or a sign-in.
+/// when it shows no mode), something it asks first, or a sign-in. Not opencode before its models are there: what is
+/// sent to it then opens its list of providers, and stays unsent.
 fn takes_words(agent: &str, screen: &str) -> bool {
+    if agent == "opencode" && screen.contains("No provider selected") { return false; }
     live::mode(agent, screen).is_some() || screen.contains("? for shortcuts") || asks::on_screen(agent, screen).is_some() || live::sign_in(screen)
 }
 
@@ -1391,6 +1393,15 @@ impl Session {
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
         // said before the thread on screen is cleared for it
         if !runs && let Err(e) = mux::folder(&h.cwd) { return self.note = e; }
+        if !runs {
+            // The one started here ahead of any message shows no conversation, and is closed for this one.
+            let warm = if let Some(Warm::Ready(.., pane)) = &self.warm { pane.as_str() } else { "" };
+            let free = mux::try_all_panes().and_then(|mut now| {
+                now.retain(|p| p.id != warm);
+                mux::can_resume(&h.agent, &h.conv.id, &h.conv.cwd, &now)
+            });
+            if let Err(e) = free { return self.note = e; }
+        }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
@@ -3562,6 +3573,7 @@ mod tests {
         assert!(takes_words("claude", "❯ \n  ? for shortcuts"));
         assert!(takes_words("claude", "❯ \n  ⏵⏵ auto mode on (shift+tab to cycle)"));
         assert!(takes_words("opencode", "┃ Build · gpt-5"));
+        assert!(!takes_words("opencode", "┃ Build · No provider selected Connect a provider"));
     }
 }
 
