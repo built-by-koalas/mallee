@@ -279,6 +279,36 @@ mod tests {
         }
     }
 
+    /// Each agent's own screen at work (as live.rs has them), said something while it goes on drawing.
+    #[test]
+    fn words_said_while_it_works_are_known_to_be_in_its_box_and_only_there() {
+        let words = "Also run the slow tests";
+        for (agent, screen) in [
+            ("claude", "⏺ Sleeping\n  ⎿  $ sleep 45 (~s)\n✻ Coalescing… (~s)\n────────\n❯ |\n────────\n  esc to interrupt"),
+            ("codex", "› run tools\n• Working (7m ~s • esc to interrupt)\n────────\n› |\n────────"),
+            ("pi", "run tools\n⠹ Working ~s\n────────\n|\n────────\ngemini-4-neon • xhigh"),
+            ("agy", "> run ls\n⣻  Running command ~...\n└ Tip: View artifacts with /artifact.\n────────\n> |\n────────\nesc to cancel        auto · Gemini 4 Neon · low"),
+            ("grok", "  ┃  The user just\n   ⠧ Thinking… ~s                 2.0s [stop]\n  ╭────╮\n  │ ❯ |  │\n  ╰── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts"),
+            ("opencode", "  ┃  run it\n     ⠹ ~ thoughts\n     Press ctrl+b to move running work to the background\n  ┃ |\n  ┃  Build · DeepSeek\n  ╹▀▀▀▀\n   ⬝⬝■■ esc interrupt                ctrl+p commands"),
+        ] {
+            let at = |time: &str, typed: &str| screen.replace('~', time).replace('|', typed);
+            let (before, after) = (at("19", ""), at("20", words));
+            assert!(agent == "codex" || agent == "pi" || crate::live::working(agent, &before), "{agent} works");
+            let asks = |ui: &str| crate::asks::on_screen(agent, ui).is_some() || crate::live::sign_in(ui);
+            assert!(!asks(&before), "{agent}");
+            let ui = after_paste(agent, &before, &after, words, false).unwrap_or_else(|| panic!("{agent}"));
+            assert!(!asks(&ui), "{agent}: {ui}");
+            // written elsewhere, or beside a draft: no Enter
+            let elsewhere = format!("{words}\n{}", at("20", ""));
+            assert!(after_paste(agent, &before, &elsewhere, words, false).is_none(), "{agent}");
+            assert!(after_paste(agent, &before, &at("20", &format!("draft {words}")), words, false).is_none(), "{agent}");
+            // a permission came up under the box, or in its place
+            for asked in [format!("{after}\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel"), "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel".into()] {
+                assert!(after_paste(agent, &before, &asked, words, false).is_none_or(|ui| asks(&ui)), "{agent}");
+            }
+        }
+    }
+
     #[test]
     fn native_drafts_and_suggestions_are_distinct() {
         let occupied = |prompt| draft(&format!("› old message\n────────\n{prompt}\n────────\n  shortcuts")) == Some(true);

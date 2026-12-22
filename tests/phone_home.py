@@ -13,7 +13,7 @@ import tui_terminal
 
 binary = tui_terminal.BIN
 AGENT = r'''#!/usr/bin/env python3
-import json, os, re, subprocess, sys, termios, tty
+import json, os, re, select, subprocess, sys, termios, tty
 from pathlib import Path
 home, pane, cwd = Path.home(), os.environ["TMUX_PANE"], os.getcwd()
 cid = sys.argv[sys.argv.index("--resume")+1] if "--resume" in sys.argv else "chat-" + home.name + "-" + pane[1:]
@@ -25,6 +25,45 @@ def prompt(): print("\033[2J\033[H──────────\n❯ \n──�
 def write(role, content):
     with (dir / (cid + ".jsonl")).open("a") as out:
         print(json.dumps(dict(type=role, cwd=cwd, sessionId=cid, message=dict(role=role, model="opus", content=content))), file=out)
+def work():
+    """Works until told to finish or stopped, its screen always moving, with a box of its own that takes a paste."""
+    previous = termios.tcgetattr(0)
+    tty.setraw(0)
+    os.write(1, b"\033[?2004h")
+    tag("state", "busy")
+    typed, n, asked = b"", 0, False
+    def key():
+        with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(os.read(0, 64))
+    while True:
+        n += 1
+        if typed and (home / "trap").exists():
+            (home / "trap").unlink()
+            tag("permission", "trap")
+            tag("state", "asks")
+            asked = True
+        box = typed.decode(errors="ignore")
+        under = "\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n Esc to cancel" if asked else "\r\n? for shortcuts"
+        os.write(1, f"\033[2J\033[HWorked {n} steps\r\n✻ Thinking… ({n}s)\r\n──────────\r\n❯ {box}\r\n──────────{under}".encode())
+        if not select.select([0], [], [], .15)[0]: continue
+        if asked:
+            key()
+            continue
+        for part in re.split(rb"(\033\[20[01]~|\r|\033(?!\[))", os.read(0, 4096)):
+            if part == b"\033":
+                write("user", [dict(type="text", text="[Request interrupted by user]")])
+                typed = b"finish"
+            if part in (b"\r", b"\033"):
+                words = typed.decode()
+                typed = b""
+                if part == b"\r":
+                    with (home / (cid + ".input")).open("a") as log: print(words, file=log)
+                    write("user", [dict(type="text", text=words)])
+                if words == "finish":
+                    if part == b"\r": write("assistant", [dict(type="text", text="Finished")])
+                    os.write(1, b"\033[?2004l")
+                    termios.tcsetattr(0, termios.TCSANOW, previous)
+                    return tag("state", "done")
+            elif not part.startswith(b"\033[20"): typed += part
 tag("session", cid)
 tag("state", "done")
 prompt()
@@ -34,8 +73,8 @@ for words in sys.stdin:
     with (home / (cid + ".input")).open("a") as log: print(words, file=log)
     write("user", [dict(type="text", text=words)])
     if words == "work":
-        tag("state", "busy")
-        print("\033[2J\033[H✻ Thinking… (1s)\n──────────\n❯ \n──────────\n? for shortcuts", flush=True)
+        work()
+        prompt()
         continue
     if words.startswith("run "):
         command = words[4:] + "\nsecond line " + "x" * 200
@@ -158,14 +197,14 @@ def mux(home, *args):
                           capture_output=True, text=True, timeout=8, check=True).stdout.strip()
 
 
-def agent(home, cwd, *said, **tags):
+def agent(home, cwd, *said, resume=None, **tags):
     """A fake agent as mallee starts one, in the tmux session it keeps for the folder, told these words."""
     hash = 5381
     for b in str(cwd).encode(): hash = (hash * 33 & 0xffffffff) ^ b
     session = "mallee-" + "".join(c if c.isalnum() or c == "-" else "-" for c in Path(cwd).name) + f"-{hash & 0xffffff:06x}"
     has = subprocess.run(["tmux", "-S", str(home / "private.sock"), "has-session", "-t", "=" + session], capture_output=True).returncode == 0
     where = ["new-window", "-t", session + ":"] if has else ["new-session", "-s", session, "-x", "120", "-y", "40"]
-    pane = mux(home, *where, "-dP", "-F", "#{pane_id}", "-c", str(cwd), str(home / "bin/claude"))
+    pane = mux(home, *where, "-dP", "-F", "#{pane_id}", "-c", str(cwd), str(home / "bin/claude"), *(["--resume", resume] if resume else []))
     for key, value in dict(started="1", space=session, agent="claude", **tags).items(): mux(home, "set", "-p", "-t", pane, "@mallee_" + key, value)
     mux(home, "set", "-t", session, "@mallee", "1")
     mux(home, "set", "-p", "-t", pane, "@mallee", "1")
@@ -209,9 +248,110 @@ def home_part(home, repo, box):
     return phone, dict(done=done, lead=lead, helper=helper, theirs=theirs)
 
 
+def thread_part(home, repo, box, phone, panes):
+    rows = phone.home(lambda h: True)
+    till, cart, beds = (row(rows, t) for t in ("Fix the till", "work", "Water the beds"))
+
+    def said(h, pane):
+        file = h / f"chat-{h.name}-{pane[1:]}.input"
+        return file.read_text().splitlines() if file.exists() else []
+
+    def opened(thread):
+        """Its state, when it is open: the answer came first, then a reset, then only its own."""
+        at = len(phone.events)
+        assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+        after = len(phone.events)
+        assert all(r.get("thread") != thread for r in phone.events[at:after] if r.get("event") == "state"), "nothing of it before the answer"
+        state = phone.until(lambda r: r.get("event") == "state")
+        assert state["thread"] == thread, state
+        assert any(r.get("event") == "reset" for r in phone.events[after:]), "a reset before its state"
+        return state
+
+    state = opened(till["thread"])
+    state = state if state["target"] else phone.until(lambda r: r.get("event") == "state" and r["target"])
+    assert (state["title"], state["project"], state["worktree"], state["target"]["machine"]) == ("Fix the till", "garden", "", till["machine"]), state
+    assert state["cwd"].endswith("/garden") and not state["busy"]
+    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to Fix the till") if not any(r.get("turn", {}).get("text") == "Reply to Fix the till" for r in phone.events) else None
+    target = state["target"]
+    assert phone.ask("open", thread="claude:nobody")["code"] == "gone"
+    for wrong in (dict(thread=cart["thread"], target=target), dict(thread=till["thread"], target=dict(target, conv="other")), dict(thread=till["thread"], target=dict(target, machine="box")), dict(thread=till["thread"])):
+        assert phone.ask("say", text="wrong", **wrong)["code"] == "gone", wrong
+    assert "through" in phone.ask("say", thread=till["thread"], target=target, text="And the receipt")["result"]
+    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to And the receipt")
+    assert said(home, panes["done"]) == ["Fix the till", "And the receipt"]
+    print("PASS  a thread opens with its answer first; a refused one leaves it open; words reach only the exact thread")
+
+    state = opened(cart["thread"])
+    state = state if state["target"] and state["busy"] else phone.until(lambda r: r.get("event") == "state" and r["target"] and r["busy"])
+    assert [h["name"] for h in state["helpers"]] == ["cart-tests"], state["helpers"]
+    to = dict(thread=cart["thread"], target=state["target"])
+    assert "error" in phone.ask("say", text="not now", **to)
+    steered = phone.ask("say", text="also the slow ones", steer=True, **to)
+    assert "through" in steered.get("result", {}), steered
+    phone.until(lambda r: r.get("turn", {}).get("text") == "also the slow ones")
+    assert said(home, panes["lead"]) == ["work", "also the slow ones"], "once"
+    (home / "trap").touch()
+    trapped = phone.ask("say", text="and lint", steer=True, **to)
+    assert "Terminal" in trapped.get("error", ""), trapped
+    time.sleep(.5)
+    assert not (home / f"chat-home-{panes['lead'][1:]}.keys").exists() and said(home, panes["lead"]) == ["work", "also the slow ones"]
+    print("PASS  steered words arrive once while it works; a permission after the paste gets no key; without steer it refuses")
+
+    # one at rest: its agent ended, its conversation is kept
+    mux(home, "kill-pane", "-t", panes["done"])
+    phone.home(lambda h: row(h, "Fix the till") and not row(h, "Fix the till")["live"])
+    state = opened(till["thread"])
+    assert state["target"] is None and state["title"] == "Fix the till", state
+    assert phone.ask("answer", thread=till["thread"], n=[1])["code"] == "gone"
+    assert "through" in phone.ask("say", thread=till["thread"], text="Pick it up again")["result"]
+    assert "starting" in phone.ask("say", thread=till["thread"], text="twice")["error"]
+    phone.until(lambda r: r.get("event") == "state" and r.get("thread") == till["thread"] and r["target"] and not r["starting"])
+    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to Pick it up again")
+    starts = [json.loads(l) for l in (home / "started").read_text().splitlines()]
+    assert [a[2][:0] or a[1] for a in starts if "--resume" in a[2]] == [str(repo)], starts
+    assert said(home, panes["done"]) == ["Fix the till", "And the receipt", "Pick it up again"]
+    # taken up elsewhere since the phone saw it at rest: refused, nothing sent, and its target follows
+    resumed = next(p for p in mux(home, "list-panes", "-a", "-F", "#{pane_id} #{@mallee_session}").splitlines() if p.endswith(till["thread"][7:])).split()[0]
+    mux(home, "kill-pane", "-t", resumed)
+    phone.until(lambda r: r.get("event") == "state" and r.get("thread") == till["thread"] and r["target"] is None)
+    phone.home(lambda h: not row(h, "Fix the till")["live"])
+    agent(home, repo, resume=till["thread"][7:])
+    assert phone.ask("say", thread=till["thread"], text="too late")["code"] == "gone"
+    if not any(r.get("event") == "state" and r["target"] for r in phone.events[-3:]): phone.until(lambda r: r.get("event") == "state" and r["target"])
+    assert "too late" not in said(home, panes["done"])
+    print("PASS  words to a thread at rest resume that conversation once; one taken up since gets nothing and shows its target")
+
+    # another machine's, with the same pane id as one here
+    assert panes["theirs"] == panes["done"]
+    before = said(home, panes["done"])
+    state = opened(beds["thread"])
+    state = state if state["target"] else phone.until(lambda r: r.get("event") == "state" and r["target"])
+    assert (state["machine"], state["target"]["machine"]) == ("box", "box"), state
+    there = dict(thread=beds["thread"], target=state["target"])
+    assert phone.ask("say", thread=till["thread"], target=state["target"], text="wrong")["code"] == "gone"
+    assert "through" in phone.ask("say", text="run make water", **there)["result"]
+    asks = phone.until(lambda r: r.get("event") == "state" and r.get("asks") and r["asks"].get("request"))["asks"]
+    assert phone.ask("answer", question=asks, n=[1], **there).get("result") is True, phone.events[-1]
+    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to run make water")
+    assert (box / f"chat-box-{panes['theirs'][1:]}.keys").read_bytes() == b"1" and said(home, panes["done"]) == before
+    assert not (home / f"chat-home-{panes['done'][1:]}.keys").exists()
+    # its connection goes: the list stays, and it is said
+    (home.parent / "box-away").touch()
+    for pid in subprocess.run(["pgrep", "-f", f"^{box}/.local/bin/mallee connect|^mallee connect --koala --sessions$"], capture_output=True, text=True).stdout.split():
+        env = Path(f"/proc/{pid}/environ")
+        if env.exists() and f"HOME={box}".encode() in env.read_bytes().split(b"\0"): os.kill(int(pid), 15)
+    away = phone.home(lambda h: machine(h, "box")["state"] == "offline")
+    assert row(away, "run make water") or row(away, "Water the beds"), "it keeps what it had"
+    assert "error" in phone.ask("say", text="anyone there?", **there)
+    assert phone.ask("open", thread=beds["thread"])["error"] == "box is offline."
+    opened(till["thread"])
+    print("PASS  another machine's thread with the same pane id gets only its own words and answers; away, it blocks nothing")
+
+
 def exercise(root):
     home, repo, box = prepare(root)
     phone, panes = home_part(home, repo, box)
+    thread_part(home, repo, box, phone, panes)
     phone.close()
 
 

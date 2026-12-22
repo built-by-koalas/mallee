@@ -168,6 +168,77 @@ pub fn tool_counts(steps: &[&Turn]) -> ToolCounts {
     ToolCounts { kinds, add, del, failed, thought, edits }
 }
 
+/// The lines an edit added and removed.
+pub fn diff_totals(t: &Turn) -> (u64, u64) {
+    if let Some(totals) = &t.truncated_patch_totals {
+        return **totals;
+    }
+    if !t.patch.is_empty() {
+        return t.patch.lines().fold((0, 0), |(add, del), line| {
+            (add + u64::from(line.starts_with('+')), del + u64::from(line.starts_with('-')))
+        });
+    }
+    let counts = tool_counts(&[t]);
+    if counts.add == 0 && counts.del == 0 { (t.wrote.len() as u64, 0) } else { (counts.add, counts.del) }
+}
+
+/// A file a thread changed, and by how many lines where its transcript says.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Changed {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u64>,
+}
+
+/// The files these turns edited, in the order first touched, those under `cwd` by their path in it. Only what
+/// the agent's own edits say: a command can change files too.
+pub fn files_changed<'a>(turns: impl IntoIterator<Item = &'a Turn>, cwd: &str) -> Vec<Changed> {
+    let mut all: Vec<Changed> = Vec::new();
+    let mut add = |path: &str, counts: Option<(u64, u64)>| {
+        let path = std::path::Path::new(path).strip_prefix(cwd).ok().and_then(|p| p.to_str()).filter(|p| !cwd.is_empty() && !p.is_empty()).unwrap_or(path);
+        let i = all.iter().position(|f| f.path == path).unwrap_or_else(|| {
+            all.push(Changed { path: path.into(), added: Some(0), removed: Some(0) });
+            all.len() - 1
+        });
+        let sum = |a: Option<u64>, b: Option<u64>| Some(a?.saturating_add(b?));
+        (all[i].added, all[i].removed) = (sum(all[i].added, counts.map(|c| c.0)), sum(all[i].removed, counts.map(|c| c.1)));
+    };
+    for t in turns.into_iter().filter(|t| t.is_edit() && t.status == "ok") {
+        if t.files.is_empty() {
+            if !t.file.is_empty() { add(&t.file, Some(diff_totals(t))); }
+            continue;
+        }
+        // several files in one patch: each one's lines are under its name, unless the patch was cut
+        let whole = t.truncated_patch_totals.is_none() && !t.patch.is_empty();
+        let mut counts: std::collections::HashMap<&str, (u64, u64)> = Default::default();
+        let mut file = "";
+        for line in patch_lines(&t.patch) {
+            match line {
+                PatchLine::File(f) => file = f,
+                PatchLine::Line { sign: "+", .. } => counts.entry(file).or_default().0 += 1,
+                PatchLine::Line { sign: "-", .. } => counts.entry(file).or_default().1 += 1,
+                _ => {}
+            }
+        }
+        for f in &t.files { add(f, whole.then(|| counts.get(f.as_str()).copied().unwrap_or_default())); }
+    }
+    all
+}
+
+#[test]
+fn a_threads_files_are_its_own_edits_with_only_counts_that_are_known() {
+    let edit = |file: &str, patch: &str| Turn { kind: "tool".into(), status: "ok".into(), text: "Edited".into(), file: file.into(), patch: patch.into(), ..Default::default() };
+    let both = Turn { files: vec!["a.rs".into(), "b.rs".into()], ..edit("", "*** a.rs\n+x\n*** b.rs\n-y\n-z") };
+    let cut = Turn { truncated_patch_totals: Some(Box::new((900, 3))), ..both.clone() };
+    let refused = Turn { status: "rejected".into(), ..edit("/w/no.rs", "+x") };
+    let file = |path: &str, n: Option<(u64, u64)>| Changed { path: path.into(), added: n.map(|n| n.0), removed: n.map(|n| n.1) };
+    let turns = [edit("/w/a.rs", "@@ -1 +1 @@\n+one\n-two"), both, refused, edit("/other/c.rs", "+x")];
+    assert_eq!(files_changed(&turns, "/w"), [file("a.rs", Some((2, 1))), file("b.rs", Some((0, 2))), file("/other/c.rs", Some((1, 0)))]);
+    assert_eq!(files_changed([&turns[0], &cut], "/w"), [file("a.rs", None), file("b.rs", None)]);
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum PatchLine<'a> {
     File(&'a str),
