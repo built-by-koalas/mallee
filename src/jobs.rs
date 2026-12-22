@@ -253,7 +253,7 @@ fn launch(wt: &str, name: &str, cwd: Option<&str>, keys: &[String], args: &[Stri
         // Starting the first tmux server normally copies the full client environment
         // to every future session. Pass recipe values via -e only, even on a cold start.
         let mut client = std::process::Command::new("tmux");
-        client.arg("-u");
+        client.arg("-u").current_dir("/"); // as mallee_mux::tmux::run: the server's for good
         if let Some(socket) = std::env::var_os("MALLEE_MUX_TMUX_SOCKET").filter(|s| !s.is_empty()) {
             client.arg("-S").arg(socket);
         }
