@@ -776,6 +776,43 @@ fn takes_it_back(app: &mut App) {
 fn slow() -> String { format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT) }
 
 #[test]
+fn esc_takes_back_words_that_wait_for_an_agent_that_starts() {
+    alone("killed::esc_takes_back_words_that_wait_for_an_agent_that_starts", || {
+        for (code, with) in [(KeyCode::Esc, KeyModifiers::NONE), (KeyCode::Char('c'), KeyModifiers::CONTROL)] {
+            let mut app = open("c1", PANE);
+            app.outgoing = Some(drafts::unqueued(&app.draft_path(), &"one".to_string().into(), true).unwrap());
+            (app.session.first, app.session.pending, app.session.busy) = (Some("one".into()), Some("one".into()), true);
+            key(&mut app, code, with);
+            assert_eq!((app.input.text.as_str(), app.session.first.as_deref(), app.quit), ("one", None, false), "{}", app.session.note);
+        }
+    });
+}
+
+#[test]
+fn a_queue_that_cannot_be_read_is_said_and_stays() {
+    alone("killed::a_queue_that_cannot_be_read_is_said_and_stays", || {
+        let mut app = open("c1", PANE);
+        let broken = app.here("terminal-queues").with_extension("0123456789abcdef");
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::fs::write(&broken, "[\"half").unwrap();
+        app.queue_back();
+        assert!(app.session.note.contains("can't be read") && app.session.note.contains("0123456789abcdef"), "{}", app.session.note);
+        assert_eq!(std::fs::read_to_string(broken).unwrap(), "[\"half");
+    });
+}
+
+#[test]
+fn a_command_of_mallees_own_is_never_queued_for_the_agent() {
+    alone("killed::a_command_of_mallees_own_is_never_queued_for_the_agent", || {
+        let mut app = open("c1", PANE);
+        for (typed, own) in [("/open ../shop", true), ("/memory", true), ("/next side go on", true), ("/openly", false), ("/model", false), ("open it", false)] {
+            app.input.set(typed);
+            assert_eq!(app.own_command(), own, "{typed}");
+        }
+    });
+}
+
+#[test]
 fn a_message_for_another_agent_that_cannot_be_read_is_said_and_stays() {
     alone("killed::a_message_for_another_agent_that_cannot_be_read_is_said_and_stays", || {
         let mut app = beside("t1");

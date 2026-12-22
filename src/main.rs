@@ -1987,7 +1987,7 @@ impl App {
     fn own_command(&self) -> bool {
         let Some(typed) = self.input.text.trim_start().strip_prefix('/') else { return false };
         let words: Vec<&str> = typed.split_whitespace().collect();
-        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd))
+        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd) || matches!(*cmd, "open" | "memory"))
     }
 
     /// The worktree commands: /places, /go, /dash, /remove, /all, /next, /auto. None when the words are not one of them.
@@ -3714,6 +3714,11 @@ impl App {
         }
     }
 
+    /// What was sent waits for an agent that isn't up yet: Esc takes it back into the empty field.
+    fn takes_back_held(&self) -> bool {
+        self.input.text.is_empty() && self.outgoing.is_some() && self.session.pending.is_some() && self.session.holds_words()
+    }
+
     fn recover_draft(&mut self) {
         if !self.input.text.is_empty() || !self.input.images.is_empty() {
             self.session.note = if self.session.disconnected() && self.session.conv.is_some() {
@@ -3849,7 +3854,12 @@ impl App {
         for scope in std::iter::once(self.here("terminal-queues")).chain(self.left("terminal-queues")) {
             // each window's own file, held while it is open: no two send the same message
             for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
-                files.extend(drafts::read(&scope, path).map(|(file, kept)| (file, drafts::queued(kept))));
+                match drafts::read(&scope, path) {
+                    Ok((file, kept)) => files.push((file, drafts::queued(kept))),
+                    // (another window took it just now)
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound) => {}
+                    Err(e) => self.session.note = format!("What waited here can't be read, and was not sent · {}: {e}", path.display()),
+                }
             }
         }
         // a file names those its words were taken from, should they be here still
@@ -6507,6 +6517,8 @@ impl App {
                     self.input.clear();
                     self.edited();
                     if kept { self.session.note = self.keys.hint("ctrl-z d", "brings it back"); }
+                } else if self.takes_back_held() {
+                    self.recover_draft();
                 } else if self.session.working() {
                     self.session.interrupt();
                 } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
@@ -6528,6 +6540,7 @@ impl App {
                 self.session.dirty = true;
             }
             KeyCode::Esc if self.recap_open => self.recap_open = false,
+            KeyCode::Esc if self.takes_back_held() => self.recover_draft(),
             KeyCode::Esc if self.session.working() => self.session.interrupt(),
             // at rest, with vim's keys on: esc reads the conversation as vim does, or edits the card's words so
             KeyCode::Esc if self.layout.vim_keys && self.input.text.is_empty() && !self.shown.is_empty() => self.enter_nav(),
