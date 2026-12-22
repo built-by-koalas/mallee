@@ -123,9 +123,11 @@ impl Words {
     pub fn asked(&self, method: &str, p: &Value, key: &str, stream: &str, may: May) -> Option<Result<Value, Value>> {
         let thread = p["thread"].as_str().unwrap_or("");
         let text = || p["text"].as_str().map(str::to_owned).ok_or(json!({"error": "There are no words."}));
+        // (the last save of a window whose `kept` never arrived: refused, its words would be lost with it)
+        if method == "draft" && p["over"].is_array() { let _ = self.sets_aside(thread); }
         Some(match method {
             "kept" => {
-                // (one that can't be read is set aside here and in `moved`, and nowhere else. The keys that were used are lost with it)
+                // (one that can't be read is set aside here, for a `draft` with `over`, in `moved`, and nowhere else. The keys that were used are lost with it)
                 if let Err(e) = self.sets_aside(thread) { return Some(Err(super::refused(&format!("Your words could not be read: {e}"), "unsaved"))); }
                 self.change(thread, |k| {
                     for w in k.queue.iter_mut().filter(|w| w.run != self.run) { w.held.get_or_insert_with(|| AN_EARLIER_START.into()); }
@@ -996,6 +998,12 @@ mod tests {
         page.words.moved("claude:c1", "claude:c2").unwrap();
         page.thread = "claude:c2";
         assert_eq!(page.kept("lost"), second);
+        // a last save, before any `kept` arrived: it is kept, and the others see the loss. One that would only write over is refused
+        breaks(&page);
+        assert_eq!(page.ask("c", "draft", "", json!({"text": "Typed"})).unwrap_err()["code"], "unsaved");
+        assert_eq!(page.ask("c", "draft", "", json!({"text": "Typed", "over": []})), Ok(json!(true)));
+        let third = page.kept("lost");
+        assert!(page.kept("draft") == "Typed" && third.is_string() && third != second);
     }
 
     #[test]
