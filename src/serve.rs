@@ -380,6 +380,18 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     if matches!(method, "say" | "shared_say" | "answer" | "interrupt" | "mode" | "model") {
         s.target().check_input()?;
     }
+    // what ends or changes the agent someone has in hand on this computer is theirs to do
+    let theirs = match method {
+        "mode" | "model" | "fork" => true,
+        // (going back from one not started yet changes nothing there)
+        "hand" => s.hand_next.as_ref().is_none_or(|h| Some(h.from.as_str()) != p["agent"].as_str()),
+        "say" => s.hand_next.as_ref().is_some_and(|h| !h.fork),
+        "open" => p["hand"] == true,
+        _ => false,
+    };
+    if theirs && mux::in_a_terminal(&s.pane()) {
+        return Err("This thread is open in Mallee on the computer. Do that there.".into());
+    }
     match method {
         "open" | "attach" if s.koala_project.is_some() => {
             return Err("Use reconnect with the saved koala conversation and pane.".into());

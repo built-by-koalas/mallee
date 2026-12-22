@@ -82,6 +82,8 @@ fn a_session_with_the_watch_sessions_name_is_left_alone() {
         if name == "_watch" { lab.soon("its end", |t| t.ends_with("detach-client\n")); } else { assert_eq!(lab.told(), "", "attached to the person's"); }
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(tmux(&["display-message", "-p", "-t", &format!("{id}:"), "#{session_name} #{session_last_attached}"]), name, "ended or attached to");
+        // (without -A the session's own alone: what follows a new-session that failed is not run)
+        assert_eq!(tmux(&["show-options", "-qv", "-t", &format!("{id}:"), "@mallee_watch"]), "", "marked as mallee's");
         assert_eq!(tmux(&["list-sessions"]).lines().count(), 2, "{name}: mallee's own is left");
     }
 }

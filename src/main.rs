@@ -2135,9 +2135,8 @@ impl App {
     /// Where no agent may be started on this conversation, as one that runs may have it (`mux::can_resume`): says why,
     /// and offers that one's own terminal.
     fn offers_terminal(&mut self, c: &Conversation) -> bool {
-        let warm = if let Some(Warm::Ready(.., pane)) = &self.session.warm { pane.clone() } else { String::new() };
         let mut panes = mux::all_panes();
-        panes.retain(|p| p.id != warm && p.agent == c.agent && p.alive != Some(false) && p.in_directory(&c.cwd));
+        panes.retain(|p| !self.session.is_warm(p) && p.agent == c.agent && p.alive != Some(false) && p.in_directory(&c.cwd));
         let Err(why) = mux::can_resume(c.agent, &c.id, &c.cwd, &panes) else { return false };
         self.session.note = why;
         // (one that says it has it is joined by its thread, not by its terminal)
@@ -2803,12 +2802,16 @@ impl App {
             return;
         }
         // another mallee may have it in hand: said before anything here changes
+        let had = mux::tagged(&t.pane, "follower") == std::process::id().to_string();
         match if t.pane.is_empty() { Ok(true) } else { mux::claim(&t.pane, None) } {
             Ok(true) => {}
             Ok(false) => return self.session.note = format!("{} is open in another Mallee", t.name),
             Err(why) => return self.session.note = why,
         }
-        if !self.leave_thread() { return self.session.sets_aside(t.pane); }
+        if !self.leave_thread() {
+            if !had { mux::release(&t.pane); }
+            return;
+        }
         self.session.before.clear();
         self.session.clear_turns();
         self.session.live_from = None;
@@ -3407,7 +3410,9 @@ impl App {
     fn asks_for(&mut self, pane: &str, path: &Path, thread: &str) -> bool {
         if pane.is_empty() || !mux::held_elsewhere(pane) { return false; }
         let (pane, path, thread, tx) = (pane.to_string(), path.to_path_buf(), thread.to_string(), self.session.tx.clone());
-        let was = self.asking.replace(Asking { thread: thread.clone(), from: self.session.pane(), typed: false });
+        // (picked once more, what was typed since the first time is still the thread's here)
+        let typed = self.asking.as_ref().is_some_and(|a| a.thread == thread && a.typed);
+        let was = self.asking.replace(Asking { thread: thread.clone(), from: self.session.pane(), typed });
         if was.is_none_or(|a| a.thread != thread) {
             self.session.note = "Taking it over from the window you closed…".into();
             std::thread::spawn(move || { let said = mux::ask_free(&pane); let _ = tx.send(Msg::Freed(path, thread, said)); });

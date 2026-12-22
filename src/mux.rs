@@ -153,6 +153,13 @@ pub(crate) fn go_beside() { BESIDE.store(true, std::sync::atomic::Ordering::Rela
 
 pub(crate) fn beside() -> bool { BESIDE.load(std::sync::atomic::Ordering::Relaxed) }
 
+/// A mallee on this computer has the agent in this pane, where this one, a phone's, is beside it.
+pub(crate) fn in_a_terminal(pane: &str) -> bool {
+    if pane.is_empty() { return false; }
+    let owner = tagged(pane, "follower");
+    followed_elsewhere(&owner) && tagged(pane, PHONE) != owner
+}
+
 /// Whether this follower keeps the agent from this mallee: a phone's keeps it from another phone alone.
 fn has(pane: &str, owner: &str) -> bool {
     followed_elsewhere(owner) && (beside() || tagged(pane, PHONE) != owner)
@@ -589,6 +596,22 @@ pub fn in_conversation(pane: &str, agent: &str) -> String {
 /// Whether an agent's conversation is only the one its window says (`session`, by mallee's plugin in opencode). The
 /// one mallee last saw there (`conv`) says nothing of it, for /new leaves that; where none is said, none is known.
 pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
+
+/// The turn to start an agent that says its own conversation, until dropped: held till its pane is there, whoever
+/// asks next sees it. None for the others.
+pub(crate) fn starts(agent: &str) -> Result<Option<std::fs::File>, String> {
+    says_itself(agent).then(|| crate::files::turn(&crate::config_file("locks/start"))).transpose()
+}
+
+/// `can_resume` of the panes there are now, but for those that are closed for it, and the turn to start it: to be
+/// held until `open` has returned, so that of two who ask at once one starts it.
+pub fn resuming(agent: &str, id: &str, cwd: &str, closed: impl Fn(&Pane) -> bool) -> Result<Option<std::fs::File>, String> {
+    let Some(turn) = starts(agent)? else { return Ok(None) };
+    let mut now = try_all_panes()?;
+    now.retain(|p| !closed(p));
+    can_resume(agent, id, cwd, &now)?;
+    Ok(Some(turn))
+}
 
 /// The conversation mallee last saw a terminal's agent in, "" for one that says its own.
 pub fn last_conv(pane: &str, agent: &str) -> String {
