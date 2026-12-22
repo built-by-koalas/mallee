@@ -343,6 +343,8 @@ fn enter_after_a_question_that_is_gone_sends_no_draft() {
         closes(&mut app, &tx);
         types(&mut app, "\n\n");
         assert!(kept(&app), "{}", app.session.note);
+        types(&mut app, "10pm");
+        assert_eq!(app.input.text, "see you at 10pm");
         // vim's keys stay vim's, and with nothing in the box there is nothing to hold
         for (vim, draft) in [(true, "see you at "), (false, "")] {
             let (mut app, tx) = self::app();

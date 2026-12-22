@@ -2486,8 +2486,8 @@ impl App {
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
                 if self.question.stale { self.question.error = Some(CHOOSE_AGAIN.into()); }
-                // the message box, or an answer in words, was being written
-                let writing = old.words.is_some() || self.ahead > 0 || !old.given && !self.input.text.is_empty();
+                // the message box, or an answer in words, was being written; or it was answered, and nothing is left to choose
+                let writing = old.sent || old.sending || old.words.is_some() || self.ahead > 0 || !old.given && !self.input.text.is_empty();
                 if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
                 // gone, answered or by itself: an Enter meant for it (held, or a moment late) is not the draft's. As with a sub's
                 // card whose question is gone, Esc, a click or a letter gives the message box the keys; to who writes, any key
@@ -6861,8 +6861,7 @@ impl App {
         // it so are the others. What was meant as an answer would go with the draft)
         if key.modifiers.is_empty() && (menu.is_empty() || key.code == KeyCode::Tab || self.sub_card.is_some()) && self.session.state.asks.is_none() && !self.dash {
             if key.code == KeyCode::Tab && self.next_card() || key.code != KeyCode::Tab && self.card_key(key.code) { return; }
-        } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('j')) || self.session.state.asks.is_some()
-            || matches!(key.code, KeyCode::Char(_)) && key.modifiers == KeyModifiers::SHIFT { self.sub_card = None; }
+        } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('j')) || self.session.state.asks.is_some() { self.sub_card = None; }
         match key.code {
             // ↑ on an empty card goes up into the thread, line by line as Delta's; on the home, the conversations here
             KeyCode::Down | KeyCode::Up if self.is_koala() && self.input.text.is_empty() && menu.is_empty()
