@@ -1,6 +1,7 @@
 """Private tmux harness. Also shipped as 'mallee layout test' for installs without a checkout."""
 from __future__ import annotations
 
+import functools
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 BIN = str(Path(sys.argv[1]).resolve())
 
@@ -519,11 +521,23 @@ def isolated(flow):
             end_servers(root)
 
 
+def run_all(parts) -> bool:
+    """Runs each part, printing any Exception without stopping, and returns whether all passed."""
+    ok = True
+    for part in parts:
+        try:
+            part()
+        except Exception:
+            ok = False
+            name = getattr(part, "__name__", None)
+            if not name and isinstance(part, functools.partial) and part.args:
+                name = getattr(part.args[0], "__name__", None)
+            print(f"FAIL  {name or repr(part)}\n{traceback.format_exc()}", end="", flush=True)
+    return ok
+
+
 if __name__ == "__main__":
     ends_cleanly()
-    if len(sys.argv) > 2: isolated(personal_flow)
-    isolated(answer_flow)
-    isolated(codex_note)
-    isolated(buttons_flow)
-    isolated(drag_flow)
-    isolated(cut_screen)
+    flows = ([personal_flow] if len(sys.argv) > 2 else []) + [answer_flow, codex_note, buttons_flow, drag_flow, cut_screen]
+    if not run_all(functools.partial(isolated, flow) for flow in flows):
+        sys.exit(1)

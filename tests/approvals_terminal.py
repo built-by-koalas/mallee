@@ -5,6 +5,7 @@ It is a script: how the real claude or codex words or draws its approvals is not
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import partial
 from itertools import cycle, islice
 from pathlib import Path
 from typing import Callable
@@ -14,7 +15,7 @@ import signal
 import subprocess
 import sys
 import time
-from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare
+from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare, run_all
 
 # ask-1, ask-2 … are drawn as they are put into its folder, each under a permission of its own as its hook gives one.
 # It is never done by itself: its tmux server ends it.
@@ -369,5 +370,5 @@ def confirm(root: Path) -> None:
 if __name__ == "__main__":
     # stopped from outside, it still ends its servers
     for sig in (signal.SIGHUP, signal.SIGTERM): signal.signal(sig, lambda n, _: sys.exit(128 + n))
-    for scene in (card, codex_refused, inbox, confirm):
-        isolated(scene)
+    if not run_all(partial(isolated, scene) for scene in (card, codex_refused, inbox, confirm)):
+        sys.exit(1)

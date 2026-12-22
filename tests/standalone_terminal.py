@@ -1,13 +1,15 @@
 """Run with python3 tests/standalone_terminal.py /path/to/mallee. No user tmux server or live agents."""
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
-from tui_terminal import BIN, Terminal, ends_cleanly, environment, isolated, prepare
+from tui_terminal import BIN, Terminal, ends_cleanly, environment, isolated, prepare, run_all
 
 
 def named_subs(root):
@@ -576,10 +578,12 @@ def exercise(root):
             subprocess.run(["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True)
 
 
-ends_cleanly()
-isolated(named_subs)
-isolated(named_tabs)
-isolated(failed_sub)
-isolated(gone_folder)
-with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-    exercise(Path(tmp).resolve())
+def run_exercise():
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        exercise(Path(tmp).resolve())
+
+
+if __name__ == "__main__":
+    ends_cleanly()
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, gone_folder)), run_exercise]):
+        sys.exit(1)
