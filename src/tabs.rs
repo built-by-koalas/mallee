@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use mallee::job::{Job, Status};
+use mallee::sub::State;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -561,23 +562,24 @@ impl App {
         }
     }
 
-    fn thread_state(&self) -> Option<Span<'static>> {
-        let sub = self.current_sub().map(|s| s.state);
-        if self.session.state.asks.is_some() || self.session.state.sign_in || sub == Some("asks") {
-            Some(Span::raw("◆").yellow())
-        } else if self.session.failed.is_some() || sub == Some("ended") {
-            Some(Span::raw("✕").red())
-        } else if self.session.working() || self.session.starting.is_some() || sub == Some("working") {
-            Some(Span::styled("●", view::home_key()))
-        } else if self.session.done.is_some() || sub == Some("done") || self.session.live.values().rev()
+    /// How the thread in hand stands, on its tab and its row in the sidebar; None before anything is said.
+    pub(super) fn thread_state(&self) -> Option<State> {
+        let (s, sub) = (&self.session, self.current_sub().map(|s| s.state));
+        if s.state.asks.is_some() || s.state.sign_in || s.hook == "asks" || sub == Some("asks") {
+            Some(State::Waiting)
+        } else if s.failed.is_some() || s.hook == "failed" || s.disconnected() && s.starting.is_none() || sub == Some("ended") {
+            Some(State::Failed)
+        } else if s.working() || s.starting.is_some() || sub == Some("working") {
+            Some(State::Working)
+        } else if s.done.is_some() || sub == Some("done") || s.live.values().rev()
             .find(|t| matches!(t.kind.as_str(), "said" | "asked")).is_some_and(|t| t.kind == "said") {
-            Some(Span::styled("✓", DIM))
+            Some(State::Done)
         } else { None }
     }
 
     pub(super) fn labels(&self) -> Vec<Label> {
         let title = self.active_title().unwrap_or(if self.is_koala() { "koala" } else { "New thread" });
-        let state = self.thread_state();
+        let state = self.thread_state().map(|s| if s == State::Done { Span::styled("✓", DIM) } else { crate::sidebar::state_mark(s) });
         let mut labels: Vec<_> = self.tabs.strip.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone())).collect();
         // a sub's chat: whose sub it is where both names fit (as the title row had it), and the machine
         // it runs on when not this one

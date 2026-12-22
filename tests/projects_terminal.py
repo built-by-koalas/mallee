@@ -3240,7 +3240,14 @@ while True:
         if docs not in alive(): break
         time.sleep(.05)
     assert {main, tests, other} <= alive() and docs not in alive()
-    print("PASS  the stop menu ends the agent it names and only the subs it named")
+    t.keys("C-Left")
+    t.expect("First message")
+    t.keys("C-x")
+    t.expect("Stop claude?")
+    t.keys("C-x")
+    screen = t.expect("claude exited")
+    assert "✕" in screen.splitlines()[0], screen
+    print("PASS  the stop menu ends the agent it names and only the subs it named, and its tab says so")
 
 
 ends_cleanly()
