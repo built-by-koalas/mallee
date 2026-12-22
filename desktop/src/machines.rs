@@ -15,7 +15,7 @@ use mallee::{
     alone,
     branch::{self, NewWorktreeContext, WorktreeSpec},
     places::{Machine, Worktree, this_host},
-    remote::machine::{self, Probe, ReachState},
+    remote::machine::{self, Offline, Probe, ReachState},
     stack::{self, Layer},
 };
 use std::{
@@ -143,9 +143,18 @@ struct NewWorktree {
     machine: String,
     branch: Entity<Line>,
     task: Entity<Line>,
-    from: usize,
-    /// 0 is no agent, then each of the page's agents.
-    with: usize,
+    /// None is where the machine starts from by itself.
+    from: Option<String>,
+    /// Starts from the branch here once that is read.
+    from_here: bool,
+    with: Option<String>,
+    busy: bool,
+    said: Said,
+}
+
+/// A machine asked to be removed, until that is confirmed.
+struct Removing {
+    machine: String,
     busy: bool,
     said: Said,
 }
@@ -153,6 +162,8 @@ struct NewWorktree {
 struct Stack {
     path: String,
     layers: Vec<Layer>,
+    /// The branches in a stack, which can be taken out of it.
+    stacked: HashSet<String>,
     /// The name of a new layer, and whether it goes under those on this one.
     name: Option<(Entity<Line>, bool)>,
     /// The layer to take out if it is asked again.
@@ -164,20 +175,28 @@ struct Stack {
 pub(crate) struct Page {
     /// The project whose worktrees are listed.
     root: String,
+    /// The checkout a new worktree starts from: the thread's, else the project's.
+    checkout: String,
+    /// Which reading of everything this is: what an earlier one still says is dropped.
+    read: u64,
     here: Vec<Worktree>,
     machines: Vec<Machine>,
     /// The project's folder on each machine.
     folders: HashMap<String, String>,
     /// Machines not heard from since they were last asked.
     asking: HashSet<String>,
+    /// Machines ssh could not reach, in the words a refused message has.
+    offline: HashMap<String, Offline>,
     /// Machines shown open, this computer by an empty name.
     open: HashSet<String>,
-    context: Option<NewWorktreeContext>,
+    /// None until it is read.
+    context: Option<Result<NewWorktreeContext, String>>,
     agents: Vec<String>,
     ssh: Entity<Line>,
     test: Test,
     added: Said,
     new: Option<NewWorktree>,
+    removing: Option<Removing>,
     stack: Option<Stack>,
     scroll: ScrollHandle,
 }
@@ -199,26 +218,37 @@ struct Run {
     state: State,
 }
 
-fn ago(then: u64) -> String {
-    let past = (mallee::session::now().max(0) as u64).saturating_sub(then);
-    let (n, unit) = match past {
-        0..60 => return "just now".into(),
-        60..3600 => (past / 60, "minute"),
-        3600..86400 => (past / 3600, "hour"),
-        _ => (past / 86400, "day"),
-    };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+impl Page {
+    /// What a new worktree on a machine (this computer: "") can start from, what it does by itself first,
+    /// and what can run in it. Another machine's own branches, and any agent: it says if it has not got it.
+    fn choices(&self, machine: &str) -> (Vec<String>, Vec<String>) {
+        if machine.is_empty() {
+            let from = self.context.as_ref().and_then(|c| c.as_ref().ok()).map(|c| c.from.clone());
+            return (from.unwrap_or_default(), self.agents.clone());
+        }
+        let trees = self.machines.iter().find(|m| m.name == machine).map(|m| m.worktrees.as_slice()).unwrap_or_default();
+        let mut from = vec!["its base".to_owned()];
+        from.extend(trees.iter().map(|w| w.branch.clone()).filter(|b| !b.is_empty()));
+        (from, mallee::mux::AGENTS.iter().map(|a| a.to_string()).chain(["shell".into()]).collect())
+    }
+}
+
+/// The choice after this one; None is the first, or for `none` one before it.
+fn next(list: &[String], now: Option<&String>, none: bool) -> Option<String> {
+    let first = usize::from(!none);
+    let at = now.and_then(|n| list.iter().position(|l| l == n)).map_or(first, |i| i + 1);
+    list.get(at).cloned()
 }
 
 /// A machine's state at the right of its row.
-fn standing(m: &Machine, asking: bool) -> String {
-    match (m.answers, m.latency_ms, m.last_seen) {
-        (Some(true), Some(ms), _) => format!("Online · {ms} ms"),
-        (Some(true), None, _) => "Online".into(),
-        (Some(false), _, Some(at)) => format!("Offline · last seen {}", ago(at)),
-        (Some(false), _, None) => "Offline".into(),
-        (None, ..) if asking => "Checking…".into(),
-        (None, ..) => "Not checked".into(),
+fn standing(m: &Machine, asking: bool, offline: bool) -> String {
+    match (m.answers, m.latency_ms) {
+        _ if offline => "Offline".into(),
+        (Some(true), Some(ms)) => format!("Online · {ms} ms"),
+        (Some(true), None) => "Online".into(),
+        (Some(false), _) => "No answer".into(),
+        (None, _) if asking => "Checking…".into(),
+        (None, _) => "Not checked".into(),
     }
 }
 
@@ -235,10 +265,6 @@ fn tilde(path: &str) -> String {
         Some(rest) => format!("~{rest}"),
         None => path.to_owned(),
     }
-}
-
-fn is_base(l: &Layer) -> bool {
-    l.parent.is_empty() || l.parent == l.branch
 }
 
 fn caption(text: impl Into<String>, t: &Theme) -> Div {
@@ -294,6 +320,8 @@ fn chip(id: &str, value: &str, t: &Theme) -> Stateful<Div> {
 impl Shell {
     pub(crate) fn open_machines(&mut self, at: At, cx: &mut Context<Self>) {
         let root = self.status_project().map(|p| p.root.clone()).unwrap_or_default();
+        let tree = self.tree.as_ref().map(|t| t.path.clone()).filter(|_| self.thread().is_some());
+        let checkout = tree.unwrap_or_else(|| root.clone());
         if self.machines.as_ref().is_none_or(|p| p.root != root) {
             let ssh = self.line("SSH target", "user@host", false, false, cx, |s, typed, cx| match typed {
                 Typed::Enter => s.test_or_add(cx),
@@ -307,10 +335,13 @@ impl Shell {
             });
             self.machines = Some(Page {
                 root,
+                checkout: String::new(),
+                read: 0,
                 here: vec![],
                 machines: vec![],
                 folders: HashMap::new(),
                 asking: HashSet::new(),
+                offline: HashMap::new(),
                 open: HashSet::new(),
                 context: None,
                 agents: vec![],
@@ -318,19 +349,22 @@ impl Shell {
                 test: Test::Untried,
                 added: None,
                 new: None,
+                removing: None,
                 stack: None,
                 scroll: ScrollHandle::new(),
             });
         }
+        if let Some(p) = self.machines.as_mut().filter(|p| p.checkout != checkout) {
+            (p.checkout, p.context) = (checkout, None);
+        }
         self.read_machines(cx);
         match at {
             At::List => {}
-            At::New => self.new_worktree(String::new(), cx),
+            At::New => self.new_worktree(String::new(), true, cx),
             At::Stack(path) => {
-                if let Some(p) = &mut self.machines {
-                    p.stack = None;
+                if self.machines.as_ref().is_some_and(|p| p.stack.as_ref().is_none_or(|s| s.path != path)) {
+                    self.open_stack(path, cx);
                 }
-                self.open_stack(path, cx);
             }
         }
         cx.notify();
@@ -354,7 +388,8 @@ impl Shell {
         line
     }
 
-    /// Runs `work` off the main thread and gives each thing it says to the page, if that is still open.
+    /// Runs `work` on a thread of its own, as ssh and git can take long and the app's few are for quick work,
+    /// and gives each thing it says to the page, if that is still open.
     fn on_page<T: Send + 'static>(
         &self,
         cx: &mut Context<Self>,
@@ -363,13 +398,13 @@ impl Shell {
     ) {
         let Some(page) = self.machines.as_ref().map(|p| p.ssh.entity_id()) else { return };
         let (tx, rx) = async_channel::unbounded();
-        cx.background_executor()
-            .spawn(async move {
-                work(&|said| {
-                    let _ = tx.try_send(said);
-                })
+        #[cfg(test)]
+        tests::WORKING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::thread::spawn(move || {
+            work(&|said| {
+                let _ = tx.try_send(said);
             })
-            .detach();
+        });
         cx.spawn(async move |this, cx| {
             while let Ok(said) = rx.recv().await {
                 let open = this.update(cx, |s, cx| {
@@ -384,74 +419,90 @@ impl Shell {
                     break;
                 }
             }
+            #[cfg(test)]
+            tests::WORKING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         })
         .detach();
     }
 
     /// Reads the worktrees here, then asks every machine; each shows as it answers.
     fn read_machines(&mut self, cx: &mut Context<Self>) {
-        type Known = (Vec<Machine>, HashMap<String, String>);
-        let Some(page) = &self.machines else { return };
-        let root = page.root.clone();
+        enum Heard {
+            Context(Result<NewWorktreeContext, String>),
+            Here(Vec<Worktree>, Vec<String>),
+            Known(Vec<Machine>, HashMap<String, String>),
+            One(Box<Machine>, Option<Offline>),
+            All,
+        }
+        let Some(page) = &mut self.machines else { return };
+        page.read += 1;
+        let read = page.read;
+        let hear = move |s: &mut Self, heard: Heard, _: &mut Context<Self>| {
+            // Read again since: only the last reading is shown.
+            let Some(p) = s.machines.as_mut().filter(|p| p.read == read) else { return };
+            match heard {
+                Heard::Context(context) => {
+                    if let (Ok(c), Some(new)) = (&context, &mut p.new)
+                        && std::mem::take(&mut new.from_here)
+                    {
+                        new.from = c.current_from.filter(|i| *i > 0).and_then(|i| c.from.get(i)).cloned();
+                    }
+                    p.context = Some(context);
+                }
+                Heard::Here(here, agents) => (p.here, p.agents) = (here, agents),
+                Heard::Known(known, folders) => {
+                    p.asking = known.iter().map(|m| m.name.clone()).collect();
+                    // What a machine said before stays until it answers again.
+                    let mut before = std::mem::take(&mut p.machines);
+                    p.machines = known
+                        .into_iter()
+                        .map(|m| match before.iter().position(|b| b.name == m.name && b.ssh == m.ssh) {
+                            Some(i) => before.swap_remove(i),
+                            None => m,
+                        })
+                        .collect();
+                    p.folders = folders;
+                }
+                Heard::One(m, offline) => {
+                    p.asking.remove(&m.name);
+                    p.offline.remove(&m.name);
+                    p.offline.extend(offline.map(|o| (m.name.clone(), o)));
+                    if let Some(known) = p.machines.iter_mut().find(|k| k.name == m.name) {
+                        *known = *m;
+                    }
+                }
+                Heard::All => p.asking.clear(),
+            }
+        };
+        let (root, checkout) = (page.root.clone(), page.checkout.clone());
         self.on_page(
             cx,
             move |say| {
-                let trees = if root.is_empty() { vec![] } else { alone::worktrees(&root) };
-                let trees = trees.into_iter().filter(|w| !w.path.contains("/.claude/worktrees/")).collect::<Vec<_>>();
+                // The branches first: a new worktree waits for them, not for git in every worktree.
+                say(Heard::Context(branch::new_worktree_context(Path::new(&checkout))));
                 let agents = mallee::mux::AGENTS.iter().filter(|a| mallee::agents::found(a) == Ok(true));
                 let agents = agents.map(|a| a.to_string()).chain(["shell".into()]).collect::<Vec<_>>();
-                say((trees, branch::new_worktree_context(Path::new(&root)).ok(), agents));
+                let trees = if root.is_empty() { vec![] } else { alone::worktrees(&root) };
+                say(Heard::Here(trees.into_iter().filter(|w| !w.path.contains("/.claude/worktrees/")).collect(), agents));
             },
-            |s, (here, context, agents), _| {
-                if let Some(p) = &mut s.machines {
-                    (p.here, p.context, p.agents) = (here, context, agents);
-                }
-            },
+            hear,
         );
-        enum Heard {
-            Known(Known),
-            One(Machine),
-            All,
-        }
-        let root = page.root.clone();
+        let root = self.machines.as_ref().map(|p| p.root.clone()).unwrap_or_default();
         self.on_page(
             cx,
             move |say| {
                 let known = machine::list().unwrap_or_default().into_iter().filter(|m| m.name != "local");
-                let known: Vec<_> = known
-                    .map(|m| Machine { last_seen: machine::last_seen(&m.name), name: m.name, ssh: m.ssh, ..Default::default() })
-                    .collect();
+                let known: Vec<_> = known.map(|m| Machine { name: m.name, ssh: m.ssh, ..Default::default() }).collect();
                 let folder = |m: &Machine| Some((m.name.clone(), machine::folder(&root, &m.name).ok()?));
                 let folders = known.iter().filter_map(folder).collect();
-                say(Heard::Known((known, folders)));
-                alone::each_machine(&root, |_, m| say(Heard::One(m)));
+                say(Heard::Known(known, folders));
+                alone::each_machine(&root, true, |_, m| {
+                    let offline = machine::can_send(&m.name).err();
+                    say(Heard::One(Box::new(m), offline));
+                });
                 say(Heard::All);
             },
-            |s, heard, _| {
-                let Some(p) = &mut s.machines else { return };
-                match heard {
-                    Heard::Known((known, folders)) => {
-                        p.asking = known.iter().map(|m| m.name.clone()).collect();
-                        // What a machine said before stays until it answers again.
-                        let mut before = std::mem::take(&mut p.machines);
-                        p.machines = known
-                            .into_iter()
-                            .map(|m| match before.iter().position(|b| b.name == m.name && b.ssh == m.ssh) {
-                                Some(i) => before.swap_remove(i),
-                                None => m,
-                            })
-                            .collect();
-                        p.folders = folders;
-                    }
-                    Heard::One(m) => {
-                        p.asking.remove(&m.name);
-                        if let Some(known) = p.machines.iter_mut().find(|k| k.name == m.name) {
-                            *known = m;
-                        }
-                    }
-                    Heard::All => p.asking.clear(),
-                }
-            },
+            hear,
         );
     }
 
@@ -502,7 +553,11 @@ impl Shell {
         cx.notify();
     }
 
-    fn new_worktree(&mut self, machine: String, cx: &mut Context<Self>) {
+    /// The form for a new worktree on a machine; while one is being made, its own stays.
+    fn new_worktree(&mut self, machine: String, from_here: bool, cx: &mut Context<Self>) {
+        if self.machines.as_ref().is_some_and(|p| p.new.as_ref().is_some_and(|n| n.busy)) {
+            return;
+        }
         let form = |s: &mut Self, typed: &Typed, cx: &mut Context<Self>| {
             let Some(new) = s.machines.as_mut().and_then(|p| p.new.as_mut()) else { return };
             match typed {
@@ -519,23 +574,26 @@ impl Shell {
         let task = self.line("Task", "What to do first", false, false, cx, form);
         let Some(page) = &mut self.machines else { return };
         page.open.insert(machine.clone());
-        page.new = Some(NewWorktree { machine, branch, task, from: 0, with: 0, busy: false, said: None });
+        page.new = Some(NewWorktree { machine, branch, task, from: None, from_here, with: None, busy: false, said: None });
         cx.notify();
     }
 
     fn create_worktree(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &mut self.machines else { return };
         let Some(new) = page.new.as_mut().filter(|n| !n.busy) else { return };
-        let Some(context) = &page.context else {
-            new.said = Some(Err("Open a Git repository to create a worktree".into()));
-            return cx.notify();
+        let context = match &page.context {
+            Some(Ok(context)) => context,
+            other => {
+                let why = other.as_ref().and_then(|c| c.as_ref().err()).cloned();
+                new.said = Some(Err(why.unwrap_or_else(|| "Still reading this project's branches. Try again in a moment".into())));
+                return cx.notify();
+            }
         };
-        let with = new.with.checked_sub(1).and_then(|i| page.agents.get(i)).cloned();
+        let with = new.with.clone();
         let spec = WorktreeSpec {
             checkout: context.checkout.clone(),
             branch: new.branch.read(cx).text(),
-            // The first is what the machine starts from by itself.
-            from: (new.from > 0).then(|| context.from[new.from].clone()),
+            from: new.from.clone(),
             prefix: Some(context.names.prefix.clone()),
             machine: Some(new.machine.clone()).filter(|m| !m.is_empty()),
             say: if with.is_some() { new.task.read(cx).text() } else { String::new() },
@@ -568,16 +626,22 @@ impl Shell {
     fn open_stack(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(page) = &mut self.machines else { return };
         page.open.insert(String::new());
+        // What runs in one is said there.
+        if page.stack.as_ref().is_some_and(|s| s.busy) {
+            return cx.notify();
+        }
         if page.stack.take().is_some_and(|s| s.path == path) {
             return cx.notify();
         }
-        page.stack = Some(Stack { path, layers: vec![], name: None, out: None, busy: false, said: None });
+        page.stack = Some(Stack { path, layers: vec![], stacked: HashSet::new(), name: None, out: None, busy: false, said: None });
         self.run_stack(vec![], cx);
     }
 
     /// `mallee stack <args>` in the open stack's worktree, then its layers read again; no args only reads.
     fn run_stack(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
-        let Some(stack) = self.machines.as_mut().and_then(|p| p.stack.as_mut()).filter(|s| !s.busy) else { return };
+        let Some(page) = self.machines.as_mut() else { return };
+        let root = page.root.clone();
+        let Some(stack) = page.stack.as_mut().filter(|s| !s.busy) else { return };
         (stack.busy, stack.name, stack.out, stack.said) = (true, None, None, None);
         let (path, at) = (stack.path.clone(), stack.path.clone());
         let ran = !args.is_empty();
@@ -586,14 +650,18 @@ impl Shell {
             move |say| {
                 let path = Path::new(&path);
                 let did = ran.then(|| stack::run_in(path, &args));
-                say((did, stack::layers(path)));
+                say((did, stack::layers(path), stack::parents(Path::new(&root))));
             },
-            move |s, (did, layers), cx| {
+            move |s, (did, layers, parents), cx| {
                 let Some(stack) = s.machines.as_mut().and_then(|p| p.stack.as_mut()).filter(|s| s.path == at) else { return };
                 stack.busy = false;
                 match layers {
-                    Ok(layers) => (stack.layers, stack.said) = (layers, did),
-                    Err(e) => stack.said = Some(Err(e)),
+                    Ok(layers) => {
+                        stack.stacked = parents.into_iter().filter(|(b, on)| b != on).map(|(b, _)| b).collect();
+                        (stack.layers, stack.said) = (layers, did);
+                    }
+                    // A rebase stopped halfway leaves no branch to read the stack of: why it stopped is what to know.
+                    Err(e) => stack.said = did.filter(Result::is_err).or(Some(Err(e))),
                 }
                 if ran {
                     s.read_machines(cx);
@@ -626,12 +694,16 @@ impl Shell {
 
     /// The `gh pr create` lines of the stack, bottom first, for the person to run after pushing.
     fn copy_prs(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.machines.as_ref().and_then(|p| p.stack.as_ref()).map(|s| s.path.clone()) else { return };
+        let Some(stack) = self.machines.as_mut().and_then(|p| p.stack.as_mut()).filter(|s| !s.busy) else { return };
+        (stack.busy, stack.said) = (true, None);
+        let path = stack.path.clone();
         self.on_page(
             cx,
             move |say| say(stack::run_in(Path::new(&path), &["pr".into()])),
             |s, lines, cx| {
+                // (none other is opened while it is busy)
                 let Some(stack) = s.machines.as_mut().and_then(|p| p.stack.as_mut()) else { return };
+                stack.busy = false;
                 stack.said = Some(lines.map(|lines| {
                     if lines.is_empty() {
                         return "No layer to open a PR for".into();
@@ -641,6 +713,48 @@ impl Shell {
                 }));
             },
         );
+    }
+
+    /// Asks before a machine is removed: nothing is until that is clicked too.
+    fn ask_remove(&mut self, machine: String, cx: &mut Context<Self>) {
+        if let Some(page) = self.machines.as_mut().filter(|p| p.removing.as_ref().is_none_or(|r| !r.busy)) {
+            page.removing = Some(Removing { machine, busy: false, said: None });
+            cx.notify();
+        }
+    }
+
+    fn remove_machine(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.machines else { return };
+        let Some(removing) = page.removing.as_mut().filter(|r| !r.busy) else { return };
+        let name = removing.machine.clone();
+        if page.new.as_ref().is_some_and(|n| n.busy && n.machine == name) {
+            removing.said = Some(Err(format!("A worktree is being created on {name}. Wait for it first")));
+            return cx.notify();
+        }
+        (removing.busy, removing.said) = (true, None);
+        let gone = name.clone();
+        self.on_page(
+            cx,
+            move |say| say(machine::remove(&name)),
+            move |s, removed, cx| {
+                let Some(p) = &mut s.machines else { return };
+                match removed {
+                    Ok(said) => {
+                        (p.removing, p.added) = (None, Some(Ok(said)));
+                        p.machines.retain(|m| m.name != gone);
+                        p.open.remove(&gone);
+                        p.new.take_if(|n| n.machine == gone);
+                        s.read_machines(cx);
+                    }
+                    Err(e) => {
+                        if let Some(r) = &mut p.removing {
+                            (r.busy, r.said) = (false, Some(Err(e)));
+                        }
+                    }
+                }
+            },
+        );
+        cx.notify();
     }
 
     /// The agents running on each machine (this computer: ""), as the sidebar knows them.
@@ -653,7 +767,7 @@ impl Shell {
                     runs.entry(machine).or_default().push(Run {
                         project,
                         key: t.key(),
-                        title: t.title().to_owned(),
+                        title: self.marks.name(t).to_owned(),
                         agent: t.head.agent.clone(),
                         state: t.state,
                     });
@@ -698,14 +812,30 @@ impl Shell {
         } else {
             (icon!("server", t.t2), m.name.clone())
         };
-        let state = if local { "Local".into() } else { standing(m, page.asking.contains(&m.name)) };
+        let offline = page.offline.get(&m.name);
+        let state = if local { "Local".into() } else { standing(m, page.asking.contains(&m.name), offline.is_some()) };
         let arrow = if open { icon!("down", t.t2) } else { icon!("chev", t.t2) };
         let name = m.name.clone();
+        let removing = page.removing.as_ref().filter(|r| r.machine == m.name);
+        let remove = (!local).then(|| {
+            let name = m.name.clone();
+            let label = format!("Remove {name}…");
+            let x = div().flex().flex_none().items_center().justify_center().size(px(20.)).rounded(px(5.));
+            button(x, format!("remove-{name}"), &label, removing.is_some(), t)
+                .when(!open && removing.is_none(), |d| d.opacity(0.).group_hover("machine", |s| s.opacity(1.)).focus_visible(|s| s.opacity(1.)))
+                .child(icon!("x", t.t3).size(px(11.)))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.ask_remove(name.clone(), cx);
+                }))
+        });
         let row = button(main_row(icon, &title).rounded(px(6.)), format!("machine-{}", m.name), &title, false, t)
+            .group("machine")
             .aria_expanded(open)
             .aria_label(format!("{title}, {state}"))
             .child(div().ml(px(3.)).min_w_0().truncate().text_size(px(14.)).text_color(t.t2).child(m.ssh.clone()))
             .child(div().flex_1())
+            .children(remove)
             .child(caption(state, t).flex_none())
             .child(arrow.size(px(13.)))
             .on_click(cx.listener(move |s, _, _, cx| {
@@ -716,10 +846,9 @@ impl Shell {
                 }
                 cx.notify();
             }));
-        let note = if m.answers == Some(false) {
-            Some(format!("Saved threads are read-only until {} reconnects.", m.name))
-        } else {
-            Some(m.detail.clone()).filter(|d| !d.is_empty())
+        let note = match offline {
+            Some(o) => Some(format!("{o} Saved threads are read-only until it reconnects.")),
+            None => Some(m.detail.clone()).filter(|d| !d.is_empty()),
         };
         div()
             .border_b_1()
@@ -727,7 +856,44 @@ impl Shell {
             .py(px(22.))
             .child(row)
             .children(note.map(|n| caption(n, t).mt(px(5.)).ml(px(30.))))
+            .children(removing.map(|r| self.confirm_remove(r, t, cx)))
             .when(open, |d| d.children(self.host_projects(page, m, runs, cx)))
+    }
+
+    /// What removing a machine does and what it leaves, before it is done.
+    fn confirm_remove(&self, removing: &Removing, t: &Theme, cx: &Context<Self>) -> Div {
+        let name = &removing.machine;
+        let words = format!(
+            "This computer forgets {name}: its SSH target, its project folders and when it was last seen. \
+             Its worktrees, threads and agents stay on {name} as they are."
+        );
+        let act = if removing.busy {
+            caption("Removing…", t).into_any_element()
+        } else {
+            link(&format!("Remove {name}"), false, t)
+                .text_color(t.fail)
+                .on_click(cx.listener(|s, _, _, cx| s.remove_machine(cx)))
+                .into_any_element()
+        };
+        div()
+            .debug_selector(|| "confirm-remove".into())
+            .ml(px(30.))
+            .mt(px(12.))
+            .p(px(14.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.line2)
+            .child(div().text_size(px(14.5)).line_height(px(21.)).font_weight(FontWeight::MEDIUM).child(format!("Remove {name}?")))
+            .child(caption(words, t).mt(px(3.)))
+            .children(said(&removing.said, t))
+            .child(div().flex().gap(px(18.)).mt(px(10.)).child(act).when(!removing.busy, |d| {
+                d.child(link("Cancel", false, t).text_color(t.t2).on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(p) = &mut s.machines {
+                        p.removing = None;
+                    }
+                    cx.notify();
+                })))
+            }))
     }
 
     /// Each project with something on the machine: its folder, the agents there, then this project's worktrees.
@@ -773,7 +939,7 @@ impl Shell {
                     rows.push(self.stack_rows(page, stack, t, cx).into_any_element());
                 }
             }
-            if m.answers == Some(true) && (local && page.context.is_some() || !m.worktrees.is_empty()) {
+            if m.answers == Some(true) && (local && !matches!(page.context, Some(Err(_))) || !m.worktrees.is_empty()) {
                 rows.push(self.new_worktree_row(page, &m.name, t, cx).into_any_element());
             }
         }
@@ -860,7 +1026,7 @@ impl Shell {
                         None => s.run_stack(vec!["go".into(), branch.clone()], cx),
                     }))
                 })
-                .when(!is_base(l), |r| {
+                .when(stack.stacked.contains(&l.branch), |r| {
                     let branch = l.branch.clone();
                     let x = div().flex().flex_none().items_center().justify_center().size(px(18.)).rounded(px(4.));
                     r.child(
@@ -916,14 +1082,16 @@ impl Shell {
                         }
                         cx.notify();
                     }
-                    _ => s.new_worktree(at.clone(), cx),
+                    _ => s.new_worktree(at.clone(), false, cx),
                 }
             }));
         let Some(new) = new else { return div().child(row) };
-        let from = page.context.as_ref().and_then(|c| c.from.get(new.from)).cloned().unwrap_or_default();
-        let with = new.with.checked_sub(1).and_then(|i| page.agents.get(i));
+        let (froms, _) = page.choices(machine);
+        let from = new.from.clone().or(froms.first().cloned()).unwrap_or_default();
+        let with = new.with.as_ref();
         // Only this computer's folder names are known here.
-        let to = page.context.as_ref().filter(|_| machine.is_empty()).map(|c| {
+        let context = page.context.as_ref().and_then(|c| c.as_ref().ok());
+        let to = context.filter(|_| machine.is_empty()).map(|c| {
             tilde(&branch::destination_path(&c.root, &new.branch.read(cx).text(), c.names.place.as_deref()))
         });
         let choices = div()
@@ -933,18 +1101,27 @@ impl Shell {
             .mt(px(10.))
             .child(chip("From", &format!("From {from}"), t).on_click(cx.listener(|s, _, _, cx| {
                 if let Some(p) = &mut s.machines
-                    && let (Some(new), Some(c)) = (&mut p.new, &p.context)
+                    && let Some(mut new) = p.new.take()
                 {
-                    new.from = (new.from + 1) % c.from.len().max(1);
+                    new.from = next(&p.choices(&new.machine).0, new.from.as_ref(), false);
+                    new.from_here = false;
+                    p.new = Some(new);
                 }
                 cx.notify();
             })))
             .child(
                 chip("With", &with.map_or("No agent".into(), |w| format!("With {w}")), t).on_click(cx.listener(|s, _, _, cx| {
                     if let Some(p) = &mut s.machines
-                        && let Some(new) = &mut p.new
+                        && let Some(mut new) = p.new.take()
                     {
-                        new.with = (new.with + 1) % (p.agents.len() + 1);
+                        new.with = next(&p.choices(&new.machine).1, new.with.as_ref(), true);
+                        // A shell runs these words, an agent reads them.
+                        let shell = new.with.as_deref() == Some("shell");
+                        new.task.update(cx, |l, cx| {
+                            (l.name, l.hint) = if shell { ("Command", "What to run first") } else { ("Task", "What to do first") };
+                            cx.notify();
+                        });
+                        p.new = Some(new);
                     }
                     cx.notify();
                 })),
@@ -1008,7 +1185,7 @@ impl Shell {
 
 #[cfg(all(debug_assertions, feature = "proof"))]
 impl Shell {
-    /// `MALLEE_DESKTOP_MACHINES=<list, new or stack>`: opens the page on it, every machine that answers open,
+    /// `MALLEE_DESKTOP_MACHINES=<list, new, remove or stack>`: opens the page on it, every machine that answers open,
     /// and leaves the window up for a grab from outside: gpui saves no frame on Linux.
     pub(crate) fn proof_machines(&mut self, cx: &mut Context<Self>) -> bool {
         let Ok(at) = std::env::var("MALLEE_DESKTOP_MACHINES") else { return false };
@@ -1021,7 +1198,11 @@ impl Shell {
             cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
             this.update(cx, |s, cx| {
                 match at.as_str() {
-                    "new" => s.new_worktree("box".into(), cx),
+                    "new" => s.new_worktree("box".into(), false, cx),
+                    "remove" => {
+                        s.machines.as_mut().unwrap().open.insert("box".into());
+                        s.ask_remove("fedora".into(), cx);
+                    }
                     "list" => {
                         let page = s.machines.as_mut().unwrap();
                         page.open.insert("box".into());
@@ -1033,7 +1214,7 @@ impl Shell {
                     _ => {}
                 }
                 if let Some(new) = s.machines.as_mut().and_then(|p| p.new.as_mut()) {
-                    new.with = 1;
+                    new.with = Some("claude".into());
                     new.branch.update(cx, |l, _| l.input.replace(None, "phone-login"));
                     new.task.update(cx, |l, _| l.input.replace(None, "Add the login screen"));
                 }

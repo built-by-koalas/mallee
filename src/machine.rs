@@ -131,6 +131,12 @@ pub(crate) fn ask_now(machine: &str, ssh: &str) -> Result<(), Offline> {
     offline(machine, ssh).map_or(Ok(()), Err)
 }
 
+/// How long the machine takes to answer, asked on the connection a run there just left open.
+pub(crate) fn round_trip(ssh: &str) -> Option<u64> {
+    let began = std::time::Instant::now();
+    probe(ssh).ok().map(|()| began.elapsed().as_millis() as u64)
+}
+
 /// `true` run at a target, and what that says of it kept: on the connection mallee shares when there is
 /// one, given 2s, for that outlives the machine's network and would only hang; else on a new one.
 fn probe(ssh: &str) -> Result<(), Error> {
@@ -169,42 +175,28 @@ pub(crate) fn why_offline(m: &Machine, e: &Error) -> Option<String> {
     offline(&m.name, &m.ssh).filter(|_| lost && target(&m.name).is_ok()).map(String::from)
 }
 
-fn seen_file() -> PathBuf {
-    mallee_machines::run::mallee_home().with_file_name("mallee").join("machine-seen.json")
-}
-
-pub fn seen_all() -> BTreeMap<String, u64> {
-    std::fs::read(seen_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
-
-pub fn last_seen(name: &str) -> Option<u64> {
-    seen_all().get(name).copied()
-}
-
-pub fn record_seen(name: &str, epoch: u64) {
-    // Machines answer at once, each on its own thread.
-    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut all = seen_all();
-    all.insert(name.to_string(), epoch);
-    let path = seen_file();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if let Ok(bytes) = serde_json::to_vec_pretty(&all)
-        && std::fs::write(&tmp, bytes).is_ok()
-    {
-        let _ = std::fs::rename(&tmp, &path);
-    }
-}
-
 pub fn list() -> Result<Vec<Machine>, String> {
     Store::mallee().all()
 }
 
-pub fn remove(name: &str) -> Result<(), String> {
-    Store::mallee().remove(name)
+/// A machine forgotten here: its target, its folder for each project and when it was last seen. It is not
+/// asked, and what is on it stays. Not while a sub started from here is on it: that would lose its machine.
+pub fn remove(name: &str) -> Result<String, String> {
+    let store = Store::mallee();
+    let all = store.all()?;
+    let Some(m) = all.iter().find(|m| m.name == name && name != mallee_machines::LOCAL) else {
+        return Err(format!("{name} is not a machine mallee knows"));
+    };
+    if let Some(sub) = crate::mux::try_all_panes()?.iter().find(|p| p.machine == name) {
+        return Err(format!("{}, a sub started from here, runs on {name}. Stop it first", sub.name));
+    }
+    let mut folders = roots()?;
+    folders.retain(|_, on| { on.remove(name); !on.is_empty() });
+    keep_roots(&folders)?;
+    store.remove(name)?;
+    // (another name for the same host still goes by it)
+    if !all.iter().any(|o| o.name != name && o.ssh == m.ssh) { let _ = std::fs::remove_file(found_file(&m.ssh)); }
+    Ok(format!("Removed {name}. What is on it stays as it is"))
 }
 
 /// Default machine name from an SSH target (`dev@lab` -> `lab`, `box` -> `box`).
@@ -216,14 +208,19 @@ pub fn default_name(ssh: &str) -> String {
 }
 
 pub fn validate_name(name: &str) -> Result<(), String> {
-    if name == "local" || name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
-        return Err("Choose a machine name using letters, digits, dots, - or _".into());
+    if name == "local" || !name.starts_with(|c: char| c.is_ascii_alphanumeric()) || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        return Err("Choose a machine name using letters, digits, dots, - or _, a letter or digit first".into());
     }
     Ok(())
 }
 
 pub fn validate_ssh(ssh: &str) -> Result<(), String> {
-    if ssh.is_empty() || ssh.starts_with('-') || !ssh.bytes().all(|b| b.is_ascii_alphanumeric() || b"@.-_:[]%".contains(&b)) {
+    let host = ssh.rsplit_once('@').map_or(ssh, |(_, h)| h);
+    // ssh takes no port here: it would look up a host of that name. (An IPv6 address has more colons.)
+    if host.contains("]:") || host.matches(':').count() == 1 {
+        return Err("Use an SSH alias or user@host. A port goes in ~/.ssh/config".into());
+    }
+    if host.is_empty() || ssh.starts_with('-') || host.starts_with('-') || !ssh.bytes().all(|b| b.is_ascii_alphanumeric() || b"@.-_:[]%".contains(&b)) {
         return Err("Use an SSH alias or user@host".into());
     }
     Ok(())
@@ -329,7 +326,7 @@ fn query(m: &Machine, line: &str) -> Result<String, String> {
     }))
 }
 
-pub const PATH: &str = r#"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#;
+pub use mallee_machines::PATH;
 
 pub fn add(name: &str, ssh: &str) -> Result<String, String> {
     validate_name(name)?;
@@ -453,12 +450,16 @@ pub fn map(root: &str, name: &str, path: Option<&str>) -> Result<String, String>
         paths.remove(name);
         if paths.is_empty() { all.remove(root); }
     }
+    keep_roots(&all)?;
+    Ok(note)
+}
+
+fn keep_roots(all: &Roots) -> Result<(), String> {
     let file = file();
     let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?)
-        .and_then(|_| std::fs::rename(tmp, file)).map_err(|e| e.to_string())?;
-    Ok(note)
+    std::fs::write(&tmp, serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?)
+        .and_then(|_| std::fs::rename(tmp, file)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -523,12 +524,12 @@ mod tests {
     fn default_name_strips_user_and_port_and_validation_guards_names() {
         assert_eq!(default_name("dev@lab"), "lab");
         assert_eq!(default_name("fedora"), "fedora");
-        assert_eq!(default_name("me@box.local:2222"), "box.local");
-        assert_eq!(default_name("dev@[10.0.0.5]:22"), "10.0.0.5");
+        assert_eq!(default_name("dev@[10.0.0.5]"), "10.0.0.5");
         assert!(validate_name("local").is_err());
         assert!(validate_name("lab-1").is_ok());
-        assert!(validate_ssh("-oProxyCommand=x").is_err());
-        assert!(validate_ssh("dev@lab").is_ok());
+        for name in ["-box", ".", "..", ".box", ""] { assert!(validate_name(name).is_err(), "{name}"); }
+        for ssh in ["-oProxyCommand=x", "dev@-box", "dev@", "me@box.local:2222", "dev@[10.0.0.5]:22"] { assert!(validate_ssh(ssh).is_err(), "{ssh}"); }
+        for ssh in ["dev@lab", "lab", "dev@[::1]", "dev@fe80::1%en0"] { assert!(validate_ssh(ssh).is_ok(), "{ssh}"); }
     }
 
     #[test]
@@ -539,23 +540,37 @@ mod tests {
             assert_eq!(p.name, "lab");
             assert_eq!(p.examined.reach.state, ReachState::Ok);
             assert!(p.has_mallee && p.has_tmux);
-            assert_eq!(p.engine.as_deref(), Some("/usr/bin/podman"));
+            let home = std::env::var("HOME").unwrap();
+            assert_eq!(p.engine, Some(format!("{home}/there/.local/bin/podman")));
             assert_eq!(save(&p.name, &p.ssh, p.engine.clone()).unwrap(), "Connected to lab");
             assert!(save(&p.name, &p.ssh, None).is_err());
             assert_eq!(list().unwrap().len(), 1);
-            assert_eq!(last_seen("lab"), None);
-            record_seen("lab", 1_700_000_000);
-            assert_eq!(last_seen("lab"), Some(1_700_000_000));
-            // Machines that answer at the same moment are all kept.
-            std::thread::scope(|s| for n in 0..16 { s.spawn(move || record_seen(&format!("m{n}"), n)); });
-            assert_eq!(seen_all().len(), 17);
-            // Each is said as it answers, with its round trip.
-            let mut said = vec![];
-            crate::alone::each_machine(env!("CARGO_MANIFEST_DIR"), |i, m| said.push((i, m)));
-            assert_eq!((said.len(), said[0].0, said[0].1.name.as_str()), (1, 0, "lab"));
-            assert!(said[0].1.latency_ms.is_some() && said[0].1.last_seen > Some(1_700_000_000));
+            // Each is said as it answers, timed only for who shows it, and only where mallee answered there.
+            let calls = || std::fs::read_to_string(format!("{home}/calls")).unwrap().lines().count();
+            let ask = |timed| {
+                let (before, mut said) = (calls(), vec![]);
+                crate::alone::each_machine(env!("CARGO_MANIFEST_DIR"), timed, |i, m| said.push((i, m)));
+                assert_eq!((said.len(), said[0].0, said[0].1.name.as_str(), said[0].1.answers), (1, 0, "lab", Some(true)));
+                (calls() - before, said[0].1.latency_ms.is_some())
+            };
+            let (untimed, timed) = (ask(false), ask(true));
+            assert!(!untimed.1 && timed.1 && timed.0 > untimed.0, "{untimed:?} {timed:?}");
+            std::fs::write(format!("{home}/there/.local/bin/mallee"), "#!/bin/sh\nexit 2\n").unwrap();
+            assert_eq!(ask(true), untimed, "timed though mallee did not answer there");
+
+            // Forgotten: its target, its folders and when it was seen, with nothing asked of it.
+            save("other", "dev@other", None).unwrap();
+            let folders = [("/a", vec![("lab", "~/a"), ("other", "~/b")]), ("/c", vec![("lab", "~/c")])];
+            let folders: Roots = folders.into_iter().map(|(root, on)| (root.into(), on.into_iter().map(|(m, d)| (m.into(), d.into())).collect())).collect();
+            keep_roots(&folders).unwrap();
+            assert!(found("dev@lab").seen.is_some());
+            let asked = calls();
             remove("lab").unwrap();
-            assert!(list().unwrap().is_empty());
+            assert_eq!(calls(), asked);
+            assert_eq!(list().unwrap().iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["other"]);
+            assert_eq!(serde_json::to_string(&roots().unwrap()).unwrap(), r#"{"/a":{"other":"~/b"}}"#);
+            assert!(!found_file("dev@lab").exists());
+            assert!(remove("lab").is_err() && remove("local").is_err());
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -564,9 +579,16 @@ mod tests {
         let ssh = bin.join("ssh");
         std::fs::write(
             &ssh,
-            "#!/bin/sh\necho 'Linux 6.8'\necho '@@tool mallee /usr/local/bin/mallee'\necho '@@tool tmux /usr/bin/tmux'\necho '@@tool podman /usr/bin/podman'\necho '@@tool docker '\n",
+            // runs what it is asked, with the bare PATH ssh has there
+            "#!/bin/sh\necho x >>\"$HOME/calls\"\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) shift 2;; -*) shift;; *) break;; esac; done\nshift; [ \"$1\" = -O ] && exit 1; [ \"$1\" = -- ] && shift\nHOME=$HOME/there PATH=/usr/bin:/bin; export HOME PATH; cd; exec sh -c \"$*\"\n",
         )
         .unwrap();
+        let there = dir.path().join("there/.local/bin");
+        std::fs::create_dir_all(&there).unwrap();
+        for tool in ["mallee", "tmux", "podman"] {
+            std::fs::write(there.join(tool), "#!/bin/sh\necho '[]'\n").unwrap();
+            std::fs::set_permissions(there.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -574,6 +596,9 @@ mod tests {
             .env("MALLEE_TEST_MACHINE_ISOLATED", "1")
             .env("XDG_CONFIG_HOME", dir.path().join("config"))
             .env("HOME", dir.path())
+            .env("TMUX_TMPDIR", dir.path())
+            .env_remove("TMUX")
+            .env_remove("MALLEE_MUX_TMUX_SOCKET")
             .env("PATH", path)
             .output()
             .unwrap();

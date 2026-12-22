@@ -2,21 +2,36 @@ use super::*;
 use crate::{Catalog, Project, Thread, catalog::{Checkout, Day}};
 use gpui::{TestAppContext, VisualTestContext, size};
 use mallee::types::ConversationHead;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command, sync::Arc};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+
+/// The page's threads that have not said their last yet.
+pub(super) static WORKING: AtomicUsize = AtomicUsize::new(0);
 
 /// Reaches only the "machines" kept as folders in `$FAKE`; mini never answers.
 const SSH: &str = r#"#!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -*) shift; [ "$1" = -- ] || continue;; *) target=$1; shift; break;; esac; done
 [ "$1" = -- ] && shift
 host=${target#*@}
+[ "$1" = -O ] && exit 1
+echo "$host" >>"$FAKE/calls"
 [ -d "$FAKE/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
 HOME=$FAKE/$host; export HOME; cd; exec sh -c "$*"
 "#;
 
 const MALLEE: &str = r#"#!/bin/sh
 case "$1 $2" in
-"worktrees --json") printf '[{"name":"mallee","branch":"main","main":true,"path":"/h/mallee"},{"name":"phone","branch":"phone-app","path":"/h/mallee.phone","changed":3,"ahead":2,"windows":[{"agent":"codex"}]}]';;
-"worktree new") echo "$@" >"$HOME/asked"; echo "/h/mallee.$4";;
+"worktrees --json") if [ -f "$HOME/slow" ]; then mv "$HOME/slow" "$HOME/held"; while [ -f "$HOME/held" ]; do sleep 0.02; done; echo '[]'; exit; fi
+  printf '[{"name":"mallee","branch":"main","main":true,"path":"/h/mallee"},{"name":"phone","branch":"phone-app","path":"/h/mallee.phone","changed":3,"ahead":2,"windows":[{"agent":"codex"}]}]';;
+"worktree new") while [ -f "$HOME/hold" ]; do sleep 0.02; done; echo "$@" >"$HOME/asked"; echo "/h/mallee.$4";;
 *) exit 2;;
 esac
 "#;
@@ -30,25 +45,61 @@ fn thread(pane: &str, title: &str, state: State, cwd: &str, machine: Option<&str
         remote: machine.map(|m| Checkout { machine: m.into(), branch: "phone-app".into() }),
         subs: vec![],
         day: Day::Today,
+        started: 0,
     }
 }
 
-fn click(cx: &mut VisualTestContext, id: &'static str) {
+fn tap(cx: &mut VisualTestContext, id: &'static str) {
     let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).center();
     cx.simulate_click(at, Default::default());
     cx.run_until_parked();
 }
 
+fn until(cx: &mut VisualTestContext, what: &str, ready: impl Fn() -> bool) {
+    for _ in 0..1500 {
+        cx.run_until_parked();
+        if ready() {
+            return cx.run_until_parked();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("waited for {what}");
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    until(cx, "the page's threads", || WORKING.load(SeqCst) == 0);
+}
+
+/// A click, and all that comes of it.
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    tap(cx, id);
+    settle(cx);
+}
+
+fn click_cancel(cx: &mut VisualTestContext) {
+    tap(cx, "Cancel");
+}
+
+fn enter(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+}
+
 #[test]
 fn a_machine_says_how_it_stands_and_a_worktree_what_it_holds() {
-    let now = mallee::session::now() as u64;
-    let m = |answers, latency_ms, last_seen| Machine { answers, latency_ms, last_seen, ..Default::default() };
-    assert_eq!(standing(&m(Some(true), Some(18), Some(now)), false), "Online · 18 ms");
-    assert_eq!(standing(&m(Some(false), None, Some(now - 2 * 86400)), false), "Offline · last seen 2 days ago");
-    assert_eq!(standing(&m(Some(false), None, None), false), "Offline");
-    assert_eq!(standing(&m(None, None, None), true), "Checking…");
-    assert_eq!(standing(&m(None, None, None), false), "Not checked");
-    assert_eq!([ago(now), ago(now - 60), ago(now - 7300)], ["just now", "1 minute ago", "2 hours ago"]);
+    let m = |answers, latency_ms| Machine { answers, latency_ms, ..Default::default() };
+    assert_eq!(standing(&m(Some(true), Some(18)), false, false), "Online · 18 ms");
+    assert_eq!(standing(&m(Some(false), None), false, true), "Offline");
+    // A login refused or a slow answer is not offline.
+    assert_eq!(standing(&m(Some(false), None), false, false), "No answer");
+    assert_eq!(standing(&m(None, None), true, false), "Checking…");
+    assert_eq!(standing(&m(None, None), false, false), "Not checked");
+    // A choice no longer listed goes on from the first.
+    let list = ["main".to_owned(), "side".to_owned()];
+    assert_eq!(next(&list, None, false).as_deref(), Some("side"));
+    assert_eq!(next(&list, list.last(), false), None);
+    assert_eq!(next(&list, Some(&"gone".to_owned()), false).as_deref(), Some("side"));
+    assert_eq!(next(&list, None, true).as_deref(), Some("main"));
     assert_eq!(work(&Worktree { changed: 3, ahead: 2, ..Default::default() }), "3 changed · 2 ahead");
     assert_eq!(work(&Worktree::default()), "");
 }
@@ -69,6 +120,10 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
         };
         git(&here, &["init", "-qb", "main"]);
         git(&here, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        // As a clone has it: the base is origin's main.
+        git(&here, &["remote", "add", "origin", "/nowhere"]);
+        git(&here, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&here, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
         git(&top, &["clone", "-q", here.to_str().unwrap(), fake.join("box/src/mallee").to_str().unwrap()]);
         for (path, text) in [(bin.join("ssh"), SSH), (bin.join("codex"), "#!/bin/sh\n"), (fake.join("box/.local/bin/mallee"), MALLEE)] {
             fs::write(&path, text).unwrap();
@@ -94,7 +149,14 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     let root = format!("{home}/src/mallee");
     machine::save("box", "dev@box", None).unwrap();
     machine::save("mini", "dev@mini", None).unwrap();
-    machine::record_seen("mini", mallee::session::now() as u64 - 2 * 86400);
+    let seen = |ssh: &str| {
+        let hex: String = ssh.bytes().map(|b| format!("{b:02x}")).collect();
+        Path::new(&home).join("config/mallee/reach").join(hex)
+    };
+    fs::create_dir_all(seen("dev@mini").parent().unwrap()).unwrap();
+    let ago = (mallee::session::now() as u64 - 2 * 86400) * 1000;
+    fs::write(seen("dev@mini"), format!(r#"{{"seen":{ago},"lost":null}}"#)).unwrap();
+    let fake = std::path::PathBuf::from(std::env::var("FAKE").unwrap());
 
     let mut app = TestAppContext::single();
     app.set_global(Theme::dark());
@@ -121,9 +183,10 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "Machines");
     view.read_with(cx, |s, _| {
         let page = s.machines.as_ref().unwrap();
-        let said: Vec<_> = page.machines.iter().map(|m| standing(m, page.asking.contains(&m.name))).collect();
+        let said: Vec<_> = page.machines.iter().map(|m| standing(m, page.asking.contains(&m.name), page.offline.contains_key(&m.name))).collect();
         assert!(said[0].starts_with("Online · ") && said[0].ends_with(" ms"), "{said:?}");
-        assert_eq!(said[1], "Offline · last seen 2 days ago");
+        assert_eq!(said[1], "Offline");
+        assert_eq!(page.offline["mini"].to_string(), "mini is offline. Last seen 2 days ago.");
         assert_eq!(page.folders["box"], "~/src/mallee");
     });
     assert!(cx.debug_bounds("run-Start the phone app").is_none());
@@ -131,38 +194,82 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     assert!(cx.debug_bounds("run-Start the phone app").is_some() && cx.debug_bounds("worktree-phone-app").is_some());
     assert!(cx.debug_bounds("run-Make saving atomic").is_none());
 
+    // Read again while an earlier reading hangs, which then says its own: too late to be shown.
+    let there = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.machines.as_ref().unwrap().machines[0].worktrees.len());
+    fs::write(fake.join("box/slow"), "").unwrap();
+    tap(cx, "Machines");
+    until(cx, "box to hang", || fake.join("box/held").exists());
+    tap(cx, "Machines");
+    until(cx, "the second reading", || WORKING.load(SeqCst) == 1);
+    assert_eq!(there(cx), 2);
+    fs::remove_file(fake.join("box/held")).unwrap();
+    settle(cx);
+    assert_eq!(there(cx), 2);
+
     // Run on it: a worktree made there with an agent in it and its first task.
     click(cx, "new-worktree-box");
     cx.simulate_input("phone login");
-    let codex = view.read_with(cx, |s, _| s.machines.as_ref().unwrap().agents.iter().position(|a| a == "codex").unwrap());
-    for _ in 0..=codex {
-        click(cx, "With");
+    // Any agent and its own branches: this computer's say nothing of what is there. A shell takes a command.
+    let picked = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, _| {
+            let new = s.machines.as_ref().unwrap().new.as_ref().unwrap();
+            (new.machine.clone(), new.from.clone().unwrap_or_default(), new.with.clone().unwrap_or_default())
+        })
+    };
+    let choose = |cx: &mut VisualTestContext, with: &str| {
+        for _ in 0..20 {
+            if picked(cx).2 == with {
+                return;
+            }
+            click(cx, "With");
+        }
+        panic!("no {with} to pick");
+    };
+    choose(cx, "shell");
+    assert!(cx.debug_bounds("line-Command").is_some() && cx.debug_bounds("line-Task").is_none());
+    choose(cx, "claude");
+    choose(cx, "codex");
+    let mut from = vec![];
+    for _ in 0..3 {
+        click(cx, "From");
+        from.push(picked(cx).1);
     }
+    assert_eq!(from, ["main", "phone-app", ""]);
     click(cx, "line-Task");
     cx.simulate_input("Add the login screen");
-    click(cx, "Create");
+    // While it is made, no other form takes its place, and what comes of it is said on its own.
+    click(cx, if cfg!(target_os = "macos") { "This Mac" } else { "This computer" });
+    fs::write(fake.join("box/hold"), "").unwrap();
+    tap(cx, "Create");
+    tap(cx, "new-worktree-");
+    assert_eq!(picked(cx).0, "box");
+    tap(cx, "Remove box…");
+    tap(cx, "Remove box");
+    assert!(machine::target("box").is_ok());
+    click_cancel(cx);
+    fs::remove_file(fake.join("box/hold")).unwrap();
+    settle(cx);
+    click(cx, if cfg!(target_os = "macos") { "This Mac" } else { "This computer" });
     let asked = fs::read_to_string(format!("{}/box/asked", std::env::var("FAKE").unwrap())).unwrap();
     assert_eq!(asked, "worktree new ~/src/mallee phone-login --with codex --say Add the login screen\n");
 
     // Added only once it has answered, and an answer holds only for the target that was asked.
     click(cx, "line-SSH target");
     cx.simulate_input("dev@gone");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    enter(cx);
     view.read_with(cx, |s, _| {
         let Test::Failed(why) = &s.machines.as_ref().unwrap().test else { panic!("gone answered") };
         assert!(why.contains("gone cannot be reached"), "{why}");
     });
     cx.simulate_keystrokes("backspace backspace backspace backspace");
     cx.simulate_input("lab");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    enter(cx);
     assert!(cx.debug_bounds("Add lab").is_some());
     cx.simulate_input("x");
     cx.run_until_parked();
     assert!(cx.debug_bounds("Add lab").is_none());
-    cx.simulate_keystrokes("backspace enter");
-    cx.run_until_parked();
+    cx.simulate_keystrokes("backspace");
+    enter(cx);
     assert_eq!(machine::list().unwrap().len(), 2);
     click(cx, "Add lab");
     assert_eq!(machine::list().unwrap().iter().map(|m| m.ssh.as_str()).collect::<Vec<_>>(), ["dev@box", "dev@lab", "dev@mini"]);
@@ -185,9 +292,38 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     assert!(cx.debug_bounds("take-out-main").is_none());
     click(cx, "New layer");
     cx.simulate_input("api");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    enter(cx);
     assert_eq!(layers(cx), [(main.clone(), false), (api.clone(), true)]);
+    assert!(cx.debug_bounds("take-out-main").is_none());
+    // A restack that stops for a conflict says so, and not that there is no branch to read the stack of.
+    let git = |args: &[&str]| {
+        let ran = Command::new("git").current_dir(&root).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(ran.status.success(), "git {args:?} {}", String::from_utf8_lossy(&ran.stderr));
+    };
+    for branch in ["api", "main"] {
+        git(&["checkout", "-q", branch]);
+        fs::write(format!("{root}/file"), branch).unwrap();
+        git(&["add", "file"]);
+        git(&["commit", "-qm", branch]);
+    }
+    git(&["checkout", "-q", "api"]);
+    click(cx, "Restack");
+    let said = view.read_with(cx, |s, _| s.machines.as_ref().unwrap().stack.as_ref().unwrap().said.clone().unwrap().unwrap_err());
+    assert!(said.contains("conflict"), "{said}");
+    git(&["rebase", "--abort"]);
+    git(&["branch", "-qf", "main", "origin/main"]);
+    git(&["reset", "-q", "--hard", "origin/main"]);
+    // While one stack is worked on, no other is opened over it and nothing of it is copied.
+    let busy = |cx: &mut VisualTestContext, on: bool| {
+        view.update(cx, |s, _| s.machines.as_mut().unwrap().stack.as_mut().unwrap().busy = on);
+    };
+    busy(cx, true);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("mine".into()));
+    click(cx, "Copy PR commands");
+    click(cx, "worktree-mallee");
+    assert!(view.read_with(cx, |s, _| s.machines.as_ref().unwrap().stack.is_some()));
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("mine"));
+    busy(cx, false);
     click(cx, "layer-main");
     assert_eq!(layers(cx), [(main.clone(), true), (api, false)]);
     click(cx, "take-out-api");
@@ -202,13 +338,50 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "Make saving atomic");
     cx.simulate_keystrokes(crate::PALETTE_KEY);
     cx.simulate_input("worktree switch");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    enter(cx);
     cx.simulate_input("fix login");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    enter(cx);
     assert!(Path::new(&format!("{root}.fix-login")).is_dir());
     assert!(cx.debug_bounds("worktree-fix-login").is_some());
+
+    // From a thread in another checkout it starts from the branch there, once that is read.
+    view.update(cx, |s, cx| {
+        s.machines = None;
+        s.tree = Some(Worktree { path: format!("{root}.fix-login"), branch: "fix-login".into(), ..Default::default() });
+        s.open_machines(At::New, cx);
+        s.create_worktree(cx);
+        let said = s.machines.as_ref().unwrap().new.as_ref().unwrap().said.clone();
+        assert!(said.unwrap().unwrap_err().starts_with("Still reading"));
+    });
+    settle(cx);
+    assert_eq!(picked(cx).1, "fix-login");
+
+    // Removed only once that is confirmed, and not while a sub from here is on it; nothing is asked of it.
+    let known = || machine::list().unwrap().into_iter().map(|m| m.name).collect::<Vec<_>>();
+    let calls = || fs::read_to_string(fake.join("calls")).unwrap().lines().filter(|l| *l == "lab").count();
+    assert!(cx.debug_bounds("Remove …").is_none());
+    click(cx, "Remove lab…");
+    assert!(cx.debug_bounds("confirm-remove").is_some());
+    click_cancel(cx);
+    assert!(cx.debug_bounds("confirm-remove").is_none());
+    assert_eq!(known(), ["box", "lab", "mini"]);
+    let tmux = |args: &[&str]| assert!(Command::new("tmux").args(args).status().unwrap().success(), "tmux {args:?}");
+    tmux(&["new-session", "-d", "-s", "subs", "sleep 600"]);
+    for (key, value) in [("agent", "codex"), ("machine", "lab"), ("name", "phone-login")] {
+        tmux(&["set-option", "-p", "-t", "subs", &format!("@mallee_{key}"), value]);
+    }
+    let asked = calls();
+    click(cx, "Remove lab…");
+    click(cx, "Remove lab");
+    let said = view.read_with(cx, |s, _| s.machines.as_ref().unwrap().removing.as_ref().unwrap().said.clone().unwrap());
+    assert_eq!(said, Err("phone-login, a sub started from here, runs on lab. Stop it first".into()));
+    tmux(&["kill-session", "-t", "subs"]);
+    assert!(known().contains(&"lab".into()) && seen("dev@lab").exists());
+    assert_eq!(calls(), asked);
+    click(cx, "Remove lab");
+    assert_eq!(known(), ["box", "mini"]);
+    assert!(cx.debug_bounds("lab").is_none() && cx.debug_bounds("confirm-remove").is_none() && !seen("dev@lab").exists());
+    assert_eq!(calls(), asked);
 
     // An agent's row opens its thread in place of the page.
     click(cx, "box");

@@ -5674,12 +5674,13 @@ fn run() -> Result<(), String> {
             },
             ["add", name, ssh] => println!("{}", machine::add(name, ssh)?),
             ["map", name, path] => println!("{}", machine::map(&repo()?, name, Some(path))?),
+            ["remove", name] => println!("{}", machine::remove(name)?),
             ["unmap", name] => println!("{}", machine::map(&repo()?, name, None)?),
             ["check", name] => {
                 let root = repo()?;
                 println!("{}", machine::check(&root, name, &machine::folder(&root, name)?)?);
             }
-            _ => return Err("mallee machine [list | add NAME SSH | check NAME | map NAME PATH | unmap NAME]".into()),
+            _ => return Err("mallee machine [list | add NAME SSH | check NAME | map NAME PATH | unmap NAME | remove NAME]".into()),
         }
         return Ok(());
     }

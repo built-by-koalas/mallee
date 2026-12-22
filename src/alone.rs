@@ -350,14 +350,14 @@ pub fn remove(root: &str, worktree: &places::Worktree) -> String {
 /// machine's protocol (ssh), on the folder at the same place under its home. Read only.
 pub fn machines(root: &str) -> Vec<places::Machine> {
     let mut all = Vec::new();
-    each_machine(root, |i, m| all.push((i, m)));
+    each_machine(root, false, |i, m| all.push((i, m)));
     all.sort_by_key(|(i, _)| *i);
     all.into_iter().map(|(_, m)| m).collect()
 }
 
 /// The same, each machine said as it answers with its place in the list: one that is away takes
-/// seconds, and holds up no other.
-pub fn each_machine(root: &str, mut say: impl FnMut(usize, places::Machine)) {
+/// seconds, and holds up no other. `timed`, with how long one whose mallee answered takes to.
+pub fn each_machine(root: &str, timed: bool, mut say: impl FnMut(usize, places::Machine)) {
     let known = mallee_machines::machines::Store::mallee().all().unwrap_or_default();
     let guard = std::cell::OnceCell::new();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -368,20 +368,15 @@ pub fn each_machine(root: &str, mut say: impl FnMut(usize, places::Machine)) {
         });
         let tx = tx.clone();
         std::thread::spawn(move || {
-            let mut said = match request {
+            let said = match request {
                 Ok((host, command)) => {
-                    let mut said = machine(&m.name, &m.ssh, hosts::request(&host, &command));
-                    if said.answers == Some(true) {
-                        // Connected now: timed on its own, without the git the list took there.
-                        let started = std::time::Instant::now();
-                        said.latency_ms = hosts::request(&host, "true").ok().map(|_| started.elapsed().as_millis() as u64);
-                        hosts::record_seen(&m.name, crate::session::now().max(0) as u64);
-                    }
-                    said
+                    let answer = hosts::request(&host, &command);
+                    // timed on its own, without the git the list took there
+                    let latency_ms = if timed && answer.is_ok() { hosts::round_trip(&host.ssh) } else { None };
+                    places::Machine { latency_ms, ..machine(&m.name, &m.ssh, answer) }
                 }
                 Err(detail) => places::Machine { name: m.name, ssh: m.ssh, detail, ..Default::default() },
             };
-            said.last_seen = hosts::last_seen(&said.name);
             let _ = tx.send((i, said));
         });
     }
@@ -460,9 +455,12 @@ pub fn follow_machines(root: &str, again: std::sync::mpsc::Receiver<()>, say: im
             let (wake, woken) = std::sync::mpsc::sync_channel(1);
             wakes.push(wake);
             std::thread::spawn(move || follow(&root, &m.name, woken, |change: &dyn Fn(&mut places::Machine)| {
+                // (forgotten since: its stream ends with this)
+                let kept = hosts::list().is_ok_and(|known| known.iter().any(|k| k.name == m.name && k.ssh == m.ssh));
                 let mut all = all.lock().unwrap();
-                if let Some(x) = all.iter_mut().find(|x| x.name == m.name) { change(x); }
-                say(all.clone())
+                if kept { if let Some(x) = all.iter_mut().find(|x| x.name == m.name) { change(x); } }
+                else { all.retain(|x| x.name != m.name || x.ssh != m.ssh); }
+                say(all.clone()) && kept
             }));
         }
         {
@@ -547,24 +545,23 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
             if !matches!(out.read_line(&mut line), Ok(1..)) || !line.ends_with('\n') { break; }
             let ws = if first { version(&line).map(|()| None) } else { snapshot(&line).map(Some) };
             first = false;
-            hosts::answered(&host.ssh);
             match ws {
-                Err(e) => { refused = Some(e); let _ = child.kill(); break; }
+                Err(e) => { hosts::answered(&host.ssh); refused = Some(e); let _ = child.kill(); break; }
                 Ok(None) => {}
                 Ok(Some(ws)) => {
                     wait = Duration::from_secs(5);
-                    hosts::record_seen(name, crate::session::now().max(0) as u64);
                     if !tell(&|m| heard(m, ws.clone())) { let _ = child.kill(); let _ = child.wait(); return; }
                 }
             }
+            hosts::answered(&host.ssh);
         }
         let code = child.wait_with_output().ok().and_then(|o| o.status.code());
         let stderr = stderr.join().unwrap_or_default();
-        // (the connection it was on ended: the machine asked whether it is still there, not told by that)
-        if code == Some(255) { let _ = hosts::ask_now(name, &host.ssh); }
         // a wake that came while it was open is not one to open it again for
         let _ = woken.try_recv();
         if !tell(&|m| ended(m, refused.as_deref(), code, &stderr, &host.at().to_string())) { return; }
+        // (the connection it was on ended: the machine asked whether it is still there, not told by that)
+        if code == Some(255) { let _ = hosts::ask_now(name, &host.ssh); }
         if refused.is_none() && stderr.contains("unknown argument") { older = true; continue; }
         if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(wait) { return; }
         wait = (wait * 2).min(Duration::from_secs(60));
@@ -673,6 +670,9 @@ pub fn create_worktree(spec: &crate::branch::WorktreeSpec) -> Result<String, Str
     if branch.is_empty() {
         return Err("Enter a branch name".into());
     }
+    // both are words among flags, for the mallee there too
+    mallee_branches::check_branch(branch)?;
+    if let Some(from) = spec.from.as_deref().filter(|f| f.starts_with('-')) { return Err(format!("{from} is not a branch")); }
     let mut words = vec!["new".into(), spec.checkout.clone(), branch.to_string()];
     if let Some(from) = spec.from.as_deref().filter(|s| !s.is_empty()) {
         words.push(from.to_string());
@@ -1505,6 +1505,16 @@ mod tests {
             .unwrap();
             assert!(std::path::Path::new(&made).is_dir());
             assert!(made.ends_with("app.fix-login"));
+            // a name read as a flag would start a shell, or be told the help as if it were made
+            for (branch, from) in [("--with=shell", Some("main")), ("--help", None), ("-x", None), ("@{-1}", None), ("a b", None), ("ok", Some("--help"))] {
+                let spec = crate::branch::WorktreeSpec { checkout: repo.to_string_lossy().into_owned(), branch: branch.into(), from: from.map(String::from), ..Default::default() };
+                assert!(create_worktree(&spec).is_err(), "{branch}");
+            }
+            for name in ["--json", "--insert", "--worktree", "-x", "@{-1}"] {
+                let e = crate::stack::run_in(&repo, &["new".into(), name.into()]).unwrap_err();
+                assert!(e.contains("no - first"), "{name}: {e}");
+            }
+            assert_eq!(git(&repo, &["branch", "--format=%(refname:short)"]).unwrap().trim_ascii(), b"fix/login\nmain");
             return;
         }
         let dir = tempfile::tempdir().unwrap();

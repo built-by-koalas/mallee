@@ -204,7 +204,7 @@ fn sends(dir: &Path) {
     std::fs::write(&machines, kept.replace("fixture", "other")).unwrap();
     assert_eq!(can_send("mini"), Ok(()));
     assert!(pane("typed").can_send().is_err());
-    std::fs::write(&machines, kept).unwrap();
+    std::fs::write(&machines, &kept).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!((heard("lab"), std::fs::read_to_string(Path::new(&pane("stream").stream).join("in.jsonl")).unwrap()), before, "nothing was typed");
 
@@ -271,7 +271,8 @@ fn sends(dir: &Path) {
     // a machine's stream finds it back, with nothing sent
     let (wake, woken) = std::sync::mpsc::channel();
     let at = root.clone();
-    std::thread::spawn(move || mallee::alone::follow_machines(&at, woken, |_| true));
+    let (list, listed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || mallee::alone::follow_machines(&at, woken, move |all| list.send(all.len()).is_ok()));
     net("up");
     until("the stream to find it back", || { let _ = wake.send(()); can_send("mini").ok() });
     // a stream from before it went does not say it is there as it ends, nor when it was last seen
@@ -285,6 +286,14 @@ fn sends(dir: &Path) {
         assert_eq!(can_send("mini").map_err(|o| o.last_seen), Err(lost.last_seen));
         std::thread::sleep(Duration::from_millis(50));
     }
+
+    // forgotten only once no sub from here is on it; its stream says it no more, and opens no more
+    let e = mallee(&["machine", "remove", "mini"]).unwrap_err();
+    assert!(e.contains("a sub started from here, runs on mini"), "{e}");
+    assert!(mallee(&["machine", "list"]).unwrap().contains("mini"));
+    std::fs::write(&machines, "[]").unwrap();
+    until("it to be forgotten", || { let _ = wake.send(()); listed.try_iter().last().filter(|n| *n == 0) });
+    std::fs::write(&machines, &kept).unwrap();
 
     // no stream: asked about long after, it is looked at again behind the answer
     let file = std::fs::read_dir(dir.join("mac/.config/mallee/reach")).unwrap().next().unwrap().unwrap().path();

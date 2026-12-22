@@ -87,6 +87,15 @@ pub fn mallee_home() -> PathBuf {
 }
 
 /// git in a folder: what it printed, trimmed, or what it said went wrong.
+/// Whether git takes this as a new branch's name. One that starts with - would be read as a flag, and
+/// @{-1} as the branch before this one.
+pub fn check_branch(name: &str) -> Result<(), String> {
+    if name.starts_with('-') || git(Path::new("."), &["check-ref-format", &format!("refs/heads/{name}")]).is_err() {
+        return Err(format!("{name:?} is not a valid branch name — no - first, no spaces, no .., no ~ ^ : ? * [ or \\"));
+    }
+    Ok(())
+}
+
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = at::command(Command::new("git").arg("-C").arg(dir).args(args)).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
@@ -336,9 +345,7 @@ impl Repo {
         {
             branch = format!("{p}{branch}");
         }
-        if git(&self.root, &["check-ref-format", "--branch", &branch]).is_err() {
-            return Err(format!("{branch:?} is not a valid branch name — no spaces, no .., no ~ ^ : ? * [ or \\"));
-        }
+        check_branch(&branch)?;
         // a branch checked out already: its worktree, recorded when mallee had no record of it
         if let Some(w) = self.worktrees()?.into_iter().find(|w| w.branch.as_deref() == Some(branch.as_str())) {
             let record = match self.records()?.into_iter().find(|r| r.path == w.path) {
@@ -442,6 +449,7 @@ impl Repo {
             Some(p) if !name.starts_with(p.as_str()) => format!("{p}{name}"),
             _ => name.to_string(),
         };
+        check_branch(&branch)?;
         if git(&on.path, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
             return Err(format!("{branch} already exists"));
         }
