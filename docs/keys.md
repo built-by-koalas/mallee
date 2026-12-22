@@ -15,7 +15,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | **Ctrl+W** | Every machine and its worktrees |
 | **Ctrl+N** | Switch Canvas and Chat |
 | **Ctrl+P** | The / menu |
-| **Ctrl+C** | Clear, stop, or twice to leave |
+| **Ctrl+C** | Clear (**Ctrl+Z** then **D** brings it back), stop, or twice to leave |
 | **PgUp** **PgDn** | Scroll |
 
 ## Writing
@@ -25,6 +25,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | **Enter** | Send; while the agent works, steer it |
 | **Alt+Enter** | Send when its turn ends |
 | **Alt+↑** | Take queued messages back |
+| **Enter** | On an empty prompt, the agent at rest: send the first queued message |
 | **Shift+Enter** or **Ctrl+J** | New line |
 | **↑** **↓** | On an empty prompt: back through the conversation (on the home: this project's conversations) |
 | **Tab** | On an empty prompt: agents and models |
