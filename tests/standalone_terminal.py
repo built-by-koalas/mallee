@@ -216,7 +216,32 @@ def gone_folder(root):
     assert not (home / "ran").exists(), f"claude started in {(home / 'ran').read_text()}"
     assert "/orchard" in menu, menu
     t.expect("Folder gone. Nothing started.")
-    print("PASS  + New tab starts no agent when the checkout is gone")
+    t.keys("t")
+    time.sleep(0.5)
+    t.expect("Folder gone. Nothing started.")
+    t.keys("Escape")
+    t.expect("What should claude work on?", absent="Folder gone")
+    print("PASS  + New tab starts no agent and no shell when the checkout is gone")
+
+    def panes():
+        """Every pane there is, on the host and on the server the threads' shells are on."""
+        servers = [p for p in root.rglob("*") if p.is_socket()]
+        return sorted(line for s in servers for line in subprocess.run(
+            ["tmux", "-S", str(s), "list-panes", "-a", "-F", "#{pane_id} #{session_name}"],
+            env=environment(home), text=True, capture_output=True).stdout.splitlines() if "_watch" not in line)
+
+    before = panes()
+    for name, keys in [("/terminal", ["/terminal", "Enter"]), ("/popup", ["/popup type", "Enter"]),
+                       ("split", ["/split", "Enter", "Up", "Up", "Up", "Enter"]), ("terminal tab", ["C-q", "C"])]:
+        # a note of its own each time, so that none is taken for the one before
+        t.keys("/popup nope", "Enter")
+        t.expect("No popup nope")
+        for key in keys:
+            t.keys(key)
+            time.sleep(0.2)
+        t.expect("The folder /")
+        assert panes() == before, (name, before, panes())
+        print(f"PASS  {name} starts nothing when the checkout is gone")
 
 
 def wait_for(read, expected):
