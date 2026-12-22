@@ -363,6 +363,26 @@ fn a_number_that_comes_too_soon_is_no_message_and_its_enter_no_yes() {
             types(&mut app, "2");
             assert!(app.question.sending && !app.early, "{way} {:?}", app.question.error);
         }
+        // a key between that does nothing, or leaves only a space in the box, is no choice either; nor is another key that sends
+        for answering in [true, false] {
+            for (between, send) in [(KeyCode::Down, KeyCode::Enter), (KeyCode::Tab, KeyCode::Enter), (KeyCode::Backspace, KeyCode::Enter),
+                (KeyCode::Char(' '), KeyCode::Enter), (KeyCode::Down, KeyCode::Char('s'))] {
+                let (mut app, tx) = if answering { sending() } else { app() };
+                if !answering { drawn(&mut app, runs("npm test")); comes(&mut app, &tx); }
+                if send != KeyCode::Enter { app.keys = crate::keys::Keys::from("[questions]\nsubmit='s'").0; }
+                types(&mut app, "2");
+                assert!(dropped(&app));
+                app.key(between.into());
+                if answering { hear(&mut app, &tx, answered(Ok(Some(1)))); comes(&mut app, &tx); }
+                drawn(&mut app, next.clone());
+                for _ in 0..2 {
+                    app.key(send.into());
+                    assert!(!app.question.sending && app.question.error.as_deref() == Some(super::EARLY), "{answering} {between:?} {send:?} {:?}", app.question.error);
+                }
+                types(&mut app, "2");
+                assert!(app.question.sending, "{answering} {between:?} {send:?} {:?}", app.question.error);
+            }
+        }
         // the price: a message begun with a number then loses it
         let (mut app, _tx) = sending();
         types(&mut app, "2 more");
