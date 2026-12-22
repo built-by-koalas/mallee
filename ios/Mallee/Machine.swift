@@ -100,7 +100,11 @@ enum Identity {
     // How its line ends, so that it can be found again.
     static let comment = "mallee-iphone"
 
+    // sshd runs this whatever is asked over the key. mallee reads only the folder from what was asked (src/serve.rs).
+    // A mallee too old for that takes --phone for a folder, and its greeting is one this app calls too old.
+    static let only = #"restrict,command="exec env \"PATH=$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" mallee connect --phone" "#
+
     static func authorizedKey(_ key: NIOSSHPublicKey) -> String {
-        "restrict " + String(openSSHPublicKey: key) + " " + comment
+        only + String(openSSHPublicKey: key) + " " + comment
     }
 }

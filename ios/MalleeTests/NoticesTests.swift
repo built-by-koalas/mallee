@@ -131,5 +131,9 @@ private func shown(_ request: String = "r1", command: String = "cargo test", cwd
     #expect(ConnectionError.words(for: refused, host: "box").contains("Remote Login"))
     #expect(ConnectionError.words(for: ChannelError.connectTimeout(.seconds(1)), host: "box").hasPrefix("box did not answer."))
     #expect(ConnectionError.words(for: ConnectionError.remote("zsh: command not found: mallee"), host: "box").hasPrefix("Mallee is not installed on box."))
-    #expect(Identity.setup("ssh-ed25519 AAAA").contains(#"printf '\n%s\n' 'ssh-ed25519 AAAA' >> ~/.ssh/authorized_keys"#))
+    #expect(ConnectionError.words(for: ConnectionError.remote("env: mallee: No such file or directory"), host: "box").hasPrefix("Mallee is not installed on box."))
+    // What tests/phone_key.rs runs, and only its own three pairs of single quotes.
+    let key = Identity.only + "ssh-ed25519 AAAA mallee-iphone"
+    #expect(Identity.setup(key) == "sh -c '" + Identity.replace + "' mallee '" + key + "' '" + Identity.others + "'")
+    #expect(Identity.setup(key).count { $0 == "'" } == 6)
 }

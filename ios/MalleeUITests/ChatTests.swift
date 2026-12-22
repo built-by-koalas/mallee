@@ -22,6 +22,31 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(app.buttons["Dictate message"].exists)
     }
 
+    func testAnOpenKeySaysHowToLimitItAndCanWait() {
+        let line = app.buttons["This phone’s key can run any command on macbook.example. Limit it"]
+        launch("home")
+        XCTAssertTrue(app.buttons["Connection"].waitForExistence(timeout: 15))
+        XCTAssertFalse(line.waitForExistence(timeout: 3))
+
+        launch("openkey")
+        XCTAssertTrue(line.waitForExistence(timeout: 15))
+        line.tap()
+        let copy = app.buttons["Copy new key line"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
+        // The host still says so after a reconnect.
+        app.buttons["Reconnect"].tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 15))
+        line.tap()
+        let later = app.buttons["Not now"]
+        XCTAssertTrue(later.waitForExistence(timeout: 5))
+        later.tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5))
+        launch("openkey")
+        XCTAssertTrue(line.waitForExistence(timeout: 15))
+    }
+
     func testFirstLaunchLeadsToAConnectedPhoneAndSaysWhatIsWrong() {
         launch("first")
         XCTAssertTrue(app.staticTexts["Your agents,\nwherever you are"].waitForExistence(timeout: 15))
