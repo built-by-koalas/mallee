@@ -896,6 +896,7 @@ def review_part(home, repo, phone):
     found = {f["text"]: f for s in review["stops"] if s["file"] == "shed.txt" for f in s["findings"]}
     issue, note = found["Two spades are needed."], found["A good rake."]
     assert {k: issue[k] for k in ("by", "agent", "severity", "line", "state")} == dict(by="codex", agent="codex", severity="Major", line=2, state="open"), issue
+    assert (issue["fixable"], note["fixable"], note["state"]) == (True, False, "open"), (issue, note)
     assert "error" in fix() and "error" in fix(note["id"]) and fix(issue["id"], "t99")["code"] == "changed"
     assert phone.ask("fix", thread="claude:nobody", findings=[issue["id"]])["code"] == "gone"
     time.sleep(.5)

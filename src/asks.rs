@@ -320,7 +320,18 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                 return Err("The menu moved. Check the selected option.".into());
             }
             let changed = previous.replace(live.selected) != live.selected;
-            prompt.keys(keys, changed && (keys == ["Enter"] || !live.numbered))
+            let redraw = changed && (keys == ["Enter"] || !live.numbered);
+            // claude takes the number as the answer. With no hook to name each question, one standing there now may
+            // be another in the same words that nobody has seen, its cursor on this number as if moved there
+            if keys == ["Enter"] && a.numbered && agent == "claude" && !hooked {
+                prompt.check(redraw)?;
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if current().is_err() { return Ok(()); }
+                }
+                return Err("claude still asks this, or asks it again. Look before you answer.".into());
+            }
+            prompt.keys(keys, redraw)
         });
     }
     // A tick is a toggle. Wait for the redraw, never send it twice on a slow pane.
