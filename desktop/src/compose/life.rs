@@ -1032,7 +1032,15 @@ fn words_to_a_sub_started_again_count_as_sent_once_it_shows_them() {
     };
     let mut lost = runs_on("$(ps -o lstart= -p PID)");
     let lost = std::thread::spawn(move || lost.wait().unwrap());
+    // The connection goes while its conversation is looked up: that is said, and it can be sent again.
+    let drops = l.away().with_file_name("drops");
+    fs::write(&drops, "").unwrap();
     l.keys("one more", "enter");
+    l.until("the refusal", |l| l.compose(|c| !c.sending && c.draft.buf.text == "one more"));
+    assert!(l.says().contains("box didn't answer") && !l.says().contains("new thread"), "{}", l.says());
+    assert!(!lost.is_finished() && !mux::alive(&pane));
+    fs::remove_file(drops).unwrap();
+    l.cx.simulate_keystrokes("enter");
     l.until("the words", |l| l.told_on_box().len() == 5);
     assert!(!lost.join().unwrap().success());
     l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
@@ -1051,6 +1059,40 @@ fn words_to_a_sub_started_again_count_as_sent_once_it_shows_them() {
     l.cx.simulate_keystrokes("enter");
     l.until("the refusal", |l| l.says().contains("which conversation"));
     assert!(!mux::alive(&pane) && l.told_on_box().len() == 5, "{}", l.says());
+}
+
+// Until it is at its prompt, what is typed goes to ssh or a login shell there.
+#[test]
+fn nothing_is_typed_to_a_sub_started_again_before_it_is_at_its_prompt() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let pane = l.sub_on_box();
+    l.keys("check the relay", "enter");
+    l.until("the words", |l| l.told_on_box().len() == 1);
+    l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
+    l.dies(&pane);
+    l.until("its end", |l| l.compose(|c| c.state == State::Failed));
+    assert!(l.shows("agent-stopped"));
+    let slow = l.away().with_file_name("slow");
+    fs::write(&slow, "").unwrap();
+    let ended = l.compose(|c| c.pane.clone()).unwrap();
+    let starts = std::thread::spawn(move || mallee::sub::again(&ended, "and then"));
+    l.until("its greeting", |_| mux::alive(&pane) && mux::capture(&pane).contains("Welcome to box"));
+    // As `mallee sub ask` and the page send.
+    let now = mux::all_panes().into_iter().find(|p| p.id == pane).unwrap();
+    let why = mallee::sub::tell(&now, "too early").unwrap_err();
+    assert!(why.contains("not at its prompt") && !mallee::sub::maybe_sent(&why), "{why}");
+    l.read();
+    l.keys("from the page", "enter");
+    l.until("the refusal", |l| l.compose(|c| !c.sending && c.draft.buf.text == "from the page"));
+    assert!(l.says().contains("not at its prompt"), "{}", l.says());
+    fs::remove_file(slow).unwrap();
+    starts.join().unwrap().unwrap();
+    l.until("rest", |l| l.compose(|c| !c.working()));
+    l.cx.simulate_keystrokes("enter");
+    l.until("the words", |l| l.told_on_box().len() == 3);
+    assert_eq!(l.told_on_box(), ["check the relay", "and then", "from the page"]);
 }
 
 // 40. Only "Jobs unavailable" changed while box was silent.

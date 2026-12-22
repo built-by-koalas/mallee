@@ -551,6 +551,11 @@ fn session_id() -> Result<String, String> {
     Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
 }
 
+/// Whether it is an id as `session_id` makes them and claude names its sessions: it goes into a command and a file's name.
+fn is_session(id: &str) -> bool {
+    id.len() == 36 && id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
 /// Where a claude on another machine has its session noted, and in `.pid` its process and when that began.
 fn noted(own: &str) -> String {
     format!(r#"born() {{ echo $(ps -o lstart= -p "$1"); }}; f="$HOME/.cache/mallee/own-{own}""#)
@@ -559,22 +564,40 @@ fn noted(own: &str) -> String {
 /// The session a sub's claude was in last on its machine, its process there ended if it runs on without its
 /// connection: two would write to one session.
 fn last_session(p: &mux::Pane) -> Result<String, String> {
-    let line = format!(r#"{}; read -r p at < "$f.pid" && [ -n "$at" ] || exit
+    let line = format!(r#"{}; read -r p at < "$f.pid" && [ -n "$at" ] || {{ echo "mallee-own none"; exit; }}
 if [ "$(born "$p")" = "$at" ]; then kill "$p"; n=0; while kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done; fi
-case "$(ps -o args= -p "$p")" in *claude*) echo "mallee-own running" ;; *) echo "mallee-own $(cat "$f")" ;; esac"#, noted(&p.own));
-    let said = sh(&p.ssh, &format!("sh -c {}", tmux::quote(&line)));
-    match said.lines().find_map(|l| l.strip_prefix("mallee-own ")) {
+case "$(ps -o args= -p "$p")" in *claude*) echo "mallee-own running" ;; *) s=$(cat "$f"); echo "mallee-own ${{s:-none}}" ;; esac"#, noted(&p.own));
+    use crate::remote::machine as hosts;
+    let m = hosts::Machine { name: p.machine.clone(), ssh: p.ssh.clone(), ..Default::default() };
+    match hosts::request(&m, &line).unwrap_or_default().lines().find_map(|l| l.strip_prefix("mallee-own ")) {
         Some("running") => Err(format!("{} is still running on {}. Nothing was sent.", p.agent, p.machine)),
-        Some(id) if id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') => Ok(id.into()),
-        _ => Err(format!("{} doesn't say which conversation {} had there. Nothing was sent. Start a new thread with these words.", p.machine, p.agent)),
+        Some(id) if is_session(id) => Ok(id.into()),
+        // not a word of it: the connection went meanwhile
+        None => Err(format!("{} didn't answer. Nothing was sent. {} may still be running there. Send it again once {} answers.", p.machine, p.agent, p.machine)),
+        Some(_) => Err(format!("{} doesn't say which conversation {} had there. Nothing was sent. Start a new thread with these words.", p.machine, p.agent)),
     }
+}
+
+/// What claude's own line under its message box says, from its sign on: the box stands between two rules drawn from the
+/// screen's edge. The same words anywhere else are the conversation's, or a draft's.
+fn mode_line(screen: &str) -> Option<&str> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let rule = |l: &&str| l.starts_with("────");
+    let foot = lines.iter().rposition(rule)?;
+    let top = lines[..foot].iter().rposition(rule)?;
+    if !lines[top + 1..foot].first()?.starts_with(['❯', '!']) { return None; }
+    lines[foot + 1..].iter().find_map(|l| {
+        let l = l.trim_start();
+        let l = ["-- INSERT -- ", "-- NORMAL -- "].iter().find_map(|vim| l.strip_prefix(vim)).unwrap_or(l);
+        ["⏵⏵ ", "⏸ "].iter().find_map(|sign| l.strip_prefix(sign))
+    })
 }
 
 /// The mode a claude is started again in: the one its last screen shows, for the person may have changed it there, and
 /// never one that asks less than it was started with. One that asks where the screen doesn't say.
 fn mode_again(started: &str, screen: &str) -> &'static str {
-    const STRICTEST: [(&str, &str); 4] = [("plan", "plan"), ("manual", "ask"), ("accept edits", "edits"), ("auto", "auto")];
-    let Some(shown) = crate::live::mode("claude", screen).and_then(|m| STRICTEST.iter().position(|(says, _)| *says == m)) else { return "ask" };
+    const STRICTEST: [(&str, &str); 4] = [("plan mode on", "plan"), ("manual mode on", "ask"), ("accept edits on", "edits"), ("auto mode on", "auto")];
+    let Some(shown) = mode_line(screen).and_then(|l| STRICTEST.iter().position(|(says, _)| l.starts_with(says))) else { return "ask" };
     STRICTEST[STRICTEST.iter().position(|(_, mode)| *mode == started).unwrap_or(shown).min(shown)].1
 }
 
@@ -582,7 +605,7 @@ fn mode_again(started: &str, screen: &str) -> &'static str {
 /// its session noted there. The last one in its folder may be another agent's.
 // ponytail: claude alone, which is told its session's id as it starts; codex and pi would have to say theirs from there.
 pub fn can_go_on(p: &mux::Pane) -> bool {
-    !p.parent.is_empty() && !p.ssh.is_empty() && !p.worktree.is_empty() && p.stream.is_empty() && !p.own.is_empty()
+    !p.parent.is_empty() && !p.ssh.is_empty() && !p.worktree.is_empty() && p.stream.is_empty() && is_session(&p.own)
 }
 
 /// Starts a sub whose connection to its machine was lost again: there, in its worktree and its terminal here, on the
@@ -616,6 +639,16 @@ pub fn again(p: &mux::Pane, words: &str) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(100));
     }
     Err(format!("{} doesn't show that it took your message. It {} there.", p.agent, crate::remote::machine::MAYBE_SENT))
+}
+
+/// Before anything is typed for a message to a claude on another machine: that it shows its prompt, or is at work.
+/// Until then what is typed goes to ssh, a login shell or a greeting. Not to be asked once words are typed: they
+/// take its hint away.
+pub(crate) fn at_prompt(p: &mux::Pane) -> Result<(), String> {
+    if p.machine.is_empty() || p.agent != "claude" { return Ok(()); }
+    let screen = mux::capture(&p.id);
+    if crate::session::takes_words(&p.agent, &screen) || crate::detail_of(&p.agent, &screen).working { return Ok(()); }
+    Err(format!("{} is not at its prompt on {}. Nothing was sent. Check Terminal.", p.agent, p.machine))
 }
 
 /// Waits until an agent started again shows its own prompt: a greeting on the way there is not one.
@@ -1842,7 +1875,24 @@ mod tests {
         ] {
             assert_eq!(mode_again(started, &shows(line)), mode, "{started} {line}");
         }
+        // the same words said, in a table's end or in a draft, are not its line
+        let rule = "─".repeat(40);
+        for screen in [format!("{rule}\n❯ leave auto mode on for now?\n{rule}\n  ? for shortcuts\nPane is dead (status 255)"), format!("{rule}\n❯ \n{rule}\n  ? for shortcuts\n  auto mode on"), format!("⏺ It says\n{rule}\n  ⏵⏵ auto mode on"),
+            format!("⏺ A table\n{rule}\n  a\n{rule}\n  ⏵⏵ auto mode on"), format!("{rule}\n❯ why is\n  ⏵⏵ auto mode on\n{rule}\n"), "  ⏵⏵ auto mode on (shift+tab to cycle)".into()] {
+            assert_eq!((mode_again("auto", &screen), mode_again("", &screen)), ("ask", "ask"), "{screen}");
+        }
+        assert_eq!(mode_again("auto", &shows("-- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)")), "auto");
         assert_eq!((super::shows("❯ go on and ok", "ok"), super::shows("❯ check the\n  relay", "check the relay")), (0, 1));
+    }
+
+    #[test]
+    fn only_a_sessions_own_id_goes_into_a_command() {
+        let p = |own: &str| mux::Pane { parent: "%1".into(), ssh: "box".into(), worktree: "/w".into(), own: own.into(), ..Default::default() };
+        let id = session_id().unwrap();
+        assert!(is_session(&id) && can_go_on(&p(&id)));
+        for own in ["", "x\"; touch /tmp/a; \"", &id[1..], &id.replace('-', "a"), &"-".repeat(36), &format!("{}$(a)", &id[..32]), &id.replacen('-', "é", 1)] {
+            assert!(!can_go_on(&p(own)), "{own}");
+        }
     }
 
     #[test]
