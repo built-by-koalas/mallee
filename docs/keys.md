@@ -111,6 +111,8 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **j** **k** | Down, up |
 | **Enter** or **l** | Open |
 | **Space** | Fold |
+| **z** | Fold or unfold all worktrees of the project |
+| **[** **]** | Previous, next worktree |
 | **g** **G** | First, last |
 | **n** | New worktree here |
 | **a** | Archive the conversation |

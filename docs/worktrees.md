@@ -7,6 +7,19 @@
 ![Projects](screens/projects.png)
  **a** opens a new folder, **/** filters, **Enter** shows its checkouts, and **f** forgets one from the list (its files stay). On a wide screen, the selected project's conversations sit beside it: **Tab** moves to them, **p** pins one, **a** archives it.
 
+## Worktrees in the sidebar
+
+When a project has more than one worktree, the sidebar groups its threads by worktree. Each heading shows the worktree's name and branch, its machine if it is on another one, and its added and removed lines if the sidebar is wide enough. The project's own folder is called **main checkout**.
+
+- Worktrees where something waits for you come first, then those where an agent works, then the main checkout, then the rest by last activity.
+- A worktree is open while something in it waits or works, or while you are in one of its threads. If you fold or open it yourself, it stays that way.
+- Pinned threads, your own sections and hidden threads keep their own places. Older threads are under **Earlier**.
+- Worktrees without threads are counted in one row, such as **3 more worktrees**. **Enter** there lists them.
+
+**.** or a right-click on a heading opens its menu: open it, start a thread there, rename it, show its stack or delete it. The menu shows only what can be done with that worktree.
+
+To group by project only, or not at all, press **o** in the sidebar and choose under **Group**.
+
 ## Switch worktree
 
 **Ctrl+Z** then **W** (or `/worktrees`) lists the current project's checkouts. **Enter** opens one; **r** refreshes Git status and agents; **/** filters; **Esc** goes back. Each worktree has its own agents, terminals and jobs.
