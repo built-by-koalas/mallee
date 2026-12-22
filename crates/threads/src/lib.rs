@@ -16,7 +16,7 @@
 pub mod turn;
 pub mod thread;
 pub mod cli;
-pub use turn::{Turn, Usage, rfc3339, seconds};
+pub use turn::{Asking, Turn, Usage, rfc3339, seconds};
 
 pub mod claude;
 pub mod agy;
@@ -598,6 +598,30 @@ impl std::ops::IndexMut<usize> for Turns {
     }
 }
 
+/// `text` taken apart into the choices it is joined of by ", ", which a label can hold itself; or whole, as the person's
+/// own words, where no label stands in it. None where it does not say: it can be read in two ways, or something was typed
+/// beside a choice.
+fn split<'a>(options: &[String], text: &'a str) -> Option<Vec<&'a str>> {
+    // where the next part begins if this label is all of the one at `at`
+    let next = |at: usize, label: &str| {
+        let rest = text[at..].strip_prefix(label).filter(|_| !label.is_empty())?;
+        if rest.is_empty() { return Some(text.len()); }
+        (rest.len() > 2 && rest.starts_with(", ")).then_some(at + label.len() + 2)
+    };
+    // how far the labels reach, nearest first: by which, and whether by others too
+    let mut reached = BTreeMap::from([(0, (Vec::<&str>::new(), false))]);
+    while let Some((at, (said, twice))) = reached.pop_first() {
+        if at == text.len() { return (!twice).then_some(said); }
+        for label in options {
+            let Some(to) = next(at, label) else { continue };
+            reached.entry(to).and_modify(|(_, twice)| *twice = true)
+                .or_insert_with(|| (said.iter().copied().chain([&text[at..at + label.len()]]).collect(), twice));
+        }
+    }
+    let mut parts = std::iter::once(0).chain(text.match_indices(", ").map(|(i, _)| i + 2));
+    (!parts.any(|at| options.iter().any(|label| next(at, label).is_some()))).then(|| vec![text])
+}
+
 impl Ctx {
     fn changes(&mut self, saved: usize) -> Vec<Turn> {
         let mut changed = Vec::with_capacity(self.edits.len() + self.turns.len().saturating_sub(self.sent));
@@ -681,21 +705,57 @@ impl Ctx {
             self.calls.insert(id.to_string(), i);
         }
     }
-    /// A question put to the person, kept under `id` for its answer.
-    pub fn ask(&mut self, id: &str, t: Turn) {
-        let i = self.push(t);
-        self.asks.insert(id.to_string(), i);
+    /// Question `i` of the `qs` that `call` put to the person at once, kept as "<call>#<i>" for its answer. `many` is
+    /// what the agent calls one that takes several choices.
+    pub fn ask(&mut self, call: &str, i: usize, qs: &[Value], many: &str, at: &str) {
+        let q = &qs[i];
+        let (options, notes): (Vec<String>, Vec<String>) = q["options"].as_array().into_iter().flatten()
+            .filter_map(|o| Some((o["label"].as_str()?.to_owned(), o["description"].as_str().unwrap_or("").to_owned()))).unzip();
+        let asking = Asking {
+            call: call.into(), place: i + 1, of: qs.len(), many: q[many] == true,
+            notes: if notes.iter().all(String::is_empty) { vec![] } else { notes }, ..Default::default()
+        };
+        let turn = self.push(Turn {
+            kind: "question".into(), at: at.into(), text: q["question"].as_str().unwrap_or("").into(), options,
+            asking: Some(Box::new(asking)), ..Default::default()
+        });
+        self.asks.insert(format!("{call}#{i}"), turn);
     }
 
-    /// What the person chose for the question asked under `id`: an answer turn, saying which
-    /// question (0 where it was not read), and the question saying it too.
+    /// An answer kept as one text, several choices joined by ", " (claude's), to the question asked under `id`.
     pub fn answer(&mut self, id: &str, text: &str, at: &str) {
+        let said = match self.asks.get(id).and_then(|&i| self.turns.get(i)) {
+            Some(q) if q.asking.as_ref().is_some_and(|a| a.many) => split(&q.options, text),
+            _ => Some(vec![text]),
+        };
+        let said = said.map(|s| s.into_iter().map(String::from).collect());
+        self.answered(id, text.into(), said, at);
+    }
+
+    /// An answer kept as a list, each choice or words of the person's own apart (opencode's).
+    pub fn chosen(&mut self, id: &str, said: Vec<String>, at: &str) {
+        self.answered(id, said.join(", "), Some(said), at);
+    }
+
+    /// An answer turn, saying which question (0 where it was not read), and the question saying it too. `said` is its
+    /// parts, where the record tells them.
+    fn answered(&mut self, id: &str, text: String, said: Option<Vec<String>>, at: &str) {
+        if text.trim().is_empty() { return; }
+        // two choices in the same words, or one given twice: which is meant is not told
+        let once = |all: &[String], s: &String| all.iter().filter(|o| *o == s).count() < 2;
         let mut question = 0;
         if let Some(i) = self.asks.remove(id) {
-            self.edit(i).answer = text.into();
+            let q = self.edit(i);
+            if let Some(asking) = &mut q.asking
+                && let Some(said) = said.filter(|all| all.iter().all(|s| once(all, s) && once(&q.options, s))) {
+                let (picked, own): (Vec<_>, Vec<_>) = said.into_iter().partition(|s| q.options.contains(s));
+                asking.picked = picked.iter().filter_map(|s| Some(q.options.iter().position(|o| o == s)? + 1)).collect();
+                asking.own = own.join(", ");
+            }
+            q.answer.clone_from(&text);
             question = self.turns[i].n;
         }
-        self.push(Turn { kind: "answer".into(), at: at.into(), text: text.into(), question, ..Default::default() });
+        self.push(Turn { kind: "answer".into(), at: at.into(), text, question, ..Default::default() });
     }
 
     pub fn command_output(&mut self, id: &str, text: &str, at: &str) {
@@ -1696,17 +1756,52 @@ mod tests {
     fn an_answer_says_its_question() {
         let mut ctx = Ctx::default();
         ctx.push(Turn { kind: "asked".into(), ..Default::default() });
-        ctx.ask("c1#0", Turn { kind: "question".into(), text: "which?".into(), ..Default::default() });
+        ctx.ask("c1", 0, &[json!({"question": "which?"})], "multiSelect", "t");
         ctx.answer("c1#0", "this one", "t");
         ctx.answer("gone#0", "unasked", "t");
         assert_eq!((ctx.turns[1].answer.as_str(), ctx.turns[2].question, ctx.turns[3].question), ("this one", 2, 0));
     }
 
     #[test]
+    fn an_answer_of_several_choices_is_taken_apart_only_where_it_says_them() {
+        let said = |labels: &[&str], text| split(&labels.iter().map(|l| l.to_string()).collect::<Vec<_>>(), text).map(|s| s.join("|"));
+        let is = |said: &str| Some(said.to_string());
+        assert_eq!(said(&["Unit", "Lint", "Types"], "Unit, Types"), is("Unit|Types"));
+        assert_eq!(said(&["Red, ripe", "Blue"], "Red, ripe, Blue"), is("Red, ripe|Blue"), "a label with a comma of its own");
+        assert_eq!(said(&["A", "A, B", "B, C"], "A, B, C"), is("A|B, C"), "the longest first label is not always the one");
+        assert_eq!(said(&["é", "ß"], "é, ß"), is("é|ß"));
+        // the person's own words, whole
+        assert_eq!(said(&["Unit"], "Units, all of them"), is("Units, all of them"), "a label is whole");
+        assert_eq!(said(&["", "A"], "none, of them"), is("none, of them"));
+        // it does not say
+        assert_eq!(said(&["A", "B", "A, B"], "A, B"), None, "two choices, or one");
+        assert_eq!(said(&["A", "A, B", "B, C", "C"], "A, B, C"), None);
+        assert_eq!(said(&["Unit", "Lint"], "Lint, and the slow ones"), None, "typed beside a choice, or typed whole");
+        assert_eq!(said(&["Unit", "Lint"], "the slow ones, Lint"), None);
+        assert_eq!(said(&["Docs", "Tests"], "Docs, Tests, but only the slow ones"), None);
+    }
+
+    #[test]
+    fn a_choice_that_stands_there_twice_is_not_told_by_its_number() {
+        let asked = |labels: Value, said: &[&str]| {
+            let mut ctx = Ctx::default();
+            ctx.ask("c", 0, &[json!({"question": "Which?", "multiple": true, "options": labels})], "multiple", "t");
+            ctx.chosen("c#0", said.iter().map(|s| s.to_string()).collect(), "t");
+            let q = ctx.turns[0].clone();
+            let asking = q.asking.unwrap();
+            (q.answer, asking.picked, asking.own)
+        };
+        let labels = json!([{"label": "Here"}, {"label": "Here"}, {"label": "There"}]);
+        assert_eq!(asked(labels.clone(), &["Here"]), ("Here".into(), vec![], String::new()));
+        assert_eq!(asked(labels.clone(), &["There", "There"]), ("There, There".into(), vec![], String::new()));
+        assert_eq!(asked(labels, &["There"]), ("There".into(), vec![3], String::new()));
+    }
+
+    #[test]
     fn a_turns_json_leaves_out_what_it_has_not() {
         let t = Turn { n: 3, kind: "commit".into(), at: "t".into(), hash: "1a2b3c4".into(), subject: "fix".into(), ..Default::default() };
         let j = serde_json::to_value(&t).unwrap();
-        assert!(j.get("name").is_none() && j.get("question").is_none(), "new fields skipped when empty: {j}");
+        assert!(j.get("name").is_none() && j.get("question").is_none() && j.get("asking").is_none(), "new fields skipped when empty: {j}");
         let back: Turn = serde_json::from_value(json!({"n": 1, "kind": "said", "text": "old json"})).unwrap();
         assert_eq!((back.text.as_str(), back.hash.as_str()), ("old json", ""), "and old JSON still reads");
     }
