@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX } from "preact";
+import type { ComponentChildren, ComponentProps } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { mayWrite, type Box, type Desk } from "./desk.ts";
 import { Icon, Logo } from "./Marks.tsx";
@@ -37,7 +37,7 @@ export function Field(props: { text: string; label: string; hint: string; rows?:
 }
 
 /** Stop and Send take each other's place: a press meant for the one must not land on the other that has just come. */
-function Fresh({ onPress, ...of }: { onPress: () => void } & Omit<JSX.ButtonHTMLAttributes, "onClick">) {
+function Fresh({ onPress, ...of }: { onPress: () => void } & Omit<ComponentProps<"button">, "onClick">) {
   const since = useRef(performance.now());
   return <button {...of} onClick={() => performance.now() - since.current > 500 && onPress()} />;
 }
@@ -72,7 +72,7 @@ export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; 
             <li key={w.id}>
               <Icon of="stack" />
               <span class="cut" title={w.text}>{w.text}</span>
-              <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? "Waits for you" : "Waits for the one before")}</span>
+              <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? (box.holds || state?.interrupted ? "Stopped: it waits until you send something" : "Waits for you") : "Waits for the one before")}</span>
               {w === next && w.held === undefined && !works && <button class="b" disabled={!may || !state?.target} onClick={() => void desk.next(open)}>Send now</button>}
               <button class="tic" aria-label="Take it back into the message box" title="Take it back" onClick={() => void desk.takeBack(thread, w.id)}><Icon of="close" /></button>
             </li>

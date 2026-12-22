@@ -27,6 +27,8 @@ export interface Box {
   queue: readonly Waiting[];
   /** Stop was pressed, and not answered yet. */
   stops?: true | undefined;
+  /** A Stop, here or in the terminal, holds what waits until the person sends something. */
+  holds?: true | undefined;
   /** Why something here could not be done. */
   error?: string | undefined;
 }
@@ -66,8 +68,8 @@ const words = (...parts: string[]): string => parts.filter((p) => p.trim() !== "
 
 /** Whether nothing was sent, for sure. All of them stand here: a new one has to be thought about. */
 const SURE: Record<Code, boolean> = {
-  gone: true, changed: true, occupied: true, busy: true, own_screen: true, draft: true, another_turn: true, unsupported: true, stream: true,
-  key: false, maybe: false,
+  gone: true, changed: true, occupied: true, busy: true, own_screen: true, draft: true, another_turn: true, held: true, not_started: true, unsupported: true, stream: true,
+  key: false, maybe: false, answered: false,
 };
 /** An error without a code can be half typed. */
 const nothingSent = (code: Code | undefined): boolean => code !== undefined && SURE[code];
@@ -373,16 +375,17 @@ export class Desk {
     const sent: Sent = { key: crypto.randomUUID(), text: first.text, at: "sending", rest: false, through: lastOf(open) };
     this.set(thread, { worked: false, queue: box.queue.slice(1), sent: [...box.sent, sent] });
     this.out.add(sent.key);
-    const told = await this.ask("say", { thread: this.at(thread), target, queued: first.id }, sent.key);
+    const told = await this.ask("say", { thread: this.at(thread), target, queued: first.id, ...(pressed && { pressed: true as const }) }, sent.key);
     if ("result" in told) {
       this.settle(sent.key, told);
+      this.set(thread, { holds: undefined });
       return this.read(thread); // (loaded while it was on its way, the list has it still)
     }
     this.out.delete(sent.key);
     // It is still mallee's: held there with its reason, or waiting as before.
     const busy = told.code === "busy";
     const now = this.kept(thread);
-    this.set(thread, { sent: now.sent.filter((s) => s.key !== sent.key), queue: [{ ...first, ...(!nothingSent(told.code) && { held: told.error }) }, ...now.queue], ...(busy ? { worked: true } : { error: told.error }) });
+    this.set(thread, { sent: now.sent.filter((s) => s.key !== sent.key), queue: [{ ...first, ...(!nothingSent(told.code) && { held: told.error }) }, ...now.queue], ...(busy ? { worked: true } : told.code === "held" ? { holds: true } : { error: told.error }) });
     this.save(thread, 0); // (none was saved while it was on its way)
     if (busy) {
       this.pausing.add(this.at(thread));
