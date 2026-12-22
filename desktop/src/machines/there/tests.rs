@@ -202,7 +202,11 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     all_say_offline(cx);
     fs::remove_file(there.join("away")).unwrap();
     view.read_with(cx, |s, _| s.there.again());
-    wait!("box to be back", waiting(cx) == 1);
+    // (another look may have found it lost while its connection stood: then only the next look says it is back)
+    wait!("box to be back", {
+        look(cx);
+        waiting(cx) == 1
+    });
     wait!("all its projects", unread(cx).is_empty());
     assert!(cx.debug_bounds("inbox-unread").is_none());
     look(cx);

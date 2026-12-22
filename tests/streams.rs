@@ -18,7 +18,8 @@ fn a_connection_says_all_again_when_asked_is_replaced_when_dead_and_ends_with_it
     git(&["init", "-q", "-b", "main", "here"], &dir);
     git(&["commit", "-q", "--allow-empty", "-m", "first"], &here);
     git(&["clone", "-q", "here", "there"], &dir);
-    // the line that says the projects keeps its pid, to stop and end it by; `away` is no machine at all; with `dead`
+    // the line that says the projects keeps its pid, to stop and end it by; `away` is no machine at all; with `trying`
+    // that line fails after 4 s, as one to a machine that does not answer; with `dead`
     // the connection all share is there and leads nowhere, until it is told to stop
     let ssh = dir.join("ssh");
     std::fs::write(&ssh, r#"#!/bin/sh
@@ -33,7 +34,10 @@ case "$*" in
   "-O stop") rm -f "$at/dead"; exit ;;
 esac
 if [ "$1" = -- ]; then shift; fi
-case "$*" in *worktrees*) echo $$ > "$at/pid" ;; esac
+case "$*" in *worktrees*)
+  [ -e "$at/trying" ] && { echo >> "$at/tries"; sleep 4; exit 255; }
+  echo $$ > "$at/pid" ;;
+esac
 [ -e "$at/dead" ] && [ -z "$own" ] && exec sleep 100
 exec sh -c "exec $*"
 "#).unwrap();
@@ -111,6 +115,22 @@ exec sh -c "exec $*"
     std::fs::rename(dir.join("kept.git"), here.join(".git")).unwrap();
     follow.send(all.clone()).unwrap();
     until(&heard, "heard again", there);
+
+    // Asked for while an attempt is failing, and back since: tried again at once, not after the wait that has grown.
+    let stands = pid();
+    std::fs::write(dir.join("trying"), "").unwrap();
+    signal("-KILL", &stands);
+    let began = Instant::now();
+    while std::fs::read(dir.join("tries")).map_or(0, |tries| tries.len()) < 2 {
+        assert!(began.elapsed() < Duration::from_secs(60), "not tried twice");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    while heard.recv_timeout(Duration::from_millis(100)).is_ok() {}
+    std::fs::remove_file(dir.join("trying")).unwrap();
+    follow.send(all.clone()).unwrap();
+    let asked = Instant::now();
+    until(&heard, "heard once back", there);
+    assert!(asked.elapsed() < Duration::from_secs(15), "the ask was lost: {:?}", asked.elapsed());
 
     // Its machine goes away and is then forgotten: no word of it any more, however often it is asked for.
     std::fs::write(dir.join("away"), "").unwrap();

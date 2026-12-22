@@ -580,8 +580,8 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
         }
         let code = child.wait_with_output().ok().and_then(|o| o.status.code());
         let stderr = stderr.read();
-        // a wake that came while it was open is not one to open it again for
-        let _ = woken.try_recv();
+        // a wake that came while it was open is not one to open it again for; one that came as it failed to open is
+        if !first { let _ = woken.try_recv(); }
         if !tell(&|m| ended(m, refused.as_deref(), code, &stderr, &host.at().to_string())) { return; }
         // (the connection it was on ended: the machine asked whether it is still there, not told by that)
         if code == Some(255) { let _ = hosts::ask_now(name, &host.ssh); }
@@ -723,6 +723,8 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
         }
         let child = mallee_machines::run::Tool::new(m.at(), "sh").command(&["-c", &turns(&folders)])
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        // asked for while this one was failing: that says nothing of the machine since, so it is tried again at once
+        let mut late = false;
         let (code, stderr, again) = match child {
             Err(e) => (Some(255), e.to_string(), false),
             Ok(mut child) => {
@@ -781,6 +783,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                     };
                     if began { again = true; break; }
                 }
+                late = sign.is_some();
                 let _ = child.kill();
                 let code = child.wait().ok().and_then(|s| s.code());
                 (if silent { Some(255) } else { code }, stderr.join().unwrap_or_default(), again)
@@ -798,7 +801,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
         // (the connection it was on ended: the machine asked whether it is still there, not told by that)
         if code == Some(255) { let _ = hosts::ask_now(&m.name, &m.ssh); }
         let _ = woken.try_recv();
-        if roots.lock().unwrap().0 != said { continue; }
+        if late || roots.lock().unwrap().0 != said { continue; }
         if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(wait) { return; }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
