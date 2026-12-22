@@ -226,11 +226,16 @@ fn headline(task: &str) -> String {
 }
 
 /// Pin a legacy alias before replacing the task it was derived from.
-fn assign(p: &mux::Pane, task: &str) -> Result<(), String> {
+fn pin(p: &mux::Pane) -> Result<(), String> {
     if tag(&p.id, "name").is_empty() {
         let _claim = names::lock()?;
         if tag(&p.id, "name").is_empty() { names::set(&p.id, &p.name)?; }
     }
+    Ok(())
+}
+
+fn assign(p: &mux::Pane, task: &str) -> Result<(), String> {
+    pin(p)?;
     mux::tag(&p.id, "task", &headline(task));
     Ok(())
 }
@@ -589,8 +594,10 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
     if !new && !compare && mode != "plan" && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
+        // once told, nothing may fail: tried again, it would be told twice
+        pin(&p)?;
         tell(&p, &task)?;
-        assign(&p, &task)?;
+        mux::tag(&p.id, "task", &headline(&task));
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
     }

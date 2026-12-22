@@ -1579,7 +1579,7 @@ impl App {
             }
             Err(e) => {
                 let look = mallee::sub::maybe_sent(&e);
-                self.session.note = format!("{target}: {e} {}", if look { "Look there, then alt ↑ takes it back." } else { "Kept, to send later." });
+                self.session.note = format!("{target}: {e} {}", if look { "Look there: it is not sent again. alt ↑ takes back what waits, the last first." } else { "Kept, to send later." });
                 if let Some(i) = at {
                     self.queued[i].telling = if look { Telling::Look } else { Telling::Waits(Instant::now() + Duration::from_secs(30)) };
                 }
@@ -4314,7 +4314,8 @@ impl App {
     fn take_back(&mut self) {
         if let Some(q) = self.session.queue.pop() {
             self.input.set(q);
-        } else if let Some(q) = self.queued.pop_if(|q| q.telling != Telling::Now) {
+        } else if let Some(i) = self.queued.iter().rposition(|q| q.telling != Telling::Now) {
+            let q = self.queued.remove(i);
             self.input.set(format!("/next {} {}", q.target, q.words));
         } else if let Some(q) = self.queued.last() {
             self.session.note = format!("{} is being told now", q.target);
@@ -6707,6 +6708,26 @@ mod plan_comments;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_waits_is_taken_back_past_what_is_being_sent() {
+        use super::{Queued, Telling};
+        let (mut app, _tx) = super::plan_comments::app();
+        let q = |target: &str, telling| Queued { target: target.into(), words: "go on".into(), telling };
+        // one waiting, then /all to two agents
+        app.queued = vec![q("side", Telling::Waits(std::time::Instant::now())), q("side", Telling::Now), q("near", Telling::Now)];
+        app.take_back();
+        assert_eq!((app.input.text.as_str(), app.queued.len()), ("/next side go on", 2));
+        app.input.clear();
+        app.take_back();
+        assert_eq!((app.input.text.as_str(), app.queued.len(), app.session.note.as_str()), ("", 2, "near is being told now"));
+        // one that may have arrived stays, to be looked at, and is taken back in its turn
+        app.told("near".into(), "go on".into(), Err(format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT)));
+        app.queued.push(q("near", Telling::Waits(std::time::Instant::now())));
+        assert!(app.session.note.ends_with("alt ↑ takes back what waits, the last first."), "{}", app.session.note);
+        app.take_back();
+        assert!(app.queued.len() == 2 && app.queued[1].telling == Telling::Look);
+    }
+
     #[test]
     fn a_match_far_in_is_shown_from_a_little_before_it() {
         assert_eq!(super::near("short and sweet", "sweet"), "short and sweet");

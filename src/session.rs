@@ -24,8 +24,8 @@ use crate::{agents, asks, handoff, hc, live, memory, mux, recap, slash, sub, thr
 /// What mallee sends when its turn comes, not as you say it.
 #[derive(Clone)]
 pub enum Held {
-    /// of the queue: as it waited there, and as it is said (an ask for a plan)
-    Queued(String, String),
+    /// of the queue: as it waited there, as it is said (an ask for a plan), and whether it took `plan_next`
+    Queued(String, String, bool),
     /// first words, held while it started or asked
     First(String),
     /// what its subs came to: each its pane, key and words
@@ -36,7 +36,7 @@ impl Held {
     /// As the agent is told it.
     fn words(&self) -> String {
         match self {
-            Held::Queued(_, words) | Held::First(words) => words.clone(),
+            Held::Queued(_, words, _) | Held::First(words) => words.clone(),
             Held::News(news) => format!("[mallee] what your subs came to, while you were at rest:\n\n{}", news.iter().map(|n| n.2.as_str()).collect::<Vec<_>>().join("\n\n")),
         }
     }
@@ -1903,9 +1903,9 @@ impl Session {
                 self.dirty = true;
                 match held {
                     Held::First(words) => (self.first, self.first_after) = (Some(words), self.retry),
-                    Held::Queued(next, words) => {
-                        // it is to ask for a plan still (what you sent since has taken that over)
-                        if next != words { self.plan_next |= std::mem::take(&mut self.plan_asked); }
+                    Held::Queued(next, _, plan) => {
+                        // it is to ask for a plan still, whatever you sent since
+                        self.plan_next |= plan;
                         self.queue.insert(0, next);
                     }
                     Held::News(news) => drop(self.sub_news.splice(0..0, news)),
@@ -2817,7 +2817,7 @@ impl Session {
         let Some(next) = next_queued(&mut self.queue, self.busy, self.state.asks.is_some()) else { return };
         self.retry = None;
         let words = self.planned(next.clone());
-        self.send_held(&words, Some(Held::Queued(next, words.clone())));
+        self.send_held(&words, Some(Held::Queued(next, words.clone(), self.plan_asked)));
     }
 
     /// What its subs came to, said to the agent once it rests (nothing asked, nothing on its way to
@@ -3173,24 +3173,26 @@ mod tests {
         s.queue = vec!["after it".into()];
         // its pane ends before the send is refused
         s.take(Msg::Ended(at, String::new()));
-        s.take(Msg::Unsent(at, 0, Held::Queued("queued".into(), "queued".into()), "mini is offline.".into()));
+        s.take(Msg::Unsent(at, 0, Held::Queued("queued".into(), "queued".into(), false), "mini is offline.".into()));
         s.take(Msg::Unsent(at, 0, Held::News(vec![("%1".into(), "k".into(), "news".into())]), "mini is offline.".into()));
         s.take(Msg::Unsent(at, 0, Held::First("for that pane".into()), "mini is offline.".into()));
         assert_eq!((s.queue.len(), s.queue[0].as_str(), s.sub_news.len(), s.first.as_ref()), (2, "queued", 1, None));
         // what you sent since stays on its way
         s.record_send("sent since", None, false);
-        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into()), "mini is offline.".into()));
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into(), false), "mini is offline.".into()));
         assert_eq!((s.pending.as_deref(), s.awaiting, s.queue[0].as_str()), (Some("sent since"), true, "before it"));
         // and an answer since does not keep them shown as on theirs
         s.record_send("before it", None, false);
         s.record_send("1", Some(1), false);
-        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into()), "mini is offline.".into()));
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into(), false), "mini is offline.".into()));
         assert_eq!((s.pending.as_deref(), s.awaiting), (None, true));
         // one that asked for a plan comes back as it was written, and asks for it again
         let mut pi = Session::new("/x".into(), "pi".into(), Default::default(), s.tx.clone(), std::sync::mpsc::channel().1);
-        pi.plan_asked = true;
         pi.record_send("add retries, as a plan", None, false);
-        pi.take(Msg::Unsent(pi.target().epoch, pi.sends, Held::Queued("add retries".into(), "add retries, as a plan".into()), "mini is offline.".into()));
+        // even when you sent an ordinary message meanwhile
+        let plain = pi.planned("thanks".into());
+        assert_eq!(plain, "thanks");
+        pi.take(Msg::Unsent(pi.target().epoch, pi.sends, Held::Queued("add retries".into(), "add retries, as a plan".into(), true), "mini is offline.".into()));
         assert_eq!((pi.queue[0].as_str(), pi.pending.as_ref(), pi.plan_next), ("add retries", None, true));
         // a phone holds nothing here: it is told, and keeps its words
         let (tx, rx) = std::sync::mpsc::channel();
