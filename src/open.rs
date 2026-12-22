@@ -1193,6 +1193,24 @@ mod tests {
     }
 
     #[test]
+    fn a_question_that_is_gone_says_where_it_was_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session();
+        s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, review: Default::default() }));
+        let asked = types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
+        let told = |s: &Session| crate::serve::state(s)["answered"].clone();
+        s.state.moved_on = format!("{} terminal one", asks::mark(&asked));
+        assert_eq!(told(&s), json!({"request": "one", "where": "terminal"}));
+        s.state.asks = Some(asked.clone());
+        assert!(told(&s).is_null(), "another is asked");
+        s.state.asks = None;
+        for nobody in [String::new(), asks::mark(&asked)] {
+            s.state.moved_on = nobody;
+            assert!(told(&s).is_null(), "no answer from mallee took it away");
+        }
+    }
+
+    #[test]
     fn a_shells_agent_is_the_one_listed_only_while_it_says_the_same() {
         let pane = |agent: &str, session: &str, title: &str| {
             let shell = crate::terminal_link::Shell { pane: "%7".into(), agent: agent.into(), session: session.into(), title: title.into(), group: 9, ..Default::default() };
