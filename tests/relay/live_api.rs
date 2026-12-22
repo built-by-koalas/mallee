@@ -284,15 +284,20 @@ fn stopping_is_prompt_and_leaves_no_process_whatever_the_relay_is_doing() {
 fn a_dropped_connection_reconnects_without_repeating_or_losing_a_post() {
     let s = Server::new();
     let bo = s.register("bo");
+    let gate = s.path().join("reconnect-gate");
+    let gated = scripted(&s, "while [ -f reconnect-gate ]; do sleep 0.02; done; exec \"$1\" relay serve --stdio");
     send(&s.ada, &s, b"one");
-    let live = follow(&s, "bo", &bo, route(&s));
+    let live = follow(&s, "bo", &bo, gated);
     assert_eq!(connected(&live), (1, 2));
     assert!(matches!(next(&live), LiveUpdate::Post { post, .. } if post.seq == 1));
+    // Hold the reconnect until the missed post is stored, so a slow send never loses a 1 s race.
+    std::fs::write(&gate, b"").unwrap();
     let relay = started(&s).pop().unwrap();
     assert!(Command::new("/bin/kill").args(["-9", &relay]).status().unwrap().success());
     let LiveUpdate::Disconnected { retry_in_secs: 1, reason, .. } = next(&live) else { panic!() };
     assert_eq!(reason, "relay disconnected");
-    send(&s.ada, &s, b"two");
+    assert_eq!(send(&s.ada, &s, b"two"), 2);
+    std::fs::remove_file(&gate).unwrap();
     assert_eq!(connected(&live), (2, 2));
     assert!(matches!(next(&live), LiveUpdate::Post { post, .. } if post.seq == 2));
 }

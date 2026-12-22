@@ -654,7 +654,7 @@ pub fn shown(file: &Path) -> Option<(String, String, String)> {
     Some((title, format!("v{} by {}", field("version:"), field("updated_by:")), body))
 }
 
-pub(crate) fn ago(at: i64) -> String {
+pub fn ago(at: i64) -> String {
     let s = (now() - at).max(0);
     match s {
         0..60 => "just now".into(),
