@@ -1,0 +1,144 @@
+.in-col {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 28px 40px 40px;
+  min-width: 0;
+}
+
+.in-section {
+  margin-bottom: 30px;
+}
+
+.in-section h2 {
+  padding-bottom: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--t3);
+}
+
+.in-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.in-item {
+  border-top: 1px solid var(--line);
+}
+
+.in-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 60px;
+  padding: 11px 8px 11px 0;
+  color: var(--t1);
+  border-radius: 6px;
+}
+
+.in-link:hover {
+  background: var(--hov);
+}
+
+.in-link:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: -2px;
+}
+
+.in-link .koala {
+  animation: none;
+}
+
+.in-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.in-headline {
+  display: block;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 500;
+  color: var(--t1);
+  overflow-wrap: anywhere;
+}
+
+.in-meta {
+  display: block;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--t3);
+  overflow-wrap: anywhere;
+}
+
+.in-time {
+  flex: none;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--t3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.in-chev {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--t3);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.in-empty {
+  max-width: 44ch;
+  margin: 14vh auto 0;
+  text-align: center;
+}
+
+.in-empty-koala {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.in-empty-koala .koala {
+  width: 34px;
+  height: 34px;
+  background-size: auto 68px;
+  animation: none;
+}
+
+@media (prefers-color-scheme: light) {
+  .in-empty-koala .koala {
+    background-position-y: -34px;
+  }
+}
+
+.in-empty-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.in-empty-body {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--t2);
+}
+
+@media (max-width: 720px) {
+  .in-col {
+    padding: 20px 16px 32px;
+  }
+
+  .in-link {
+    min-height: 64px;
+    padding: 12px 4px 12px 0;
+    gap: 8px;
+  }
+}
