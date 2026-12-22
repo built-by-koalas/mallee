@@ -113,7 +113,7 @@ fn opencode(screen: &str) -> Option<Asks> {
     let what: Vec<&str> = lines[head + 1..row].iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
     let drawn = unframed(lines[head..row].iter().copied());
     let options: Vec<String> = lines[row].split("  ").map(str::trim).filter(|o| !o.is_empty()).take_while(|o| !o.contains("ctrl+") && !o.contains('⇆')).map(String::from).collect();
-    (options.len() >= 2).then(|| Asks { text: format!("Allow {}?", what.join(" ")), drawn, options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
+    (options.len() >= 2).then(|| Asks { text: format!("Allow {}?", what.join("\n")), drawn, options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
 }
 
 /// A question whose options each end in the key that takes them, as grok asks whether a folder
@@ -177,7 +177,10 @@ fn grok_approval(screen: &str) -> Option<Asks> {
     // its choices left out: the filled one moves
     let choice = |l: &&str| ["(○)", "(●)"].iter().any(|m| l.contains(m)) && !l.trim_start_matches([' ', '┃']).starts_with('│');
     let drawn = unframed(lines[at.unwrap_or(last)..last].iter().copied().filter(|l| !choice(l)));
-    let text = if step.is_empty() { GROK_UNREAD.to_string() } else { format!("grok asks to: {step}") };
+    let text = if step.is_empty() { GROK_UNREAD.to_string() } else {
+        // what it would run stands under the step's title, and is told with it
+        [format!("grok asks to: {step}").as_str()].into_iter().chain(drawn.lines().skip(1)).collect::<Vec<_>>().join("\n")
+    };
     Some(Asks {
         text,
         drawn,
@@ -410,6 +413,12 @@ pub fn on(screen: &str) -> Option<Asks> {
     } else {
         question_above(above)
     };
+    // claude's under a heading not known here, or with a rule or a heading in its command: all of its box is told
+    let letters = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '╌' && !FRAME.contains(c)).collect::<String>();
+    if asks.numbered && asks.options[0].starts_with("Yes") && asks.drawn.lines().last().is_some_and(|l| l.starts_with("Do you want to "))
+        && !asks.options.iter().any(|o| o.starts_with("Type something")) && letters(&asks.text) != letters(&asks.drawn) {
+        asks.text.clone_from(&asks.drawn);
+    }
     // under grok's options, a lettered one opens a field for your own: "z (○) Type your answer here"
     asks.own = lines[last + 1..].iter().find_map(|l| {
         let t = l.trim_start_matches([' ', '┃', '│']);
@@ -926,7 +935,7 @@ mod tests {
     fn reads_groks_approval() {
         let screen = "  ┃  ›  Compile model_line snippet outside repo\n  ┃  │ mkdir -p /tmp/x\n  ┃  Auto-review can't approve this action on its own.\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject (type to add feedback)\n  ┃    (○) Yes, and don't ask again for anything (always-approve mode)\n  ┃\n  2/3:select  │  Tab:next option  │  Ctrl+f:expand  │  Ctrl+c:cancel  │  Esc:scrollback\n";
         let a = on(screen).unwrap();
-        assert_eq!(a.text, "grok asks to: Compile model_line snippet outside repo");
+        assert_eq!(a.text, "grok asks to: Compile model_line snippet outside repo\nmkdir -p /tmp/x\nAuto-review can't approve this action on its own.");
         assert_eq!(a.options, ["Yes, proceed", "No, reject (type to add feedback)"]);
         assert_eq!((a.keys, a.selected), (vec!["2".to_string(), "3".to_string()], 1u64));
     }
@@ -958,6 +967,14 @@ mod tests {
         let [codex, ..] = approvals("ls build");
         let drawn = on(&format!("• Working (2m 06s • esc to interrupt)\n{codex}")).unwrap().drawn;
         assert_eq!(drawn, "Would you like to run the following command?\nReason: Needs the network\n$ ls build");
+        // whoever answers is told all of it, however its lines look
+        let long = "ls\n   ────────\n   Bash command\n   rm -rf /srv";
+        let told = |box_: &str| on(box_).unwrap().text;
+        for screen in approvals("ls\n  ┃  rm -rf /srv").iter().skip(3) { assert!(told(screen).contains("ls\nrm -rf /srv"), "{}", told(screen)); }
+        for head in ["Bash command", "Overwrite file"] {
+            let text = told(&format!("{}\n {head}\n\n   {long}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", "─".repeat(80)));
+            assert!(text.starts_with(&format!("{head}\nls\n")) && text.contains("rm -rf /srv"), "{text}");
+        }
         for (a, b) in [("rm -rf /tmp/a", "rm -rf / tmp/a"), ("cat a |\n  sh", "cat a\n  sh")] {
             for (a, b) in approvals(a).iter().zip(&approvals(b)) { assert_ne!(on(a), on(b), "{a}"); }
         }
