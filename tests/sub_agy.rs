@@ -37,8 +37,12 @@ fn soon(what: &str, mut ok: impl FnMut() -> bool) {
 impl Lab {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().canonicalize().unwrap();
-        let folder = home.join("repo");
+        // reached through a link, as a home or its dotfiles can be; the files it holds are said by their real paths
+        let real = temp.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let home = real.with_file_name("home");
+        symlink(&real, &home).unwrap();
+        let folder = real.join("repo");
         for d in [&folder, &home.join("bin"), &home.join(".gemini/antigravity-cli/presence")] { std::fs::create_dir_all(d).unwrap(); }
         let bash = String::from_utf8(Command::new("sh").args(["-c", "command -v bash"]).output().unwrap().stdout).unwrap();
         symlink(bash.trim(), home.join("bin/agy")).unwrap();
@@ -161,12 +165,18 @@ fn a_reply_is_told_once() {
     lab.turn("aaaa", "first words");
     lab.holds("one", "aaaa");
     soon("its own", || lab.session("one") == "aaaa");
-    let wait = || lab.mallee(&["sub", "wait", "one", "--timeout", "8"]);
+    let wait_for = |seconds: &str| lab.mallee(&["sub", "wait", "one", "--timeout", seconds]);
+    let wait = || wait_for("8");
     assert!(wait().contains("one agy replied:\nfirst words"));
     // told more, and still at rest with nothing new said: the words told before are not its answer
     lab.tag(&pane, "sent", &(now() - 16).to_string());
     let said = wait();
     assert!(!said.contains("first words") && said.contains("still"), "{said}");
+    // no answer comes (an error only its screen shows): said so, not waited for without end
+    for _ in 0..2 {
+        let said = wait_for("40");
+        assert!(!said.contains("first words") && said.contains("no words of its reply found"), "{said}");
+    }
     lab.turn("aaaa", "second words");
     assert!(wait().contains("one agy replied:\nsecond words"));
 }

@@ -1282,17 +1282,15 @@ impl Watch {
                     (self.said, self.turn) = reply(root, p, &screen);
                 }
                 // the turn told already, before it was told more: looked for again, not told as new
-                if done && told_before(&tag(&p.id, "reported"), &sent, &self.turn) {
-                    (self.state, self.said, self.turn) = ("resting", String::new(), String::new());
-                    return None;
-                }
+                let old = done && told_before(&tag(&p.id, "reported"), &sent, &self.turn);
+                if old { self.said.clear(); }
                 self.state = if done { "done" } else if self.state == "working" { "working" } else { "resting" };
                 if done && self.said.trim().is_empty() && rest.elapsed() < Duration::from_secs(15) {
                     return None;
                 }
                 // no words found (its transcript not read yet, its screen bare): say where to look, not nothing
                 let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {target} shows its screen)") } else { self.said.clone() };
-                done.then(|| (format!("{sent}:replied:{}", self.turn), format!("{name} {agent} replied:\n{words}")))
+                done.then(|| (format!("{sent}:{}replied:{}", if old { "nothing new:" } else { "" }, self.turn), format!("{name} {agent} replied:\n{words}")))
             }
             Phase::Asks(a, _) => {
                 let opts = format!("{}|{}", a.text, a.options.join("|"));

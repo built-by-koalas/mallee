@@ -39,7 +39,9 @@ pub(crate) fn session(pid: &str) -> Option<String> {
     #[cfg(not(target_os = "macos"))]
     let files = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten()
         .filter_map(|e| std::fs::read_link(e.path()).ok());
-    held(&base(), files)
+    // the files are said by their real paths; a home can be a link
+    let base = base();
+    held(&base.canonicalize().unwrap_or(base), files)
 }
 
 /// The one conversation these open files are of: its presence lock, which agy moves to the new one at

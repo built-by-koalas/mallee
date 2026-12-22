@@ -473,8 +473,9 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
     // agy's question takes its prompt box's place, under the last rule; a numbered list over one is a
     // message, or a draft in the box
     if agent == "agy" && a.numbered {
-        let rule = screen.lines().filter(|l| l.trim_start().starts_with("────")).last();
-        on(rule.and_then(|r| screen.rsplit_once(r)).map_or(screen, |(_, under)| under))?;
+        let lines: Vec<_> = screen.lines().collect();
+        let under = lines.iter().rposition(|l| l.trim_start().starts_with("────")).map_or(0, |i| i + 1);
+        on(&lines[under..].join("\n"))?;
     }
     Some(a)
 }

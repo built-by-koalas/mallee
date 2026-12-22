@@ -386,9 +386,16 @@ pub fn said_session(pid: u32, agent: &str) -> Option<String> {
     crate::threads::session(&p, agent).or_else(|| {
         // ps, not pgrep -P: macOS's pgrep misses a claude under its shell
         let out = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).stdin(std::process::Stdio::null()).output().ok()?;
-        // an agy with none open yet may have started another: that one's is not its
-        if agent == "agy" && program(&p).is_none_or(|c| c == agent) { return None; }
-        children(&String::from_utf8_lossy(&out.stdout), &p).into_iter().find_map(|c| crate::threads::session(c, agent))
+        let ps = String::from_utf8_lossy(&out.stdout);
+        let mut started = children(&ps, &p).into_iter();
+        if agent == "agy" {
+            // an agy with none open yet may have started another, whose is not its; so may its shell have
+            if program(&p).is_none_or(|c| c == agent) { return None; }
+            let mut agys = started.filter(|c| program(c).is_some_and(|c| c == agent));
+            let one = agys.next()?;
+            return if agys.next().is_none() { crate::threads::session(one, agent) } else { None };
+        }
+        started.find_map(|c| crate::threads::session(c, agent))
     })
 }
 
