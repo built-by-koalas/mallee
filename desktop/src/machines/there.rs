@@ -150,7 +150,8 @@ fn agents(root: &str, machines: &[Machine]) -> Vec<Away> {
 }
 
 /// Those agents for the worktree filter, by what each machine says now, else by what the picker last read. None of a
-/// machine that is asked again or can't be read: what waited there then may be answered since.
+/// machine that is asked again or whose mallee can't say them: what waited there then may be answered since. An
+/// offline one keeps what was last read, as its row says that it is offline.
 pub(crate) fn placed(there: &There, root: &str, read: &[Machine]) -> Vec<Agent> {
     let now = there.projects.get(root).map(|f| f.machines.as_slice()).unwrap_or_default();
     let known = read.iter().filter_map(|m| match now.iter().find(|n| n.name == m.name) {
