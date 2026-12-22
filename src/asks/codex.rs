@@ -84,7 +84,7 @@ pub(super) fn reply(prompt: &super::Prompt<'_>, expected: &Asks, reply: &Reply) 
         Reply::Choices(ns) => {
             let n = changes(expected, ns)?[0];
             if n > 9 { return Err("Choose this option in Terminal".into()); }
-            return prompt.keys(&[&n.to_string()], false);
+            return prompt.answer(&[&n.to_string()], false);
         }
         Reply::Note(n, text) => (*n, text),
         Reply::Words(text) => {
@@ -120,7 +120,7 @@ pub(super) fn reply(prompt: &super::Prompt<'_>, expected: &Asks, reply: &Reply) 
     wait(true, Some("Add notes"))?;
     prompt.paste(text, true)?;
     wait(true, Some(&text.split_whitespace().collect::<Vec<_>>().join(" ")))?;
-    prompt.keys(&["Enter"], true)
+    prompt.answer(&["Enter"], true)
 }
 
 #[test]
