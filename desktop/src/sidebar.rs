@@ -1,7 +1,7 @@
 use crate::{
     Shell, Theme,
     catalog::{Catalog, Day, Project, State, Thread, ThreadKey},
-    icons::{agent_icon, state_glyph},
+    icons::{agent_icon, koala_row, state_glyph},
     machines::At,
 };
 use gpui::{
@@ -406,7 +406,8 @@ impl Shell {
                 .child(meta(thread.place(), t).line_height(px(14.)).truncate());
         }
         let icon = if root {
-            Some(agent_icon("koala", 16., t))
+            let on_screen = !self.sidebar_away() && -self.sidebar_scroll.offset().y < px(40.);
+            Some(koala_row(16., thread.state == State::Working, on_screen, cx.reduce_motion(), t))
         } else {
             options.logo.then(|| agent_icon(&thread.head.agent, 14., t))
         };
