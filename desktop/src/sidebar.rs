@@ -9,7 +9,7 @@ use gpui::{
 };
 use mallee::kept::{self, ListOptions, Place, Sort};
 
-mod menu;
+pub(crate) mod menu;
 pub(crate) use menu::{Menu, OptionsMenu, Prompt};
 
 /// What this machine keeps about threads, as `mallee::kept` reads it: read again after each change.
@@ -741,6 +741,7 @@ impl Shell {
             .border_r_1()
             .border_color(t.line)
             .child(self.sidebar_top(cx))
+            .children(self.org_row(row().h(px(37.)), cx))
             .child(
                 button(row().mt(px(4.)), "sidebar-search".into(), "Search", false, t)
                     .child(icon!("search", t.t2))
