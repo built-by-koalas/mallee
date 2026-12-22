@@ -912,7 +912,8 @@ fn the_card_shows_a_commands_own_lines_and_marks_the_rows_it_makes() {
         let (mut app, _tx) = app();
         app.session.state.asks = Some(runs("echo\nrm -rf ~"));
         let rows = screen(&mut app);
-        assert!(two(&rows) && !rows.iter().any(|r| r.contains('⏎') || r.contains('↪')), "{rows:#?}");
+        // (the ⏎ on its button is the key's)
+        assert!(two(&rows) && !rows.iter().any(|r| r.contains('⏎') && !r.contains("⏎ Send to codex") || r.contains('↪')), "{rows:#?}");
         // a character that hides is spelled out, and the question kept as it came
         app.session.state.asks = Some(runs("echo a\u{202e}b"));
         assert!(screen(&mut app).iter().any(|r| r.contains("echo a\\u{202e}b")));
