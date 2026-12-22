@@ -101,6 +101,27 @@ fn visible_exchange(agent: &str, screen: &str, turns: &[readers::Turn]) -> bool 
     shown(agent, screen, turns) == Some(Shown::Exchange)
 }
 
+/// opencode draws a notice ("Plugin failed") over the right of the conversation, a bar down each side of it: its rows
+/// and the column it begins at. What it covers is not known, so a message that runs under it is still not matched.
+/// ponytail: columns are counted in characters; a double-width one left of it moves that row's bars, and is refused
+fn notice(lines: &[&str]) -> Option<(std::ops::Range<usize>, usize)> {
+    let bars = |l: &str| {
+        let l = l.trim_end().strip_suffix('┃')?;
+        let left = l.rfind('┃')?;
+        // the first bar of a row is a message's own
+        (left > 0 && l[..left].ends_with(' ')).then(|| (l[..left].chars().count(), l.chars().count()))
+    };
+    let mut from = 0;
+    while from < lines.len() {
+        let Some(at) = bars(lines[from]) else { from += 1; continue };
+        let len = lines[from..].iter().take_while(|l| bars(l) == Some(at)).count();
+        // its text has an empty row above and below; its bars are far from the message's own
+        if len >= 3 && at.0 >= 20 { return Some((from..from + len, at.0)); }
+        from += len;
+    }
+    None
+}
+
 fn shown(agent: &str, screen: &str, turns: &[readers::Turn]) -> Option<Shown> {
     let asked = turns.iter().rposition(|t| t.kind == "asked");
     let answer = turns[asked.map_or(0, |n| n + 1)..].iter().find(|t| t.kind == "said");
@@ -132,7 +153,13 @@ fn shown(agent: &str, screen: &str, turns: &[readers::Turn]) -> Option<Shown> {
     // it draws a sidebar right of the conversation, which is as wide as its box's foot
     // ponytail: counted in characters; double-width ones beside a sidebar keep some of it, and are refused
     let foot = lines.iter().rfind(|l| opencode && l.trim_start().starts_with("╹▀▀")).map_or(usize::MAX, |l| l.trim_end().chars().count());
-    let lines: Vec<&str> = lines[..end].iter().map(|l| l.char_indices().nth(foot).map_or(*l, |(at, _)| &l[..at]).trim()).collect();
+    let over = if opencode { notice(&lines[..end]) } else { None };
+    let lines: Vec<&str> = lines[..end].iter().enumerate().map(|(n, l)| {
+        // words up to the notice's edge may go on under it: that row is left as it is, and matches nothing
+        let clear = |at: usize| l.chars().take(at).skip(at.saturating_sub(2)).all(|c| c == ' ');
+        let wide = over.as_ref().filter(|(rows, at)| rows.contains(&n) && clear(*at)).map_or(foot, |(_, at)| foot.min(*at));
+        l.char_indices().nth(wide).map_or(*l, |(at, _)| &l[..at]).trim()
+    }).collect();
     let (mut seen, mut matched, mut ever, mut i) = (false, false, false, 0);
     while i < lines.len() {
         // rows that belong together: up to an empty one, or all of a box's
@@ -200,6 +227,23 @@ fn a_long_message_and_opencodes_box_identify_their_conversation() {
     assert!(!seen(&format!("{asked}\n     READY\n\n  ┃  /new"), ""));
     assert!(!seen("  ┃  Something else\n\n     READY", ""));
     assert!(!visible_exchange("opencode", &open("  ┃  hi\n  ┃  READY", ""), &[turn("asked", "hi"), turn("said", "READY")]), "of the message itself");
+    // opencode 2.5's notice, drawn over the right of the conversation and past it
+    let noticed = |screen: &str, at: usize| {
+        let text = ["", "Plugin failed: ~/.config/opencode/      › Open plugins", "plugins/state.js", "", "Run /plugins to view details.", ""];
+        screen.lines().enumerate().map(|(n, l)| match n.checked_sub(1).and_then(|n| text.get(n)) {
+            Some(t) => format!("{:<at$}┃  {t:<56}┃\n", l.chars().take(at).collect::<String>()),
+            None => format!("{l}\n"),
+        }).collect::<String>()
+    };
+    let covered = noticed(real, 138);
+    assert!(covered.contains("no tool.") && covered.contains("Plugin failed"));
+    assert!(visible_exchange("opencode", &covered, &history), "a notice beside the message");
+    assert!(!visible_exchange("opencode", &covered, &other) && !visible_exchange("opencode", &covered, &[turn("asked", words), turn("said", "NOT READY")]));
+    assert!(!visible_exchange("opencode", &noticed(real, 60), &history), "one over the message hides whose it is");
+    for at in 40..100 {
+        let left = words[..at - 5].trim_end();
+        assert!(!visible_exchange("opencode", &noticed(real, at), &[turn("asked", left), turn("said", "READY")]), "nor is what is left of it a message: {left}");
+    }
     // the others wrap it with no mark on the rows after the first
     let visible = |screen: &str| visible_exchange("pi", &format!("{screen}\n────────\n \n────────"), &history);
     let wrapped = "This is a check of a phone app. Never edit files and\n  never run git. Reply with just the word READY and use no\n  tool.";
