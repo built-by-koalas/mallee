@@ -7658,6 +7658,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         if keys_seen.elapsed() > Duration::from_secs(1) {
             keys_seen = Instant::now();
+            let before = app.session.note.clone();
             let layout_now = tui::written();
             if app.layout_edit.is_none() && layout_now != layout_written {
                 layout_written = layout_now;
@@ -7687,6 +7688,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 };
                 app.session.dirty = true;
             }
+            // not what came of a pick: the + menu's window doesn't stay for it
+            if app.session.note != before { picker_said.clone_from(&app.session.note); }
         }
         if host_style.0 != app.layout.tabs || host_style.1 != app.layout.background || host_style.2 != app.layout.accent {
             if let Err(e) = reload_host(|host| shell_style(host, &app.layout)) {
