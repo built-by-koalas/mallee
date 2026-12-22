@@ -412,6 +412,13 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     assert!(!mux::alive(&parent.id) && screen.contains("Integration"), "{screen}");
     click(cx, "inbox-send");
     until(cx, &view, |i| i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("is offline")));
+    // No hook names its question: it is answered here only on a tmux that counts what a pane draws (3.8).
+    show(repo, &child, "asks");
+    mux::tag(&child.id, "permission", "");
+    let counts = Command::new("tmux").arg("-S").arg(env::var_os("MALLEE_MUX_TMUX_SOCKET").unwrap())
+        .args(["display", "-p", "-t", &child.id, "#{pane_output_generation}"]).output().unwrap().stdout.trim_ascii() != b"";
+    view.update(cx, |s, cx| s.sync_inbox(cx));
+    until(cx, &view, |i| matches!(i.asked.get(&child.id), Some(Some(q)) if q.verified() == counts));
     show(repo, &child, "done");
 }
 

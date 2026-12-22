@@ -169,7 +169,7 @@ impl Palette {
             scroll: ScrollHandle::new(),
             back,
         };
-        palette.filter(false);
+        palette.filter(None);
         palette
     }
 
@@ -186,12 +186,11 @@ impl Palette {
     }
 
     /// The rows that fit what is typed, each group capped, those whose title says it first. Files and notes wait for two letters, as in the TUI.
-    /// With `keep` the pick stays on its row while it still fits, else it is the best match.
-    fn filter(&mut self, keep: bool) {
+    /// The pick stays on what `picked` opens while that still fits, else it is the best match.
+    fn filter(&mut self, picked: Option<Go>) {
         let q = self.query.buf.text.trim().to_lowercase();
         let words: Vec<&str> = q.split_whitespace().collect();
         let wide = q.chars().count() >= 2;
-        let picked = self.shown.get(self.picked).filter(|_| keep).map(|&i| self.get(i).go.clone());
         let (total, mut shown) = (self.rows.len() + self.found.len(), vec![]);
         let mut i = 0;
         while i < total {
@@ -218,9 +217,15 @@ impl Palette {
         }
     }
 
+    /// Read before `rows` or `found` are replaced: `shown` counts in the old ones.
+    fn picked_go(&self) -> Option<Go> {
+        self.shown.get(self.picked).map(|&i| self.get(i).go.clone())
+    }
+
     fn set_found(&mut self, found: Arc<Vec<Row>>, cx: &mut Context<Self>) {
+        let picked = self.picked_go();
         (self.found, self.reading) = (found, false);
-        self.filter(true);
+        self.filter(picked);
         cx.notify();
     }
 
@@ -399,7 +404,8 @@ impl Field for Palette {
             *text = text.replace(['\n', '\r', '\t'], " ");
         }
         window.notify_text_input_changed(&self.focus);
-        self.filter(self.moved);
+        let picked = self.picked_go().filter(|_| self.moved);
+        self.filter(picked);
         cx.notify();
     }
 }
@@ -718,8 +724,9 @@ impl Shell {
         let Some(palette) = self.palette.clone() else { return };
         let rows = self.palette_rows(cx);
         palette.update(cx, |p, cx| {
+            let picked = p.picked_go();
             p.rows = rows;
-            p.filter(true);
+            p.filter(picked);
             cx.notify();
         });
     }

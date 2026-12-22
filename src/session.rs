@@ -216,9 +216,12 @@ impl InboxPreview {
         win.working = d.working;
         let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, thread: mux::in_conversation(&win.pane, &win.agent), ..Default::default() };
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
-            if a.tabs.is_empty() && a.ticked.is_empty() && !asks::unread(&win.agent, &a) {
+            // answered later, by an id: without one that a second question in the same words would not share, its choices stay
+            // here and it is answered in its terminal
+            if a.tabs.is_empty() && a.ticked.is_empty() && !asks::unread(&win.agent, &a)
+                && let Some(prompt) = asks::pane_prompt(&win.pane, &win.agent, &a) {
                 if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
-                    preview.prompt = a.prompt.as_ref().map(|p| asks::exact_id(p, &a));
+                    preview.prompt = Some(asks::exact_id(&prompt, &a));
                     preview.write_in = asks::own_key(&a, &win.agent).and_then(|k| k.parse().ok());
                 }
                 preview.options = a.options;
@@ -563,11 +566,18 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
 
 // Codex does not fire its Stop hook for an aborted turn. Read only the
 // status above the last prompt, never an interruption in older scrollback.
+// A numbered choice under the mark ("› 1. Yes") is no prompt, unless it is a message in its box that begins so.
+// ponytail: a question mallee doesn't know whose choices have no numbers ("› Go ahead") still reads as a prompt; none is known
 pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
+    let choice = |line: &str| {
+        let said = line.trim_start_matches('›').trim_start();
+        let rest = said.trim_start_matches(|c: char| c.is_ascii_digit());
+        rest.len() < said.len() && rest.starts_with(['.', ')'])
+    };
     let mut prompt = false;
     for line in screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(14) {
         if line.starts_with('›') {
-            if prompt { break; }
+            if prompt || (choice(line) && mallee_driver::asks::beside_box("codex", screen).is_some()) { break; }
             prompt = true;
         } else if line.starts_with("■ Conversation interrupted") && prompt {
             return (false, true);
@@ -1810,6 +1820,7 @@ impl Session {
             return Err(CHECK.into());
         }
         let read = || tmux::screen(&target.pane, &self.agent);
+        if let Some(request) = permission.as_ref().filter(|_| ready(&read())) { thread::sleep(mux::undrawn(request)); }
         let screen = settled(read, |screen| ready(screen) && tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok());
         if !ready(&screen) { return Err(CHECK.into()); }
         tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
@@ -3796,6 +3807,17 @@ mod tests {
         assert_eq!(codex_status(&format!("{banner}• New reply\n›")), (false, false));
         assert_eq!(codex_status(&format!("{banner}• Working (7m 11s • esc to interrupt)\n───\n›")), (true, false));
         assert_eq!(codex_status("› ■ Conversation interrupted\n›"), (false, false));
+        // a question mallee doesn't know, one choice of it left on the screen: nobody's prompt, whatever stands above
+        let above = "■ Conversation interrupted - tell the model what to do differently.\n";
+        assert_eq!(codex_status(&format!("{above}\n  Something new?\n\n› 1. Go ahead\n")), (false, false));
+        assert_eq!(codex_status(&format!("{above}› go on\n• Ran ls\n\n  Something new?\n\n› 1. Go ahead\n")), (false, false));
+        // a message that begins so: in its box as it is sent, and as the last one before the interruption
+        let rule = "─".repeat(120);
+        let boxed = |words: &str| format!("{rule}\n› {words}\n{rule}\n  GPT-6.3-Astra · ~/src/shop\n");
+        for screen in [format!("{above}{}", boxed("1. Fix the id")), format!("› 1. Fix the id\n{above}{}", boxed(""))] {
+            assert_eq!(codex_status(&screen), (false, true), "{screen}");
+            assert!(stopped_short("codex", &screen), "{screen}");
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "codex".into(), Arc::default(), tx, rx);
         s.take(Msg::Pane(0, "busy".into(), String::new()));
