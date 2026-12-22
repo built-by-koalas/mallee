@@ -1083,8 +1083,10 @@ fn a_sub_whose_connection_drops_goes_on_with_the_next_message() {
     assert!(!mux::alive(&pane));
     fs::remove_file(l.away()).unwrap();
     l.cx.simulate_keystrokes("enter");
+    // A refusal is gone from the page by the time the wait is over.
+    let after = l.says();
     // The sidebar is read while it starts.
-    l.until("the words", |l| {
+    l.until(&format!("the words (after enter: {after})"), |l| {
         l.read();
         l.told_on_box().len() == 2
     });
