@@ -585,7 +585,7 @@ mod tests {
             assert!(app.session.note == crate::CARD_MOVED && app.sub_answer.get("%docs").is_none_or(|(of, _)| *of != question("two").key()));
             // enter after it is the card's, and sends nothing
             app.input.set("my draft");
-            app.key(KeyCode::Enter.into());
+            app.key(ratatui::crossterm::event::KeyCode::Enter.into());
             assert!(app.input.text == "my draft" && app.session.pending.is_none() && app.sending_choice.is_empty(), "{}", app.session.note);
             app.input.clear();
             app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
