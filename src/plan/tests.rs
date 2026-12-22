@@ -264,3 +264,13 @@ fn a_plans_steps_are_its_numbered_headings_or_items_or_bullets() {
     assert_eq!(shown("# Only words\n\nNo list."), []);
     assert_eq!(quote_line("## 2. `Api`"), "2. `Api`");
 }
+
+#[test]
+fn a_comment_given_at_the_agents_own_approval_reads_as_the_others_do() {
+    let a = Asks { text: "Would you like to proceed?".into(), options: ["Yes, manually approve edits", "Tell Claude what to change"].map(String::from).to_vec(), ..Default::default() };
+    let line = "Say \"hi\": twice";
+    let Some(Through::Prompt(asks::Reply::Words(sent))) = prompt("claude", &a, &Reply::Comment { line: line.into(), words: "Why?\nOnce will do.".into() }) else { panic!() };
+    assert_eq!(said(&sent), Some(Said::Comment { line: line.into(), words: "Why?\nOnce will do." }));
+    assert_eq!(shown(&sent), format!("On the plan, “{line}”:\nWhy?\nOnce will do."));
+    for own in ["On the line 4: why?", "On the line \"x\" why?", "On the line \"x\": "] { assert_eq!(said(own), None, "{own}"); }
+}
