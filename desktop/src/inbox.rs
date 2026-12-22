@@ -147,7 +147,7 @@ impl Inbox {
                 let mut q = sub::observe(p).1;
                 // The list can be 10 s old: one that another in the same words can't be told from is answered in its thread.
                 if let Some(q) = q.as_mut().filter(|q| q.request.is_none()) {
-                    q.asks.prompt = q.asks.prompt.take().filter(|_| pane_prompt(&p.id, &p.agent, &q.asks).is_some());
+                    q.asks.prompt = pane_prompt(&p.id, &p.agent, &q.asks);
                 }
                 (p.id.clone(), q)
             }).collect::<Vec<_>>()

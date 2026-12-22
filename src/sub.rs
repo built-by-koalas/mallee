@@ -1223,7 +1223,7 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
             // it may have been answered since, and ask another: only the one that was read is answered
             let [flag, seen, words @ ..] = words else { return Err(refused("Say which question you answer.")) };
             if flag != "--ask" { return Err(refused("Say which question you answer.")); }
-            if *seen != now { return Err(refused("The question changed.")); }
+            if *seen != now { return Err(refused("The question changed. If you read this again and again, answer it in its own terminal.")); }
             asks::Reply::cli(&words.join(" "), &a)?
         }
     };
