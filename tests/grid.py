@@ -160,7 +160,14 @@ class Shot:
         for y in range(top + 5, end - 3):    # the setting in hand has its mark two columns before the names
             at = self.first(y, l + 1, r)
             self.want(at == l + 4 or at == l + 2 and self.grid[y][at] == "›", "a setting's name not at its column", y)
-        self.want(not self.words(end - 3, l + 1, r).strip(), "no blank row over its keys", end - 3)
+        # on a wide screen two boxes stand beside the settings, one under the other, and close right over the keys
+        beside = [(self.words(y).index(title), y) for y in range(top + 5, end) for title in ("╭ Live preview ─", "╭ Adding and moving ─") if title in self.words(y)]
+        self.want(len(beside) == (2 if self.cols >= 96 else 0), f"{len(beside)} boxes beside the settings", top + 5)
+        shut = [self.box(x, y) for x, y in beside]
+        if len(beside) == 2:
+            self.want(beside[0][0] == beside[1][0] and shut[0][0] == shut[1][0] == r - 2 and beside[1][1] == shut[0][1] + 2, "the two boxes not under each other, a row between them, two columns from the edge", beside[1][1])
+            self.want(beside[0][1] == top + 5 and shut[1][1] == end - 3, "they don't stand from the first setting to the row over the keys", end - 3)
+        self.want(not self.words(end - 3, l + 1, beside[0][0] if beside else r).strip(), "no blank row over its keys", end - 3)
         self.want("select" in self.words(end - 2, l + 2, r) and "Esc" in self.words(end - 1, l + 2, r) and self.first(end - 2, l + 1, r) == self.first(end - 1, l + 1, r) == l + 2, "its keys not on its last two rows, at its margin", end - 1)
         # what is not under it stands as ever
         left = SIDEBAR + 1 if top > 0 and self.grid[0][SIDEBAR] == "│" else 0
@@ -204,7 +211,9 @@ def check(shot: Shot) -> None:
     if name == "tab-settings": return shot.settings()
     if name.startswith("tab-rows"):
         shot.want(bool(shot.bar), "no window bar of mallee's own", 0)
-        if name == "tab-rows-multi": shot.want(0 < shot.bar.find("×") < shot.bar.find("Terminal"), "the thread's window not in front, or the terminal's not after it", 0)
+        if name == "tab-rows-multi":    # its tabs in the row under it, the thread's in hand
+            thread, shell = shot.words(0).find("Thread"), shot.words(0).find("   $ shell")
+            shot.want(0 < thread < shell and shot.grid[RULE][thread] == "━" and shot.grid[RULE][shell + 3] == "─", "the thread's tab not in hand, or the shell's not after it", 0)
     left = SIDEBAR + 1 if all(shot.grid[y][SIDEBAR] == "│" for y in range(3, shot.rows - 3)) and "Machines" in shot.words(shot.rows - 2)[:SIDEBAR] else 0
     if left: shot.sidebar(SIDEBAR)
     if name in ("sidebar-menu", "sidebar-options", "sidebar-worktree-pick", "sidebar-worktrees-options", "sidebar-focus-menu"):

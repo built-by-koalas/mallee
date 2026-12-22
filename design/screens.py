@@ -629,6 +629,7 @@ def sidebar():
     s.to("Earlier")
     s.keys("Enter")
     s.row("Earlier", "▾", cursor=True)
+    if ROWS < 30: s.to("Rotate staging keys")    # it opened on the window's last row: what is in it comes with the cursor
     s.row("Rotate staging keys")
     s.shot("sidebar-revealed")
     s.keys("Escape", "C-l")
