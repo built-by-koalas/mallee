@@ -156,6 +156,18 @@ pub(crate) fn line(e: &Value, ctx: &mut Ctx) {
     }
 }
 
+/// A reply with a plan for approval in it, as codex's Plan mode gives one (<proposed_plan> and
+/// </proposed_plan>, each on a line of its own): the reply without the tags, and the plan.
+fn proposed(said: String) -> (String, Option<Box<str>>) {
+    let lines: Vec<&str> = said.lines().collect();
+    let Some(end) = lines.iter().rposition(|l| l.trim_end() == "</proposed_plan>") else { return (said, None) };
+    let Some(start) = lines[..end].iter().rposition(|l| l.trim_end() == "<proposed_plan>") else { return (said, None) };
+    let plan = lines[start + 1..end].join("\n").trim().to_string();
+    if plan.is_empty() { return (said, None); }
+    let text = [&lines[..start], &lines[start + 1..end], &lines[end + 1..]].concat().join("\n").trim().to_string();
+    (text, Some(plan.into()))
+}
+
 fn item(p: &Value, at: String, ctx: &mut Ctx) {
     match p["type"].as_str().unwrap_or("") {
         "message" => {
@@ -165,7 +177,8 @@ fn item(p: &Value, at: String, ctx: &mut Ctx) {
             }
             match p["role"].as_str() {
                 Some("assistant") => {
-                    ctx.push(Turn { kind: "said".into(), at, text: said, ..Default::default() });
+                    let (text, plan) = proposed(said);
+                    ctx.push(Turn { kind: "said".into(), at, text, plan, ..Default::default() });
                 }
                 Some("user") if !said.starts_with('<') && !said.starts_with("# AGENTS.md instructions") => {
                     ctx.push(Turn { kind: "asked".into(), at, text: said, ..Default::default() });

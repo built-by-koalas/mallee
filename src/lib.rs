@@ -38,6 +38,7 @@ pub mod notes;
 pub mod notes_page;
 pub mod serve;
 pub mod places;
+pub mod plan;
 pub mod mux;
 pub mod offered;
 pub mod recap;
