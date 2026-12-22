@@ -1779,6 +1779,10 @@ esac
     assert both.index("Late thread") < both.index("Ready thread"), both
     t.keys("Enter")
     t.expect(READY)
+    # READY was on screen before Enter too: the thread's agent starts a moment later
+    for _ in range(100):
+        if (home / "launched").exists(): break
+        time.sleep(0.08)
     assert "saved" in (home / "launched").read_text()
     print("PASS  ready providers paint early and focus follows the same thread across late arrivals")
 
@@ -2020,7 +2024,10 @@ def create(root: Path):
     assert received.read_text().splitlines() == [task]
     print("PASS  native agent screen and back in both the host and nested tmux sessions")
 
-    t.keys("C-z", "o")
+    # ⌃Z o shows it whole, as above; beside the chat it is in ⌃K
+    t.keys("C-k", "terminal in a split")
+    t.expect("Agent terminal in a split")
+    t.keys("Enter")
     t.expect("Open in Chat")
     assert "second checkout" in t.expect("? for shortcuts")
     assert len(t.tmux("list-panes", "-t", t.target).splitlines()) == 2
