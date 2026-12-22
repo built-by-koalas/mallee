@@ -616,11 +616,7 @@ impl App {
         let session = &self.session;
         row.selected = true;
         row.unread = false;
-        row.glyph = Some(if session.state.asks.is_some() || session.state.sign_in || session.hook == "asks" {
-            sub::State::Waiting
-        } else if session.failed.is_some() || session.disconnected() || session.hook == "failed" {
-            sub::State::Failed
-        } else if session.working() { sub::State::Working } else { sub::State::Done });
+        row.glyph = Some(self.thread_state().unwrap_or(sub::State::Done));
         if pane.is_none_or(|p| p.parent.is_empty()) && let Some(title) = view::conversation_title(self) {
             row.label = title.into();
         }

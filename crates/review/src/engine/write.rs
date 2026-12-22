@@ -266,9 +266,6 @@ impl Review {
     /// finding anchored on the code as the fix leaves it.
     pub fn address(&mut self, repo: &Repo, id: &str, author: &Author, note: &str) -> Result<Thread> {
         let t = self.thread_mut(id)?.clone();
-        if t.state == "detached" {
-            return Err(refuse(format!("{id} lost the code it was written about; restore its anchor first"), ""));
-        }
         if note.is_empty() {
             return Err(refuse(format!("say what you changed: `mallee review address {id} -m \"…\"`"), ""));
         }
@@ -304,17 +301,17 @@ impl Review {
         let t = self.thread_mut(id)?;
         match verb {
             "resolve" if author.agent => return Err(refuse("an agent claims a fix with `address`; a person confirms it with `resolve`", "")),
-            "resolve" => t.state = "resolved".into(),
+            "resolve" => t.stand("resolved"),
             "reopen" => {
                 if !note.is_empty() {
                     t.posts.push(post(author, note));
                 }
-                t.state = "open".into();
+                t.stand("open");
             }
             "wontfix" if note.is_empty() => return Err(refuse("a decision not to fix needs a reason: `-m \"…\"`", "")),
             "wontfix" => {
                 t.posts.push(post(author, note));
-                t.state = "wontfix".into();
+                t.stand("wontfix");
             }
             _ => return Err(refuse(format!("no such verb `{verb}`"), "")),
         }

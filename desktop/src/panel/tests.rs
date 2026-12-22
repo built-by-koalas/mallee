@@ -8,7 +8,7 @@ use mallee::{
     review::{Add, Open, Reviews},
 };
 use std::{collections::HashSet, fs, process::Command};
-use crate::review::tests::{fixture, heading, open};
+use crate::review::tests::{fixture, heading, open, outdate};
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
@@ -117,6 +117,25 @@ fn open_filter_browse_and_switch_checkout() {
     cx.simulate_keystrokes("secondary-alt-b");
     assert!(cx.debug_bounds("checkout-panel").is_none());
     fs::remove_dir_all(top).unwrap();
+}
+
+#[test]
+fn a_finding_whose_line_changed_counts_as_it_stands() {
+    let f = fixture("panel-outdated");
+    let id = outdate(&f);
+    let path = f.repo.to_str().unwrap();
+    let tree = alone::checkout_status(path, path).unwrap();
+    let listed = || {
+        let read = model::read(&tree, Section::Review, &HashSet::new(), false).unwrap();
+        let finding = read.entries.into_iter().find_map(|e| match e {
+            Entry::Finding { state, outdated, .. } => Some((state, outdated)),
+            _ => None,
+        });
+        (read.open, finding.unwrap())
+    };
+    assert_eq!(listed(), (1, ("open".into(), true)));
+    Reviews::at(&f.repo).on(&f.slug).resolve(&id).unwrap();
+    assert_eq!(listed(), (0, ("resolved".into(), true)));
 }
 
 #[test]

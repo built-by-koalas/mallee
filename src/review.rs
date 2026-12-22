@@ -25,7 +25,10 @@ pub struct Finding {
     pub id: String,
     pub file: String,
     pub line: u64,
+    /// open, addressed, resolved or wontfix: how it stands, its line there or not
     pub state: String,
+    /// its line has changed since, and reads so no more: what it was
+    pub outdated: Option<String>,
     pub kind: String,
     pub first: String,
     /// who said it first
@@ -53,7 +56,8 @@ impl From<&mallee_review::Thread> for Finding {
             id: t.id.clone(),
             file: t.file.clone(),
             line: t.line,
-            state: t.state.clone(),
+            state: t.standing.clone(),
+            outdated: (t.state == "detached").then(|| t.anchor_text.clone()),
             kind: t.kind.clone(),
             first: t.first.clone(),
             by: t.posts.first().map(|p| p.author.clone()).unwrap_or_default(),
@@ -284,6 +288,8 @@ enum Land {
     End,
     /// a line of the file, on its old side (true) or its new
     Line(u64, bool),
+    /// the opened finding, where its line was
+    Opened,
 }
 
 /// What the words being written become.
@@ -1382,7 +1388,7 @@ impl Review {
                     match r {
                         Ok(rows) => {
                             if self.files.get(self.file).is_some_and(|f| f.path == path) {
-                                self.rows = rows.clone();
+                                self.rows = self.with_outdated(&path, rows.clone());
                                 self.landing();
                                 self.at = self.at.min(self.items().len().saturating_sub(1));
                             }
@@ -1494,7 +1500,7 @@ impl Review {
             self.anchor = None;
             self.shown_path = path.clone();
         }
-        self.rows = self.cache.get(&path).map(|c| c.0.clone()).unwrap_or_default();
+        self.rows = self.with_outdated(&path, self.cache.get(&path).map(|c| c.0.clone()).unwrap_or_default());
         self.landing();
         self.fetch(&path);
         for k in [1, -1, 2, -2] {
@@ -1503,6 +1509,17 @@ impl Review {
             }
         }
         self.at = self.at.min(self.items().len().saturating_sub(1));
+    }
+
+    /// A file's rows with the findings whose line is gone put where it was: the review names none of them on a
+    /// row. One settled before that is left out, unless it is the one opened.
+    fn with_outdated(&self, path: &str, mut rows: Vec<Row>) -> Vec<Row> {
+        for f in self.findings.iter().filter(|f| f.outdated.is_some() && f.file == path) {
+            if !matches!(f.state.as_str(), "open" | "addressed") && self.opened.as_ref() != Some(&f.id) { continue; }
+            let at = rows.iter().rposition(|r| r.new.is_some_and(|n| n <= f.line)).unwrap_or(0);
+            if let Some(row) = rows.get_mut(at) { row.threads.push(f.id.clone()); }
+        }
+        rows
     }
 
     /// A file reached by n or N: its first (or last) finding in hand, once there are rows to find it in.
@@ -1527,6 +1544,10 @@ impl Review {
             return;
         }
         let items = self.items();
+        if land == Land::Opened {
+            self.at = items.iter().position(|i| matches!(i, Item::Finding(id) if self.opened.as_ref() == Some(id))).unwrap_or(0);
+            return;
+        }
         if land == Land::End {
             self.at = items.len().saturating_sub(1);
             return;
@@ -1768,15 +1789,14 @@ impl Review {
             Err(_) => Some(which.to_string()),
         };
         let Some(f) = id.and_then(|id| self.finding(&id)) else { return Err(format!("no finding {which} in this review")) };
-        if f.state == "detached" { return Err(format!("{} is outdated · its original line is gone or ambiguous", f.id)); }
-        let (id, file, line) = (f.id.clone(), f.file.clone(), f.line);
+        let (id, file, land) = (f.id.clone(), f.file.clone(), if f.outdated.is_some() { Land::Opened } else { Land::Line(f.line, false) });
         let Some(i) = self.files.iter().position(|f| f.path == file) else { return Err(format!("{file} is not in this review")) };
         self.file = i;
         self.at = 0;
         self.chips = false;
-        self.land = Some(Land::Line(line, false));
-        self.open_file();
+        self.land = Some(land);
         self.opened = Some(id);
+        self.open_file();
         self.side = Side::Diff;
         Ok(())
     }
@@ -2307,7 +2327,8 @@ impl Review {
             // the panel at the right: the files, or every issue to go straight to one
             (_, _, KeyCode::Char('I')) if !self.browse => {
                 self.issues = !self.issues;
-                self.side = Side::Files;
+                // with no room beside the diff the list takes its place, and gives it back
+                self.side = if self.issues || self.tree_shown.get() { Side::Files } else { Side::Diff };
                 self.issue_at = self.issue_at.min(self.findings.len().saturating_sub(1));
             }
             (Side::Files, _, KeyCode::Char('j') | KeyCode::Down) if self.issues => self.issue_at = (self.issue_at + 1).min(self.findings.len().saturating_sub(1)),
@@ -2841,7 +2862,8 @@ fn finding_line(f: &Finding, w: usize) -> Line<'static> {
     if f.state != "open" {
         tail.push_str(&format!("  ✓ {}", f.state));
     }
-    let room = w.saturating_sub(9 + kind.chars().count() + tail.chars().count());
+    let gone = if f.outdated.is_some() { "  outdated" } else { "" };
+    let room = w.saturating_sub(9 + kind.chars().count() + tail.chars().count() + gone.len());
     // its writer's sign in the gutter (you, yourself alone, an agent, GitHub), bright when it waits for you
     let who = if f.to.as_str() == "me" { "me" } else { f.sender.as_str() };
     let st = Style::new().fg(who_colour(who));
@@ -2851,6 +2873,7 @@ fn finding_line(f: &Finding, w: usize) -> Line<'static> {
         Span::styled(format!("{kind}  "), Style::new().fg(c)),
         Span::styled(cut(&f.first.replace('\n', " "), room), dim()),
         Span::styled(tail, Style::new().fg(if f.state == "open" { Color::DarkGray } else { Color::Green })),
+        Span::styled(gone, Style::new().fg(Color::Yellow)),
     ])
 }
 
@@ -2999,7 +3022,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 let on: Vec<&String> = r.threads_at(*i, &pairs).collect();
                 let bubble = on.first().and_then(|t| r.finding(t)).filter(|_| r.chips).map(|f| {
                     let more = if on.len() > 1 { format!(" +{}", on.len() - 1) } else { String::new() };
-                    (format!("◉ {}{more}", cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
+                    (format!("◉ {}{}{more}", if f.outdated.is_some() { "outdated · " } else { "" }, cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
                 });
                 let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| b.0.chars().count() + 2));
                 let (mut line, bg) = if r.split { (split_line(&r.rows, *i, &pairs, dw, room, &lang_of(&r.shown_path)), None) } else { code_line(row, room, &lang_of(&r.shown_path), wash) };
@@ -3019,7 +3042,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 let c = kind_colour(&f.kind);
                 let tw_ = dw.saturating_sub(10);
                 let sev = if f.severity.is_empty() { String::new() } else { format!(" · {}", f.severity) };
-                let kind = if f.state == "detached" { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
+                let kind = if f.outdated.is_some() { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
                 let mut head = vec![bar(c)];
                 head.extend(from_to(f));
                 head.extend([Span::raw("   "), Span::styled(kind.to_string(), Style::new().fg(c).bold())]);
@@ -3027,6 +3050,9 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 let used: usize = head.iter().map(Span::width).sum();
                 head.push(Span::styled(crate::view::parts(&more, dw.saturating_sub(used)).to_owned(), dim()));
                 push(&mut drawn, Some(k), true, Line::from(head), Some(SHADE));
+                if let Some(was) = f.outdated.as_ref().filter(|was| !was.is_empty()) {
+                    push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled(cut(&format!("its line was  {}", was.trim()), tw_), dim())]), Some(SHADE));
+                }
                 let mut said = vec![(f.by.clone(), f.first.clone())];
                 said.extend(f.replies.iter().cloned());
                 for (who, words) in said {
@@ -3130,6 +3156,8 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             break;
         }
         let Some((rows, _)) = r.cache.get(&f.path) else { break };
+        let placed;
+        let rows = if r.findings.iter().any(|g| g.outdated.is_some() && g.file == f.path) { placed = r.with_outdated(&f.path, rows.clone()); &placed } else { rows };
         drawn.push(Drawn { item: None, lead: false, line: Line::raw(""), bg: None });
         previews.insert(drawn.len(), Hit::Preview(file, Item::Row(0)));
         drawn.push(Drawn { item: None, lead: false, line: file_head(f), bg: Some(SHADE) });
@@ -3211,11 +3239,15 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             }
         }
     }
-    // the files, at the right
-    if tw > 0 {
-        let tx = reviews + 1;
-        for y in 0..h {
-            put(frame, reviews, y, 1, Line::styled("│", dim()));
+    // the files, at the right; with no room for them there, the issues in place of the diff while they have the keys
+    let alone = tw == 0 && r.issues && r.side == Side::Files && !picture;
+    if tw > 0 || alone {
+        let (tx, tw, h) = if alone { (0, w, h - 1) } else { (reviews + 1, tw, h) };
+        if alone {
+            frame.render_widget(ratatui::widgets::Clear, area);
+            hits.clear();
+        } else {
+            for y in 0..h { put(frame, reviews, y, 1, Line::styled("│", dim())); }
         }
         // its head: what it lists, the other a key away (I)
         let head = if r.browse {
@@ -3262,7 +3294,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 }
                 let c = kind_colour(&f.kind);
                 let open = f.state == "open";
-                let kind = if f.state == "detached" { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
+                let kind = if f.outdated.is_some() { "outdated" } else if f.kind.is_empty() { "note" } else { f.kind.as_str() };
                 let name = f.file.rsplit('/').next().unwrap_or(&f.file);
                 // waiting for you: who from; going out: who for (posted or not, for GitHub); else the type's dot
                 let who = match f.tray_at() {
@@ -3270,7 +3302,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     1 => f.to.as_str(),
                     _ => "",
                 };
-                let lead = if f.state == "detached" { Span::styled("? ", dim()) }
+                let lead = if f.outdated.is_some() { Span::styled("? ", dim()) }
                     else if who.is_empty() { Span::styled(if open { "● " } else { "✓ " }, Style::new().fg(if open { c } else { Color::Green })) } else { Span::styled(format!("{}{} {who}  ", if f.tray_at() == 1 { "→ " } else { "" }, sign(who)), Style::new().fg(who_colour(who))) };
                 let lw = lead.width();
                 let mut spans = vec![lead, Span::styled(kind.to_string(), if open { Style::new().fg(c) } else { dim() })];
@@ -3525,8 +3557,53 @@ mod tests {
         assert!(r.note.contains("File changed") && r.writing.is_none());
         r.key(KeyCode::Char('c').into());
         assert_eq!(r.writing.as_deref(), Some("Check normalization"));
-        r.findings.push(Finding { id: "t2".into(), file: "a.rs".into(), state: "detached".into(), ..Default::default() });
-        assert!(r.show_finding("t2").unwrap_err().contains("outdated"));
+    }
+
+    #[test]
+    fn a_finding_whose_line_is_gone_stays_open_where_it_was() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        let thread = |id: &str, standing: &str, line| mallee_review::Thread { id: id.into(), file: "a.rs".into(), line, state: "detached".into(), standing: standing.into(),
+            first: format!("words of {id}"), anchor_text: "  corn();".into(), kind: "issue".into(), ..Default::default() };
+        r.findings = [thread("t1", "open", 2), thread("t2", "resolved", 1), thread("t3", "open", 90)].iter().map(Finding::from).collect();
+        r.files = vec![File { path: "a.rs".into(), threads: 2, ..Default::default() }];
+        r.home = false;
+        r.chips = false;
+        r.side = Side::Diff;
+        let row = |n, text: &str| Row { new: Some(n), kind: "add".into(), text: text.into(), ..Default::default() };
+        r.done_tx.send(Done::File("w".into(), "a.rs".into(), Ok(vec![row(1, "one"), row(2, "maize"), row(3, "three")]))).unwrap();
+        r.poll();
+        // under the row its line had, or the last where the file is shorter now; one settled before is not back
+        assert_eq!(r.items(), [Item::Row(0), Item::Row(1), Item::Finding("t1".into()), Item::Row(2), Item::Finding("t3".into())]);
+        assert_eq!(r.open_count(), 2);
+        r.next_finding(true);
+        assert_eq!(r.at, 2);
+        r.show_finding("t3").unwrap();
+        assert_eq!(r.finding_here().as_deref(), Some("t3"));
+        let shown = |r: &Review, w| {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, 24)).unwrap();
+            t.draw(|f| draw(r, f, f.area(), true)).unwrap();
+            t.backend().to_string()
+        };
+        let screen = shown(&r, 80);
+        assert!(screen.contains("2 open") && screen.contains("words of t1  ") && screen.contains("outdated") && screen.contains("its line was  corn();"), "{screen}");
+        r.show_finding("t2").unwrap();
+        assert_eq!(r.finding_here().as_deref(), Some("t2"), "one settled opens from the list");
+        // the list, with room beside the diff or none
+        for w in [80, 120] {
+            shown(&r, w);
+            r.key(KeyCode::Char('I').into());
+            let screen = shown(&r, w);
+            assert!(["going out  2", "done  1", "words of t1", "words of t3"].iter().all(|s| screen.contains(s)), "{screen}");
+            assert_eq!(screen.contains("maize"), w == 120, "{screen}");
+            r.issue_at = 0;
+            r.key(KeyCode::Enter.into());
+            assert_eq!((r.side, r.finding_here().as_deref()), (Side::Diff, Some("t1")));
+            assert!(shown(&r, w).contains("maize"));
+            if w == 80 {
+                r.key(KeyCode::Char('I').into());
+                assert!(r.side == Side::Diff && !r.issues, "the list put away gives the diff its keys");
+            }
+        }
     }
 
     #[test]
