@@ -537,6 +537,10 @@ mod tests {
             app.open_row(&mark);
             assert!(app.sending_choice.is_empty() && app.session.note == crate::CLICK_FIRST, "{}", app.session.note);
             app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
+            // its Send not drawn anew yet, still that of the yes
+            app.session.note.clear();
+            app.open_row(&mark);
+            assert!(app.sending_choice.is_empty() && app.session.note == crate::CLICK_FIRST, "{}", app.session.note);
             // nor does a choice in another sub's card take this one's back
             app.open_row("pick|%tests|5|1");
             let (rows, keys) = draw(&app);
@@ -573,6 +577,31 @@ mod tests {
             let hit = row(&app, "pick|");
             crate::plan_comments::click(&mut app, hit);
             assert_eq!(app.sub_answer.get("%docs"), Some(&(question("two").key(), 2)));
+        });
+    }
+
+    #[test]
+    fn a_subs_question_stands_still_while_the_agent_writes_its_reply() {
+        crate::plan_comments::alone("subs::tests::a_subs_question_stands_still_while_the_agent_writes_its_reply", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = sub::Question { asks: crate::plan_comments::runs("npm test"), request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            app.sidebar.panes = vec![pane];
+            app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
+            app.session.state.working = true;
+            let no = crate::Hit::Row(view::row_id(&format!("pick|%docs|{}|2", question.key())));
+            let mut at = |lines: usize| {
+                app.session.state.live.writing = (0..lines).map(|n| format!("- line {n}\n")).collect();
+                (app.cols, app.reading) = (80, 74);
+                app.layout_thread();
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 40)).unwrap();
+                t.draw(|f| view::draw(&mut app, f)).unwrap();
+                assert!(t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>().contains(&format!("line {}", lines - 1)));
+                app.hits.borrow().iter().find(|(_, h)| *h == no).map(|(r, _)| r.y)
+            };
+            let first = at(60);
+            assert!(first.is_some() && at(61) == first && at(120) == first, "{first:?}");
         });
     }
 
