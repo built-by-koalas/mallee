@@ -5010,6 +5010,7 @@ impl App {
                 "Links and bookmarked files" => self.thread_links(),
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
+                "Stop the turn, the agent or the thread" => self.open_stop(),
                 "Places on every machine" => self.open_places(),
                 "The agent's own screen" => self.own_screen(),
                 SPLIT_TERMINAL => self.tool(Hit::Terminal),

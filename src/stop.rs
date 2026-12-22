@@ -233,6 +233,15 @@ mod tests {
     }
 
     #[test]
+    fn its_row_in_the_palette_does_what_its_key_does() {
+        crate::plan_comments::alone("stop::tests::its_row_in_the_palette_does_what_its_key_does", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.go(crate::Go::Do("Stop the turn, the agent or the thread", "ctrl-x"));
+            assert_eq!(app.session.note, "No agent is running here");
+        });
+    }
+
+    #[test]
     fn an_answer_half_written_is_kept_with_the_thread_that_is_left() {
         crate::plan_comments::alone("stop::tests::an_answer_half_written_is_kept_with_the_thread_that_is_left", || {
             let words = |text: &str| { let mut c = crate::compose::Composer::default(); c.set(text); Some(c) };
