@@ -205,8 +205,8 @@ fn nested(app: &App, s: &Sub, depth: usize, width: usize, page: &mut Page<'_>) {
 /// The bar at the left of a sub's question.
 fn bar() -> Span<'static> { Span::styled("▌ ", Style::new().fg(Color::Yellow).bg(ASKS)) }
 
-/// Whether the line is one of a sub's question.
-pub fn asked(line: &Line) -> bool { line.spans.first().is_some_and(|s| *s == bar()) }
+/// Whether a line of the thread, its gutter before it, is one of a sub's question.
+pub fn asked(line: &Line) -> bool { line.spans.get(1).is_some_and(|s| *s == bar()) }
 
 fn framed(line: Line<'static>, inner: usize) -> Line<'static> {
     let mut spans = vec![bar()];
@@ -220,10 +220,12 @@ fn button(label: &str, inner: usize) -> Line<'static> {
 
 fn opens_label(name: &str) -> String { format!(" Open {name} to answer ") }
 
-/// A Send button's line as one that opens the sub's thread.
+/// A Send button's line of the thread, its gutter before it, as one that opens the sub's thread.
 pub fn opens(line: &Line, name: &str) -> Line<'static> {
-    let inner = line.width().saturating_sub(4);
-    framed(button(&opens_label(name), inner), inner)
+    let inner = line.width().saturating_sub(view::GUTTER + 4);
+    let mut opens = framed(button(&opens_label(name), inner), inner);
+    opens.spans.insert(0, line.spans.first().cloned().unwrap_or_default());
+    opens
 }
 
 /// A sub's question where the sub is: whose it is, its choices, and where the answer goes.
@@ -569,6 +571,10 @@ mod tests {
                 let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
                 t.draw(|f| view::draw(&mut app, f)).unwrap();
                 let rows: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+                if let Some((i, _)) = app.folds.iter().find(|(_, k)| k.starts_with("send|")) {
+                    let (send, opens) = (&app.shown[*i], super::opens(&app.shown[*i], "docs"));
+                    assert!(super::asked(send) && super::asked(&opens) && opens.width() == send.width(), "{send:?} {opens:?}");
+                }
                 // its own line may go into it too: the button is the last
                 let key = app.folds.iter().map(|(_, k)| k).rfind(|k| k.starts_with("send|") || k.starts_with("tab|%docs")).map(|k| app.drawn_key(k)).unwrap_or_default();
                 (rows, key.split('|').next().unwrap_or_default().to_owned())
