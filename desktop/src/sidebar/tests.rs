@@ -127,15 +127,15 @@ fn every_root_has_one_home_and_a_hidden_one_returns_when_it_replies_or_asks() {
     assert_eq!(sections, [("Phone", vec!["g-phone".to_owned()]), ("Release 0.3", vec!["g-release".into(), "g-release-2".into()])]);
     assert_eq!(ids(&g.today), ["g-today"]);
     assert_eq!(ids(&g.yesterday), ["g-yesterday"]);
-    // For good or until it replies, both under Hidden.
-    assert!(g.earlier.is_empty());
-    assert_eq!(ids(&g.hidden), ["g-archived", "g-hidden"]);
+    // For good lives under Earlier, not Hidden.
+    assert_eq!(ids(&g.earlier), ["g-archived"]);
+    assert_eq!(ids(&g.hidden), ["g-hidden"]);
     // A reply brings it back to its day; so does a question.
     threads[7].head.conv.active = 51;
     assert_eq!(ids(&marks.groups(listed(&threads)).today), ["g-today", "g-hidden"]);
     threads[7].head.conv.active = 50;
     threads[7].state = State::Waiting;
-    assert_eq!(ids(&marks.groups(listed(&threads)).hidden), ["g-archived"]);
+    assert!(marks.groups(listed(&threads)).hidden.is_empty());
 }
 
 #[test]
@@ -496,7 +496,7 @@ fn a_hidden_or_archived_thread_can_be_unhidden_and_pinning_brings_it_back() {
     assert!(cx.debug_bounds("menu-Hide").is_none());
     click(cx, "menu-Unhide");
     assert!(kept::ids("archived").is_empty());
-    assert!(cx.debug_bounds("label-Today").is_some());
+    assert!(cx.debug_bounds("Earlier").is_none() && cx.debug_bounds("label-Today").is_some());
     right_click(cx, "Ship the notes");
     click(cx, "menu-Pin");
     assert!(kept::values("hidden").is_empty());

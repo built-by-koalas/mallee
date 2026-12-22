@@ -93,12 +93,14 @@ impl Marks {
         }
     }
 
-    /// Each root in its one home: Pinned, a section, its day, Earlier or Hidden, for good or until it replies.
+    /// Each root in its one home: Pinned, a section, its day, Earlier (archived ones too) or Hidden.
     pub fn groups<'a>(&self, roots: Vec<Listed<'a>>) -> Groups<'a> {
         let mut g = Groups::default();
         for l in roots {
             let t = l.thread;
-            if self.put_away(t) {
+            if Self::has(&self.archived, t) {
+                g.earlier.push(l);
+            } else if self.hidden(t) {
                 g.hidden.push(l);
             } else if self.pinned(t) {
                 g.pinned.push(l);
@@ -445,7 +447,7 @@ impl Shell {
                     .debug_selector(|| format!("muted-{title}")),
             )
         })
-        .when(look.hidden && !Marks::has(&self.marks.archived, thread), |r| r.child(meta("until reply".into(), t)))
+        .when(look.hidden, |r| r.child(meta("until reply".into(), t)))
         .when(options.time && !root && !look.hidden, |r| {
             r.child(meta(ago(thread.head.conv.active, mallee::session::now()), t))
         })
