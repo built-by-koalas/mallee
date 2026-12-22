@@ -1,6 +1,5 @@
 //! Drawing of the question card in the thread, pure: no keys, no clicks, no sending.
 //! `rows()` lays out the card inside `width` columns and returns each line with its click spans.
-#![allow(dead_code)] // wired in after review
 
 use std::ops::Range;
 
@@ -229,16 +228,20 @@ fn padded(s: &str, target_w: usize) -> String {
     }
 }
 
+/// The bar at the left of every row.
+pub fn bar(keys: bool) -> Span<'static> {
+    if keys { Span::styled("▌ ", Style::new().fg(AMBER)) } else { Span::styled("│ ", view::branch()) }
+}
+
+/// How wide its words are at most: 88 columns, else the width less 6 (never wider than what is right of the bar).
+pub fn text_width(width: usize) -> usize {
+    width.saturating_sub(6).min(88).min(width.saturating_sub(BAR_W))
+}
+
 pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
     let mut out = Vec::new();
-    let bar = if ask.keys {
-        Span::styled("▌ ", Style::new().fg(AMBER))
-    } else {
-        Span::styled("│ ", view::branch())
-    };
-    let max_inner = width.saturating_sub(BAR_W);
-    // Text at most 88 columns, else width less 6 (never wider than width - bar).
-    let text_w = width.saturating_sub(6).min(88).min(max_inner);
+    let bar = bar(ask.keys);
+    let text_w = text_width(width);
     if width < BAR_W {
         return out;
     }

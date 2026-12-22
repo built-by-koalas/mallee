@@ -2164,7 +2164,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if compact { out.retain(|line| !line.spans.is_empty()); }
     let out = guttered(out, !compact);
     // each fold drawn in order, its key in the same order: put together here, once
-    let folds = out.iter().enumerate().filter(|(_, l)| is_fold(l)).map(|(i, _)| i).zip(keys.into_inner()).collect();
+    let folds = out.iter().enumerate().flat_map(|(i, l)| std::iter::repeat_n(i, keyed(l))).zip(keys.into_inner()).collect();
     (out, folds)
 }
 
@@ -2392,9 +2392,10 @@ pub fn row_id(key: &str) -> u64 {
 }
 
 /// A line with a key of its own: told by the span that ends it, as a reply can end in the marks themselves.
-fn is_fold(l: &Line) -> bool {
-    l.spans.last().is_some_and(|s| s.content.is_empty() && s.style == KEYED)
-}
+fn is_fold(l: &Line) -> bool { keyed(l) > 0 }
+
+/// How many keys it has: a choice with `⏎ send` at its end has two.
+fn keyed(l: &Line) -> usize { l.spans.iter().rev().take_while(|s| s.content.is_empty() && s.style == KEYED).count() }
 
 /// Text with its spaces as one: for telling whether one is part of another.
 fn words(text: &str) -> String {
@@ -2438,10 +2439,10 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
         let mut line = live(line);
         // a sub's question sends its answer, but for a no, only with its card in view from its first row: else its
         // button opens the sub's thread, where all of it is read
-        if skip == 0 && let Some(key) = app.fold_at(i).filter(|k| k.starts_with("send|")) {
+        if skip == 0 && let Some(key) = app.fold_end(i).filter(|k| k.starts_with("send|")) {
             let over = lines[..i].iter().enumerate().rev().take_while(|(_, l)| crate::subs::asked(l)).map(|(j, _)| app.height(j, w) as usize).sum::<usize>();
             match app.sends(key) {
-                Some((name, no)) if !no && over + 1 > (y - area.y) as usize => line = std::borrow::Cow::Owned(crate::subs::opens(&line, &name)),
+                Some((_, no)) if !no && over + 1 > (y - area.y) as usize => line = std::borrow::Cow::Owned(crate::subs::opens(&line)),
                 Some(_) if !covered => { app.sub_sends.borrow_mut().insert(key.into()); }
                 _ => {}
             }
@@ -2473,6 +2474,12 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
             // (a choice of several rows has one key: where its first one stands is where it is)
             if i == 0 || top == area.y || app.fold_at(i - 1) != Some(key) { app.card_drawn(key, top); }
             hit(app, area.x, top, wide, y - top, Hit::Row(row_id(key)));
+            // `⏎ send` at the end of a choice does its own thing (drawn last, it takes the click)
+            if let Some(end) = app.fold_end(i) && let Some(at) = line.spans.iter().rposition(|s| s.content.starts_with('⏎')) {
+                let left = line.spans[..at].iter().map(Span::width).sum::<usize>().min(wide as usize) as u16;
+                app.card_drawn(end, top);
+                hit(app, area.x + left, top, wide - left, 1, Hit::Row(row_id(end)));
+            }
         } else if is_fold(&line) && line.spans.iter().rev().nth(1).is_some_and(|s| s.content == FOLD) || first.is_some_and(is_step) {
             hit(app, area.x, top, wide, y - top, Hit::Fold);
         }

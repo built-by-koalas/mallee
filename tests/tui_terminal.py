@@ -74,13 +74,14 @@ class Terminal:
         self.tmux("load-buffer", "-", data=text)
         self.tmux("paste-buffer", "-p", "-t", self.target)
 
-    def click(self, label: str):
+    def click(self, label: str, just_before=lambda: None):
         screen = self.expect(label)
         for y, row in enumerate(screen.splitlines(), 1):
             if label in row:
                 x = row.index(label) + max(1, len(label) // 2)
                 self.clicked = f"\nlast click: {label!r} at column {x}, row {y} of\n{screen}"
                 data = f"\033[<0;{x};{y}M\033[<0;{x};{y}m"
+                just_before()
                 self.tmux("send-keys", "-H", "-t", self.target, *(f"{b:02x}" for b in data.encode()))
                 return
 

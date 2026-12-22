@@ -4613,7 +4613,14 @@ impl App {
 
     /// The key of the fold or action on a line of the thread (they are in the lines' order).
     fn fold_at(&self, line: usize) -> Option<&str> {
-        self.folds.binary_search_by_key(&line, |(row, _)| *row).ok().map(|i| self.folds[i].1.as_str())
+        let i = self.folds.partition_point(|(row, _)| *row < line);
+        self.folds.get(i).filter(|(row, _)| *row == line).map(|(_, key)| key.as_str())
+    }
+
+    /// The key of a line's end (`⏎ send` on a choice), where it has one of its own.
+    pub fn fold_end(&self, line: usize) -> Option<&str> {
+        let i = self.folds.partition_point(|(row, _)| *row <= line).checked_sub(2)?;
+        (self.folds[i].0 == line && self.folds[i + 1].0 == line).then(|| self.folds[i + 1].1.as_str())
     }
 
     /// The sub a Send button is for, and whether it sends a plain no.
@@ -4690,10 +4697,10 @@ impl App {
         }
         let last = choices.iter().map(|c| c.1).max().unwrap_or(1);
         let mine = self.sub_answer.get(&pane).filter(|(of, _)| *of == asked).map(|(_, n)| *n);
-        let mark = || self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(_, t)| Some(t?.question?.asks.selected)).unwrap_or(1).max(1);
         let n = match action.unwrap_or(key) {
-            KeyCode::Up => mine.unwrap_or_else(mark).saturating_sub(1).max(1),
-            KeyCode::Down => (mine.unwrap_or_else(mark) + 1).min(last),
+            // (the sub's own mark isn't shown, nor counted from: the first ↓ is the first choice, the first ↑ the last)
+            KeyCode::Up => mine.map_or(last, |n| n.saturating_sub(1).max(1)),
+            KeyCode::Down => mine.map_or(1, |n| (n + 1).min(last)),
             // another key sends here: this one is not the message box's all the same
             KeyCode::Enter if action.is_none() => return true,
             KeyCode::Enter => {
@@ -4702,16 +4709,15 @@ impl App {
                     return true;
                 };
                 if self.sending_choice.contains(&pane) { return true; }
-                if let Some(key) = self.folds.iter().map(|(_, k)| k).rfind(|k| **k == format!("tab|{pane}") || k.starts_with(&format!("send|{pane}|{asked}|"))) {
-                    // chosen in the same moment, its button is still of the choice before
-                    if key.starts_with("send|") && !key.ends_with(&format!("|{n}")) {
-                        self.session.note = "Enter again sends it.".into();
-                        return true;
-                    }
-                    let key = self.drawn_key(key);
-                    // (sent, or its thread not opened, the card keeps the keys: a second Enter isn't the draft's)
-                    self.open_row(&key);
-                }
+                // what stands at the end of the very choice made, never another's
+                let row = self.folds.iter().find(|(_, k)| *k == format!("pick|{pane}|{asked}|{n}")).map(|(row, _)| *row);
+                let Some(key) = row.and_then(|row| self.fold_end(row)).map(|k| self.drawn_key(k)) else {
+                    // chosen in the same moment, it isn't drawn yet
+                    self.session.note = "Enter again sends it.".into();
+                    return true;
+                };
+                // (sent, or its thread not opened, the card keeps the keys: a second Enter isn't the draft's)
+                self.open_row(&key);
                 return true;
             }
             KeyCode::Esc => {
