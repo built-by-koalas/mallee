@@ -103,6 +103,8 @@ impl Words {
             if let Some(w) = k.queue.iter_mut().find(|w| w.id == id) {
                 w.held = match told["code"].as_str() {
                     Some("maybe") => Some(MAY_BE_THERE.into()),
+                    // these don't pass by themselves: the person has to do something there first
+                    Some("draft" | "own_screen") => Some(told["error"].as_str().unwrap_or(MAY_BE_THERE).into()),
                     _ if super::nothing_was_sent(told) => None,
                     // (it can be half typed: the person looks)
                     _ => Some(told["error"].as_str().unwrap_or(MAY_BE_THERE).into()),
@@ -159,7 +161,9 @@ mod tests {
         let settle = |told: Value| words().settle("claude:c1", "first-one", &told).unwrap();
         settle(json!({"error": "The prompt changed after paste."}));
         assert_eq!(queue()[0]["held"], "The prompt changed after paste.");
-        settle(json!({"error": "It is gone.", "code": "gone"}));
+        settle(json!({"error": "Words stand in its box.", "code": "draft"}));
+        assert_eq!(queue()[0]["held"], "Words stand in its box.");
+        settle(json!({"error": "The agent is at work.", "code": "busy"}));
         assert!(queue()[0].get("held").is_none(), "nothing was sent: it waits as before");
         assert!(take("first-one").is_ok());
         settle(json!({"result": {"through": 4}}));
