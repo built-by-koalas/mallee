@@ -1,7 +1,7 @@
 //! What the relay screens ask of `mallee::relay::ui`. Every call may block on ssh, SQLite or the keychain, so it
 //! only ever runs in the background. Tests answer these themselves.
-use mallee::relay::ui::{self, AccountInfo, RemoteInfo, Zeroizing};
-use mallee::relay::{Prompt, client::Session};
+use mallee::relay::ui::{self, AccountInfo, AuditRow, Org, OrgAction, OwnDevice, Refreshed, RemoteInfo, Zeroizing};
+use mallee::relay::{Prompt, Roster, client::Session};
 use std::{path::PathBuf, sync::Arc};
 
 /// What a step asks the person for while the relay waits.
@@ -30,6 +30,26 @@ fn prompt(mut ask: Ask) -> impl FnMut(Prompt<'_>) -> Result<Zeroizing<String>, S
     }
 }
 
+/// A change to the account's own devices. A fingerprint is the whole one the person compared.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DeviceStep {
+    Init(String),
+    Request(String),
+    Approve(String),
+    Retire(String),
+    Replace(String),
+    Renew,
+    Backup,
+    Check,
+}
+
+/// A change the person asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Step {
+    Devices(DeviceStep),
+    Org(String, OrgAction),
+}
+
 /// Before anyone is signed in.
 pub(crate) trait Door: Send + Sync {
     /// Who is signed in. Without a relay on this machine it answers None and never touches the keychain.
@@ -50,6 +70,12 @@ pub(crate) trait Api: Send + Sync {
     fn sign_out(&self) -> Result<(), String>;
     /// Forget the session on this machine alone, when its relay cannot be reached.
     fn forget(&self) -> Result<(), String>;
+    fn devices(&self) -> Result<Vec<OwnDevice>, String>;
+    fn org(&self, org: &str) -> Result<Org, String>;
+    fn audit(&self, org: &str) -> Result<Vec<AuditRow>, String>;
+    /// Organizations and threads after one round with the relay, `skip` not read.
+    fn refresh(&self, skip: Option<&str>) -> Result<Refreshed, String>;
+    fn act(&self, step: &Step, ask: Ask) -> Result<(), String>;
 }
 
 pub(crate) struct Live {
@@ -103,5 +129,35 @@ impl Api for SignedIn {
     }
     fn forget(&self) -> Result<(), String> {
         self.session.forget_session(&self.root)
+    }
+    fn devices(&self) -> Result<Vec<OwnDevice>, String> {
+        self.session.own_devices(&self.root)
+    }
+    fn org(&self, org: &str) -> Result<Org, String> {
+        self.session.org(&self.root, org)
+    }
+    fn audit(&self, org: &str) -> Result<Vec<AuditRow>, String> {
+        self.session.org_audit(&self.root, org)
+    }
+    fn refresh(&self, skip: Option<&str>) -> Result<Refreshed, String> {
+        self.session.refresh(&self.root, skip)
+    }
+    fn act(&self, step: &Step, ask: Ask) -> Result<(), String> {
+        match step {
+            Step::Devices(step) => {
+                let step = match step {
+                    DeviceStep::Init(f) => Roster::Init(f),
+                    DeviceStep::Request(f) => Roster::Request(f),
+                    DeviceStep::Approve(f) => Roster::Approve(f),
+                    DeviceStep::Retire(f) => Roster::Retire(f),
+                    DeviceStep::Replace(f) => Roster::Replace(f),
+                    DeviceStep::Renew => Roster::Renew,
+                    DeviceStep::Backup => Roster::Backup,
+                    DeviceStep::Check => Roster::Check,
+                };
+                self.session.change_devices(&self.root, step, prompt(ask))
+            }
+            Step::Org(org, action) => self.session.change_org(&self.root, org, action.clone()),
+        }
     }
 }

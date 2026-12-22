@@ -200,6 +200,24 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     cx.simulate_keystrokes("up 1");
     assert_eq!(open(cx), Some(("%2".into(), Some(1))));
     assert!(cx.debug_bounds("inbox-answer-3").is_some(), "the write-in after codex's options");
+    // The line above leaves, with a choice staged on this one: Enter and a digit are not for the line in its
+    // place, until it is picked.
+    cx.simulate_keystrokes("up");
+    let all = inbox.read_with(cx, |i, _| i.items.clone());
+    inbox.update(cx, |i, cx| {
+        i.set_items(all[1..].to_vec(), cx);
+        i.reading = None; // these panes are not there to read
+    });
+    cx.simulate_keystrokes("2 enter");
+    assert_eq!(open(cx), Some(("%2".into(), Some(1))));
+    inbox.read_with(cx, |i, _| assert!(i.lost && i.sending.is_none() && i.note.is_none()));
+    cx.simulate_keystrokes("down 2");
+    assert_eq!(open(cx), Some(("%2".into(), Some(2))));
+    inbox.update(cx, |i, cx| {
+        i.set_items(all, cx);
+        i.reading = None; // these panes are not there to read
+    });
+    assert_eq!(inbox.read_with(cx, |i, _| i.picked), 1, "back above it");
     // A question that cannot be verified is only shown, and stays open while it is unchanged.
     click(cx, "inbox-row-3");
     tell(cx);

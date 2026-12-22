@@ -3,6 +3,7 @@ use crate::tabs::Tab;
 use crate::{
     compose::{Compose, delivery},
     icons::agent_icon,
+    settings::{Prefs, prose},
     theme::Theme,
 };
 use gpui::{
@@ -455,6 +456,11 @@ impl ThreadView {
 
     pub fn new(conv: Conversation, cx: &mut Context<Self>) -> Self {
         let list = ListState::new(1, ListAlignment::Top, px(240.));
+        cx.observe_global::<Prefs>(|v, cx| {
+            v.list.remeasure();
+            cx.notify();
+        })
+        .detach();
         list.set_follow_mode(FollowMode::Tail);
         let mono = crate::theme::mono(cx);
         let initial =
@@ -1297,9 +1303,7 @@ impl ThreadView {
             )
             .child(
                 div()
-                    .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(24.))
                     .mb(px(10.))
                     .child(rich(text, theme, self.mono)),
             )
@@ -1480,8 +1484,8 @@ impl Render for ThreadView {
             .bg(theme.bg)
             .font_family(".SystemUIFont")
             .text_color(theme.t1)
-            .text_size(px(16.))
-            .line_height(px(23.));
+            .text_size(prose(16., cx))
+            .line_height(prose(23., cx));
         if !self.loaded {
             return page.flex().justify_center().pt(px(36.)).text_color(theme.t3).child("Reading thread…");
         }
