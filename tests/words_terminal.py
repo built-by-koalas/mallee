@@ -36,7 +36,7 @@ def write(kind, content, **more):
 def draw():
     rule = "─" * (os.get_terminal_size().columns - 1)
     out = said[-8:] + ([f"✶ Whirring… ({int(time.time()) % 60}s · ↓ 86 tokens)"] if busy else [])
-    if asks: out += [rule, "Which suite should I run?", "", "❯ 1. Unit", "  2. Integration", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"]
+    if asks: out += [rule, "Which suite should I run?", "", "❯ 1. Unit", "  2. Integration", "  3. Type something.", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"]
     else: out += ["  ❯ " + s for s in steered] + [rule, "❯ " + field.replace("\n", "\r\n  "), rule, "  ⏵⏵ auto mode on (shift+tab to cycle)" + (" · esc to interrupt" if busy else "")]
     out = [""] * (os.get_terminal_size().lines - len(out) - field.count("\n")) + out
     os.write(1, ("\033[2J\033[H" + "\r\n".join(out)).encode())
@@ -81,7 +81,7 @@ while True:
         else:
             n = next((n for n in range(1, 5) if buf[:n].decode(errors="ignore")), 1); c, buf = buf[:n].decode(errors="ignore"), buf[n:]
             if asks:
-                if c in "12\r": asks = False; write("user", [dict(type="tool_result", tool_use_id="t1", content="User chose " + c)]); reply("Chosen")
+                if c in "12\r": asks = False; write("user", [dict(type="tool_result", tool_use_id="t1", content="User chose " + c)]); reply("Chosen " + c)
             elif c == "\r":
                 words, field = field.strip(), ""
                 if words: steered.append(words) if busy else begin(words)
@@ -498,6 +498,24 @@ def comment(root: Path):
     g.t.expect("and the peas")
     g.t.keys("Enter")
     g.t.expect("2 open")
+    # A reply put aside is there for its finding alone.
+    g.t.keys("p")
+    time.sleep(.3)
+    g.t.keys("-l", "as the soup needs it")
+    g.t.expect("as the soup needs it")
+    g.t.keys("Escape")
+    g.t.expect("Unsent reply on seeds.txt:")
+    time.sleep(.5)
+    g.again()
+    review()
+    g.t.expect("Unsent reply on seeds.txt:")
+    g.t.keys("Enter")
+    time.sleep(.5)
+    g.t.keys("k", "p")
+    g.t.expect("as the soup needs it")
+    g.t.keys("Enter")
+    time.sleep(1)
+    assert "Unsent" not in g.t.expect("as the soup needs it"), g.t.expect("")
     # Filed, it is offered no more.
     time.sleep(.5)
     g.again()
@@ -507,7 +525,77 @@ def comment(root: Path):
     print("PASS  a half-written review comment is offered when the review opens again, and no more once filed")
 
 
-CHECKS = [steered, esc, shell, inbox, unsent, queued, killed, ended, comment]
+def search(root: Path):
+    g = Garden(root)
+    # From a file's tab, and from a diff: the words are looked for, not taken as commands.
+    (g.repo / "seeds.txt").write_text("peas\nrunner beans\n")
+    for keys, shown in ((("C-q", "g"), "seeds.txt"), (("C-r",), "READ NEXT")):
+        g.t.keys(*keys)
+        g.t.expect(shown)
+        time.sleep(.5)
+        g.t.keys("C-k")
+        time.sleep(.3)
+        g.t.keys("-l", "peas")
+        g.t.expect("Plant the peas")
+        g.t.keys("Escape")
+        time.sleep(.5)
+        g.t.keys("Escape")
+        g.t.expect("Message claude")
+    assert g.told() == ["Plant the peas"], g.told()
+    print("PASS  ⌃K looks from a file and from a diff")
+
+
+def panel(root: Path):
+    g = Garden(root)
+    g.t.keys("-l", "hello")
+    g.t.expect("hello")
+    g.t.click("◨")
+    g.t.expect("Changes")
+    g.t.keys("-l", " there")
+    g.t.expect("hello there")
+    g.t.click("◨")
+    g.t.keys("-l", " again")
+    g.t.keys("Enter")
+    g.t.expect("Done: hello there again")
+    g.tells("Plant the peas", "hello there again")
+    print("PASS  the panel button leaves what is typed in the field")
+
+
+def new_file(root: Path):
+    g = Garden(root)
+    (g.repo / "compost.md").write_text("leaves\n")
+    g.t.keys("-l", "read @comp")
+    g.t.expect("compost.md")
+    g.t.keys("Enter")
+    g.t.expect("@compost.md")
+    print("PASS  @ offers a file made since")
+
+
+def number(root: Path):
+    g = Garden(root)
+    g.say("ask which suite")
+    g.t.expect("Type something")
+    g.t.keys("2")
+    g.t.expect("Chosen 2")
+    # A choice to confirm first, asked for: the number picks, and is no part of words of your own.
+    subprocess.run([Path(sys.argv[1]).resolve(), "layout", "set", "questions.confirm", "true"], env=environment(g.home), check=True, capture_output=True)
+    time.sleep(1.5)
+    g.say("ask again")
+    g.t.expect("Type something")
+    g.t.keys("1")
+    time.sleep(1)
+    assert "Chosen 1" not in g.t.expect("Type something")
+    g.t.keys("-l", "only the beds")
+    screen = g.t.expect("only the beds")
+    assert "1only" not in screen, screen
+    g.t.keys("Escape")
+    g.t.expect("Type something", absent="only the beds")
+    g.t.keys("1", "Enter")
+    g.t.expect("Chosen 1")
+    print("PASS  a number answers in the thread as in the Inbox, and stays out of your own words")
+
+
+CHECKS = [steered, esc, shell, inbox, unsent, queued, killed, ended, comment, search, panel, new_file, number]
 
 if __name__ == "__main__":
     ends_cleanly()

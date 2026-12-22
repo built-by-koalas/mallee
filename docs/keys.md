@@ -8,7 +8,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 
 | Key | Does |
 | --- | --- |
-| **Ctrl+K** | On an empty prompt: every command and conversation |
+| **Ctrl+K** | On an empty prompt: every command and conversation. From a file or a diff too |
 | **F1** | Search the shortcuts |
 | **Ctrl+L** | Inbox: what's waiting on you |
 | **Ctrl+R** | Review |
