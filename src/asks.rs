@@ -469,7 +469,25 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
             });
         }
     }
-    on(screen)
+    let a = on(screen)?;
+    // agy's question takes its prompt box's place, under the last rule; a numbered list over one is a
+    // message, or a draft in the box
+    if agent == "agy" && a.numbered {
+        let rule = screen.lines().filter(|l| l.trim_start().starts_with("────")).last();
+        on(rule.and_then(|r| screen.rsplit_once(r)).map_or(screen, |(_, under)| under))?;
+    }
+    Some(a)
+}
+
+#[test]
+fn a_numbered_list_said_to_agy_is_no_question() {
+    let rule = "─".repeat(40);
+    let list = "> 1. A first point long enough to wrap over the\n  end of its line\n  2. A second point\n";
+    let draft = format!("  Done.\n{rule}\n{list}{rule}\n   auto · Gemini Neon · high\n");
+    let sent = format!("{rule}\n{list}⣯  Running command... 10s\n{rule}\n>\n{rule}\nesc to cancel   auto · Gemini Neon · high\n");
+    for screen in [draft, sent] { assert_eq!(on_screen("agy", &screen), None, "{screen}"); }
+    let asked = format!("{rule}\n{list}Question\n{rule}\nQuestion 1/1: Which fruit do you like?\n\n> 1. apple\n  2. pear\n  3. Write-in...\n\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel   auto · Gemini Neon · high\n");
+    assert_eq!(on_screen("agy", &asked).unwrap().options, ["apple", "pear", "Write-in..."]);
 }
 
 /// What a pane's screen asks; claude's own question as it asked it, where its transcript has it.
