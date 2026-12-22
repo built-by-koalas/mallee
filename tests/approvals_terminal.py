@@ -59,8 +59,12 @@ def codex_approval(command: str, esc: str = "cancel") -> str:
             f"  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to {esc}\n")
 
 
+def codex_question() -> str:
+    return "  Which colour?\n\n› 1. Red\n  2. Blue\n\n  Press enter to confirm or esc to cancel\n"
+
+
 def long(name: str) -> str:
-    return "\n".join(f"echo {name} {n:02}" for n in range(1, 41))
+    return "\n".join(f"echo {name} {n:02}" for n in range(1, 31))
 
 
 def until(what: str, test: Callable[[], object]) -> None:
@@ -85,6 +89,14 @@ class Agent:
 
     def ask(self, command: str, esc: str = "cancel") -> None:
         self.put(command, esc)
+        shown = self.box / "shown"
+        until(f"{self.name} never asked", lambda: shown.exists() and shown.read_text() == str(self.asked))
+
+    def ask_raw(self, text: str) -> None:
+        self.asked += 1
+        whole = self.box / "next"
+        whole.write_text(text)
+        whole.rename(self.box / f"ask-{self.asked}")
         shown = self.box / "shown"
         until(f"{self.name} never asked", lambda: shown.exists() and shown.read_text() == str(self.asked))
 
@@ -154,7 +166,7 @@ def card(root: Path) -> None:
     ways: dict[str, Callable[[], None]] = {"digit": lambda: t.keys("1"), "click": lambda: click(t, "1  Yes"), "enter": lambda: t.keys("Enter")}
 
     def cut(name: str) -> int:
-        return left(sees(t, f"the 40 lines of {name} are not cut", lambda s: f"echo {name} 01" in s and "1  Yes" in s and left(s)))
+        return left(sees(t, f"the 30 lines of {name} are not cut", lambda s: f"echo {name} 01" in s and "1  Yes" in s and left(s)))
 
     def refuses(way: Callable[[], None]) -> None:
         way()
@@ -170,7 +182,7 @@ def card(root: Path) -> None:
             screen = sees(t, "PageDown shows no more", lambda s: REFUSED not in s and (0 < left(s) < more or "lines shown" in s))
             assert ("Do you want to proceed?" in screen) == (left(screen) == 0), screen
             if left(screen) == 0:
-                assert f"echo {name} 40" in screen, screen
+                assert f"echo {name} 30" in screen, screen
             more = left(screen)
         assert agent.got() == sent, (agent.got(), sent)
 
@@ -181,7 +193,7 @@ def card(root: Path) -> None:
         take()
         sent += b"1"
         agent.gets(sent)
-    print("PASS  a digit, a click on Yes and Enter send nothing until the last of 40 lines was shown, then one key")
+    print("PASS  a digit, a click on Yes and Enter send nothing until the last of 30 lines was shown, then one key")
 
     agent.ask(long("again"))
     read("again", list(ways.values()))
@@ -212,7 +224,8 @@ def card(root: Path) -> None:
 
 
 def codex_refused(root: Path) -> None:
-    """Every codex approval is sent to codex's own Terminal; a digit, a click and Enter send nothing."""
+    """Every codex approval is sent to codex's own Terminal; a digit, a click and Enter send nothing.
+    A plain codex question is still answered from the card, proving none of the three arrived late."""
     home, repo, _, program = prepare(root, "codex")
     program.write_text(AGENT)
     program.chmod(0o700)
@@ -224,9 +237,14 @@ def codex_refused(root: Path) -> None:
     t.expect("Yes, proceed")
     for way in (lambda: t.keys("1"), lambda: click(t, "Yes, proceed"), lambda: t.keys("Enter")):
         way()
-        t.expect("in Terminal to answer")
+        t.expect("opens its own terminal, where this one is answered")
         assert agent.got() == b"", agent.got()
-    print("PASS  a codex approval sends nothing on a digit, a click on Yes, or Enter")
+    # a plain question (no approval) follows: any late key from above would stand before b"2"
+    agent.ask_raw(codex_question())
+    t.expect("Which colour?")
+    t.keys("2")
+    agent.gets(b"2")
+    print("PASS  a codex approval sends nothing on a digit, a click on Yes, or Enter; a plain question takes 2")
 
 
 def open_inbox(root: Path, settings: str = "") -> tuple[Terminal, Agent, Agent]:
@@ -292,13 +310,12 @@ def inbox(root: Path) -> None:
         t.expect("1  Yes", absent="changed")
     print("PASS  a digit or click for a question that changed, or was asked again in the same words, sends nothing")
 
-    # In 0.4.0 (77b76269, src/main.rs), moving rows in the Inbox breaks out of the event batch to draw
-    # the new row before reading the next queued key, so frozen Down+1 / click+yes are not tested here.
-    t.keys("Down")
-    t.expect(f"echo {other.name}-1")
-
-    digit()
+    # 77b76269 (src/main.rs) draws the row just moved to before reading the next key, so Down+1 answers the new row.
+    # The pair "click on the row + click on Yes" stays out: the rows move between the two clicks, so the second has no fixed target.
+    with frozen(t): t.keys("Down", "1")
     other.gets(b"1")
+    assert first.got() == b"", first.got()
+    print("PASS  a digit pressed together with Down answers the row moved to, never the one left")
     t.expect(f"echo {first.name}-3")
     yes()
     first.gets(b"1")
