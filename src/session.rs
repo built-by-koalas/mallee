@@ -292,12 +292,17 @@ impl Target {
         mux::keys(&self.pane, &["Escape"])
     }
 
-    pub(crate) fn check_input(&self) -> Result<(), String> {
+    pub(crate) fn check_input(&self) -> Result<(), String> { self.check(false) }
+
+    /// Before a key that only stops its turn, no words.
+    pub(crate) fn check_stop(&self) -> Result<(), String> { self.check(true) }
+
+    fn check(&self, stop: bool) -> Result<(), String> {
         if let Some((pid, _)) = &self.observing {
             let (parent, stream) = self.opened.as_ref().map_or(("", ""), |p| (p.parent.as_str(), p.stream.as_str()));
             // an agent started by hand in a terminal is known by that terminal's job, looked at below
             let own = self.terminal.is_some() || (mux::tagged(&self.pane, "agent") == self.agent
-                && mux::tagged(&self.pane, "started") == "1" && crate::koala::matches(self, *pid));
+                && mux::tagged(&self.pane, "started") == "1" && crate::koala::matches(self, *pid, stop));
             if mux::pid(&self.pane) != Some(*pid) || !own
                 || mux::tagged(&self.pane, "parent") != parent || mux::tagged(&self.pane, "stream") != stream {
                 return Err(if self.opened.is_some() { "This thread changed. Open it again before sending." } else { "This koala changed. Open it again before sending." }.into());
@@ -2441,12 +2446,11 @@ impl Session {
             return;
         }
         let t = self.target();
-        let keys = slash::stop_keys(&self.agent);
         let (tx, sent) = (self.tx.clone(), Instant::now());
         let (epoch, delivered) = (t.epoch, t.recipient.is_some());
         let stop = move || {
             let _input = mux::input(&t.pane)?;
-            t.check_input()?;
+            t.check_stop()?;
             // a menu the last look missed closes, as its own words say; anything else is a turn to stop
             let screen = mux::capture(&t.pane);
             if t.observing.is_none() && t.recipient.is_none() && closes_with_esc(&screen)
@@ -2473,7 +2477,7 @@ impl Session {
                 if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
                 if !live.stream.is_empty() { return sub::interrupt(live); }
             }
-            mux::keys(&t.pane, keys)
+            mux::stop(&t.pane, &t.agent)
         };
         if self.phone() {
             // a phone is told true only once the key went

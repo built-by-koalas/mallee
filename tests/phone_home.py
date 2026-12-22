@@ -280,7 +280,13 @@ if (home / "opencode-boxed").exists():
     sys.path.insert(0, str(home / "bin"))
     sys.argv[1:] = [str(home / f"opencode-{pane}.sent")]
     import opencode_box
-    opencode_box.main(sent)
+    def other():
+        """Another conversation of this folder, newer, drawn in place of its own."""
+        if not (home / "opencode-other").exists(): return ""
+        at = int(time.time() * 1000)
+        if not (data / f"ses_other{pane}.json").exists(): keep("ses_other" + pane, "Whose plums?", at)
+        return "  ┃\r\n  ┃  Whose plums?\r\n  ┃\r\n\r\n     Reply to Whose plums?\r\n\r\n"
+    opencode_box.main(sent, other)
 print("❯ ", flush=True)
 while words := sys.stdin.readline().strip(): sent(words)
 '''
@@ -797,10 +803,35 @@ def paste_part(home, repo, phone):
     out = subprocess.run([binary, "sub", "ask", "plums", half], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 7, out
     mux(home, "send-keys", "-t", pane, "C-u")
+    # two Escapes stop it, one after the other
+    keys = home / f"opencode-{pane[1:]}.sent.keys"
+    def writing(n):
+        mux(home, "send-keys", "-t", pane, "-l", f"write long {n}")
+        mux(home, "send-keys", "-t", pane, "Enter")
+        wait_for(lambda: "esc interrupt" in mux(home, "capture-pane", "-pt", pane), "it does not write")
+    writing(1)
+    out = subprocess.run([binary, "sub", "interrupt", "plums"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and [json.loads(l) for l in keys.read_text().splitlines()] == ["\x1b", "\x1b"], (out, keys.read_text())
+    wait_for(lambda: "esc " not in mux(home, "capture-pane", "-pt", pane), "it did not stop")
+    # its message scrolled off: Stop goes from a phone too, words do not; nor does Stop where another conversation is drawn
+    writing(2)
+    here = dict(thread=thread, target=target)
+    phone.state(lambda r: r.get("thread") == thread and r["busy"])
+    assert "This thread changed" in phone.ask("say", text="Stop that", steer=True, **here).get("error", ""), phone.events[-1]
+    (home / "opencode-other").write_text(pane[1:])
+    wait_for(lambda: "Whose plums?" in mux(home, "capture-pane", "-pt", pane), "the other one is not drawn")
+    time.sleep(3.5)
+    assert "This thread changed" in phone.ask("interrupt", **here).get("error", ""), phone.events[-1]
+    assert len(keys.read_text().splitlines()) == 2, keys.read_text()
+    (home / "opencode-other").unlink()
+    wait_for(lambda: "Whose plums?" not in mux(home, "capture-pane", "-pt", pane), "the other one is still drawn")
+    assert phone.ask("interrupt", **here).get("result") is True, phone.events[-1]
+    phone.state(lambda r: r.get("thread") == thread and not r["busy"] and not r["stopping"])
+    assert [json.loads(l) for l in keys.read_text().splitlines()] == ["\x1b"] * 4 and len(said(pane)) == 9, keys.read_text()
     # words already in the box: nothing is entered, whoever sends
     mux(home, "send-keys", "-t", pane, "-l", "mine")
     out = subprocess.run([binary, "sub", "ask", "plums", words[0]], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
-    assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 7, out
+    assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 9, out
     # the terminal app's session, which its composer sends by
     own = home / "own-plot"
     shutil.copytree(repo, own)

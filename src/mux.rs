@@ -456,6 +456,26 @@ pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
     under().keys(pane, keys)
 }
 
+/// Stops the agent's turn by its own keys. opencode takes two Escapes, and two that come together as one.
+pub(crate) fn stop(pane: &str, agent: &str) -> Result<(), String> {
+    let works = |screen: &str| crate::detail_of(agent, screen).working && !crate::asks::may_ask(agent, screen) && !crate::live::sign_in(screen);
+    stop_by(crate::slash::stop_keys(agent), |key| keys(pane, &[key]), || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // (a screen caught half drawn is looked at again)
+        works(&crate::session::settled(|| capture(pane), works))
+    })
+}
+
+/// The first key, and each after it only while `works` says there is a turn to stop still: at rest or at a
+/// question it would do something else.
+fn stop_by(stop: &[&str], key: impl Fn(&str) -> Result<(), String>, works: impl Fn() -> bool) -> Result<(), String> {
+    for (n, k) in stop.iter().enumerate() {
+        if n > 0 && !works() { break; }
+        key(k)?;
+    }
+    Ok(())
+}
+
 /// The agent's next mode, by shift+tab: the mode its screen says once it has changed. A second press before
 /// a slow screen catches up would go past it.
 pub(crate) fn next_mode(pane: &str, agent: &str) -> Result<Option<String>, String> {
@@ -580,6 +600,16 @@ pub fn shut_out() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_stop_key_goes_only_while_the_turn_goes_on() {
+        let sent = |works: bool| {
+            let sent = std::cell::RefCell::new(vec![]);
+            stop_by(crate::slash::stop_keys("opencode"), |k| { sent.borrow_mut().push(k.to_string()); Ok(()) }, || works).unwrap();
+            sent.into_inner()
+        };
+        assert_eq!((sent(true).len(), sent(false).len()), (2, 1));
+    }
 
     #[test]
     fn a_mode_is_read_once_a_slow_screen_has_changed() {

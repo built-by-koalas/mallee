@@ -422,8 +422,10 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     if s.phone_lease.is_some() && !matches!(method, "state" | "say" | "answer" | "interrupt") {
         return Err("Open the koala on the desktop to do that.".into());
     }
-    if matches!(method, "say" | "shared_say" | "answer" | "interrupt" | "mode" | "model") {
-        s.target().check_input()?;
+    match method {
+        "say" | "shared_say" | "answer" | "mode" | "model" => s.target().check_input()?,
+        "interrupt" => s.target().check_stop()?,
+        _ => {}
     }
     match method {
         "open" | "attach" if s.koala_project.is_some() => {
