@@ -41,6 +41,8 @@ export interface Box {
 interface Asked {
   text: string;
   back?: string;
+  /** Those that came out of the queue: it was done only if they aren't there any more. */
+  ids?: readonly string[];
 }
 
 export interface Held {
@@ -105,10 +107,16 @@ const BUSY = 5000;
 
 const has = (draft: string, text: string): boolean => text !== "" && `\n\n${draft}\n\n`.includes(`\n\n${text}\n\n`);
 
+/** Which of these mallee's draft is. One that took words out of the queue can read the same as an older one: it counts first. */
+function which(all: readonly Asked[], draft: string, queue: readonly Waiting[]): Asked | undefined {
+  const same = all.filter((a) => a.text === draft);
+  return same.find((a) => a.back !== undefined && !queue.some((w) => a.ids?.includes(w.id))) ?? same.find((a) => a.back === undefined);
+}
+
 /** Of the draft mallee has and the one this window noted: the newer one, or both where something else was written too. */
-function newest(draft: string, typed: Typed | undefined): string {
+function newest(draft: string, typed: Typed | undefined, queue: readonly Waiting[]): string {
   if (!typed) return draft;
-  const was = typed.over.find((o) => o.text === draft);
+  const was = which(typed.over, draft, queue);
   if (was) return words(typed.text, was.back ?? "");
   return has(draft, typed.text) ? draft : has(typed.text, draft) ? typed.text : both(draft, typed.text);
 }
@@ -320,10 +328,10 @@ export class Desk {
       // one there was here before they went, and is the newest.
       const given = former.filter((n) => !none(n.key) && !told.result.sent.some((s) => s.key === n.key) && !queue.some((w) => w.id === n.key) && has(draft, n.text)).map((n) => n.key);
       // Those that never went are in the draft, unless their window was gone before it was saved.
-      const lost = former.filter((n) => none(n.key) && !n.unsure && !box.sent.some((s) => s.key === n.key) && !box.queue.some((w) => w.id === n.key)).reduce((d, n) => restored(d, n.text), given.length > 0 ? both(draft, typed?.text ?? "") : newest(draft, typed));
+      const lost = former.filter((n) => none(n.key) && !n.unsure && !box.sent.some((s) => s.key === n.key) && !box.queue.some((w) => w.id === n.key)).reduce((d, n) => restored(d, n.text), given.length > 0 ? both(draft, typed?.text ?? "") : newest(draft, typed, queue));
       const { [thread]: _, ...prior } = this.prior;
       this.prior = prior;
-      this.set(thread, { saved: draft, asked: [], stale: false, ...this.joined(thread, box, lost, named, given) });
+      this.set(thread, { saved: draft, asked: [], stale: false, ...this.joined(thread, box, lost, named, given, queue) });
     }
     if (back.length > 0) this.set(thread, { text: words(...back, this.kept(thread).text) });
     this.forget(former.map((n) => n.key));
@@ -376,11 +384,14 @@ export class Desk {
   }
 
   /** The box, once mallee's draft is known. */
-  private joined(thread: ThreadId, box: Kept, draft: string, named: boolean, given: readonly string[]): Partial<Kept> {
+  private joined(thread: ThreadId, box: Kept, draft: string, named: boolean, given: readonly string[], queue: readonly Waiting[]): Partial<Kept> {
     const mine = this.unsent(box);
-    if (given.length === 0 && (draft === mine || draft === box.saved || (named && draft === ""))) return {};
-    const was = given.length > 0 ? undefined : box.asked.find((a) => a.text === draft);
-    if (was) return was.back === undefined ? {} : { text: words(box.text, was.back) };
+    if (given.length === 0) {
+      if (draft === mine) return {};
+      const was = which(box.asked, draft, queue);
+      if (was?.back !== undefined) return { text: words(box.text, was.back) };
+      if (was || draft === box.saved || (named && draft === "")) return {};
+    }
     // Written in both places since: both stay.
     if (draft === "" && mine !== (box.saved ?? "")) return {};
     // (one that wasn't sent can have been copied over there)
@@ -481,13 +492,15 @@ export class Desk {
       const thread = this.at(called);
       const box = this.boxes.get(thread);
       if (!box || !this.known(thread) || !this.mine.has(thread) || this.going(thread)) return;
-      const { done, taking } = box;
-      const back = this.goesBack(box);
+      const { done } = box;
+      // (one that is taken back can be gone by now, and then its draft is refused whole: so what stands here goes first)
+      const taking = this.unsent(box) === box.saved ? box.taking : [];
+      const back = taking.length > 0 ? this.goesBack(box) : [];
       const text = words(this.unsent(box), ...back);
       if (text === box.saved && done.length === 0 && taking.length === 0) return;
-      const asked: Asked = { text, ...(back.length > 0 && { back: words(...back) }) };
+      const asked: Asked = { text, ...(back.length > 0 && { back: words(...back), ids: taking }) };
       this.set(thread, { asked: [...box.asked, asked] });
-      const told = await this.ask("draft", { thread, text, ...this.leaves(box), n: ++this.n });
+      const told = await this.ask("draft", { thread, text, ...this.leaves({ ...box, taking }), n: ++this.n });
       if ("error" in told) {
         const at = this.at(thread);
         if (nothingSent(told.code)) this.set(at, { asked: this.kept(at).asked.filter((a) => a !== asked) });
@@ -516,17 +529,25 @@ export class Desk {
   /** The window closes. Nobody will hear an answer, so this goes past all that is on its way: with the words of each that has
    *  none yet, which are the draft's again if they never arrive. */
   closes(): void {
-    for (const [thread, box] of this.boxes) {
+    for (const [thread, all] of this.boxes) {
+      // (one taken back whose `queue` has no answer yet is in `left`, and nowhere else: mallee may not know it)
+      const box = { ...all, taking: all.taking.filter((id) => !this.out.has(id)) };
       if (!this.known(thread) || !this.mine.has(thread)) continue;
       const left = this.unanswered(thread);
       if (thread === NEW && this.start && this.begin.at === "starting") left.push({ key: this.start.key, text: this.start.params.text });
       const own = thread === NEW && this.begin.at === "starting" && box.text === this.start?.params.text ? "" : this.unsent(box);
-      const text = words(own, ...this.goesBack(box));
+      const back = this.goesBack(box);
+      const text = words(own, ...back);
       const { done = [], ...more } = this.leaves(box);
       // (one that failed and is sent again is in `left`, and nowhere else)
       const again = box.sent.flatMap((s) => (s.instead !== undefined && left.some((l) => l.key === s.key) ? [s.instead] : []));
       if (left.length === 0 && text === box.saved && done.length === 0 && box.taking.length === 0) continue;
-      void this.ask("draft", { thread, text, ...more, ...(done.length + again.length > 0 && { done: [...done, ...again] }), ...(left.length > 0 && { left }), n: ++this.n });
+      if (back.length > 0) this.set(thread, { asked: [...box.asked, { text, back: words(...back), ids: box.taking }] });
+      const rest = { ...(done.length + again.length > 0 && { done: [...done, ...again] }), ...(left.length > 0 && { left }) };
+      // (one that is taken back can be gone by now, and then all of that is refused: so first what stands here anyway. Not
+      // where it was asked for before: if that arrived, mallee's draft is the only place with those words)
+      if (back.length > 0 && !box.asked.some((d) => d.ids?.some((id) => box.taking.includes(id)))) void this.ask("draft", { thread, text: own, ...rest, n: ++this.n });
+      void this.ask("draft", { thread, text, ...more, ...rest, n: ++this.n });
     }
   }
 

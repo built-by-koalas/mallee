@@ -153,7 +153,9 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
       waited = keeps.queue.length === 0 ? { desk, text } : undefined;
       void desk.wait(now());
     } else if (how !== 3) desk.send(now());
-    await tick(some(some(2) === 0 ? 60 : 400));
+    // (taken back at once, and closed on it: often, as that is where words were lost)
+    const hurry = how === 2 && some(2) === 0;
+    await tick(hurry ? some(80) : some(some(2) === 0 ? 60 : 400));
     if (some(4) === 0) {
       const was = name;
       name = `${name}+`;
@@ -164,7 +166,7 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
     const [waits] = box().queue;
     // Pressed by somebody who knows that it isn't there.
     const failed = box().sent.find((s) => (s.at === "failed" || s.at === "maybe") && !turns.some((t) => t.includes(s.text)));
-    if (waits && !waits.maybe && some(2) === 0) {
+    if (waits && !waits.maybe && (hurry || some(2) === 0)) {
       story.push("taken back");
       void here.desk.takeBack(name, waits.id);
     } else if (failed?.at === "failed" && some(2) === 0) {
@@ -174,8 +176,9 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
       story.push("put back");
       here.desk.back(name, failed.key);
     }
-    await tick(some(120));
-    if (some(4) === 0) {
+    await tick(some(hurry ? 60 : 120));
+    if (hurry && some(2) === 0) anew();
+    else if (some(4) === 0) {
       // A second window has it for a while. What only the first has is shown there, and perhaps copied over; then the
       // first one is used again.
       const first = here;

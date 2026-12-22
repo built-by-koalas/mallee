@@ -986,3 +986,82 @@ for (const reload of [false, true]) test(`refused, its answer lost, and put back
   await pass(1000);
   assert.deepEqual([desk.box("a").text, desk.box("a").sent.length, mallee.draft], ["Count them", 0, "Count them"]);
 });
+
+for (const arrives of [false, true]) test(`closed as one is taken back whose \`queue\` ${arrives ? "arrived without an answer" : "never arrived"}: all words are in one place`, async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "Count them");
+  await pass(600);
+  if (arrives) mallee.told["queue"] = later().answer;
+  else line["queue"] = "hangs";
+  void desk.wait(open({ target, busy: true }));
+  await pass(50);
+  const [waits] = desk.box("a").queue;
+  if (arrives) mallee.keeps.wait({ thread: "a", target, text: "Count them", draft: "", n: 2 }, waits?.id ?? "");
+  void desk.takeBack("a", waits?.id ?? "");
+  desk.type("a", "And this");
+  await pass();
+  desk.closes();
+  await pass();
+  delete mallee.told["queue"];
+  // As mallee has it, for a window that remembers nothing.
+  assert.deepEqual([...mallee.draft.split("\n\n"), ...mallee.queue.map((w) => w.text)].sort(), ["And this", "Count them"]);
+  const { text, queue } = (await anew()).box("a");
+  assert.deepEqual([...text.split("\n\n"), ...queue.map((w) => w.text)].sort(), ["And this", "Count them"]);
+});
+
+for (const how of ["lost", "closed"] as const) test(`taken back into a draft that reads as an older one (${how}): the words are not wiped as that one`, async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "Count them");
+  await pass(600);
+  void desk.wait(open({ target, busy: true }));
+  await pass(50);
+  // (a draft that read the same and had no answer)
+  line["draft"] = "never";
+  desk.type("a", "Count them");
+  await pass(600);
+  desk.type("a", "");
+  await pass(600);
+  line["draft"] = "lost";
+  if (how === "lost") line["kept"] = "stream";
+  void desk.takeBack("a", desk.box("a").queue[0]?.id ?? "");
+  if (how === "closed") {
+    await Promise.resolve();
+    desk.closes();
+  }
+  await pass(50);
+  assert.deepEqual([mallee.draft, mallee.queue.length], ["Count them", 0]);
+  assert.equal((await anew()).box("a").text, "Count them");
+  assert.equal(mallee.draft, "Count them");
+});
+
+test("closed as one is to be taken back that has just gone: what was typed beside it is saved all the same", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  mallee.queue = [{ id: "q1", text: "Now" }, { id: "q2", text: "Later" }];
+  await desk.load("a");
+  mallee.told["say"] = later().answer;
+  void desk.next(open({ target }));
+  desk.type("a", "And this");
+  void desk.takeBack("a", "q2");
+  await pass(100);
+  assert.equal(mallee.of("draft").length, 0, "nothing is saved while one is on its way");
+  mallee.queue = [];
+  desk.closes();
+  await pass();
+  assert.equal(mallee.draft, "And this");
+});
+
+test("taken back, and gone meanwhile: what was typed beside it is saved all the same, before that is refused", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  mallee.queue = [{ id: "q1", text: "Later" }];
+  await desk.load("a");
+  mallee.queue = [];
+  mallee.told["kept"] = later().answer;
+  desk.type("a", "And this");
+  void desk.takeBack("a", "q1");
+  await pass(100);
+  assert.equal(mallee.draft, "And this");
+});
