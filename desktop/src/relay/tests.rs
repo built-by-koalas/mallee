@@ -314,7 +314,18 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
     // Designs is one place with them too: opened over the page, and left for it.
     view.update(cx, |s, cx| {
         let root = "/no/such/folder".into();
-        s.data = Some(crate::Catalog { projects: vec![crate::Project { root, threads: vec![], other_checkouts: vec![] }], ..Default::default() });
+        let koala = crate::Thread {
+            head: Default::default(),
+            pane: None,
+            state: crate::catalog::State::Idle,
+            project: None,
+            remote: None,
+            subs: vec![],
+            day: crate::catalog::Day::Today,
+            started: 0,
+        };
+        let projects = vec![crate::Project { root, threads: vec![], other_checkouts: vec![] }];
+        s.data = Some(crate::Catalog { projects, koala, waiting: false, unread: Default::default() });
         s.project = 0;
         s.open_designs(cx);
         assert!(s.in_designs && s.page.is_none(), "the page gives way to Designs");
