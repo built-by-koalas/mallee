@@ -26,6 +26,8 @@ final class Chat {
     // Asked for, not yet answered. Until the host agrees the earlier thread stays open and its events still count.
     private var wanted: (thread: String, trail: [String])?
     var watched = true
+    // Called after the thread list or the open thread changed.
+    @ObservationIgnored var heard: (() -> Void)?
     var choosing = false
     private var chooseOnConnect = false
     private(set) var loadingList = false
@@ -292,6 +294,14 @@ final class Chat {
         request(.open, ThreadID(thread: id))
     }
 
+    // Where a notification leads. Without a link it is what opens once there is one. Nowhere is home.
+    func visit(_ id: String?) {
+        guard id != thread else { return }
+        if connected { return id.map { open($0) } ?? home() }
+        leave()
+        thread = id
+    }
+
     // A helper goes back to the thread it was opened from.
     func back() {
         if canLeaveOpening, let wanted {
@@ -416,6 +426,7 @@ final class Chat {
         case .threads(let threads):
             list = threads.applied(to: list)
             markRead()
+            heard?()
         case .windows(let list):
             windows = list
             transcript.bind(list)
@@ -491,6 +502,7 @@ final class Chat {
                 selected = Set(ticks.indices.filter { ticks[$0] && $0 + 1 != state.asks?.write_in }.map { $0 + 1 })
             }
             if state.asks != answeredQuestion { answeredQuestion = nil }
+            heard?()
             if let sending, state.activePrompt == nil && !state.starting && !requests.values.contains(.say)
                 && (state.interrupted || !state.busy) {
                 // An idle agent (including Stop) need not have recorded the prompt yet.

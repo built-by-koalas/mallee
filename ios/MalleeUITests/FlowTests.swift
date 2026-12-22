@@ -404,6 +404,16 @@ final class FlowTests: XCTestCase {
         }
     }
 
+    func testShotsOfTheNotificationSettings() {
+        looks("notices") {
+            see(app.buttons["Connection"])
+            app.buttons["Connection"].tap()
+            see(app.buttons["Notifications"])
+            app.buttons["Notifications"].tap()
+            see(app.buttons["Close"])
+        }
+    }
+
     func testShotsOfHome() {
         looks("home") { see(button("Should a failed gate stop the run?")) }
     }

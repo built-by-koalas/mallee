@@ -5,6 +5,7 @@ enum ThreadPage { case plan, review }
 struct ChatView: View {
     @Bindable var chat: Chat
     @State private var settingUp = false
+    @State private var notifying = false
     @State private var forgetting = false
     @State private var copied = false
     @State private var page: ThreadPage?
@@ -13,6 +14,7 @@ struct ChatView: View {
     @State private var asking: Question?
     @State private var seen: String?
     @FocusState private var typing: Bool
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -36,7 +38,9 @@ struct ChatView: View {
             if old == nil || chat.session?.was != old { page = nil } // A thread that only got its lasting id stays put.
         }
         .onChange(of: chat.connected) { if chat.connected { settingUp = false } }
-        .onChange(of: chat.session?.asks, initial: true) { _, question in
+        .sheet(isPresented: $notifying) { NoticesView() }
+        // Not while the app is away: a notification can open a thread there only to read its question.
+        .onChange(of: phase == .active ? chat.session?.asks : nil, initial: true) { _, question in
             // A question that changes under an open sheet is told there, not swapped under the finger.
             guard chat.hasHome, let question, asking == nil else { return }
             typing = false
@@ -204,6 +208,7 @@ struct ChatView: View {
                 Button("Reconnect", systemImage: "arrow.clockwise") { chat.connect() }
             }
             Button("Change machine", systemImage: "network") { typing = false; settingUp = true }
+            if chat.hasHome { Button("Notifications", systemImage: "bell") { notifying = true } }
             Button("Copy SSH public key", systemImage: "key") {
                 Task {
                     do {
