@@ -361,6 +361,7 @@ impl Target {
         {
             return Err("Open the agent's terminal to check this prompt".into());
         }
+        asks::moves_on(&self.pane, expected);
         mux::keys(&self.pane, &["Escape"])
     }
 
@@ -662,7 +663,7 @@ fn background_jobs(screen: &str) -> usize {
 /// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
 /// each change (and again each second, for what waits on time), so an answer comes in as it is written.
 fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
-    let (mut epoch, mut stream, mut screen, mut asked) = (None, None, None, false);
+    let (mut epoch, mut stream, mut screen, mut asked, mut moved_on) = (None, None, None, false, String::new());
     loop {
         let t = target.lock().unwrap().clone();
         if epoch != Some(t.epoch) {
@@ -708,13 +709,16 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         // (a question under the banner: it asks, whatever was stopped before)
         let interrupted = interrupted && !asks::may_ask(&t.agent, &seen);
         let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
+        // after a screen with no question, or another, and before the look that finds one standing: who answered the one that is
+        // gone is told with it, and nobody who answers from here on
+        if asked || t.opened.as_ref().is_some_and(|p| !p.stream.is_empty()) || asks::may_ask(&t.agent, &seen) { moved_on = mux::tagged(&t.pane, "moved_on"); }
         // a sub with no screen of its own asks in its stream
         let asks = match t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             Some(p) => sub::observe(p).1.map(|q| types::Asks { prompt: q.request, ..q.asks }),
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen) };
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }

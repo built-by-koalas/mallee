@@ -117,7 +117,8 @@ pub(super) fn draw(a: &Address, keys: &crate::keys::Keys, frame: &mut Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan_comments::{alone, app};
+    use crate::plan_comments::{alone, app, click, drawn, hear, runs};
+    use mallee::types::{Asks, WindowState};
     use mallee::mux::Pane;
     use std::sync::mpsc;
 
@@ -172,15 +173,93 @@ mod tests {
     }
 
     #[test]
-    fn an_enter_meant_for_a_question_that_closed_elsewhere_sends_no_draft() {
-        alone("browser::tests::an_enter_meant_for_a_question_that_closed_elsewhere_sends_no_draft", || {
-            let (mut app, _tx) = app();
-            app.input.set("not to be sent");
-            app.closed = Some(std::time::Instant::now());
-            app.key(KeyCode::Enter.into());
-            assert_eq!((app.input.text.as_str(), app.session.note.as_str()), ("not to be sent", "That question has just closed. Press it again."));
+    fn a_key_meant_for_a_question_answered_in_the_browser_answers_not_the_next() {
+        alone("browser::tests::a_key_meant_for_a_question_answered_in_the_browser_answers_not_the_next", || {
+            use mallee::asks;
+            use std::time::{Duration, Instant};
+            let new = app;
+            // whose key moved which question on last: this window's, or the browser's
+            let here = |a: &Asks| asks::mark(a);
+            let there = |a: &Asks| format!("x{}", asks::mark(a));
+            let hears = |app: &mut App, tx: &mpsc::Sender<Msg>, asks: Option<&Asks>, moved_on: &str| {
+                hear(app, tx, Msg::State(0, WindowState { asks: asks.cloned(), working: asks.is_none(), moved_on: moved_on.into(), ..Default::default() }));
+                if let Some(a) = asks { drawn(app, a.clone()); }
+            };
+            // the looks one after another, and whether 1 then answers what is asked
+            let goes = |looks: &[(Option<&Asks>, &str)]| {
+                let (mut app, tx) = new();
+                for (asks, mark) in looks { hears(&mut app, &tx, *asks, mark); }
+                app.key(KeyCode::Char('1').into());
+                assert_eq!(app.question.error.as_deref(), (!app.question.sending).then_some(crate::CHOOSE_AGAIN));
+                app.question.sending
+            };
+            let (a, b, c) = (runs("npm test"), runs("rm -rf build"), runs("ls"));
+            let again = Asks { prompt: Some("drawn anew".into()), ..a.clone() };
+            type Way = fn(&mut App);
+            let enter: Way = |a| a.key(KeyCode::Enter.into());
+            let ways: [Way; 4] = [|a| a.key(KeyCode::Char('1').into()), enter, |a| click(a, crate::Hit::Answer(1)),
+                |a| { a.key(KeyCode::Down.into()); a.key(KeyCode::Enter.into()); }];
+            // the next one there at once, or a look at the screen later
+            for gap in [false, true] {
+                for (i, way) in ways.iter().enumerate() {
+                    let (mut app, tx) = new();
+                    let by = there(&a);
+                    hears(&mut app, &tx, Some(&a), "");
+                    if gap { hears(&mut app, &tx, None, &by); }
+                    hears(&mut app, &tx, Some(&b), &by);
+                    // pressed twice as well
+                    for _ in 0..2 {
+                        way(&mut app);
+                        assert!(!app.question.sending && app.question.error.as_deref() == Some(crate::CHOOSE_AGAIN), "{gap} {i} {:?}", app.question.error);
+                    }
+                    // later, Enter alone still takes nothing for chosen; a choice goes
+                    app.closed = Some(Instant::now() - crate::CLOSED);
+                    enter(&mut app);
+                    assert!(!app.question.sending, "{gap} {i}");
+                    app.key(KeyCode::Char('1').into());
+                    assert!(app.question.sending, "{gap} {i} {:?}", app.question.error);
+                }
+            }
+            // gone by itself, or answered on the agent's own screen; by an answer from here, its box read once more after it
+            assert!(goes(&[(Some(&a), ""), (Some(&b), "")]));
+            let own = here(&a);
+            assert!(goes(&[(Some(&a), ""), (Some(&again), &own), (Some(&b), &own)]));
+            // two answered there between two looks; one answered there before it was first shown here; then an own answer
+            let (first, second) = (there(&a), there(&b));
+            assert!(!goes(&[(Some(&a), ""), (Some(&c), &second)]));
+            assert!(!goes(&[(Some(&a), &first), (Some(&b), &first)]));
+            assert!(goes(&[(Some(&a), &first), (Some(&b), &own)]));
+            // an old one, of a question before, holds nothing; and one that held a question holds no other
+            assert!(goes(&[(Some(&c), &first), (Some(&b), &first)]));
+            let (mut app, tx) = new();
+            hears(&mut app, &tx, Some(&a), "");
+            hears(&mut app, &tx, Some(&b), &first);
+            assert!(app.closed.take().is_some());
+            for asks in [&a, &c] { hears(&mut app, &tx, Some(asks), &first); }
+            assert!(app.closed.is_none());
+            // drawn anew under another id, or gone for a moment, as its agent is slow to go on: held from when it is gone
+            for between in [Some(&again), None] {
+                let (mut app, tx) = new();
+                hears(&mut app, &tx, Some(&a), "");
+                for asks in [between, Some(&again)] { hears(&mut app, &tx, asks, &first); }
+                app.closed = Some(Instant::now() - Duration::from_millis(800));
+                hears(&mut app, &tx, Some(&b), &first);
+                app.key(KeyCode::Char('1').into());
+                assert!(!app.question.sending);
+            }
+            // several questions in one: their next tab, come to from here or from there
+            let set = |tab: usize| Asks { tabs: vec![("Checks".into(), true), ("Runner".into(), false), ("Style".into(), false)], tab, ..runs(&format!("tab {tab}")) };
+            assert!(goes(&[(Some(&set(0)), ""), (Some(&set(1)), &here(&set(0)))]));
+            assert!(!goes(&[(Some(&set(0)), ""), (Some(&set(1)), &there(&set(0)))]));
+            // not read whole, it says that, and a no after it goes
+            let (mut app, tx) = new();
+            hears(&mut app, &tx, Some(&a), "");
+            hears(&mut app, &tx, Some(&b), &first);
+            app.question.whole.set(false);
             app.key(KeyCode::Char('1').into());
-            assert_eq!(app.input.text, "not to be sent1", "with no other question it is a letter as any");
+            assert!(!app.question.sending && app.question.error.as_ref().is_some_and(|e| e.contains("shows the rest")), "{:?}", app.question.error);
+            app.key(KeyCode::Char('2').into());
+            assert!(app.question.sending, "{:?}", app.question.error);
         });
     }
 }

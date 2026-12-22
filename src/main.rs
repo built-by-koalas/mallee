@@ -482,7 +482,7 @@ pub struct DashRow {
     pub foreign: bool,
 }
 
-/// How long after a question closed by itself a key can still be meant for it.
+/// How long after a question answered elsewhere (in the browser, on a phone) is gone a key or a click can still be meant for it.
 const CLOSED: Duration = Duration::from_millis(700);
 
 /// What `place_command` does.
@@ -984,8 +984,10 @@ struct App {
     /// the browser is being opened, and the address to open by hand where it can't be (browser.rs)
     browsing: Option<std::thread::JoinHandle<()>>,
     address: Option<browser::Address>,
-    /// when the question in front went without your answer: a key meant for it is nothing else's
+    /// when the question in front went by another's answer
     closed: Option<Instant>,
+    /// the mark (`asks::mark`) on its pane as the question in front was first shown, and the last one that a question went by
+    marks: (String, String),
     input: compose::Composer,
     scroll: usize,
     shown_id: String,
@@ -1187,6 +1189,7 @@ impl App {
             browsing: None,
             address: None,
             closed: None,
+            marks: Default::default(),
             files,
             files_read: std::cell::Cell::new(Instant::now()),
             unfold_tools: false,
@@ -2518,6 +2521,7 @@ impl App {
             if changing && asked.is_none() && self.session.state.asks.is_some() && self.came.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                 self.question.met = true;
             }
+            if changing { self.answered_elsewhere(asked.as_ref()); }
             if let Some(q) = refused { self.back_in_queue(&q); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
                 // (its terminal would take the keys meant for the page)
@@ -2527,8 +2531,6 @@ impl App {
                 // an answer being written outlives its question
                 // the card keeps the keys for the next one, till the message box takes one
                 let old = std::mem::take(&mut self.question);
-                let tab = self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab != was.tab);
-                if !old.sent && !old.sending && !tab { self.closed = Some(Instant::now()); }
                 self.question.given = old.given;
                 self.question.pending = old.sending || old.pending;
                 // (an answer that landed takes its question away till the next look at the screen)
@@ -3254,13 +3256,35 @@ impl App {
         if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
-        if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
+        if let asks::Reply::Choices(ns) = &answer {
+            // (told so of this very question, the next key is for it)
+            if ns.iter().any(|&n| self.unread(n)) { return self.closed = None; }
+            // meant for the one answered elsewhere a moment ago. An Enter held longer sends nothing either: it has to be chosen anew
+            if self.closed.is_some_and(|t| t.elapsed() < CLOSED) {
+                (self.question.pick, self.question.ticks, self.question.stale) = (None, None, true);
+                return self.question.error = Some(CHOOSE_AGAIN.into());
+            }
+        }
         self.question.sending = true;
         // (from here on what is typed ahead is typed after the answer)
         self.ahead = 0;
         self.question.error = None;
         self.session.note.clear();
         self.session.answer(answer, self.question.ticks.clone());
+    }
+
+    /// `was` stood in front till now. Gone by another's key, one pressed here just now can be meant for it: that key's mark came
+    /// since the question was shown here, or is for its very words, answered before that by an agent slow to take it away.
+    fn answered_elsewhere(&mut self, was: Option<&types::Asks>) {
+        let (now, mark) = (self.session.state.asks.as_ref(), &self.session.state.moved_on);
+        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now));
+        if let Some(was) = was && now.is_none_or(|now| !asks::same(was, now)) && asks::by_another(mark) && *mark != self.marks.1
+            && (*mark != self.marks.0 || asks::marks(mark, was)) {
+            self.closed = Some(Instant::now());
+            // each holds one question. (one drawn anew, or gone from the screen for a moment, is not over)
+            if now.is_some() && !anew { self.marks.1 = mark.clone(); }
+        }
+        if now.is_some() && !anew { self.marks.0 = mark.clone(); }
     }
 
     /// Whether `n` is a yes to more than was shown of the question; its card says so then, and shows where it left off.
@@ -6620,12 +6644,6 @@ impl App {
             self.home_pick = None;
         }
         if self.address.is_some() { return self.address_key(key); }
-        // answered in the browser a moment ago: Enter sends no draft, and nothing answers the next question
-        if self.closed.is_some_and(|t| t.elapsed() < CLOSED) && key.modifiers.is_empty()
-            && (key.code == KeyCode::Enter || self.session.state.asks.is_some() && matches!(key.code, KeyCode::Char('0'..='9'))) {
-            self.session.note = "That question has just closed. Press it again.".into();
-            return self.session.dirty = true;
-        }
         if let Some(edit) = &mut self.layout_edit {
             if let Some(search) = &mut edit.search && matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End) {
                 match key.code {

@@ -37,6 +37,9 @@ pub struct WindowState {
     /// what its hooks said last it asked was allowed: session::asks_but_works
     #[serde(skip)]
     pub works_on: bool,
+    /// whose key moved a question of this pane on last: asks::mark
+    #[serde(skip)]
+    pub moved_on: String,
 }
 
 #[derive(Deserialize, Default, Debug, Clone)]
