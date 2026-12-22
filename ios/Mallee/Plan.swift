@@ -100,9 +100,9 @@ struct PlanView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { if let chosen { commentBar(chosen) } }
         .foregroundStyle(Color.ink)
         .task(id: chat.connected) { if chat.connected && plan == nil { await load() } }
-        // It was taken, and then the agent could not be given it.
-        .onChange(of: chat.returned, initial: true) {
-            guard let returned = chat.returned, returned.comment.thread == thread else { return }
+        // It was taken, and then the agent could not be given it. Not while its own request ends, which clears the field.
+        .onChange(of: busy ? nil : chat.returned, initial: true) {
+            guard !busy, let returned = chat.returned, returned.comment.thread == thread else { return }
             let back = returned.comment
             chat.returned = nil
             chat.notice = nil
