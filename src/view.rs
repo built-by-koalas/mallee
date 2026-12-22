@@ -469,6 +469,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
     else if !q.sending && notes { items.push((if q.paused.is_some() { "Resume note" } else { "Add note" }, Hit::AddNote)); }
     else if !q.sending && q.edited_checks(a) { items.push(("Reset", Hit::ResetChecks)); }
+    if crate::asks::only_terminal(&app.session.agent, a) { items.clear(); }
     items.push((&terminal, Hit::Leader('o')));
     actions(app, frame, x, row, w, &items);
     let used = items.iter().map(|(s, _)| shown(s) + 2).sum::<usize>();
@@ -5168,7 +5169,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         (&row.key == key && crate::asks::same(a, expected)).then_some(*n)
     });
     let marks = in_hand.is_some_and(|r| app.marks_first(r));
-    let inline = in_hand.filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref())
+    let inline = in_hand.filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref().filter(|a| !crate::asks::only_terminal(&r.agent, a)))
         .filter(|a| a.tabs.is_empty() && a.ticked.is_empty() && (1..=9).contains(&a.options.len()))
         .map(|a| {
             let q = crate::Question { pick: preview.map(|n| n as usize - 1), ..Default::default() };

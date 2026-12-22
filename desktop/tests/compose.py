@@ -14,8 +14,10 @@ def run(root):
     (home / "bin/tmux").symlink_to(shutil.which("tmux"))
     env = environment(home)
     env.update(PATH=f"{home}/bin:/usr/bin:/bin", TMUX_TMPDIR=str(root), MALLEE_MUX="tmux",
-               MALLEE_DESKTOP_FIXTURE=str(repo))
-    agent.write_text("#!" + sys.executable + "\n" + r'''import os, sys, tty, select, shutil
+               MALLEE_DESKTOP_FIXTURE=str(repo),
+               # what answers codex's approvals is off, and tested all the same
+               MALLEE_TEST_CODEX_APPROVALS="1")
+    agent.write_text("#!" + sys.executable + "\n" + r'''import os, sys, time, tty, select, shutil
 from pathlib import Path
 tty.setraw(0)
 out = Path(sys.argv[-1])
@@ -36,6 +38,9 @@ def show(n):
         body = ("" if n == 7 else "  Would you like to run the following command?\r\n\r\n") + "  $ " + ("ls build", "rm -rf build", "cargo test")[n - 5]
         body += ("\r\n\r\n› 1. Yes, proceed (y)\r\n  2. No, and tell Codex what to do differently (esc)\r\n\r\n"
                  "  Press enter to confirm or esc to cancel")
+    if n == 8: body = "• Working (1s • esc to interrupt)\r\n\r\n› "
+    # at work, with no sign of it but a line that moves
+    if n == 10: body = f"{time.monotonic():.1f} s\r\n❯ "
     if n == 4: body = "────────────\r\n❯ keep this\r\n────────────"
     os.write(1, ("\033[2J\033[H" + body).encode())
 show(1 if out.name == "guard" else 0)
@@ -44,6 +49,7 @@ while True:
     if control.exists():
         show(int(control.read_text()))
         control.unlink()
+    if shown == 10: show(10)
     if not select.select([0], [], [], .01)[0]: continue
     b = os.read(0, 1)
     if not b: break
@@ -53,6 +59,7 @@ while True:
     if 0 < shown < 4 and b in (b"2", b"3"): show(int(b))
     if out.name == "guard" and b == b"\r": show(0)
     if shown == 5 and b == b"1": show(6)
+    if shown == 7 and b == b"\x1b": show(8)
 ''')
     agent.chmod(0o700)
 

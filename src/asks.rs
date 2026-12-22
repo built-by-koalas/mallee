@@ -102,6 +102,10 @@ pub fn same_content(a: &Asks, b: &Asks) -> bool {
         && a.tabs.iter().map(|t| &t.0).eq(b.tabs.iter().map(|t| &t.0))
 }
 
+/// Whether only the agent's own terminal can answer it, as its screen shows: said before anybody picks, where `reply`
+/// would refuse the pick. (What came without a screen, streamed or from another machine, is refused there or not at all.)
+pub fn only_terminal(agent: &str, a: &Asks) -> bool { !a.drawn.is_empty() && mallee_driver::asks::unread(agent, a) }
+
 pub fn quick_choice(a: &Asks, agent: &str, n: u64) -> bool {
     (1..=9).contains(&a.options.len()) && (1..=a.options.len() as u64).contains(&n)
         && a.ticked.is_empty() && a.tabs.is_empty() && own_key(a, agent) != Some(n.to_string())
@@ -266,7 +270,8 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
-    if mallee_driver::asks::unread(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
+    if mallee_driver::asks::cut(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
+    if mallee_driver::asks::unread(agent, expected) { return Err(format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")); }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
@@ -276,6 +281,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         Reply::Note(..) => return Err("This question does not take notes".into()),
         Reply::Words(text) if a.ticked.is_empty() => {
             let key = own_key(&a, agent).ok_or("This question only takes one of the listed options")?;
+            if key.len() > 1 { return Err(mallee_driver::asks::PAST_NINE.into()); }
             if agent != "claude" && request.is_none() {
                 prompt.keys(&[&key], false)?;
                 std::thread::sleep(Duration::from_millis(400));
@@ -341,6 +347,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             prompt.keys(keys, changed && (keys == ["Enter"] || !live.numbered))
         });
     }
+    if keys.iter().any(|&n| n > 9) { return Err(mallee_driver::asks::PAST_NINE.into()); }
     // A tick is a toggle. Wait for the redraw, never send it twice on a slow pane.
     for n in keys {
         if current()?.ticked != a.ticked { return Err("The selection changed. Review the choices.".into()); }
@@ -436,7 +443,7 @@ fn an_approval_is_for_the_command_its_box_draws() {
     let own = on_screen("claude", " Which emoji do you allow?\n\n ❯ 1. 👩\u{200d}💻\n   2. None\n   3. Type something.\n\n Enter to select · ↑/↓ to navigate · Esc to cancel\n").unwrap();
     assert_eq!(own.options[0], "👩\u{200d}💻", "claude's own question stays as its transcript has it");
     let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
-    assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::unread("codex", &a));
+    assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::cut("codex", &a) && mallee_driver::asks::unread("codex", &a));
 }
 
 #[test]
@@ -544,6 +551,7 @@ pub(crate) fn pick(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), Stri
 fn toggle(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
     if n == 0 || n > a.ticked.len() as u64 { return Err("Missing checkbox".into()); }
     if current(pane, agent, a)?.ticked != a.ticked { return Err("The selection changed. Review the choices.".into()); }
+    if n > 9 { return Err(mallee_driver::asks::PAST_NINE.into()); }
     let keys = mallee_driver::asks::keys(a, n);
     Prompt::new(pane, agent, a)?.keys(&[&keys[0]], false)
 }

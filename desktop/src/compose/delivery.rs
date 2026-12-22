@@ -62,6 +62,8 @@ pub(super) enum Action {
     Plan(Box<Plan>, plan::Reply),
     Answer(Box<Open>, Reply, Vec<bool>),
     Stop,
+    /// The turn of the agent that asks this, which can't be answered here.
+    StopAsking(Box<Open>),
 }
 
 // A live question or stop must never take up an ended agent. Keep the exact foreground job.
@@ -293,6 +295,13 @@ pub(super) fn deliver(
                 return Err("The agent is waiting for an answer. Your message was not sent.".into());
             }
             say(p, saved, create, &words).map(|()| true)
+        }
+        Action::StopAsking(open) => {
+            let owner = open.pane.current(&panes)?;
+            if owner.id != p.id && owner.parent != p.id {
+                return Err("The sub no longer belongs to this thread.".into());
+            }
+            sub::stop_asking(owner, &open.question).map(|()| false)
         }
         Action::Stop => {
             let state = sub::observe(p).0;
