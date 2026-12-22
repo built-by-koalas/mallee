@@ -1116,6 +1116,12 @@ fn reply(root: &str, p: &mux::Pane, screen: &str) -> (String, String) {
     (crate::detail_of(&p.agent, screen).said, String::new())
 }
 
+/// The last thing it said, without what it said on the way there. None when its conversation is not found.
+pub(crate) fn final_words(root: &str, p: &mux::Pane) -> Option<String> {
+    let t = crate::Target { epoch: 0, pane: p.id.clone(), conversation: p.conv.clone(), agent: p.agent.clone(), since: tag(&p.id, "since").parse().unwrap_or(0), ..Default::default() };
+    readers::read(&crate::find(&t, root)?).into_iter().rfind(|t| t.kind == "said").map(|t| t.text)
+}
+
 /// Its reply to what it was told at `since` (seconds), from its conversation: None while what it was
 /// told is not in it yet, or nothing is said after it.
 fn answered(root: &str, p: &mux::Pane, since: i64) -> Option<(String, String)> {

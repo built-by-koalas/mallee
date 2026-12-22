@@ -137,7 +137,7 @@ fn print_preview(p: &Preview) {
     if !p.commands.is_empty() { println!("\nCommands Mallee runs"); }
     for c in &p.commands {
         let when = match c.purpose { Purpose::Setup => "setup", Purpose::Regression => "regression", Purpose::Check => "check" };
-        println!("  {when}: {}", mallee_machines::run::shell_join(&c.argv));
+        println!("  {when}: {}", factory::shown_line(&c.argv));
     }
     if !p.leaves.is_empty() { println!("\nLeaves this computer"); }
     for l in &p.leaves { println!("  to {}: {}", l.to, l.what); }
@@ -192,7 +192,7 @@ fn print_run(r: &Run) {
 
 fn print_evidence(e: &Evidence) {
     match e {
-        Evidence::Command { argv, commit, exit, expected, seconds, .. } => println!("    {} $ {}  at {}, {}, {seconds}s", if *expected { "ok" } else { "no" }, mallee_machines::run::shell_join(argv), commit.get(..7).unwrap_or(commit), exit.map_or("cut off".into(), |c| format!("exit {c}"))),
+        Evidence::Command { argv, commit, exit, expected, seconds, .. } => println!("    {} $ {}  at {}, {}, {seconds}s", if *expected { "ok" } else { "no" }, factory::shown_line(argv), commit.get(..7).unwrap_or(commit), exit.map_or("cut off".into(), |c| format!("exit {c}"))),
         Evidence::Note { slug, version } => println!("    note {slug} v{version}"),
         Evidence::Review { slug, commit, findings, blockers, warnings } => println!("    review {slug} at {}: {findings} findings, {blockers} blockers, {warnings} warnings", commit.get(..7).unwrap_or(commit)),
         Evidence::File { path } => println!("    {path}"),

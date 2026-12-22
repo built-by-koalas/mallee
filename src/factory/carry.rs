@@ -59,7 +59,7 @@ pub(super) fn git(dir: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// A command as a person types it: quotes only where a word needs them.
-fn shown_line(argv: &[String]) -> String { argv.iter().map(|a| crate::tmux::quote(a)).collect::<Vec<_>>().join(" ") }
+pub fn shown_line(argv: &[String]) -> String { argv.iter().map(|a| crate::tmux::quote(a)).collect::<Vec<_>>().join(" ") }
 
 fn short(commit: &str) -> &str { commit.get(..7).unwrap_or(commit) }
 
@@ -656,9 +656,11 @@ impl Carrier {
             // from when it first rests, which is before the watch is sure its turn is over.
             "done" | "resting" => {
                 let quiet = self.silent.get_or_insert_with(Instant::now).elapsed() > GRACE;
-                let report = proof::report(&said);
+                let mut report = proof::report(&said);
                 if state == "done" && (report.said.is_some() || quiet) {
                     (self.watch, self.silent) = (None, None);
+                    // What the person approves is its last message, where that holds it: not what it said while working.
+                    if let Some(last) = sub::final_words(run.worktree.as_deref().unwrap_or(&run.root), p).map(|l| proof::report(&l)).filter(|l| l.said.is_some() && !l.body.is_empty()) { report.body = last.body; }
                     return self.reported(run, report);
                 }
             }
@@ -709,7 +711,11 @@ impl Carrier {
             if editing { r.head = live.head.clone(); }
             let judged = matches!(step.gate, Some(Gate::Judgment { .. }));
             match report.said {
-                None => pause(r, &format!("{who} stopped without saying whether it is done")),
+                None => {
+                    // its last words can be why: a sign-in that ran out, a model it cannot have
+                    let last = report.body.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| format!(". It ended with: {}", first_line(l))).unwrap_or_default();
+                    pause(r, &format!("{who} stopped without saying whether it is done{last}"));
+                }
                 Some(Said::Pass) if step.gate.is_some() => if let Some(a) = r.attempt_mut() {
                     a.state = if step.gate == Some(Gate::Person) { AttemptState::Waiting } else { AttemptState::Checking };
                 },
@@ -1021,7 +1027,7 @@ fn prompt(run: &Run, i: usize, attempt: u32, review: Option<&str>, wt: &str) -> 
         if let Some((slug, version)) = plan_of(a) {
             let dir = notes::repo_dir_in(Path::new(wt)).ok_or("No notes folder")?;
             let (_title, _summary, body, _by, _at) = notes::Notes::open(&dir)?.version(slug, version)?.ok_or_else(|| format!("{slug} has no version {version}"))?;
-            let _ = writeln!(out, "\n{} v{version}, approved by the person:\n{body}", s.title);
+            let _ = writeln!(out, "\n{} v{version}, approved by the person:\n{body}\n\nThat approval is of the note {slug} as it is. Do not write to it, whatever else says to keep notes current: say what differs in your reply.", s.title);
         } else if !a.line.is_empty() { let _ = writeln!(out, "\n{}: {}", s.title, a.line); }
     }
     if let Some(why) = &run.returned { let _ = writeln!(out, "\nWhat came back:\n{why}"); }
@@ -1042,15 +1048,18 @@ fn prompt(run: &Run, i: usize, attempt: u32, review: Option<&str>, wt: &str) -> 
     if editing {
         let tested = w.steps[i..].iter().any(|s| matches!(s.gate, Some(Gate::Tests { regression: Some(_), .. })));
         if tested { let _ = writeln!(out, "\nCommit the regression test alone first, then the fix in later commits. The test must fail at its own commit and pass unchanged at the last one. To change the test, make its commit again from {} and put the fix back on top.", short(&run.setup.base.commit)); }
-        // Its test has to be where the regression check looks for it.
+    }
+    // The test has to be where the regression check looks for it: in the plan, and in the fix.
+    if editing || step.gate == Some(Gate::Person) {
         for s in &w.steps[i..] {
             let Some(Gate::Tests { regression, checks }) = &s.gate else { continue };
             for (name, on) in regression.iter().map(|r| (r, "at the test's own commit, where it must fail, and at the last, where it must pass")).chain(checks.iter().map(|c| (c, "at the last commit, where it must pass"))) {
                 if let Some(c) = w.checks.get(name) { let _ = writeln!(out, "Mallee then runs {name}, `{}`, {on}.", shown_line(&c.argv)); }
             }
         }
-        let _ = writeln!(out, "Commit all of your work to {}.", run.setup.branch.as_deref().unwrap_or("this branch"));
-    } else { let _ = writeln!(out, "\nDo not change, commit or stage any file in {wt}. Put evidence you make in {}.", evidence_dir(run, &step.id, attempt)?.display()); }
+    }
+    if editing { let _ = writeln!(out, "Commit all of your work to {}.", run.setup.branch.as_deref().unwrap_or("this branch")); }
+    else { let _ = writeln!(out, "\nDo not change, commit or stage any file in {wt}. Put evidence you make in {}.", evidence_dir(run, &step.id, attempt)?.display()); }
     let _ = write!(out, "Never push, open a pull request or merge.\n\n{}", proof::FORM);
     Ok(out)
 }
