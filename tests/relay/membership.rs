@@ -1,3 +1,4 @@
+use super::ui::local;
 use super::*;
 use mallee::relay::client::SyncError;
 
@@ -359,7 +360,7 @@ fn held_drafts_require_explicit_confirmation_after_audience_change_and_pin_rejec
         1
     );
     // Explicit confirmation allows sending the draft at epoch 2.
-    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap();
     sync(&s.ada, &s);
     assert_eq!(read(&s.ada)[1]["id"], "held");
     // Truncating thread_membership_events to epoch 1 triggers client rollback refusal!
@@ -652,11 +653,60 @@ fn confirm_refuses_if_audience_advanced_after_last_inspection() {
     s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"cam"}));
     bo.membership_add(s.path(), "lab", "l", "cam", &cam);
     // Ada's confirm must refuse because epoch advanced 2 -> 3 since her last inspection!
-    let err = s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap_err();
+    let err = s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap_err();
     assert!(matches!(err, SyncError::Other(ref m) if m.contains("audience changed")), "{err:?}");
     // After inspecting epoch 3 via list, confirm succeeds and sync publishes.
     assert_eq!(s.ada.membership_list(s.path(), "lab", "l").last().unwrap()["epoch"], 3);
-    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap();
+    sync(&s.ada, &s);
+    assert_eq!(read(&s.ada)[0]["id"], "held");
+}
+
+#[test]
+fn confirming_sends_only_to_the_audience_that_was_shown() {
+    let s = Server::new();
+    queue(&s.ada, "held", b"for-epoch-1");
+    let bo = s.register("bo");
+    try_sync(&s.ada, &s).unwrap_err();
+    // Shown: ada and bo. Then bo lets cam in.
+    let shown = |c: &Client| {
+        let drafts = c.session.drafts(c.root(), "lab/l").unwrap();
+        (drafts.epoch, drafts.head)
+    };
+    let two = shown(&s.ada);
+    let confirm = |(epoch, head): &(u32, String)| {
+        s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: Some((*epoch, head)) })
+    };
+    let refused = |reviewed: &(u32, String)| {
+        let err = format!("{:?}", confirm(reviewed).unwrap_err());
+        assert!(err.contains("audience changed"), "{err}");
+        let drafts = s.ada.session.drafts(s.ada.root(), "lab/l").unwrap().drafts;
+        assert!(drafts[0].held && drafts[0].queued_epoch == 1, "sealed again for someone unseen");
+    };
+    let cam = Server::signup(s.path(), "cam");
+    join_org(&s, &s.ada, &cam, "cam");
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"cam"}));
+    bo.membership_add(s.path(), "lab", "l", "cam", &cam);
+    // Something else on this device, a list of the people or the live thread, learns of cam before the yes.
+    assert_eq!(s.ada.membership_list(s.path(), "lab", "l").last().unwrap()["epoch"], 3);
+    refused(&two);
+    let three = shown(&s.ada);
+    assert_eq!(three.0, 3);
+    refused(&(3, two.1));
+    // Or while it goes on, between its look at the relay and the sealing: the pin moves as soon as it is written.
+    let db = local(&s.ada);
+    db.execute_batch(
+        "CREATE TRIGGER newer AFTER UPDATE ON thread_pin BEGIN
+            UPDATE thread_pin SET epoch=4, digest='newer' WHERE log='lab/l'; END",
+    )
+    .unwrap();
+    let err = format!("{:?}", confirm(&three).unwrap_err());
+    assert!(err.contains("audience changed (epoch 3 -> 4)"), "{err}");
+    let queued: u32 = db.query_row("SELECT epoch FROM thread_outbox", [], |r| r.get(0)).unwrap();
+    assert_eq!(queued, 1);
+    db.execute_batch("DROP TRIGGER newer").unwrap();
+    db.execute("UPDATE thread_pin SET epoch=?1, digest=?2 WHERE log='lab/l'", (three.0, &three.1)).unwrap();
+    confirm(&three).unwrap();
     sync(&s.ada, &s);
     assert_eq!(read(&s.ada)[0]["id"], "held");
 }

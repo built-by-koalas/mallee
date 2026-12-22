@@ -325,7 +325,7 @@ and unwrap their own epoch key in memory without writing plaintext thread keys t
 | `membership invite <org> <thread> <account> <fingerprint>` | As a current participant, verify `<fingerprint>` independently and sign a single-use 15-minute invitation bound to this thread and head. |
 | `membership accept <org> <thread> <issuer-fingerprint>` | On the invited device, verify the issuer's full fingerprint, prove X25519 key possession and sign an acceptance. |
 | `membership rotate <org> <thread>` | As a surviving participant, advance the epoch with a fresh random 32-byte key wrapped to all surviving verified members and newly accepted devices. |
-| `membership confirm <org> <thread>` | After inspecting a changed audience with `membership list`, confirm held drafts in the local outbox at the current pinned epoch (refusing if the audience advanced since your last `sync` or `membership list`). |
+| `membership confirm <org> <thread> [<epoch> <head>]` | After inspecting a changed audience with `drafts` or `membership list`, confirm held drafts in the local outbox at the current pinned epoch (refusing if the audience advanced since your last `sync` or `membership list`, or is not the one with this epoch and head, as `drafts` prints them). |
 
 Losing the last effective grant (`thread unshare`, `group remove`, `org remove`), withdrawing
 device approval (`org unapprove`), or retiring or replacing a key (`roster retire`, `roster replace`)

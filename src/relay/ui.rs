@@ -375,7 +375,9 @@ pub struct HeldDraft {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Drafts {
     pub log: String,
+    /// The epoch and head of the audience in `recipients`, for [`super::Membership::Confirm`].
     pub epoch: u32,
+    pub head: String,
     pub recipients: Vec<Recipient>,
     pub drafts: Vec<HeldDraft>,
 }
@@ -410,7 +412,9 @@ impl Render for Drafts {
             out += &format!("\nCurrent recipients at epoch {}:\n", self.epoch);
             render_recipients(&self.recipients, &mut out);
             out += &format!(
-                "Check them with mallee relay membership list {org} {thread}, then send held drafts to them with\n  mallee relay membership confirm {org} {thread}\n"
+                "Check them with mallee relay membership list {org} {thread}, then send held drafts to them with\n  mallee relay membership confirm {org} {thread} {} {}\n",
+                self.epoch,
+                one_line(&self.head)
             );
         }
         out
@@ -798,7 +802,7 @@ impl Session {
             }
             drafts.push(draft);
         }
-        Ok(Drafts { log: log.into(), epoch: history.epoch(), recipients: recipients(current, &me), drafts })
+        Ok(Drafts { log: log.into(), epoch: history.epoch(), head: history.head().to_owned(), recipients: recipients(current, &me), drafts })
     }
 
     /// A bounded, quoted excerpt of one verified post for a local agent. It is only returned: delivery is the
@@ -1050,7 +1054,7 @@ mod tests {
             &Index { threads: vec![row] },
             &Reader { log: log(), epoch: 1, seq: 0, quarantined: false, frozen: false, posts: vec![] },
             &Review { log: log(), epoch: 1, recipients: vec![], text: text(), since: None, code: "c".into() },
-            &Drafts { log: log(), epoch: 2, recipients: vec![], drafts: vec![draft] },
+            &Drafts { log: log(), epoch: 2, head: "d".into(), recipients: vec![], drafts: vec![draft] },
             &Handoff {
                 log: log(),
                 seq: 1,

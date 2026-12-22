@@ -84,7 +84,7 @@ fn two_orgs_and_group_removal_cut_off_an_open_pipe_and_keep_the_offline_draft() 
     assert!(
         matches!(try_sync(&cam, &s), Err(mallee::relay::client::SyncError::Other(e)) if e.contains("audience changed"))
     );
-    cam.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    cam.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap();
     sync(&cam, &s);
     assert_eq!(read(&cam)[1]["id"], "offline");
     let log = manager.manage("lab", json!({"action":"audit"}));

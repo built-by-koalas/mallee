@@ -196,7 +196,7 @@ fn held_drafts_show_who_they_would_newly_reach_before_confirmation() {
     assert!(!controls(&human));
     assert!(human.contains("HELD") && human.contains("membership confirm lab l"));
     assert!(human.replace(' ', "").contains(&bo.fingerprint()));
-    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap();
     assert!(!s.ada.session.drafts(s.ada.root(), "lab/l").unwrap().drafts[0].held);
     sync(&s.ada, &s);
     assert_eq!((row(&s.ada).drafts, row(&s.ada).seq), (0, 1));
