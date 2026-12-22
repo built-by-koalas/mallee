@@ -7839,7 +7839,6 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         app.drain();
         app.page_tick();
         if pages::factory::turn(app) { app.session.dirty = true; }
-        app.put_words_back();
         if app.picking {
             // (a click into the sidebar closes the picker, and what is picked there counts too)
             let picks = app.overlay != Overlay::None || app.later.is_some() || app.asking.is_some() || app.switch_to.is_some() || app.foreground.is_some()
