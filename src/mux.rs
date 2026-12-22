@@ -405,6 +405,7 @@ pub fn folder(dir: &str) -> Result<(), String> {
 pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>) -> Result<String, String> {
     folder(cwd)?;
     let mux = under();
+    can_look(mux)?;
     let space = tmux::session(root);
     let (place, name) = (space.clone(), agent.to_string());
     let mut env = vec!["env".to_string(), format!("MALLEE_MUX={}", mux.name())];
@@ -827,7 +828,7 @@ fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
 /// Ghostty gives no screen out: whether the agent asks something there can't be seen, so nothing is typed.
 fn can_look(mux: Mux) -> Result<(), String> {
     if mux != Mux::Ghostty { return Ok(()); }
-    Err("Mallee can't send messages in Ghostty without tmux: it can't see there whether the agent asks something. Nothing was sent. Run mallee in tmux.".into())
+    Err("Mallee can't run agents in Ghostty's own terminals: it can't see there whether one asks something. Nothing was sent. Start mallee without MALLEE_MUX=ghostty: its agents then run in tmux.".into())
 }
 
 /// A message typed and sent outside tmux, looked at before the paste and before Enter as there.
