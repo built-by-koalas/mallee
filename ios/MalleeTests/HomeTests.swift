@@ -179,6 +179,18 @@ private func threads(_ json: String) throws -> [AgentThread] {
     #expect(phone.chat.working && !phone.chat.canSend)
 }
 
+@Test func stepsFoldIntoOneLine() {
+    func step(_ name: String?, _ text: String) -> Turn {
+        var turn = Turn(n: 1, kind: "tool", text: text, status: "ok", at: "", note: "")
+        turn.name = name
+        return turn
+    }
+    func summary(_ steps: Turn...) -> String { Exchange(id: "1", steps: steps).summary }
+    #expect(summary(step("Read", "a"), step("read", "b"), step("Read", "a"), step("apply_patch", "c")) == "Read 2 files, wrote 1")
+    #expect(summary(step("Edit", "a"), step("Bash", "b"), step("Grep", "c")) == "Wrote 1 file, ran 1 command, 1 other step")
+    #expect(summary(step(nil, "a"), step(nil, "b")) == "2 steps")
+}
+
 @MainActor @Test(.timeLimit(.minutes(1))) func aThreadThatGetsItsLastingIdKeepsItsDraftAndTrail() async throws {
     let phone = try Phone()
     defer { phone.close() }
@@ -245,6 +257,77 @@ private func threads(_ json: String) throws -> [AgentThread] {
     phone.chat.connect()
     try phone.receive(#"{"connect":1,"koala":1,"sessions":true,"home":1,"host":"MacBook"}"#, #"{"event":"opened"}"#, home([("z", "Only one")]))
     #expect(titles == ["z": "Only one"])
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func wordsThatWereNotSentGoBackToTheirOwnThread() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    func open(_ id: String, _ state: String) async throws {
+        phone.chat.open(id)
+        try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, state)
+    }
+    try await open("rest", phone.state("rest", target: nil))
+    phone.chat.draft = "Go on"
+    phone.chat.send()
+    let say = try await phone.call()
+    #expect(say.method == "say" && say.params.target == nil)
+    let starting = phone.state("rest", target: nil).replacing(#""starting":false"#, with: #""starting":true,"pending":"Go on""#)
+    try phone.receive(#"{"id":\#(say.id),"result":{"through":0}}"#, starting)
+    // It waits for its agent. A second message can't go, but the person can.
+    phone.chat.draft = "And more"
+    #expect(phone.chat.working && phone.chat.pending == "Go on" && !phone.chat.canSend && !phone.chat.canStop && phone.chat.canNavigate)
+    phone.chat.draft = ""
+    try await open("b", phone.state("b"))
+    phone.chat.draft = "Mine"
+    try phone.receive(#"{"event":"send_failed","thread":"rest","error":"Answer the startup question first."}"#)
+    #expect(phone.chat.draft == "Mine" && phone.chat.notice?.hasSuffix("Answer the startup question first.") == true)
+    try await open("rest", phone.state("rest", target: nil))
+    #expect(phone.chat.draft == "Go on")
+
+    phone.chat.send()
+    try phone.receive(#"{"id":\#(try await phone.call().id),"error":"The connection to box was lost. Check the thread before you send it again."}"#)
+    #expect(phone.chat.draft == "Go on" && phone.chat.notice != nil)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func goingBackDoesNotWaitForAThreadThatIsSlowToOpen() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    phone.chat.open("slow")
+    let slow = try await phone.call()
+    #expect(phone.chat.opening && phone.chat.canLeaveOpening)
+    phone.chat.back()
+    let home = try await phone.call()
+    #expect(home.method == "home")
+    try phone.receive(phone.state("slow"), #"{"id":\#(slow.id),"error":"Another thread was opened."}"#, #"{"id":\#(home.id),"result":true}"#)
+    #expect(phone.chat.notice == nil && phone.chat.onHome && phone.chat.canNavigate)
+
+    phone.chat.open("a")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("a"))
+    phone.chat.open("slow", from: "a")
+    _ = try await phone.call()
+    phone.chat.back()
+    let again = try await phone.call()
+    #expect(again.method == "open" && again.params.thread == "a" && phone.chat.thread == "a")
+}
+
+@Test func aFileWithoutCountsStillDecodesAndLeavesNoHalfTotal() throws {
+    let files = try JSONDecoder().decode([FileChange].self, from: Data(#"[{"path":"a.rs","added":2,"removed":1},{"path":"b.bin"}]"#.utf8))
+    #expect(files.map(\.name) == ["a.rs", "b.bin"] && Changes(files) == nil)
+    #expect(Changes([files[0]])?.added == 2)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aThreadKeptElsewhereStillTakesWordsAnswersAndStop() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    phone.chat.open("a")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#,
+                      phone.state("a", busy: true, more: #","transcript":false"#))
+    #expect(phone.chat.session?.transcript == false && phone.chat.canStop && phone.chat.canSend)
+    phone.chat.draft = "Go on"
+    phone.chat.send()
+    // No turn will ever show these words, so the reply is all there is to wait for.
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":{"through":0}}"#)
+    #expect(phone.chat.pending == nil && phone.chat.draft.isEmpty)
 }
 
 private let homeFixture = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "home.jsonl")
