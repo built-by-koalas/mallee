@@ -65,7 +65,7 @@ Some questions have to be answered in the thread or in the agent's own terminal,
 
 ## Read the agent's own screen
 
-**Ctrl+Q** then **V** (or **Ctrl+\\**) shows the agent's own terminal, live; type there for anything mallee doesn't show. **F12**, **Ctrl+\\** or a click on **Back to Mallee** returns. The agent keeps running either way.
+**Ctrl+Q** then **V** (or **Ctrl+\\**) shows the agent's own terminal, live; type there for anything mallee doesn't show. **F12**, **Ctrl+\\** or a click on **Back to Mallee** returns. The agent keeps running either way. Where an agent may be asking something, **Enter** doesn't open its terminal: a second Enter could answer there. The note says to press **Ctrl+\\**.
 
 ![Claude Code's own screen](screens/agent-terminal.png)
 
