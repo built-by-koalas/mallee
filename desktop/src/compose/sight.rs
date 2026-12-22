@@ -38,7 +38,8 @@ struct Seen {
 struct Told(HashSet<WindowId>);
 impl Global for Told {}
 
-fn told(window: &Window, cx: &mut App) {
+/// This window was said to be in front or behind.
+pub(crate) fn told(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     if !cx.try_global::<Told>().is_some_and(|t| t.0.contains(&id)) {
         cx.default_global::<Told>().0.insert(id);
