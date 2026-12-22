@@ -711,12 +711,27 @@ private let homeFixture = URL(filePath: #filePath).deletingLastPathComponent().a
     }
 }
 
-@MainActor @Test func workingLineShowsAgentLogoOrKoala() {
+@MainActor @Test(.timeLimit(.minutes(1))) func workingLineShowsAgentLogoOrKoala() async throws {
     #expect(WorkingLine.Mark.of(agent: "claude", koala: false) == .agent("claude"))
     #expect(WorkingLine.Mark.of(agent: "codex", koala: false) == .agent("codex"))
     #expect(WorkingLine.Mark.of(agent: "claude", koala: true) == .koala)
     #expect(WorkingLine.Mark.of(agent: "", koala: false) == .koala)
     #expect(WorkingLine.Mark.of(agent: "unknown", koala: false) == .koala)
+
+    // Neither a new koala nor a new claude thread is in the host's list yet.
+    let phone = try Phone()
+    defer { phone.close() }
+    func mark() -> WorkingLine.Mark { .of(agent: phone.chat.session?.agent, koala: phone.chat.isKoala) }
+    try phone.receive(#"{"event":"agents","agents":[{"name":"claude","installed":true,"models":[],"efforts":[]}]}"#)
+    #expect(phone.chat.start(NewKoala(agent: "claude", model: "", effort: "")))
+    let new = try await phone.call()
+    #expect(new.method == "new")
+    try phone.receive(#"{"id":\#(new.id),"result":true}"#, #"{"event":"reset","count":0}"#,
+                      #"{"event":"state","agent":"claude","busy":true,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"k","pane":"%9","model":"","effort":"","target":{"pane":"%9","pid":43,"agent":"claude","conv":"k"}}"#)
+    #expect(phone.chat.working && phone.chat.row == nil && mark() == .koala)
+    phone.chat.open("fresh")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("fresh", busy: true))
+    #expect(phone.chat.working && phone.chat.row == nil && mark() == .agent("claude"))
 }
 
 @MainActor @Test func koalaStripsAreWholeFramesAndMatchSizeAndMotion() throws {
