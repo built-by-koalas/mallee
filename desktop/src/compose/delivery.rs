@@ -154,7 +154,7 @@ fn say(p: &Pane, saved: &mut Option<Box<Session>>, create: impl FnOnce() -> Box<
 }
 
 /// What a new thread starts with: its agent on a model and effort ("" the agent's own), in a checkout,
-/// or in koala's home on a project.
+/// or in koala's home on a project ("" for none).
 pub(crate) struct Start {
     pub cwd: std::path::PathBuf,
     pub koala: Option<std::path::PathBuf>,
@@ -178,7 +178,7 @@ pub(crate) fn start(new: Start) -> (Option<String>, Result<(), String>) {
     let _ = mallee::hooks::ensure();
     let (tx, rx) = mpsc::channel();
     let mut s = Session::new(root, new.agent, Arc::new(Mutex::new(Target::default())), tx, rx);
-    (s.model, s.effort, s.koala_project) = (new.model, new.effort, new.koala);
+    (s.model, s.effort, s.koala_project) = (new.model, new.effort, new.koala.filter(|p| !p.as_os_str().is_empty()));
     s.start(None);
     let Ok(msg) = s.rx.recv() else { return (None, Err("The agent did not start.".into())) };
     s.take(msg);
