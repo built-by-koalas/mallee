@@ -238,15 +238,15 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let head = vec![view::agent_mark(&s.agent), Span::styled(format!("◆{}{} · {}{host} asks you", view::CLEAR, s.name, s.agent), Style::new().fg(Color::Yellow).bold()),
         Span::styled(format!("  ·  sub of {}", app.agent_name()), view::grey())];
     rows.push((view::one_row(head, inner), None));
-    let picked = pane.zip(question).and_then(|(p, q)| app.sub_answer.as_ref().filter(|(id, asked, _)| *id == p.id && *asked == q.key()).map(|(_, _, n)| *n as usize));
-    // chosen or sent for a question that is no longer this one (agy's gets another key once its call is written): nothing goes
-    // till something is chosen in this one, for the agent's own mark can stand on a yes
-    let stale = pane.zip(question).is_some_and(|(p, q)| [app.sub_answer.as_ref().map(|(id, asked, _)| (id, asked)), app.sub_changed.as_ref().map(|(id, asked)| (id, asked))]
-        .into_iter().flatten().any(|(id, asked)| *id == p.id && *asked != q.key()));
+    let picked = pane.zip(question).and_then(|(p, q)| app.sub_answer.get(&p.id).filter(|(asked, _)| *asked == q.key()).map(|(_, n)| *n as usize));
     // what a stream asks is answered in it; a sub on another machine has its pane here
     let terminal = |q: &sub::Question| q.request.is_none() && crate::asks::unread(&s.agent, &q.asks);
     // ticks, several questions together and words of your own are answered in its own thread
     let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty() && !terminal(q));
+    // chosen or sent for a question that is no longer this one (agy's gets another key once its call is written): nothing goes
+    // till something is chosen in this one, for the agent's own mark can stand on a yes
+    let stale = pane.zip(question).is_some_and(|(p, q)| app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && *asked != q.key())
+        || quick.is_some() && app.sub_answer.get(&p.id).is_some_and(|(asked, _)| *asked != q.key()));
     let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
     let form = crate::Question { pick: Some(pick - 1), ..Default::default() };
@@ -517,11 +517,15 @@ mod tests {
                 asks(app, &s, "Delete the old log?", 60, &mut Page { out: &mut out, keys: &mut keys });
                 (out.iter().map(text).collect::<String>(), keys)
             };
-            app.sub_answer = Some(("%docs".into(), question("as first drawn").key(), 2));
+            app.sub_answer.insert("%docs".into(), (question("as first drawn").key(), 2));
             let (rows, keys) = draw(&app);
             assert!(rows.contains(CHANGED) && !keys.iter().any(|k| k.starts_with("send|")), "{rows} {keys:?}");
             // chosen in this one, it goes, and as chosen
             app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
+            let (rows, keys) = draw(&app);
+            assert!(!rows.contains(CHANGED) && keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")), "{rows} {keys:?}");
+            // nor does a choice in another sub's card take this one's back
+            app.open_row("pick|%tests|5|1");
             let (rows, keys) = draw(&app);
             assert!(!rows.contains(CHANGED) && keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")), "{rows} {keys:?}");
         });
@@ -549,9 +553,9 @@ mod tests {
             assert!(rows[more + 1].contains("1  Yes"));
             assert!(rows.iter().any(|r| r.contains("Open docs to answer")) && !keys.iter().any(|k| k.starts_with("send|")));
             // the no can be sent as it is
-            app.sub_answer = Some(("%docs".into(), question.key(), 2));
+            app.sub_answer.insert("%docs".into(), (question.key(), 2));
             assert!(draw(&app).1.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")));
-            app.sub_answer = None;
+            app.sub_answer.clear();
             app.open_row(keys.iter().find(|k| k.starts_with("ask|")).unwrap());
             let (rows, keys) = draw(&app);
             assert!(rows.iter().any(|r| r.contains("part-40")) && !rows.iter().any(|r| r.contains("more lines")));
@@ -593,7 +597,7 @@ mod tests {
                 pane.parent = app.session.pane();
                 app.sidebar.panes = vec![pane];
                 app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
-                app.sub_answer = Some(("%docs".into(), question.key(), n));
+                app.sub_answer.insert("%docs".into(), (question.key(), n));
                 (app.cols, app.reading) = (80, 74);
                 app.layout_thread();
                 over(&mut app);

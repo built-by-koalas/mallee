@@ -653,6 +653,8 @@ fn exact_thread_or_the_checkout_in_the_host_session() {
 
 // ---- the app ----
 
+const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
+
 /// Question input never borrows the follow-up draft.
 #[derive(Default)]
 struct Question {
@@ -684,6 +686,8 @@ struct Question {
     shown: std::cell::RefCell<Option<(String, types::Asks, u64)>>,
     /// the card was given the keys, by an arrow or a click; the message box had words in it, or took a key since
     given: bool,
+    /// something was chosen, and then the question changed: nothing goes till something is chosen in this one
+    stale: bool,
     typing: bool,
     sending: bool,
     /// Esc pressed while an answer was on its way: for this question, if it is still up once that lands
@@ -762,7 +766,7 @@ struct App {
     /// a subagent's thread shown in place of the agent's (its call's id); esc goes back
     pub sub_open: Option<String>,
     /// the choice in hand for a sub's question in the thread: its pane, the question, which
-    pub sub_answer: Option<(String, u64, u64)>,
+    pub sub_answer: std::collections::HashMap<String, (u64, u64)>,
     /// a sub's question last answered, kept where another had taken its place: its pane, which
     pub sub_changed: Option<(String, u64)>,
     /// the Send buttons of subs' questions last drawn as such, by their keys: the others open the sub's thread
@@ -1127,7 +1131,7 @@ impl App {
             files,
             files_read: std::cell::Cell::new(Instant::now()),
             unfold_tools: false,
-            sub_answer: None,
+            sub_answer: Default::default(),
             stop: None,
             composer_at: Default::default(),
             sub_changed: None,
@@ -2418,8 +2422,12 @@ impl App {
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
                 // an answer being written outlives its question
                 // the card keeps the keys for the next one, till the message box takes one
-                let given = self.question.given;
-                let old = std::mem::replace(&mut self.question, Question { given, ..Default::default() });
+                let old = std::mem::take(&mut self.question);
+                self.question.given = old.given;
+                // (another tab of the same questions is where you went yourself)
+                self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some())
+                    && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
+                if self.question.stale { self.question.error = Some(CHOOSE_AGAIN.into()); }
                 if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
@@ -2552,9 +2560,11 @@ impl App {
                 }
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
+                    // the choice went: the next question has none yet, and is no changed one (one chosen in it meanwhile stays)
+                    if result.is_ok() && let Some((pane, asked)) = &self.sub_changed && self.sub_answer.get(pane).is_some_and(|(chosen, _)| chosen == asked) {
+                        self.sub_answer.remove(pane);
+                    }
                     if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed = None; }
-                    // the choice went: the next question has none yet, and is no changed one
-                    if result.is_ok() { self.sub_answer.take_if(|(pane, ..)| *pane == key); }
                     self.settle();
                     let yours = self.inbox_answered.take_if(|k| *k == key).is_some();
                     if result.is_ok() {
@@ -3155,6 +3165,10 @@ impl App {
     fn submit_question(&mut self) {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
+        // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
+        if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
+            return self.question.error = Some(CHOOSE_AGAIN.into());
+        }
         if let Some(no) = self.there() {
             return match no.filter(|_| self.question.pick == Some(1)) {
                 Some(n) => self.reply(asks::Reply::Choices(vec![n])),
@@ -4550,7 +4564,7 @@ impl App {
             }
             Some(("pick", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
                 && let Some((pane, asked)) = pane.rsplit_once('|') && let Ok(asked) = asked.parse() {
-                self.sub_answer = Some((pane.into(), asked, n));
+                self.sub_answer.insert(pane.into(), (asked, n));
                 self.sub_changed = None;
             },
             Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]
