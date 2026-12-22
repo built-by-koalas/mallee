@@ -243,6 +243,28 @@ fn whoever_waits_is_in_sight_of_a_focus_or_counted_outside_it() {
     }
 }
 
+#[test]
+fn a_focus_goes_to_the_worktrees_own_thread_or_its_new_page() {
+    let last = |id: &str, place: &str, active| Agent { active: Some(active), ..thread(id, place, Done) };
+    let mut agents = vec![
+        last("older", "a", 1), last("last", "a", 9), last("alike", "a", 9), sub("its sub", "older", "b", Done),
+        Agent { hidden: true, ..last("hidden", "a", 20) }, last("elsewhere", "c", 30),
+    ];
+    let goes = |agents: &[Agent], in_hand: Option<&str>, to: &str| goes_to(&at(to), in_hand, agents).map(|a| a.id.clone());
+    assert_eq!(goes(&agents, Some("elsewhere"), "a").as_deref(), Some("last"));
+    // what is in hand and in sight there stays, a sub too
+    for id in ["older", "its sub", "hidden"] { assert_eq!(goes(&agents, Some(id), "a").as_deref(), Some(id)); }
+    // b has only another thread's sub, d nothing
+    assert_eq!((goes(&agents, None, "b"), goes(&agents, None, "d@box")), (None, None));
+    agents[2].state = Working;
+    assert_eq!(goes(&agents, None, "a").as_deref(), Some("alike"));
+    agents[3].state = Waiting;
+    assert_eq!(goes(&agents, None, "a").as_deref(), Some("older"), "its sub asks");
+    agents[3].state = Done;
+    agents[4].state = Waiting;
+    assert_eq!(goes(&agents, None, "a").as_deref(), Some("hidden"), "back while it asks");
+}
+
 /// Alone in setting the environment: no other test here reads it.
 #[test]
 fn folds_are_shared_and_each_app_begins_with_its_own_focus() {
