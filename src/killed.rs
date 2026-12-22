@@ -787,7 +787,7 @@ fn words_for_another_agent_are_said_once_at_most() {
         };
         let steps = at_every_step(set_up, |app| {
             rests(app, "t1");
-            app.told("side".into(), "one".into(), Ok(()));
+            app.told(app.queued[0].id, "side".into(), Ok(()));
         }, |n, app| {
             // marked as sent, or let go of: it may have been said
             let said = app.queued.iter().find(|q| q.words == "one").is_none_or(|q| q.kept.as_ref().unwrap().name().starts_with("sent-"));
@@ -805,7 +805,7 @@ fn words_for_another_agent_are_said_once_at_most() {
             let mut app = set_up();
             rests(&mut app, "t1");
             assert!(app.queued[0].telling == Telling::Now);
-            app.told("side".into(), "one".into(), Err(said));
+            app.told(app.queued[0].id, "side".into(), Err(said));
             assert_eq!(for_side(&app), [("one", goes), ("two", true)]);
             drop(app);
             assert_eq!(for_side(&beside("t1")), [("one", goes), ("two", true)]);
@@ -839,13 +839,24 @@ fn words_for_another_agent_go_to_no_other_conversation() {
         let mut app = beside("t1");
         rests(&mut app, "t1");
         assert!(app.queued[0].telling == Telling::Now);
-        // never known: to the same agent while this mallee runs, by you after
+        // not known as it was written: yours, whatever is known later, and after a restart
         let mut app = queue("");
-        rests(&mut app, "");
-        assert!(app.queued[0].telling == Telling::Now);
-        let app = queue("");
+        assert!(app.session.note.contains("does not say which conversation"), "{}", app.session.note);
+        rests(&mut app, "t2");
+        assert_eq!(for_side(&app), [("one", false)]);
         drop(app);
-        assert_eq!(for_side(&beside("")), [("one", false)]);
+        let mut app = beside("t2");
+        rests(&mut app, "t2");
+        assert_eq!(for_side(&app), [("one", false)]);
+        // it left while they were on their way: refused where they are typed, here, there, and by a mallee there that
+        // can't check
+        for why in [format!("The agent {}. Nothing was sent.", mux::ANOTHER), next::told_there("mallee worktree <read|answer|tell> <dir>".into())] {
+            let mut app = queue("t1");
+            rests(&mut app, "t1");
+            app.told(app.queued[0].id, "side".into(), Err(why));
+            assert_eq!(for_side(&app), [("one", false)]);
+            assert!(app.session.note.contains("conversation"), "{}", app.session.note);
+        }
         // an opencode whose window does not say it, whatever is remembered of it
         let _ = std::fs::remove_dir_all(mallee::config_file(""));
         let opencode = || {
@@ -888,6 +899,41 @@ fn words_for_another_agent_taken_back_are_not_lost_or_doubled() {
             let there = for_side(&app);
             assert!(there.len() == 1 && (there[0].0 == "one!" || !there[0].1), "step {n}: {there:?}");
         });
+        // made into another command, or one that is refused: there till its words are somewhere else
+        for typed in ["/all one", "/next side", "/next", "/all", "/theme one"] {
+            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            app = set_up();
+            takes_it_back(&mut app);
+            app.input.set(typed);
+            app.keep_queue();
+            if typed != "/all one" {
+                app.submit();
+                app.keep_queue();
+                assert_eq!(app.input.text, typed);
+            }
+            drop(app);
+            assert_eq!(for_side(&beside("t1")), [("one", false)], "{typed}");
+        }
+        at_every_step(|| {
+            let mut app = set_up();
+            takes_it_back(&mut app);
+            app.input.set("/all one");
+            app
+        }, |app| key(app, KeyCode::Enter, KeyModifiers::NONE), |n, now| {
+            drop(now);
+            let app = beside("t1");
+            let there = for_side(&app);
+            assert!(!there.is_empty() && there.iter().all(|(words, goes)| *words == "one" && !goes), "step {n}: {there:?}");
+        });
+        // a message of this thread now: its draft has the words
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        app = set_up();
+        takes_it_back(&mut app);
+        app.input.set("on");
+        key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+        assert!(app.input.text.contains("on") && app.draft.is_some());
+        drop(app);
+        assert!(beside("t1").queued.is_empty());
         // let go of by you
         let _ = std::fs::remove_dir_all(mallee::config_file(""));
         app = set_up();
@@ -896,5 +942,154 @@ fn words_for_another_agent_taken_back_are_not_lost_or_doubled() {
         app.keep_queue();
         drop(app);
         assert!(beside("t1").queued.is_empty());
+    });
+}
+
+/// Another worktree beside `side`, with an agent whose screen was not read yet.
+fn and_far(app: &mut App) {
+    let trees = &mut app.world.as_mut().unwrap().worktrees;
+    let mut far = trees[1].clone();
+    (far.name, far.path, far.windows[0].pane) = ("far".into(), format!("{}.far", trees[0].path), "%8".into());
+    trees.push(far);
+}
+
+fn tells_all(app: &mut App, words: &str) {
+    let to = app.dash_rows().into_iter().filter(|r| !r.here).collect();
+    app.say_all(to, words);
+}
+
+#[test]
+fn words_for_every_agent_are_each_a_message_of_its_own() {
+    alone("killed::words_for_every_agent_are_each_a_message_of_its_own", || {
+        // one whose conversation is not known is not left out, nor told whatever comes there later
+        let set_up = || { let mut app = beside("t1"); and_far(&mut app); app };
+        let mut app = set_up();
+        tells_all(&mut app, "hi");
+        assert!(app.session.note.starts_with("telling 1 agent · 1 not told"), "{}", app.session.note);
+        let far = app.queued.iter().find(|q| q.target == "far").unwrap();
+        assert!(far.telling == Telling::Look && far.kept.is_some());
+        // offline, then in another conversation: not tried again there
+        let side = app.queued.iter().find(|q| q.target == "side").unwrap().id;
+        app.told(side, "side".into(), Err("mini is offline.".into()));
+        assert!(for_side(&app).contains(&("hi", true)));
+        rests(&mut app, "t2");
+        assert_eq!(for_side(&app), [("hi", false), ("hi", false)]);
+        // killed at any step, every one begun is there, and none goes by itself that may have been said
+        at_every_step(set_up, |app| tells_all(app, "hi"), |n, app| {
+            let kept = app.queued.len();
+            drop(app);
+            let app = beside("t1");
+            assert!(app.queued.len() >= kept, "step {n}");
+            assert!(app.queued.iter().all(|q| q.target == "side" || q.telling == Telling::Look), "step {n}");
+        });
+
+        // the same words twice to one agent: the second is refused first
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        let mut app = beside("t1");
+        for _ in 0..2 { tells_all(&mut app, "go on"); }
+        let (first, second) = (app.queued[0].id, app.queued[1].id);
+        app.told(second, "side".into(), Err("mini is offline.".into()));
+        assert!(app.queued[0].telling == Telling::Now && matches!(app.queued[1].telling, Telling::Waits(_)));
+        app.told(first, "side".into(), Ok(()));
+        assert_eq!(app.queued.iter().map(|q| q.id).collect::<Vec<_>>(), [second]);
+        drop(app);
+        assert_eq!(for_side(&beside("t1")), [("go on", true)]);
+    });
+}
+
+#[test]
+fn a_worktree_with_a_space_in_its_name_is_found_again() {
+    alone("killed::a_worktree_with_a_space_in_its_name_is_found_again", || {
+        let named = || {
+            let mut app = beside("t1");
+            app.world.as_mut().unwrap().worktrees[1].name = "my side".into();
+            app
+        };
+        let mut app = named();
+        app.say_next("my side", "one\ntwo".into());
+        assert_eq!(for_side(&app), [("one\ntwo", true)]);
+        // as a mallee before this wrote them
+        let scope = app.next_scope();
+        for kept in ["to 5 side t1\nthree", "to 6 my side t1\nfour", "to 7 side \nfive"] {
+            let (mut file, mut words) = (None, compose::Composer::default());
+            words.set(kept);
+            drafts::checkpoint(&mut file, &scope, &words).unwrap();
+        }
+        drop(app);
+        let mut app = named();
+        let there: Vec<_> = app.queued.iter().map(|q| (q.target.as_str(), q.words.as_str(), q.telling != Telling::Look)).collect();
+        assert_eq!(there, [("side", "three", true), ("my side", "four", true), ("side", "five", false), ("my side", "one\ntwo", true)]);
+        rests(&mut app, "t1");
+        assert!(app.queued[1].telling == Telling::Now);
+    });
+}
+
+fn git(args: &[&str]) {
+    let said = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.org"]).args(args).output().unwrap();
+    assert!(said.status.success(), "{args:?} {}", String::from_utf8_lossy(&said.stderr));
+}
+
+#[test]
+fn what_waits_is_the_projects_before_its_worktrees_are_read() {
+    alone("killed::what_waits_is_the_projects_before_its_worktrees_are_read", || {
+        git(&["init", "-q", "shop"]);
+        git(&["-C", "shop", "commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&["-C", "shop", "worktree", "add", "-q", "../side"]);
+        std::env::set_current_dir("side").unwrap();
+        let mut app = open("c1", PANE);
+        // the machines are read first
+        app.world = Some(Default::default());
+        let before = app.next_scope();
+        app.input.set("/all hi");
+        app.submit();
+        assert_eq!(app.input.text, "/all hi", "not to some of them");
+        app.world.as_mut().unwrap().worktrees = super::alone::worktrees(".");
+        assert_eq!(before, app.next_scope());
+        std::env::set_current_dir("../shop").unwrap();
+        assert_eq!(before, open("c1", PANE).next_scope());
+    });
+}
+
+/// An agent's terminal in `folder`, as Mallee starts one: its pane.
+fn agent_in(folder: &str, conversation: &str) -> String {
+    let session = tmux::session(folder);
+    let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", &session, "-c", folder, "cat"]).unwrap().trim().to_string();
+    for (label, says) in [("started", "1"), ("agent", "codex"), ("session", conversation)] { mux::tag(&pane, label, says); }
+    pane
+}
+
+#[test]
+fn words_are_for_the_conversation_there_when_they_were_written() {
+    alone("killed::words_are_for_the_conversation_there_when_they_were_written", || {
+        git(&["init", "-q", "shop"]);
+        git(&["-C", "shop", "commit", "-q", "--allow-empty", "-m", "one"]);
+        let tree = super::alone::worktrees("shop").remove(0);
+        let pane = agent_in(&tree.path, "t1");
+        // written in a thread, where nobody reads the other agents
+        let mut app = beside("t0");
+        app.dash = false;
+        app.world.as_mut().unwrap().worktrees[1].windows[0].pane.clone_from(&pane);
+        app.say_next("side", "one".into());
+        assert_eq!(for_side(&app), [("one", true)]);
+        // /new there, before they are read
+        mux::tag(&pane, "session", "t2");
+        let key = inbox_key("local", &format!("{}.side", app.session.root.display()), &pane);
+        app.details.insert(key, Detail { pane: pane.clone(), thread: "t2".into(), ..Default::default() });
+        app.run_queue();
+        let still = for_side(&app) == [("one", false)];
+
+        // and where they are typed: here, and asked by another machine
+        let refused = |said: Result<(), String>| said.is_err_and(|e| e.contains(mux::ANOTHER));
+        let here = refused(mux::say_in(&pane, "codex", "t1", "WORDS"));
+        let its_own = refused(mux::say_in(&pane, "codex", "t2", "WORDS"));
+        let ask = |to: &str| {
+            let words = ["inbox-tell", &tree.path, &tree.name, &pane, "codex", "OTHERS", to].map(String::from);
+            refused(super::alone::run(&words).map(|_| ()))
+        };
+        let there = (ask("t1"), ask("t2"));
+        let screen = mux::capture(&pane);
+        tmux::run(&["kill-session", "-t", &format!("={}", tmux::session(&tree.path))]).unwrap();
+        assert!(still, "it went, or waits for another conversation");
+        assert_eq!((here, its_own, there), (true, false, (true, false)), "{screen}");
     });
 }
