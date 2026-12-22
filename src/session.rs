@@ -1208,7 +1208,7 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
 }
 
 /// opencode before its models are there.
-fn no_models(agent: &str, screen: &str) -> bool { agent == "opencode" && screen.contains("No provider selected") }
+pub(crate) fn no_models(agent: &str, screen: &str) -> bool { agent == "opencode" && screen.contains("No provider selected") }
 
 /// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
 /// when it shows no mode), something it asks first, or a sign-in. Not opencode before its models are there: what is

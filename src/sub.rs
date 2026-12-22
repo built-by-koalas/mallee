@@ -871,7 +871,7 @@ fn prompts_there(agent: &str, screen: &str) -> bool {
             && (crate::live::mode(agent, screen).is_some() || under.iter().any(|l| l.contains("? for shortcuts") || l.contains("esc to cancel")))),
         // (a shell's own prompt can have such a frame too: grok's has its model in it)
         "grok" => return boxed("╭", "╰").is_some_and(|(first, under)| first.trim_start_matches([' ', '│']).starts_with('❯') && under[0].contains("Grok ")),
-        "opencode" => return mallee_driver::asks::beside_box(agent, screen).is_none(),
+        "opencode" => return !crate::session::no_models(agent, screen) && mallee_driver::asks::beside_box(agent, screen).is_none(),
         _ => {}
     }
     let context = |w: &str| w.split_once('/').is_some_and(|(used, of)| {
@@ -2319,6 +2319,8 @@ mod tests {
             assert!(!prompts_there("pi", &pi("Be kind to this machine", foot)), "{foot}");
         }
         assert!(!prompts_there("pi", "0.0%/128k   no-model\n"));
+        let opencode = |model: &str| format!("  ┃\n  ┃\n  ┃  Build · {model}\n  ╹▀▀▀▀▀▀▀▀\n  ~/shop:main\n");
+        assert!(prompts_there("opencode", &opencode("Kimi")) && !prompts_there("opencode", &opencode("No provider selected")), "its models are not there yet");
         assert!(prompts_there("codex", &pi("› Ask Codex to do anything", "gpt-6 · ~/shop")) && !prompts_there("codex", &pi("Be kind to this machine", "$ ")));
     }
 
