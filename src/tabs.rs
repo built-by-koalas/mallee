@@ -608,7 +608,7 @@ impl App {
     }
 
     pub(super) fn labels(&self) -> Vec<Label> {
-        let title = self.active_title().unwrap_or(if self.is_koala() { "koala" } else { "New thread" });
+        let title = &self.active_title().unwrap_or_else(|| String::from(if self.is_koala() { "koala" } else { "New thread" }));
         let state = self.thread_state().map(|s| if s == State::Done { Span::styled("✓", DIM) } else { crate::sidebar::state_mark(s) });
         let mut labels: Vec<_> = self.tabs.strip.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone())).collect();
         // a sub's chat: whose sub it is where both names fit (as the title row had it), and the machine
