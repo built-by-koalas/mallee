@@ -82,9 +82,9 @@ def sidebar_actions(root: Path):
     t.keys("Escape")
     t.expect(READY, absent="Split right")
     t.keys("C-q", "e", "g", "j", "Enter")
-    t.expect("Refresh")
-    t.keys("C-l")
-    t.expect("PROJECTS")
+    t.expect("Nothing waits on you")
+    t.keys("Escape")
+    t.expect("PROJECTS", absent="Nothing waits on you")
     t.keys("C-q", "e", "G", "Enter")
     t.expect("No remote machines configured")
     t.keys("Escape")
@@ -907,31 +907,33 @@ def split_inbox(root: Path, confirm=False):
         (config / "keys.toml").write_text("[questions]\nsubmit = 'f4'\n")
     t = Terminal(home, cwd=repo)
     t.expect(READY)
+    send = "F4" if confirm else "Enter"
     t.keys("keep this draft", "C-l")
-    both = t.expect("2 things wait on you")
+    t.expect("◆2")
+    both = t.expect(" quick")
     first, second = ("api", "web") if "api quick" in both else ("web", "api")
-    t.keys("Down")
+    t.keys("C-l")
     t.expect(f"{second} full")
     t.click(f"{second} full")
-    if confirm:
-        t.expect("Confirm choice 2")
-        t.keys("Up")
-        t.expect(f"{first} quick")
-        assert not (repo / second).exists()
-        t.keys("Down")
-        # a digit counts only for the question that is drawn
-        t.expect(f"{second} full")
-        t.keys("2")
-        t.expect("F4 Confirm choice 2")
-        t.keys("F4")
+    t.expect(f"Send “{second} full”")
+    # a choice counts only for the question it was made on
+    t.keys("C-l")
     t.expect(f"{first} quick")
+    assert not (repo / second).exists()
+    t.keys("C-l")
+    t.expect(f"Send “{second} quick”")
+    t.keys("2")
+    t.expect(f"Send “{second} full”")
+    t.keys(send)
+    t.expect(f"{first} quick", absent=f"{second} full")
     assert (repo / second).read_text() == "2" and not (repo / first).exists()
     t.keys("1")
-    if confirm:
-        t.click("Confirm choice 1")
+    t.expect(f"Send “{first} quick”")
+    if confirm: t.click("Send answer")
+    else: t.keys(send)
     t.expect("Nothing waits on you")
     assert (repo / first).read_text() == "1"
-    t.keys("C-l")
+    t.keys("Escape")
     t.expect("keep this draft")
     print("PASS  Inbox distinguishes split panes and preserves the original draft", "with confirmation" if confirm else "")
 
@@ -982,22 +984,32 @@ exec /bin/sh -c "$*"
     t = Terminal(home, cwd=repo)
     t.expect(READY)
     t.keys("unsent draft", "C-l")
-    both = t.expect("2 things wait on you")
+    t.expect("◆2")
+    both = t.expect(" quick")
     assert "on lab" in both
     if "api quick" not in both:
-        t.keys("Down")
+        t.keys("C-l")
     t.expect("api quick")
-    t.keys("Enter")
+    t.keys("C-\\")
     t.expect("Back to Mallee")
     t.keys("F12")
+    t.expect("unsent draft")
+    t.keys("C-l")
+    if "api quick" not in t.expect(" quick"):
+        t.keys("C-l")
     t.expect("api quick")
     (home / "replace").touch()
-    t.keys("2", "2")
+    t.keys("2", "Enter")
     t.expect("question changed")
     assert not (remote / "api").exists() and not (remote / "web").exists()
     (home / "replace").unlink()
-    t.expect("updated full")
+    # the first click only turns to the question that took its place
+    t.expect("is gone, ")
     t.click("updated full")
+    assert "Send “" not in t.expect("updated full", absent="is gone, ")
+    t.click("updated full")
+    t.expect("Send “updated full”")
+    t.keys("Enter")
     t.expect("web quick")
     assert (remote / "api").read_text() == "2" and not (remote / "web").exists()
     assert len((home / "sent").read_text().splitlines()) == 2
@@ -1008,11 +1020,11 @@ exec /bin/sh -c "$*"
     (home / "offline").unlink()
     t.keys("r")
     t.expect("web quick")
-    t.keys("1")
-    assert any(row.strip() == "Answered claude in peach on lab" for row in t.expect("Answered claude in").splitlines())
+    t.keys("1", "Enter")
+    t.expect("Sent to claude on lab")
     t.expect("Nothing waits on you")
     assert (remote / "web").read_text() == "1"
-    t.keys("C-l")
+    t.keys("Escape")
     t.expect("unsent draft")
     # Let draft persistence finish before TemporaryDirectory deletes the simulated homes.
     t.tmux("set-option", "-p", "-t", t.target, "remain-on-exit", "on")
@@ -1082,7 +1094,7 @@ def layout(root: Path):
         time.sleep(.04)
     assert "expanded" in file.read_text()
     t.click("Inbox")
-    t.expect("Refresh")
+    t.expect("Inbox ×")
     t.keys("Escape")
     t.expect("unsent line")
     t.keys("C-z", "i")
@@ -1287,7 +1299,8 @@ done
 def review_change(root: Path):
     from tui_terminal import prepare
     home, repo, _, agent = prepare(root, "pi")
-    agent.write_text('#!/bin/sh\nprintf "%s\\n" "$MALLEE_REVIEW_AGENT" "$MALLEE_REVIEW_AUTHOR" "$@" > "$HOME/task"\nexec sleep 60\n')
+    # as pi does: its prompt first, then its task typed there (longer than a terminal's own line may be)
+    agent.write_text('#!/bin/sh\nstty -echo -icanon\necho "? for shortcuts"\nread -r line\nprintf "%s\\n" "$MALLEE_REVIEW_AGENT" "$MALLEE_REVIEW_AUTHOR" "$@" "$line" > "$HOME/task.new"\nmv "$HOME/task.new" "$HOME/task"\nexec sleep 60\n')
     agent.chmod(0o700)
     def git(*args):
         subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
@@ -1318,16 +1331,16 @@ def right_sidebar(root: Path):
     t.click(READY)
     t.expect("draft stays", absent=header)
     t.keys("C-z", "i")
-    screen = t.expect("Uncommitted · 2 files · +2 −1")
+    screen = t.expect("Not committed · 2 files · +2 −1")
     assert header in screen and "Changes  garden · this computer" in screen, screen
-    assert re.search(r"A basket\.rs src +\+1", screen) and re.search(r"M fruit +\+1 −1", screen), screen
+    assert re.search(r"▾ src +\+1\b.*\n.*A   basket\.rs +\+1", screen) and re.search(r"M fruit +\+1 −1", screen), screen
     assert not (repo / ".git/mallee-review/current").exists()
     # Docked beside the thread: a click in the thread types to the agent; ⌃L gives the keys back.
     t.click("New conversation")
     t.keys(" too")
     screen = t.expect("draft stays too")
     assert header in screen, screen
-    t.keys("C-l", "Enter")
+    t.keys("C-l", "Down", "Down", "Enter")
     t.expect("apples", absent=header)
     assert "fruit · uncommitted" in t.expect("pears")
     assert not (repo / ".git/mallee-review/current").exists(), "a Changes row opens no review"
@@ -1336,6 +1349,7 @@ def right_sidebar(root: Path):
     t.keys("C-z", "i")
     t.expect(header)
     t.keys("1")
+    t.expect("Files  garden · this computer")     # Changes has a src of its own
     t.expect("▾ src")
     t.keys("Enter")
     t.expect("▸ src", absent="basket.rs")
@@ -1374,8 +1388,8 @@ def right_sidebar(root: Path):
     for args in [("switch", "-qc", "shop"), ("config", "mallee.review-default", "branch")]:
         subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
     t.keys("C-z", "i")
-    t.expect("Uncommitted · 2 files")
-    t.keys("Enter")
+    t.expect("Not committed · 2 files")
+    t.keys("G", "Enter")
     t.expect("apples", absent=header)
     print("PASS  right sidebar opens files, review and notes across widths without changing the draft")
 
@@ -1400,9 +1414,12 @@ def review_pass(root: Path):
     subprocess.check_output([BIN, "review", "open", "-r", "HEAD..HEAD"], cwd=repo, env=environment(home))
     t.keys("R", "j", "j", "Enter")
     t.expect("pi started")
+    # its words can be on their way still
+    end = time.monotonic() + 10
+    while not (home / "task").exists() and time.monotonic() < end: time.sleep(0.05)
     task = (home / "task").read_text().splitlines()
     expected = subprocess.check_output([BIN, "review", "-t", "worktree", "pass"], cwd=repo, env=environment(home), text=True)
-    assert task[:2] == ["1", "pi"] and task[-1] == expected.strip(), task
+    assert task[:2] == ["1", "pi"] and task[-1] == expected.strip() and task.count(task[-1]) == 1, task
     assert not (home / "unexpected-agent").exists()
     # The other scripted agents exit immediately. Surface the failure in the pane.
     t.keys("R", "j", "Enter")
@@ -1915,8 +1932,11 @@ def inbox(root: Path):
     # Two real ttys with deterministic prompts. Each records only the keys it receives.
     for repo in repos:
         subprocess.run(["git", "init", "-q", "-b", "main", repo], env=environment(home), check=True)
-        script = """printf 'Which %s suite?\\n ❯ 1. %s quick\\n   2. %s full\\n   3. Type something else\\n ↑/↓ to navigate · enter to select · esc to cancel\\n' "$0" "$0" "$0"
+        # as claude's hook does: the question is named
+        script = """tmux set-option -p -t "$TMUX_PANE" @mallee_permission "$0" \\; set-option -p -t "$TMUX_PANE" @mallee_state asks
+printf 'Which %s suite?\\n ❯ 1. %s quick\\n   2. %s full\\n   3. Type something else\\n ↑/↓ to navigate · enter to select · esc to cancel\\n' "$0" "$0" "$0"
 IFS= read -r answer
+tmux set-option -pu -t "$TMUX_PANE" @mallee_state
 printf '%s' "$answer" > selected
 printf '\\033[2J\\033[HFinished\\n'
 exec sleep 60"""
@@ -1927,22 +1947,26 @@ exec sleep 60"""
     t = Terminal(home, cwd=repos[0])
     t.expect("⌃Z P projects")
     t.keys("C-l")
-    both = t.expect("2 things wait on you")
+    t.expect("◆2")
+    both = t.expect(" suite?")
     assert both.count(" suite?") == 1 and "claude asks" not in both, both
     first, other = repos if "apple full" in both else repos[::-1]
-    t.click("Type something else")
-    assert f"Which {first.name} suite?" in t.expect("Back to Mallee")
-    t.tmux("send-keys", "-t", t.target, "-H", "1c")
-    t.expect(f"{first.name} full")
-    t.keys("2")
-    # it could begin words of your own: marked, and sent by Enter
-    t.expect("Confirm choice 2")
+    # words of your own are typed there; a choice made after them is what goes
+    t.click("something else")
+    t.expect("Your own answer to claude")
+    # a paste goes to the page, not to the message box behind it
+    t.paste("2 of them")
+    t.expect("› 2 of them")
+    t.click(f"{first.name} full")
+    t.expect(f"Send “{first.name} full”")
     time.sleep(.5)
     assert not (first / "selected").exists()
     t.keys("Enter")
     t.expect(f"{other.name} quick")
     assert (first / "selected").read_text() == "2" and not (other / "selected").exists()
     t.click(f"{other.name} quick")
+    t.expect(f"Send “{other.name} quick”")
+    t.keys("Enter")
     t.expect("Nothing waits on you")
     assert (other / "selected").read_text() == "1"
     print("PASS  Inbox across two projects, one question target, keyboard and mouse answers")
@@ -2386,9 +2410,9 @@ def places(root: Path):
     run(BIN, "stack", "new", "cart", "--worktree")
     assert str(config / "places.toml") in run(BIN, "worktree", "--help")
     before = run("git", "worktree", "list", "--porcelain")
-    run(BIN, "worktree", "rename", "sydney", "CRM UI")
+    run(BIN, "worktree", "rename", "sydney", "Bag UI")
     cart = next(w for w in json.loads(run(BIN, "worktrees", "--json")) if w["name"] == "sydney")
-    assert cart["label"] == "CRM UI" and cart["branch"] == "team/cart"
+    assert cart["label"] == "Bag UI" and cart["branch"] == "team/cart"
     t = Terminal(home, cwd=repo)
     def place(name):
         t.keys("C-q", "e", "w")
@@ -2398,11 +2422,11 @@ def places(root: Path):
         t.keys("Tab")
         t.expect("⌃Q B hide")
         return screen
-    assert "team/cart" in next(line for line in place("CRM UI").splitlines() if "CRM UI" in line)
+    assert "team/cart" in next(line for line in place("Bag UI").splitlines() if "Bag UI" in line)
     t.keys("C-z", "w")
-    t.expect("CRM UI   team/cart")
+    t.expect("Bag UI   team/cart")
     t.keys("q")
-    place("CRM UI")
+    place("Bag UI")
     run(BIN, "worktree", "rename", "sydney", "Client checkout review")
     place("Client checkou")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
@@ -2414,10 +2438,10 @@ def places(root: Path):
     assert before == run("git", "worktree", "list", "--porcelain")
     place("team/cart")
     t.keys("keep draft", "C-q", "f")
-    t.expect("New thread in shop")
-    t.keys("f")
+    # what is in hand is there: it stays, words and all
+    assert "keep draft" in t.expect("New thread in main")
+    t.keys("C-q", "f")
     t.expect("    New thread", absent="New thread in")
-    t.keys("Escape")
     t.expect("keep draft")
     time.sleep(.15)
     t.keys("C-u", "C-q", "b")
@@ -2677,7 +2701,7 @@ def sidebar_menus(root: Path):
     t.keys("o")
     t.expect("Mark all read")
     assert "Last activity" in t.expect("Sub count when folded")
-    t.keys("Down", "Down", "Down", "Down", "Enter")
+    t.keys("Down", "Down", "Down", "Down", "Down", "Enter")
     t.expect("THREADS")
     assert "group\tnone" in (kept / "sidebar").read_text()
     t.keys("o")
@@ -2891,6 +2915,9 @@ def sidebar_delete(root: Path):
     assert {held, sub} <= live(home) and shared.exists()
     to(t, "berry")
     t.keys("Space")
+    t.expect("main checkout")
+    to(t, "main checkout")
+    t.keys("Space")
     t.expect("fix-berry")
     to(t, "Berry thread")
     t.keys(".", "d")
@@ -3013,7 +3040,7 @@ def sidebar_ungrouped(root: Path):
     t.keys("x")
     t.expect("Last activity")
     # A short screen scrolls to the last entry.
-    t.keys(*"tttttttttt")
+    t.keys(*"ttttttttttt")
     t.expect("Mark all read")
     t.keys("C-q", "b")
     t.expect(READY, absent="THREADS")
@@ -3047,8 +3074,8 @@ def sidebar_overlay(root: Path):
     t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in click))
     assert "Changes" not in t.expect(READY, absent="PROJECTS")
     opened()
-    t.keys("z")
-    t.expect("❯  z", absent="PROJECTS")
+    t.keys("y")
+    t.expect("❯  y", absent="PROJECTS")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "16")
     t.keys("C-q", "e")
     assert "│" not in t.expect("Esc back")
@@ -3094,7 +3121,7 @@ def home_button(root: Path):
 
 
 def one_worktree(root: Path):
-    """`w`: one worktree of a project alone, found by typing, until Esc or ×; its thread, name and folder from there."""
+    """`w`: one worktree in focus, found by typing, until `f` or ×; its new thread, name and folder from there."""
     home, repo = root / "home", root / "orchard"
     repo.mkdir(parents=True)
     def run(*args):
@@ -3116,22 +3143,26 @@ def one_worktree(root: Path):
     t.keys("medl")
     t.expect("fix/medlar", absent="fix/quince")
     t.keys("Enter")
-    screen = t.expect("New thread in", absent="Show one worktree")
+    # it has no thread: its new thread's page, in a window of its own, and that begins with this focus
+    screen = t.expect("New thread in medlar", absent="Show one worktree")
     row = next(line for line in screen.splitlines() if "⑂ " in line.split("│")[0])
     assert "medlar" in row and row.split("│")[0].rstrip().endswith("×"), row
-    for words in ("fix/medlar", "No threads here yet", "all worktrees"):
+    for words in ("fix/medlar", "No threads here yet", "ONE WORKTREE", "It starts in ⑂ medlar"):
         assert words in screen, f"{words}\n{screen}"
-    t.keys("Tab")   # back to the draft, the list as it is
-    assert "half a thought" in t.expect("⌃Q B hide") and "New thread in" in t.expect("PROJECTS")
+    assert "half a thought" not in screen, screen
+    t.tmux("select-window", "-t", f"{t.target}:^")   # the page it left has its words, and the list as it is
+    assert "half a thought" in t.expect("New thread in medlar")
     t.keys("C-q", "e", "Escape")
-    assert "all worktrees" not in t.expect("    New thread", absent="New thread in")
+    t.expect("New thread in medlar")
+    t.keys("C-q", "e", "f")
+    t.expect("    New thread", absent="New thread in")
     t.keys("w", "quin", "Enter")
-    lines = t.expect("New thread in").splitlines()
+    lines = t.expect("New thread in quince").splitlines()
     y = next(i for i, line in enumerate(lines) if "×" in line.split("│")[0])
     click = f"\033[<0;{lines[y].index('×') + 1};{y + 1}M\033[<0;{lines[y].index('×') + 1};{y + 1}m".encode()
     t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in click))
     t.expect("    New thread", absent="New thread in")
-    t.keys("w", "quin", ".")
+    t.keys("C-q", "e", "w", "medl", ".")
     screen = t.expect("Delete…")
     assert "Open" in screen and "Rename…" in screen and "Stack" not in screen, screen
     t.keys("r", *["BSpace"] * 20, "Hedge", "Enter", *["BSpace"] * 4)
@@ -3146,13 +3177,13 @@ def one_worktree(root: Path):
     t.expect("PROJECTS")
     assert (root / "orchard.damson").is_dir()
     t.keys("C-q", "e", "w", "damson", "Enter")
-    t.click("New thread in")
+    t.expect("New thread in damson")
     for _ in range(100):
         paths = t.tmux("list-panes", "-s", "-t", t.target, "-F", "#{pane_current_path}").splitlines()
         if str(root / "orchard.damson") in paths: break
         time.sleep(.05)
     else: raise AssertionError(paths)
-    print("PASS  one worktree shown alone: found, left by Esc and ×, renamed, its folder asked about, a thread begun there")
+    print("PASS  one worktree in focus: found, gone to, left by f and ×, renamed, its folder asked about, a thread begun there")
 
 
 def stops_and_answers(root: Path):

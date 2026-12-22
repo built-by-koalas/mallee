@@ -622,6 +622,10 @@ def sidebar():
     s.shot("sidebar-folded")
     s.keys("l")
     s.row("review-50")
+    # the old thread is under Earlier in its own worktree, which stands folded while nothing in it works
+    s.to("main checkout")
+    s.keys("l")
+    s.row("main checkout", "▾", cursor=True)
     s.to("Earlier")
     s.keys("Enter")
     s.row("Earlier", "▾", cursor=True)
@@ -808,6 +812,11 @@ def right_sidebar():
     s.keys("4"); s.wait("plan/search"); s.shot("right-notes")
     s.keys("/", "search", "Enter", "Enter"); s.wait("Trim the query"); s.shot("right-note")
     return s
+
+
+# each page's scenes are in a file of their own beside this one, written as if they stood here
+for more in sorted(Path(__file__).resolve().parent.glob("scenes_*.py")):
+    exec(compile(more.read_text(), more, "exec"))
 
 
 def main():

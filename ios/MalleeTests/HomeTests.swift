@@ -694,3 +694,18 @@ private let homeFixture = URL(filePath: #filePath).deletingLastPathComponent().a
     let lists = packets.compactMap { if case .threads(let list) = $0 { list } else { nil } }
     #expect(lists.contains { !$0.threads.isEmpty && !HomeSection.all($0.rows).isEmpty })
 }
+
+@MainActor @Test func onlyAHostThatSaysSoMakesTheKeyOpen() throws {
+    for (said, open) in [(#","only_mallee":false"#, true), (#","only_mallee":true"#, false), ("", false)] {
+        let phone = try Phone(greeting: #"{"connect":1,"koala":1,"sessions":true"# + said + #","home":1,"host":"MacBook"}"#)
+        #expect(phone.chat.showsOpenKey == open)
+        // Put away for this machine, and only until the app starts again.
+        phone.chat.openKeyLater = "other.invalid"
+        #expect(phone.chat.showsOpenKey == open)
+        phone.chat.openKeyLater = "test.invalid"
+        #expect(!phone.chat.showsOpenKey)
+        phone.chat.openKeyLater = nil
+        phone.close()
+        #expect(!phone.chat.showsOpenKey)
+    }
+}

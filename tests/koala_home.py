@@ -176,27 +176,27 @@ done
         print(f"PASS  {cols} × {rows} aligned actions, focused borderless Canvas, arrow navigation and pointer targets")
 
     t.click("+ New tab")
-    t.expect("Enter Open")
+    menu = t.expect("Terminal")
+    assert "New thread with" in menu and "claude" in menu, menu
     t.click("+ New tab")
-    t.expect("Terminal")
     t.click("Terminal")
-    t.expect("Terminal", absent="Enter Open")
+    t.expect("Terminal", absent="⏎ open")
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
     t.keys("exit", "Enter")
     t.expect("Resume conversation")
     t.keys("C-q", "c")
-    t.expect("Enter Open")
+    t.expect("⏎ open")
+    # the six agents, then the terminal; from the first one up is the last, and back
     t.keys("Up")
-    t.expect("› Terminal")
-    t.keys("Enter")
-    t.expect("Terminal", absent="Enter Open")
+    t.expect("A thread you have")
+    t.keys("Down", *["Down"] * 6, "Enter")
+    t.expect("Terminal", absent="⏎ open")
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
     t.keys("exit", "Enter")
     t.expect("Resume conversation")
     t.keys("C-q", "c")
-    t.expect("Enter Open")
+    t.expect("⏎ open")
     t.keys("Down")
-    t.expect("› codex")
     t.keys("2")
     t.expect("codex · s…")
     assert info("#{@mallee_tab}") == "codex · shop.linked"
@@ -291,7 +291,8 @@ done
 
     (home / "offline").touch()
     t.keys("C-l")
-    t.expect("offline")
+    t.expect("Nothing waits on you")
+    t.expect("alpha offline")
     back()
     t.expect("0 of 3 responding")
     # a machine seen before and now away: among the machines with when it was last seen
@@ -327,6 +328,8 @@ done
     (home / "reply").write_text(json.dumps([dict(name="shop", path="/shop", branch="main", windows=[window, helper])]))
     t.keys("C-l")
     t.expect("Ship this?")
+    # it came without an id, so it is answered where it is asked
+    t.expect("Answer in Terminal")
     back()
     t.expect("Needs you · 1 question")
     t.keys("Down")
@@ -334,7 +337,7 @@ done
     resize(46, 16)
     t.expect("› Needs you")
     t.keys("Enter")
-    t.expect("Inbox")
+    t.expect("Waiting on you")
     back()
     resize(186, 45)
     t.click("Needs you")
@@ -392,6 +395,53 @@ exec sleep 60
     assert all(title in strip for title in titles) and strip.count("×") == 1, strip
     assert strip.index(titles[1]) - strip.index(titles[0]) == 31, strip
     print("PASS  two saved tasks in one checkout stay distinct, literal and aligned")
+
+    # The + menu's pickers: each in a window of its own, which goes when it is not needed.
+    def agents():
+        return subprocess.check_output(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "list-panes", "-a", "-F", "#{pane_id}"], env=env, text=True)
+
+    def at(pane, windows):
+        for _ in range(100):
+            if (info("#{pane_id}"), info("#{session_windows}")) == (pane, windows): return
+            time.sleep(.05)
+        raise AssertionError((pane, windows, info("#{pane_id} #{session_windows} #{pane_current_command}"), t.tmux("capture-pane", "-pt", t.target)))
+
+    t.keys("draft in hand")
+    t.expect("draft in hand")
+    mine, windows, running = info("#{pane_id}"), info("#{session_windows}"), agents()
+    for key, shows in (("p", "Projects   ·"), ("m", "responding"), ("o", "find a conversation")):
+        t.click("+ New tab")
+        t.expect("Somewhere else")
+        t.keys(key)
+        t.expect(shows)
+        assert info("#{session_windows}") == str(int(windows) + 1) and info("#{pane_id}") != mine
+        t.keys("Escape")
+        at(mine, windows)
+        t.expect("draft in hand")
+    # a thread that is open already: its window comes forward, and nothing starts (a tab has its title without "#[")
+    reviews = lambda: len(re.findall(r"Review #?\[", t.tmux("capture-pane", "-pt", t.target)))
+    named = reviews()
+    t.click("+ New tab")
+    t.expect("Somewhere else")
+    t.keys("o")
+    t.expect("find a conversation")
+    t.keys("Review")
+    # in the list too, not only on its tab
+    for _ in range(100):
+        if reviews() > named: break
+        time.sleep(.05)
+    t.keys("Enter")
+    for _ in range(100):
+        if info("#{@mallee_tab}").startswith("Review "): break
+        time.sleep(.05)
+    first = info("#{pane_id}")
+    assert first != mine and info("#{@mallee_tab}").startswith("Review "), t.tmux("capture-pane", "-pt", t.target)
+    at(first, windows)
+    assert agents() == running, (running, agents())
+    host("select-window", "-t", mine)
+    t.expect("draft in hand")
+    t.keys("C-u")
+    print("PASS  the + menu opens a picker in a window of its own, finds an open thread's window and leaves the draft")
 
     folder = config / "agent"
     history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(folder))
@@ -545,7 +595,7 @@ exec sleep 60
         here.expect(question)
         with subprocess.Popen([tui_terminal.BIN, "connect"], cwd=repo, env=env, text=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as stream:
-            assert json.loads(stream.stdout.readline()) == {"connect": 1}
+            assert json.loads(stream.stdout.readline())["connect"] == 1  # (and its heartbeat)
             trees = json.loads(stream.stdout.readline())
             stream.communicate(timeout=5)
         return next(w["inbox"].get("prompt") for tree in trees for w in tree["windows"] if w["pane"] == pane)

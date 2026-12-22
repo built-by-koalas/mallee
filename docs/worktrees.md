@@ -70,7 +70,7 @@ names = ["sydney", "perth", "canberra", "adelaide"]
 
 Mallee takes the first free name, then tries `sydney-2` and so on. Names use letters, digits, `-` and `_`. With no file, or `names = []`, folders use the branch name.
 
-To label a worktree without renaming anything, run `mallee worktree rename "CRM UI"` (or ask an agent to). `mallee worktree rename sydney --clear` takes the label off.
+To label a worktree without renaming anything, run `mallee worktree rename "Bag UI"` (or ask an agent to). `mallee worktree rename sydney --clear` takes the label off.
 
 ## The branch stack
 

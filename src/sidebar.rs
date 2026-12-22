@@ -6,10 +6,10 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 mod menu;
-mod worktrees;
+pub(super) mod worktrees;
 use mallee::worktrees::Key;
 use menu::{Menu, boxed, draw_menu};
-use worktrees::{Only, Pick, draw_pick};
+use worktrees::{Only, Pick, draw_pick, focused, host_focus};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
@@ -20,6 +20,8 @@ pub enum Item {
     Project(String),
     Thread { id: String, path: String },
     Agent(String),
+    /// A factory run, its agents under it.
+    Run(String),
     Remote { target: String, pane: String },
     Earlier(String),
     /// A grey label over a group: Pinned, Today, Yesterday.
@@ -28,18 +30,38 @@ pub enum Item {
     Section { project: String, name: String },
     /// The threads hidden until they reply, in a project.
     Hidden(String),
-    /// The one worktree a project's list shows.
+    /// The worktree in focus, of this project.
     Only(String),
     /// New thread, in that worktree.
     NewIn(String),
-    /// How many agents its other worktrees have.
+    /// How many agents wait outside it.
     Elsewhere(String),
+    /// A worktree's heading inside a project; `key: None` is the group of deleted worktrees.
+    Worktree { project: String, key: Option<Key> },
+    /// "3 more worktrees ›" under a project's grouped list.
+    MoreWorktrees(String),
     Archived,
     Pane(String),
     New,
     Notes,
     Designs,
     Machines,
+}
+
+/// Extra details drawn only on a worktree's heading row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeHead {
+    pub branch: String,
+    /// Empty when on this computer.
+    pub machine: String,
+    pub waiting: usize,
+    pub working: usize,
+    pub failed: usize,
+    pub done: usize,
+    pub added: u64,
+    pub deleted: u64,
+    pub in_hand: bool,
+    pub deleted_group: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -62,12 +84,16 @@ pub struct Row {
     pub aside: Option<String>,
     /// Hidden until it replies: drawn dim.
     pub quiet: bool,
+    /// Details drawn only on a worktree heading.
+    pub head: Option<WorktreeHead>,
+    /// The thread in hand, from outside the worktree in focus.
+    pub away: bool,
 }
 
 impl Row {
     pub fn new(item: Item, label: impl Into<String>) -> Self {
         Self { item, label: label.into(), depth: 0, sub: false, agent: None, glyph: None, unread: false,
-            selected: false, subtitle: None, open: None, count: None, muted: false, aside: None, quiet: false }
+            selected: false, subtitle: None, open: None, count: None, muted: false, aside: None, quiet: false, head: None, away: false }
     }
 
     fn urgency(&self) -> Option<sub::State> {
@@ -106,11 +132,13 @@ pub struct Thread {
     pub order: Option<i64>,
     /// The folder it runs in: its worktree, once that was worked out (`App::locate`).
     pub at: Key,
+    /// The pane of this computer's it lives in; "" for one that only was, or on another machine.
+    pub pane: String,
 }
 
 impl Thread {
     pub fn new(row: Row) -> Self {
-        Self { row, active: None, pinned: false, running: false, children: vec![], section: None, hidden: false, order: None, at: Key::default() }
+        Self { row, active: None, pinned: false, running: false, children: vec![], section: None, hidden: false, order: None, at: Key::default(), pane: String::new() }
     }
 
     pub fn history(h: &ConversationHead, pinned: bool) -> Self {
@@ -137,6 +165,7 @@ impl Thread {
         row.agent = Some(pane.agent.clone());
         row.glyph = sub::State::word(&pane.state).or(row.glyph).or(Some(sub::State::Done));
         thread.running = true;
+        thread.pane.clone_from(&pane.id);
         thread
     }
 
@@ -146,7 +175,7 @@ impl Thread {
 
     fn keep(&self) -> bool {
         self.pinned || self.running || self.row.selected
-            || matches!(self.row.glyph, Some(sub::State::Waiting | sub::State::Working))
+            || matches!(self.row.glyph, Some(sub::State::Waiting | sub::State::Working | sub::State::Failed))
             || self.children.iter().any(Self::keep)
     }
 
@@ -196,18 +225,282 @@ pub fn nest(agents: Vec<(&str, Option<&str>, Thread)>) -> Vec<Thread> {
     take(None, &mut children)
 }
 
+/// A thread as the Inbox lists it: its project's folder ("" for koala's) and the name of the one that started it.
+pub(super) struct Listed {
+    pub row: Row,
+    pub pane: String,
+    pub at: Key,
+    pub active: Option<i64>,
+    pub project: String,
+    pub under: String,
+}
+
 #[derive(Default)]
 pub struct Project {
     pub path: String,
     pub threads: Vec<Thread>,
     pub extra: Vec<Row>,
-    /// The worktree picked to be shown alone, and once it is, the rows over and under its threads.
+    /// Its worktree in focus, which is then all the list shows.
     pub only: Option<Only>,
-    head: Vec<Row>,
-    tail: Vec<Row>,
+    /// The project's worktrees on each machine, as last read (empty until read).
+    pub places: Vec<places::Machine>,
+    /// Worktree folds kept for this project, read with the thread lists.
+    pub wt_folds: mallee::worktrees::Folds,
+}
+
+/// The current user's login name, read once per process.
+fn current_user() -> &'static str {
+    static USER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    USER.get_or_init(|| std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default())
+}
+
+/// A branch without the person's own "<user>/" prefix.
+fn strip_user_prefix<'a>(branch: &'a str, user: &str) -> &'a str {
+    if user.is_empty() { return branch; }
+    branch.split_once('/').filter(|(head, rest)| *head == user && !rest.is_empty()).map_or(branch, |(_, rest)| rest)
+}
+
+fn wt_earlier_key(project: &str, key: Option<&Key>) -> String {
+    match key {
+        Some(k) => format!("{project}\0{}\0{}", k.machine, k.path),
+        None => format!("{project}\0\0"),
+    }
+}
+
+fn emit_placed(
+    placed: &[mallee::worktrees::Placed<'_>],
+    by_id: &mut HashMap<String, std::collections::VecDeque<Row>>,
+    folds: &Folds,
+    rows: &mut Vec<Row>,
+    headings: bool,
+    under_head: bool,
+    quiet: bool,
+) {
+    let mut skip_above: Option<usize> = None;
+    for (idx, p) in placed.iter().enumerate() {
+        if let Some(d) = skip_above {
+            if p.depth > d { continue; }
+            skip_above = None;
+        }
+        let Some(mut row) = by_id.get_mut(&p.agent.id).and_then(std::collections::VecDeque::pop_front) else { continue };
+        row.depth = p.depth + 1;
+        row.sub = p.depth > 0;
+        if quiet { row.quiet = true; }
+        // Under a worktree head, the head already names the worktree: no second line on the thread in hand.
+        if under_head && headings {
+            row.subtitle = None;
+        } else if p.depth == 0 && let Some(place) = &p.place {
+            if row.selected { row.subtitle = Some(place.clone()); }
+        }
+        // A sub that runs in another worktree than its parent shows that worktree's name at the right.
+        if p.depth > 0 && let Some(place) = &p.place {
+            row.aside = Some(match row.aside.take() {
+                Some(old) if !old.is_empty() => format!("{place} · {old}"),
+                _ => place.clone(),
+            });
+        }
+        let has_children = placed.get(idx + 1).is_some_and(|next| next.depth > p.depth);
+        if has_children {
+            let open = folds.open(&row.item, true);
+            row.open = Some(open);
+            if !open {
+                let desc = &placed[idx + 1..];
+                let end = desc.iter().position(|d| d.depth <= p.depth).unwrap_or(desc.len());
+                let children = &desc[..end];
+                row.count = Some(children.iter().filter(|d| d.depth == p.depth + 1).count());
+                let max_urg = children.iter().map(|d| d.agent.state).filter(|&s| s > sub::State::Done).max();
+                row.glyph = row.glyph.filter(|&g| g > sub::State::Done).max(max_urg).or(row.glyph);
+                skip_above = Some(p.depth);
+            }
+        } else {
+            row.open = None;
+        }
+        rows.push(row);
+    }
 }
 
 impl Project {
+    /// Threads grouped under their worktrees by `mallee::worktrees::groups`. `focus`: only those of the worktree in
+    /// focus are left, and `focused` has said the project and the worktree.
+    fn emit_worktrees(mut self, rows: &mut Vec<Row>, selected: bool, now: i64, folds: &Folds, focus: bool) {
+        if !focus {
+            let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+            let mut proj = Row::new(Item::Project(self.path.clone()), name);
+            let open = folds.open(&proj.item, selected);
+            proj.open = Some(open);
+            if !selected || !open {
+                proj.count = Some(self.threads.len());
+                proj.glyph = self.threads.iter().filter_map(Thread::urgency)
+                    .chain(self.extra.iter().filter_map(Row::urgency)).max();
+            }
+            rows.push(proj);
+            if !open { return; }
+        }
+
+        self.threads.sort_by_key(|t| Reverse(t.order.or(t.active)));
+        let mut quiet = 0;
+        let mut olds = Vec::with_capacity(self.threads.len());
+        for t in &mut self.threads {
+            if t.hidden && t.urgency() == Some(sub::State::Waiting) {
+                t.row.unread |= !t.row.selected && !t.row.muted;
+            }
+            let skipped = (t.hidden && t.urgency() != Some(sub::State::Waiting)) || t.pinned || t.section.is_some();
+            let old = if skipped || t.keep() {
+                false
+            } else {
+                let recent = t.active.is_some_and(|at| at > now - 2 * 86400);
+                quiet += usize::from(recent);
+                !recent || quiet > 8
+            };
+            olds.push(old);
+        }
+
+        let mut agents = worktrees::agents(&self.threads);
+        let mut rows_flat = Vec::with_capacity(agents.len());
+        fn take_rows(t: Thread, out: &mut Vec<Row>) {
+            out.push(t.row);
+            for child in t.children { take_rows(child, out); }
+        }
+        for t in self.threads { take_rows(t, &mut rows_flat); }
+
+        let mut by_id: HashMap<String, std::collections::VecDeque<Row>> = HashMap::new();
+        let mut id_at = HashMap::new();
+        let mut in_hand = None;
+        let mut root_i = 0;
+        for (idx, (a, row)) in agents.iter_mut().zip(rows_flat).enumerate() {
+            if a.parent.is_none() {
+                a.old = olds[root_i];
+                root_i += 1;
+            }
+            a.gone = a.at.as_ref().is_some_and(|k| mallee::worktrees::stands(k, &self.places) == Some(false));
+            if row.selected && in_hand.is_none() { in_hand = Some(a.id.clone()); }
+            id_at.insert(a.id.clone(), idx);
+            by_id.entry(a.id.clone()).or_default().push_back(row);
+        }
+        let groups = mallee::worktrees::groups(&self.places, &agents, in_hand.as_deref(), &self.wt_folds);
+        let gap = |rows: &mut Vec<Row>| rows.push(Row { depth: 1, ..Row::new(Item::Label, "") });
+        // said over the threads, by a heading or by the row in focus
+        let (headings, said) = (groups.headings && !focus, groups.headings || focus);
+        let mut had_body = false;
+
+        if !groups.pinned.is_empty() {
+            rows.push(Row { depth: 1, ..Row::new(Item::Label, "Pinned") });
+            emit_placed(&groups.pinned, &mut by_id, folds, rows, said, focus, false);
+            had_body = true;
+        }
+        for (sec_name, srows) in &groups.sections {
+            let item = Item::Section { project: self.path.clone(), name: sec_name.clone() };
+            let sec_open = folds.open(&item, true);
+            let mut row = Row::new(item, sec_name.as_str());
+            row.depth = 1;
+            row.open = Some(sec_open);
+            if !sec_open {
+                row.count = Some(srows.iter().filter(|r| r.depth == 0).count());
+                row.glyph = srows.iter().map(|r| r.agent.state).filter(|&s| s > sub::State::Done).max();
+            }
+            rows.push(row);
+            if sec_open { emit_placed(srows, &mut by_id, folds, rows, said, focus, false); }
+            had_body = true;
+        }
+        if !groups.loose.is_empty() {
+            emit_placed(&groups.loose, &mut by_id, folds, rows, said, focus, false);
+            had_body = true;
+        }
+        // Safety net: any row the library did not place is drawn right after loose rather than dropped.
+        let placed_ids: HashSet<&str> = groups.pinned.iter()
+            .chain(&groups.loose)
+            .chain(&groups.hidden)
+            .chain(groups.sections.iter().flat_map(|(_, r)| r.iter()))
+            .chain(groups.trees.iter().flat_map(|g| g.threads.iter().chain(&g.earlier)))
+            .map(|p| p.agent.id.as_str())
+            .collect();
+        let mut left: Vec<_> = by_id.keys().filter(|k| !placed_ids.contains(k.as_str())).cloned().collect();
+        left.sort_by_key(|k| id_at.get(k).copied().unwrap_or(usize::MAX));
+        for k in left {
+            if let Some(mut q) = by_id.remove(&k) {
+                while let Some(mut row) = q.pop_front() {
+                    row.depth = 1;
+                    rows.push(row);
+                    had_body = true;
+                }
+            }
+        }
+
+        let user = current_user();
+        let mut had_folded = false;
+        for g in &groups.trees {
+            if headings {
+                if g.open {
+                    if had_body { gap(rows); }
+                    had_folded = false;
+                } else if !had_folded {
+                    if had_body { gap(rows); }
+                    had_folded = true;
+                }
+                let (added, deleted) = g.key.as_ref().and_then(|k| App::tree(&self.places, k)).map_or((0, 0), |w| (w.added, w.deleted));
+                let machine = g.key.as_ref().map(|k| k.machine.clone()).unwrap_or_default();
+                let deleted_group = g.key.is_none();
+                let mut hrow = Row::new(Item::Worktree { project: self.path.clone(), key: g.key.clone() }, g.name.as_str());
+                hrow.depth = 1;
+                hrow.open = Some(g.open);
+                hrow.head = Some(WorktreeHead {
+                    branch: strip_user_prefix(&g.branch, user).to_owned(),
+                    machine,
+                    waiting: g.waiting,
+                    working: g.working,
+                    failed: g.failed,
+                    done: g.done,
+                    added,
+                    deleted,
+                    in_hand: g.in_hand,
+                    deleted_group,
+                });
+                rows.push(hrow);
+                had_body = true;
+                if !g.open { continue; }
+            }
+            emit_placed(&g.threads, &mut by_id, folds, rows, said, true, false);
+            if !g.earlier.is_empty() {
+                let ekey = if said { wt_earlier_key(&self.path, g.key.as_ref()) } else { self.path.clone() };
+                let item = Item::Earlier(ekey);
+                let eopen = folds.open(&item, false);
+                let mut erow = Row::new(item, "Earlier");
+                erow.depth = 1;
+                erow.open = Some(eopen);
+                rows.push(erow);
+                if eopen { emit_placed(&g.earlier, &mut by_id, folds, rows, said, true, false); }
+            }
+            if !headings { had_body = true; }
+        }
+
+        if headings && groups.more > 0 {
+            let label = format!("{} more worktree{}", groups.more, if groups.more == 1 { "" } else { "s" });
+            rows.push(Row { depth: 1, ..Row::new(Item::MoreWorktrees(self.path.clone()), label) });
+            had_body = true;
+        }
+        let new = selected && !focus;
+        if !groups.hidden.is_empty() {
+            if headings && had_body { gap(rows); }
+            let item = Item::Hidden(self.path.clone());
+            let hopen = folds.open(&item, false);
+            let mut row = Row::new(item, "Hidden");
+            row.depth = 1;
+            row.open = Some(hopen);
+            if !hopen {
+                row.glyph = groups.hidden.iter().map(|r| r.agent.state).filter(|&s| s > sub::State::Done).max();
+            }
+            rows.push(row);
+            if hopen { emit_placed(&groups.hidden, &mut by_id, folds, rows, said, focus, true); }
+        } else if headings && new && had_body {
+            gap(rows);
+        }
+        if new { self.extra.push(Row::new(Item::New, "New thread")); }
+        for mut row in self.extra {
+            row.depth = 1;
+            rows.push(row);
+        }
+    }
+
     /// Pinned, your sections, the days, Earlier ›, Hidden ›, then New thread. `grouped` is false for the one
     /// list of every project's threads: no project row.
     fn emit(mut self, rows: &mut Vec<Row>, selected: bool, now: i64, folds: &Folds, grouped: bool) {
@@ -224,10 +517,6 @@ impl Project {
             rows.push(row);
             if !open { return; }
         }
-        self.narrow();
-        let new = selected && !self.tail.iter().any(|r| r.item == Item::NewIn(self.path.clone()));
-        rows.append(&mut self.head);
-
         self.threads.sort_by_key(|t| Reverse(t.order.or(t.active)));
         let (mut pinned, mut days, mut earlier, mut hidden) = (vec![], vec![], vec![], vec![]);
         let mut sections: Vec<((usize, String), Vec<Thread>)> = vec![];
@@ -304,12 +593,11 @@ impl Project {
         group(Item::Earlier(self.path.clone()), "Earlier", earlier);
         for t in &mut hidden { t.row.quiet = true; }
         group(Item::Hidden(self.path), "Hidden", hidden);
-        if new { self.extra.push(Row::new(Item::New, "New thread")); }
+        if selected { self.extra.push(Row::new(Item::New, "New thread")); }
         for mut row in self.extra {
             row.depth = 1;
             rows.push(row);
         }
-        rows.append(&mut self.tail);
     }
 }
 
@@ -353,30 +641,31 @@ pub fn rows(koala: Thread, mut projects: Vec<Project>, now: i64, folds: &Folds, 
     }
     let mut rows = vec![Row::new(Item::Search, "Search"), inbox];
     koala.emit(&mut rows, 0, folds);
+    let focus = projects.iter_mut().enumerate().find_map(|(i, p)| Some((i, p.only.take()?)));
     for p in &mut projects {
         let name = p.path.rsplit('/').next().unwrap_or(&p.path).to_owned();
         for t in &mut p.threads {
-            let words = [(!options.by_project).then(|| name.clone()), t.active.filter(|_| options.time).map(|at| ago(at, now))];
+            let words = [(!options.by_project && focus.is_none()).then(|| name.clone()), t.active.filter(|_| options.time).map(|at| ago(at, now))];
             let words: Vec<_> = words.into_iter().flatten().collect();
             t.row.aside = (!words.is_empty()).then(|| words.join(" · "));
         }
     }
-    if options.by_project {
+    if let Some((i, only)) = focus {
+        rows.extend(focused(projects, i, only, now, folds));
+    } else if options.by_project {
         rows.push(Row::new(Item::Projects, "Projects"));
         for (i, project) in projects.into_iter().enumerate() {
-            project.emit(&mut rows, i == 0, now, folds, true);
+            if options.by_worktree && !project.places.is_empty() {
+                project.emit_worktrees(&mut rows, i == 0, now, folds, false);
+            } else {
+                project.emit(&mut rows, i == 0, now, folds, true);
+            }
         }
     } else {
         rows.push(Row::new(Item::Projects, "Threads"));
         let mut all = projects.into_iter();
         let mut one = all.next().unwrap_or_default();
-        one.narrow();
-        for mut p in all {
-            p.narrow();
-            one.threads.extend(p.threads);
-            one.head.extend(p.head);
-            one.tail.extend(p.tail);
-        }
+        for p in all { one.threads.extend(p.threads); }
         one.emit(&mut rows, true, now, folds, false);
     }
     for row in &mut rows {
@@ -498,23 +787,32 @@ pub(super) struct State {
     pub(super) marks: Marks,
     pub(super) menu: Option<Menu>,
     pub(super) pick: Option<Pick>,
-    /// The worktree each project's list is narrowed to, in this window.
-    only: HashMap<String, Key>,
+    /// The worktree in focus and its project (`App::focus` says whether it is there still).
+    focus: Option<(String, Key)>,
+    focus_gone: bool,
+    /// The focus as this session was last told it, or said it. None: not yet.
+    focus_said: Option<String>,
+    focus_set: Option<Instant>,
+    /// Telling it, beside the keys: what the host has, where it didn't take it.
+    telling: Option<std::thread::JoinHandle<Option<String>>>,
     /// The worktree of each folder an agent runs in.
     at: HashMap<Key, Key>,
     /// Other projects' worktrees on this machine, read when their picker opens.
     trees: HashMap<String, Vec<places::Worktree>>,
-    reading_trees: Option<mpsc::Receiver<(String, Vec<places::Worktree>)>>,
+    pub(super) reading_trees: Option<mpsc::Receiver<(String, Vec<places::Worktree>)>>,
     /// Back from Hidden by themselves, and not opened since.
     returned: HashSet<String>,
     folds: Folds,
+    /// Each project's worktree folds, read with the thread lists, never while drawing.
+    wt_folds: HashMap<String, mallee::worktrees::Folds>,
     drawn: Vec<Row>,
     start: usize,
     history: HashMap<String, Vec<ConversationHead>>,
     loading: Option<mpsc::Receiver<(String, Vec<ConversationHead>)>>,
     refreshed: Option<Instant>,
     pub(super) panes: Vec<mux::Pane>,
-    reading: Option<std::thread::JoinHandle<Vec<mux::Pane>>>,
+    /// The panes, and the focus this session's host has.
+    reading: Option<std::thread::JoinHandle<(Vec<mux::Pane>, Option<String>)>>,
     polled: Option<Instant>,
 }
 
@@ -556,15 +854,23 @@ impl App {
 
     /// Neither the multiplexer nor another project's transcript index should block the keys.
     pub(super) fn refresh_sidebar(&mut self) {
-        let open = self.left_at.is_some() || self.dash || view::left_open(self, self.cols);
+        let open = self.left_at.is_some() || self.dash || self.on_inbox() || view::left_open(self, self.cols);
+        if self.sidebar.telling.as_ref().is_some_and(|j| j.is_finished()) { self.told(); }
         let state = &mut self.sidebar;
         if state.reading.as_ref().is_some_and(|j| j.is_finished()) && let Some(j) = state.reading.take()
-            && let Ok(panes) = j.join() && panes != state.panes
+            && let Ok((panes, focus)) = j.join()
         {
-            state.panes = panes;
-            self.places_read();
-            self.session.dirty = true;
+            // (one read before it was changed here is old)
+            let old = state.focus_set.is_some_and(|set| state.polled.is_none_or(|read| read <= set));
+            if panes != state.panes {
+                state.panes = panes;
+                self.places_read();
+                self.session.dirty = true;
+            }
+            if !old { self.take_focus(focus); }
         }
+        // a new tab has its session's focus from its first picture on
+        if self.sidebar.polled.is_none() { self.take_focus(host_focus()); }
         let state = &mut self.sidebar;
         if state.reading.is_none() && state.polled.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
             state.polled = Some(Instant::now());
@@ -575,7 +881,10 @@ impl App {
                 (state.marks, self.pinned, self.archived) = (marks, pinned, archived);
                 self.session.dirty = true;
             }
-            state.reading = Some(std::thread::spawn(mux::all_panes));
+            // (one changed here and not told yet would be read as it was)
+            let told = state.telling.is_none();
+            state.reading = Some(std::thread::spawn(move || (mux::all_panes(), told.then(host_focus).flatten())));
+            self.read_wt_folds();
             if open { self.take_back_hidden(); }
         }
         // the thread names its machine and its subs from the panes; the rest is the sidebar's alone
@@ -597,11 +906,27 @@ impl App {
             }
             if read { self.places_read(); }
         }
+        let unread = self.focus().map(|(p, _)| p.clone())
+            .filter(|p| *p != self.sidebar_root() && self.sidebar.reading_trees.is_none() && !self.sidebar.trees.contains_key(p));
+        let missing = if unread.is_some() { unread } else if self.sidebar.marks.options.grouped_by_worktree()
+            && self.sidebar.reading_trees.is_none() && self.layout.projects
+            && let Some(m) = &self.world
+        {
+            let root = self.sidebar_root();
+            m.projects.iter().find(|p| **p != root && std::path::Path::new(p.as_str()) != config_file("agent")
+                && self.sidebar.folds.open(&Item::Project((*p).clone()), false) && !self.sidebar.trees.contains_key(*p)).cloned()
+        } else {
+            None
+        };
+        if let Some(path) = missing { self.read_trees(&path); }
+        let focus = self.focus().map(|(p, _)| p.clone()).filter(|p| *p != self.sidebar_root());
         let state = &mut self.sidebar;
         let Some(m) = &self.world else { return };
         if state.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+            && focus.as_ref().is_none_or(|path| state.history.contains_key(path))
             && (!self.layout.projects || m.projects.iter().all(|path| state.history.contains_key(path))) { return; }
         let mut folders = if self.layout.projects { m.projects.clone() } else { vec![] };
+        if let Some(path) = focus && !folders.contains(&path) { folders.push(path); }
         if self.is_koala() { folders.insert(0, self.sidebar_root()); }
         self.sidebar.refreshed = Some(Instant::now());
         self.sidebar.history.retain(|path, _| folders.contains(path));
@@ -610,6 +935,29 @@ impl App {
             projects::load_heads(folders, tx);
             self.sidebar.loading = Some(rx);
         }
+    }
+
+    fn read_wt_folds(&mut self) {
+        let mut paths = vec![self.sidebar_root()];
+        if let Some(world) = &self.world && self.layout.projects {
+            for p in &world.projects {
+                if std::path::Path::new(p) != config_file("agent") && !paths.contains(p) {
+                    paths.push(p.clone());
+                }
+            }
+        }
+        self.sidebar.wt_folds = paths.into_iter().map(|p| {
+            let f = mallee::worktrees::folds(&p);
+            (p, f)
+        }).collect();
+    }
+
+    fn set_wt_fold(&mut self, project: &str, key: Option<&Key>, open: Option<bool>) {
+        match mallee::worktrees::keep_fold(project, key, open) {
+            Ok(folds) => { self.sidebar.wt_folds.insert(project.to_owned(), folds); }
+            Err(e) => { self.session.note = e; }
+        }
+        self.session.dirty = true;
     }
 
     /// Hidden threads that replied or asked come off the list kept, so their next turn doesn't hide them again.
@@ -653,7 +1001,7 @@ impl App {
     }
 
     /// koala, and each project's threads with their subs under them.
-    fn left_tree(&self) -> (Thread, Vec<Project>) {
+    pub(super) fn left_tree(&self) -> (Thread, Vec<Project>) {
         let here = self.checkout().to_string_lossy();
         let target = self.session.target();
         let state = &self.sidebar;
@@ -668,6 +1016,10 @@ impl App {
                     projects.push(Project { path: path.clone(), ..Default::default() });
                 }
             }
+        }
+        // in focus from another tab, listed here or not
+        if let Some((path, _)) = self.focus() && !projects.iter().any(|p| p.path == *path) {
+            projects.push(Project { path: path.clone(), ..Default::default() });
         }
         let mut spaces = HashMap::new();
         for w in trees.iter().filter(|w| !w.path.contains("/.claude/worktrees/")) {
@@ -690,6 +1042,17 @@ impl App {
         }
         let mut agents = Vec::new();
         let mut owners = HashMap::new();
+        let runs: Vec<_> = projects.iter().enumerate()
+            .flat_map(|(i, p)| crate::pages::factory::rows(self, &p.path).into_iter().map(move |r| (i, r))).collect();
+        for (i, run) in &runs {
+            let mut row = Row::new(Item::Run(run.id.clone()), &run.title);
+            row.glyph = Some(run.state);
+            let mut t = Thread::new(row);
+            t.at.path = crate::pages::factory::checkout(self, &run.id)
+                .map_or_else(|| projects[*i].path.clone(), |at| at.to_string_lossy().into_owned());
+            owners.insert(t.row.item.clone(), *i);
+            agents.push((run.id.as_str(), None, t));
+        }
         let koala_space = tmux::session(&config_file("agent").to_string_lossy());
         let mut selected = false;
         let rowless = rowless(&state.panes, &self.archived, &target);
@@ -727,11 +1090,14 @@ impl App {
                 owners.insert(t.row.item.clone(), i);
             }
             let parent = rowless.get(p.parent.as_str()).copied().flatten().unwrap_or(&p.parent);
+            // A run's agents are under it, but one started by another of them stays under that one.
+            let run = runs.iter().map(|(_, r)| r).find(|r| r.agents.contains(&p.id) && !r.agents.iter().any(|a| a == parent));
+            let parent = run.map_or(parent, |r| r.id.as_str());
             agents.push((p.id.as_str(), (!parent.is_empty()).then_some(parent), t));
         }
         for mut t in nest(agents) {
             if t.row.item == Item::Koala {
-                if t.row.selected || !koala.row.selected { koala.row = t.row; }
+                if t.row.selected || !koala.row.selected { (koala.row, koala.pane) = (t.row, t.pane); }
                 koala.children.append(&mut t.children);
             } else if let Some(&i) = owners.get(&t.row.item) {
                 projects[i].threads.push(t);
@@ -776,7 +1142,41 @@ impl App {
             place(&mut projects[i].threads, &state.at);
             projects[i].only = self.only(&projects, &projects[i].path);
         }
+        if state.marks.options.grouped_by_worktree() || self.focus().is_some() {
+            let root = self.sidebar_root();
+            let places_list: Vec<_> = (0..projects.len()).map(|i| {
+                let path = &projects[i].path;
+                let read = if *path == root {
+                    self.world.as_ref().is_some_and(|w| !w.worktrees.is_empty())
+                } else {
+                    state.trees.get(path).is_some_and(|t| !t.is_empty())
+                };
+                read.then(|| self.places_of(&projects, path))
+            }).collect();
+            for (i, places) in places_list.into_iter().enumerate() {
+                if let Some(places) = places { projects[i].places = places; }
+                if let Some(f) = state.wt_folds.get(&projects[i].path) { projects[i].wt_folds = f.clone(); }
+            }
+        }
         (koala, projects)
+    }
+
+    /// Every thread and sub that waits on you or ended since you looked, in no order: the Inbox's.
+    pub(super) fn inbox_threads(&self) -> Vec<Listed> {
+        fn take(t: Thread, project: &str, under: &str, out: &mut Vec<Listed>) {
+            let run = matches!(t.row.item, Item::Run(_));
+            // (a run says for itself what it asks)
+            let under_it = if run { String::new() } else { t.row.label.clone() };
+            for child in t.children { take(child, project, &under_it, out); }
+            if !run && (t.row.unread || t.row.glyph == Some(sub::State::Waiting)) {
+                out.push(Listed { row: t.row, pane: t.pane, at: t.at, active: t.active, project: project.into(), under: under.into() });
+            }
+        }
+        let (koala, projects) = self.left_tree();
+        let mut out = vec![];
+        take(koala, "", "", &mut out);
+        for p in projects { for t in p.threads { take(t, &p.path, "", &mut out); } }
+        out
     }
 
     fn left_rows(&self) -> Vec<Row> {
@@ -786,6 +1186,7 @@ impl App {
         for row in &mut rows {
             match (options.place, &row.item) {
                 (_, Item::Only(_)) => {}
+                _ if row.away => {}
                 (Place::Never, _) => row.subtitle = None,
                 (Place::Every, Item::Thread { path, .. }) if row.subtitle.is_none() => {
                     row.subtitle = Some(format!("{} · {}", path.rsplit('/').next().unwrap_or(path), places::this_host()));
@@ -833,6 +1234,7 @@ impl App {
     }
 }
 
+use crate::pages::Kind;
 use crate::{KeyCode, KeyEvent, KeyModifiers, Overlay};
 use std::process::Command;
 
@@ -840,8 +1242,9 @@ impl App {
     pub(super) fn sidebar_checkout(&self) -> Option<String> {
         match self.left_at.as_ref()? {
             Item::Project(path) if *path == self.sidebar_root() => Some(self.checkout().to_string_lossy().into_owned()),
-            Item::Only(project) | Item::NewIn(project) | Item::Elsewhere(project) => self.sidebar.only.get(project)
+            Item::Only(project) | Item::NewIn(project) | Item::Elsewhere(project) => self.focus_in(project)
                 .filter(|key| key.machine.is_empty()).map_or_else(|| Some(project.clone()), |key| Some(key.path.clone())),
+            Item::Worktree { key: Some(key), .. } if key.machine.is_empty() => Some(key.path.clone()),
             Item::Project(path) | Item::Thread { path, .. } => Some(path.clone()),
             _ => None,
         }
@@ -852,7 +1255,7 @@ impl App {
         self.left = true;
         let _ = self.refresh_projects.send(());
         let rows = self.left_rows();
-        self.left_at = rows.iter().find(|r| r.selected).or_else(|| rows.iter().find(|r| matches!(r.item, Item::Project(_))))
+        self.left_at = rows.iter().find(|r| r.selected).or_else(|| rows.iter().find(|r| matches!(r.item, Item::Project(_) | Item::Only(_))))
             .or_else(|| rows.iter().find(|r| r.item == Item::Koala))
             .map(|r| r.item.clone());
         self.session.dirty = true;
@@ -866,9 +1269,14 @@ impl App {
     }
 
     pub(super) fn click_left(&mut self, i: usize, column: u16, width: u16) {
-        let Some(row) = self.sidebar.drawn.get(i).cloned() else { return };
+        let Some(mut row) = self.sidebar.drawn.get(i).cloned() else { return };
+        // beside a page the thread behind it isn't drawn as the one shown, but a click must not take it up again
+        if self.page.is_some() { row.selected = self.left_rows().iter().any(|r| r.selected && r.item == row.item); }
         if let Some(open) = row.open && column < row.arrow_end(width) {
-            self.sidebar.folds.set(row.item.clone(), !open);
+            match &row.item {
+                Item::Worktree { project, key } => self.set_wt_fold(project, key.as_ref(), Some(!open)),
+                _ => self.sidebar.folds.set(row.item.clone(), !open),
+            }
             if self.left_at.is_some() { self.left_at = Some(row.item); }
             self.session.dirty = true;
         } else {
@@ -912,22 +1320,47 @@ impl App {
             KeyCode::Char('p') if plain => self.pending_projects = Some(projects::Start::Projects),
             KeyCode::Char('w') if plain => self.open_picker(None),
             KeyCode::Char('n') if plain => self.open_new_wt(),
-            KeyCode::Left if plain => {
-                if row.open.is_some() { self.sidebar.folds.set(row.item.clone(), false); }
+            KeyCode::Char('z') if plain => {
+                let project = self.project_at(&rows, Some(&row.item));
+                let heads: Vec<_> = rows.iter().filter_map(|r| match &r.item {
+                    Item::Worktree { project: p, key } if p == &project => Some((key.clone(), r.open == Some(true))),
+                    _ => None,
+                }).collect();
+                if !heads.is_empty() {
+                    let target = !heads.iter().any(|(_, open)| *open);
+                    for (key, _) in heads {
+                        self.set_wt_fold(&project, key.as_ref(), Some(target));
+                    }
+                }
             }
-            KeyCode::Right if plain => {
-                if row.open.is_some() { self.sidebar.folds.set(row.item.clone(), true); }
-                else { self.left_do(row.clone()); }
+            KeyCode::Char('[') if plain => {
+                if let Some(prev) = rows[..at].iter().rev().find(|r| matches!(r.item, Item::Worktree { .. })) {
+                    self.left_at = Some(prev.item.clone());
+                }
             }
-            KeyCode::Char(' ') if plain => if let Some(open) = row.open {
-                self.sidebar.folds.set(row.item.clone(), !open);
+            KeyCode::Char(']') if plain => {
+                if let Some(next) = rows[at + 1..].iter().find(|r| matches!(r.item, Item::Worktree { .. })) {
+                    self.left_at = Some(next.item.clone());
+                }
+            }
+            KeyCode::Left if plain => match &row.item {
+                Item::Worktree { project, key } => self.set_wt_fold(project, key.as_ref(), Some(false)),
+                _ if row.open.is_some() => self.sidebar.folds.set(row.item.clone(), false),
+                _ => {}
+            },
+            KeyCode::Right if plain => match &row.item {
+                Item::Worktree { project, key } => self.set_wt_fold(project, key.as_ref(), Some(true)),
+                _ if row.open.is_some() => self.sidebar.folds.set(row.item.clone(), true),
+                _ => self.left_do(row.clone()),
+            },
+            KeyCode::Char(' ') if plain => match &row.item {
+                Item::Worktree { project, key } => self.set_wt_fold(project, key.as_ref(), Some(row.open != Some(true))),
+                _ if row.open.is_some() => self.sidebar.folds.set(row.item.clone(), row.open != Some(true)),
+                _ => {}
             }
             KeyCode::Enter if plain => self.left_do(row.clone()),
             KeyCode::Char('q') if plain => self.toggle_left(),
-            KeyCode::Esc if plain => {
-                let project = self.project_at(&rows, Some(&row.item));
-                if self.sidebar.only.contains_key(&project) { self.show_only(project, None); } else { self.left_at = None; }
-            }
+            KeyCode::Esc if plain => self.left_at = None,
             KeyCode::Char('.') if plain => self.open_menu(row.item.clone()),
             KeyCode::Char('o') if plain => self.open_menu(Item::Projects),
             KeyCode::Char(c @ ('J' | 'K')) if plain => self.move_by_hand(&rows, at, c == 'J'),
@@ -954,7 +1387,7 @@ impl App {
     }
 
     /// The new thread that has words in it already, in this tab or another, else one opened.
-    fn new_thread(&mut self, dir: String) {
+    pub(super) fn new_thread(&mut self, dir: String) {
         let new = Self::path_of(std::path::Path::new(&dir), "terminal-drafts", "");
         if new == self.draft_path() && !self.input.text.trim().is_empty() {
             return self.session.note = "This is the new thread with your words".into();
@@ -983,6 +1416,8 @@ impl App {
     fn left_do(&mut self, row: Row) {
         let focused = self.left_at.take().is_some();
         if let Item::Thread { id, .. } = &row.item { self.sidebar.returned.remove(id); }
+        if matches!(row.item, Item::Koala | Item::Project(_) | Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. } | Item::Pane(_) | Item::New | Item::NewIn(_) | Item::Archived)
+            && !self.leave_page() { return; }
         match row.item {
             Item::Search => self.open_palette(),
             Item::Inbox => self.toggle_dash(),
@@ -995,7 +1430,13 @@ impl App {
                 self.sidebar.folds.set(row.item.clone(), row.open != Some(true));
                 if focused { self.left_at = Some(row.item); }
             }
-            Item::Only(project) | Item::Elsewhere(project) => self.open_picker(Some(project)),
+            Item::Worktree { ref project, ref key } => {
+                self.set_wt_fold(project, key.as_ref(), Some(row.open != Some(true)));
+                if focused { self.left_at = Some(row.item); }
+            }
+            Item::MoreWorktrees(project) => if !self.open_page(&Kind::Worktrees(project.clone())) { self.open_picker(Some(project)); },
+            Item::Only(project) => self.open_picker(Some(project)),
+            Item::Elsewhere(_) => if !self.dash { self.toggle_dash() },
             Item::NewIn(project) => self.new_thread_in(&project),
             Item::Archived => self.open_archived(),
             // the thread whole from a tab; a review already beside it stays
@@ -1013,9 +1454,13 @@ impl App {
                 if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i); }
                 else { self.show_terminal(&pane); }
             }
+            Item::Run(id) => if !self.open_page(&Kind::Run(id)) { self.session.note = "That run can't be shown".into(); },
             Item::Remote { target, pane } => self.go_pane(&target, &pane),
             Item::Pane(id) => self.host(&["select-pane", "-t", &id], &[]),
             Item::New => self.new_thread(self.checkout().to_string_lossy().into_owned()),
+            Item::Notes if self.open_page(&Kind::Notes) => {}
+            Item::Designs if self.open_page(&Kind::Designs) => {}
+            Item::Machines if self.open_page(&Kind::Machines) => {}
             Item::Notes | Item::Designs => {
                 let args = if row.item == Item::Notes { ["notes", "open"] } else { ["design", "open"] };
                 self.in_window(self.checkout().to_string_lossy().into_owned(), args);
@@ -1080,9 +1525,9 @@ impl Row {
     /// Where the label starts, on the grid.
     fn name_at(&self) -> u16 {
         match self.item {
-            Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
+            Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
             Item::Only(_) => grid::LOGO + 2,
-            Item::Earlier(_) | Item::Hidden(_) | Item::Label | Item::Section { .. } | Item::New | Item::NewIn(_)
+            Item::Worktree { .. } | Item::MoreWorktrees(_) | Item::Earlier(_) | Item::Hidden(_) | Item::Label | Item::Section { .. } | Item::New | Item::NewIn(_)
                 | Item::Elsewhere(_) | Item::Archived | Item::Pane(_) => grid::LOGO,
             _ => grid::NAME,
         }
@@ -1103,9 +1548,12 @@ impl Row {
 
     fn line(&self, width: usize, cursor: bool, search: &str) -> Line<'static> {
         let dim = Style::new().fg(Color::Indexed(245));
-        let group = matches!(self.item, Item::Earlier(_) | Item::Hidden(_) | Item::Elsewhere(_));
+        if let Some(head) = &self.head {
+            return self.worktree_line(head, width, cursor);
+        }
+        let group = matches!(self.item, Item::Earlier(_) | Item::Hidden(_) | Item::Elsewhere(_) | Item::MoreWorktrees(_));
         let section = matches!(self.item, Item::Section { .. });
-        let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. });
+        let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. });
         let name_at = self.name_in(width);
         let shift = (self.name_at() as usize).saturating_sub(name_at);
 
@@ -1119,7 +1567,7 @@ impl Row {
             right.push_span(Span::styled(fold, dim));
         }
         if self.item == Item::Search { right.push_span(Span::styled(format!(" {search}"), dim)); }
-        if matches!(self.item, Item::Only(_)) { right.push_span(Span::styled(" ×", dim)); }
+        if matches!(self.item, Item::Only(_)) { right.push_span(Span::styled(if width >= SAYS_ALL { " show all ×" } else { " ×" }, dim)); }
         right.push_span(" ");
 
         let mut line = Line::from(Span::styled(if cursor { "›" } else if self.selected { "▌" } else { " " }, home_key().bold()));
@@ -1140,7 +1588,7 @@ impl Row {
             Item::Designs => at(grid::ICON, Span::styled("⧉", dim)),
             Item::Machines => at(grid::ICON, Span::styled("⌂", dim)),
             Item::Project(_) => if let Some(arrow) = arrow { at(grid::ICON, arrow) },
-            Item::Only(_) => at(grid::LOGO, Span::styled("⑂", home_key())),
+            Item::Only(_) => at(grid::ICON, Span::styled("⑂", home_key())),
             _ if thread => {
                 let rail = self.sub.then(|| Span::styled("│", dim));
                 if let Some(mark) = arrow.or(rail) { at(grid::ARROW + self.deeper(), mark); }
@@ -1161,7 +1609,119 @@ impl Row {
         line.extend(right.spans);
         view::one_row(line.spans, width)
     }
+
+    /// A worktree heading row: arrow at col 2, nickname at col 4, dim branch + machine, sums or focus at right, ± from 44 cols.
+    fn worktree_line(&self, head: &WorktreeHead, width: usize, cursor: bool) -> Line<'static> {
+        let dim = Style::new().fg(Color::Indexed(245));
+        let is_open = self.open == Some(true);
+        let name_at = self.name_in(width);
+        let shift = (self.name_at() as usize).saturating_sub(name_at);
+
+        // Build the right slot first so folded sums are never cut.
+        let mut right = Line::default();
+        if !is_open {
+            let mut push_sum = |sign: &str, n: usize, style: Style| {
+                if n == 0 { return; }
+                right.push_span(Span::raw(" "));
+                right.push_span(Span::styled(format!("{sign}{n}"), style));
+            };
+            push_sum("◆", head.waiting, Style::new().fg(Color::Yellow).bold());
+            push_sum("✕", head.failed, Style::new().fg(Color::Red));
+            push_sum("●", head.working, home_key());
+            push_sum("✓", head.done, Style::new().fg(Color::Green));
+        } else if cursor && !head.deleted_group {
+            right.push_span(Span::raw(" "));
+            right.push_span(Span::styled("f", home_key()));
+            right.push_span(Span::styled(" focus", dim));
+        } else if head.in_hand {
+            right.push_span(Span::raw(" "));
+            right.push_span(Span::styled("focus", HOME_META));
+        }
+        right.push_span(" ");
+        let right_w = right.width();
+
+        // +added −deleted from 44 columns on, aligned before the right slot.
+        let mut pm_spans: Vec<Span<'static>> = vec![];
+        let mut pm_w = 0usize;
+        let mut pm_right_pad = 0usize;
+        if width >= 44 && (head.added > 0 || head.deleted > 0) {
+            let del_s = if head.deleted > 0 { format!("−{}", head.deleted) } else { String::new() };
+            let add_s = if head.added > 0 { format!("+{}", head.added) } else { String::new() };
+            let del_len = del_s.chars().count();
+            let del_col = del_len.max(6);
+            if !add_s.is_empty() {
+                pm_spans.push(Span::styled(add_s, Style::new().fg(Color::Green)));
+                pm_spans.push(Span::raw(" ".repeat(1 + del_col.saturating_sub(del_len))));
+            }
+            if !del_s.is_empty() {
+                pm_spans.push(Span::styled(del_s, Style::new().fg(Color::Red)));
+            }
+            pm_w = pm_spans.iter().map(Span::width).sum();
+            pm_right_pad = 10usize.saturating_sub(right_w);
+        }
+        let show_pm = !pm_spans.is_empty() && name_at + 4 + 1 + pm_w + pm_right_pad + right_w <= width;
+        let text_room = width.saturating_sub(name_at + right_w + if show_pm { pm_w + pm_right_pad + 1 } else { 0 });
+
+        let mut line = Line::from(Span::styled(if cursor { "›" } else { " " }, home_key().bold()));
+        let mut at = |col: u16, span: Span<'static>| {
+            let Some(pad) = (col as usize).checked_sub(shift + line.width()) else { return };
+            line.extend([Span::raw(" ".repeat(pad)), span]);
+        };
+        at(grid::ARROW, Span::styled(if is_open { "▾" } else { "▸" }, dim));
+
+        // Nickname before branch: swap these two to flip them.
+        let (primary, secondary) = (self.label.as_str(), head.branch.as_str());
+        let name_shown = cut(primary, text_room);
+        let name_w = Span::raw(&name_shown).width();
+        let name_style = if head.deleted_group { HOME_META } else if cursor { HOME_TEXT.bold() } else { HOME_META.bold() };
+        at(self.name_at(), Span::styled(name_shown, name_style));
+
+        let mut rem = text_room.saturating_sub(name_w);
+        let machine_tail = if head.machine.is_empty() { String::new() } else { format!(" · {}", head.machine) };
+        let machine_w = Span::raw(&machine_tail).width();
+        if machine_w == 0 {
+            if !secondary.is_empty() && rem > 4 {
+                let b = cut(secondary, rem - 1);
+                let bw = Span::raw(&b).width();
+                line.push_span(Span::raw(" "));
+                line.push_span(Span::styled(b, dim));
+                rem = rem.saturating_sub(1 + bw);
+            }
+        } else if rem >= machine_w {
+            let branch_room = rem.saturating_sub(machine_w + 1);
+            if !secondary.is_empty() && branch_room >= 4 {
+                let b = cut(secondary, branch_room);
+                let bw = Span::raw(&b).width();
+                line.push_span(Span::raw(" "));
+                line.push_span(Span::styled(b, dim));
+                rem = rem.saturating_sub(1 + bw);
+            }
+            line.push_span(Span::styled(machine_tail, dim));
+            rem = rem.saturating_sub(machine_w);
+        }
+
+        if rem > 0 { line.push_span(Span::raw(" ".repeat(rem))); }
+        if show_pm {
+            line.push_span(Span::raw(" "));
+            line.extend(pm_spans);
+            if pm_right_pad > 0 { line.push_span(Span::raw(" ".repeat(pm_right_pad))); }
+        }
+        // On a tiny sidebar, trim the left before cutting folded sums.
+        if line.width() + right_w > width && right_w <= width {
+            let keep_left = width - right_w;
+            let mut built = view::one_row(line.spans, keep_left);
+            let pad = keep_left.saturating_sub(built.width());
+            if pad > 0 { built.push_span(Span::raw(" ".repeat(pad))); }
+            built.spans.extend(right.spans);
+            return view::one_row(built.spans, width);
+        }
+        line.extend(right.spans);
+        view::one_row(line.spans, width)
+    }
 }
+
+/// How wide the sidebar has to be for the row in focus to say "show all" beside its ×.
+const SAYS_ALL: usize = 28;
 
 /// Scroll in rows, accounting for the selected thread's second line.
 fn scroll(rows: &[Row], start: usize, at: usize, room: usize) -> usize {
@@ -1202,7 +1762,17 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let x = origin + u16::from(right);
     let w = width - u16::from(!drawer);
     let bottom = full.height - 1;
-    let rows = app.left_rows();
+    let mut rows = app.left_rows();
+    // a page's own row is the one shown, not the thread's behind it (drawn only: a click on that thread goes back to it)
+    if let Some((kind, _)) = &app.page {
+        for row in &mut rows {
+            row.selected = match (&row.item, kind) {
+                (Item::Run(id), Kind::Run(shown)) => id == shown,
+                (Item::Inbox, Kind::Inbox) | (Item::Notes, Kind::Notes | Kind::Note(..)) | (Item::Designs, Kind::Designs) | (Item::Machines, Kind::Machines) => true,
+                _ => false,
+            };
+        }
+    }
     let footer = rows.len() - 3;
     let tall = full.height >= 16;
     let top = if tall { grid::RULE + 1 } else { 1 };
@@ -1250,28 +1820,31 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             frame.buffer_mut().set_style(area, Style::new().bg(if cursor { view::HOME_SELECTED } else { Color::from_u32(0x12302c) }));
         }
         let only = matches!(row.item, Item::Only(_));
-        if only && !cursor && w > 4 {
-            frame.buffer_mut().set_style(Rect { x: x + 3, y, width: w - 4, height: 1 }, Style::new().bg(view::MENU_BG));
-        }
+        if only && !cursor { frame.buffer_mut().set_style(area, Style::new().bg(view::MENU_BG)); }
         put(frame, x, y, w, line);
         if h == 2 && let Some(place) = &row.subtitle {
             let name_at = row.name_in(w as usize);
-            let cells = (w as usize).saturating_sub(name_at + 1);
+            // the thread in hand from elsewhere: its worktree can be focused on from here
+            let focus = if row.away && w as usize >= name_at + 16 { " focus" } else { "" };
+            let cells = (w as usize).saturating_sub(name_at + 1 + focus.len());
             // no room for both: the branch, without the machine
             let muted = if row.muted { " · muted" } else { "" };
             let place = if Span::raw(place).width() + Span::raw(muted).width() > cells { place.rsplit_once(" · ").map_or(place.as_str(), |(name, _)| name) } else { place };
             let place = format!("{place}{muted}");
             put(frame, x, y + 1, w, Line::from(vec![
                 Span::styled(if only { " " } else { "▌" }, home_key()), Span::raw(" ".repeat(name_at - 1)),
-                Span::styled(view::middle(&place, cells), HOME_META),
+                Span::styled(sidebar_field(&view::middle(&place, cells), cells), HOME_META), Span::styled(focus, HOME_META),
             ]));
         }
         hit(app, x, y, w, h, Hit::Left(i));
-        if only { hit(app, x + w.saturating_sub(4), y, w.min(4), 1, Hit::SideAll(i)); }
+        let end = |cells: u16, y: u16| hit(app, x + w.saturating_sub(cells), y, w.min(cells), 1, Hit::SideAll(i));
+        if only { end(if w as usize >= SAYS_ALL { 12 } else { 4 }, y); }
+        if row.away && h == 2 { end(7, y + 1); }
+        if row.open == Some(true) && row.head.as_ref().is_some_and(|head| !head.deleted_group && (cursor || head.in_hand)) { end(if cursor { 9 } else { 7 }, y); }
         ys.push((i, y));
         y += h;
     }
-    let narrowed = app.left_at.is_some() && app.sidebar.only.contains_key(&app.project_at(&rows, app.left_at.as_ref()));
+    let narrowed = app.left_at.is_some() && app.focus().is_some();
     app.sidebar.drawn = rows;
     let focused = app.left_at.is_some();
     let keys = &app.keys.sidebar;
@@ -1280,10 +1853,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let trees = if focused { local('w', "trees") } else { app.keys.hint("ctrl-z w", if w >= 33 { "worktrees" } else { "trees" }) };
     let controls = |frame: &mut Frame, y, items: &[(&str, Hit)]| actions(app, frame, x + 1, y, w - 2, items);
     controls(frame, 0, &[(&projects, Hit::Leader('p')), (&trees, if focused { Hit::SideKey(KeyCode::Char('w')) } else { Hit::Leader('w') })]);
-    let back = keys.hint(&app.keys, KeyCode::Esc, if narrowed { "all worktrees" } else { "back" });
+    let back = keys.hint(&app.keys, KeyCode::Esc, "back");
     let tree = local('w', "worktree");
     let new = local('n', "new");
-    let focus = local('f', "focus");
+    let away = app.sidebar.drawn.iter().any(|r| r.away && Some(&r.item) == app.left_at.as_ref());
+    let focus = local('f', if narrowed && !away { "show all" } else { "focus" });
     let close = local('q', "hide");
     let archive = local('a', "Archive");
     let menu = local('.', "menu");
@@ -1291,7 +1865,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let hide = app.keys.hint("prefix b", "hide");
     let nav = app.keys.hint("prefix e", "focus");
     let buttons: &[(&str, Hit)] = if narrowed {
-        &[(&back, Hit::SideKey(KeyCode::Esc)), (&tree, Hit::SideKey(KeyCode::Char('w')))]
+        &[(&back, Hit::SideKey(KeyCode::Esc)), (&focus, Hit::SideKey(KeyCode::Char('f'))), (&tree, Hit::SideKey(KeyCode::Char('w')))]
     } else if drawer {
         &[(&back, Hit::ToggleLeft), (&menu, Hit::SideKey(KeyCode::Char('.'))), (&options, Hit::SideKey(KeyCode::Char('o'))), (&new, Hit::Leader('n')), (&focus, Hit::Leader('f'))]
     } else if matches!(app.left_at, Some(Item::Thread { .. } | Item::Agent(_))) {
@@ -1304,7 +1878,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     if over {
         // Its keys take the whole last row, over the thread's own.
         frame.render_widget(ratatui::widgets::Clear, Rect { y: bottom, height: 1, ..full });
-        let [down, open, back] = [(KeyCode::Down, "move"), (KeyCode::Enter, "open"), (KeyCode::Esc, if narrowed { "all worktrees" } else { "close" })].map(|(k, label)| keys.hint(&app.keys, k, label));
+        let [down, open, back] = [(KeyCode::Down, "move"), (KeyCode::Enter, "open"), (KeyCode::Esc, "close")].map(|(k, label)| keys.hint(&app.keys, k, label));
         actions(app, frame, 1, bottom, full.width - 2, &[(&down, Hit::SideKey(KeyCode::Down)), (&open, Hit::SideKey(KeyCode::Enter)),
             (&menu, Hit::SideKey(KeyCode::Char('.'))), (&options, Hit::SideKey(KeyCode::Char('o'))), (&back, Hit::SideKey(KeyCode::Esc)),
             (&new, Hit::Leader('n')), (&focus, Hit::Leader('f'))]);
@@ -1366,7 +1940,8 @@ mod tests {
         let mut other = project(vec![root("One", "/wazo", 1)]);
         other.path = "/wazo".into();
         let projects = vec![project(vec![old, pin, root("Save", "/mallee", 10)]), other];
-        let tree = rows(koala(), projects, NOW, &Folds::default(), &ListOptions::default());
+        let by_proj = ListOptions { by_worktree: false, ..Default::default() };
+        let tree = rows(koala(), projects, NOW, &Folds::default(), &by_proj);
         assert_eq!(labels(&tree), ["Search", "Inbox", "koala", "Projects", "mallee", "Pinned", "Review", "Today",
             "Save", "Relay plan", "relay-tests", "New thread", "wazo", "Notes", "Designs", "Machines"]);
         assert_eq!(tree[12].count, Some(1));
@@ -1385,18 +1960,19 @@ mod tests {
             root("Docs", "/mallee", 100_000),
         ];
         let mut folds = Folds::default();
-        let tree = rows(koala(), vec![project(threads())], NOW, &folds, &ListOptions::default());
+        let by_proj = ListOptions { by_worktree: false, ..Default::default() };
+        let tree = rows(koala(), vec![project(threads())], NOW, &folds, &by_proj);
         assert_eq!(&labels(&tree)[4..], ["mallee", "Pinned", "Match", "Phone app", "Phone", "Release 0.3", "Rotate keys",
             "Ship notes", "Today", "Save", "Yesterday", "Docs", "Hidden", "New thread", "Notes", "Designs", "Machines"]);
         // A section folds to its count; Hidden opens dim, each row saying it waits for a reply.
         folds.set(Item::Section { project: "/mallee".into(), name: "Release 0.3".into() }, false);
         folds.set(Item::Hidden("/mallee".into()), true);
-        let tree = rows(koala(), vec![project(threads())], NOW, &folds, &ListOptions::default());
+        let tree = rows(koala(), vec![project(threads())], NOW, &folds, &by_proj);
         assert_eq!(&labels(&tree)[9..17], ["Release 0.3", "Today", "Save", "Yesterday", "Docs", "Hidden", "Quiet", "New thread"]);
         assert_eq!((tree[9].open, tree[9].count), (Some(false), Some(2)));
         let mut asked = marked("Quiet", 40, |t| t.hidden = true);
         asked.children.push(sub("relay-tests", "codex", sub::State::Waiting));
-        let back = rows(koala(), vec![project(vec![asked])], NOW, &Folds::default(), &ListOptions::default());
+        let back = rows(koala(), vec![project(vec![asked])], NOW, &Folds::default(), &by_proj);
         assert_eq!(&labels(&back)[4..8], ["mallee", "Quiet", "relay-tests", "New thread"]);
         assert!(back[5].unread);
         assert!(tree[15].quiet && tree[15].aside.is_none(), "the heading says it, the title has the room");
@@ -1569,7 +2145,7 @@ mod tests {
         let render = |folds: &Folds| {
             let p = project(vec![root("Old", "/mallee", 200_000), root("Recent", "/mallee", 1),
                 root("Other", "/topic", 2), root("Older", "/topic", 300_000)]);
-            rows(koala(), vec![p], NOW, folds, &ListOptions::default())
+            rows(koala(), vec![p], NOW, folds, &ListOptions { by_worktree: false, ..Default::default() })
         };
         let mut folds = Folds::default();
         let tree = render(&folds);
@@ -1579,42 +2155,46 @@ mod tests {
         assert_eq!(&labels(&render(&folds))[7..11], ["Earlier", "Old", "Older", "New thread"]);
     }
 
-    fn only(path: &str) -> Option<Only> {
-        Some(Only { key: Key { path: path.into(), ..Default::default() }, name: "arusha".into(), place: "factory-core · this computer".into() })
-    }
-
     #[test]
-    fn one_worktree_shows_what_runs_there_and_what_it_started_and_the_marks_know_every_one() {
+    fn one_worktree_in_focus_is_all_the_list_but_the_thread_in_hand_and_who_waits() {
         let at = |mut t: Thread, path: &str| { t.at.path = path.into(); t.running = true; t };
-        let threads = || {
-            let mut core = root("Build the core", "/arusha", 10);
+        let render = |path: &str, new: bool, hand: &str, by_project: bool| {
+            let mut core = root("Build the core", "/quince", 10);
             core.running = true;
             core.children.push(at(sub("types", "codex", sub::State::Working), "/elsewhere"));
             let mut far = root("Ship it", "/mallee", 20);
             far.running = true;
-            far.children.push(at(sub("review", "agy", sub::State::Done), "/arusha"));
+            far.children.push(at(sub("review", "agy", sub::State::Done), "/quince"));
             far.children.push(at(sub("docs", "agy", sub::State::Waiting), "/mallee"));
-            vec![core, far, root("Ended there", "/arusha", 30), root("Ended here", "/mallee", 40)]
+            let mut threads = vec![core, far, root("Ended there", "/quince", 30), root("Ended here", "/mallee", 40)];
+            for t in &mut threads { t.row.selected = t.row.label == hand; }
+            let only = Only { key: Key { path: path.into(), ..Default::default() }, name: "quince".into(), place: "factory-core".into(), new };
+            let places = wt_machine(vec![wt_entry("main checkout", "/mallee", "main", true, 0, 0), wt_entry("quince", "/quince", "factory-core", false, 0, 0),
+                wt_entry("elsewhere", "/elsewhere", "types", false, 0, 0), wt_entry("empty", "/empty", "empty", false, 0, 0)]);
+            let mut asks = root("Asks", "/tea", 1);
+            asks.row.glyph = Some(sub::State::Waiting);
+            let other = Project { path: "/tea".into(), ..project(vec![asks]) };
+            rows(koala(), vec![Project { only: Some(only), places, ..project(threads) }, other], NOW, &Folds::default(), &ListOptions { by_project, ..Default::default() })
         };
-        let render = |only: Option<Only>, folds: &Folds, by_project: bool| {
-            rows(koala(), vec![Project { only, ..project(threads()) }], NOW, folds, &ListOptions { by_project, ..Default::default() })
-        };
-        let folds = Folds::default();
-        let tree = render(only("/arusha"), &folds, true);
-        // Its threads, ended ones too; a sub there of a thread elsewhere, under its name. Two live agents are left out.
-        assert_eq!(&labels(&tree)[4..14], ["mallee", "arusha", "Build the core", "types", "Ship it › review", "Ended there",
-            "New thread in arusha", "", "2 in other worktrees", "Notes"]);
-        assert_eq!(tree[5].subtitle.as_deref(), Some("factory-core · this computer"));
-        assert_eq!((tree[8].depth, tree[8].sub), (1, false));
-        // docs waits elsewhere: the Inbox says so, and so does the project once folded.
-        assert_eq!(tree[1].glyph, Some(sub::State::Waiting));
-        let mut folded = Folds::default();
-        folded.set(Item::Project("/mallee".into()), false);
-        assert_eq!(render(only("/arusha"), &folded, true)[4].glyph, Some(sub::State::Waiting));
-        // In one list of every project's threads too, and with nothing there.
-        assert_eq!(&labels(&render(only("/arusha"), &folds, false))[4..6], ["arusha", "Build the core"]);
-        assert_eq!(&labels(&render(only("/empty"), &folds, true))[5..10], ["arusha", "No threads here yet", "New thread in arusha", "", "5 in other worktrees"]);
-        assert_eq!(render(None, &folds, true).last().unwrap().item, Item::Machines);
+        // Its threads, ended ones too; a sub there of a thread elsewhere, under its name; no other project, however listed.
+        for by_project in [true, false] {
+            let tree = render("/quince", false, "", by_project);
+            assert_eq!(&labels(&tree)[3..14], ["One worktree", "quince", "", "Build the core", "types", "Ship it › review", "Ended there",
+                "New thread in quince", "", "2 waiting elsewhere", "Notes"]);
+            assert_eq!(tree[4].subtitle.as_deref(), Some("factory-core"));
+            assert!(tree[7].aside.as_deref().is_some_and(|a| a.contains("elsewhere")), "{:?}", tree[7].aside);
+            assert_eq!((tree[8].depth, tree[8].sub), (1, false));
+            assert_eq!((tree[1].glyph, tree[10].selected), (Some(sub::State::Waiting), false));
+        }
+        // What is in hand from elsewhere stays in sight, once, and says where it is.
+        let tree = render("/quince", false, "Ended here", true);
+        assert_eq!(&labels(&tree)[10..16], ["New thread in quince", "", "Open from another worktree", "Ended here", "", "2 waiting elsewhere"]);
+        assert_eq!((tree[13].away, tree[13].selected, tree[13].subtitle.as_deref()), (true, true, Some("main checkout")));
+        assert!(!render("/quince", false, "Ended there", true).iter().any(|r| r.away));
+        // Nothing there yet, its new thread in hand.
+        let tree = render("/empty", true, "", true);
+        assert_eq!(&labels(&tree)[6..10], ["No threads here yet", "New thread in quince", "", "2 waiting elsewhere"]);
+        assert!(tree[7].selected);
     }
 
     #[test]
@@ -1633,7 +2213,7 @@ mod tests {
         running.running = true;
         work.push(running);
         let p = project(work);
-        let tree = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        let tree = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions { by_worktree: false, ..Default::default() });
         assert_eq!(&labels(&tree)[5..15], ["Waiting","relay","relay-tests","Busy","relay","relay-tests",
             "Selected","relay","relay-tests","Run"]);
         assert!(tree[13].selected);
@@ -1709,5 +2289,265 @@ mod tests {
         assert_eq!(tree[7].glyph, Some(sub::State::Waiting));
         assert_eq!(tree[6].item, Item::Agent("%2".into()));
         assert_eq!(tree[6].glyph, Some(sub::State::Working));
+    }
+
+    fn wt_machine(trees: Vec<places::Worktree>) -> Vec<places::Machine> {
+        vec![places::Machine { worktrees: trees, ..Default::default() }]
+    }
+
+    fn wt_entry(name: &str, path: &str, branch: &str, main: bool, added: u64, deleted: u64) -> places::Worktree {
+        places::Worktree { label: Some(name.into()), name: name.into(), path: path.into(), branch: branch.into(), main, added, deleted, ..Default::default() }
+    }
+
+    fn row_text(line: &Line<'_>) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn each_thread_sub_and_loose_row_is_drawn_exactly_once() {
+        let mut p = project(vec![]);
+        p.places = wt_machine(vec![
+            wt_entry("main checkout", "/mallee", "staging", true, 0, 0),
+            wt_entry("perth", "/mallee.perth", "gift-card-balance", false, 412, 36),
+            wt_entry("geelong", "/mallee.geelong", "basket-ui", false, 100, 10),
+        ]);
+        let mut pin = root("pinned-t", "/mallee.perth", 10);
+        pin.pinned = true;
+        let mut sec = root("sec-t", "/mallee", 20);
+        sec.section = Some((0, "Release".into()));
+        let mut hid = root("hid-t", "/mallee", 30);
+        hid.hidden = true;
+        let mut hid_wait = root("hid-wait", "/mallee.perth", 40);
+        hid_wait.hidden = true;
+        hid_wait.row.glyph = Some(sub::State::Waiting);
+        let mut loose = root("loose-t", "", 50);
+        loose.at = Key::default();
+        let mut parent = root("parent-t", "/mallee.geelong", 5);
+        parent.row.glyph = Some(sub::State::Working);
+        let mut far_sub = sub("cart-pages", "codex", sub::State::Working);
+        far_sub.at.path = "/mallee.perth".into();
+        let mut near_sub = sub("cart-check", "agy", sub::State::Done);
+        near_sub.at.path = "/mallee.geelong".into();
+        parent.children = vec![far_sub, near_sub];
+        let old = root("old-t", "/mallee.geelong", 300_000);
+        p.threads = vec![pin, sec, hid, hid_wait, loose, parent, old];
+
+        let mut folds = Folds::default();
+        folds.set(Item::Hidden("/mallee".into()), true);
+        folds.set(Item::Earlier(wt_earlier_key("/mallee", Some(&Key { machine: String::new(), path: "/mallee.geelong".into() }))), true);
+        p.wt_folds.insert(Some(Key { machine: String::new(), path: "/mallee".into() }), true);
+        let out = rows(koala(), vec![p], NOW, &folds, &ListOptions::default());
+
+        for expected in ["pinned-t", "sec-t", "hid-t", "hid-wait", "loose-t", "parent-t", "cart-pages", "cart-check", "old-t"] {
+            let count = out.iter().filter(|r| r.label == expected).count();
+            assert_eq!(count, 1, "{expected} drawn {count} times: {:?}", labels(&out));
+        }
+        // Only the sub in another worktree gets that worktree's name at the right.
+        let paging = out.iter().find(|r| r.label == "cart-pages").unwrap();
+        let review = out.iter().find(|r| r.label == "cart-check").unwrap();
+        assert_eq!(paging.aside.as_deref(), Some("perth"));
+        assert_eq!(review.aside.as_deref(), None);
+        // Waiting hidden thread came back out of Hidden.
+        let hidden_idx = out.iter().position(|r| matches!(r.item, Item::Hidden(_))).unwrap();
+        let wait_idx = out.iter().position(|r| r.label == "hid-wait").unwrap();
+        assert!(wait_idx < hidden_idx);
+    }
+
+    #[test]
+    fn a_waiting_thread_in_a_folded_group_shows_on_its_head_and_inbox() {
+        let mut p = project(vec![]);
+        let key_a = Key { machine: String::new(), path: "/mallee.a".into() };
+        p.places = wt_machine(vec![
+            wt_entry("main checkout", "/mallee", "main", true, 0, 0),
+            wt_entry("newcastle", "/mallee.a", "fix-empty-carts", false, 10, 2),
+        ]);
+        let mut waiting = root("wait-t", "/mallee.a", 10);
+        waiting.row.glyph = Some(sub::State::Waiting);
+        let mut done = root("done-t", "/mallee", 20);
+        done.row.glyph = Some(sub::State::Done);
+        p.threads = vec![waiting, done];
+        p.wt_folds.insert(Some(key_a.clone()), false);
+
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        assert_eq!(out[1].item, Item::Inbox);
+        assert_eq!(out[1].glyph, Some(sub::State::Waiting));
+        let head = out.iter().find(|r| r.item == Item::Worktree { project: "/mallee".into(), key: Some(key_a.clone()) }).unwrap();
+        assert_eq!(head.open, Some(false));
+        assert_eq!(head.head.as_ref().unwrap().waiting, 1);
+        assert!(row_text(&head.line(32, false, "")).contains("◆1"));
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_thread_when_groups_change_places() {
+        let mut app = crate::sizes::app("sidebar");
+        app.sidebar.panes.clear();
+        app.sidebar.marks.options = ListOptions::default();
+        let root = app.checkout().to_string_lossy().into_owned();
+        let beta = format!("{root}.beta");
+        app.world = Some(crate::PlaceState {
+            worktrees: vec![wt_entry("alpha", &root, "alpha", true, 0, 0), wt_entry("beta", &beta, "beta", false, 0, 0)],
+            ..Default::default()
+        });
+        let head = |id: &str, cwd: &str, activity: &'static str, age: i64| {
+            let mut h = ConversationHead { id: id.into(), agent: "codex".into(), cwd: cwd.into(), asked: id.into(), activity, ..Default::default() };
+            h.conv.active = now() - age;
+            h
+        };
+        app.session.heads = vec![head("c1", &root, "done", 5), head("b-thread", &beta, "done", 10)];
+        let open = [&root, &beta].map(|path| (Some(Key { machine: String::new(), path: path.clone() }), true));
+        app.sidebar.wt_folds.insert(app.sidebar_root(), open.into());
+
+        let cursor = Item::Thread { id: "b-thread".into(), path: beta.clone() };
+        app.left_at = Some(cursor.clone());
+        let before = app.left_rows();
+        let i_before = before.iter().position(|r| Some(&r.item) == app.left_at.as_ref()).unwrap();
+
+        app.session.heads[1].activity = "busy";
+        let after = app.left_rows();
+        let i_after = after.iter().position(|r| Some(&r.item) == app.left_at.as_ref()).unwrap();
+        assert!(i_after < i_before, "beta moved above alpha when it began working");
+        assert_eq!(app.left_at, Some(cursor.clone()));
+        assert_eq!(after[i_after].item, cursor);
+    }
+
+    #[test]
+    fn worktree_heads_fit_24_32_and_48_columns_without_cutting_sums() {
+        assert_eq!(strip_user_prefix("ana/fix-empty-carts", "ana"), "fix-empty-carts");
+        assert_eq!(strip_user_prefix("other/fix-empty-carts", "ana"), "other/fix-empty-carts");
+        let folded = Row {
+            open: Some(false),
+            depth: 1,
+            head: Some(WorktreeHead {
+                branch: strip_user_prefix("ana/a-very-long-branch-name", "ana").into(),
+                machine: "box".into(),
+                waiting: 1,
+                working: 2,
+                failed: 1,
+                done: 3,
+                added: 8420,
+                deleted: 10275,
+                in_hand: false,
+                deleted_group: false,
+            }),
+            ..Row::new(Item::Worktree { project: "/mallee".into(), key: Some(Key { machine: "box".into(), path: "/mallee.x".into() }) }, "newcastle")
+        };
+        for width in [24, 32, 48] {
+            let line = folded.line(width, false, "");
+            assert_eq!(line.width(), width, "folded width {width}: {line}");
+            let text = row_text(&line);
+            for sum in ["◆1", "✕1", "●2", "✓3"] {
+                assert!(text.contains(sum), "{sum} cut at {width}: {text:?}");
+            }
+            if width >= 44 {
+                assert!(text.contains("+8420") && text.contains("−10275"), "missing ± at {width}: {text:?}");
+            } else {
+                assert!(!text.contains("+8420"), "unexpected ± at {width}: {text:?}");
+            }
+        }
+        let open = Row {
+            open: Some(true),
+            depth: 1,
+            head: Some(WorktreeHead { branch: "basket-ui".into(), added: 8420, deleted: 10275, in_hand: true, ..Default::default() }),
+            ..Row::new(Item::Worktree { project: "/mallee".into(), key: Some(Key { machine: String::new(), path: "/mallee.m".into() }) }, "geelong")
+        };
+        for width in [24, 32, 48] {
+            assert_eq!(open.line(width, false, "").width(), width);
+            assert_eq!(open.line(width, true, "").width(), width);
+        }
+        assert!(row_text(&open.line(32, false, "")).contains("focus"));
+        assert!(row_text(&open.line(48, true, "")).contains("f focus"));
+    }
+
+    #[test]
+    fn the_thread_in_hands_group_opens_and_has_no_second_line() {
+        let mut p = project(vec![]);
+        let key_b = Key { machine: String::new(), path: "/mallee.b".into() };
+        p.places = wt_machine(vec![
+            wt_entry("alpha", "/mallee.a", "alpha", true, 0, 0),
+            wt_entry("beta", "/mallee.b", "beta", false, 0, 0),
+        ]);
+        let mut a = root("a-thread", "/mallee.a", 5);
+        a.row.glyph = Some(sub::State::Done);
+        let mut b = root("b-thread", "/mallee.b", 20);
+        b.row.glyph = Some(sub::State::Done);
+        b.row.selected = true;
+        b.row.subtitle = Some("beta · this computer".into());
+        p.threads = vec![a, b];
+
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        let head = out.iter().find(|r| r.item == Item::Worktree { project: "/mallee".into(), key: Some(key_b.clone()) }).unwrap();
+        assert_eq!(head.open, Some(true));
+        assert!(head.head.as_ref().unwrap().in_hand);
+        let sel = out.iter().find(|r| r.label == "b-thread").unwrap();
+        assert_eq!(sel.subtitle, None);
+    }
+
+    #[test]
+    fn a_project_whose_worktrees_are_not_read_yet_draws_no_heading() {
+        let mut p = project(vec![root("a-thread", "/mallee.a", 10), root("b-thread", "/mallee.b", 20)]);
+        p.places.clear();
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        assert!(!out.iter().any(|r| matches!(r.item, Item::Worktree { .. })));
+        assert_eq!(out.iter().filter(|r| matches!(r.item, Item::Thread { .. })).count(), 2);
+    }
+
+    #[test]
+    fn two_rows_without_an_id_are_both_drawn() {
+        let mut p = project(vec![]);
+        p.places = wt_machine(vec![
+            wt_entry("alpha", "/mallee.a", "alpha", true, 0, 0),
+            wt_entry("beta", "/mallee.b", "beta", false, 0, 0),
+        ]);
+        let mut first = Thread::new(Row::new(Item::Pane("%1".into()), "first-unnamed"));
+        first.at.path = "/mallee.a".into();
+        first.active = Some(NOW); // else it is old, and under Earlier
+        let mut second = Thread::new(Row::new(Item::Pane("%2".into()), "second-unnamed"));
+        second.at.path = "/mallee.b".into();
+        second.active = Some(NOW);
+        p.threads = vec![first, second];
+        p.wt_folds.insert(Some(Key { machine: String::new(), path: "/mallee.a".into() }), true);
+        p.wt_folds.insert(Some(Key { machine: String::new(), path: "/mallee.b".into() }), true);
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        assert_eq!(out.iter().filter(|r| r.label == "first-unnamed").count(), 1);
+        assert_eq!(out.iter().filter(|r| r.label == "second-unnamed").count(), 1);
+    }
+
+    #[test]
+    fn a_row_without_an_id_keeps_its_sub_under_it() {
+        let mut p = project(vec![]);
+        p.places = wt_machine(vec![
+            wt_entry("alpha", "/mallee.a", "alpha", true, 0, 0),
+            wt_entry("beta", "/mallee.b", "beta", false, 0, 0),
+        ]);
+        let mut parent = Thread::new(Row::new(Item::Pane("%1".into()), "parent-unnamed"));
+        parent.at.path = "/mallee.a".into();
+        let mut child = sub("child-of-unnamed", "codex", sub::State::Working);
+        child.at.path = "/mallee.a".into();
+        parent.children = vec![child];
+        p.threads = vec![parent];
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        let pi = out.iter().position(|r| r.label == "parent-unnamed").unwrap();
+        let ci = out.iter().position(|r| r.label == "child-of-unnamed").unwrap();
+        assert_eq!(ci, pi + 1);
+        assert_eq!(out[pi].depth, 1);
+        assert_eq!(out[ci].depth, 2);
+        assert!(out[ci].sub);
+    }
+
+    #[test]
+    fn a_failed_old_thread_stays_out_of_earlier() {
+        let mut p = project(vec![]);
+        p.places = wt_machine(vec![
+            wt_entry("alpha", "/mallee.a", "alpha", true, 0, 0),
+            wt_entry("beta", "/mallee.b", "beta", false, 0, 0),
+        ]);
+        let mut failed = root("failed-old", "/mallee.a", 400_000);
+        failed.row.glyph = Some(sub::State::Failed);
+        let old = root("quiet-old", "/mallee.a", 400_000);
+        p.threads = vec![failed, old];
+        p.wt_folds.insert(Some(Key { machine: String::new(), path: "/mallee.a".into() }), true);
+        let out = rows(koala(), vec![p], NOW, &Folds::default(), &ListOptions::default());
+        assert_eq!(out.iter().filter(|r| r.label == "failed-old").count(), 1);
+        assert_eq!(out.iter().filter(|r| r.label == "quiet-old").count(), 0);
     }
 }

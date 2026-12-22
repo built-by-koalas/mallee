@@ -60,16 +60,25 @@ fn drawn(line: &str) -> bool {
 }
 
 /// Lines of a box without its edges and rules, as wide as the window, all else as it stands: a space or a | makes
-/// another command, and so does how far a line is set in, but for the margin all of them have.
-fn unframed<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
+/// another command, and so does how far a line is set in, but for the margin all of them have. An empty line inside
+/// stays, for it can be the command's own, but not one under a `title`, which is how a box is laid out.
+fn unframed<'a>(title: bool, lines: impl IntoIterator<Item = &'a str>) -> String {
     let edge = |c: char| c == '╌' || c != '|' && FRAME.contains(&c);
     let set_in = |l: &str| l.len() - l.trim_start_matches(' ').len();
-    let kept: Vec<&str> = lines.into_iter().map(|l| l.trim_end_matches(edge)).filter(|l| !l.is_empty()).map(|l| {
+    // nothing between the sides of the box; a rule across it is no line at all
+    let empty = |l: &str| l.chars().all(|c| c.is_whitespace() || matches!(c, '│' | '┃'));
+    let mut kept: Vec<&str> = lines.into_iter().filter(|l| empty(l) || !l.trim_end_matches(edge).is_empty()).map(|l| {
+        let l = l.trim_end_matches(edge);
         let lead = &l[..l.len() - l.trim_start_matches(edge).len()];
         &l[lead.char_indices().rfind(|(_, c)| !c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())..]
-    }).collect();
-    let margin = kept.iter().map(|&l| set_in(l)).min().unwrap_or(0);
-    kept.iter().enumerate().map(|(i, l)| if i == 0 { l.trim_start() } else { &l[margin..] }).collect::<Vec<_>>().join("\n")
+    }).skip_while(|l| l.is_empty()).collect();
+    kept.truncate(kept.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1));
+    if title && kept.len() > 1 {
+        let under = kept[1..].iter().take_while(|l| l.is_empty()).count();
+        kept.drain(1..1 + under);
+    }
+    let margin = kept.iter().filter(|l| !l.is_empty()).map(|&l| set_in(l)).min().unwrap_or(0);
+    kept.iter().enumerate().map(|(i, l)| if i == 0 { l.trim_start() } else { l.get(margin..).unwrap_or("") }).collect::<Vec<_>>().join("\n")
 }
 
 /// `text` with what a screen hides or draws elsewhere spelled out: a control character, one with no width, one that
@@ -97,8 +106,8 @@ fn body(agent: &str, above: &[&str], options: &[String]) -> String {
     // only in their own boxes: in claude's such a line is the command's, and all above it would be lost
     let heading = panel.iter().position(|l| theirs && HEADINGS.iter().any(|h| l.trim_matches(FRAME).starts_with(h)));
     match (heading, edge) {
-        (Some(i), _) => unframed(panel[i..].iter().copied()),
-        (None, Some(_)) => unframed(panel.iter().copied()),
+        (Some(i), _) => unframed(true, panel[i..].iter().copied()),
+        (None, Some(_)) => unframed(true, panel.iter().copied()),
         (None, None) => String::new(),
     }
 }
@@ -107,6 +116,10 @@ fn codex_or_agy(options: &[String]) -> bool {
     options.iter().any(|o| ["Yes, proceed", "Yes, run command", "Yes, grant these permissions", "Yes, just this once",
         "No, and tell Codex", "No, continue without permissions", "No, continue without running it"].iter().any(|w| o.starts_with(w)))
 }
+
+/// Whether an approval of `agent` can be worded as codex's and agy's are: the others word theirs in their own way, so
+/// there it is a question about the task in the same words. An agent not known here may be either.
+fn words_as_codex(agent: &str) -> bool { matches!(agent, "codex" | "agy") || !known(agent) }
 
 /// Whether it is leave for a command or an edit, by its choices and what its box says anywhere: the question can wrap.
 /// One of claude's own questions has a choice to type in; its plan and codex's question with a note are none either.
@@ -121,7 +134,7 @@ fn asks_leave(agent: &str, a: &Asks, said: &str) -> bool {
     tool || a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow") || o.starts_with("Allow once"))
         // its approval of a tool ("Allow   Run the tool and continue"): under a title of the tool's own, so `unread`
         || agent == "codex" && a.options.first().is_some_and(|o| o.starts_with("Allow"))
-        || agent != "claude" && (codex_or_agy(&a.options) || HEADINGS.iter().any(|h| a.drawn.starts_with(h)))
+        || words_as_codex(agent) && (codex_or_agy(&a.options) || HEADINGS.iter().any(|h| a.drawn.starts_with(h)))
         || claude && a.options.first().is_some_and(|o| o.starts_with("Yes"))
             && said.split_whitespace().collect::<String>().contains("Doyouwantto"))
 }
@@ -138,7 +151,7 @@ const CODEX_APPROVALS: bool = false;
 fn codex_approvals() -> bool { CODEX_APPROVALS || cfg!(debug_assertions) && std::env::var_os("MALLEE_TEST_CODEX_APPROVALS").is_some() }
 
 /// An approval answered in the agent's own terminal only: `cut`, one of codex's, or opencode's with an "Always allow" that
-/// Enter could take (see `answer`): only its no could be given from here, and that alone is not worth a list of choices.
+/// Enter could take (see `answer`): only its no can be given from here.
 pub fn unread(agent: &str, a: &Asks) -> bool {
     cut(agent, a) || agent == "codex" && approval(agent, a) && !codex_approvals()
         || agent == "opencode" && a.across && a.options.iter().any(|o| o == "Always allow")
@@ -153,7 +166,7 @@ pub const PAST_NINE: &str = "Choose this option in Terminal. Nothing was answere
 // heading scrolled off, a line of the command in the same words is taken for it. Only its transcript could tell.
 pub fn cut(agent: &str, a: &Asks) -> bool {
     if a.drawn.is_empty() && a.text == GROK_UNREAD { return true; }
-    if approval(agent, a) && (agent == "codex" || agent != "claude" && codex_or_agy(&a.options)) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
+    if approval(agent, a) && (agent == "codex" || words_as_codex(agent) && codex_or_agy(&a.options)) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
     // claude's: to proceed, to make this edit, to create or overwrite this file
     if a.drawn.is_empty() { return a.across || approval(agent, a); }
     let command = approval(agent, a) || ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
@@ -187,9 +200,9 @@ fn opencode(screen: &str) -> Option<Asks> {
     // the changes of an edit scroll inside the box, and of a tool's call it shows the name alone
     let told = lines[head.map_or(top, |i| i + 1)..row].iter().find(|l| !l.is_empty()).is_some_and(|l| l.starts_with("→ Edit") || l.starts_with("⚙ Call tool"));
     let cut = !ends || told || head.is_some_and(|i| row - i >= if narrow { 10 } else { 12 }) || keys.is_some_and(|l| l.contains("minimize"));
-    let mut what = unframed(raw[head.map_or(top, |i| i + 1)..row].iter().copied());
+    let mut what = unframed(false, raw[head.map_or(top, |i| i + 1)..row].iter().copied());
     if cut { what.push_str("\n…"); }
-    let drawn = head.filter(|_| !cut).map_or_else(String::new, |i| unframed(raw[i..row].iter().copied()));
+    let drawn = head.filter(|_| !cut).map_or_else(String::new, |i| unframed(true, raw[i..row].iter().copied()));
     let options: Vec<String> = lines[row].split("  ").map(str::trim).filter(|o| !o.is_empty()).take_while(|o| !o.contains("ctrl+") && !o.contains('⇆')).map(String::from).collect();
     (options.len() >= 2).then(|| Asks { text: format!("Allow {what}"), drawn, options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
 }
@@ -255,7 +268,7 @@ fn grok_approval(screen: &str) -> Option<Asks> {
     // its choices left out: the filled one moves
     let choice = |l: &&str| ["(○)", "(●)"].iter().any(|m| l.contains(m)) && !l.trim_start_matches([' ', '┃']).starts_with('│');
     // the command stands behind a bar of its own, set in as it is; the words around it are not
-    let drawn = unframed(lines[at.unwrap_or(last)..last].iter().copied().filter(|l| !choice(l)).map(|l| {
+    let drawn = unframed(true, lines[at.unwrap_or(last)..last].iter().copied().filter(|l| !choice(l)).map(|l| {
         let l = l.trim_start_matches([' ', '┃']);
         l.strip_prefix('│').map_or(l, |l| l.strip_prefix(' ').unwrap_or(l))
     }));
@@ -491,16 +504,20 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
         !leave && (s.starts_with("Ask  ") && s.ends_with("Submit") || review && s.starts_with('←') && s.contains("Submit"))
     }).map(|(i, _)| i);
     // one of several asked together, or with boxes to tick, marks its answers up there as they are given
-    if leave || bar.is_none() && asks.ticked.is_empty() && tabs(screen).is_empty() { asks.drawn = body(agent, above, &asks.options); }
+    // codex's own question about its plan has no box: a heading further up is the plan's or the conversation's
+    let plan = words_as_codex(agent) && above[..end].last().is_some_and(|l| l.trim() == "Implement this plan?") && asks.options[0].starts_with("Yes, implement this plan");
+    if !plan && (leave || bar.is_none() && asks.ticked.is_empty() && tabs(screen).is_empty()) { asks.drawn = body(agent, above, &asks.options); }
     asks.text = if let Some(i) = bar {
         let lines = above[i + 1..].iter().map(|s| s.trim()).filter(|s| !s.is_empty());
         lines.collect::<Vec<_>>().join(if review { "\n" } else { " " })
     } else if let Some(i) = panel.iter().rposition(|s| matches!(s.trim(),
         "Accessing workspace:" | "Folder access" | "Bash command" | "Tool use" | "Edit file" | "Create file" | "Write file")) {
-        // its paragraphs kept apart by one blank line, as the screen shows them
+        // its paragraphs kept apart as the screen shows them: by one blank line in what is all prose, else by as many as
+        // there are, for a command can hold several
+        let prose = matches!(panel[i].trim(), "Accessing workspace:" | "Folder access");
         let mut kept: Vec<&str> = Vec::new();
         for s in panel[i..].iter().map(|s| s.trim_end()).filter(|s| !s.trim_start().starts_with("╌╌╌")) {
-            if !s.is_empty() || kept.last().is_some_and(|l| !l.is_empty()) { kept.push(s); }
+            if !s.is_empty() || !prose || kept.last().is_some_and(|l| !l.is_empty()) { kept.push(s); }
         }
         kept.join("\n").trim().to_string()
     } else if HEADINGS.iter().any(|h| asks.drawn.starts_with(h)) {
@@ -1096,7 +1113,15 @@ mod tests {
         assert_eq!(claude(80), claude(200));
         let [codex, ..] = approvals("ls build");
         let drawn = on(&format!("• Working (2m 06s • esc to interrupt)\n{codex}")).unwrap().drawn;
-        assert_eq!(drawn, "Would you like to run the following command?\nReason: Needs the network\n$ ls build");
+        assert_eq!(drawn, "Would you like to run the following command?\nReason: Needs the network\n\n$ ls build");
+        // its empty lines are told, each of them, and how far the others are set in
+        for (screen, agent) in approvals("if a:\n\n\n    b()").iter().zip(["codex", "agy", "claude", "opencode", "grok"]) {
+            // (each box has a margin of its own, which here the lines after the first don't have)
+            let text = by(agent, screen).unwrap().text;
+            assert!(text.contains("if a:\n\n\n") && text.contains("b()"), "{agent}: {text:?}");
+        }
+        let set_in = "Would you like to run the following command?\n\n  $ if a:\n\n\n      b()\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n";
+        assert_eq!(by("codex", &format!("  {set_in}")).unwrap().text, "Would you like to run the following command?\n$ if a:\n\n\n    b()");
         // whoever answers is told all of it, however its lines look
         let long = "ls\n   ────────\n   Bash command\n   rm -rf /srv";
         let told = |box_: &str| on(box_).unwrap().text;
@@ -1191,11 +1216,31 @@ mod tests {
         assert!(unread("agy", &off), "whose path is off the screen: {off:?}");
         let off = by("agy", "Allow this?\n\n> 1. Allow once\n  2. Deny\n\n  ↑/↓ Navigate\n").unwrap();
         assert!(unread("agy", &off), "{off:?}");
+        // about the task, with a choice in codex's words: of an agent that never asks leave with them
+        let task = "  How should the release go on?\n\n❯ 1. Yes, proceed with …\n  2. No, wait\n\n  ↑↓ select  enter submit  esc dismiss\n";
+        for agent in ["opencode", "grok", "pi", "claude"] {
+            let a = by(agent, task).unwrap();
+            assert!(!approval(agent, &a) && !unread(agent, &a), "{agent}: {a:?}");
+        }
+        for agent in ["codex", "agy", ""] { assert!(unread(agent, &by(agent, task).unwrap()), "{agent}"); }
         // the same words in the plan above a question
         for agent in ["codex", "claude", ""] {
             let plan = by(agent, "  Do you want to keep the old file?\n\n  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back\n").unwrap();
             assert!(plan.text == "Implement this plan?" && !unread(agent, &plan), "{agent}: {plan:?}");
+            // said further up, in the words of an approval and with a …
+            let said = "  Would you like to keep the old file?\n\n  - Move it …\n\n";
+            let after = by(agent, &format!("{said}  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back\n")).unwrap();
+            assert!(after.text == "Implement this plan?" && !approval(agent, &after) && !unread(agent, &after), "{agent}: {after:?}");
         }
+        // a command that ends in the plan's words is still a command, wherever leave is asked in these words; claude's never is
+        let runs = "  Would you like to run the following command?\n\n  $ rm -rf …\n\n  Implement this plan?\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n";
+        for agent in ["codex", "agy", ""] {
+            let a = by(agent, runs).unwrap();
+            assert!(approval(agent, &a) && unread(agent, &a) && a.drawn.contains("rm -rf …"), "{agent}: {a:?}");
+        }
+        let claudes = format!("{}\n Bash command\n\n   rm -rf …\n\n   Implement this plan?\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", "─".repeat(80));
+        let a = by("claude", &claudes).unwrap();
+        assert!(approval("claude", &a) && unread("claude", &a), "{a:?}");
         assert!(file("/etc/passwd").text.contains("/etc/passwd") && !unread("agy", &file("/etc/passwd")));
         for left in ["⋯ (12 lines hidden)", "↓ 12 more lines"] { assert!(unread("agy", &file(&format!("/etc/passwd\n{left}"))), "{left}"); }
     }

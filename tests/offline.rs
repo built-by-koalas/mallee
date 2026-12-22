@@ -54,6 +54,9 @@ fn the_terminal_app_stays_live_and_keeps_what_it_could_not_send() { in_a_lab(app
 #[test]
 fn a_turn_is_stopped_only_where_its_machine_is_reached() { in_a_lab(stops); }
 
+#[test]
+fn a_claude_with_a_clock_in_its_status_line_is_seen_to_have_stopped() { in_a_lab(clock); }
+
 /// Run again as a process of its own, in a home, a tmux and a machine made for it.
 fn in_a_lab(run: fn(&Path)) {
     if let Some(dir) = std::env::var_os("MALLEE_TEST_OFFLINE") { return run(Path::new(&dir)); }
@@ -275,6 +278,18 @@ fn sends(dir: &Path) {
     let _ = mallee(&["sub", "wait", "typed", "--timeout", "6"]);
     assert_eq!(mux::tagged(&pane("typed").id, "pending"), "");
     assert_eq!(heard("lab").matches("held task\n").count(), 1);
+    // a mallee killed as it gave one may have typed it: said so, and not typed again
+    let began = (mallee::session::now() - 60).to_string();
+    mux::tag(&pane("typed").id, "pending", "half given");
+    mux::tag(&pane("typed").id, "giving", &began);
+    let said = mallee(&["sub", "wait", "typed", "--timeout", "6"]).unwrap();
+    assert!(said.contains("may already be there"), "{said}");
+    assert_eq!((mux::tagged(&pane("typed").id, "pending"), mux::tagged(&pane("typed").id, "giving")), (String::new(), String::new()));
+    assert!(!heard("lab").contains("half given"));
+    assert_eq!(mux::tagged(&pane("typed").id, "sent"), began, "a reply it gave meanwhile is one to it");
+    // nor is it idle, to be given another: whoever waits for all its subs waits for it still
+    let said = mallee(&["sub", "wait", "--timeout", "1"]).unwrap();
+    assert!(said.contains("typed claude still"), "{said}");
 
     // gone between the look at the project there and the words for its mallee
     net("leaving");
@@ -376,6 +391,31 @@ fn stops(dir: &Path) {
     until("the key", || (!mux::alive(&id)).then_some(()));
 }
 
+/// A claude stopped at its question that doesn't say so: a clock under its message box is no sign of work, one above it is.
+fn clock(dir: &Path) {
+    script(&dir.join("asks"), r#"#!/bin/sh
+printf '\033[2J\033[HWhich size?\n❯ 1. Basic\n  2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+stty raw -echo; dd bs=1 count=1 >/dev/null 2>&1
+rule=────────────────────────────────────────
+printf '\033[2J'
+while :; do
+    now=$(date +%T); above=; under=
+    [ "$1" = above ] && above=$now || under=$now
+    printf '\033[H❯ make it %s\r\n\r\n%s\r\n❯ \r\n%s\r\n  shop %s\r\n' "$above" "$rule" "$rule" "$under"
+    sleep .5
+done
+"#);
+    for at in ["under", "above"] {
+        let run = format!("'{}' {at}", dir.join("asks").display());
+        let id = mallee::tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", at, &run]).unwrap().trim().to_owned();
+        for (k, v) in [("agent", "claude"), ("state", "asks")] { mux::tag(&id, k, v); }
+        let pane = || mux::all_panes().into_iter().find(|p| p.id == id).unwrap();
+        let shown = until("its question", || sub::observe(&pane()).1);
+        let stopped = sub::stop_asking(&pane(), &shown);
+        assert_eq!((stopped.is_ok(), pane().state.as_str()), if at == "under" { (true, "done") } else { (false, "asks") }, "{at}: {stopped:?}");
+    }
+}
+
 /// The real app in a terminal of the test's own tmux.
 fn app(dir: &Path) {
     let net = |s: &str| std::fs::write(dir.join("net"), s).unwrap();
@@ -424,17 +464,14 @@ fn app(dir: &Path) {
     // its stream open and heard first: a machine whose word comes while a send asks for it is there, and is
     // told; one whose stream never opened is tried again and again
     shows("1 of 1 responding", 15);
-    // which conversation it is in is not known: yours to send or not, never sent by itself
+    // its hooks are on its machine, so it says no conversation here: told all the same, once
+    let typed = mux::all_panes().into_iter().find(|p| p.name == "typed").unwrap();
+    assert!(typed.conversation().is_empty(), "{typed:?}");
     types("/next garden.side first words");
     enter();
-    shows("does not say which conversation it is in", 5);
+    shows("told garden.side", 40);
     std::thread::sleep(Duration::from_secs(4));
-    assert!(!heard().contains("first words"), "{}", heard());
-    tmux(&["send-keys", "-t", "=app:", "M-Up"]);
-    shows("/next garden.side first words", 2);
-    clear("/next garden.side first words");
-    // it says so from here on, as an agent's hooks do
-    mux::tag(&mux::all_panes().into_iter().find(|p| p.name == "typed").unwrap().id, "session", "c1");
+    assert_eq!(heard().matches("first words\n").count(), 1, "{}", heard());
     // told once it rests: ssh takes 3s to find the machine gone, and what is typed shows all the while
     net("sinking");
     let _ = std::fs::remove_file(dir.join("master"));

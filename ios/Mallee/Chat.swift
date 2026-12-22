@@ -19,6 +19,11 @@ final class Chat {
     private(set) var koalas: [Koala] = []
     private(set) var agents: [Agent] = []
     private(set) var hasHome = false
+    // The host said that this phone's key can still run any command there.
+    private(set) var openKey = false
+    // The host whose open key the person put away for later: until the app starts again.
+    var openKeyLater: String?
+    var showsOpenKey: Bool { connected && openKey && machine?.host != openKeyLater }
     private(set) var list: ThreadList?
     // The thread on screen, and the ones it was opened from. Both outlive a dropped link, so reconnecting returns here.
     private(set) var thread: String?
@@ -237,6 +242,7 @@ final class Chat {
         koalas = []
         agents = []
         greeted = false
+        openKey = false
     }
 
     func forget() {
@@ -446,6 +452,7 @@ final class Chat {
         if case .greeting(let hello) = packet, !greeted {
             greeted = true
             hasHome = hello.home != nil
+            openKey = hello.only_mallee == false
             if !hasHome {
                 // An older mallee knows no threads. Its koalas are the way in, and drafts wait for a newer one.
                 moveEditor(to: nil)

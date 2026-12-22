@@ -50,7 +50,6 @@ def play(task):
     print("\n? for shortcuts\n❯ ", end="", flush=True)
 tty.setraw(0, termios.TCSANOW)
 os.write(1, b"\033[?2004h? for shortcuts\r\n")
-play(sys.argv[sys.argv.index("--") + 1])
 held = b""
 while True:
     got = os.read(0, 65536)

@@ -13,7 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BIN = str(Path(sys.argv[1]).resolve())
 SIZES = [(160, 48), (100, 30), (96, 30), (80, 24)]
-SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review", "thread-ask", "thread-command", "thread-subs", "thread-compare", "thread-stop"]
+SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review", "thread-ask", "thread-command", "thread-subs", "thread-compare", "thread-stop",
+    # and every scene of design/scenes_*.py, a page's each
+    *(name.replace("_", "-") for file in sorted((ROOT / "design").glob("scenes_*.py")) for name in re.findall(r"^@scene\ndef (\w+)", file.read_text(), re.M))]
 SIDEBAR = 32            # its columns are 0 to 31, the rule after it at 32
 MARGIN = 2              # clear columns at each side of the main area
 RULE = 1                # the row of the rule under the tabs
@@ -60,9 +62,9 @@ class Shot:
             if not words: self.want(self.words(y - 1, 0, w).strip() != "", "two blank rows", y); continue
             # drawn, or with no kitty in front its sign and a blank
             logo = [x for x in range(w) if self.grid[y][x].startswith(LOGO)] or [at for x in range(3, 11) if row[x] in "✳◎▲π" and row[x + 2] in STATES for at in (x, x + 1)]
-            if words.startswith("PROJECTS"):
+            if words.startswith(("PROJECTS", "ONE WORKTREE")):
                 koala = False; seen.add("projects")
-                self.want(row.index("P") == 1 and row[w - 2] == "≡", "PROJECTS not at column 1, or no ≡ at the right", y)
+                self.want(self.first(y, 0, w) == 1 and row[w - 2] == "≡", "PROJECTS not at column 1, or no ≡ at the right", y)
                 self.want(not self.words(y - 1, 0, w).strip(), "no blank row over PROJECTS", y)
             elif logo:
                 at = logo[0]; seen.add("logo")
@@ -76,18 +78,22 @@ class Shot:
                 seen.add("name"); self.want(row[2] == " " and row[3].isalpha(), "an icon at 1 and its name at 3 wanted", y)
             elif row[1] in "▾▸":
                 seen.add("project"); self.want(row[2] == " " and row[3] != " ", "a project's name not at 3", y)
-            elif re.match(r"(Pinned|Today|Yesterday|Release 0\.3|Earlier|Hidden|New thread|No threads|\d+ in other)", words.lstrip("›▌ ")):
+            elif row[2] in "▾▸":    # a worktree's heading, its threads under it
+                seen.add("worktree"); self.want(row[1] == " " and row[3] == " " and row[4] != " ", "a worktree's name not at 4", y)
+            elif re.match(r"(Pinned|Today|Yesterday|Release 0\.3|Earlier|Hidden|New thread|No threads|\d+ in other|\d+ more worktree|Open from|\d+ waiting)", words.lstrip("›▌ ")):
                 seen.add("quiet"); self.want(self.first(y, 1, w) == 4, "a quiet row not at column 4", y)
                 self.want("+" not in row, "a quiet row with a plus", y)
-            elif "⑂" in row:    # the one worktree shown, its branch and machine under its name
-                self.want((row[4], row[5]) == ("⑂", " ") and row[6] != " " and row[w - 2] == "×", "the worktree not at 4 and 6, or its × not at the right", y)
+            elif "⑂" in row:    # the worktree in focus, its branch under its name
+                self.want((row[1], row[2]) == ("⑂", " ") and row[3] != " " and row[w - 2] == "×", "the worktree not at 1 and 3, or its × not at the right", y)
                 only = y
-            elif only == y - 1: self.want(self.first(y, 1, w) == 6, "a worktree's branch not under its name", y)
+            elif only == y - 1: self.want(self.first(y, 1, w) == 3, "a worktree's branch not under its name", y)
             else:   # a selected thread's second row
                 self.want(self.first(y, 1, w) == 8, "a second row not under its title", y)
         agents = set() if self.scene in ("home", "koala", "jobs") else {"logo"}
-        self.want({"name", "projects", "project", "quiet"} | agents <= seen, f"only saw {seen}", 2)
-        if self.scene == "sidebar": self.want(levels == {4, 7, 10}, f"threads and subs of subs at {levels}", 2)
+        self.want({"name", "projects", "quiet"} | ({"project"} if only is None else set()) | agents <= seen, f"only saw {seen}", 2)
+        if self.scene == "sidebar":
+            self.want(levels == {4, 7, 10}, f"threads and subs of subs at {levels}", 2)
+            self.want("worktree" in seen, "no worktree's heading over the threads", 2)
 
     # ---- the main area: its columns are x to w
     def main(self, x: int, w: int, marks: bool = False) -> None:
@@ -118,13 +124,15 @@ class Shot:
         blank = 0
         for y in range(2, self.rows - 1):
             at = self.first(y, x + 1)
+            # the row in hand has its bar in the column before the title's, its words where they always are
+            if at == x + 1 and self.grid[y][at] == "▌": at = self.first(y, x + 2)
             if at is not None and blank: self.want(at == x + 2, "a block not at the title's column", y)
             blank = 0 if at is not None else blank + 1
-            head = re.match(r"(Uncommitted|On this branch|READ NEXT|NEEDS YOU|FILES)", self.words(y, x + 2))
+            head = re.match(r"(Not committed|Committed|READ NEXT|NEEDS YOU|FILES)", self.words(y, x + 2))
             if head:
                 self.want(not self.words(y - 1, x + 1).strip() and self.words(y - 2, x + 1).strip() != "", "not one blank row over a heading", y)
                 self.want(self.first(y + 1, x + 1) is not None, "a blank row under a heading", y)
-            self.want(at is None or at >= x + 2 or self.grid[y][at] in "▌▎", "a row left of the title's column", y)
+            self.want(at is None or at >= x + 2 or self.grid[y][at] == "▎", "a row left of the title's column", y)
         self.want(all(not self.words(y, self.cols - 1).strip() for y in range(RULE + 1, self.rows)), "something in the last column", 2)
 
 
@@ -151,15 +159,18 @@ def check(shot: Shot) -> None:
         shot.want(shot.first(0) == MARGIN and shot.first(RULE) == MARGIN, "the review not at the margin", 0)
         shot.want(not shot.words(0, cols - MARGIN).strip(), "the review runs into the right margin", 0)
     elif name == "review":
-        shot.main(left, rules[-1]); shot.foot(left, rules[-1])
-        shot.want(shot.first(0, rules[-1] + 1) == rules[-1] + 1 + MARGIN, "the review's head not at its margin", 0)
+        edge = rules[0]     # beside it, from 88 columns on, the review has a rule of its own before its files
+        shot.main(left, edge); shot.foot(left, edge)
+        shot.want(shot.first(0, edge + 1) == edge + 1 + MARGIN, "the review's head not at its margin", 0)
     elif name in ("tabs", "tabs-diff"):
         shot.main(left, cols, marks=True)
         end = rules[-1] if cols >= 140 else cols
         if name == "tabs": shot.want([bool(shot.words(y, left, end).strip()) for y in (3, 4, 5)] == [True, False, True], "not one blank row under the file's header", 4)
         if cols >= 140:     # the review's own list of files, at the right
             files = [shot.first(y, end + 1) for y in (3, 4, 5)]
-            shot.want(files == [end + 2, None, end + 2], "the files not in their title's column, one blank row under it", 4)
+            shot.want(files == [end + 2, end + 2, None], "not the count, the filter and a blank row over the files", 4)
+            # a letter in the title's column, or a folder's arrow after it (the bar of the row in hand is before both)
+            shot.want(shot.first(6, end + 2) in (end + 2, end + 4), "the files not in their title's columns", 6)
     elif name == "tabs-list":
         shot.want("╭" in shot.words(RULE + 1) and "7 tabs" in shot.words(RULE + 2), "the tab list not just under the rule", RULE + 1)
     elif name in ("terminal-tab", "terminal-job", "terminal-split-fallback"): shot.main(left, cols, marks=True)
@@ -173,6 +184,18 @@ def check(shot: Shot) -> None:
         shot.want(end == shot.rows - 3, "the jobs popup not one blank row over the status line", end)
         shot.want(shot.words(end).rindex("╯") == cols - MARGIN - 1, "the jobs popup not at the right margin", end)
         shot.want(shot.words(end).index("╰") >= left, "the jobs popup over the sidebar", end)
+    # a page has no message box; what it has in the thread's place starts one blank row under the rule
+    elif name.startswith("page-"):
+        last = shot.rows - 1
+        shot.want(shot.first(last, left, cols) == left + MARGIN and not shot.words(last - 1, left, cols).strip(), "the page's hint line not at the margin, one blank row over it", last)
+        # a page that draws its own top line, or none (Page::top): it still says how to get back
+        if name.startswith("page-own-"):
+            for y in range(RULE + 1, shot.rows):
+                shot.want(not shot.words(y, left, left + MARGIN).strip(" ▌▎") and not shot.words(y, cols - MARGIN).strip(), "something in a margin", y)
+            shot.want(any("esc" in shot.words(y, left).lower() for y in range(shot.rows)), "nothing says that Esc goes back", 0)
+        else:
+            shot.main(left, cols, marks=True)
+            shot.want("× " in shot.words(0, left, cols), "no tab of the page's own, with its ×", 0)
     elif name == "tabs-waiting":
         shot.main(left, cols)
         end = max(y for y in range(shot.rows) if shot.words(y)[left + MARGIN] == "▌")

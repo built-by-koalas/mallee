@@ -93,6 +93,7 @@ struct HomeView<Account: View>: View {
     @State private var machine: String?
     @State private var onlyAsks = false
     @State private var searching = false
+    @State private var limiting = false
     @State private var query = ""
     @State private var shown = 30
     @FocusState private var typing: Bool
@@ -121,6 +122,8 @@ struct HomeView<Account: View>: View {
             if let machine, names?.contains(machine) != true { self.machine = nil }
         }
         .onChange(of: asking) { if asking == 0 { onlyAsks = false } }
+        // Here and not on the line: the line goes when the link closes, as it does while the person is in Terminal.
+        .sheet(isPresented: $limiting) { OpenKeyView(chat: chat) }
     }
 
     private var header: some View {
@@ -190,6 +193,15 @@ struct HomeView<Account: View>: View {
     }
 
     @ViewBuilder private var troubles: some View {
+        if chat.showsOpenKey, let host = chat.machine?.host {
+            let words = "This phone’s key can run any command on \(host). Limit it"
+            Button { limiting = true } label: {
+                Text(words + " ›").sized(14).foregroundStyle(Color.second).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 20).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(words)
+        }
         if !chat.connected {
             trouble(chat.connecting ? "Connecting…" : "Not connected. This is the last list your machine sent.")
         }

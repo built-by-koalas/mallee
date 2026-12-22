@@ -209,7 +209,7 @@ impl Compose {
     pub(super) fn key(&self) -> String {
         let conv = &self.head.conv;
         match (&self.pane, conv.file.to_string_lossy()) {
-            (Some(p), _) if self.elsewhere() => format!("{} on {} since {}", p.id, p.machine, p.since.unwrap_or(0)),
+            (Some(p), _) if self.elsewhere() => Unsent::elsewhere(p),
             _ if conv.id.is_empty() => String::new(),
             (_, file) if file.is_empty() => format!("{}\0{}", conv.id, conv.cwd),
             (_, file) => format!("{}\0{file}", conv.id),
@@ -243,8 +243,18 @@ impl Compose {
         if self.kept.0 == key && self.kept.1 == now || self.kept.0.is_empty() && now == Unsent::default() {
             return Ok(());
         }
+        let elsewhere = self.elsewhere();
         let was = std::mem::replace(&mut self.kept, (key.clone(), now)).0;
-        let written = self.kept.1.write(agent, &key);
+        let written = if elsewhere {
+            self.kept.1.write_over(agent, &key).map(|ended| {
+                // What it was sent is not kept any longer.
+                if ended {
+                    self.said.clear();
+                }
+            })
+        } else {
+            self.kept.1.write(agent, &key)
+        };
         // The agent went on in another conversation, and the words with it.
         if written.is_ok() && !was.is_empty() && was != key {
             Unsent::default().write(agent, &was).ok();
@@ -798,6 +808,13 @@ impl ThreadView {
         }
     }
 
+    /// A no to the request that can't be answered here: `n` is the choice that says it.
+    fn refuse_asking(&mut self, n: u64, cx: &mut Context<Self>) {
+        if let Some(q) = self.compose.open.clone().filter(|q| refused(&q.pane, &q.question).is_some()) {
+            self.dispatch(Action::Answer(Box::new(q), mallee::asks::Reply::Choices(vec![n]), vec![]), None, cx);
+        }
+    }
+
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
         let c = &self.compose;
         if c.going.as_ref().is_some_and(|g| g.call.is_off()) {
@@ -1097,6 +1114,8 @@ impl ThreadView {
                 format!("{agent} ended, or the connection to {machine} was lost. Your next message starts it again there, in the same conversation. If it still runs there, that ends it first, even in the middle of a turn.")
             } else if resumable {
                 format!("{agent} stopped. Your next message starts it again.")
+            } else if agent == "codex" && c.elsewhere() {
+                format!("{agent} ended, or the connection to {machine} was lost. {} Start a new thread to go on.", mallee::sub::CODEX_ENDED)
             } else {
                 format!("{agent} has ended and can't be taken up again from here. Start a new thread to go on.")
             };
@@ -1197,6 +1216,8 @@ impl ThreadView {
         let mut body = self.question_heading(text, format!("{name} asks"), "◆", t.wait, &status, t);
         if let Some(Refused { says, command }) = refused(&q.pane, &q.question) {
             let stopping = c.sending && !c.waits();
+            // the one answer that goes from here (mallee::asks::no)
+            let no = mallee::asks::no(&q.pane.agent, a).filter(|_| q.question.request.is_none() && q.question.verified());
             return body.child(div().debug_selector(|| "refused".into()).text_color(t.t2).child(says)).child(
                 div()
                     .mt(px(12.))
@@ -1206,6 +1227,13 @@ impl ThreadView {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
                         this.notice(format!("Copied: {command}"), cx);
                     })))
+                    .children(no.map(|n| {
+                        form::button("refuse-asking", "Don’t run it", Look::Plain, !c.sending, t).on_click(cx.listener(move |this, _, _, cx| {
+                            if this.compose.revision == rev {
+                                this.refuse_asking(n, cx);
+                            }
+                        }))
+                    }))
                     .child(form::button("stop-asking", if stopping { "Stopping…" } else { "Stop turn" }, Look::Plain, !stopping, t).on_click(cx.listener(move |this, _, _, cx| {
                         if this.compose.revision == rev {
                             this.stop_asking(cx);

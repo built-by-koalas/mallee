@@ -411,7 +411,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                         out: n("output_tokens"),
                         cache_read: n("cache_read_input_tokens"),
                         cache_write: n("cache_creation_input_tokens"),
-                        cost: 0.0,
+                        ..Default::default()
                     }));
                 }
             }

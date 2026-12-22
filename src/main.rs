@@ -18,6 +18,7 @@ mod in_hand;
 mod keys;
 mod nav;
 mod next;
+mod pages;
 mod popups;
 mod projects;
 mod review;
@@ -65,6 +66,8 @@ pub enum Edge { Review, Files, Nav, Agents }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HomeAction { Inbox, Resume, NewWorktree, Projects, Commands }
+
+const BEHIND: &str = "Open this review from its own thread to send its agent something";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
@@ -125,6 +128,8 @@ pub enum Hit {
     StopAct(stop::Act),
     Latest,
     Question(usize),
+    /// a place on the page shown, by its own number
+    Page(u32),
     Inbox(usize),
     InboxAnswer(u64),
     InboxConfirm,
@@ -671,6 +676,8 @@ struct Question {
     whole: std::cell::Cell<bool>,
     /// blank rows its card has room for: 1 over what sends the answer, 2 between the choices as well
     air: std::cell::Cell<u8>,
+    /// its choices are mallee's own (`App::there`), and have no numbers
+    bare: std::cell::Cell<bool>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     /// the question last drawn, of which pane, and the choice in hand on it: what a key or a click answers
@@ -871,6 +878,12 @@ struct App {
     pub world: Option<PlaceState>,
     /// the dashboard is up: every worktree's agent, in place of the conversation
     pub dash: bool,
+    /// a page in the thread's place (pages.rs)
+    pub(crate) page: Option<(pages::Kind, Box<dyn pages::Page>)>,
+    /// The note a page gave to its last key, click or paste: the next one takes it off, and no other note.
+    page_said: String,
+    #[allow(dead_code)] // until the factory's page is written
+    pub(crate) factory: pages::factory::Runs,
     /// the line of it in hand
     /// the card is typed in; else keys are the list's
     pub dash_card: bool,
@@ -948,8 +961,11 @@ struct App {
     pub editing: Option<(String, u64)>,
     foreground: Option<Command>,
     pending_projects: Option<projects::Start>,
+    /// this window was opened to pick what it is to be (--pick), and nothing is picked yet
+    picking: bool,
     refresh_projects: Sender<()>,
-    switch_to: Option<(PathBuf, Option<String>)>,
+    /// the checkout, the thread in it, and the review it opens on, by its name
+    switch_to: Option<(PathBuf, Option<String>, Option<String>)>,
     /// the reviews here as last seen (their files' times), so one an agent opens or changes shows
     reviews_seen: Option<(PathBuf, std::collections::HashMap<String, std::time::SystemTime>)>,
     /// The commit each review was last opened at: a put-away one opened again (its head moved) shows again.
@@ -1071,6 +1087,9 @@ impl App {
             selection: None,
             world: None,
             dash: false,
+            page: None,
+            page_said: String::new(),
+            factory: Default::default(),
             dash_card: false,
             dash_all: false,
             inbox_checking: false,
@@ -1141,6 +1160,7 @@ impl App {
             editing: None,
             foreground: None,
             pending_projects: None,
+            picking: false,
             refresh_projects,
             switch_to: None,
             stack_naming: None,
@@ -1542,6 +1562,7 @@ impl App {
 
     /// ⌃L, /dash: the dashboard, or back to the conversation.
     fn toggle_dash(&mut self) {
+        if !self.dash && (self.open_page(&pages::Kind::Inbox) || !self.leave_page()) { return; }
         self.inbox_pick = None;
         if self.world.is_none() {
             return self.session.note = "the dashboard is still reading the worktrees".into();
@@ -1571,13 +1592,18 @@ impl App {
         let _ = self.refresh_machines.try_send(());
     }
 
+    pub(crate) fn on_inbox(&self) -> bool { matches!(self.page, Some((pages::Kind::Inbox, _))) }
+
+    /// Whether what the agents here show is read now.
+    pub(crate) fn reads_agents(&self) -> bool { self.dash || self.on_inbox() || self.session.home() || !self.queued.is_empty() }
+
     /// What the dashboard's reader reads: the worktrees here, while it is up.
     fn sync_watch(&mut self) {
         let places = self.dash_rows().into_iter()
             .filter(|r| (!r.foreign || !r.pane.is_empty()) && r.up && r.machine == "local")
             .map(|r| Watched { remote: r.machine != "local", pane: r.pane, target: r.key, path: r.path, window: r.window, agent: r.agent }).collect();
         // home lists the agents that need you, as the dashboard does: read while either shows, or words wait for one
-        *self.watch.lock().unwrap() = (self.dash || self.session.home() || !self.queued.is_empty(), self.checkout().to_string_lossy().into_owned(), places);
+        *self.watch.lock().unwrap() = (self.reads_agents(), self.checkout().to_string_lossy().into_owned(), places);
     }
 
     /// Where the row in hand stands among `rows`: the one place it is given a number, for the rows sort
@@ -1883,8 +1909,14 @@ impl App {
     }
 
     /// Prefer the existing host tab, including a shell-first checkout. A named thread must match exactly.
-    fn open_checkout(&mut self, path: PathBuf, thread: Option<String>) {
-        if path == self.session.root && thread.is_none() {
+    fn open_checkout(&mut self, path: PathBuf, thread: Option<String>) { self.open_checkout_at(path, thread, None); }
+
+    /// On a review of that checkout, by its name: a window of its own then, as one already open there shows what it
+    /// shows.
+    fn open_checkout_at(&mut self, path: PathBuf, thread: Option<String>, review: Option<String>) {
+        // (picked in a window of its own, a folder is opened there, whatever else shows it)
+        let anew = self.picking && thread.is_none();
+        if path == self.session.root && thread.is_none() && !anew {
             self.session.note = "Already here".into();
         } else if !path.is_dir() {
             self.session.note = format!("Missing folder: {}", path.display());
@@ -1903,7 +1935,7 @@ impl App {
             let hosted = std::env::var_os("TMUX").is_some();
             let agent = thread.as_ref().and_then(|id| mux::panes(&dir).into_iter()
                 .find(|p| p.alive != Some(false) && if p.agent_session.is_empty() { &p.conv == id } else { &p.agent_session == id }));
-            if hosted {
+            if hosted && !anew && review.is_none() {
                 let pid = agent.as_ref().map(|p| p.follower.clone());
                 if let Ok(out) = Command::new("tmux").args(["list-panes", "-s", "-F",
                     "#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}"]).output()
@@ -1913,7 +1945,7 @@ impl App {
                 }
             }
             if let (Some(id), Some(p)) = (&thread, &agent) && self.asks_for(&p.id, &path, id) { return; }
-            if thread.is_none() && mux::under() == mallee_mux::Mux::Tmux {
+            if thread.is_none() && review.is_none() && mux::under() == mallee_mux::Mux::Tmux {
                 let space = tmux::session(&dir);
                 if tmux::run(&["list-panes", "-s", "-t", &format!("={space}:"), "-F", "#{pane_dead}\t#{pane_current_command}"])
                     .is_ok_and(|out| out.lines().any(|l| l.starts_with("0\t")))
@@ -1925,7 +1957,7 @@ impl App {
             // Preserve a live conversation and any siblings. Reuse an empty home.
             self.host_panes.borrow_mut().0 = None;
             if !hosted || self.session.home() && self.host_panes().is_empty() && self.review.is_none() {
-                self.switch_to = Some((path, thread));
+                self.switch_to = Some((path, thread, review));
             } else {
                 let exe = match mallee::executable() {
                     Ok(exe) => exe,
@@ -1940,6 +1972,7 @@ impl App {
                 }
                 let mut command = format!("exec {} --here", tmux::quote(&exe.to_string_lossy()));
                 if let Some(id) = thread { command.push_str(&format!(" --thread {}", tmux::quote(&id))); }
+                if let Some(slug) = review { command.push_str(&format!(" --review {}", tmux::quote(&slug))); }
                 self.host(&["new-window", "-c", &dir, &command], &[]);
             }
         }
@@ -1987,7 +2020,7 @@ impl App {
     fn own_command(&self) -> bool {
         let Some(typed) = self.input.text.trim_start().strip_prefix('/') else { return false };
         let words: Vec<&str> = typed.split_whitespace().collect();
-        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd))
+        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd) || matches!(*cmd, "open" | "memory"))
     }
 
     /// The worktree commands: /places, /go, /dash, /remove, /all, /next, /auto. None when the words are not one of them.
@@ -2095,6 +2128,9 @@ impl App {
     fn filter_changed(&mut self) {
         if self.overlay == Overlay::Ribbon {
             self.ribbon.1 = 0;
+        } else if self.overlay == Overlay::Timeline {
+            self.pick = 0;
+            self.search_turns();
         } else {
             self.pick = 0;
             if self.popup_choices.is_empty() {
@@ -2204,6 +2240,8 @@ impl App {
             self.session.note = format!("Cannot switch · {e}");
             return None;
         }
+        // whatever takes another thread up comes by here: never behind a page
+        if !self.leave_page() { return None; }
         self.close_right();
         self.input.clear();
         let draft = self.draft.take().map(|d| d.path().to_path_buf());
@@ -2374,7 +2412,8 @@ impl App {
             }
             if let Some(q) = refused { self.back_in_queue(&q); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
-                self.native_menu(command);
+                // (its terminal would take the keys meant for the page)
+                if self.page.is_some() { self.session.note = format!("{command} was not opened: a page is in front"); } else { self.native_menu(command); }
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
                 // an answer being written outlives its question
@@ -2532,7 +2571,7 @@ impl App {
                     self.session.dirty = true;
                 }
                 Msg::Told(id, target, said) => self.told(id, target, said),
-                Msg::Details(d) if self.dash || self.session.home() || !self.queued.is_empty() => self.update_details(d, false),
+                Msg::Details(d) if self.reads_agents() => self.update_details(d, false),
                 _ => {}
             }
         }
@@ -2847,6 +2886,7 @@ impl App {
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
         let Some(t) = self.session.tabs.get(i).cloned() else { return };
+        if !self.leave_page() { return; }
         if t.pane == self.session.pane() {
             return;
         }
@@ -3060,9 +3100,16 @@ impl App {
         self.to_tab((at + by).rem_euclid(n) as usize);
     }
 
+    /// Whether the question in hand takes no yes from here, and then the choice that is its no, where one can be sent. Its
+    /// card has two rows then: its own terminal (`pick` 0, the one in hand), and that no.
+    pub(crate) fn there(&self) -> Option<Option<u64>> {
+        let a = self.session.state.asks.as_ref()?;
+        asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
+    }
+
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
-        if self.session.state.asks.as_ref().is_some_and(|a| asks::unread(&self.session.agent, a)) {
+        if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
         if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
@@ -3106,6 +3153,12 @@ impl App {
     fn submit_question(&mut self) {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
+        if let Some(no) = self.there() {
+            return match no.filter(|_| self.question.pick == Some(1)) {
+                Some(n) => self.reply(asks::Reply::Choices(vec![n])),
+                None => self.own_screen(),
+            };
+        }
         // the choice as it was drawn: the agent's own cursor may have moved since
         let drawn = self.question.shown.borrow().as_ref().map(|(_, _, n)| *n);
         let n = self.question.pick.map_or(drawn.unwrap_or(a.selected.max(1)), |i| i as u64 + 1);
@@ -3225,6 +3278,19 @@ impl App {
             }
             return;
         }
+        if let Some(no) = self.there() {
+            let action = self.keys.questions.action(key);
+            match action.unwrap_or(KeyCode::Null) {
+                KeyCode::Up => self.question.pick = Some(0),
+                KeyCode::Down if no.is_some() => self.question.pick = Some(1),
+                KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
+                KeyCode::Enter => self.submit_question(),
+                KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
+                // no number: one meant for the agent's own list would be another answer here
+                _ => self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered")),
+            }
+            return;
+        }
         let i = self.question.pick.unwrap_or((a.selected as usize).saturating_sub(1));
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
@@ -3263,6 +3329,11 @@ impl App {
 
     /// Words to the agent as the card sends them (on the home, that starts it), what you were writing kept.
     fn tell(&mut self, text: &str) -> bool {
+        // the review beside a page is another checkout's: this thread's agent isn't the one to ask
+        if self.page.is_some() {
+            self.session.note = BEHIND.into();
+            return false;
+        }
         if self.session.state.asks.is_some() {
             self.session.note = "Answer the question before sending another message".into();
             return false;
@@ -3365,7 +3436,8 @@ impl App {
             Overlay::Memory => written(&self.input),
             _ => written(&self.new_wt.task),
         };
-        field || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
+        field || self.page.as_ref().is_some_and(|(_, p)| p.unsaved())
+            || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
             || command(self.picker_draft.as_ref().unwrap_or(&self.input))
     }
 
@@ -3492,7 +3564,8 @@ impl App {
         match said {
             Err(why) => self.session.note = why,
             // the rest of a sentence would go to the other thread's agent
-            Ok(()) if asked.typed || asked.from != self.session.pane() => self.session.note = "That thread is free now, open it again".into(),
+            // (nor is a page taken from under you)
+            Ok(()) if asked.typed || self.page.is_some() || asked.from != self.session.pane() => self.session.note = "That thread is free now, open it again".into(),
             Ok(()) if path == self.session.root && self.session.heads.iter().any(|h| h.id == thread) => self.take_up(&thread, false),
             Ok(()) => self.open_checkout(path, Some(thread)),
         }
@@ -3714,6 +3787,11 @@ impl App {
         }
     }
 
+    /// What was sent waits for an agent that isn't up yet: Esc takes it back into the empty field.
+    fn takes_back_held(&self) -> bool {
+        self.input.text.is_empty() && self.outgoing.is_some() && self.session.pending.is_some() && self.session.holds_words()
+    }
+
     fn recover_draft(&mut self) {
         if !self.input.text.is_empty() || !self.input.images.is_empty() {
             self.session.note = if self.session.disconnected() && self.session.conv.is_some() {
@@ -3802,8 +3880,11 @@ impl App {
         if unnamed && self.session.agent != "opencode" { return; }
         if self.kept_for.as_ref() == Some(&scope) {
             // its turn came after all
-            if !self.session.home() && self.session.note.starts_with("Delivery unconfirmed") && self.kept().is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
-                self.session.note.clear();
+            // (behind what was said of a queue too, which stays)
+            let note = &self.session.note;
+            let said = if note.starts_with("Delivery unconfirmed") { Some(0) } else { note.find(" · Delivery unconfirmed") };
+            if !self.session.home() && let Some(at) = said && self.kept().is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
+                self.session.note.truncate(at);
                 self.session.dirty = true;
             }
             return;
@@ -3827,7 +3908,11 @@ impl App {
             }
             self.pane_run.take();
         }
+        let was = std::mem::take(&mut self.session.note);
         self.queue_back();
+        // (a message that didn't go: said beside what follows, never under it)
+        let said = self.session.note.clone();
+        if said.is_empty() { self.session.note = was; }
         let mut paths = self.kept().unwrap_or_default();
         paths.retain(|path| drafts::kind(path) != drafts::Kept::Cleared);
         let unconfirmed = paths.iter().any(|p| drafts::kind(p) == drafts::Kept::Sent);
@@ -3841,6 +3926,7 @@ impl App {
             let hint = self.keys.hint("ctrl-z d", "recover private draft");
             self.session.note = if unconfirmed { format!("Delivery unconfirmed · {hint}") } else { hint };
         }
+        if !said.is_empty() && self.session.note != said { self.session.note = format!("{said} · {}", self.session.note); }
     }
 
     /// What waited when Mallee ended waits again. It goes by itself once the agent was at work and rests, or by ⏎.
@@ -3848,8 +3934,17 @@ impl App {
         let mut files: Vec<(drafts::Draft, _)> = Vec::new();
         for scope in std::iter::once(self.here("terminal-queues")).chain(self.left("terminal-queues")) {
             // each window's own file, held while it is open: no two send the same message
-            for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
-                files.extend(drafts::read(&scope, path).map(|(file, kept)| (file, drafts::queued(kept))));
+            let paths = drafts::available(&scope).unwrap_or_else(|e| {
+                self.session.note = format!("What waited here can't be read, and was not sent · {}: {e}", scope.display());
+                vec![]
+            });
+            for path in paths.iter().rev() {
+                match drafts::read(&scope, path) {
+                    Ok((file, kept)) => files.push((file, drafts::queued(kept))),
+                    // (another window took it just now)
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound) => {}
+                    Err(e) => self.session.note = format!("What waited here can't be read, and was not sent · {}: {e}", path.display()),
+                }
             }
         }
         // a file names those its words were taken from, should they be here still
@@ -4079,15 +4174,20 @@ impl App {
         if agent.is_empty() {
             return self.session.note = "no agent runs yet".into();
         }
+        self.screen_of(&agent);
+    }
+
+    /// An agent's own terminal in mallee's place, by its pane.
+    fn screen_of(&mut self, agent: &str) {
         if mux::through_hc() {
             // Herdr shows the agent's terminal in mallee's pane; its Terminal | mallee switch (or ⌘\\) brings mallee back
-            let shown = Command::new("herdr-app").args(["do", "terminal.show", "--terminal", &agent]).stdin(std::process::Stdio::null()).output();
+            let shown = Command::new("herdr-app").args(["do", "terminal.show", "--terminal", agent]).stdin(std::process::Stdio::null()).output();
             if !shown.is_ok_and(|o| o.status.success()) {
                 self.session.note = format!("Herdr would not show it: hc attach {agent} does");
             }
             return;
         }
-        self.show_terminal(&agent);
+        self.show_terminal(agent);
     }
 
     fn show_terminal(&mut self, pane: &str) {
@@ -4128,7 +4228,8 @@ impl App {
     /// left with you; what it is and why said in the note.
     fn watch_show(&mut self) {
         let pane = self.session.pane();
-        if pane.is_empty() {
+        // (shown once the page in its place has gone)
+        if pane.is_empty() || self.page.is_some() {
             return;
         }
         let Some((what, why)) = show::take(&pane) else { return };
@@ -4241,7 +4342,7 @@ impl App {
     /// Every second: a review an agent opened shows beside it, and the one open follows what is
     /// filed in it, as the review records change.
     fn watch_reviews(&mut self) {
-        if self.reviews_looked.elapsed() < Duration::from_secs(1) {
+        if self.page.is_some() || self.reviews_looked.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.reviews_looked = Instant::now();
@@ -4290,7 +4391,7 @@ impl App {
         match self.review.as_mut() {
             Some(r) if !closing && changed.iter().any(|(k, _)| **k == r.slug) => r.load(),
             // another review opened while the agent has the keys: that one, then
-            Some(r) if !closing && self.on_agent => {
+            Some(r) if !closing && self.on_agent && !r.named => {
                 *r = review::Review::kept(self.session.root.clone(), newest);
                 r.agent = self.session.agent.clone();
             }
@@ -4342,6 +4443,8 @@ impl App {
 
     fn leader_key(&mut self, c: char) {
         self.leader = false;
+        // what is done to the thread is not done behind a page
+        if !matches!(c, 'b' | 'e' | 'f' | 'i' | 'j' | ':' | '?') && !self.leave_page() { return; }
         if !matches!(c, 'i' | 'v' | 'b' | 'c' | 'y') { self.close_right(); }
         match c {
             'r' if self.session.disconnected() && self.session.starting.is_none() => {
@@ -5053,7 +5156,7 @@ impl App {
     }
 
     fn open_palette(&mut self) {
-        if self.overlay != Overlay::None || self.dash || self.writing_review() { return; }
+        if self.overlay != Overlay::None || self.dash || self.mid_comment() { return; }
         self.tabs.read_designs(&self.session.common);
         self.left_at = None;
         self.draft_choices.clear();
@@ -5129,6 +5232,13 @@ impl App {
     fn go(&mut self, row: Go) {
         self.close_filter();
         self.pick = 0;
+        // (these are beside a page or over it; anything else is of the thread, or takes its place)
+        let beside = matches!(row, Go::Do("Toggle sidebar" | "Focus sidebar" | "Focus worktree / show all" | "Show one worktree" | "Jobs and servers"
+            | "Keyboard shortcuts" | "Right sidebar · Files, Changes, Review, Notes", _));
+        let tab = self.page.is_some() && self.tabs.strip.active != 0;
+        if !beside && !self.leave_page() { return; }
+        // the thread itself, not a tab that was behind the page
+        if !beside && tab { self.select_tab(0); }
         match row {
             Go::Worktree(_, path) => {
                 let Some(_) = self.world.as_ref().and_then(|m| m.here(&path)) else {
@@ -5494,13 +5604,11 @@ impl App {
             (Overlay::Memory, KeyCode::Char(c)) if !key.modifiers.contains(KeyModifiers::CONTROL) => self.input.insert(&c.to_string()),
             (Overlay::Timeline, KeyCode::Backspace) => {
                 self.input.back();
-                self.pick = 0;
-                self.search_turns();
+                self.filter_changed();
             }
             (Overlay::Timeline, KeyCode::Char(c)) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.input.insert(&c.to_string());
-                self.pick = 0;
-                self.search_turns();
+                self.filter_changed();
             }
             // ←→ its family's efforts; tab, or ←→ on a family of one, the agents
             // searching: ↑↓ through what was found across the agents; no tabs or efforts until it is let go
@@ -5668,7 +5776,7 @@ impl App {
                 let screen = ratatui::crossterm::terminal::size().map_or(cols, |(w, _)| w);
                 // in a tab: the tab's body, which a sidebar either side narrows
                 let w = self.tabs.body_width().unwrap_or(screen.saturating_sub(r.x.get() + if self.right.is_some() { 1 } else { grid::MARGIN }));
-                r.tree_width = Some(w.saturating_sub(x.saturating_sub(r.x.get()) + 1).clamp(20, w.saturating_sub(50).max(20)));
+                r.tree_width = Some(w.saturating_sub(x.saturating_sub(r.x.get()) + 1).clamp(20, w.saturating_sub(51).max(20)));
             },
             Edge::Nav => {
                 let w = if self.layout.sidebar == tui::Side::Right { cols.saturating_sub(agents + x) } else { x + 1 };
@@ -5831,6 +5939,7 @@ impl App {
             if let Some(Hit::Left(i)) = hit {
                 return self.scroll_left(i, key);
             }
+            if self.page.is_some() { return self.page_scroll(key == KeyCode::Down); }
             if matches!(hit, Some(Hit::Menu(_))) { return self.key(key.into()); }
             if matches!(hit, Some(Hit::PlanBody | Hit::PlanLine(_))) {
                 let at = self.plan_scroll.get();
@@ -5855,6 +5964,13 @@ impl App {
         if !matches!(hit, Some(Hit::SideMenu(..))) && (self.sidebar.menu.take().is_some() || self.sidebar.pick.take().is_some()) {
             return self.session.dirty = true;
         }
+        // a click that is not one of these is the thread's (the head stays drawn over a page): the page goes first
+        let beside = match hit {
+            None | Some(Hit::Page(_) | Hit::Left(_) | Hit::SideMenu(..) | Hit::SideAll(_) | Hit::SideKey(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::ShowKeys | Hit::Leader(_)) => true,
+            Some(Hit::Choice(_) | Hit::Timeline(_) | Hit::Archive | Hit::Back | Hit::Search | Hit::Draft(..) | Hit::Document(_) | Hit::CloseDocument(_)) => self.overlay != Overlay::None,
+            _ => false,
+        };
+        if !beside && !self.leave_page() { return; }
         let enter = KeyEvent::from(KeyCode::Enter);
         // a question's card clicked: it has the keys now, and answers only what it showed
         let answers = matches!(hit, Some(Hit::Question(_) | Hit::Answer(_) | Hit::Submit | Hit::AddNote | Hit::ResetChecks));
@@ -5922,6 +6038,7 @@ impl App {
                 }
             }
             Some(Hit::Question(i)) => self.question_tab(i),
+            Some(Hit::Page(n)) => self.page_click(n),
             Some(Hit::Inbox(i)) => {
                 self.inbox_pick = None;
                 self.dash_card = false;
@@ -6013,6 +6130,10 @@ impl App {
                 self.ribbon_to(&a, &m);
                 self.overlay_key(enter);
             }
+            Some(Hit::Answer(n)) if self.there().is_some() => {
+                self.question.pick = Some(usize::from(n == 2));
+                self.submit_question();
+            }
             Some(Hit::Answer(n)) => self.answer(n),
             Some(Hit::Submit) => self.submit_question(),
             Some(Hit::AnswerBack) if !self.question.sending => self.question.back(),
@@ -6048,13 +6169,15 @@ impl App {
     /// Chords belong to the host of this TUI. Never bind keys in the agent's tmux or the user's editor.
     fn pane_key(&mut self, key: KeyCode) {
         use KeyCode::*;
+        // the thread's own screen, reading it, and a shell of its own
+        if matches!(key, Char('v' | '[' | 'C' | 'T')) && !self.leave_page() { return; }
         if matches!(key, Char(':' | '[')) { self.close_right(); }
         let dir = self.checkout().to_string_lossy().into_owned();
         match key {
             Char(c @ ('b' | 'e' | 'f' | 'w')) => self.leader_key(c),
             Char(c @ ('g' | 'X')) => self.document_key(c),
             // the thread's tabs; with only the thread, the host's tabs as before
-            Char(c @ ('n' | 'p')) if !self.only_thread() => self.document_key(c),
+            Char(c @ ('n' | 'p')) if !self.only_thread() || self.page.is_some() => self.document_key(c),
             Enter => self.open_tab_list(),
             Char(c @ ('C' | 'T')) => self.terminal_key(c),
             Char(':') => self.open_palette(),
@@ -6175,7 +6298,7 @@ impl App {
             return;
         }
         if !self.leader && self.keys.starts_workspace(key) && self.overlay == Overlay::None
-            && (self.left_at.is_some() || (self.right.is_some() || self.nav.is_none() && !self.vim)
+            && (self.left_at.is_some() || (self.right.is_some() || self.page.is_some() || self.nav.is_none() && !self.vim)
                 && (self.on_agent || self.review.as_ref().is_none_or(|r| r.writing.is_none() && !r.filtering))) {
             self.leader = true;
             return;
@@ -6193,7 +6316,7 @@ impl App {
         }
         if self.left_at.is_some() && self.overlay == Overlay::None && !self.leader {
             if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return self.left_key(key); }
-            // Tab always goes back to the draft; Esc first shows a project's other worktrees again.
+            // Tab always goes back to the draft.
             if key.code == KeyCode::Tab && self.keys.sidebar.action(key.code) == Some(KeyCode::Esc) {
                 self.left_at = None;
                 return self.session.dirty = true;
@@ -6214,13 +6337,15 @@ impl App {
         if self.overlay == Overlay::Palette || self.overlay != Overlay::None && self.review.is_some() && !self.split_review() {
             return self.overlay_key(key);
         }
+        if self.page_key(key) { return; }
         // (over the thread the right sidebar closes for a chord: ⌃K is still not the draft's)
         let elsewhere = !self.on_agent && (self.right.is_some() || self.review.is_some()) && self.review.as_ref().is_none_or(|r| !r.filtering);
         if self.right_key(key) { return; }
         if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
         // ← → alone too: a terminal often sends ⌥← as a word's move, and with nothing written there is none
-        if !ctrl && !key.modifiers.contains(KeyModifiers::SHIFT) && self.input.text.is_empty() && self.overlay == Overlay::None && self.session.home() && matches!(key.code, KeyCode::Left | KeyCode::Right) {
+        if !ctrl && !key.modifiers.contains(KeyModifiers::SHIFT) && self.input.text.is_empty() && self.overlay == Overlay::None && self.session.home()
+            && (self.review.is_none() || self.on_agent) && matches!(key.code, KeyCode::Left | KeyCode::Right) {
             let n = self.ribbon_agents().len().max(1);
             let at = self.ribbon_agents().iter().position(|a| *a == self.session.agent).unwrap_or(0);
             return self.dock_to(if key.code == KeyCode::Right { (at + 1) % n } else { (at + n - 1) % n });
@@ -6344,6 +6469,8 @@ impl App {
                     self.fix_findings(&[]);
                 }
                 review::Out::Agent => self.on_agent = true,
+                // (what this thread's agent showed is not for beside a page)
+                review::Out::Shown(_) | review::Out::Show(_) if self.page.is_some() => {}
                 review::Out::Shown(by) => self.step_shown(by),
                 review::Out::Edit(path, line) => self.editing = Some((path, line)),
                 // a checklist's item: where it says so, the keys kept on the review
@@ -6355,6 +6482,7 @@ impl App {
                     Err(_) => self.session.note = format!("{at}: not a finding or a file's line"),
                 },
                 // lines of a file browsed: into the draft, on a line of their own, the keys to it to say what of them
+                review::Out::Attach(_) if self.page.is_some() => self.session.note = BEHIND.into(),
                 review::Out::Attach(text) => {
                     let sep = if self.input.text.is_empty() || self.input.text.ends_with('\n') { "" } else { "\n" };
                     self.input.insert(&format!("{sep}{text}\n"));
@@ -6507,6 +6635,8 @@ impl App {
                     self.input.clear();
                     self.edited();
                     if kept { self.session.note = self.keys.hint("ctrl-z d", "brings it back"); }
+                } else if self.takes_back_held() {
+                    self.recover_draft();
                 } else if self.session.working() {
                     self.session.interrupt();
                 } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
@@ -6528,6 +6658,7 @@ impl App {
                 self.session.dirty = true;
             }
             KeyCode::Esc if self.recap_open => self.recap_open = false,
+            KeyCode::Esc if self.takes_back_held() => self.recover_draft(),
             KeyCode::Esc if self.session.working() => self.session.interrupt(),
             // at rest, with vim's keys on: esc reads the conversation as vim does, or edits the card's words so
             KeyCode::Esc if self.layout.vim_keys && self.input.text.is_empty() && !self.shown.is_empty() => self.enter_nav(),
@@ -6622,14 +6753,18 @@ struct Args {
     /// --say: words said to the agent once mallee is open (a worktree made with its first task)
     say: Option<String>,
     thread: Option<String>,
+    /// --review: the review shown once this checkout is open, by its name
+    review: Option<String>,
     /// --new: a thread of its own, joining no agent running here
     new: bool,
     /// --here: open on this folder, not koala's home first
     here: bool,
+    /// --pick projects|machines|threads: this window, opened by the + menu, is for what is picked there
+    pick: Option<String>,
 }
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { dash: false, agent: None, model: None, effort: None, say: None, thread: None, new: false, here: false };
+    let mut a = Args { dash: false, agent: None, model: None, effort: None, say: None, thread: None, review: None, new: false, here: false, pick: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -6637,8 +6772,10 @@ fn args() -> Result<Args, String> {
             "--effort" | "-e" => a.effort = it.next(),
             "--say" => a.say = it.next(),
             "--thread" => a.thread = Some(it.next().ok_or("--thread needs a conversation id")?),
+            "--review" => a.review = Some(it.next().ok_or("--review needs a review's name")?),
             "--new" => a.new = true,
             "--here" => a.here = true,
+            "--pick" => a.pick = Some(it.next().filter(|p| ["projects", "machines", "threads"].contains(&p.as_str())).ok_or("--pick projects|machines|threads")?),
             "-h" | "--help" => {
                 println!(
                     "mallee version · mallee update [--check]\n\
@@ -6739,12 +6876,19 @@ fn shell_prefixes(keys: &keys::Keys) -> impl Iterator<Item = String> + '_ {
     })
 }
 
+fn status_right_format(shortcut: &str) -> String {
+    if shortcut.is_empty() {
+        "#{?#{e|>:#{client_width},80},  + New tab ▾  ,  + ▾  }".to_owned()
+    } else {
+        format!("#{{?#{{e|>:#{{client_width}},80}},  + New tab ▾#[fg=colour117 nobold]  {shortcut}  ,  + ▾  }}")
+    }
+}
+
 /// The private host handles these actions while a shell, rather than Mallee, has the keyboard.
 fn shell_keys(host: &mut Command, keys: &keys::Keys) {
     use KeyCode::*;
     let shortcut = keys.shortcut("prefix c").replace('#', "##").replace(',', "#,").replace('}', "#}");
-    let hint = if shortcut.is_empty() { String::new() } else { format!("#{{?#{{e|>=:#{{client_width}},80}},  {shortcut},}}") };
-    host.args([";", "set", "-g", "status-right", &format!("  + New tab ▾#[fg=colour117 nobold]{hint}  ")]);
+    host.args([";", "set", "-g", "status-right", &status_right_format(&shortcut)]);
     let mut prefixes = shell_prefixes(keys).peekable();
     if prefixes.peek().is_none() { return; }
     for prefix in prefixes {
@@ -6841,10 +6985,9 @@ fn reload_shell_keys(old: &keys::Keys, next: &keys::Keys) -> Result<(), String> 
     })
 }
 
-/// Keep attention marks ahead of the title so even narrow tabs show them.
-fn tab_label(app: &App, state: &str, subs: &[&str]) -> String {
-    let mut label = match state { "blocked" => "? ", "working" => "◌ ", "done" => "✓ ", _ => "" }.to_owned();
-    if !subs.is_empty() { label.push_str(&format!("↳{} ", subs.len())); }
+/// The host tab's title words: sanitized so nothing in them begins a tmux style, format or shell command.
+fn tab_label(app: &App) -> String {
+    let mut label = String::new();
     // the agent's own name for the conversation ("Mallee issue #11") over the first words it was given,
     // which a lead's task opens the same way each time ("You are the lead on ONE …")
     if let Some(task) = app.active_title() {
@@ -6858,11 +7001,123 @@ fn tab_label(app: &App, state: &str, subs: &[&str]) -> String {
     unstyled(label)
 }
 
-/// Without "#[", which begins a style for tmux however it is escaped: it leaves the words after it out as it cuts a
-/// tab, and counts them as it pads it.
+/// Without "#[", "#{" or "#(", which tmux reads as a style, format or shell command even doubled.
 fn unstyled(mut label: String) -> String {
-    while label.contains("#[") { label = label.replace("#[", "["); }
-    label
+    loop {
+        let next = label.replace("#[", "[").replace("#{", "{").replace("#(", "(");
+        if next == label { return label; }
+        label = next;
+    }
+}
+
+fn tmux_esc(expr: &str) -> String {
+    format!(r"#{{s|[#]|\0\0|:{expr}}}")
+}
+
+/// State sign in a host tab: always two cells (sign + space) so the tab width never jumps when state changes.
+fn tmux_state_sign(accent: &str, text_style: &str) -> String {
+    let cases = [
+        ("blocked", format!("#[fg=colour220 bold]◆#[{text_style}] ")),
+        ("failed", format!("#[fg=colour203]✕#[{text_style}] ")),
+        ("working", format!("#[fg={accent}]●#[{text_style}] ")),
+        ("done", format!("#[fg=colour114]✓#[{text_style}] ")),
+    ];
+    cases.into_iter().rev().fold("  ".to_owned(), |rest, (state, mark)| {
+        format!("#{{?#{{==:#{{@mallee_tab_state}},{state}}},{mark},{rest}}}")
+    })
+}
+
+/// Host window tab format for tmux: agent tabs (optional number/sign/project + title + agent/machine), machines, shells.
+fn tmux_tab_format(current: bool, accent: &str, layout: &tui::Layout) -> String {
+    let text_style = if current { "fg=colour255 bold" } else { "fg=colour250 nobold" };
+    let number = if layout.tabs_number {
+        format!("#[fg=colour246 nobold]#{{window_index}} #[{text_style}]")
+    } else {
+        String::new()
+    };
+    let sign = if layout.tabs_state { tmux_state_sign(accent, text_style) } else { String::new() };
+    let project = if layout.tabs_project {
+        format!("#{{?@mallee_tab_project,#[fg=colour246 nobold]{} #[{text_style}],}}", tmux_esc("#{@mallee_tab_project}"))
+    } else {
+        String::new()
+    };
+    // Double literal hashes after measuring, so e.g. #42 neither moves × nor injects tmux styles.
+    let title = match layout.tabs_width {
+        0 => tmux_esc("#{@mallee_tab}"),
+        w => {
+            let mid = w.min(17);
+            let narrow = w.min(11);
+            let width = format!("#{{?#{{e|>:#{{client_width}},80}},{w},#{{?#{{e|>=:#{{client_width}},60}},{mid},{narrow}}}}}");
+            tmux_esc(&format!("#{{=/#{{e|-:{width},1}}/…:#{{@mallee_tab}}}}"))
+        }
+    };
+    let agent = if layout.tabs_agent {
+        format!(
+            "#{{?#{{&&:#{{e|>:#{{client_width}},80}},#{{@mallee_tab_agent}}}}, #[fg=colour246 nobold]{},}}",
+            tmux_esc("#{@mallee_tab_agent}")
+        )
+    } else {
+        String::new()
+    };
+    let machine = match layout.tabs_machine {
+        tui::MachineTag::Off => String::new(),
+        tui::MachineTag::Another => format!(
+            "#{{?@mallee_tab_machine, #[fg=colour246 nobold]⌂ {},}}",
+            tmux_esc("#{@mallee_tab_machine}")
+        ),
+        tui::MachineTag::Always => format!(
+            " #[fg=colour246 nobold]⌂ #{{?@mallee_tab_machine,{},this computer}}",
+            tmux_esc("#{@mallee_tab_machine}")
+        ),
+    };
+    let zoomed = "#{?window_zoomed_flag,⊕ ,}";
+    let mallee_tab = format!("{number}{sign}{project}{title}{agent}{machine}");
+    let quiet_style = if current { "fg=colour255 bold" } else { "fg=colour246 nobold" };
+    let machine_tab = format!("#[{quiet_style}]⌂ {}", tmux_esc("#{s|^.*@||:#{window_name}}"));
+    let shell_folder = format!("#{{?#{{e|>:#{{client_width}},80}}, {},}}", tmux_esc("#{b:pane_current_path}"));
+    let shell_tab = format!("#[{quiet_style}]$ {}{shell_folder}", tmux_esc("#{window_name}"));
+    let fallback = tmux_esc("#{b:pane_current_path}");
+    let other = format!("#{{?#{{m:*@*,#{{window_name}}}},{machine_tab},#{{?#{{m/i:mallee,#{{window_name}}}},{fallback},{shell_tab}}}}}");
+    format!("  {zoomed}#{{?@mallee_tab,{mallee_tab},{other}}}")
+}
+
+/// tmux 3.4's top row with dim ‹ and › list markers when windows clip past the edge.
+/// (tmux 3.4 has no format variable for the number of clipped windows.)
+fn status_row(layout: &tui::Layout) -> String {
+    let mut s = String::from("\
+#[align=left range=left #{E:status-left-style}]#[push-default]#{T;=/#{status-left-length}:status-left}#[pop-default]#[norange default]\
+#[list=on align=#{status-justify}]#[list=left-marker]#[fg=colour246]‹ #[list=right-marker]#[fg=colour246] ›\
+#[list=on]#{W:#[range=window|#{window_index} #{E:window-status-style}]#[push-default]#{T:window-status-format}#[pop-default]#[norange default],\
+#[range=window|#{window_index} list=focus #{E:window-status-current-style}]#[push-default]#{T:window-status-current-format}#[pop-default]#[norange list=on default]}");
+    if layout.tabs_new_button {
+        s.push_str("#[nolist align=right range=right #{E:status-right-style}]#[push-default]#{T;=/#{status-right-length}:status-right}#[pop-default]#[norange default]");
+    } else {
+        s.push_str("#[nolist]");
+    }
+    s
+}
+
+/// State shown on the host tab: asking (it or a sub), its own failure, working (it or a sub), a sub's failure, done, idle.
+fn host_tab_state(own: Option<sub::State>, subs: &[&str]) -> &'static str {
+    if own == Some(sub::State::Waiting) || subs.contains(&"asks") { "blocked" }
+    else if own == Some(sub::State::Failed) { "failed" }
+    else if own == Some(sub::State::Working) || subs.contains(&"working") { "working" }
+    else if subs.contains(&"failed") || subs.contains(&"ended") { "failed" }
+    else if own == Some(sub::State::Done) { "done" }
+    else { "idle" }
+}
+
+/// Arguments for updating a pane's host tab options; `@mallee_tab` stays last so a trailing ';' never splits a command.
+#[allow(clippy::too_many_arguments)]
+fn host_tab_args(socket: &str, pane: &str, checkout: &std::ffi::OsStr, tab_state: &str, agent: &str, project: &str, machine: &str, tab: &str) -> Vec<std::ffi::OsString> {
+    vec![
+        "-S".into(), socket.into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_checkout".into(), checkout.to_os_string(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_state".into(), tab_state.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_agent".into(), agent.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_project".into(), project.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab_machine".into(), machine.into(),
+        ";".into(), "set".into(), "-pq".into(), "-t".into(), pane.into(), "@mallee_tab".into(), tab.into(),
+    ]
 }
 
 /// The strip, shell and Mallee all open the same chooser. A popup can handle a click
@@ -6870,9 +7125,10 @@ fn unstyled(mut label: String) -> String {
 fn new_tab_menu(exe: &str) -> String {
     let exe = exe.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
     // tmux rejects an oversized popup and only accepts literal dimensions.
-    let fits = "#{&&:#{e|>=:#{client_width},40},#{e|>=:#{client_height},14}}";
+    let fits = |w: u16, h: u16| format!("#{{&&:#{{e|>=:#{{client_width}},{w}}},#{{e|>=:#{{client_height}},{h}}}}}");
+    let (whole, small) = (fits(44, 21), fits(40, 14));
     let popup = format!(r##"-E -x R -y S -T " New tab " -d "{}" "{exe}" --tab-menu"##, popups::TAB_FOLDER);
-    format!(r#"mallee-new=if-shell -F "{fits}" {{ display-popup -w 40 -h 13 {popup} }} {{ display-popup -w 34 -h 11 {popup} }}"#)
+    format!(r#"mallee-new=if-shell -F "{whole}" {{ display-popup -w 44 -h 20 {popup} }} {{ if-shell -F "{small}" {{ display-popup -w 40 -h 13 {popup} }} {{ display-popup -w 34 -h 11 {popup} }} }}"#)
 }
 
 fn shell_style(host: &mut Command, layout: &tui::Layout) {
@@ -6880,15 +7136,14 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
     let accent = if layout.accent.is_empty() { "colour117" } else { &layout.accent };
     let bg = view::background(layout.background).map_or("default".to_owned(), |c| c.to_string());
     let base = format!("bg={bg},fg=default");
-    // Fit 30, 23 or 15 cells, including the close target. tmux recalculates on resize.
-    let width = "#{?#{e|>=:#{client_width},100},25,#{?#{e|>=:#{client_width},72},18,10}}";
-    let label = "#{?window_zoomed_flag,⊕ ,}#{?@mallee_tab,#{@mallee_tab},#{?#{m/i:mallee,#{window_name}},#{b:pane_current_path},#{window_name}}}";
-    // Double literal hashes after measuring, so e.g. #42 neither moves × nor injects tmux styles.
-    let tab = format!(r"  #{{s|[#]|\0\0|:#{{p/{width};=/#{{e|-:{width},1}}/…:{label}}}}}");
+    let tab = tmux_tab_format(false, accent, layout);
+    let current_tab = tmux_tab_format(true, accent, layout);
+    let row = status_row(layout);
     let position = if layout.tabs == Bar::Bottom { "bottom" } else { "top" };
     let rows = match layout.tabs { Bar::Top => "2", Bar::Bottom => "on", Bar::Hidden => "off" };
     host.args(["set", "-g", "status-position", position,
                ";", "set", "-g", "status", rows,
+               ";", "set", "-g", "status-format[0]", &row,
                ";", "set", "-g", "status-format[1]", " ",
                ";", "set", "-g", "status-style", &base,
                ";", "set", "-g", "status-left", "",
@@ -6896,10 +7151,12 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
                ";", "set", "-gw", "window-status-style", "fg=colour250",
                ";", "set", "-gw", "window-status-current-style", "fg=colour255,bg=#35414d,bold",
                ";", "set", "-gw", "window-status-format", &format!("{tab}   "),
-               ";", "set", "-gw", "window-status-current-format", &format!("{tab}#[range=left fg={accent}] × #[norange]"),
+               ";", "set", "-gw", "window-status-current-format", &format!("{current_tab}#[range=left fg={accent}] × #[norange]"),
                ";", "set", "-gw", "window-style", &base,
                ";", "set", "-gw", "window-active-style", &base,
                ";", "set", "-gwq", "popup-style", &base,
+               ";", "set", "-gwq", "popup-border-lines", "rounded",
+               ";", "set", "-gwq", "popup-border-style", &format!("fg={accent},bg={bg}"),
                ";", "set", "-gw", "pane-border-style", &format!("fg=colour240,bg={bg}"),
                ";", "set", "-gw", "pane-active-border-style", &format!("fg={accent},bg={bg}"),
                // Reserve two real cells per pane without changing shell prompts or obscuring output.
@@ -7113,6 +7370,12 @@ fn run() -> Result<(), String> {
         return mallee::relay::run(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "connect") {
+        // the phone's key runs this and nothing else, whatever is asked over it. An older mallee takes it for a folder,
+        // and its greeting tells the phone that it is too old
+        if all[1..] == ["--phone"] {
+            mallee::serve::enter_asked()?;
+            return mallee::serve::run_with_project(&["--sessions".into(), "--phone".into()], Some(enter_koala()?));
+        }
         if all.get(1).is_some_and(|a| a == "--koala") {
             return mallee::serve::run_with_project(&all[2..], Some(enter_koala()?));
         }
@@ -7326,6 +7589,7 @@ fn run() -> Result<(), String> {
         app.session.warm_up();
         if let Err(why) = last { app.session.note = format!("{why} · a new thread here"); }
     }
+    if let Some(slug) = &args.review { app.show_named_review(slug); }
     // a first task: said as you would say it, which starts the agent with it
     if (args.thread.is_none() || app.session.starting.is_some() || app.session.conv.is_some())
         && let Some(say) = args.say.clone().filter(|s| !s.trim().is_empty())
@@ -7340,6 +7604,13 @@ fn run() -> Result<(), String> {
     if args.dash {
         app.session.platform = true;
         app.dash = true;
+    }
+    app.picking = args.pick.is_some();
+    match args.pick.as_deref() {
+        Some("projects") => app.leader_key('p'),
+        Some("machines") => app.open_places(),
+        Some(_) => app.leader_key('l'),
+        None => {}
     }
     watch_details(app.watch.clone(), app.session.tx.clone());
     hosted::listen(app.host_socket.clone());
@@ -7357,6 +7628,8 @@ fn run() -> Result<(), String> {
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
+    // a page whose words could not be kept says so where it can still be read
+    if !app.leave_page() { app.session.said_at_end.push(app.session.note.clone()); }
     // it ended among keys just taken: what they wrote is kept too
     if result.is_err() {
         let _ = app.keep_answer();
@@ -7394,7 +7667,7 @@ fn run() -> Result<(), String> {
     if !app.session.home() && !app.stopped_all {
         eprintln!("mallee: {} keeps running (its pane {}); `mallee {}` joins it again, `mallee stop` ends every agent here", app.session.agent, app.session.pane(), app.session.agent);
     }
-    if let Some((path, thread)) = app.switch_to.take() {
+    if let Some((path, thread, review)) = app.switch_to.take() {
         use std::os::unix::process::CommandExt;
         let exe = mallee::executable().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
@@ -7404,6 +7677,7 @@ fn run() -> Result<(), String> {
             cmd.current_dir(path).arg("--here");
         }
         if let Some(id) = thread { cmd.args(["--thread", &id]); }
+        if let Some(slug) = review { cmd.args(["--review", &slug]); }
         return Err(cmd.exec().to_string());
     }
     result
@@ -7492,10 +7766,14 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     if !wrong.is_empty() {
         app.session.note = wrong.join(" · ");
     }
+    let mut picker_said = app.session.note.clone();
     // read again when it is written (looked at once a second)
     let (mut keys_seen, mut keys_written) = (Instant::now(), keys::Keys::written());
     let mut layout_written = tui::written();
-    let mut host_style = (app.layout.tabs, app.layout.background, app.layout.accent.clone());
+    let host_key = |l: &tui::Layout| {
+        (l.tabs, l.background, l.accent.clone(), l.tabs_state, l.tabs_agent, l.tabs_number, l.tabs_project, l.tabs_machine, l.tabs_width, l.tabs_new_button)
+    };
+    let mut host_style = host_key(&app.layout);
     let mut laid = Duration::ZERO;
     // when the screen was last drawn, and whether keys or the mouse came since
     let (mut framed, mut input) = (Instant::now(), true);
@@ -7559,10 +7837,26 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.session.dirty = true;
         }
         app.drain();
-        app.put_words_back();
+        app.page_tick();
+        if pages::factory::turn(app) { app.session.dirty = true; }
+        if app.picking {
+            // (a click into the sidebar closes the picker, and what is picked there counts too)
+            let picks = app.overlay != Overlay::None || app.later.is_some() || app.asking.is_some() || app.switch_to.is_some() || app.foreground.is_some()
+                || app.left_at.is_some() || app.page.is_some() || app.sidebar.menu.is_some();
+            if picks { picker_said.clone_from(&app.session.note); } else {
+                // nothing picked, or it is in another window: this one has no use. One that could not be opened says why here
+                app.picking = false;
+                let said = !app.session.note.is_empty() && app.session.note != picker_said;
+                if app.session.home() && app.session.starting.is_none() && !said { app.quit = true; continue; }
+            }
+        }
+        // (the words of a new thread here are not for a window that only picks)
+        if !app.picking { app.put_words_back(); }
         app.follow_thread_tabs();
         app.sync_job_tabs();
-        if let Some((path, _)) = &app.switch_to {
+        // nothing goes on without a page's words
+        if app.switch_to.is_some() && !app.leave_page() { app.switch_to = None; }
+        if let Some((path, ..)) = &app.switch_to {
             if !path.is_dir() || !mallee::executable().is_ok_and(|exe| exe.is_file()) {
                 app.session.note = format!("Cannot switch to {} · check the folder and Mallee installation", path.display());
                 app.switch_to = None;
@@ -7627,6 +7921,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         if keys_seen.elapsed() > Duration::from_secs(1) {
             keys_seen = Instant::now();
+            let before = app.session.note.clone();
             let layout_now = tui::written();
             if app.layout_edit.is_none() && layout_now != layout_written {
                 layout_written = layout_now;
@@ -7656,12 +7951,15 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 };
                 app.session.dirty = true;
             }
+            // not what came of a pick: the + menu's window doesn't stay for it
+            if app.session.note != before { picker_said.clone_from(&app.session.note); }
         }
-        if host_style.0 != app.layout.tabs || host_style.1 != app.layout.background || host_style.2 != app.layout.accent {
+        let next_host_style = host_key(&app.layout);
+        if host_style != next_host_style {
             if let Err(e) = reload_host(|host| shell_style(host, &app.layout)) {
                 app.session.note = format!("Could not update the tab bar · {e}");
             }
-            host_style = (app.layout.tabs, app.layout.background, app.layout.accent.clone());
+            host_style = next_host_style;
         }
         // Measure after a layout reload so the thread and its hit targets change together.
         let size = terminal.size().unwrap_or_default();
@@ -7780,16 +8078,26 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             let _ = out.write_all(tell.as_bytes()).and_then(|()| out.flush());
             told = tell;
         }
-        // its tab on mallee's own strip: who answers here and how it is, a mark for each sub that wants you
+        // its tab on mallee's own strip: state sign, title words, agent name
         if let Some(socket) = &app.host_socket {
-            let tab = tab_label(app, state, &subs);
-            if tab != tabbed {
+            let tab_state = host_tab_state(app.thread_state(), &subs);
+            let tab = tab_label(app);
+            let agent = unstyled(app.session.agent.clone());
+            let project = unstyled(app.sidebar_root().rsplit('/').next().unwrap_or_default().to_owned());
+            let machine = app.thread_pane()
+                .map(|p| p.machine.as_str())
+                .filter(|s| !s.is_empty() && *s != mallee_machines::LOCAL)
+                .map(|s| unstyled(s.to_owned()))
+                .unwrap_or_default();
+            let key = format!("{tab_state}\0{agent}\0{project}\0{machine}\0{tab}");
+            if key != tabbed {
                 // on its pane: closed, the tab goes back to the window's own name
                 if let Ok(pane) = std::env::var("TMUX_PANE") {
-                    let _ = Command::new("tmux").args(["-S", socket, "set", "-pq", "-t", &pane, "@mallee_checkout"])
-                        .arg(app.checkout()).args([";", "set", "-pq", "-t", &pane, "@mallee_tab", &tab]).output();
+                    let _ = Command::new("tmux")
+                        .args(host_tab_args(socket, &pane, app.checkout().as_os_str(), tab_state, &agent, &project, &machine, &tab))
+                        .output();
                 }
-                tabbed = tab;
+                tabbed = key;
             }
         }
         // where unsent words are, for mallee in another tab
@@ -7872,7 +8180,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         app.layout_input(Hit::LayoutKey(KeyCode::Char('/')));
                     }
                 }
-                Term::Paste(text) if matches!(app.overlay, Overlay::Ribbon | Overlay::Palette) => {
+                Term::Paste(text) if matches!(app.overlay, Overlay::Ribbon | Overlay::Palette | Overlay::Timeline) => {
                     app.input.insert(text.lines().next().unwrap_or_default());
                     app.filter_changed();
                 }
@@ -7883,6 +8191,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         app.input.insert(text.lines().next().unwrap_or_default());
                     }
                 }
+                // over a page nothing is pasted behind it
+                Term::Paste(text) if app.page.is_some() => if app.overlay == Overlay::None { app.page_paste(&text); },
                 Term::Paste(text) if app.paste_right(&text) => {}
                 Term::Paste(_) if app.dash && !app.dash_card && app.overlay == Overlay::None => {
                     app.session.note = "Open a conversation before pasting".into();
@@ -7991,9 +8301,108 @@ mod sizes;
 mod tests {
     #[test]
     fn a_tabs_words_begin_no_style() {
-        for (title, tab) in [("Review #[bg=red] #3", "Review [bg=red] #3"), ("##[x", "[x"), ("#42", "#42")] {
+        for (title, tab) in [
+            ("Review #[bg=red] #3", "Review [bg=red] #3"),
+            ("##[x", "[x"),
+            ("#{pane_id}", "{pane_id}"),
+            ("#(id)", "(id)"),
+            ("##{x}", "{x}"),
+            ("#42", "#42"),
+        ] {
             assert_eq!(super::unstyled(title.into()), tab);
         }
+    }
+
+    #[test]
+    fn top_tab_format_is_balanced_and_has_state_shell_and_machine_marks() {
+        let balanced = |s: &str| {
+            let mut depth = 0isize;
+            for ch in s.chars() {
+                if ch == '{' { depth += 1; }
+                else if ch == '}' { depth -= 1; assert!(depth >= 0, "extra closing brace in {s}"); }
+            }
+            assert_eq!(depth, 0, "unbalanced braces in {s}");
+        };
+        let def = crate::tui::Layout::default();
+        for current in [false, true] {
+            let fmt = super::tmux_tab_format(current, "#87c0ba", &def);
+            balanced(&fmt);
+            for mark in ["#[fg=colour220 bold]◆", "#[fg=colour203]✕", "#[fg=#87c0ba]●", "#[fg=colour114]✓", "⌂ ", "$ "] {
+                assert!(fmt.contains(mark), "missing {mark:?} in {fmt}");
+            }
+            assert!(fmt.contains("@mallee_tab_agent"), "missing agent slot in {fmt}");
+            assert!(fmt.contains(r"s|[#]|\0\0|"), "missing hash escaping in {fmt}");
+            assert!(!fmt.contains("#{window_index}") && !fmt.contains("@mallee_tab_project") && !fmt.contains("this computer"), "{fmt}");
+        }
+        // Optional fields only appear when asked; braces stay balanced across all combinations.
+        for state in [false, true] {
+            for agent in [false, true] {
+                for number in [false, true] {
+                    for project in [false, true] {
+                        for machine in [crate::tui::MachineTag::Off, crate::tui::MachineTag::Another, crate::tui::MachineTag::Always] {
+                            for width in [0u16, 10, 25, 40] {
+                                for new_btn in [false, true] {
+                                    let l = crate::tui::Layout {
+                                        tabs_state: state, tabs_agent: agent, tabs_number: number,
+                                        tabs_project: project, tabs_machine: machine, tabs_width: width,
+                                        tabs_new_button: new_btn, ..def.clone()
+                                    };
+                                    for current in [false, true] {
+                                        let fmt = super::tmux_tab_format(current, "#87c0ba", &l);
+                                        balanced(&fmt);
+                                        assert_eq!(fmt.contains("#{window_index}"), number, "{fmt}");
+                                        assert_eq!(fmt.contains("@mallee_tab_project"), project, "{fmt}");
+                                        assert_eq!(fmt.contains("@mallee_tab_machine"), machine != crate::tui::MachineTag::Off, "{fmt}");
+                                        assert_eq!(fmt.contains("this computer"), machine == crate::tui::MachineTag::Always, "{fmt}");
+                                        assert_eq!(fmt.contains("@mallee_tab_agent"), agent, "{fmt}");
+                                    }
+                                    let row = super::status_row(&l);
+                                    balanced(&row);
+                                    assert_eq!(row.contains("range=right"), new_btn, "{row}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let right = super::status_right_format("Ctrl+Q then C");
+        balanced(&right);
+        assert!(right.contains("+ New tab ▾") && right.contains("+ ▾"));
+        let row = super::status_row(&def);
+        for marker in ["#[list=left-marker]", "#[list=right-marker]", "‹", "›"] {
+            assert!(row.contains(marker), "missing {marker:?} in status_row");
+        }
+    }
+
+    #[test]
+    fn host_tab_state_follows_thread_and_sub_precedence() {
+        use mallee::sub::State;
+        let s = super::host_tab_state;
+        // 1. Asking (own or sub) always wins.
+        assert_eq!(s(Some(State::Waiting), &[]), "blocked");
+        assert_eq!(s(Some(State::Failed), &["asks"]), "blocked");
+        assert_eq!(s(Some(State::Working), &["asks"]), "blocked");
+        // 2. Own failure beats a working sub.
+        assert_eq!(s(Some(State::Failed), &["working"]), "failed");
+        // 3. Working (own or sub) beats a failed or ended sub.
+        assert_eq!(s(Some(State::Working), &["failed"]), "working");
+        assert_eq!(s(Some(State::Working), &["ended"]), "working");
+        assert_eq!(s(Some(State::Done), &["working", "failed"]), "working");
+        // 4. Sub failure/end when thread itself is not working.
+        assert_eq!(s(Some(State::Done), &["failed"]), "failed");
+        assert_eq!(s(Some(State::Done), &["ended"]), "failed");
+        // 5. Done, else idle.
+        assert_eq!(s(Some(State::Done), &[]), "done");
+        assert_eq!(s(None, &[]), "idle");
+    }
+
+    #[test]
+    fn host_tab_sends_title_last_so_trailing_semicolon_cannot_split_commands() {
+        let args = super::host_tab_args("/tmp/s", "%1", std::ffi::OsStr::new("/w"), "done", "claude", "shop", "box", "fix a; b;");
+        assert_eq!(args.len(), 45);
+        assert_eq!(args[args.len() - 2], "@mallee_tab");
+        assert_eq!(args[args.len() - 1], "fix a; b;");
     }
 
     #[test]

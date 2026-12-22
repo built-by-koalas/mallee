@@ -1208,7 +1208,7 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
 }
 
 /// opencode before its models are there.
-fn no_models(agent: &str, screen: &str) -> bool { agent == "opencode" && screen.contains("No provider selected") }
+pub(crate) fn no_models(agent: &str, screen: &str) -> bool { agent == "opencode" && screen.contains("No provider selected") }
 
 /// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
 /// when it shows no mode), something it asks first, or a sign-in. Not opencode before its models are there: what is
@@ -2621,6 +2621,12 @@ impl Session {
         self.plan_next |= std::mem::take(&mut self.plan_asked);
     }
 
+    /// Words wait for an agent that isn't up yet, and nothing of them was typed: Esc takes them back (`withdraw_prompt`),
+    /// for there is no turn to stop. Not while it asks something: Esc is that question's then.
+    pub fn holds_words(&self) -> bool {
+        self.state.asks.is_none() && !self.state.sign_in && (self.first.is_some() || self.starting.as_ref().is_some_and(|st| st.words.is_some()))
+    }
+
     /// During startup no terminal key can retract the words held for first delivery.
     pub fn withdraw_prompt(&mut self) -> bool {
         let Some(words) = self.starting.as_mut().and_then(|st| st.words.take()).or_else(|| self.first.take()) else { return false; };
@@ -3514,6 +3520,19 @@ pub fn model_name(m: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn words_held_for_an_agent_that_starts_are_there_to_take_back_until_they_go() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = super::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        assert!(!s.holds_words());
+        s.first = Some("one".into());
+        assert!(s.holds_words());
+        s.state.sign_in = true;
+        assert!(!s.holds_words(), "Esc is what it asks there");
+        s.state.sign_in = false;
+        assert!(s.withdraw_prompt() && !s.holds_words());
+    }
+
+    #[test]
     fn a_request_is_told_once_it_stood_still_and_a_redraw_begins_again() {
         let (tx, rx) = std::sync::mpsc::channel();
         let s = Session::new("/x".into(), "opencode".into(), Default::default(), tx, rx);
@@ -4245,7 +4264,7 @@ impl Session {
             p.id.clone()
         } else if let Some(t) = joined { t } else { match &open.agent {
             Some(a) => {
-                let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
+                let mine: Vec<&mux::Pane> = here.iter().filter(|p| p.agent == *a && p.parent.is_empty() && !mux::held_elsewhere(&p.id) && mux::alive(&p.id)).collect();
                 let free = mine.iter().filter(|p| !p.watched).max_by_key(|p| p.window).map(|p| p.id.clone());
                 if free.is_none() && !mine.is_empty() {
                     said = format!("{a} is open in window {} and someone is on it", mine[0].window);
@@ -4256,7 +4275,7 @@ impl Session {
             // none named: an agent left running here that no other mallee follows is joined (the one last
             // chosen first, else the newest), its subs with it; with none, mallee opens on its home
             None => {
-                let free: Vec<&mux::Pane> = here.iter().filter(|p| !p.agent.is_empty() && p.parent.is_empty() && !p.watched && !p.followed_elsewhere() && mux::alive(&p.id)).collect();
+                let free: Vec<&mux::Pane> = here.iter().filter(|p| !p.agent.is_empty() && p.parent.is_empty() && !p.watched && !mux::held_elsewhere(&p.id) && mux::alive(&p.id)).collect();
                 let pick = free.iter().filter(|p| p.agent == agent).max_by_key(|p| p.window).or_else(|| free.iter().max_by_key(|p| p.window));
                 match pick {
                     Some(p) => {
@@ -4281,7 +4300,7 @@ impl Session {
             thread::spawn(move || {
                 for _ in 0..20 {
                     thread::sleep(Duration::from_secs(1));
-                    let free: Vec<mux::Pane> = mux::panes(&root).into_iter().filter(|p| !there.contains(&p.id) && !p.watched && p.parent.is_empty() && !p.followed_elsewhere()).collect();
+                    let free: Vec<mux::Pane> = mux::panes(&root).into_iter().filter(|p| !there.contains(&p.id) && !p.watched && p.parent.is_empty() && !mux::held_elsewhere(&p.id)).collect();
                     let pick = free.iter().find(|p| p.agent == agent).or(match free.as_slice() {
                         [only] => Some(only),
                         _ => None,

@@ -4,6 +4,7 @@
 use crate::{
     Msg, alone,
     catalog::{Sources, work_name},
+    job::Job,
     koala, mux, places,
     readers::Conversation,
     remote::machine as hosts,
@@ -76,14 +77,14 @@ pub struct Thread {
 
 pub enum News {
     /// what is on this machine, read again
-    Here(Box<Sources>, Vec<Thread>),
+    Here(Box<Sources>, Vec<Thread>, Option<Vec<Job>>),
     /// another machine's stream, by its name
     There(String, Word),
     /// a thread at rest that was said something: its agent's pane, if it started, and how saying it went
     Resumed(String, Option<Arc<mux::Pane>>, Result<(), String>),
     /// a phone's `start`, by its request: the thread, and why its words were not said
     Began(Value, Result<String, String>, Option<String>),
-    /// the changes a phone asked for, by its request
+    /// what a phone asked for that is read off the session's thread (changes, agents), by its request
     Reviewed(Value, Result<Value, String>),
 }
 
@@ -147,6 +148,8 @@ pub struct Home {
     pub(crate) only_here: bool,
     pub(crate) sources: Sources,
     pub(crate) threads: Vec<Thread>,
+    /// the background commands that run on this machine, every checkout's. None: they can't be read
+    pub(crate) jobs: Option<Vec<Job>>,
     /// this machine's threads were read at least once, and how many times
     pub(crate) read: bool,
     pub(crate) reads: u64,
@@ -160,7 +163,7 @@ pub struct Home {
 impl Home {
     pub fn new(project: PathBuf) -> Self {
         Self { host: places::host_name().unwrap_or_else(|| "computer".into()), project, watched: false, only_here: false,
-            sources: Sources::default(), threads: vec![], read: false, reads: 0, links: vec![], last: Value::Null, changes: false, phone: Default::default() }
+            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], last: Value::Null, changes: false, phone: Default::default() }
     }
 
     pub fn watch(&mut self, only_here: bool, changes: bool, tx: &Sender<Msg>) {
@@ -181,7 +184,8 @@ impl Home {
     /// Takes the news in. What another machine said besides its list is given back, with its name.
     pub fn hear(&mut self, news: News) -> Option<(String, Value)> {
         match news {
-            News::Here(sources, threads) => {
+            News::Here(sources, threads, jobs) => {
+                self.jobs = jobs;
                 (self.sources, self.threads, self.read) = (*sources, threads, true);
                 self.reads += 1;
             }
@@ -330,7 +334,8 @@ fn read(project: PathBuf, host: String, tx: Sender<Msg>) {
             let koalas: Vec<_> = sources.panes.iter().filter(|p| p.session == home && p.parent.is_empty()).cloned().collect();
             let current = koala::current(&koalas, None).map(|p| p.id.clone());
             let threads = threads(&sources, heads, &host, current.as_deref(), session::now(), &mut seen, closer);
-            if tx.send(Msg::Home(News::Here(Box::new(sources), threads))).is_err() { return; }
+            let jobs = crate::jobs::list().ok().map(|all| all.into_iter().filter(|j| j.status.live()).collect());
+            if tx.send(Msg::Home(News::Here(Box::new(sources), threads, jobs))).is_err() { return; }
             thread::sleep(Duration::from_secs(2));
         }
     });
@@ -668,7 +673,7 @@ mod tests {
         assert!(home.changed().is_none(), "nothing read yet");
         let s = sources(vec![pane("%1", "/src/shop", "done")]);
         let mine = vec![Thread { row: Row { thread: "claude:c1".into(), machine: "MacBook".into(), at: Some("/src/shop#%1".into()), ..Default::default() }, ..Default::default() }];
-        home.hear(News::Here(Box::new(s), mine));
+        home.hear(News::Here(Box::new(s), mine, None));
         let first = home.changed().unwrap();
         assert_eq!((first["threads"].as_array().unwrap().len(), first["machines"][1]["state"].as_str()), (1, Some("connecting")));
         assert!(first["threads"][0].get("at").is_none());

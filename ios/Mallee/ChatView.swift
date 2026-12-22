@@ -64,12 +64,12 @@ struct ChatView: View {
             Button("Forget", role: .destructive) { chat.forget() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes the saved host key and conversation address from this phone. The agent keeps running.\n\nThe machine still lets this phone in. To end that, delete the line that ends in \(Identity.comment) from ~/.ssh/authorized_keys there.")
+            Text("Removes the saved host key and conversation address from this phone. The agent keeps running.\n\nThe machine still lets this phone in. To end that, delete the line with this phone’s key from ~/.ssh/authorized_keys there.")
         }
         .alert("SSH public key copied", isPresented: $copied) {
             Button("OK") {}
         } message: {
-            Text("Add the entire line, including restrict, to ~/.ssh/authorized_keys on the machine, then connect.")
+            Text("Put the entire line in ~/.ssh/authorized_keys on the machine, in place of any older line with the same key, then connect.")
         }
     }
 

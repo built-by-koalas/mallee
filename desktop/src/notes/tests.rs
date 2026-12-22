@@ -369,7 +369,7 @@ fn files_alone_are_read_without_making_a_database_and_a_summary_is_a_change() {
 
     let now = Note { title: "A".into(), summary: "New".into(), body: "Same.".into(), ..Default::default() };
     let change = PassageChange { heading: "Summary".into(), old: Some("Old".into()), new: Some("New".into()) };
-    assert_eq!(changes("A", "Old", "Same.", &now), [change]);
+    assert_eq!(notes::changes("A", "Old", "Same.", &now), [change]);
 }
 
 /// Selects with the mouse from one place to another.

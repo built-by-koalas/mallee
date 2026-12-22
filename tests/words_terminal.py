@@ -177,7 +177,7 @@ def until(done, what):
     while time.monotonic() < end:
         if done(): return
         time.sleep(.05)
-    raise AssertionError("never came: " + what)
+    raise AssertionError("never came: " + (what if isinstance(what, str) else what()))
 
 
 def field(screen):
@@ -191,9 +191,17 @@ def steered(root: Path):
     g = Garden(root)
     g.works("work on the beds")
     g.say("work on the fence too")
-    # At once: the stop waits until the message is typed in.
+    # At once: the stop finds it typed in, and claude goes on with it; or still waiting to be, and then it is back in the
+    # field, never both (the lock in Session::call_off). Which of them it is, the machine's load decides.
     g.t.keys("Escape")
-    until(lambda: len(g.told()) == 3, "the next turn")
+    def called_off(): return "Cancelled before sending" in g.t.expect("")
+    until(lambda: len(g.told()) == 3 or called_off(), lambda: f"the next turn, or its words back; told {g.told()}\n{g.t.expect('')}\n{g.agent('capture-pane', '-pt', '%0')}")
+    if len(g.told()) == 2:
+        until(lambda: "work on the fence too" in field(g.t.expect("")), lambda: "its words in the field\n" + g.t.expect(""))
+        until(lambda: "Interrupted" in g.agent("capture-pane", "-pt", "%0"), "the first turn's end")
+        assert len(g.told()) == 2, g.told()
+        g.t.keys("Enter")
+        until(lambda: len(g.told()) == 3, lambda: f"the words sent again; told {g.told()}\n{g.t.expect('')}")
     for _ in range(20):
         screen = g.t.expect("work on the fence too")
         assert "Interrupted" not in screen.splitlines()[-1], screen
@@ -299,7 +307,7 @@ def inbox(root: Path):
     # The Inbox's way to the one that asks leaves this tab as it was.
     g.t.keys("C-l")
     g.t.expect("Which suite")
-    g.t.keys("Enter")
+    g.t.keys("o")
     until(lambda: window() == first, "the first thread's tab")
     assert "words in another thread" in g.t.tmux("capture-pane", "-pt", f"=run1:{second}"), g.t.tmux("capture-pane", "-pt", f"=run1:{second}")
     # New thread is that one again, not an empty one.
@@ -638,15 +646,14 @@ def number(root: Path):
     # The same from the Inbox; a click is the choice.
     for typed in (True, False):
         g.t.keys("C-l")
-        g.t.expect("1–3 preview")
+        g.t.expect("something else…")
         before = len(answers(g))
-        if not typed: g.t.click("Integration")
-        else:
-            g.t.keys("2")
-            g.t.expect("Confirm choice 2")
-            time.sleep(.5)
-            assert len(answers(g)) == before
-            g.t.keys("Enter")
+        if typed: g.t.keys("2")
+        else: g.t.click("Integration")
+        g.t.expect("Send “Integration”")
+        time.sleep(.5)
+        assert len(answers(g)) == before
+        g.t.keys("Enter")
         until(lambda: answers(g)[before:] == ["Chosen 2"], "the answer from the Inbox")
         g.t.keys("Escape")
         g.t.expect("Message claude")

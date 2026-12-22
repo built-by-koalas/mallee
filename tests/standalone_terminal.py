@@ -15,7 +15,7 @@ from tui_terminal import BIN, Terminal, ends_cleanly, environment, isolated, pre
 
 def named_subs(root):
     home, repo, _, agent = prepare(root)
-    agent.write_text('#!/bin/sh\necho "ready $TMUX_PANE"\nwhile read line; do echo "$line" >> "$HOME/$TMUX_PANE"; done\n')
+    agent.write_text('#!/bin/sh\necho "ready $TMUX_PANE"\necho "? for shortcuts"\nwhile read line; do echo "$line" >> "$HOME/$TMUX_PANE"; done\n')
     agent.chmod(0o700)
     env = dict(environment(home), TMUX_TMPDIR=str(root))
 
@@ -46,7 +46,7 @@ def named_subs(root):
     assert "mallee sub wait retry" in sub("ask", "retry", "by-name", cwd=root)
     assert "mallee sub wait retry" in sub("ask", sid, "by-id")
     log = home / pane
-    wait_for(lambda: log.read_text().splitlines() if log.exists() else [], ["by-name", "by-id"])
+    wait_for(lambda: log.read_text().splitlines() if log.exists() else [], ["Test relay", "by-name", "by-id"])
     assert sub("wait", sid, "retry", "--timeout", "0").count("still") == 1
     (home / "bin/pi").write_text(agent.read_text())
     sub("start", "pi", "--name", "search-pi", "Check retry")
@@ -198,7 +198,98 @@ def failed_sub(root):
                                 capture_output=True, text=True, timeout=10)
         assert result.returncode and "ended as it started" in result.stderr, result
         assert "started on its task" not in result.stdout, result
-    print("PASS  failed starts for command-line, headless and typed tasks")
+    print("PASS  failed starts, headless and typed")
+
+
+def asked_at_once(root):
+    """A codex that asks the moment it is told may have its task: it is said so, and not kept to be told twice."""
+    home, repo, _, _ = prepare(root)
+    agent = home / "bin/codex"
+    agent.write_text(r'''#!/bin/sh
+echo "$TMUX_PANE" > "$HOME/pane"
+echo "? for shortcuts"
+read line; echo "$line" >> "$HOME/told"
+printf '\033[2J\033[H  Question 1/1 (1 unanswered)\n  Do you want to keep the old API?\n\n  › 1. Yes (Recommended)  Nothing breaks.\n    2. No                 Less to keep.\n\n  tab to add notes | enter to submit answer\n'
+while read line; do echo "$line" >> "$HOME/told"; done
+''')
+    agent.chmod(0o700)
+    env = environment(home)
+    said = subprocess.run([BIN, "sub", "start", "codex", "Trim the API"], cwd=repo, env=env, capture_output=True, text=True, timeout=20)
+    assert said.returncode == 0 and "may have its task already" in said.stdout and "keep the old API?" in said.stdout, said
+    kept = subprocess.check_output(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "display", "-pt", (home / "pane").read_text().strip(),
+                                    "#{@mallee_pending}"], env=env, text=True).strip()
+    assert (kept, (home / "told").read_text()) == ("", "Trim the API\n"), kept
+    print("PASS  a task that may have arrived is not given again by itself")
+
+
+def pictures(root):
+    """A task naming pictures that are there is claude's argument, whole; with none there it is typed. Once, either way."""
+    home, repo, _, agent = prepare(root)
+    agent.write_text(r'''#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/argv"
+stty -echo
+echo "? for shortcuts"
+while read -r line; do printf '%s\n' "$line" >> "$HOME/typed"; done
+''')
+    agent.chmod(0o700)
+    env = environment(home)
+    task = f"Compare {root}/a.png with {root}/b.png"
+    start = [BIN, "sub", "start", "claude", "--new", task]
+
+    def counts():
+        return [(home / f).read_text().count(task) if (home / f).exists() else 0 for f in ("argv", "typed")]
+
+    def labels(key):
+        return subprocess.check_output(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "list-panes", "-a", "-F", "#{@mallee_" + key + "}"],
+                                       env=env, text=True).strip()
+
+    subprocess.run(start, cwd=repo, env=env, check=True, timeout=20)
+    wait_for(counts, [0, 1])
+    for name in ("a.png", "b.png"):
+        (root / name).touch()
+    said = subprocess.run(start, cwd=repo, env=env, capture_output=True, text=True, timeout=20)
+    assert "started on its task" in said.stdout and counts() == [1, 1], (said, counts())
+    # killed while it starts one: whoever watches after it gives it nothing again
+    killed = subprocess.Popen(start, cwd=repo, env=env)
+    wait_for(lambda: counts()[0], 2)
+    killed.kill()
+    killed.wait()
+    said = subprocess.run([BIN, "sub", "wait", "--timeout", "6"], cwd=repo, env=env, capture_output=True, text=True, timeout=20)
+    assert "may already be" not in said.stdout and counts() == [2, 1], (said, counts())
+    assert not labels("pending") + labels("giving") and "unsure" not in labels("reported"), labels("reported")
+    print("PASS  a task that names pictures arrives whole, once")
+
+
+def late_prompt(root):
+    """An agent that draws its prompt late is said to have no task yet, and is given it once, whoever watches."""
+    home, repo, _, _ = prepare(root)
+    agent = home / "bin/pi"
+    agent.write_text(r'''#!/bin/sh
+stty -echo
+echo "loading"
+while test ! -f "$HOME/up"; do sleep .1; done
+echo "? for shortcuts"
+while read -r line; do printf '%s\n' "$line" >> "$HOME/typed"; done
+''')
+    agent.chmod(0o700)
+    env = environment(home)
+    typed = home / "typed"
+
+    def pending():
+        return subprocess.check_output(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "list-panes", "-a", "-F", "#{@mallee_pending}"],
+                                       env=env, text=True).strip()
+
+    said = subprocess.run([BIN, "sub", "start", "pi", "--name", "late", "Trim the API"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert said.returncode == 0 and "does not have its task yet" in said.stdout and "Nothing was sent" in said.stdout, said
+    assert pending() == "Trim the API" and not typed.exists(), pending()
+    watching = [subprocess.Popen([BIN, "sub", "wait", "late", "--timeout", "12"], cwd=repo, env=env, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+    time.sleep(3)
+    assert pending() == "Trim the API" and not typed.exists(), pending()
+    (home / "up").touch()
+    heard = [w.communicate(timeout=60)[0] for w in watching]
+    assert typed.read_text() == "Trim the API\n" and not pending(), (typed.read_text(), pending(), heard)
+    assert not any("may already be" in h for h in heard), heard
+    print("PASS  a task waits for a late prompt and arrives once, two of them watching")
 
 
 def gone_folder(root):
@@ -216,7 +307,7 @@ def gone_folder(root):
     t.expect("claude · orchard")
     shutil.rmtree(other)
     t.click("+ New tab")
-    menu = t.expect("› claude")
+    menu = t.expect("New thread with")
     t.keys("1")
     for _ in range(100):
         if (home / "ran").exists() or "Folder gone" in t.tmux("capture-pane", "-pt", t.target): break
@@ -345,6 +436,20 @@ def exercise(root):
         wait_for(lambda: "w trees" in screen(), True)
         keys("Escape")
         wait_for(lambda: "⌃Q B hide" in screen(), True)
+        # the focus is this session's: said on mallee's own host, and heard there as from another of its tabs
+        wait_for(lambda: info("#{@mallee_focus}"), "-")
+        keys("C-z", "f")
+        wait_for(lambda: "ONE WORKTREE" in screen() and "PROJECTS" not in screen(), True)
+        wait_for(lambda: info("#{@mallee_focus}") not in ("", "-"), True)
+        focus = info("#{@mallee_focus}")
+        tmux(host, "set-option", "@mallee_focus", "-")
+        wait_for(lambda: "PROJECTS" in screen(), True)
+        tmux(host, "set-option", "@mallee_focus", focus)
+        wait_for(lambda: "ONE WORKTREE" in screen(), True)
+        keys("C-z", "f")
+        wait_for(lambda: ("PROJECTS" in screen(), info("#{@mallee_focus}")), (True, "-"))
+        assert len(tmux(host, "list-windows").splitlines()) == 1
+        print("PASS  one focus for the tabs of a session, kept on mallee's own host")
         original = info("#{pane_id}")
         assert "+ New tab ▾  Ctrl+Q then C" in bar() and info("#{@mallee_tab}").endswith("a user's checkout"), (bar(), info("#{@mallee_tab}"))
 
@@ -361,7 +466,7 @@ def exercise(root):
             mouse(x, 1, "up")
 
         def chooser():
-            return "Enter Open" in surface()
+            return "⏎ open" in surface()
 
         # The game is available even with no installed "type" script. Search keeps the draft.
         keys("keep this draft")
@@ -404,8 +509,11 @@ def exercise(root):
             time.sleep(0.12)
             assert chooser() and info("#{session_windows}") == "1", surface()
         terminal = next(i for i, line in enumerate(surface().splitlines(), 1) if "Terminal" in line)
+        # (its row changes its ground under the pointer)
+        row = lambda: tmux(outer, "capture-pane", "-pe").splitlines()[terminal - 1]
+        plain = row()
         mouse(98, terminal, "move")
-        wait_for(lambda: "› Terminal" in surface(), True)
+        wait_for(lambda: row() != plain, True)
         keys("Escape")
         wait_for(chooser, False)
         assert info("#{pane_id}") == original
@@ -446,7 +554,8 @@ def exercise(root):
         tmux(host, "select-window", "-t", ":0")
         keys("C-q", "c")
         wait_for(lambda: 'Jen\'s "tool" $HOME' in tmux(outer, "capture-pane", "-p"), True)
-        keys("Up", "Enter")
+        # over the three places at the end
+        keys("Up", "Up", "Up", "Up", "Enter")
         wait_for(lambda: said.exists() and said.read_text(), f'Jen\'s "tool" $HOME|{repo}')
         wait_for(lambda: info("#{session_windows}"), "2")
         tmux(host, "select-window", "-t", ":1")
@@ -590,5 +699,5 @@ def run_exercise():
 
 if __name__ == "__main__":
     ends_cleanly()
-    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, gone_folder)), run_exercise]):
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, pictures, late_prompt, gone_folder)), run_exercise]):
         sys.exit(1)
