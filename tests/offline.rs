@@ -351,6 +351,9 @@ fn app(dir: &Path) {
     tmux(&["new-session", "-d", "-s", "app", "-x", "150", "-y", "45", "-c", main.to_str().unwrap(), env!("CARGO_BIN_EXE_mallee")]);
     shows("garden", 15);
 
+    // its stream open and heard first: a machine whose word comes while a send asks for it is there, and is
+    // told; one whose stream never opened is tried again and again
+    shows("1 of 1 responding", 15);
     // told once it rests: ssh takes 3s to find the machine gone, and what is typed shows all the while
     net("sinking");
     let _ = std::fs::remove_file(dir.join("master"));
