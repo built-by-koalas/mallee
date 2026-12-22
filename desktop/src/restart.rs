@@ -1,0 +1,163 @@
+//! Where you were, so the next start opens there: the thread or page. Written as it changes, for the app may be ended at any time.
+use crate::{Shell, ThreadKey, relay};
+use gpui::{Context, Global};
+use mallee::drafts;
+use serde::{Deserialize, Serialize};
+use std::{path::PathBuf, time::Duration};
+
+/// The folder of what the app keeps for its next start. Without it, as in most tests, nothing is kept.
+pub(crate) struct Keeps(pub PathBuf);
+impl Global for Keeps {}
+
+/// How long a thread that is not listed yet is waited for: some agents' histories are slow to read.
+const WAIT: Duration = Duration::from_secs(5);
+
+/// What was shown in place of a thread.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Page {
+    /// The root of the project whose notes (none for yours), and the note open.
+    Notes(Option<PathBuf>, Option<String>),
+    /// The project's name and root, and the design open.
+    Designs((String, PathBuf), Option<String>),
+    /// New thread, or New koala.
+    New { koala: bool },
+    Account,
+    Org(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Kept {
+    /// The project's root.
+    project: String,
+    thread: Option<ThreadKey>,
+    page: Option<Page>,
+}
+
+/// What the last run left, while it is brought back.
+#[derive(Default)]
+pub(crate) struct Resume {
+    /// Nothing is written down until the thread or page of the last run is open.
+    pub on: bool,
+    wait: Option<gpui::Task<()>>,
+    /// The account's page, which waits for who is signed in.
+    account: Option<Page>,
+}
+
+impl Shell {
+    pub(crate) fn start_keeping(&mut self, cx: &mut Context<Self>) {
+        let Some(Keeps(dir)) = cx.try_global() else { return };
+        self.kept = drafts::kept(&dir.join("desktop-place"));
+        self.resume.on = true;
+        cx.observe_self(|shell, cx| shell.keep_place(cx)).detach();
+    }
+
+    /// Nothing is open yet, by the person or otherwise.
+    fn nowhere(&self) -> bool {
+        self.selected.is_none() && self.new_thread.is_none() && self.no_page()
+    }
+
+    fn no_page(&self) -> bool {
+        !self.in_notes && !self.in_designs && self.page.is_none()
+    }
+
+    /// Opens what was open when the app last ended. True while its thread is not listed yet.
+    fn resume(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.resume.on {
+            return false;
+        }
+        let Some(data) = &self.data else { return true };
+        if !self.nowhere() {
+            self.resume = Resume::default();
+            return false;
+        }
+        if let Some(i) = data.projects.iter().position(|p| p.root == self.kept.project) {
+            self.project = i;
+        }
+        if let Some(key) = &self.kept.thread {
+            match data.now(key) {
+                Some(key) => self.select(key, cx),
+                None if matches!(key, ThreadKey::Transcript(_, file) if file.exists()) => {
+                    self.resume.wait.get_or_insert_with(|| {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(WAIT).await;
+                            this.update(cx, |shell, cx| {
+                                shell.kept.thread = None;
+                                shell.show_listed(cx);
+                            })
+                            .ok();
+                        })
+                    });
+                    return true;
+                }
+                None => {}
+            }
+        }
+        self.resume.on = false;
+        match self.kept.page.clone() {
+            Some(Page::Notes(root, slug)) => self.resume_notes(root, slug, cx),
+            Some(Page::Designs(place, slug)) => self.resume_designs(place, slug, cx),
+            Some(Page::New { koala }) => self.open_new_thread(koala, "", cx),
+            page @ Some(Page::Account | Page::Org(_)) => {
+                self.resume.account = page;
+                self.resume_account(cx);
+            }
+            None => {}
+        }
+        false
+    }
+
+    /// After each reading of the sidebar: where the person is, or was when the app last ended.
+    pub(crate) fn show_listed(&mut self, cx: &mut Context<Self>) {
+        if !self.resume(cx) && !self.follow_new_thread(cx) {
+            self.open_selected(cx);
+        }
+    }
+
+    /// The account's page once it is known who is signed in, unless the person has gone to another page.
+    pub(crate) fn resume_account(&mut self, cx: &mut Context<Self>) {
+        if self.relay.as_ref().is_none_or(|r| r.read(cx).me.is_none()) {
+            return;
+        }
+        match self.resume.account.take().filter(|_| self.no_page()) {
+            Some(Page::Org(org)) => self.open_org(org, cx),
+            Some(_) => self.open_account(cx),
+            None => {}
+        }
+    }
+
+    fn place(&self, cx: &gpui::App) -> Kept {
+        let page = if self.in_notes {
+            self.notes.as_ref().map(|v| v.read(cx).at()).map(|(root, slug)| Page::Notes(root, slug))
+        } else if self.in_designs {
+            self.designs.as_ref().map(|v| v.read(cx).at()).map(|(place, slug)| Page::Designs(place, slug))
+        } else {
+            match (&self.page, &self.new_thread) {
+                (Some(relay::Page::Account(_)), _) => Some(Page::Account),
+                (Some(relay::Page::Org(page)), _) => Some(Page::Org(page.read(cx).org.clone())),
+                // The thread behind it is what there is to come back to.
+                (Some(relay::Page::SignIn(_)), _) => None,
+                (None, Some(new)) => Some(new.read(cx)).filter(|v| !v.offered).map(|v| Page::New { koala: v.koala }),
+                (None, None) => None,
+            }
+        };
+        let project = self.project().map_or_else(|| self.kept.project.clone(), |p| p.root.clone());
+        Kept { project, thread: self.selected.clone(), page }
+    }
+
+    pub(crate) fn keep_place(&mut self, cx: &mut Context<Self>) {
+        if self.resume.on && self.nowhere() {
+            return;
+        }
+        let Some(Keeps(dir)) = cx.try_global() else { return };
+        let now = self.place(cx);
+        if now != self.kept {
+            // Nothing to say when it can't be: the next start opens the newest thread.
+            drafts::keep(&dir.join("desktop-place"), &now).ok();
+            self.kept = now;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

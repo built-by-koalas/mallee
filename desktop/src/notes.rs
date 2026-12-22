@@ -440,6 +440,16 @@ impl NotesView {
         true
     }
 
+    #[cfg(test)]
+    pub(crate) fn open(&mut self, slug: &str, cx: &mut Context<Self>) {
+        self.go(Page::Note(slug.into()), cx);
+    }
+
+    /// Whose notes are shown and the note open.
+    pub(crate) fn at(&self) -> (Option<PathBuf>, Option<String>) {
+        (self.place.root.clone(), self.page.slug().map(str::to_owned))
+    }
+
     fn note(&self) -> Option<&Note> {
         let slug = self.page.slug()?;
         self.shelf.as_ref()?.as_ref().ok()?.notes.iter().find(|n| n.slug == slug)
@@ -1427,7 +1437,11 @@ impl Shell {
         let project = self.data.as_ref().and_then(|d| d.projects.get(self.project));
         let place = project.map_or_else(Place::yours, |p| Place { name: p.name().to_owned(), root: Some(p.root.clone().into()) });
         self.leave_designs(cx);
-        let view = self.notes.get_or_insert_with(|| cx.new(|cx| NotesView::new(place.clone(), None, cx)));
+        let view = self.notes.get_or_insert_with(|| {
+            let view = cx.new(|cx| NotesView::new(place.clone(), None, cx));
+            cx.observe(&view, |shell, _, cx| shell.keep_place(cx)).detach();
+            view
+        });
         self.page = None;
         let here = std::mem::replace(&mut self.in_notes, true);
         view.update(cx, |v, cx| {
@@ -1442,6 +1456,20 @@ impl Shell {
             }
         });
         cx.notify();
+    }
+
+    /// The notes open when the app last ended, where their project is still here.
+    pub(crate) fn resume_notes(&mut self, root: Option<PathBuf>, slug: Option<String>, cx: &mut Context<Self>) {
+        self.open_notes(cx);
+        let place = self.note_places().into_iter().find(|p| p.root == root);
+        if let Some((view, place)) = self.notes.clone().zip(place) {
+            view.update(cx, |v, cx| {
+                v.switch(place, cx);
+                if let Some(slug) = slug {
+                    v.go(Page::Note(slug), cx);
+                }
+            });
+        }
     }
 
     /// The place shown in the title bar and the page, when it is open.

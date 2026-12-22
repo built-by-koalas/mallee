@@ -291,6 +291,11 @@ impl DesignsView {
         }
     }
 
+    /// The project whose designs are shown, and the one picked.
+    pub(crate) fn at(&self) -> (Place, Option<String>) {
+        (self.place.clone(), self.slug.clone())
+    }
+
     fn shelf(&self) -> Option<&Shelf> {
         self.shelf.as_ref()?.as_ref().ok()
     }
@@ -1003,6 +1008,15 @@ impl Shell {
             });
         }
         cx.notify();
+    }
+
+    /// The design open when the app last ended, where its project is still here.
+    pub(crate) fn resume_designs(&mut self, place: Place, slug: Option<String>, cx: &mut Context<Self>) {
+        self.open_designs(cx);
+        let here = self.data.iter().flat_map(|d| &d.projects).any(|p| place.1 == std::path::Path::new(&p.root));
+        if let Some(view) = self.designs.clone().filter(|_| here) {
+            view.update(cx, |v, cx| v.show(place, slug, cx));
+        }
     }
 
     /// Back to the thread; the canvas stays as it is, and nothing is read for it meanwhile.

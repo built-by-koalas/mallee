@@ -1,0 +1,113 @@
+use super::*;
+use crate::{Catalog, Project, State, Theme, Thread, catalog::Day};
+use gpui::{TestAppContext, VisualTestContext, px, size};
+use mallee::types::ConversationHead;
+use std::{fs, path::Path};
+
+/// A thread with a transcript of its own in `dir`, there or not.
+fn thread(dir: &Path, id: &str) -> Thread {
+    let mut head = ConversationHead { id: id.into(), asked: id.into(), cwd: dir.to_str().unwrap().into(), pane: format!("%{id}"), ..Default::default() };
+    (head.conv.id, head.conv.agent, head.conv.file) = (id.into(), "codex", dir.join(format!("{id}.jsonl")));
+    Thread { head, pane: None, state: State::Idle, project: Some(0), remote: None, subs: vec![], day: Day::Today, started: 0 }
+}
+
+/// One run of the app: these threads listed, the newest first, in the second project. It ends as one that is killed.
+fn run(dir: &Path, listed: &[&str], go: impl FnOnce(&gpui::Entity<Shell>, &mut VisualTestContext)) {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    app.set_global(Keeps(dir.join("kept")));
+    let (view, cx) = app.add_window_view(|_, cx| {
+        let mut shell = Shell::default();
+        shell.start_keeping(cx);
+        shell
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    list(dir, listed, &view, cx);
+    go(&view, cx);
+}
+
+fn list(dir: &Path, listed: &[&str], view: &gpui::Entity<Shell>, cx: &mut VisualTestContext) {
+    let project = |root: &Path, threads| Project { root: root.to_str().unwrap().into(), other_checkouts: vec![], threads };
+    let koala = Thread { head: Default::default(), project: None, ..thread(dir, "koala") };
+    let threads = listed.iter().map(|id| thread(dir, id)).collect();
+    let first = Thread { project: Some(0), ..thread(dir, "elsewhere") };
+    let mut projects = vec![project(&dir.join("other"), vec![first]), project(dir, threads)];
+    projects[1].threads.iter_mut().for_each(|t| t.project = Some(1));
+    view.update(cx, |s, cx| {
+        s.data = Some(Catalog { projects, koala, waiting: false, unread: Default::default() });
+        s.show_listed(cx);
+        s.prune_tabs();
+    });
+    cx.run_until_parked();
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mallee-restart-{name}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for id in ["new", "old", "elsewhere"] {
+        fs::write(dir.join(format!("{id}.jsonl")), "").unwrap();
+    }
+    dir
+}
+
+fn at(view: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |s, _| s.thread().map(|t| t.head.conv.id.clone()))
+}
+
+fn select(id: &str, dir: &Path, view: &gpui::Entity<Shell>, cx: &mut VisualTestContext) {
+    let key = thread(dir, id).key();
+    view.update(cx, |s, cx| s.select(key, cx));
+    cx.run_until_parked();
+}
+
+// 30. A restart opened the newest thread of the first project.
+#[test]
+fn a_restart_opens_the_thread_or_page_you_were_in() {
+    let dir = folder("place");
+    run(&dir, &["new", "old"], |view, cx| {
+        assert_eq!(at(view, cx).as_deref(), Some("elsewhere"), "nothing kept yet");
+        select("old", &dir, view, cx);
+    });
+    run(&dir, &["new", "old"], |view, cx| assert_eq!(at(view, cx).as_deref(), Some("old")));
+    // Its agent's history is slow to read: nothing else is shown meanwhile, and being ended then loses nothing.
+    run(&dir, &["new"], |view, cx| assert_eq!(at(view, cx), None));
+    run(&dir, &["new"], |view, cx| {
+        list(&dir, &["new", "old"], view, cx);
+        assert_eq!(at(view, cx).as_deref(), Some("old"));
+    });
+    // The person does not wait for it.
+    run(&dir, &["new"], |view, cx| {
+        select("new", &dir, view, cx);
+        list(&dir, &["new", "old"], view, cx);
+        assert_eq!(at(view, cx).as_deref(), Some("new"));
+        select("old", &dir, view, cx);
+    });
+    // It never comes: the project's newest.
+    run(&dir, &["new"], |view, cx| {
+        cx.executor().advance_clock(WAIT);
+        cx.run_until_parked();
+        assert_eq!(at(view, cx).as_deref(), Some("new"));
+        select("new", &dir, view, cx);
+        view.update(cx, |s, cx| s.open_notes(cx));
+        let notes = view.read_with(cx, |s, _| s.notes.clone().unwrap());
+        notes.update(cx, |v, cx| v.open("plan", cx));
+        cx.run_until_parked();
+    });
+    // Notes with its note open, and the thread behind it.
+    run(&dir, &["old", "new"], |view, cx| {
+        view.read_with(cx, |s, cx| {
+            assert!(s.in_notes);
+            assert_eq!(s.notes.as_ref().unwrap().read(cx).at(), (Some(dir.clone()), Some("plan".into())));
+        });
+        assert_eq!(at(view, cx).as_deref(), Some("new"));
+        view.update(cx, |s, cx| {
+            s.in_notes = false;
+            s.open_new_thread(false, "", cx);
+        });
+        cx.run_until_parked();
+    });
+    run(&dir, &["old", "new"], |view, cx| {
+        view.read_with(cx, |s, _| assert!(!s.in_notes && s.new_thread.is_some() && s.project == 1));
+    });
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -149,21 +149,10 @@ impl Shell {
         data.each(&mut |t| {
             listed.insert(t.key());
         });
-        // A thread's key changes when its pane gets a transcript or its transcript moves on;
-        // its tabs, and the shells in them, follow it to the new key.
+        // A thread's tabs, and the shells in them, follow it to its new key.
         let mut moved = vec![];
         for key in self.tabs.keys().filter(|k| !listed.contains(*k)) {
-            let same = |new: &ThreadKey| match (key, new) {
-                (ThreadKey::Transcript(id, _), ThreadKey::Transcript(new, _)) => id == new,
-                _ => false,
-            };
-            let mut found = None;
-            data.each(&mut |t| {
-                if found.is_none() && (same(&t.key()) || matches!(key, ThreadKey::Pane(p) if *p == t.head.pane)) {
-                    found = Some(t.key());
-                }
-            });
-            if let Some(new) = found.filter(|new| !self.tabs.contains_key(new)) {
+            if let Some(new) = data.now(key).filter(|new| !self.tabs.contains_key(new)) {
                 moved.push((key.clone(), new));
             }
         }

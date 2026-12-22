@@ -54,7 +54,7 @@ pub(crate) struct NewThread {
     notice: Option<String>,
     focus_on_open: bool,
     /// Opened because there was nothing else to show.
-    offered: bool,
+    pub offered: bool,
     _read: Task<()>,
 }
 
