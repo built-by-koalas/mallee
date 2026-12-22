@@ -21,10 +21,11 @@ export function understood(q: Question): boolean {
 /** For the screen: what is missing in one that isn't understood is empty. Never what is sent. */
 export function drawable(q: Question, agent: string): Question {
   if (understood(q)) return q;
-  const { command, cwd, machine } = q;
+  const { command, ...rest } = q;
+  const { cwd, machine } = rest;
   return {
-    ...q, text: isText(q.text) ? q.text : "", options: isTexts(q.options) ? q.options : [], notes: isTexts(q.notes) ? q.notes : [], tabs: [],
-    asked_by: { name: "", agent }, machine: isText(machine) ? machine : "", cwd: isText(cwd) ? cwd : "", command: isText(command) ? command : "",
+    ...rest, text: isText(q.text) ? q.text : "", options: isTexts(q.options) ? q.options : [], notes: isTexts(q.notes) ? q.notes : [], tabs: [],
+    asked_by: { name: "", agent }, machine: isText(machine) ? machine : "", cwd: isText(cwd) ? cwd : "", ...(isText(command) && { command }),
   };
 }
 

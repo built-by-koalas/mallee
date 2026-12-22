@@ -211,6 +211,14 @@ const rules = {
 };
 
 Object.assign(rules, {
+  async "the next question doesn't take the focus of someone who left the card"() {
+    const p = await open("A question that changes");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-option input").first().focus();
+    await p.evaluate(() => document.activeElement.blur());
+    await p.locator("h2", { hasText: "sent back" }).waitFor();
+    assert.notEqual(await p.evaluate(() => document.activeElement?.id), "q-title");
+  },
   async "turned on, a plan is approved only beside its own version"() {
     let p = await open("A plan to agree to", {}, "&plans");
     await p.locator(".q-plan", { hasText: "Round the total" }).waitFor();

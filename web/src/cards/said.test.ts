@@ -10,6 +10,7 @@ test("an answer is what was picked, or words of one's own", () => {
   assert.equal(saidTo(asked({})), undefined);
   assert.deepEqual(saidTo(asked({ answer: "Wait, then go" })), { picked: ["Wait, then go"] });
   assert.deepEqual(saidTo(asked({ answer: "Edit, Review" })), { picked: ["Edit", "Review"] });
+  assert.deepEqual(saidTo(asked({ answer: "Edit, Wait, then go" })), { picked: ["Edit", "Wait, then go"] });
   assert.deepEqual(saidTo(asked({ answer: "Edit, but later" })), { picked: [], own: "Edit, but later" });
   assert.deepEqual(saidTo(asked({ answer: "Edit, later", asking: { place: 1, of: 1, picked: [1], own: "later" } })), { picked: ["Edit"], own: "later" });
 });

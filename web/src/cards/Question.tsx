@@ -52,8 +52,14 @@ export function QuestionCard(props: QuestionProps) {
       ref={place}
       onFocusIn={() => { inside.current = true; }}
       onFocusOut={(e) => {
-        // (to nowhere: also where what had it was taken away)
         if (e.relatedTarget instanceof Node) inside.current = e.currentTarget.contains(e.relatedTarget);
+        // To nowhere: it left where someone clicked beside it, not where what had it was taken away or the window left.
+        else {
+          const { target } = e;
+          setTimeout(() => {
+            if (target instanceof Node && target.isConnected && document.hasFocus() && document.activeElement === document.body) inside.current = false;
+          });
+        }
       }}
     >
       {question && now && <Card {...props} question={question} now={now} inside={inside} />}
