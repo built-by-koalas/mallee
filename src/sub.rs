@@ -520,60 +520,130 @@ fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
     })
 }
 
-fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str) -> Vec<String> {
+/// `own`: the session a claude on another machine is started as, "" for none: what `last_session` reads is noted by it.
+pub fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str, own: &str) -> Vec<String> {
+    if !own.is_empty() {
+        // at its start, after /clear or /resume, and with each message
+        let note = format!(r#"s=$(tr -d '\n' | sed -n 's/.*"session_id" *: *"\([^"]*\)".*/\1/p'); echo "$s" > "$HOME/.cache/mallee/own-{own}""#);
+        let on = serde_json::json!([{ "hooks": [{ "type": "command", "command": note }] }]);
+        argv.extend(["--settings".into(), serde_json::json!({ "hooks": { "SessionStart": on, "UserPromptSubmit": on } }).to_string()]);
+    }
     // ssh joins its trailing arguments as shell text. The task belongs inside the agent's argv.
     if let Some(task) = task {
         argv.extend(["--".into(), task.into()]);
     }
     if on.is_empty() { return argv; }
+    if !own.is_empty() {
+        let line = format!(r#"{}; mkdir -p "${{f%/*}}"; echo "$$ $(born $$)" > "$f.pid"; exec "$@""#, noted(own));
+        argv.splice(0..0, ["sh".into(), "-c".into(), line, "sh".into()]);
+    }
     // Keep the interactive PATH without oh-my-zsh's update question taking the first paste.
     let line = format!("cd {} && exec {}", tmux::quote(cwd), mallee_machines::run::shell_join(&argv));
     vec!["ssh".into(), "-t".into(), on.into(), "--".into(), format!(r#"exec env DISABLE_AUTO_UPDATE=true "$SHELL" -lic {}"#, tmux::quote(&line))]
 }
 
-/// What takes up the last conversation of the agent's in the folder it is started in. Only where that is by folder:
-/// another's last may be of another worktree.
-fn last_here(agent: &str) -> Option<Vec<String>> {
-    let words: &[&str] = match agent {
-        "claude" => &["claude", "--continue"],
-        "pi" => &["pi", "--continue"],
-        "codex" => &["codex", "resume", "--last"],
-        _ => return None,
-    };
-    Some(words.iter().map(|w| w.to_string()).collect())
+/// An id for a session of claude's: a random uuid.
+fn session_id() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+    (b[6], b[8]) = (b[6] & 0x0f | 0x40, b[8] & 0x3f | 0x80);
+    let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
 }
 
-/// Whether `again` can start it once it ended: a sub on another machine, its agent gone with the connection to it.
+/// Where a claude on another machine has its session noted, and in `.pid` its process and when that began.
+fn noted(own: &str) -> String {
+    format!(r#"born() {{ echo $(ps -o lstart= -p "$1"); }}; f="$HOME/.cache/mallee/own-{own}""#)
+}
+
+/// The session a sub's claude was in last on its machine, its process there ended if it runs on without its
+/// connection: two would write to one session.
+fn last_session(p: &mux::Pane) -> Result<String, String> {
+    let line = format!(r#"{}; read -r p at < "$f.pid" && [ -n "$at" ] || exit
+if [ "$(born "$p")" = "$at" ]; then kill "$p"; n=0; while kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done; fi
+case "$(ps -o args= -p "$p")" in *claude*) echo "mallee-own running" ;; *) echo "mallee-own $(cat "$f")" ;; esac"#, noted(&p.own));
+    let said = sh(&p.ssh, &format!("sh -c {}", tmux::quote(&line)));
+    match said.lines().find_map(|l| l.strip_prefix("mallee-own ")) {
+        Some("running") => Err(format!("{} is still running on {}. Nothing was sent.", p.agent, p.machine)),
+        Some(id) if id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') => Ok(id.into()),
+        _ => Err(format!("{} doesn't say which conversation {} had there. Nothing was sent. Start a new thread with these words.", p.machine, p.agent)),
+    }
+}
+
+/// The mode a claude is started again in: the one its last screen shows, for the person may have changed it there, and
+/// never one that asks less than it was started with. One that asks where the screen doesn't say.
+fn mode_again(started: &str, screen: &str) -> &'static str {
+    const STRICTEST: [(&str, &str); 4] = [("plan", "plan"), ("manual", "ask"), ("accept edits", "edits"), ("auto", "auto")];
+    let Some(shown) = crate::live::mode("claude", screen).and_then(|m| STRICTEST.iter().position(|(says, _)| *says == m)) else { return "ask" };
+    STRICTEST[STRICTEST.iter().position(|(_, mode)| *mode == started).unwrap_or(shown).min(shown)].1
+}
+
+/// Whether `again` can start it once it ended: a sub on another machine, its agent gone with the connection to it, and
+/// its session noted there. The last one in its folder may be another agent's.
+// ponytail: claude alone, which is told its session's id as it starts; codex and pi would have to say theirs from there.
 pub fn can_go_on(p: &mux::Pane) -> bool {
-    !p.parent.is_empty() && !p.ssh.is_empty() && !p.worktree.is_empty() && p.stream.is_empty() && last_here(&p.agent).is_some()
+    !p.parent.is_empty() && !p.ssh.is_empty() && !p.worktree.is_empty() && p.stream.is_empty() && !p.own.is_empty()
 }
 
 /// Starts a sub whose connection to its machine was lost again: there, in its worktree and its terminal here, on the
-/// conversation it had, with these words. Its name, parent and tasks stay.
-// ponytail: sshd can keep the lost agent running until it notices, and it is not looked for. Its pid kept there would tell.
+/// session it was in last; then says these words to it. Its name, parent and tasks stay. An error that is
+/// `maybe_sent` leaves it open whether it has them; after any other it has not.
 pub fn again(p: &mux::Pane, words: &str) -> Result<(), String> {
     let _starting = mux::pane_lock(&p.id, "again")?.ok_or("It is being started already. Nothing was sent.")?;
-    let now_there = mux::try_all_panes()?.into_iter().find(|now| now.id == p.id && now.since == p.since);
-    let p = &now_there.filter(|p| p.alive == Some(false) && can_go_on(p)).ok_or("The agent changed. Nothing was sent.")?;
+    let now_there = |alive| Ok::<_, String>(mux::try_all_panes()?.into_iter().find(|now| now.id == p.id && now.since == p.since && (now.alive != Some(false)) == alive));
+    let p = &now_there(false)?.filter(can_go_on).ok_or("The agent changed. Nothing was sent.")?;
     mux::reach(&p.id)?;
-    let then = last_here(&p.agent).ok_or("It can't be started again from here. Nothing was sent.")?;
-    let argv = crate::agents::with_mode(&p.agent, &tag(&p.id, "mode"), crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
-    let mut argv = interactive_argv(argv, Some(words), &p.ssh, &p.worktree);
+    let then = [p.agent.clone(), "--resume".into(), last_session(p)?];
+    let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
+    let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
+    let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
     let dir = mux::cwd(&p.id);
     mux::under().restart_pane(&p.session, &p.id, &dir, None, &argv)?;
+    up(p)?;
+    let p = &now_there(true)?.ok_or("The agent changed. Nothing was sent.")?;
+    let shown = |screen: &str| shows(screen, words);
+    // (its title can be the lost one's still, a spinner in it)
+    let (before, busy) = (shown(&mux::capture(&p.id)), observe(p).0 == State::Working);
+    tell(p, words)?;
+    // Typed is not taken: only its turn, or the words gone from its prompt and into the thread, say so.
     let began = Instant::now();
-    while mux::alive(&p.id) && began.elapsed() < Duration::from_secs(6) && mux::capture(&p.id).trim().is_empty() {
+    while began.elapsed() < Duration::from_secs(5) {
+        let works = !busy && now_there(true).ok().flatten().is_some_and(|p| observe(&p).0 == State::Working);
+        if works || shown(&mux::capture(&p.id)) > before && tmux::check_draft(&p.id, &p.agent).is_ok() {
+            return Ok(());
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
-    std::thread::sleep(Duration::from_millis(1500));
-    if !mux::alive(&p.id) {
-        let said = mux::capture(&p.id);
-        let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("");
-        return Err(format!("{} could not be started again on {}: {last}", p.agent, p.machine));
+    Err(format!("{} doesn't show that it took your message. It {} there.", p.agent, crate::remote::machine::MAYBE_SENT))
+}
+
+/// Waits until an agent started again shows its own prompt: a greeting on the way there is not one.
+fn up(p: &mux::Pane) -> Result<(), String> {
+    let (mut seen, mut same, began) = (String::new(), 0, Instant::now());
+    while began.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(100));
+        let screen = mux::capture(&p.id);
+        if !mux::alive(&p.id) {
+            let last = screen.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("");
+            return Err(format!("{} could not be started again on {}. Nothing was sent. {last}", p.agent, p.machine));
+        }
+        same = if screen == seen { same + 1 } else { 0 };
+        seen = screen;
+        if same < 2 { continue; }
+        if asking(&p.id, &p.agent, &seen).is_some() || crate::live::sign_in(&seen) {
+            return Err(format!("{} asks something before it goes on. Nothing was sent.", p.agent));
+        }
+        if crate::session::takes_words(&p.agent, &seen) { return Ok(()); }
     }
-    mux::tag(&p.id, "sent", &now().to_string());
-    Ok(())
+    Err(format!("{} is not up yet on {}. Nothing was sent.", p.agent, p.machine))
+}
+
+/// How often a screen shows how these words begin, however it wraps them: never for a few letters, which any line has.
+fn shows(screen: &str, words: &str) -> usize {
+    let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let begins: String = bare(words).chars().take(40).collect();
+    if begins.chars().count() < 8 { 0 } else { bare(screen).matches(&begins).count() }
 }
 
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
@@ -762,6 +832,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         task = format!("{memory}\n{task}");
     }
     let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
+    // On another machine its hooks don't reach this one: its session is known by being given one.
+    let own = if agent == "claude" && !machine.is_empty() && !headless { session_id()? } else { String::new() };
+    if !own.is_empty() { argv.extend(["--session-id".into(), own.clone()]); }
     if mode == "plan" {
         if agent == "opencode" { argv = crate::agents::opencode_as(argv, &model, "plan"); }
         if agent == "codex" { task = format!("/plan {task}"); }
@@ -796,7 +869,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             let line = format!("echo 'mallee: {agent} headless; its thread is in mallee'; {}", crate::headless::pipe(dir, &run));
             argv = vec!["sh".into(), "-c".into(), line];
         } else {
-            argv = interactive_argv(argv, given, &on, &cwd);
+            argv = interactive_argv(argv, given, &on, &cwd, &own);
             // a sub is an agent: the review takes what it says as the agent's, and keeps a person's verbs from it
             argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);
         }
@@ -813,7 +886,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 mux::tag(&pane, k, v);
             }
         }
-        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("forked", forked)] {
+        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked)] {
             mux::tag(&pane, k, &v);
         }
         if let Some(dir) = &stream {
@@ -1758,6 +1831,18 @@ mod tests {
         let mut other = known.clone();
         other[0].pid = 9;
         assert!(!same_panes(&now, &other));
+    }
+
+    #[test]
+    fn a_sub_started_again_asks_no_less_than_it_did() {
+        let shows = |line: &str| format!("⏺ auto mode on is what I'd pick\n\n\n\n\n────\n❯ \n────\n  {line}\nPane is dead (status 255)");
+        for (started, line, mode) in [
+            ("auto", "⏵⏵ auto mode on (shift+tab to cycle)", "auto"), ("auto", "⏸ manual mode on", "ask"), ("auto", "? for shortcuts", "ask"),
+            ("ask", "⏵⏵ auto mode on", "ask"), ("edits", "⏸ plan mode on", "plan"), ("", "⏵⏵ accept edits on", "edits"), ("", "", "ask"),
+        ] {
+            assert_eq!(mode_again(started, &shows(line)), mode, "{started} {line}");
+        }
+        assert_eq!((super::shows("❯ go on and ok", "ok"), super::shows("❯ check the\n  relay", "check the relay")), (0, 1));
     }
 
     #[test]

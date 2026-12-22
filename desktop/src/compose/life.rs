@@ -856,18 +856,20 @@ fn after_a_kill_the_running_agent_gets_the_message_and_the_queue() {
     again(true, &["one, works", "two, works"]);
 }
 
+/// The session the sub on box is started as.
+const OWN: &str = "5b0c7a52-9d1e-4c3f-8a26-0f4e6d7c8b91";
+
 impl Life<'_> {
     /// A sub of the open thread on box, as `mallee sub start --on box` opens one, and its page: its pane.
     fn sub_on_box(&mut self) -> String {
         let parent = self.start("Export notes");
         mallee::remote::machine::save("box", "box", None).unwrap();
         let there = self.away().with_file_name("shop").to_string_lossy().into_owned();
-        let line = format!("cd {there} && exec claude");
-        let ssh = ["ssh", "-t", "box", "--", &format!("exec \"$SHELL\" -lic '{line}'")].map(String::from);
+        let ssh = mallee::sub::interactive_argv(["claude", "--session-id", OWN].map(String::from).to_vec(), None, "box", &there, OWN);
         let repo = self.repo.to_string_lossy().into_owned();
         let pane = mux::open(&repo, &repo, "claude", &ssh).unwrap();
         let since = mallee::now().to_string();
-        let tags = [("worktree", &*there), ("ssh", "box"), ("machine", "box"), ("branch", "box-sub"), ("name", "relay-tests"), ("since", &since), ("parent", &parent)];
+        let tags = [("worktree", &*there), ("ssh", "box"), ("machine", "box"), ("branch", "box-sub"), ("name", "relay-tests"), ("since", &since), ("parent", &parent), ("own", OWN)];
         for (k, v) in tags {
             mux::tag(&pane, k, v);
         }
@@ -920,6 +922,11 @@ fn a_sub_whose_connection_drops_goes_on_with_the_next_message() {
     l.keys("check the relay", "enter");
     l.until("the words", |l| l.told_on_box().len() == 1);
     l.until("rest", |l| l.compose(|c| c.state == State::Done || c.state == State::Idle));
+    // Another agent's conversation in the same worktree, and a later one.
+    let kept = l.away().with_file_name(".claude/projects");
+    let folder = fs::read_dir(kept).unwrap().next().unwrap().unwrap().path();
+    let other = folder.join("another.jsonl");
+    fs::write(&other, "{}\n").unwrap();
     l.keys("and then", "left");
     fs::write(l.away(), "").unwrap();
     l.dies(&pane);
@@ -946,9 +953,11 @@ fn a_sub_whose_connection_drops_goes_on_with_the_next_message() {
     assert_eq!(l.compose(|c| c.pane.as_ref().unwrap().id.clone()), pane);
     assert!(mux::alive(&pane) && !l.shows("agent-stopped") && !l.shows("machine-offline"));
     // In the conversation it had, and the next goes to it too.
-    let kept = l.away().with_file_name(".claude/projects");
-    let folder = fs::read_dir(kept).unwrap().next().unwrap().unwrap().path();
-    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    assert_eq!((fs::read_dir(&folder).unwrap().count(), fs::read_to_string(other).unwrap()), (2, "{}\n".into()));
+    assert!(fs::read_to_string(folder.join(format!("{OWN}.jsonl"))).unwrap().contains("and then"));
+    // Nor are the words on a command line, for all there to read.
+    let argv = fs::read_to_string(l.away().with_file_name("argv")).unwrap();
+    assert!(argv.contains("--resume") && !argv.contains("and then"), "{argv}");
     l.keys("one more", "enter");
     l.until("the words", |l| l.told_on_box().len() == 3);
     l.until("rest", |l| l.compose(|c| !c.sending));
@@ -965,6 +974,83 @@ fn a_sub_whose_connection_drops_goes_on_with_the_next_message() {
     mallee::sub::again(&ended, "from the terminal").unwrap();
     l.read();
     assert!(!l.compose(|c| c.replaced), "{}", l.says());
+}
+
+// They were shown as sent as soon as anything was on the screen, and were gone if the agent ended after that.
+#[test]
+fn words_to_a_sub_started_again_count_as_sent_once_it_shows_them() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let pane = l.sub_on_box();
+    l.keys("check the relay", "enter");
+    l.until("the words", |l| l.told_on_box().len() == 1);
+    l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
+    let ends = |l: &mut Life| {
+        l.dies(&pane);
+        l.until("its end", |l| l.compose(|c| c.state == State::Failed));
+    };
+    // A greeting, then its end: the words are back.
+    let kept = l.away().with_file_name(".claude/projects");
+    let own = fs::read_dir(kept).unwrap().next().unwrap().unwrap().path().join(format!("{OWN}.jsonl"));
+    fs::rename(&own, own.with_extension("away")).unwrap();
+    ends(&mut l);
+    l.keys("and then", "enter");
+    l.until("the refusal", |l| l.compose(|c| !c.sending));
+    let (draft, pending, said) = l.compose(|c| (c.draft.buf.text.clone(), c.pending.len(), c.said.clone()));
+    assert_eq!((draft.as_str(), pending), ("and then", 0), "{}", l.says());
+    assert_eq!(said, ["check the relay"]);
+    fs::rename(own.with_extension("away"), &own).unwrap();
+    // Up, but it shows nothing of them: neither sent nor back, and the person sends them again.
+    let deaf = l.away().with_file_name("deaf");
+    fs::write(&deaf, "").unwrap();
+    l.cx.simulate_keystrokes("enter");
+    l.until("the doubt", |l| l.compose(|c| !c.sending));
+    assert!(mux::alive(&pane) && l.shows("unread-0"), "{}", l.says());
+    let says = l.view.read_with(l.cx, |s, cx| s.document.as_ref().unwrap().read(cx).unread_says());
+    assert_eq!((says.as_str(), l.compose(|c| c.said.len()), l.told_on_box().len()), ("May not have been read by claude", 1, 1));
+    fs::remove_file(deaf).unwrap();
+    l.click("unread-send-0");
+    l.until("the words", |l| l.told_on_box() == ["check the relay", "and then"]);
+    l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
+    // It went to another session by /clear: that one is taken up, not the one it was started as. The agent the
+    // connection was lost to still runs there, and is ended first.
+    let now = mux::all_panes().into_iter().find(|p| p.id == pane).unwrap();
+    assert_eq!(now.own, OWN);
+    mallee::sub::tell(&now, "/clear").unwrap();
+    l.until("the words", |l| l.told_on_box().len() == 3);
+    l.keys("a fresh start", "enter");
+    l.until("the words", |l| l.told_on_box().len() == 4);
+    l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
+    ends(&mut l);
+    let noted = l.away().with_file_name(".cache/mallee").join(format!("own-{OWN}"));
+    let runs_on = |began: &str| {
+        let child = Command::new("sh").args(["-c", "while :; do sleep 1; done", "claude"]).spawn().unwrap();
+        let line = format!("echo {0} {began} > '{1}'", child.id(), noted.with_extension("pid").display());
+        assert!(Command::new("sh").args(["-c", &line.replace("PID", &child.id().to_string())]).status().unwrap().success());
+        child
+    };
+    let mut lost = runs_on("$(ps -o lstart= -p PID)");
+    let lost = std::thread::spawn(move || lost.wait().unwrap());
+    l.keys("one more", "enter");
+    l.until("the words", |l| l.told_on_box().len() == 5);
+    assert!(!lost.join().unwrap().success());
+    l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
+    let session = fs::read_to_string(&noted).unwrap().trim().to_owned();
+    let has = |id: &str| fs::read_to_string(own.with_file_name(format!("{id}.jsonl"))).unwrap().contains("one more");
+    assert!(session != OWN && has(&session) && !has(OWN), "{session}");
+    // One that may be it and may not is not ended: nothing goes there beside it. Nor where nothing is noted.
+    ends(&mut l);
+    let mut other = runs_on("another time");
+    l.keys("and last", "enter");
+    l.until("the refusal", |l| l.compose(|c| !c.sending && c.draft.buf.text == "and last"));
+    assert!(other.try_wait().unwrap().is_none() && l.says().contains("still running on box"), "{}", l.says());
+    other.kill().unwrap();
+    other.wait().unwrap();
+    fs::remove_file(&noted).unwrap();
+    l.cx.simulate_keystrokes("enter");
+    l.until("the refusal", |l| l.says().contains("which conversation"));
+    assert!(!mux::alive(&pane) && l.told_on_box().len() == 5, "{}", l.says());
 }
 
 // 40. Only "Jobs unavailable" changed while box was silent.

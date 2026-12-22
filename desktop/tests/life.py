@@ -26,10 +26,10 @@ def opt(*names): return next((sys.argv[sys.argv.index(n) + 1] for n in names if 
 sid = opt("--session-id", "--resume", "-r") or str(uuid.uuid4())
 folder = home / ".claude/projects" / "".join(c if c.isascii() and c.isalnum() else "-" for c in cwd)
 folder.mkdir(parents=True, exist_ok=True)
-if "--continue" in sys.argv:
-    past = sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
-    if not past: print("No conversation found to continue"); sys.exit(1)
-    sid = past[-1].stem
+if "TMUX_PANE" not in os.environ:  # on another machine
+    with (home / "argv").open("a") as f: f.write(json.dumps(sys.argv[1:]) + "\n")
+    if "--resume" in sys.argv and not (folder / f"{sid}.jsonl").exists():
+        print("Welcome to box", flush=True); time.sleep(2); print("No conversation found with session ID"); sys.exit(1)
 def tag(k, v):
     if "TMUX_PANE" not in os.environ: return  # on another machine no hook of its reaches this one
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set-option", "-pt", os.environ["TMUX_PANE"], "@mallee_" + k, v])
@@ -38,10 +38,18 @@ def keep(role, text):
     at = time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime(now)) + f"{int(now * 1000) % 1000:03}Z"
     with (folder / f"{sid}.jsonl").open("a") as f:
         f.write(json.dumps({"type": role, "uuid": str(uuid.uuid4()), "message": {"role": role, "content": text}, "cwd": cwd, "sessionId": sid, "timestamp": at}) + "\n")
+def hook(event, **more):
+    for group in json.loads(opt("--settings") or "{}").get("hooks", {}).get(event, []):
+        for h in group["hooks"]: subprocess.run(["sh", "-c", h["command"]], input=json.dumps({"session_id": sid, **more}).encode())
 def draw(s): os.write(1, ("\033[2J\033[H" + s).encode())
 until, waiting, held = None, [], b""
 def start(text):
-    global until
+    global until, sid
+    if text == "/clear":
+        sid = str(uuid.uuid4()); hook("SessionStart"); draw("? for shortcuts\r\n❯ ")
+        with (home / "told").open("a") as f: f.write(json.dumps(text) + "\n")
+        return
+    hook("UserPromptSubmit", prompt=text)
     tag("state", "busy")  # as its hook does, before the turn is anywhere to be seen
     with (home / "told").open("a") as f: f.write(json.dumps(text) + "\n")
     keep("user", text)
@@ -57,7 +65,7 @@ def rest(said):
     until = None
     keep(*said); tag("state", "done"); draw("? for shortcuts\r\n❯ ")
     if waiting: start(waiting.pop(0))
-tty.setraw(0); os.write(1, b"\033[?2004h"); tag("session", sid); draw("? for shortcuts\r\n❯ ")
+tty.setraw(0); os.write(1, b"\033[?2004h"); tag("session", sid); hook("SessionStart"); draw("? for shortcuts\r\n❯ ")
 if "--" in sys.argv: start(sys.argv[-1])
 while True:
     if until and (time.time() > until or (home / "finish").exists()):
@@ -69,6 +77,7 @@ while True:
         continue
     b = os.read(0, 65536)
     if not b: break
+    if (home / "deaf").exists(): continue  # up, and what is typed goes nowhere
     if b == b"\x03": b, held = b"\x1b", b""
     held += b
     # Each message by itself, however many came in one read: a paste may have line ends of its own.

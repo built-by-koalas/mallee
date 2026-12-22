@@ -353,6 +353,7 @@ fn keyboard_to_private_agent() {
     doc.read_with(cx, |v, _| {
         assert!(v.compose.pending.is_empty() && !v.compose.unfinished());
         assert_eq!(v.compose.said, ["two"]);
+        assert_eq!(v.unread_says(), format!("May not have been read by {}", v.compose.head.agent));
     });
 
     // Keep the checkout for grouping, but resume in the original conversation directory.
