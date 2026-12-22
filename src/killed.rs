@@ -430,5 +430,27 @@ fn comments_kept_by_two_windows_are_both_offered() {
         app.keep_comment();
         drop(app);
         assert_eq!(drafts::available(&scope).unwrap().len(), 1);
+        // killed while the two become one
+        let root = std::env::current_dir().unwrap();
+        let opened = || {
+            let mut app = open("c1", PANE);
+            app.review = Some(review::Review::kept(root.clone(), "worktree"));
+            app
+        };
+        let steps = at_every_step(|| {
+            let mut kept = [None, None];
+            for (file, words) in kept.iter_mut().zip(["why corn", "why peas"]) {
+                let images = vec!["a.rs:1".into(), words.to_string()];
+                drafts::checkpoint(file, &scope, &compose::Composer { images, ..Default::default() }).unwrap();
+            }
+            opened()
+        }, App::keep_comment, |n, app| {
+            drop(app);
+            let mut app = opened();
+            app.keep_comment();
+            let held = app.review.as_ref().unwrap().unsent().images[1..].join("\n");
+            for words in ["why corn", "why peas"] { assert_eq!(held.matches(words).count(), 1, "step {n}: {held}"); }
+        });
+        assert!(steps >= 2, "{steps}");
     });
 }

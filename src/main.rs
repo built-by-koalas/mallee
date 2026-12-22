@@ -5788,7 +5788,7 @@ impl App {
                     if self.tell(&format!("{words}\n\n{at}")) {
                         self.session.note = format!("asked {}: the review follows its changes", self.session.agent);
                     } else if let Some(r) = &mut self.review {
-                        r.put_aside(review::Mode::Comment, &words);
+                        r.put_aside(review::Mode::Ask, &words);
                     }
                 }
                 review::Out::FixOne(id) => {

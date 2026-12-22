@@ -1741,11 +1741,12 @@ impl Review {
         let written = self.writing.iter().map(|w| (&self.mode, w)).filter(|(_, w)| !w.trim().is_empty());
         let (mut comments, mut replies) = (Vec::new(), self.aside.clone());
         for (mode, words) in written {
-            if matches!(mode, Mode::Comment | Mode::Ask) { comments.push(words.clone()); } else { replies.push((mode.clone(), words.clone())); }
+            if *mode == Mode::Comment { comments.push(words.clone()); } else { replies.push((mode.clone(), words.clone())); }
         }
-        let at = if comments.is_empty() { self.held_at.clone() } else { self.place() };
+        let of_lines = |mode: &Mode| matches!(mode, Mode::Comment | Mode::Ask);
+        let at = if self.writing.as_ref().is_some_and(|w| !w.trim().is_empty()) && of_lines(&self.mode) { self.place() } else { self.held_at.clone() };
         if !self.held_comment.is_empty() { comments.push(self.held_comment.clone()); }
-        if !comments.is_empty() { comments.insert(0, at); }
+        if !comments.is_empty() || replies.iter().any(|(m, _)| of_lines(m)) { comments.insert(0, at); }
         let mut kept = crate::compose::Composer { images: comments, ..Default::default() };
         if !replies.is_empty() { kept.text = serde_json::to_string(&replies).unwrap_or_default(); }
         kept
@@ -1774,14 +1775,16 @@ impl Review {
     pub fn put_aside(&mut self, mode: Mode, words: &str) {
         let words = words.trim();
         if words.is_empty() { return; }
-        let to = if matches!(mode, Mode::Comment | Mode::Ask) {
-            self.held_at = self.place();
-            &mut self.held_comment
-        } else {
+        if matches!(mode, Mode::Comment | Mode::Ask) { self.held_at = self.place(); }
+        let to = if mode == Mode::Comment { &mut self.held_comment } else {
             let i = self.aside.iter().position(|(m, _)| *m == mode).unwrap_or_else(|| { self.aside.push((mode, String::new())); self.aside.len() - 1 });
             &mut self.aside[i].1
         };
-        if !to.is_empty() { to.push_str("\n\n"); }
+        // of two windows' words made one, killed before the second's file went: they are here already
+        let has = |all: &str, some: &str| format!("\n\n{all}\n\n").contains(&format!("\n\n{some}\n\n"));
+        if has(to, words) { return; }
+        if to.is_empty() || has(words, to) { return *to = words.into(); }
+        to.push_str("\n\n");
         to.push_str(words);
     }
 
@@ -1807,6 +1810,7 @@ impl Review {
             Some(Mode::Reply(id)) => reply(id, 'p'),
             Some(Mode::WontFix(id)) => reply(id, 'w'),
             Some(Mode::SendBack(id)) => reply(id, 'o'),
+            Some(Mode::Ask) => format!("Unsent change to ask for{} · select the line and press e to go on", on(&self.held_at)),
             Some(Mode::Gate(name)) => format!("Unsent judgement of {name} · press ↵ on it to go on"),
             _ => return String::new(),
         };
@@ -3660,6 +3664,22 @@ mod tests {
         r.at = 0;
         r.key(KeyCode::Char('c').into());
         assert_eq!(r.writing.as_deref(), Some("why"));
+        // a change to ask for is not the comment, also for a mallee opened later
+        r.key(KeyCode::Esc.into());
+        r.key(KeyCode::Char('e').into());
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Ask, Some("")));
+        for c in "rename it".chars() { r.key(KeyCode::Char(c).into()); }
+        r.key(KeyCode::Esc.into());
+        let kept = r.unsent();
+        (r.held_comment, r.aside) = (String::new(), vec![]);
+        r.offer(&kept);
+        assert_eq!(r.unsent(), kept);
+        r.key(KeyCode::Char('e').into());
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Ask, Some("rename it")));
+        for _ in 0..9 { r.key(KeyCode::Backspace.into()); }
+        r.key(KeyCode::Esc.into());
+        r.key(KeyCode::Char('c').into());
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Comment, Some("why")));
         // no longer wanted: emptied, then Esc
         for _ in 0..3 { r.key(KeyCode::Backspace.into()); }
         r.key(KeyCode::Esc.into());
