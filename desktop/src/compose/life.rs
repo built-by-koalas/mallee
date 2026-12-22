@@ -717,6 +717,49 @@ impl Life<'_> {
     }
 }
 
+// 36. The connection dropped, and the page said "The agent changed"; the sub was refused every message for good.
+#[test]
+fn a_sub_whose_connection_drops_goes_on_with_the_next_message() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let pane = l.sub_on_box();
+    l.keys("check the relay", "enter");
+    l.until("the words", |l| l.told_on_box().len() == 1);
+    l.until("rest", |l| l.compose(|c| c.state == State::Done || c.state == State::Idle));
+    l.keys("and then", "left");
+    fs::write(l.away(), "").unwrap();
+    l.dies(&pane);
+    l.read();
+    assert!(!l.compose(|c| c.replaced), "{}", l.says());
+    l.until_offline();
+    // Not lost while it is away, nor started here instead.
+    l.cx.simulate_keystrokes("end enter");
+    l.until("the refusal", |l| l.compose(|c| !c.sending));
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "and then");
+    assert!(!mux::alive(&pane));
+    fs::remove_file(l.away()).unwrap();
+    l.cx.simulate_keystrokes("enter");
+    // The sidebar is read while it starts.
+    l.until("the words", |l| {
+        l.read();
+        l.told_on_box().len() == 2
+    });
+    assert_eq!(l.told_on_box(), ["check the relay", "and then"]);
+    l.until("rest", |l| {
+        l.read();
+        l.compose(|c| !c.sending && !c.replaced && c.state != State::Failed && c.state != State::Working)
+    });
+    assert_eq!(l.compose(|c| c.pane.as_ref().unwrap().id.clone()), pane);
+    assert!(mux::alive(&pane) && !l.shows("agent-stopped") && !l.shows("machine-offline"));
+    // In the conversation it had, and the next goes to it too.
+    let kept = l.away().with_file_name(".claude/projects");
+    let folder = fs::read_dir(kept).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    l.keys("one more", "enter");
+    l.until("the words", |l| l.told_on_box().len() == 3);
+}
+
 // 40. Only "Jobs unavailable" changed while box was silent.
 #[test]
 fn a_machine_gone_silent_is_said_on_the_page_until_it_is_back() {

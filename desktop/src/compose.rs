@@ -751,7 +751,7 @@ impl ThreadView {
                     s.observe_turn(c.state);
                 }
                 // Taken up again in a new pane, unless the thread got another meanwhile.
-                let same = |a: &Option<Arc<Pane>>, b: &Option<Arc<Pane>>| a.as_ref().map(|p| &p.id) == b.as_ref().map(|p| &p.id);
+                let same = |a: &Option<Arc<Pane>>, b: &Option<Arc<Pane>>| a.as_ref().map(|p| (&p.id, p.pid)) == b.as_ref().map(|p| (&p.id, p.pid));
                 if !same(&pane, &was) && (c.pane.is_none() || same(&c.pane, &was)) {
                     // Its own state is seen at the next look.
                     (c.pane, c.state) = (pane, State::Idle);
@@ -870,8 +870,10 @@ impl ThreadView {
             let ids = ["unread", "unread-send", "unread-drop"];
             footer = footer.child(self.unsent(ids, i, &sent.words, says, Some(("Send again", Self::send_again)), ("Let it go", Self::let_go), t, cx));
         }
+        let resumable = delivery::resumable(&c.head, c.pane.as_deref());
         if let Some(offline) = &c.offline {
-            footer = footer.child(line("machine-offline", format!("{offline} What you write stays here until {machine} is back.")));
+            let then = if c.state == State::Failed && resumable { format!(" Then your next message starts {} again.", c.head.agent) } else { String::new() };
+            footer = footer.child(line("machine-offline", format!("{offline} What you write stays here until {machine} is back.{then}")));
         }
         let queue = || c.queue.iter().enumerate().map(|(i, words)| self.queued(i, words, t, cx));
         if let Some(q) = &c.open {
@@ -903,9 +905,11 @@ impl ThreadView {
             );
         }
         let working = c.working();
-        if c.state == State::Failed && c.offline.is_none() {
+        if c.state == State::Failed && c.offline.is_none() && !c.sending {
             let agent = &c.head.agent;
-            let says = if delivery::resumable(&c.head, c.pane.as_deref()) {
+            let says = if resumable && c.elsewhere() {
+                format!("{agent} ended, or the connection to {machine} was lost. Your next message starts it again there, in the same conversation.")
+            } else if resumable {
                 format!("{agent} stopped. Your next message starts it again.")
             } else {
                 format!("{agent} has ended and can't be taken up again from here. Start a new thread to go on.")

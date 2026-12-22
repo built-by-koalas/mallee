@@ -431,6 +431,13 @@ impl ThreadView {
         {
             return self.file.as_os_str().is_empty() || thread.conversation().is_none_or(|conv| self.follows(conv));
         }
+        // One on another machine is started again in the terminal it had.
+        if let (Some(old), Some(now)) = (&c.pane, &thread.pane)
+            && !now.machine.is_empty()
+            && c.state == mallee::sub::State::Failed
+        {
+            return (&old.id, &old.agent, &old.machine, old.since) == (&now.id, &now.agent, &now.machine, now.since);
+        }
         match (&c.pane, &thread.running_pane()) {
             (Some(old), Some(now)) if !old.same_recipient(now) => false,
             (Some(p), Some(_)) if self.file.as_os_str().is_empty() => {

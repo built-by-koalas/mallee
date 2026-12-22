@@ -470,6 +470,51 @@ fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &s
     vec!["ssh".into(), "-t".into(), on.into(), "--".into(), format!(r#"exec env DISABLE_AUTO_UPDATE=true "$SHELL" -lic {}"#, tmux::quote(&line))]
 }
 
+/// What takes up the last conversation of the agent's in the folder it is started in. Only where that is by folder:
+/// another's last may be of another worktree.
+fn last_here(agent: &str) -> Option<Vec<String>> {
+    let words: &[&str] = match agent {
+        "claude" => &["claude", "--continue"],
+        "pi" => &["pi", "--continue"],
+        "codex" => &["codex", "resume", "--last"],
+        _ => return None,
+    };
+    Some(words.iter().map(|w| w.to_string()).collect())
+}
+
+/// Whether `again` can start it once it ended: a sub on another machine, its agent gone with the connection to it.
+pub fn can_go_on(p: &mux::Pane) -> bool {
+    !p.parent.is_empty() && !p.ssh.is_empty() && !p.worktree.is_empty() && p.stream.is_empty() && last_here(&p.agent).is_some()
+}
+
+/// Starts a sub whose connection to its machine was lost again: there, in its worktree and its terminal here, on the
+/// conversation it had, with these words. Its name, parent and tasks stay.
+// ponytail: sshd can keep the lost agent running until it notices, and it is not looked for. Its pid kept there would tell.
+pub fn again(p: &mux::Pane, words: &str) -> Result<(), String> {
+    let _starting = mux::pane_lock(&p.id, "again")?.ok_or("It is being started already. Nothing was sent.")?;
+    let now_there = mux::try_all_panes()?.into_iter().find(|now| now.id == p.id && now.since == p.since);
+    let p = &now_there.filter(|p| p.alive == Some(false) && can_go_on(p)).ok_or("The agent changed. Nothing was sent.")?;
+    mux::reach(&p.id)?;
+    let then = last_here(&p.agent).ok_or("It can't be started again from here. Nothing was sent.")?;
+    let argv = crate::agents::with_mode(&p.agent, &tag(&p.id, "mode"), crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
+    let mut argv = interactive_argv(argv, Some(words), &p.ssh, &p.worktree);
+    argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
+    let dir = mux::cwd(&p.id);
+    mux::under().restart_pane(&p.session, &p.id, &dir, None, &argv)?;
+    let began = Instant::now();
+    while mux::alive(&p.id) && began.elapsed() < Duration::from_secs(6) && mux::capture(&p.id).trim().is_empty() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    if !mux::alive(&p.id) {
+        let said = mux::capture(&p.id);
+        let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("");
+        return Err(format!("{} could not be started again on {}: {last}", p.agent, p.machine));
+    }
+    mux::tag(&p.id, "sent", &now().to_string());
+    Ok(())
+}
+
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
 pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
@@ -707,7 +752,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 mux::tag(&pane, k, v);
             }
         }
-        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("forked", forked)] {
+        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("forked", forked)] {
             mux::tag(&pane, k, &v);
         }
         if let Some(dir) = &stream {
