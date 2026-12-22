@@ -1,10 +1,29 @@
-// Pure helpers for the read-only Changes view.
-import type { Changes, DiffRow } from "./wire.ts";
+// Pure helpers and state transitions for the read-only Changes view.
+import type { Changes, DiffRow, ThreadId } from "../wire.ts";
 
-export type ChangesState =
-  | { at: "loading" }
-  | { at: "ready"; changes: Changes }
-  | { at: "error"; error: string };
+export interface ChangesState {
+  thread: ThreadId;
+  changes?: Changes;
+  error?: string;
+  loading: boolean;
+}
+
+export function beginChanges(prev: ChangesState | undefined, thread: ThreadId): ChangesState {
+  if (prev !== undefined && prev.thread === thread) {
+    return { ...prev, loading: true };
+  }
+  return { thread, loading: true };
+}
+
+export function finishChanges(prev: ChangesState, thread: ThreadId, changes: Changes): ChangesState {
+  if (prev.thread !== thread) return prev;
+  return { thread, changes, loading: false };
+}
+
+export function failChanges(prev: ChangesState, thread: ThreadId, error: string): ChangesState {
+  if (prev.thread !== thread) return prev;
+  return { ...prev, error, loading: false };
+}
 
 export interface FileEntry {
   id: string;
@@ -34,7 +53,7 @@ export function fileEntries(changes: Changes): FileEntry[] {
   return changes.stops.map((stop, i) => {
     const { base, dir } = fileParts(stop.file);
     return {
-      id: `changes-file-${i}`,
+      id: `ch-file-${i}`,
       path: stop.file,
       base,
       dir,
@@ -53,15 +72,9 @@ export function diffRowNumber(row: DiffRow): number | undefined {
   return row.new ?? row.old;
 }
 
-export function locationNote(project: string | undefined, agent: string | undefined, ownCopy: boolean | undefined): string | undefined {
-  if (ownCopy === true) {
-    if (project && agent) {
-      return `They are in this thread\u2019s own copy, your ${project} folder is as it was. Tell ${agent} when you want them there.`;
-    }
-    return "They are in this thread\u2019s own copy.";
-  }
-  if (ownCopy === false && project) {
-    return `They are in your ${project} folder already.`;
-  }
-  return undefined;
+export function diffRowSign(row: DiffRow): "" | " " | "-" | "+" {
+  if (row.kind === "add") return "+";
+  if (row.kind === "del") return "-";
+  if (row.kind === "same") return " ";
+  return "";
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { groupInbox, inboxAgo, inboxCount, inboxHeadline, inboxMeta } from "./inbox.ts";
-import type { Row } from "./wire.ts";
+import type { Row } from "../wire.ts";
+import { groupInbox, inboxAgo, inboxHeadline, inboxMeta } from "./inbox.ts";
 
 const NOW = 1_766_400_000_000;
 const ago = (minutes: number): number => NOW / 1000 - minutes * 60;
@@ -27,7 +27,7 @@ const row = (thread: string, more: Partial<Row> = {}): Row => ({
   ...more,
 });
 
-test("groups waiting, failed and unread threads newest first and counts waiting", () => {
+test("groups waiting, failed and unread threads newest first", () => {
   const rows = [
     row("idle", { state: "idle" }),
     row("work", { state: "working" }),
@@ -36,13 +36,12 @@ test("groups waiting, failed and unread threads newest first and counts waiting"
     row("fail", { state: "failed", active: ago(40) }),
     row("done-old", { state: "unread", active: ago(30) }),
     row("done-new", { state: "unread", active: ago(5) }),
+    row("helper-ask", { parent: "idle", name: "till-tests", state: "asks", since: ago(1) }),
   ];
   const got = groupInbox(rows);
-  assert.deepEqual(got.waiting.map((r) => r.thread), ["ask-new", "ask-old"]);
+  assert.deepEqual(got.waiting.map((r) => r.thread), ["helper-ask", "ask-new", "ask-old"]);
   assert.deepEqual(got.failed.map((r) => r.thread), ["fail"]);
   assert.deepEqual(got.unread.map((r) => r.thread), ["done-new", "done-old"]);
-  assert.equal(inboxCount(rows), 2);
-  assert.equal(inboxCount(undefined), 0);
 });
 
 test("headlines fall back cleanly when text is empty", () => {

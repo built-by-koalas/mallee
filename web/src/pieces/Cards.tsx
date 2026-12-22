@@ -70,6 +70,42 @@ export function CodeLine(props: { text: string; lang: string }): JSX.Element {
   );
 }
 
+export function DiffLine(props: {
+  n?: number;
+  sign: "" | " " | "-" | "+";
+  text: string;
+  lang: string;
+}): JSX.Element {
+  const addedRow = props.sign === "+";
+  const removedRow = props.sign === "-";
+  const rowClass = addedRow ? "mc-row mc-add" : removedRow ? "mc-row mc-del" : "mc-row";
+  const signClass = addedRow ? "mc-sign mc-addt" : removedRow ? "mc-sign mc-delt" : "mc-sign";
+  return (
+    <div class={rowClass}>
+      <span class="mc-num" aria-hidden="true">
+        {props.n === undefined ? "" : String(props.n)}
+      </span>
+      <span class={signClass} aria-hidden="true">
+        {removedRow ? "\u2212" : props.sign}
+      </span>
+      {addedRow && <span class="mc-sr">Added: </span>}
+      {removedRow && <span class="mc-sr">Removed: </span>}
+      <span class="mc-code">
+        <CodeLine text={props.text} lang={props.lang} />
+      </span>
+    </div>
+  );
+}
+
+export function DiffGap(props: { text?: string }): JSX.Element {
+  return (
+    <div class="mc-row mc-gap" aria-hidden={props.text === undefined ? true : undefined}>
+      <span class="mc-num" aria-hidden="true">{"\u22ee"}</span>
+      {props.text !== undefined && <span class="mc-skip-text">{props.text}</span>}
+    </div>
+  );
+}
+
 export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefined {
   const [open, setOpen] = useState(false);
   const rows = patchRows(props.turn);
@@ -104,31 +140,9 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
                 );
               }
               if (row.kind === "gap") {
-                return (
-                  <div key={i} class="mc-row mc-gap" aria-hidden="true">
-                    <span class="mc-num">{"\u22ee"}</span>
-                  </div>
-                );
+                return <DiffGap key={i} />;
               }
-              const addedRow = row.sign === "+";
-              const removedRow = row.sign === "-";
-              const rowClass = addedRow ? "mc-row mc-add" : removedRow ? "mc-row mc-del" : "mc-row";
-              const signClass = addedRow ? "mc-sign mc-addt" : removedRow ? "mc-sign mc-delt" : "mc-sign";
-              return (
-                <div key={i} class={rowClass}>
-                  <span class="mc-num" aria-hidden="true">
-                    {row.n === undefined ? "" : String(row.n)}
-                  </span>
-                  <span class={signClass} aria-hidden="true">
-                    {row.sign}
-                  </span>
-                  {addedRow && <span class="mc-sr">Added: </span>}
-                  {removedRow && <span class="mc-sr">Removed: </span>}
-                  <span class="mc-code">
-                    <CodeLine text={row.text} lang={lang} />
-                  </span>
-                </div>
-              );
+              return <DiffLine key={i} sign={row.sign} text={row.text} lang={lang} {...(row.n !== undefined && { n: row.n })} />;
             })}
           </div>
         </div>

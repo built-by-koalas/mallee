@@ -1,6 +1,6 @@
 // Grouping and display text for the Inbox view across all projects.
-import { nameOf } from "./list.ts";
-import type { Row } from "./wire.ts";
+import { nameOf } from "../list.ts";
+import type { Row } from "../wire.ts";
 
 export interface InboxGroups {
   waiting: Row[];
@@ -26,16 +26,6 @@ export function groupInbox(rows: readonly Row[]): InboxGroups {
   failed.sort(newest);
   unread.sort(newest);
   return { waiting, failed, unread };
-}
-
-/** How many threads currently wait for an answer. */
-export function inboxCount(rows: readonly Row[] | undefined): number {
-  if (rows === undefined) return 0;
-  let count = 0;
-  for (const row of rows) {
-    if (row.state === "asks") count += 1;
-  }
-  return count;
 }
 
 /** Main line of an Inbox item, falling back to plain words when the agent sent none. */
