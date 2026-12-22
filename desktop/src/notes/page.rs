@@ -93,13 +93,13 @@ pub(super) fn when(at: i64, now: &Zoned, clock: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mallee::notes::{Comment, blocks, shown, talks};
+    use mallee::notes::{Comment, blocks, talks, texts};
 
     #[test]
     fn a_comment_on_any_words_of_a_block_lands_on_them_and_no_others() {
         let body = "Aaa **aaa** and `**`.\n\n> aaa\n> and\n\nLast [aaa](x) é.";
         let blocks = blocks(body);
-        let texts = shown(&blocks);
+        let texts = texts(&blocks);
         let picked = |from: (usize, usize), to| Picked { from, to, said: Some(texts[from.0].clone()) };
         for (i, text) in texts.iter().enumerate() {
             let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
