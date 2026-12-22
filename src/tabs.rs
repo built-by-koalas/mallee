@@ -235,13 +235,14 @@ impl Tabs {
         };
     }
 
-    fn label(&self, tab: &Tab, _title: &str, agent: &str, state: Option<Span<'static>>) -> Label {
+    fn label(&self, tab: &Tab, title: &str, agent: &str, state: Option<Span<'static>>, top_row: bool) -> Label {
         let icon = |s| vec![Span::styled(s, DIM)];
         let file = |s: &str| mallee::tab::file_word(Path::new(s));
         match tab {
             Tab::Thread => Label {
                 prefix: std::iter::once(view::agent_mark(agent)).chain(state).collect(),
-                name: "Thread".into(), detail: None,
+                name: if top_row { "Thread".into() } else { title.into() },
+                detail: (!top_row).then(|| format!(" · {agent}")),
             },
             Tab::File(path) => Label { prefix: icon("≡"), name: file(path), ..Default::default() },
             Tab::Diff { path, slug } => Label {
@@ -607,10 +608,15 @@ impl App {
         } else { None }
     }
 
+    fn top_row_shown(&self) -> bool {
+        self.host_socket.is_some() && self.layout.tabs != crate::tui::Bar::Hidden
+    }
+
     pub(super) fn labels(&self) -> Vec<Label> {
         let title = &self.active_title().unwrap_or_else(|| String::from(if self.is_koala() { "koala" } else { "New thread" }));
         let state = self.thread_state().map(crate::sidebar::state_mark);
-        let mut labels: Vec<_> = self.tabs.strip.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone())).collect();
+        let top_row = self.top_row_shown();
+        let mut labels: Vec<_> = self.tabs.strip.open.iter().map(|t| self.tabs.label(t, title, &self.session.agent, state.clone(), top_row)).collect();
         // a sub's chat: whose sub it is where both names fit (as the title row had it), and the machine
         // it runs on when not this one
         if let Some(t) = self.current_sub() {
@@ -619,7 +625,7 @@ impl App {
                 labels[0].prefix.push(Span::styled(format!("{parent} ›"), DIM));
             }
             if t.place.starts_with('@') {
-                labels[0].detail = Some(format!(" {}", t.place));
+                labels[0].detail = Some(format!(" {}{}", t.place, labels[0].detail.take().unwrap_or_default()));
             }
         }
         labels
@@ -952,7 +958,7 @@ mod tests {
             });
         }
         tabs.ports.insert("web".into(), 5173);
-        let words = |tab| tabs.label(&tab, "Make saving atomic", "codex", None).line(80, true).to_string();
+        let words = |tab| tabs.label(&tab, "Make saving atomic", "codex", None, true).line(80, true).to_string();
         assert_eq!(words(Tab::Thread), format!("{}\u{a0}Thread", view::agent_mark("codex").content));
         assert_eq!(words(Tab::Diff { path: "src/store.rs".into(), slug: "worktree".into() }), "±\u{a0}store.rs · diff");
         assert_eq!(words(Tab::File("src/store.rs".into())), "≡\u{a0}store.rs");
@@ -969,7 +975,7 @@ mod tests {
     fn the_first_tab_says_thread_whatever_the_title() {
         let tabs = Tabs::default();
         for title in ["Make saving atomic", "#[fg=red]x", "koala", ""] {
-            let label = tabs.label(&Tab::Thread, title, "claude", Some(crate::sidebar::state_mark(State::Working)));
+            let label = tabs.label(&Tab::Thread, title, "claude", Some(crate::sidebar::state_mark(State::Working)), true);
             assert_eq!(label.name, "Thread");
             assert_eq!(label.detail, None);
             let line = label.line(80, true).to_string();
@@ -978,8 +984,31 @@ mod tests {
         }
         // Changing state sign never changes the tab's width.
         let widths: Vec<_> = [State::Waiting, State::Working, State::Done, State::Failed, State::Idle]
-            .map(|s| tabs.label(&Tab::Thread, "Any title", "claude", Some(crate::sidebar::state_mark(s))).width(false));
+            .map(|s| tabs.label(&Tab::Thread, "Any title", "claude", Some(crate::sidebar::state_mark(s)), true).width(false));
         assert!(widths.windows(2).all(|w| w[0] == w[1]), "{widths:?}");
+    }
+
+    #[test]
+    fn first_tab_keeps_title_without_the_top_row() {
+        let mut app = crate::sizes::app("sidebar");
+        let title = app.active_title().unwrap();
+        // No host socket (someone's own tmux or none): keeps title and agent.
+        app.host_socket = None;
+        app.layout.tabs = crate::tui::Bar::Top;
+        let first = &app.labels()[0];
+        assert_eq!(first.name, title);
+        assert_eq!(first.detail.as_deref(), Some(" · codex"));
+        // Own host socket, but tabs hidden in settings: keeps title and agent.
+        app.host_socket = Some("/tmp/mallee-ui-test".into());
+        app.layout.tabs = crate::tui::Bar::Hidden;
+        let first = &app.labels()[0];
+        assert_eq!(first.name, title);
+        assert_eq!(first.detail.as_deref(), Some(" · codex"));
+        // Own host socket with top row shown: says Thread with no agent suffix.
+        app.layout.tabs = crate::tui::Bar::Top;
+        let first = &app.labels()[0];
+        assert_eq!(first.name, "Thread");
+        assert_eq!(first.detail, None);
     }
 
     #[test]
