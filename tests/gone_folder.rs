@@ -106,4 +106,14 @@ fn an_agent_is_never_started_in_the_home_folder_for_one_that_is_gone() {
     let shell = tmux(&home, &["new-session", "-d", "-s", "shell", "-c", &shop, "-P", "-F", "#{pane_id}", "sleep 60"]);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(mallee::mux::cwd(&shell), shop);
+    // One that ended is still listed, in its folder, whatever tmux says of its process (3.8 nothing).
+    std::fs::write(&agent, "#!/bin/sh\nexit 3\n").unwrap();
+    let ended = mallee::mux::open(&shop, &shop, "claude", &["claude".into()]).unwrap();
+    for _ in 0..200 {
+        if !mallee::mux::alive(&ended) { break; }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let listed = mallee::mux::panes(&shop).into_iter().find(|p| p.id == ended).map(|p| (p.agent, p.alive, p.cwd));
+    assert_eq!(listed, Some(("claude".into(), Some(false), shop.clone())));
+    assert_eq!(mallee::mux::cwd(&ended), shop);
 }

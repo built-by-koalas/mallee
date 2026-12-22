@@ -41,6 +41,13 @@ impl Team {
         self.list.splice(last..last + 1, 1);
     }
 
+    /// Says why something about a post did not work.
+    pub(super) fn say(&mut self, why: String, cx: &mut Context<Self>) {
+        self.said = Some((why, true));
+        self.tail();
+        cx.notify();
+    }
+
     fn posting(&mut self, to: Posting, said: Option<(String, bool)>, cx: &mut Context<Self>) {
         (self.posting, self.said) = (to, said);
         self.tail();

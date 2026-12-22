@@ -123,4 +123,11 @@ fn input_and_resize_only_reach_the_original_shell() {
     // A terminal that no longer takes input leaves ctrl-w to the window.
     cx.simulate_keystrokes("ctrl-w");
     assert_eq!(window_keys.get(), 1);
+    // A shell that ended is not one that was replaced: its last screen is read and its pane closed.
+    let mut shell = ShellPane::open(&here).unwrap();
+    shell.send(b"echo 654; exit\n").unwrap();
+    until(|| shell.read().unwrap().is_some_and(|s| s.ended && s.text.contains("654")));
+    drop(shell);
+    let left = tmux::run(&["list-panes", "-a", "-F", "#{pane_dead}", "-f", "#{m:mallee-shell-*,#{session_name}}"]);
+    assert_eq!(left.unwrap(), "0\n");
 }
