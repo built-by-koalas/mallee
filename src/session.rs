@@ -160,7 +160,7 @@ impl InboxPreview {
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
             if a.tabs.is_empty() && a.ticked.is_empty() {
                 if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
-                    preview.prompt.clone_from(&a.prompt);
+                    preview.prompt = a.prompt.as_ref().map(|p| asks::exact_id(p, &a));
                     preview.write_in = asks::own_key(&a, &win.agent).and_then(|k| k.parse().ok());
                 }
                 preview.options = a.options;
