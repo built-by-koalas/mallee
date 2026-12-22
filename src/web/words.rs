@@ -31,6 +31,9 @@ struct Kept {
     past: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     never: Vec<String>,
+    /// the time of the message it was gone on from last, and the key of the words that did
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gone_on: Option<(String, String)>,
 }
 
 /// Words that left the box. Written down before any of them is typed, and only the page takes them out: once a turn has
@@ -202,13 +205,20 @@ impl Words {
     pub fn leaves(&self, thread: &str, p: &Value, key: &str, text: &str, stream: &str, may: May) -> Result<Option<Value>, Value> {
         self.change_if(thread, may, |k, now| {
             if k.never.iter().any(|n| n == key) { return Err(super::refused(GIVEN_BACK, if thread == "new" { "not_started" } else { "changed" })); }
+            // once from each place, whoever says it, also while nobody knows whether that arrived
+            let goes_on = p["goes_on"].as_str().map(|at| (at.to_owned(), key.to_owned()));
+            if let (Some(new), Some(was)) = (&goes_on, &k.gone_on) && new.0 == was.0 && new.1 != was.1 { return Err(super::refused(crate::serve::WENT_ON, "went_on")); }
             if let Some(s) = k.sent.iter_mut().find(|s| s.key == key) {
                 // (tried again, they can be there; and the box has gone on since)
-                if s.failed.take().is_some() { return Ok(None); }
+                if s.failed.take().is_some() {
+                    if goes_on.is_some() { k.gone_on = goes_on; }
+                    return Ok(None);
+                }
                 return Ok(Some(s.through.map_or_else(super::maybe, |n| json!({"result": {"through": n}}))));
             }
             if k.used(key) { return Ok(Some(super::maybe())); }
             remember(&mut k.past, key);
+            if goes_on.is_some() { k.gone_on = goes_on; }
             let done = |s: &Sent| has(&p["done"], &s.key);
             let again = k.sent.iter().any(|s| done(s) && (s.unsure() || s.again));
             k.sent.retain(|s| !done(s));
@@ -228,15 +238,15 @@ impl Words {
         self.change(thread, |k| {
             if let Some(s) = k.sent.iter_mut().find(|s| s.key == key) {
                 if !rest { s.through = told["result"]["through"].as_u64(); }
-                if super::nothing_was_sent(told) { s.fails(told["error"].as_str().unwrap_or("Nothing was sent.")); }
             }
+            if super::nothing_was_sent(told) { k.fails(key, told["error"].as_str().unwrap_or("Nothing was sent.")); }
             Ok(())
         })
     }
 
     /// The agent that was started for them was surely not told them.
     pub fn failed(&self, thread: &str, key: &str, why: &str) -> Result<(), Value> {
-        self.change(thread, |k| { if let Some(s) = k.sent.iter_mut().find(|s| s.key == key) { s.fails(why); } Ok(()) })
+        self.change(thread, |k| { k.fails(key, why); Ok(()) })
     }
 
     /// It is there now, and its first words are its own.
@@ -304,6 +314,7 @@ impl Words {
         let (old, mut new) = (read(other)?, read(file)?);
         for key in old.past { remember(&mut new.past, &key); }
         for key in old.never { remember(&mut new.never, &key); }
+        new.gone_on = new.gone_on.or(old.gone_on);
         drafts::keep(file, &new).map_err(|e| e.to_string())
     }
 
@@ -327,6 +338,7 @@ impl Words {
         new.sent.splice(0..0, old.sent.into_iter().filter(|o| new.sent.iter().all(|n| n.key != o.key)).collect::<Vec<_>>());
         for key in old.past { remember(&mut new.past, &key); }
         for key in old.never { remember(&mut new.never, &key); }
+        new.gone_on = new.gone_on.or(old.gone_on);
         drafts::keep(to, &new).and_then(|()| std::fs::remove_file(from)).map_err(|e| e.to_string())
     }
 
@@ -376,6 +388,13 @@ impl Words {
 impl Kept {
     /// Whether words went under this key, or wait under it.
     fn used(&self, key: &str) -> bool { self.past.iter().any(|k| k == key) || self.sent.iter().any(|s| s.key == key) || self.queue.iter().any(|w| w.id == key) }
+
+    /// These words were surely not sent: said so with them, and whoever wants to go on from there can.
+    fn fails(&mut self, key: &str, why: &str) {
+        let Some(s) = self.sent.iter_mut().find(|s| s.key == key) else { return };
+        s.fails(why);
+        if s.failed.is_some() && self.gone_on.as_ref().is_some_and(|g| g.1 == key) { self.gone_on = None; }
+    }
 
     /// These words are no draft any more, if they are all of it.
     fn no_draft(&mut self, text: &str) { if self.draft.trim() == text.trim() { self.draft.clear(); } }
@@ -727,6 +746,32 @@ mod tests {
         assert!(page.words.take("pane:7:%1", "wait-one", &target, "send-it-one").is_err());
         page.thread = "claude:c4";
         assert_eq!(page.kept("draft"), "");
+    }
+
+    #[test]
+    fn it_is_gone_on_from_one_place_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        let goes = |page: &Page, window: &str, key: &str, at: &str| page.ask(window, "say", key, json!({"text": "Go on", "goes_on": at})).map_err(|e| e["code"].clone());
+        let went = Err(json!("went_on"));
+        assert_eq!(goes(&page, "a", "go-one", "t1"), Ok(GO));
+        // on its way, and with nobody knowing; the same press again is that one, and a refused one is kept nowhere
+        assert_eq!(goes(&page, "b", "go-two", "t1"), went);
+        page.heard("go-one", super::super::maybe());
+        assert_eq!((goes(&page, "b", "go-two", "t1"), goes(&page, "a", "go-one", "t1")), (went.clone(), Ok(super::super::maybe())));
+        assert_eq!(page.kept("sent").as_array().unwrap().len(), 1);
+        // also once the page took it out of its list, and once mallee was started again
+        page.ask("a", "draft", "", json!({"text": "", "done": ["go-one"]})).unwrap();
+        let page = page.again();
+        assert_eq!(goes(&page, "b", "go-two", "t1"), went);
+        // what stops after the next message is another place
+        assert_eq!(goes(&page, "b", "go-two", "t2"), Ok(GO));
+        // surely not sent: another may, and then the first one's second try may not
+        page.heard("go-two", json!({"error": "It is at work.", "code": "busy"}));
+        assert_eq!(goes(&page, "a", "go-three", "t2"), Ok(GO));
+        assert_eq!(goes(&page, "b", "go-two", "t2"), went);
+        // words of one's own go whenever
+        assert_eq!(page.ask("b", "say", "own-one", json!({"text": "Fix the cart"})), Ok(GO));
     }
 
     #[test]

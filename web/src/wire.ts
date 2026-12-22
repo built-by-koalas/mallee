@@ -318,9 +318,11 @@ export interface Calls {
    * `through`: turns up to this number were there before.
    *  With `text`, before any of it is typed and in one write: `draft` is what is left in the box, `done` leave `sent`, and
    *  these words are in it under their key, with `seen`. `n` counts say, queue, draft and start of this stream, from 1:
-   *  overtaken by a later one to the same thread, it leaves the draft as it is. Its key again: tried again only where `sent` has it as `failed` */
+   *  overtaken by a later one to the same thread, it leaves the draft as it is. Its key again: tried again only where `sent` has it as `failed`.
+   *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
+   *  One goes from each, whichever window says it, and none once something newer was said: else `went_on` */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; seen?: number; done?: string[]; n?: number } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; seen?: number; done?: string[]; n?: number; goes_on?: string } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
@@ -393,6 +395,8 @@ export type Code =
   | "unsure"
   /** an answer: one may have reached the agent already, which hasn't shown it yet. Nothing more was sent */
   | "answered"
+  /** "Go on": it was gone on from there already, or something newer was said to it. Nothing was sent */
+  | "went_on"
   /** a start: surely none began, and `error` says why. The same key tries it again */
   | "not_started"
   /** what is kept of the thread could not be read or written. Nothing was sent: the page holds the words */

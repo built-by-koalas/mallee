@@ -315,7 +315,11 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
     Some(match method {
         "open" | "read" | "review" | "plan" => json!({"thread": p["thread"]}),
         "home" | "places" => json!({}),
-        "say" => json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true}),
+        "say" => {
+            let mut say = json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true});
+            if let Some(at) = p.get("goes_on") { say["goes_on"] = at.clone(); }
+            say
+        }
         "interrupt" => json!({"thread": p["thread"], "target": target()}),
         "start" => json!({"machine": p["machine"], "project": p["project"], "worktree": p["worktree"], "branch": p["branch"],
             "agent": p["agent"], "model": p["model"], "effort": p["effort"], "text": p["text"]}),
@@ -368,7 +372,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "stream"))
 }
 
 fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
@@ -1259,6 +1263,7 @@ mod tests {
             "target": {"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": "box", "more": 1}});
         let target = json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": "box"});
         assert_eq!(passed("say", &all).unwrap(), json!({"thread": "claude:c1", "target": target, "text": "Hello", "steer": false}));
+        assert_eq!(passed("say", &json!({"goes_on": "t3"})).unwrap()["goes_on"], "t3");
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
         for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }

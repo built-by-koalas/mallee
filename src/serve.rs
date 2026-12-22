@@ -61,9 +61,13 @@ pub(crate) enum Refusal {
     Maybe(String),
     /// No key went: another message had just begun a turn.
     AnotherTurn(String),
+    /// Nothing was typed: it was gone on from there already, or something newer was said to it.
+    WentOn,
     /// Anything else. Words that were being sent can stand in the agent's box.
     Message(String),
 }
+
+pub(crate) const WENT_ON: &str = "Someone went on from there already, or wrote something since. Nothing was sent.";
 
 impl<T: Into<String>> From<T> for Refusal {
     fn from(message: T) -> Self { Self::Message(message.into()) }
@@ -88,6 +92,7 @@ impl Refusal {
             Self::Answered(error) => json!({"id": id, "code": "answered", "error": error}),
             Self::Maybe(error) => json!({"id": id, "code": "maybe", "error": error}),
             Self::AnotherTurn(error) => json!({"id": id, "code": "another_turn", "error": error}),
+            Self::WentOn => json!({"id": id, "code": "went_on", "error": WENT_ON}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
     }
