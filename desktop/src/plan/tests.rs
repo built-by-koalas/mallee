@@ -60,22 +60,27 @@ fn a_line_is_quoted_without_its_marks_and_as_itself() {
     assert_eq!(quote("- "), "");
 }
 
+fn plan_of(file: &str, version: u64, text: &str) -> Plan {
+    let of = plan::Plan { agent: "claude".into(), from: plan::From::File(file.into()), version, started: false, log: Default::default() };
+    Plan { of, text: text.into() }
+}
+
 #[test]
 fn plan_state_clears_stale_pick_on_new_version_or_different_file_and_reopens_on_update() {
     let mut state = PlanState::default();
-    let p1 = Plan { version: 10, file: "/a/plan-for-review.md".into(), text: "# One\n- Step".into() };
+    let p1 = plan_of("/a/plan-for-review.md", 10, "# One\n- Step");
     assert!(state.set(Some(p1.clone())));
     assert!(!state.set(Some(p1.clone())));
     assert_eq!(state.shown(), Some(&p1));
 
     state.toggle_line(1, "Step".into());
     assert_eq!(state.picked_line(), Some("Step"));
-    assert_eq!(state.comment_target(), Some(("/a/plan-for-review.md".into(), "Step".into())));
+    assert_eq!(state.comment("why?"), Some((p1.of.clone(), Reply::Comment { line: "Step".into(), words: "why?".into() })));
 
     // Same version on a different file must never reuse the old plan's pick.
-    state.current = Some(Plan { version: 10, file: "/b/plan-for-review.md".into(), text: "# Two".into() });
+    state.current = Some(plan_of("/b/plan-for-review.md", 10, "# Two"));
     assert_eq!(state.picked_line(), None);
-    assert_eq!(state.comment_target(), None);
+    assert_eq!(state.comment("why?"), None);
 
     state.current = Some(p1.clone());
     state.close();
@@ -85,7 +90,7 @@ fn plan_state_clears_stale_pick_on_new_version_or_different_file_and_reopens_on_
     // Same version stays closed; a newer version reopens automatically.
     assert!(!state.set(Some(p1.clone())));
     assert_eq!(state.shown(), None);
-    let p2 = Plan { version: 20, ..p1 };
+    let p2 = plan_of("/a/plan-for-review.md", 20, "# One\n- Step");
     assert!(state.set(Some(p2.clone())));
     assert_eq!(state.shown(), Some(&p2));
 }
@@ -177,7 +182,7 @@ fn a_plan_appears_beside_the_thread_follows_disk_edits_and_closes_when_started()
     // Starting the plan hides it completely once the turn lands after its mtime.
     {
         let mut f = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
-        writeln!(f, "{}", user_turn(&plan_start(&plan_str), "2023-11-14T22:14:00Z")).unwrap();
+        writeln!(f, "{}", user_turn(&plan::start_words(&plan_str), "2023-11-14T22:14:00Z")).unwrap();
     }
     tick(cx);
     assert!(cx.debug_bounds("plan-panel").is_none());
@@ -273,14 +278,29 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
 
     // A closed plan stays closed over a visit to another thread.
     click(cx, "plan-close");
-    for key in [second, first] {
+    for key in [second.clone(), first.clone()] {
         shell.update(cx, |s, cx| s.select(key, cx));
         tick(cx);
     }
     assert!(cx.debug_bounds("plan-panel").is_none());
     click(cx, "plan-reopen");
 
-    // Close the plan and switch to another tab; ⌘K "Show Claude's plan" returns to tab 0 and reopens it.
+    // A comment being written keeps its line over a visit to another thread.
+    click(cx, "plan-line-2");
+    cx.simulate_input("half a comment");
+    for key in [second, first] {
+        shell.update(cx, |s, cx| s.select(key, cx));
+        tick(cx);
+    }
+    let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
+    doc.update(cx, |v, _| {
+        assert_eq!(v.compose.draft.buf.text, "half a comment");
+        assert_eq!(v.plan.picked_line(), Some("First step"));
+        v.compose.draft = Default::default();
+        v.plan.picked = None;
+    });
+
+    // Close the plan and switch to another tab; ⌘K "Show the plan" returns to tab 0 and reopens it.
     click(cx, "plan-close");
     assert!(cx.debug_bounds("plan-panel").is_none());
     shell.update(cx, |s, cx| s.open_tab(Tab::Note("notes".into()), cx));
@@ -289,7 +309,7 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
 
     cx.simulate_keystrokes(crate::PALETTE_KEY);
     cx.run_until_parked();
-    cx.simulate_input("Show Claude");
+    cx.simulate_input("Show the plan");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -406,7 +426,32 @@ fn start_and_line_comment_deliver_to_private_agent_and_keep_draft_on_start() {
         v.plan.picked = None;
     });
 
-    // Clicking Start sends plan_start while keeping any unsent composer draft intact.
+    // A Start that cannot be delivered gives back the line of the comment being written.
+    let settled = |cx: &mut VisualTestContext| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if doc.read_with(cx, |v, _| !v.compose.sending && !v.plan.is_starting()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    click(cx, "plan-line-2");
+    cx.simulate_input("half a comm");
+    screen("4");
+    click(cx, "plan-start");
+    settled(cx);
+    doc.read_with(cx, |v, _| {
+        assert_eq!(v.compose.draft.buf.text, "half a comm");
+        assert_eq!(v.plan.picked_line(), Some("Keep the lock brief"), "the line is not lost with the Start");
+    });
+    screen("0");
+    doc.update(cx, |v, _| {
+        v.compose.draft = Default::default();
+        v.plan.picked = None;
+    });
+
+    // Clicking Start sends Start while keeping any unsent composer draft intact.
     cx.simulate_input("unsent draft");
     cx.run_until_parked();
     // Enter on a focused button presses it: the draft is not sent.

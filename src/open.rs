@@ -248,7 +248,10 @@ impl Home {
             let mut session = delivery::session(&head, None);
             session.koala_project = project;
             let mut pane = None;
-            let result = delivery::resume(&mut session, &head, &mut pane, words);
+            let result = delivery::resume(&mut session, &head, &mut pane, |s, _| {
+                s.say(&words);
+                delivery::finish(s)
+            });
             let _ = tx.send(Msg::Home(News::Resumed(key, pane, result)));
         });
         Ok(json!({"through": s.live.keys().next_back().copied().unwrap_or(0)}))

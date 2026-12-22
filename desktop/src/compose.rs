@@ -29,6 +29,8 @@ pub(crate) struct Compose {
     pub(crate) draft: Input,
     words: Input,
     open: Option<Open>,
+    /// The words are a comment on a line of the plan, never an answer of their own.
+    on_plan: bool,
     stage: Stage,
     revision: u64,
     pub(crate) sending: bool,
@@ -73,6 +75,7 @@ impl Compose {
             draft: Input::default(),
             words: Input::default(),
             open: None,
+            on_plan: false,
             stage: Stage::default(),
             revision: 0,
             sending: false,
@@ -131,7 +134,37 @@ impl Compose {
         self.replaced = false;
     }
 
+    /// Whether a word about the agent's plan can go now: nothing asked, or the plan's own approval.
+    pub(crate) fn takes_plan(&self, agent: &str) -> bool {
+        let approval = self.open.as_ref().map(|q| q.pane.parent.is_empty() && mallee::plan::approval(agent, &q.question.asks));
+        !self.replaced && !self.sending && self.awaiting_advance.is_none() && approval.unwrap_or(self.state != State::Waiting)
+    }
+
+    /// Words that could not go where they were written, before what the draft holds.
+    fn keep_words(&mut self, mut text: String) {
+        if text.trim().is_empty() {
+            return;
+        }
+        if !self.draft.buf.text.is_empty() {
+            text.push('\n');
+        }
+        self.draft.prepend(&text);
+        if self.asking() {
+            self.keyboard_ready = false;
+        }
+    }
+
+    /// At the plan's own approval, a line picked opens the words for a comment on it.
+    pub(crate) fn comment_on_plan(&mut self, on: bool) {
+        let agent = self.head.agent.clone();
+        if self.asking() && self.takes_plan(&agent) {
+            self.stage.writing = on;
+            self.on_plan = on;
+        }
+    }
+
     fn reset_stage(&mut self) {
+        self.on_plan = false;
         self.stage = self
             .open
             .as_ref()
@@ -224,7 +257,11 @@ impl ThreadView {
                 && c.awaiting_advance.is_none()
                 && (c.stage.pick.is_some() || !c.stage.ticks.is_empty() || c.stage.writing);
             c.revision += 1;
-            c.words = Input::default();
+            let words = std::mem::take(&mut c.words);
+            // A comment being written at the agent's own approval outlives it.
+            if c.on_plan && !c.sending && c.awaiting_advance.is_none() {
+                c.keep_words(words.buf.text.clone());
+            }
             c.open = live.open;
             c.reset_stage();
             c.awaiting_advance = None;
@@ -273,19 +310,21 @@ impl ThreadView {
         if c.draft.buf.text.trim().is_empty() && c.draft.buf.attached.is_empty() {
             return;
         }
-        let words = self.take_draft();
-        self.compose.queue.push(words);
+        let (words, comment) = self.take_draft();
+        self.compose.queue.push(comment.map_or(words, |(plan, reply)| plan.words(&reply)));
         self.update_tail(true, cx);
     }
 
-    /// The draft as its message, sent now or queued: what is attached, and the plan line it comments on, with it.
-    fn take_draft(&mut self) -> String {
+    /// The draft as its message, what is attached with it, and the comment it is while a plan line is picked.
+    fn take_draft(&mut self) -> (String, Option<(mallee::plan::Plan, mallee::plan::Reply)>) {
         let draft = std::mem::take(&mut self.compose.draft).buf;
-        let target = if draft.text.trim_start().starts_with('/') { None } else { self.plan.comment_target() };
+        let command = draft.text.trim_start().starts_with('/');
         let words = draft.sent();
-        let Some((file, line)) = target else { return words };
-        self.plan.picked = None;
-        mallee::session::plan_comment(&file, &line, &words)
+        let comment = if command { None } else { self.plan.comment(&words) };
+        if comment.is_some() {
+            self.plan.picked = None;
+        }
+        (words, comment)
     }
 
     pub(crate) fn unqueue(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -347,6 +386,7 @@ impl ThreadView {
             return;
         }
         c.stage.choose(&q.question.asks, n);
+        c.on_plan = false;
         c.keyboard_ready = true;
         c.notice = None;
         window.focus(&c.focus, cx);
@@ -379,7 +419,13 @@ impl ThreadView {
         if c.editable() && c.input().buf.text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
             return self.notice("Remove control characters before sending.".into(), cx);
         }
-        let action = if let Some(q) = &c.open {
+        let action = if c.asking() && c.on_plan && !c.words.buf.text.trim().is_empty() {
+            let Some((plan, reply)) = self.plan.comment(&c.words.buf.text).filter(|_| c.takes_plan(&c.head.agent)) else {
+                return self.notice("The plan changed. Pick its line again. Nothing was sent.".into(), cx);
+            };
+            self.plan.picked = None;
+            Action::Plan(Box::new(plan), reply)
+        } else if let Some(q) = &c.open {
             if !q.question.verified() {
                 return self.notice("Cannot verify this question. Answer it in Terminal.".into(), cx);
             }
@@ -393,7 +439,10 @@ impl ThreadView {
             if !c.editable() || (draft.text.trim().is_empty() && draft.attached.is_empty()) {
                 return;
             }
-            Action::Say(self.take_draft())
+            match self.take_draft() {
+                (_, Some((plan, reply))) => Action::Plan(Box::new(plan), reply),
+                (words, None) => Action::Say(words),
+            }
         };
         self.dispatch(action, None, cx);
     }
@@ -411,6 +460,22 @@ impl ThreadView {
         Some(outcome)
     }
 
+    /// A word about the agent's plan, sent through its own approval where that is what it asks.
+    /// The outcome arrives as `say`'s does; None while it can take none.
+    pub(crate) fn reply_plan(
+        &mut self,
+        plan: mallee::plan::Plan,
+        reply: mallee::plan::Reply,
+        cx: &mut Context<Self>,
+    ) -> Option<async_channel::Receiver<Result<(), String>>> {
+        if !self.compose.takes_plan(&plan.agent) {
+            return None;
+        }
+        let (tell, outcome) = async_channel::bounded(1);
+        self.dispatch(Action::Plan(Box::new(plan), reply), Some(tell), cx);
+        Some(outcome)
+    }
+
     /// `tell`, when given, hears how the delivery ended, and a failed message is its sender's to keep.
     fn dispatch(&mut self, action: Action, tell: Option<async_channel::Sender<Result<(), String>>>, cx: &mut Context<Self>) {
         if self.compose.replaced || self.compose.sending {
@@ -420,10 +485,25 @@ impl ThreadView {
         let mut pane = self.compose.pane.clone();
         let revision = self.compose.revision;
         let answering = matches!(action, Action::Answer(..));
+        // Words about the plan, through the agent's own approval.
+        let planning = matches!(action, Action::Plan(..));
+        let approving = planning && self.compose.asking();
         let stopping = matches!(action, Action::Stop);
         let mut sent = None;
-        if let Action::Say(text) = &action {
-            let words = gpui::SharedString::from(text.clone());
+        let mut commented = None;
+        let said = match &action {
+            Action::Say(text) => Some(text.clone()),
+            Action::Plan(plan, reply) => {
+                if let mallee::plan::Reply::Comment { line, words } = reply {
+                    commented = Some((line.clone(), words.clone()));
+                }
+                // An approval answered is no message in the thread.
+                (!self.compose.asking()).then(|| plan.words(reply))
+            }
+            _ => None,
+        };
+        if let Some(text) = said {
+            let words = gpui::SharedString::from(text);
             self.compose.pending.push(words.clone());
             sent = Some(words);
             if pane.is_none() {
@@ -440,7 +520,7 @@ impl ThreadView {
         cx.spawn(async move |this, cx| {
             let (pane, session, result) = task.await;
             if let Some(tell) = &tell {
-                tell.try_send(result.clone()).ok();
+                tell.try_send(result.clone().map(|_| ())).ok();
             }
             this.update(cx, |this, cx| {
                 let c = &mut this.compose;
@@ -453,18 +533,24 @@ impl ThreadView {
                     c.pane = pane;
                 }
                 match result {
-                    Ok(()) => {
+                    Ok(typed) => {
                         if !stopping {
                             c.hold = Hold::Until(cx.background_executor().now() + TURN_GRACE);
                         }
                         if let Some(words) = sent
-                            && this.file.as_os_str().is_empty()
+                            && (!typed || this.file.as_os_str().is_empty())
                             && let Some(i) = c.pending.iter().position(|text| text == &words)
                         {
                             c.pending.remove(i);
-                            c.sent = Some(words);
+                            // Answered at the agent's own approval, it is no message in the thread.
+                            c.sent = typed.then_some(words);
                         }
-                        if answering && c.revision == revision {
+                        if (answering || approving) && c.revision == revision {
+                            if approving {
+                                c.words = Input::default();
+                                c.stage.writing = false;
+                                c.on_plan = false;
+                            }
                             // Sending keys is not an acknowledgment. A new prompt cancels this timer.
                             c.awaiting_advance = Some(cx.spawn(async |this, cx| {
                                 cx.background_executor().timer(Duration::from_secs(4)).await;
@@ -482,6 +568,9 @@ impl ThreadView {
                         }
                     }
                     Err(_) if tell.is_some() => {
+                        if planning {
+                            c.hold = Hold::Turn;
+                        }
                         if let Some(sent) = sent
                             && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
                         {
@@ -489,33 +578,31 @@ impl ThreadView {
                         }
                     }
                     Err(why) => {
-                        if let Some(sent) = sent
-                            && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
-                        {
-                            let raw = c.pending.remove(i).to_string();
-                            let mut text = match mallee::session::plan_said(&raw) {
-                                Some(mallee::session::PlanSaid::Comment { line, words }) => {
-                                    this.plan.repick(&line);
-                                    // Another line is picked by now, or the plan went: the words name theirs.
-                                    let same = this.plan.picked_line() == Some(line.as_str());
-                                    if same { words.to_owned() } else { format!("On “{line}”: {words}") }
-                                }
-                                _ => {
-                                    // Not a comment: a line picked with nothing written yet must not make it one.
-                                    if c.draft.buf.text.is_empty() && c.draft.buf.attached.is_empty() {
-                                        this.plan.picked = None;
-                                    }
-                                    raw
-                                }
-                            };
-                            if !c.draft.buf.text.is_empty() {
-                                text.push('\n');
-                            }
-                            c.draft.prepend(&text);
+                        let raw = sent
+                            .and_then(|sent| c.pending.iter().rposition(|text| text == &sent))
+                            .map(|i| c.pending.remove(i).to_string());
+                        if raw.is_some() || approving {
                             c.hold = Hold::Turn;
-                            if c.asking() {
-                                c.keyboard_ready = false;
+                        }
+                        // One that was queued says its line in its words.
+                        let queued = raw.as_deref().and_then(mallee::plan::said).and_then(|said| match said {
+                            mallee::plan::Said::Comment { line, words } => Some((line, words.to_owned())),
+                            _ => None,
+                        });
+                        if let Some((line, words)) = commented.or(queued) {
+                            this.plan.repick(&line);
+                            // Refused by the question it was typed at: still in that field.
+                            if !(approving && c.asking() && c.words.buf.text == words) {
+                                // Another line is picked by now, or the plan went: the words name theirs.
+                                let same = this.plan.picked_line() == Some(line.as_str());
+                                c.keep_words(if same { words } else { format!("On “{line}”: {words}") });
                             }
+                        } else if let Some(raw) = raw {
+                            // Not a comment: a line picked with nothing written yet must not make it one.
+                            if c.draft.buf.text.is_empty() && c.draft.buf.attached.is_empty() {
+                                this.plan.picked = None;
+                            }
+                            c.keep_words(raw);
                         }
                         this.notice(why, cx);
                     }

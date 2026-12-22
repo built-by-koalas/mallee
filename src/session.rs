@@ -357,7 +357,7 @@ pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
         },
         window: pane.map(|p| types::WinRef { index: p.window }),
         model: c.model.clone(),
-        asked: c.asked.clone(),
+        asked: crate::plan::title(&c.asked).into(),
         said: c.said.clone(),
         active: types::rfc3339(c.active),
         worktree: c.cwd.rsplit('/').next().unwrap_or("").into(),
@@ -824,6 +824,7 @@ impl Session {
 
     /// No conversation's turns.
     pub fn clear_turns(&mut self) {
+        self.plan_read.take();
         self.live.clear();
         self.frozen.clear();
         self.unread = None;
@@ -854,11 +855,23 @@ impl Session {
         true
     }
 
-    /// The plan claude wrote for review (its plan plugin's file, which claude's own sidebar opens), while
-    /// it is not started: the file a tool last named, written however (Write, or a `cp` from a shell),
-    /// and "Start the plan" not said since it last changed. Its version is when it changed (ns).
-    pub fn plan(&self) -> Option<(u64, String)> {
-        plan_in(self.live.values().map(Box::as_ref))
+    /// The plan the agent gave for approval, while it is not started (see plan::find).
+    pub fn plan(&self) -> Option<crate::plan::Plan> {
+        self.plan_and_text().map(|(p, _)| p)
+    }
+
+    /// That plan with its markdown: a draw asks several times, so read at most four times a second, and after any news.
+    pub fn plan_and_text(&self) -> Option<PlanText> {
+        let mut read = self.plan_read.borrow_mut();
+        if read.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_millis(250)) {
+            *read = Some((Instant::now(), self.plan_now().map(|p| { let text = p.text(); (p, text) })));
+        }
+        read.as_ref().and_then(|(_, p)| p.clone())
+    }
+
+    fn plan_now(&self) -> Option<crate::plan::Plan> {
+        let file = self.conv.as_ref().map(|c| c.file.as_path()).unwrap_or(std::path::Path::new(""));
+        crate::plan::waiting(&self.agent, file, self.live.values().map(Box::as_ref))
     }
 
     /// Whether the transcript has more before what is read of it.
@@ -1126,6 +1139,9 @@ pub struct Starting {
     pub conv: Option<Conversation>,
 }
 
+/// A plan and its markdown as last read.
+type PlanText = (crate::plan::Plan, String);
+
 /// A mallee's session: the agent it follows, its conversation, what was said to it and what it is doing.
 pub struct Session {
     pub root: PathBuf,
@@ -1167,6 +1183,13 @@ pub struct Session {
     /// the tool calls long behind what is laid out, a long thread's bulk, compressed a chunk at a time,
     /// oldest first, until read up to (`fit`): every call up to the last one's n is in one (but those of
     /// a part read since from before)
+    /// the version of the plan Start was sent for, until it fails
+    plan_starting: Option<(u64, String)>,
+    /// the next message asks pi for a plan (it has no plan mode)
+    pub plan_next: bool,
+    /// the message on its way took plan_next: given back if it does not arrive
+    plan_asked: bool,
+    plan_read: std::cell::RefCell<Option<(Instant, Option<PlanText>)>>,
     frozen: Vec<Frozen>,
     /// a long transcript read from its end: where what is read of it begins, the number of its first turn
     /// (the next part before it is numbered beneath), and whether that part is being read
@@ -1386,6 +1409,60 @@ impl Session {
         }
         self.send(text);
     }
+    /// A reply about the plan waiting here (Start is sent once a version): through plan::deliver to an agent
+    /// that runs, else as words for the one it starts. False when there is nothing to reply to.
+    /// Why not, when nothing was sent.
+    pub fn reply_plan(&mut self, reply: crate::plan::Reply) -> Result<(), String> {
+        let plan = self.plan_now().ok_or("The plan changed. Nothing was sent.")?;
+        if self.plan_starting.as_ref() == Some(&plan.key()) { return Err("Start is sent".into()); }
+        // taken up again it can be in its Plan agent still, which refuses to build: switched only on a live screen
+        if self.pane().is_empty() && plan.agent == "opencode" && reply == crate::plan::Reply::Start {
+            return Err("opencode is not running: /resume, then Start. Nothing was sent.".into());
+        }
+        self.plan_asked = false;
+        let words = plan.words(&reply);
+        if reply == crate::plan::Reply::Start { self.plan_starting = Some(plan.key()); }
+        if self.pane().is_empty() || self.home() || self.starting.is_some() || self.hand_next.is_some() || self.withheld_context.is_some() {
+            self.say(&words);
+            return Ok(());
+        }
+        let (tx, target, agent) = (self.tx.clone(), self.target(), self.agent.clone());
+        let to = target.recipient.as_deref().cloned().unwrap_or_else(|| mux::Pane { id: target.pane.clone(), agent: agent.clone(), ..Default::default() });
+        let through = self.state.asks.clone();
+        let answered = through.is_some();
+        thread::spawn(move || {
+            let say = |words: &str| match &target.recipient {
+                _ if agent == "codex" && codex_locked(&mux::capture(&to.id)) => Err(CODEX_LOCKED.into()),
+                Some(p) => mux::say_to(p, words),
+                None => mux::say(&to.id, &agent, words),
+            };
+            let result = target.check_input().and_then(|_| crate::plan::deliver(&to, &plan, &reply, say));
+            if let Some(expected) = through {
+                let _ = tx.send(Msg::Answered(target.epoch, Box::new(expected), result.map(|_| None)));
+                return;
+            }
+            match result {
+                Err(e) => { let _ = tx.send(Msg::SendFailed(target.epoch, e)); }
+                Ok(()) => { let _ = tx.send(Msg::Delivered(target.epoch)); }
+            }
+        });
+        if !answered { self.record_send(&words, None, false); }
+        Ok(())
+    }
+
+    /// Words as an agent with no plan of its own is asked for one, while it is in its plan mode (opencode)
+    /// or the next message is to be a plan (pi); the words as they are otherwise.
+    pub fn planned(&mut self, text: String) -> String {
+        self.plan_asked = false;
+        if text.starts_with('/') { return text; }
+        let next = std::mem::take(&mut self.plan_next);
+        let wants = next || (self.agent == "opencode" && self.mode == "plan");
+        if !wants || self.plan().is_some() || self.state.asks.is_some() { return text; }
+        let asked = crate::plan::ask(&self.agent, &text);
+        self.plan_asked = next && asked.is_some();
+        asked.unwrap_or(text)
+    }
+
     /// Says `text` to the agent: a number while it asks answers that, words where it takes your own
     /// go there, anything else is typed in as what you say.
     pub fn send(&mut self, text: &str) {
@@ -1659,6 +1736,10 @@ impl Session {
             before: Vec::new(),
             before_revision: 0,
             live: BTreeMap::new(),
+            plan_starting: None,
+            plan_next: false,
+            plan_asked: false,
+            plan_read: Default::default(),
             frozen: Vec::new(),
             unread: None,
             reading_earlier: false,
@@ -1700,6 +1781,9 @@ impl Session {
 
     // The JSON stream needs the turns changed in a batch, including edits to older tool calls.
     pub(crate) fn take_with_changes(&mut self, msg: Msg, mut changed: impl FnMut(u64, Option<Turn>)) -> Option<Msg> {
+        self.plan_read.take();
+        // from the agent as it was before a switch, too: Start can be pressed again
+        if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
         let epoch = self.target().epoch;
         // a look at the agent's screen, its pane or its tabs that says what is known already lays nothing out
         // again: three times a second they laid a long thread out whole. (settle says when being at work changes.)
@@ -1713,6 +1797,7 @@ impl Session {
         if !same { self.dirty = true; }
         match msg {
             Msg::Turns(e, turns) if e == epoch => {
+                if turns.iter().any(|t| t.kind == "asked") { self.plan_asked = false; }
                 if self.frozen.last().is_some_and(|f| turns.iter().any(|t| t.n <= f.last)) {
                     self.thaw();
                 }
@@ -1809,6 +1894,7 @@ impl Session {
                 }
             }
             Msg::SendFailed(at, e) if at == epoch => {
+                self.plan_not_sent();
                 self.pending = None;
                 self.sent = None;
                 self.awaiting = false;
@@ -1828,6 +1914,7 @@ impl Session {
                 self.dirty = true;
             }
             Msg::Ended(e, last) if e == epoch => {
+                self.plan_not_sent();
                 if self.sessions { self.phone_lease = None; }
                 {
                     self.unfollow();
@@ -1876,10 +1963,9 @@ impl Session {
             }
             Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Ended(..) | Msg::Join(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
-            Msg::Answered(e, expected, result) if e == epoch && self.state.asks.as_ref().is_some_and(|q| asks::same(q, &expected)) => match result {
-                Err(why) => self.note = why,
-                Ok(choice) => self.record_send("", choice, true),
-            },
+            // said even when the question has gone since: nothing else tells that a plan's Start did not go
+            Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
+            Msg::Answered(e, expected, Ok(choice)) if e == epoch && self.state.asks.as_ref().is_some_and(|q| asks::same(q, &expected)) => self.record_send("", choice, true),
             Msg::Pane(e, state, title) if e == epoch => {
                 if self.stopped.is_some() && !self.state.interrupted && state == "busy" && self.hook != "busy" {
                     self.stopped = None;
@@ -2151,9 +2237,21 @@ impl Session {
         self.stopped.is_some() && self.home() && (self.conv.is_some() || self.target().terminal.is_some())
     }
 
+    /// Another thread comes next: asking for a plan was this one's.
+    pub fn plan_left(&mut self) {
+        (self.plan_next, self.plan_asked) = (false, false);
+    }
+
+    /// What was on its way did not arrive: a Start can be pressed again, and a message that was to ask for a plan still is.
+    fn plan_not_sent(&mut self) {
+        self.plan_starting = None;
+        self.plan_next |= std::mem::take(&mut self.plan_asked);
+    }
+
     /// During startup no terminal key can retract the words held for first delivery.
     pub fn withdraw_prompt(&mut self) -> bool {
         let Some(words) = self.starting.as_mut().and_then(|st| st.words.take()).or_else(|| self.first.take()) else { return false; };
+        self.plan_not_sent();
         if !self.handed.is_empty() && words.starts_with(&self.handed) {
             self.withheld_context = self.handed.split_once(handoff::SAID).map(|(context, _)| context.to_string());
             self.handed.clear();
@@ -2314,6 +2412,7 @@ impl Session {
 
     fn retarget_with(&mut self, pane: String, terminal: Option<crate::terminal_link::Shell>) {
         log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
+        self.plan_read.take();
         if self.preview && self.koala_project.is_some() && self.pane() != pane {
             mux::release(&self.pane());
         } else if self.pane() != pane {
@@ -2450,6 +2549,16 @@ impl Session {
 
     /// The agent put into a mode: shift+tab on its own screen until it says that mode.
     pub fn take_mode(&mut self, mode: &str) {
+        if self.agent == "pi" && mode == "plan" {
+            self.plan_next = !self.plan_next;
+            self.note = if self.plan_next { "pi has no plan mode: your next message asks it for a plan to approve".into() } else { "your next message goes as it is".into() };
+            return;
+        }
+        // codex's own command: its modes are not read off its screen
+        if self.agent == "codex" && mode == "plan" {
+            if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
+            return self.send("/plan");
+        }
         let target = self.target();
         let (pane, agent, mode) = (self.pane(), self.agent.clone(), mode.to_string());
         self.note = format!("{agent} goes into {mode}…");
@@ -2459,17 +2568,24 @@ impl Session {
                 Ok(lock) => lock,
                 Err(e) => return drop(tx.send(Msg::Failed(e))),
             };
+            let was = live::mode(&agent, &mux::capture(&pane));
+            let mut now = was.clone();
             for _ in 0..=live::modes(&agent).len() {
-                if live::mode(&agent, &mux::capture(&pane)).as_deref() == Some(mode.as_str()) {
+                if now.as_deref() == Some(mode.as_str()) {
                     let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
                     let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
                     return;
                 }
                 if target.check_input().is_err() { return; }
-                let _ = mux::keys(&pane, &["BTab"]);
-                thread::sleep(Duration::from_millis(400));
+                now = mux::next_mode(&pane, &agent).unwrap_or(None);
+                // once round without it: left in the mode it was in
+                if now == was { break; }
             }
-            let _ = tx.send(Msg::Failed(format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")));
+            let _ = tx.send(Msg::Failed(if agent == "claude" && mode == "plan" {
+                "claude's plan mode cannot be set from here: ask it for a plan in words".into()
+            } else {
+                format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")
+            }));
         });
     }
 
@@ -2684,6 +2800,7 @@ impl Session {
                 self.why_no_reply();
             }
             if !self.phone() && let Some(next) = next_queued(&mut self.queue, self.busy, self.state.asks.is_some()) {
+                let next = self.planned(next);
                 self.send(&next);
             }
         }
@@ -2734,6 +2851,7 @@ impl Session {
                 self.hand_started = None;
                 self.handed.clear();
                 self.withheld_context = None;
+                self.plan_not_sent();
                 return self.note = e;
             }
         };
@@ -2919,77 +3037,6 @@ pub fn model_name(m: &str) -> String {
     format!("{} {}", parts.join("-"), version.join("."))
 }
 
-/// The plan claude wrote for review (its plan plugin's file, which claude's own sidebar opens), while
-/// it is not started: the file a tool last named, written however (Write, or a `cp` from a shell),
-/// and "Start the plan" not said since it last changed. Its version is when it changed (ns).
-pub fn plan_in<'a, I>(turns: I) -> Option<(u64, String)>
-where
-    I: DoubleEndedIterator<Item = &'a Turn> + Clone,
-{
-    let file = turns.clone().rev().find_map(plan_named)?;
-    let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
-    // ponytail: a turn's time is in seconds; a new version in Start's own second stays hidden
-    let started = turns.into_iter().any(|t| t.kind == "asked" && t.text.trim_start().starts_with("Start the plan")
-        && types::seconds(&t.at).is_some_and(|at| at >= (changed / 1_000_000_000) as i64));
-    (!started).then_some((changed, file))
-}
-
-/// The plan file a tool turn names: written, edited or read, or in a command (claude may `cp` it there).
-fn plan_named(t: &Turn) -> Option<String> {
-    const NAME: &str = "/plan-for-review.md";
-    if t.kind != "tool" { return None; }
-    if t.file.ends_with(NAME) { return Some(t.file.clone()); }
-    // ponytail: the last word of the command that ends in the name (cp's target); a path with spaces is missed
-    t.note.split(|c: char| c.is_whitespace() || "'\"<>;&|()".contains(c)).rfind(|w| w.ends_with(NAME) && w.starts_with('/')).map(str::to_string)
-}
-
-/// Start, as claude's own plan box sends it: its words, and the note its plan plugin puts beside
-/// them, which mallee, typing into claude, can only send with them.
-pub fn plan_start(file: &str) -> String {
-    format!("Start the plan\n\nThe plan is in {file}. Read it again first, since the user may have edited it.")
-}
-
-/// The line of the plan's markdown a row of it as drawn is part of (a long line is drawn on several),
-/// its marks before it dropped, as claude's box quotes it; empty for a blank row.
-pub fn plan_quote(plan: &str, row: &str) -> String {
-    let bare = |t: &str| t.chars().filter(|c| !"`*_•◦▪".contains(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-    let row = bare(row);
-    if row.is_empty() { return row; }
-    // ponytail: the first line holding the row; a short row said on two lines finds the first
-    let unmarked = |l: &str| l.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']).to_string();
-    plan.lines().map(unmarked).find(|l| bare(l) == row).or_else(|| plan.lines().map(unmarked).find(|l| bare(l).contains(&row)))
-        .unwrap_or(row)
-}
-
-/// A comment on a line of the plan, as claude's own plan box sends it (see plan_start).
-pub fn plan_comment(file: &str, line: &str, words: &str) -> String {
-    let line = serde_json::to_string(line).unwrap_or_default();
-    format!("On the plan: {words}\n\nA message that begins \"On the plan: \" comments on this line of {file}, quoted as data: {line}\nEdit that file only where the comment calls for it, and reply in one short sentence. Don't start the plan unless they say to.")
-}
-
-/// What a person's message to claude's plan plugin actually said, without the instructions appended
-/// by `plan_start` or `plan_comment`; `None` for any other message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PlanSaid<'a> {
-    Start,
-    Comment { line: String, words: &'a str },
-}
-
-pub fn plan_said(text: &str) -> Option<PlanSaid<'_>> {
-    let trimmed = text.trim();
-    if let Some(rest) = trimmed.strip_prefix("Start the plan\n\nThe plan is in ")
-        && rest.ends_with(". Read it again first, since the user may have edited it.")
-    {
-        return Some(PlanSaid::Start);
-    }
-    let rest = trimmed.strip_prefix("On the plan: ")?;
-    let (words, tail) = rest.split_once("\n\nA message that begins \"On the plan: \" comments on this line of ")?;
-    let tail = tail.strip_suffix("\nEdit that file only where the comment calls for it, and reply in one short sentence. Don't start the plan unless they say to.")?;
-    let (_, quoted) = tail.rsplit_once(", quoted as data: ")?;
-    let line = serde_json::from_str::<String>(quoted).ok()?;
-    Some(PlanSaid::Comment { line, words })
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3033,71 +3080,6 @@ mod tests {
         assert_eq!(s.named, "");
         s.take(Msg::Named(e, "Mallee issue #11".into()));
         assert_eq!(s.named, "Mallee issue #11");
-    }
-
-    #[test]
-    fn claudes_plan_for_review_shows_once_written_however_until_it_is_started() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
-        let e = s.target().epoch;
-        let dir = std::env::temp_dir().join(format!("mallee-plan-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("plan-for-review.md").to_string_lossy().into_owned();
-        let write = |secs: u64| {
-            std::fs::write(&file, "# Plan").unwrap();
-            std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
-        };
-        let tool = |n: u64, name: &str, file: &str, note: &str| Turn { n, kind: "tool".into(), name: name.into(), file: file.into(), note: note.into(), ..Default::default() };
-        let asked = |n: u64, text: &str, at: &str| Turn { n, kind: "asked".into(), text: text.into(), at: at.into(), ..Default::default() };
-        s.take(Msg::Turns(e, vec![tool(1, "Write", "/tmp/a/notes.md", "")]));
-        assert_eq!(s.plan(), None, "a file of another name is no plan");
-        // copied there by a command, as claude did when it wrote it elsewhere first
-        write(1_700_000_000);
-        s.take(Msg::Turns(e, vec![tool(2, "Bash", "", &format!("cp /t/plan-for-review.md {file} && echo ok"))]));
-        assert_eq!(s.plan(), Some((1_700_000_000_000_000_000, file.clone())));
-        s.take(Msg::Turns(e, vec![asked(3, &plan_start(&file), "2023-11-14T22:13:25Z")]));
-        assert_eq!(s.plan(), None, "started after it changed");
-        s.take(Msg::Turns(e, vec![tool(4, "Bash", "", &format!("cat {file}")), tool(5, "Read", &file, "")]));
-        assert_eq!(s.plan(), None, "read again once started, not shown again");
-        write(1_700_000_100);
-        assert_eq!(s.plan(), Some((1_700_000_100_000_000_000, file.clone())), "a newer version, however written");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_row_of_the_plan_as_drawn_quotes_its_whole_line() {
-        let plan = "# Plan\n\n- Deploy it tomorrow\n- Deploy\n\n## Current state\n\n- No type hints, to match `add`'s style (say if you\n  want both)\n3. Keep __main__ short\n";
-        assert_eq!(plan_quote(plan, "Current state"), "Current state");
-        assert_eq!(plan_quote(plan, "  • No type hints, to match add's style"), "No type hints, to match `add`'s style (say if you");
-        assert_eq!(plan_quote(plan, "    (say if you"), "No type hints, to match `add`'s style (say if you", "a row it wrapped onto");
-        assert_eq!(plan_quote(plan, "3. Keep main short"), "3. Keep __main__ short");
-        assert_eq!(plan_quote(plan, "   "), "");
-        assert_eq!(plan_quote(plan, "• Deploy"), "Deploy", "the line it is, before one it is part of");
-    }
-
-    #[test]
-    fn a_comment_on_the_plan_says_its_line_and_file_as_claudes_box_does() {
-        let said = plan_comment("/p/plan-for-review.md", "Keep \"it\" short", "why?");
-        assert!(said.starts_with("On the plan: why?\n\n"));
-        assert!(said.contains(r#"this line of /p/plan-for-review.md, quoted as data: "Keep \"it\" short""#), "{said}");
-        assert_eq!(plan_said(&said), Some(PlanSaid::Comment { line: "Keep \"it\" short".into(), words: "why?" }));
-        assert_eq!(plan_said(&plan_start("/p/plan-for-review.md")), Some(PlanSaid::Start));
-        assert_eq!(plan_said("Start the plan"), None);
-        assert_eq!(plan_said("On the plan: just talking"), None);
-    }
-
-    #[test]
-    fn plan_in_finds_an_unstarted_plan_directly_from_turns() {
-        let dir = std::env::temp_dir().join(format!("mallee-plan-in-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("plan-for-review.md").to_string_lossy().into_owned();
-        std::fs::write(&file, "# Plan\n").unwrap();
-        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)).unwrap();
-        let write = Turn { n: 1, kind: "tool".into(), name: "Write".into(), file: file.clone(), ..Default::default() };
-        let start = Turn { n: 2, kind: "asked".into(), text: plan_start(&file), at: "2023-11-14T22:13:25Z".into(), ..Default::default() };
-        assert_eq!(plan_in([&write].into_iter()), Some((1_700_000_000_000_000_000, file.clone())));
-        assert_eq!(plan_in([&write, &start].into_iter()), None);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -3273,6 +3255,50 @@ mod tests {
         s.stopping = Some(Instant::now() - STOP_TIMEOUT);
         s.settle();
         assert!(s.working() && s.stopping.is_none() && s.note.contains("not confirmed"));
+    }
+
+    #[test]
+    fn a_plans_start_is_sent_once_and_again_only_when_it_was_not_delivered() {
+        use crate::plan::Reply;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: "codex".into(), ..Default::default() }));
+        let mut s = Session::new("/x".into(), "codex".into(), target, tx, rx);
+        let plan = |n: u64| Box::new(Turn { n, kind: "said".into(), plan: Some("# Plan".into()), ..Default::default() });
+        assert!(s.reply_plan(Reply::Start).is_err(), "no plan, nothing to start");
+        s.live.insert(1, plan(1));
+        assert!(s.reply_plan(Reply::Start).is_ok());
+        assert!(s.reply_plan(Reply::Start).is_err(), "already on its way");
+        s.take(Msg::SendFailed(0, "offline".into()));
+        assert!(s.reply_plan(Reply::Start).is_ok(), "it was not sent");
+        // through its own approval, which closed before the answer came back
+        s.take(Msg::Answered(0, Box::default(), Err("it moved".into())));
+        assert_eq!(s.note, "it moved");
+        assert!(s.reply_plan(Reply::Start).is_ok(), "not stuck on Start is sent");
+        s.live.insert(2, plan(2));
+        assert!(s.reply_plan(Reply::Start).is_ok(), "another version");
+    }
+
+    #[test]
+    fn a_message_that_was_to_ask_for_a_plan_still_does_when_sent_again() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "pi".into(), Arc::default(), tx, rx);
+        s.plan_next = true;
+        assert_eq!(s.planned("/compact".into()), "/compact");
+        assert!(s.plan_next, "a command is not that message");
+        s.planned("add mul".into());
+        assert!(!s.plan_next);
+        s.take(Msg::SendFailed(0, "offline".into()));
+        assert!(s.plan_next);
+        s.planned("add mul".into());
+        s.planned("and more".into());
+        s.take(Msg::SendFailed(0, "offline".into()));
+        assert!(!s.plan_next, "that one was an ordinary message");
+        s.plan_next = true;
+        s.planned("add div".into());
+        s.live.insert(1, Box::new(Turn { n: 1, kind: "said".into(), plan: Some("# Plan".into()), ..Default::default() }));
+        let _ = s.reply_plan(crate::plan::Reply::Start);
+        s.take(Msg::SendFailed(0, "offline".into()));
+        assert!(!s.plan_next, "the Start failed, not that message");
     }
 
     #[test]

@@ -3,6 +3,7 @@ use mallee::{
     asks::Reply,
     delivery::{finish, resume, session},
     mux::{self, Pane},
+    plan::{self, Plan},
     session::Session,
     sub::{self, Question, State},
     types::ConversationHead,
@@ -58,20 +59,65 @@ pub(crate) fn observe(pane: &Pane) -> Live {
 
 pub(super) enum Action {
     Say(String),
+    /// A word about the agent's plan.
+    Plan(Box<Plan>, plan::Reply),
     Answer(Box<Open>, Reply, Vec<bool>),
     Stop,
 }
 
+/// The conversation taken up again, and told `action`.
+fn take_up(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action) -> Result<bool, String> {
+    if let Action::Plan(plan, _) = &action
+        && !plan.current()
+    {
+        return Err("The plan changed. Look at it again first. Nothing was sent.".into());
+    }
+    resume(s, head, pane, |s, p| match action {
+        Action::Say(words) => {
+            s.say(&words);
+            finish(s).map(|()| true)
+        }
+        // As to a running one: taken up again, opencode can still be in its Plan agent.
+        Action::Plan(plan, reply) => plan_reply(p, &plan, &reply, |words| {
+            s.say(words);
+            finish(s)
+        }),
+        _ => Err("The agent is offline. Nothing was sent.".into()),
+    })
+}
+
+fn say(p: &Pane, saved: &mut Option<Box<Session>>, create: impl FnOnce() -> Box<Session>, words: &str) -> Result<(), String> {
+    if !p.parent.is_empty() || !p.stream.is_empty() {
+        return sub::tell(p, words);
+    }
+    let s = saved.get_or_insert_with(create);
+    s.say(words);
+    finish(s)
+}
+
+/// A word about the plan, sent: whether as a message (true), or by answering the agent's own approval.
+fn plan_reply(p: &Pane, plan: &plan::Plan, reply: &plan::Reply, say: impl FnOnce(&str) -> Result<(), String>) -> Result<bool, String> {
+    let mut typed = false;
+    plan::deliver(p, plan, reply, |words| {
+        typed = true;
+        say(words)
+    })?;
+    Ok(typed)
+}
+
+/// Whether what was sent is a message of its own, one the thread will show.
 pub(super) fn deliver(
     head: &ConversationHead,
     pane: &mut Option<Arc<Pane>>,
     saved: &mut Option<Box<Session>>,
     action: Action,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let Some(bound) = pane.as_ref() else {
-        let Action::Say(words) = action else { return Err("The agent is offline. Nothing was sent.".into()) };
+        if !matches!(action, Action::Say(_) | Action::Plan(..)) {
+            return Err("The agent is offline. Nothing was sent.".into());
+        }
         let mut s = session(head, None);
-        let result = resume(&mut s, head, pane, words);
+        let result = take_up(&mut s, head, pane, action);
         if pane.is_some() {
             *saved = Some(s);
         }
@@ -88,20 +134,16 @@ pub(super) fn deliver(
                 return Err("The sub no longer belongs to this thread.".into());
             }
             if !owner.parent.is_empty() || q.request.is_some() {
-                return sub::answer_to(owner, &q.asks, q.request.as_deref(), reply).map(|_| ());
+                return sub::answer_to(owner, &q.asks, q.request.as_deref(), reply).map(|_| false);
             }
-            saved.get_or_insert_with(create).reply(&q.asks, &reply, None)
+            saved.get_or_insert_with(create).reply(&q.asks, &reply, None).map(|()| false)
         }
+        Action::Plan(plan, reply) => plan_reply(p, &plan, &reply, |words| say(p, saved, create, words)),
         Action::Say(words) => {
             if sub::observe(p).0 == State::Waiting {
                 return Err("The agent is waiting for an answer. Your message was not sent.".into());
             }
-            if !p.parent.is_empty() || !p.stream.is_empty() {
-                return sub::tell(p, &words);
-            }
-            let s = saved.get_or_insert_with(create);
-            s.say(&words);
-            finish(s)
+            say(p, saved, create, &words).map(|()| true)
         }
         Action::Stop => {
             let state = sub::observe(p).0;
@@ -111,13 +153,13 @@ pub(super) fn deliver(
             let s = saved.get_or_insert_with(create);
             s.observe_turn(state);
             if s.stopping.is_some() {
-                return Ok(());
+                return Ok(false);
             }
             s.interrupt();
             if !s.note.is_empty() {
                 return Err(s.note.clone());
             }
-            finish(s)
+            finish(s).map(|()| false)
         }
     }
 }

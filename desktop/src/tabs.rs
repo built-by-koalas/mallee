@@ -190,6 +190,13 @@ impl Shell {
     pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.in_notes = false;
         if let Some(key) = self.selected.clone() {
+            // Asked for again, a page in a window of its own comes forward. Only showing its tab leaves it where it is.
+            #[cfg(not(target_os = "macos"))]
+            if let Tab::Preview(port) = tab
+                && let Some(view) = self.tabs.get(&key).and_then(|t| t.previews.get(&port)).cloned()
+            {
+                view.update(cx, |v, cx| v.show_window(cx));
+            }
             self.tabs.entry(key).or_default().open(tab);
             self.tab_changed(cx);
         }
