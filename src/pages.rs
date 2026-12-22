@@ -236,7 +236,7 @@ impl App {
         }
         if !self.leave_page() { return; }
         if let Some(i) = self.session.tabs.iter().position(|t| !pane.is_empty() && t.pane == pane) { return self.to_tab(i); }
-        if conversation.is_empty() { return self.show_terminal(pane); }
+        if conversation.is_empty() { return self.screen_of(pane); }
         if self.session.heads.iter().any(|h| h.id == conversation) { return self.take_up(conversation, false); }
         self.open_checkout(folder.into(), Some(conversation.into()));
     }

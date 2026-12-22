@@ -861,6 +861,41 @@ fn a_question_one_row_too_long_is_shown_whole() {
 }
 
 #[test]
+fn a_held_enter_never_gets_into_an_agents_terminal_that_may_ask() {
+    alone("a_held_enter_never_gets_into_an_agents_terminal_that_may_ask", || {
+        // the palette and /own; agent commands and /native; a pane beside; the Inbox, its page and the sidebar, here and elsewhere
+        let ways: [(&str, fn(&mut App)); 5] = [
+            ("own", |a| a.own_screen()),
+            ("commands", |a| a.native_menu("/".into())),
+            ("split", |a| { let n = a.ribbon_agents().len() + 1; a.split(true, n); }),
+            ("another agent", |a| a.screen_of("%77")),
+            ("another machine", |a| a.go_pane("box", "%78")),
+        ];
+        for (name, opens) in ways {
+            for key in [KeyCode::Enter, KeyCode::Char('2')] {
+                let (mut app, _tx) = app();
+                assert!(!app.session.home(), "nothing is started here");
+                app.session.state.asks = Some(runs("npm test"));
+                app.entered = false;
+                app.help = Some(Default::default());
+                app.key(key.into());
+                app.help = None;
+                opens(&mut app);
+                opens(&mut app);
+                assert!(app.foreground.is_none() && app.offered.is_some() && app.session.note.contains("opens this agent's terminal"), "{name} {key:?}: {}", app.session.note);
+            }
+        }
+        // ⌃\ opens the one offered, on its machine
+        let (mut app, _tx) = app();
+        app.entered = true;
+        app.go_pane("box", "%78");
+        app.key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL));
+        let opened = app.foreground.take().map(|c| format!("{c:?}")).unwrap_or_default();
+        assert!(opened.contains("box") && opened.contains("%78"), "{opened} {}", app.session.note);
+    });
+}
+
+#[test]
 fn a_question_only_the_terminal_answers_says_so_at_once() {
     alone("a_question_only_the_terminal_answers_says_so_at_once", || {
         let (mut app, _tx) = app();

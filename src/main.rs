@@ -821,6 +821,10 @@ struct App {
     asking: Option<Asking>,
     /// the terminal ⌃\ opens while the note that offers it stands: its pane, and the note
     offered: Option<(String, String)>,
+    /// the machine it is on, if not this one
+    offered_at: Option<String>,
+    /// the key in hand is an Enter, or a number that answers: held, it goes on into whatever terminal it opens
+    entered: bool,
     /// the thread in hand and its tabs, as last written (in_hand.rs)
     kept_in_hand: Option<in_hand::Thread>,
     /// when opencode's window last didn't say the thread in hand
@@ -1075,6 +1079,8 @@ impl App {
             pinned: mallee::kept::ids("pinned"),
             asking: None,
             offered: None,
+            offered_at: None,
+            entered: false,
             kept_in_hand: None,
             unsaid: None,
             archived: mallee::kept::ids("archived"),
@@ -1855,7 +1861,7 @@ impl App {
                             self.leave_inbox();
                         }
                         // Trust and sign-in prompts can precede the first transcript.
-                        Some(d) if !d.pane.is_empty() && mux::under() == mallee_mux::Mux::Tmux => self.show_terminal(&d.pane.clone()),
+                        Some(d) if !d.pane.is_empty() && mux::under() == mallee_mux::Mux::Tmux => self.screen_of(&d.pane.clone()),
                         _ => self.session.note = "Waiting for this agent's terminal · r to refresh".into(),
                     }
                 }
@@ -2255,8 +2261,22 @@ impl App {
         // (one that says it has it is joined by its thread, not by its terminal)
         if let Some(p) = panes.iter().find(|p| p.conversation().is_empty()) {
             self.session.note = format!("⌃\\ opens the terminal of the {} that runs here · {}", c.agent, self.session.note);
-            self.offered = Some((p.id.clone(), self.session.note.clone()));
+            (self.offered, self.offered_at) = (Some((p.id.clone(), self.session.note.clone())), None);
         }
+        self.session.dirty = true;
+        true
+    }
+
+    /// Whether an agent's live terminal is not opened by the key in hand: an Enter held a moment too long, or pressed twice, would
+    /// be a yes to whatever it asks there, a folder to trust as well. It is offered, for ⌃\ to open. Of another agent than the
+    /// thread's own it isn't known here whether it asks just now.
+    fn kept_out(&mut self, pane: &str, at: Option<&str>) -> bool {
+        let own = at.is_none() && pane == self.session.pane();
+        if !self.entered || own && self.session.state.asks.is_none() && !self.session.state.sign_in { return false; }
+        let note = self.keys.hint("ctrl-\\", "opens this agent's terminal, where Enter could answer for you");
+        if own { self.question.error = Some(note.clone()); }
+        (self.offered, self.offered_at) = (Some((pane.into(), note.clone())), at.map(Into::into));
+        self.session.note = note;
         self.session.dirty = true;
         true
     }
@@ -3254,7 +3274,7 @@ impl App {
         if let Some(no) = self.there() {
             return match no.filter(|_| self.question.pick == Some(1)) {
                 Some(n) => self.reply(asks::Reply::Choices(vec![n])),
-                None => self.own_screen(),
+                None => self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered")),
             };
         }
         // words of yours stand under it in the message box: "no, keep it" is no yes to the agent's own mark
@@ -4298,7 +4318,10 @@ impl App {
     }
 
     fn own_screen(&mut self) {
-        let agent = self.takes_offer().unwrap_or_else(|| self.session.pane());
+        let at = self.offered_at.take();
+        let offer = self.takes_offer();
+        if let (Some(at), Some(pane)) = (at, &offer) { return self.go_pane(&at, pane); }
+        let agent = offer.unwrap_or_else(|| self.session.pane());
         if agent.is_empty() {
             return self.session.note = "no agent runs yet".into();
         }
@@ -4307,6 +4330,7 @@ impl App {
 
     /// An agent's own terminal in mallee's place, by its pane.
     fn screen_of(&mut self, agent: &str) {
+        if self.kept_out(agent, None) { return; }
         if mux::through_hc() {
             // Herdr shows the agent's terminal in mallee's pane; its Terminal | mallee switch (or ⌘\\) brings mallee back
             let shown = Command::new("herdr-app").args(["do", "terminal.show", "--terminal", agent]).stdin(std::process::Stdio::null()).output();
@@ -4704,8 +4728,9 @@ impl App {
         let rows = |lines: std::ops::Range<usize>| lines.map(|i| self.height(i, self.reading) as usize).sum::<usize>();
         // (the row under it, for a new layout keeps the page by its last line's words: the card's own change as it gets the keys,
         // and another card's foot has the ones it had)
-        let after = self.inline_rows + rows((card.end + 1).min(self.shown.len())..self.shown.len());
-        if after + rows(card) <= self.body_rows as usize { 0 } else { after }
+        let end = self.shown.len();
+        let under = self.inline_rows + rows(card.end..end);
+        if under + rows(card.clone()) <= self.body_rows as usize { 0 } else { self.inline_rows + rows((card.end + 1).min(end)..end) }
     }
 
     /// The keys to a sub's card, for this question, by Tab or a click. Vim's keys would take what the card says it takes, and Enter
@@ -5285,6 +5310,7 @@ impl App {
                 if let Err(e) = mux::folder(&root) { return self.session.note = e; }
                 vec![]
             }
+            Some(1) if self.kept_out(&self.session.pane(), None) => return,
             Some(1) => {
                 let cmd = match tmux::agent_screen(&self.session.pane(), true) {
                     Ok(cmd) => cmd,
@@ -5380,6 +5406,7 @@ impl App {
 
     /// This terminal on an agent's pane on another machine (`mallee go`), mallee back after.
     fn go_pane(&mut self, target: &str, pane: &str) {
+        if self.kept_out(pane, Some(target)) { return; }
         let mut cmd = Command::new(mallee::executable().unwrap_or_else(|_| "mallee".into()));
         cmd.current_dir(self.checkout()).args(["go", target, "--pane", pane]);
         self.foreground = Some(cmd);
@@ -6092,7 +6119,7 @@ impl App {
 
     fn mouse(&mut self, m: MouseEvent) {
         let card = self.sub_card.clone();
-        if matches!(m.kind, MouseEventKind::Down(_)) { (self.home_pick, self.sub_card) = (None, None); }
+        if matches!(m.kind, MouseEventKind::Down(_)) { (self.home_pick, self.sub_card, self.entered) = (None, None, false); }
         if let Some(help) = &mut self.help {
             match m.kind {
                 MouseEventKind::ScrollUp => help.offset = help.offset.saturating_sub(3),
@@ -6444,7 +6471,7 @@ impl App {
             }
             Some(Hit::Answer(n)) if self.there().is_some() => {
                 self.question.pick = Some(usize::from(n == 2));
-                self.submit_question();
+                if n == 2 { self.submit_question(); } else { self.own_screen(); }
             }
             Some(Hit::Answer(n)) => self.answer(n),
             Some(Hit::Submit) => self.submit_question(),
@@ -6531,6 +6558,8 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) {
+        self.entered = !key.modifiers.contains(KeyModifiers::CONTROL)
+            && (matches!(key.code, KeyCode::Enter | KeyCode::Char('0'..='9')) || self.keys.questions.action(key.code) == Some(KeyCode::Enter));
         if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc) || !key.modifiers.is_empty() {
             self.home_pick = None;
         }

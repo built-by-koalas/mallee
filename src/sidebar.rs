@@ -1455,7 +1455,7 @@ impl App {
             }
             Item::Agent(pane) => {
                 if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i); }
-                else { self.show_terminal(&pane); }
+                else { self.screen_of(&pane); }
             }
             Item::Run(id) => if !self.open_page(&Kind::Run(id)) { self.session.note = "That run can't be shown".into(); },
             Item::Remote { target, pane } => self.go_pane(&target, &pane),
