@@ -37,6 +37,19 @@ Move as you would in vim:
 
 Drag the line between the conversation and the review, or between files and diff, to resize them.
 
+### The files
+
+Changed files stand in their folders, each with its added and removed lines. Folders that hold only one folder are joined in one row. The right sidebar's **Changes** shows the same tree, once for what is not committed and once for what is.
+
+| Key | Does |
+| --- | --- |
+| **t** | Hide the files, or show them. Below 88 columns they lie over the diff |
+| **←** **→** | Fold, unfold a folder |
+| **z** | Fold or unfold all |
+| **/** | Filter by name |
+
+**←** **→**, **z** and **/** work while the files have the keys; **Tab** goes there.
+
 ## Comment and send it back
 
 Select a line and press **c** to comment. **Esc** puts it aside, and **c** goes on with it. A reply put aside waits on its finding the same way. Then type `/fix` in the conversation to send what the review found to the agent.
