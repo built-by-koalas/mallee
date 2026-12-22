@@ -810,6 +810,10 @@ fn a_queue_that_cannot_be_read_is_said_and_stays() {
             let mut app = open("c1", PANE);
             app.put_words_back();
             assert!(app.session.note.starts_with("What waited here can't be read") && app.session.note.contains("Delivery unconfirmed"), "{whole}: {}", app.session.note);
+            if !whole { continue; }
+            hears(&mut app, "one");
+            app.put_words_back();
+            assert!(app.session.note.starts_with("What waited here can't be read") && !app.session.note.contains("Delivery"), "{}", app.session.note);
         }
     });
 }

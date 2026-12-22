@@ -3807,8 +3807,11 @@ impl App {
         if unnamed && self.session.agent != "opencode" { return; }
         if self.kept_for.as_ref() == Some(&scope) {
             // its turn came after all
-            if !self.session.home() && self.session.note.starts_with("Delivery unconfirmed") && self.kept().is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
-                self.session.note.clear();
+            // (behind what was said of a queue too, which stays)
+            let note = &self.session.note;
+            let said = if note.starts_with("Delivery unconfirmed") { Some(0) } else { note.find(" · Delivery unconfirmed") };
+            if !self.session.home() && let Some(at) = said && self.kept().is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
+                self.session.note.truncate(at);
                 self.session.dirty = true;
             }
             return;
