@@ -1,4 +1,5 @@
-//! However a mallee ends, its tmux control client detaches: tmux 3.7b's server crashes when one is lost.
+//! However a mallee ends, its tmux control client detaches and the session it watched from goes with the last one.
+//! tmux 3.7b's server crashes when a session ends by itself (destroy-unattached) under a client leaving it.
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -47,16 +48,21 @@ impl Lab {
 
 #[test]
 fn a_control_client_detaches_however_its_mallee_ends() {
-    // -INT to the group is Ctrl-C at its terminal
-    for (signal, group) in [("-KILL", false), ("-TERM", false), ("-INT", true)] {
+    // to the group, as Ctrl-C at its terminal is; not -INT itself, which a test run started with & has ignored
+    for (signal, group) in [("-KILL", false), ("-TERM", true)] {
         let lab = Lab::new();
-        let mut mallee = lab.command(env!("CARGO_BIN_EXE_mallee")).args(["connect", "."]).process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let mallee = lab.command(env!("CARGO_BIN_EXE_mallee")).args(["connect", "."]).process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         lab.soon("no control client", |t| t.contains("destroy-unattached"));
         assert!(!lab.told().contains("detach-client"));
         let to = format!("{}{}", if group { "-" } else { "" }, mallee.id());
         assert!(Command::new("kill").args([signal, "--", &to]).status().unwrap().success());
-        assert!(!mallee.wait().unwrap().success());
+        let ended = mallee.wait_with_output().unwrap();
+        assert!(std::os::unix::process::ExitStatusExt::signal(&ended.status).is_some(), "{signal} did not end it: {ended:?}");
         lab.soon(signal, |t| t.ends_with("detach-client\n"));
+        assert!(lab.told().contains("set-option destroy-unattached off\n"));
+        let sessions = || String::from_utf8(lab.command("tmux").arg("-S").arg(lab.dir.join("mux")).args(["list-sessions", "-F", "#{session_name}"]).output().unwrap().stdout).unwrap();
+        lab.soon("the watch session is left", |_| !sessions().contains("_watch"));
+        assert_eq!(sessions().lines().count(), 1, "the person's own is still there");
     }
 }
 
