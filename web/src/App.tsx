@@ -38,7 +38,7 @@ export function App({ world, status, route, now, does }: Shown & { does: Does })
     return (
       <main class="whole">
         <Empty title="Open mallee again">
-          mallee in the browser was stopped or started again since, or this address was already used. Open it from mallee again: that opens the right one. Your threads and agents are not touched by this.
+          {status.why ?? "mallee in the browser was stopped or started again since, or this address was already used."} Open it from mallee again: that opens the right one. Your threads and agents go on.
         </Empty>
       </main>
     );

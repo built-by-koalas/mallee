@@ -8,8 +8,9 @@ export type Status =
   | { at: "lost"; since: number; why?: string }
   /** As many windows as mallee follows are open: this one waits until it is asked to try. */
   | { at: "full"; why: string }
-  /** mallee was started again, or never gave this window its key: only a new address helps. */
-  | { at: "key" };
+  /** mallee was started again, or never gave this window its key: only a new address helps. `why`: it was stopped, in
+   *  mallee's own words. */
+  | { at: "key"; why?: string };
 
 export interface Link {
   ask<M extends Method>(method: M, params: Calls[M]["params"], key?: string): Promise<Told<M>>;
@@ -43,6 +44,7 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
     let tries = 0;
     let wake = (): void => {};
     let full = false;
+    let ended: string | undefined;
 
     const lost = (why?: string): void => {
       stream = undefined;
@@ -50,8 +52,9 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
       hears.status(full ? { at: "full", why: why ?? "" } : { at: "lost", since, ...(why && { why }) });
     };
 
-    /** One connection, from its first line to its last. True where a new key is needed. */
-    async function follow(): Promise<boolean> {
+    /** One connection, from its first line to its last. `key`: this one isn't good. `stopped`: mallee was ended there, and
+     *  no key that is here helps. */
+    async function follow(): Promise<"again" | "key" | "stopped"> {
       const stop = new AbortController();
       let silent = setTimeout(() => stop.abort(), SILENT);
       let why: string | undefined;
@@ -60,8 +63,8 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
       full = false;
       try {
         const got = await fetch("/api/stream", { headers: { "x-mallee-key": key }, signal: stop.signal, cache: "no-store" });
-        if (got.status === 401 || got.status === 403) return true;
-        if (!got.ok || !got.body) return false;
+        if (got.status === 401 || got.status === 403) return "key";
+        if (!got.ok || !got.body) return "again";
         for await (const text of lines(got.body)) {
           clearTimeout(silent);
           silent = setTimeout(() => stop.abort(), SILENT);
@@ -78,6 +81,7 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
             why = line.error;
             full = line.code === "windows";
             stopped = line.code === "stopped";
+            if (stopped) ended = why;
           }
           hears.line(line);
         }
@@ -89,13 +93,15 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
         if (from !== undefined && Date.now() - from > STOOD) tries = 0;
         lost(why);
       }
-      return stopped;
+      return stopped ? "stopped" : "again";
     }
 
     async function run(): Promise<void> {
       hears.status({ at: "connecting" });
       for (;;) {
-        if (await follow()) {
+        const how = await follow();
+        if (how === "stopped") break;
+        if (how === "key") {
           const other = keys.shift();
           if (other === undefined) break;
           key = other;
@@ -107,7 +113,7 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
           if (!full) setTimeout(done, wait);
         });
       }
-      hears.status({ at: "key" });
+      hears.status({ at: "key", ...(ended && { why: ended }) });
     }
 
     // A computer that wakes, or a window looked at again, need not wait.
