@@ -16,6 +16,21 @@ pub enum Day {
     Earlier,
 }
 
+impl Day {
+    pub fn of(at: i64, now: &Zoned) -> Self {
+        let date = Timestamp::from_second(at)
+            .ok()
+            .map(|t| t.to_zoned(now.time_zone().clone()).date());
+        if date >= Some(now.date()) {
+            Self::Today
+        } else if date == now.date().yesterday().ok() {
+            Self::Yesterday
+        } else {
+            Self::Earlier
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ThreadKey {
     Transcript(String, std::path::PathBuf),
@@ -171,7 +186,6 @@ impl Project {
 pub struct Catalog {
     pub projects: Vec<Project>,
     pub koala: Thread,
-    pub waiting: bool,
     /// Each finished thread not looked at yet, with the `(checkout, target)` lines that say so on disk.
     pub unread: HashMap<ThreadKey, Vec<(String, String)>>,
 }
@@ -228,7 +242,9 @@ impl Sources {
         }
         let states = panes
             .iter()
-            .map(|p| (p.id.clone(), sub::state(p)))
+            // A run's agent is looked at on its screen: one it left open can wait there, for a sign-in too, though
+            // its hooks say it is done.
+            .map(|p| (p.id.clone(), if p.factory.is_empty() { sub::state(p) } else { sub::observe(p).0 }))
             .collect();
         (
             paths,
@@ -393,7 +409,6 @@ impl Catalog {
         };
         let home_session = tmux::session(home);
         let is_koala = |p: &mux::Pane| p.session == home_session && p.parent.is_empty();
-        let waiting = states.values().any(|s| *s == State::Waiting);
         let sessions: HashMap<_, _> = folders
             .iter()
             .map(|(path, &index)| (tmux::session(path), (path, index)))
@@ -426,16 +441,7 @@ impl Catalog {
                 }
                 continue;
             }
-            let date = Timestamp::from_second(h.conv.active)
-                .ok()
-                .map(|t| t.to_zoned(now.time_zone().clone()).date());
-            let day = if date >= Some(now.date()) {
-                Day::Today
-            } else if date == now.date().yesterday().ok() {
-                Day::Yesterday
-            } else {
-                Day::Earlier
-            };
+            let day = Day::of(h.conv.active, now);
             let remote = pane.and_then(Checkout::remote);
             let local = folders.get(&h.cwd).copied().filter(|_| remote.is_none());
             let project = local.or_else(|| {
@@ -541,7 +547,6 @@ impl Catalog {
         Self {
             projects,
             koala,
-            waiting,
             unread,
         }
     }
@@ -690,7 +695,6 @@ mod tests {
             sources.heads(vec![], session::now()),
             &Zoned::now(),
         );
-        assert!(data.waiting);
         let project = &data.projects[0];
         assert_eq!(project.name(), "app");
         let roots = &project.threads;
@@ -733,7 +737,6 @@ mod tests {
             ..Default::default()
         };
         let data = Catalog::group(&sources, sources.heads(vec![], at), &now);
-        assert!(data.waiting);
         let rows: Vec<_> = data.projects[0]
             .threads
             .iter()
@@ -888,7 +891,6 @@ mod tests {
         assert_eq!(roots[2].subs[0].subs[0].head.id, "grandchild");
         assert_eq!(roots[2].state, State::Done);
         assert_eq!(roots[2].activity(), State::Waiting);
-        assert!(data.waiting);
         let project = &mut data.projects[0];
         let parent = &mut project.threads[2];
         parent.day = Day::Earlier;

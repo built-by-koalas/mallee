@@ -290,10 +290,11 @@ impl Shell {
     fn project_row(&self, i: usize, project: &Project, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let expanded = i == self.project && !self.project_folded;
-        let folder = button(row(), format!("project-{i}"), project.name(), false, t)
+        let folder = button(row().group("project"), format!("project-{i}"), project.name(), false, t)
             .aria_expanded(expanded)
             .child(icon!("folder", t.t2))
             .child(label(project.name()))
+            .child(self.factory_button(i, cx))
             .when(!expanded, |r| {
                 let state = project.activity();
                 r.child(meta(project.threads.len().to_string(), t))
@@ -760,7 +761,7 @@ impl Shell {
                     .child(icon!("inbox", t.t2))
                     .child(label("Inbox"))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_inbox(window, cx)))
-                    .when(self.data.as_ref().is_some_and(|d| d.waiting), |r| {
+                    .when(self.inbox_waits(), |r| {
                         r.children(
                             state_glyph(State::Waiting, t)
                                 .map(|g| g.debug_selector(|| "state-inbox".into())),

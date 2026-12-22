@@ -2,7 +2,7 @@
 //! more than the account row's way in, and nothing here asks the keychain until this machine has used one.
 mod account;
 mod api;
-mod form;
+pub(crate) mod form;
 mod org;
 mod post;
 mod share;
@@ -302,6 +302,8 @@ fn headed(words: &'static str) -> Div {
 pub(crate) enum Page {
     SignIn(Entity<SignIn>),
     Account(Entity<Account>),
+    /// A project's workflows: not the relay's, and there with nobody signed in.
+    Factory(Entity<crate::factory::setup::Setup>),
     Org(Entity<OrgPage>),
     Share(Entity<Share>),
     Team(Entity<Team>),
@@ -317,6 +319,7 @@ impl Page {
         match self {
             Self::SignIn(v) => v.clone().into_any_element(),
             Self::Account(v) => v.clone().into_any_element(),
+            Self::Factory(v) => v.clone().into_any_element(),
             Self::Org(v) => v.clone().into_any_element(),
             Self::Share(v) => v.clone().into_any_element(),
             Self::Team(v) => v.clone().into_any_element(),
@@ -328,6 +331,7 @@ impl Page {
             Self::SignIn(_) => "Sign in".into(),
             Self::Account(_) => "Account".into(),
             Self::Org(_) => "Organization".into(),
+            Self::Factory(v) => v.read(cx).title(),
             Self::Share(_) => "New team thread".into(),
             Self::Team(v) => v.read(cx).title().into(),
         }
@@ -341,6 +345,7 @@ impl Page {
         match self {
             Self::SignIn(p) => !p.read(cx).busy() || p.read(cx).prompter.read(cx).open(),
             Self::Account(p) => p.read(cx).settled(cx),
+            Self::Factory(_) => true,
             Self::Org(p) => p.read(cx).settled(cx),
             Self::Share(p) => p.read(cx).settled(cx),
             Self::Team(p) => p.read(cx).settled(cx),
@@ -379,7 +384,7 @@ impl Shell {
         let relay = cx.new(|cx| Relay::new(door, cx));
         cx.observe(&relay, |shell, relay, cx| {
             // Signed out, here or by the relay: its pages have nothing to show.
-            if relay.read(cx).me.is_none() && !matches!(shell.page, None | Some(Page::SignIn(_))) {
+            if relay.read(cx).me.is_none() && matches!(shell.page, Some(Page::Account(_))) {
                 shell.page = None;
             }
             cx.notify();

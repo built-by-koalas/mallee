@@ -5034,6 +5034,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         if w >= width + 6 { actions(app, frame, x + w - width, 0, width, &buttons); }
     }
     let rows = app.dash_rows();
+    app.dash_drawn.borrow_mut().clone_from(&rows);
     let count = |s: &str| rows.iter().filter(|r| r.state == s).count();
     let checking = app.inbox_checking || app.checking_machines || rows.iter().any(|r| r.machine == "local" && !r.pane.is_empty() && !app.details.contains_key(&r.key));
     let mut issues = Vec::new();
@@ -5065,19 +5066,21 @@ fn dashboard(app: &App, frame: &mut Frame) {
     let bottom = py.saturating_sub(2);
     let held = Style::new().bg(Color::Indexed(236));
     // the line in hand stays in sight
-    app.inbox_choices.set(0);
+    app.dash_shown.replace(None);
+    let at = app.held_at(&rows);
+    let in_hand = at.map(|i| &rows[i]);
     let preview = app.inbox_pick.as_ref().and_then(|(key, expected, n)| {
-        let row = rows.get(app.dash_pick)?;
+        let row = in_hand?;
         let a = app.details.get(&row.key)?.asks.as_ref()?;
         (&row.key == key && crate::asks::same(a, expected)).then_some(*n)
     });
-    let inline = rows.get(app.dash_pick).filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref())
+    let inline = in_hand.filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref())
         .filter(|a| a.tabs.is_empty() && a.ticked.is_empty() && (1..=9).contains(&a.options.len()))
         .map(|a| {
             let q = crate::Question { pick: preview.map(|n| n as usize - 1), ..Default::default() };
             let mut lines = question_body(&q, a, None, w.saturating_sub(6), crate::tui::Notes::All, full.height as usize);
             if let Some(n) = preview {
-                let to = rows.get(app.dash_pick).filter(|r| r.machine != "local").map(|r| format!(" · on {}", r.machine)).unwrap_or_default();
+                let to = in_hand.filter(|r| r.machine != "local").map(|r| format!(" · on {}", r.machine)).unwrap_or_default();
                 let label = app.keys.questions.hint(&app.keys, ratatui::crossterm::event::KeyCode::Enter, &format!("Confirm choice {n}{to}"));
                 lines.push((Line::styled(label, Style::new().fg(accent()).bold()), Some(Hit::InboxConfirm)));
             }
@@ -5093,8 +5096,8 @@ fn dashboard(app: &App, frame: &mut Frame) {
     }).max().unwrap_or(8) + 2;
     let tw = rows.iter().map(|r| if r.since.is_empty() { 0 } else { ago(&r.since).chars().count() }).max().unwrap_or(0).max(4);
     let mut y = 5u16;
-    for (i, r) in rows.iter().enumerate().skip((app.dash_pick + 1).saturating_sub(fit)) {
-        let on = i == app.dash_pick && !card;
+    for (i, r) in rows.iter().enumerate().skip(at.map_or(0, |i| i + 1).saturating_sub(fit)) {
+        let on = at == Some(i) && !card;
         let d = app.details.get(&r.key).filter(|_| r.up);
         let mut line = Line::from(if r.agent.is_empty() { vec![] } else { with_state(&r.agent, r.state) });
         let mut right = Vec::new();
@@ -5120,7 +5123,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 Some(_) if app.sending_choice.contains(&r.key) => body.push(Line::styled("Sending answer…", grey())),
                 Some(a) => {
                     if let Some(lines) = &inline {
-                        app.inbox_choices.set(a.options.len());
+                        app.dash_shown.replace(Some((r.key.clone(), a.clone())));
                         for (line, action) in lines {
                             if let Some(target) = match action {
                                 Some(Hit::Answer(n)) => Some(Hit::InboxAnswer(*n)),
@@ -5150,8 +5153,8 @@ fn dashboard(app: &App, frame: &mut Frame) {
                     }
                 }
             }
-            if let Some((_, words)) = app.queued.iter().find(|(t, _)| *t == r.target) {
-                body.push(Line::styled(cut(&format!("next: {words}"), inner), dim()));
+            if let Some(q) = app.queued.iter().find(|q| q.target == r.target) {
+                body.push(Line::styled(cut(&format!("next: {}", q.words), inner), dim()));
             }
             if !app.layout.questions.preview() && app.auto.contains(&r.target) {
                 body.push(Line::styled("answered yes without you  (/auto stops it)", dim()));
@@ -5217,7 +5220,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         put(frame, x, 5, w, Line::styled(none, dim()));
     }
     if !card {
-        let hint = match app.inbox_choices.get() {
+        let hint = match app.dash_shown.borrow().as_ref().map_or(0, |(_, a)| a.options.len()) {
             0 => String::new(),
             count if app.layout.questions.preview() => format!("1–{count} preview · "),
             1 => "1 answer · ".into(),
@@ -5235,6 +5238,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
 }
 
 pub fn draw(app: &mut App, frame: &mut Frame) {
+    if app.dash { app.settle(); }
     app.logo_visible.set(false);
     app.hits.borrow_mut().clear();
     app.rows.borrow_mut().clear();
@@ -5845,7 +5849,9 @@ fn recent(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) {
 /// in that order (the dashboard's), each a click away. The rows it took, a blank one after.
 fn needs_you(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) -> u16 {
     let room = last.saturating_sub(y + 1).min(8) as usize;
-    let rows: Vec<(usize, crate::DashRow)> = app.dash_rows().into_iter().enumerate()
+    let rows = app.dash_rows();
+    app.dash_drawn.borrow_mut().clone_from(&rows);
+    let rows: Vec<(usize, crate::DashRow)> = rows.into_iter().enumerate()
         .filter(|(_, r)| !r.here && !r.agent.is_empty() && matches!(r.state, "asks" | "done" | "working")).collect();
     if room == 0 { return 0; }
     if app.session.root != mallee::session::config_file("agent") {

@@ -1,6 +1,6 @@
 //! System notifications: an agent asked, or its turn ended, while no window of mallee's is in front. Which changes
 //! are worth one is `mallee::notify`'s to say; a click opens the thread.
-use crate::{Catalog, Shell, Thread, ThreadKey, sidebar::Marks};
+use crate::{Catalog, Shell, Thread, ThreadKey, factory::is_run, sidebar::Marks};
 use gpui::{App, Context, SystemNotification};
 use mallee::{
     notify::{self, News},
@@ -17,10 +17,14 @@ fn since(was: &HashMap<String, State>, new: &Catalog, marks: &Marks) -> Vec<Post
         // Muting a thread mutes what it started.
         let muted = muted || marks.muted(t);
         let pane = &t.head.pane;
+        let run = is_run(t);
+        // A run waiting on an agent of its own: that agent's question is the news.
+        let asks_below = run && t.subs.iter().any(|s| s.state == State::Waiting);
         if !pane.is_empty()
+            && !asks_below
             && let Some(news) = notify::news(was.get(pane).copied(), t.state, sub, muted)
         {
-            let agent = if t.head.agent.is_empty() { "The agent" } else { &t.head.agent };
+            let agent = if run { "koala" } else if t.head.agent.is_empty() { "The agent" } else { &t.head.agent };
             let body = match news {
                 News::Asks => format!("{agent} is waiting on you"),
                 News::Finished => format!("{agent} finished"),

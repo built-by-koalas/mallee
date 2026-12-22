@@ -259,6 +259,15 @@ impl Shell {
                 cx.notify();
             });
         }
+        // A run's question takes a digit and Enter as soon as it is opened.
+        if self.active_tab().is_none()
+            && let Some(page) = self.run_view(cx)
+        {
+            page.update(cx, |v, cx| {
+                v.focus_on_open = true;
+                cx.notify();
+            });
+        }
     }
 
     /// The active tab, beside the tab shown before it while split.
@@ -286,6 +295,9 @@ impl Shell {
         };
         let tab = index.checked_sub(1).and_then(|i| self.current_tabs()?.other.get(i).cloned());
         let Some(tab) = tab else {
+            if let Some(run) = self.run_view(cx) {
+                return pane.child(run);
+            }
             let empty = self.selected.is_some() && self.document.is_none();
             let pane = pane.children(self.document.clone());
             return if empty { message(pane, "No local transcript yet.", cx) } else { pane };
@@ -295,6 +307,7 @@ impl Shell {
                 let Some(root) = self.checkout().map(|(_, root)| root.to_owned()) else {
                     return message(pane, "No local checkout for this thread.", cx);
                 };
+                let run = self.run().map(|r| r.id.clone());
                 let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) else {
                     return pane;
                 };
@@ -305,7 +318,7 @@ impl Shell {
                             Tab::Diff(_) => source::Shown::Diff,
                             Tab::Uncommitted(_) => source::Shown::Uncommitted,
                             Tab::Committed(_) => source::Shown::Committed,
-                            _ => source::Shown::File,
+                            _ => run.map_or(source::Shown::File, source::Shown::Run),
                         };
                         let (at, path) = (root.clone().into(), path.clone());
                         let source = cx.new(|cx| source::Source::new(at, path, shown, cx));
@@ -418,7 +431,6 @@ mod tests {
                     day: crate::catalog::Day::Today,
                     started: 0,
                 },
-                waiting: false,
                 unread: Default::default(),
             }),
             selected: Some(ThreadKey::Pane("open".into())),

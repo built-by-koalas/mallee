@@ -11,6 +11,7 @@ use gpui::{
 use mallee::{accounts::{self, Account}, agents::AgentInfo, compose::Composer};
 use std::{path::PathBuf, sync::Arc};
 
+pub(crate) mod factory;
 pub(crate) mod welcome;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub(crate) enum Menu {
     Agent,
     Model,
     Effort,
+    /// A factory workflow, or none.
+    Workflow,
 }
 
 /// The agent runs in the page's `pane`.
@@ -52,6 +55,7 @@ pub(crate) struct NewThread {
     /// The agent started, whether it took the words or not: its thread opens once the sidebar lists it.
     pane: Option<String>,
     notice: Option<String>,
+    factory: factory::Picker,
     focus_on_open: bool,
     /// Opened because there was nothing else to show.
     offered: bool,
@@ -106,6 +110,7 @@ impl NewThread {
             starting: None,
             pane: None,
             notice: None,
+            factory: Default::default(),
             focus_on_open: true,
             offered: false,
             _read,
@@ -118,7 +123,7 @@ impl NewThread {
     }
 
     /// Nothing written or attached, nor sent and not with an agent yet.
-    fn blank(&self) -> bool {
+    pub(crate) fn blank(&self) -> bool {
         let going = self.sent.is_some() && self.pane.is_none();
         !going && self.draft.buf.text.trim().is_empty() && self.draft.buf.attached.is_empty()
     }
@@ -137,6 +142,7 @@ impl NewThread {
         (self.agents, self.accounts) = (Some(agents), accounts);
         if !installed && let Some(first) = first {
             self.pick_agent(first);
+            self.read_run(cx);
         }
         cx.notify();
     }
@@ -175,6 +181,7 @@ impl NewThread {
                     (m.id.clone(), label)
                 }))
                 .collect(),
+            Menu::Workflow => self.workflows(),
             Menu::Effort => std::iter::once((String::new(), effort_label("")))
                 .chain(self.info().into_iter().flat_map(|i| &i.efforts).map(|e| (e.clone(), effort_label(e))))
                 .collect(),
@@ -183,34 +190,39 @@ impl NewThread {
 
     pub fn choose(&mut self, menu: Menu, value: String, cx: &mut Context<Self>) {
         match menu {
-            Menu::Checkout => self.cwd = value,
+            // Another checkout has workflows of its own, and starts from its own commit.
+            Menu::Checkout => (self.cwd, self.factory.shown) = (value, None),
             Menu::Agent => self.pick_agent(value),
             Menu::Model => self.model = value,
             Menu::Effort => self.effort = value,
+            Menu::Workflow => self.pick_value(&value, cx),
         }
         self.menu = None;
+        self.read_run(cx);
         cx.notify();
     }
 
     fn toggle(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu == Some(menu) { None } else { Some(menu) };
         (self.over, self.draft.marked) = (None, None);
+        self.read_run(cx);
         cx.notify();
     }
 
-    fn current(&self, menu: Menu) -> &String {
+    fn current(&self, menu: Menu) -> String {
         match menu {
-            Menu::Checkout => &self.cwd,
-            Menu::Agent => &self.agent,
-            Menu::Model => &self.model,
-            Menu::Effort => &self.effort,
+            Menu::Checkout => self.cwd.clone(),
+            Menu::Agent => self.agent.clone(),
+            Menu::Model => self.model.clone(),
+            Menu::Effort => self.effort.clone(),
+            Menu::Workflow => self.picked_value(),
         }
     }
 
     /// Which of a menu's options ⏎ takes.
     fn at(&self, menu: Menu, options: &[(String, String)]) -> usize {
-        let over = self.over.as_ref().unwrap_or(self.current(menu));
-        options.iter().position(|(value, _)| value == over).unwrap_or(0)
+        let over = self.over.clone().unwrap_or_else(|| self.current(menu));
+        options.iter().position(|(value, _)| *value == over).unwrap_or(0)
     }
 
     fn step(&mut self, menu: Menu, by: isize, cx: &mut Context<Self>) {
@@ -255,6 +267,9 @@ impl NewThread {
     pub fn send(&mut self, cx: &mut Context<Self>) {
         if self.starting.is_some() || self.draft.marked.is_some() {
             return;
+        }
+        if self.factory.picked.is_some() {
+            return self.start_run(cx);
         }
         if self.blank() {
             self.notice = Some("Say what to do first.".into());
@@ -393,15 +408,16 @@ impl NewThread {
                     .child(checkout)
                     .when(!self.koala, |c| c.child(updown())),
             ))
+            .when(!self.koala && !self.project.is_empty(), |bar| bar.child(self.workflow_chip(cx)))
             .child(div().flex_1())
-            .child(
+            .when(self.factory.picked.is_none() || self.takes_agent(), |bar| bar.child(
                 self.chip("chip-agent", Menu::Agent, cx)
                     .child(agent_icon(&self.agent, 14., t))
                     .child(self.agent.clone())
                     .child(updown()),
             )
             .child(self.chip("chip-model", Menu::Model, cx).child(model_label(&self.model)).child(updown()))
-            .child(self.chip("chip-effort", Menu::Effort, cx).child(effort_label(&self.effort)).child(updown()))
+            .child(self.chip("chip-effort", Menu::Effort, cx).child(effort_label(&self.effort)).child(updown())))
             .child(
                 div()
                     .flex()
@@ -411,7 +427,7 @@ impl NewThread {
                     .child(icon!("laptop", t.t2).size(px(13.)))
                     .child(mallee::places::this_host()),
             )
-            .child(
+            .child(if self.factory.picked.is_some() { self.start_button(t, cx) } else {
                 div()
                     .id("new-send")
                     .debug_selector(|| "new-send".into())
@@ -426,13 +442,14 @@ impl NewThread {
                     .cursor_pointer()
                     .bg(if ready && self.starting.is_none() { t.pri } else { t.sel })
                     .child(icon!("send", if ready { t.on_pri } else { t.t3 }).size(px(14.)))
-                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
-            )
+                    .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+            })
     }
 
     fn menu(&self, menu: Menu, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let title = match menu {
+            Menu::Workflow => "Factory",
             Menu::Checkout => "Checkout",
             Menu::Agent => "Agent",
             Menu::Model => "Model",
@@ -454,7 +471,7 @@ impl NewThread {
             .text_size(px(13.5))
             .text_color(t.t1)
             .child(div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.t3).child(title));
-        let pop = if menu == Menu::Checkout { pop.left(px(14.)) } else { pop.right(px(10.)) };
+        let pop = if matches!(menu, Menu::Checkout | Menu::Workflow) { pop.left(px(14.)) } else { pop.right(px(10.)) };
         if options.is_empty() {
             let why = match menu {
                 Menu::Agent if self.agents.is_none() => "Looking for agents…",
@@ -465,7 +482,7 @@ impl NewThread {
         }
         let hover = t.hov;
         pop.children(options.into_iter().enumerate().map(|(i, (value, words))| {
-            let on = value == *current;
+            let on = value == current;
             let pick = value.clone();
             div()
                 .id(("new-option", i))
@@ -521,9 +538,10 @@ impl Field for NewThread {
     fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
         self.notice = None;
-        // Notes, frames and pull requests are a project's.
+        // Notes, frames, pull requests and workflows are a project's.
         if !self.project.is_empty() {
             self.attach_edited(cx);
+            self.read_run(cx);
         }
         cx.notify();
     }
@@ -539,6 +557,9 @@ impl Attaching for NewThread {
     fn checkout(&self) -> PathBuf {
         PathBuf::from(&self.cwd)
     }
+    fn attached_changed(&mut self, cx: &mut Context<Self>) {
+        self.read_run(cx);
+    }
 }
 
 impl Render for NewThread {
@@ -547,10 +568,12 @@ impl Render for NewThread {
             window.focus(&self.focus, cx);
         }
         let t = cx.global::<Theme>().clone();
-        let initial = std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string();
-        let who = if self.koala { "koala".to_owned() } else { self.agent.clone() };
+        let initial = crate::thread::initial();
+        let who = if self.koala { "koala".to_owned() } else if self.factory.picked.is_some() { "the run".into() } else { self.agent.clone() };
         let first = self.project.is_empty();
         let hint = match first {
+            // A run's page has no composer.
+            _ if self.starting.is_some() && self.factory.picked.is_some() => "What you write now stays here, for another thread".to_owned(),
             _ if self.starting.is_some() => "What you write now waits in the thread's composer".to_owned(),
             true => "⏎ asks koala, who can work without a folder".to_owned(),
             false => format!("@ attaches a note, design frame or PR · ⏎ starts {who}"),
@@ -590,8 +613,8 @@ impl Render for NewThread {
                                 .gap(px(8.))
                                 .text_size(px(14.))
                                 .text_color(t.t2)
-                                .child(agent_icon(&self.agent, 18., &t))
-                                .child(format!("Starting {}…", self.agent)),
+                                .when(self.factory.picked.is_none(), |d| d.child(agent_icon(&self.agent, 18., &t)))
+                                .child(format!("Starting {}…", if self.factory.picked.is_some() { "the run" } else { &self.agent })),
                         )
                     })
                     .children(self.attached(&t, cx))
@@ -599,6 +622,7 @@ impl Render for NewThread {
             )
             .child(div().mt(px(16.)).text_size(px(12.)).line_height(px(16.)).text_color(t.t3).child(hint))
             .children(self.attach_menu(&t, cx))
+            .children(self.workflow(&t, cx))
             .when_some(self.notice.clone(), |d, why| {
                 d.child(div().debug_selector(|| "new-notice".into()).mt(px(14.)).text_size(px(14.)).text_color(t.t2).child(why))
             });
@@ -607,7 +631,8 @@ impl Render for NewThread {
             page.child(self.welcome(window, cx))
         });
         let page = div()
-            .when(!first, |page| page.flex_1().min_h_0().pt(px(30.)))
+            .id("new-page")
+            .when(!first, |page| page.flex_1().min_h_0().overflow_y_scroll().pt(px(30.)))
             .when(first, |page| page.flex_none().pt(px(8.)).pb(px(10.)))
             .flex()
             .justify_center()
@@ -663,6 +688,7 @@ impl Shell {
                 }
             })
             .detach();
+            cx.subscribe(&view, |shell, view, event: &factory::Event, cx| shell.run_started(&view, event, cx)).detach();
             view
         });
         view.update(cx, |v, _| v.focus_on_open = true);

@@ -271,7 +271,7 @@ fn shell(fake: &Arc<Fake>, app: &mut TestAppContext) -> (Entity<Shell>, &'static
     app.set_global(Theme::dark());
     let (view, cx) = app.add_window_view(|_, _| {
         let koala = crate::sidebar::tests::thread("k", "koala", mallee::sub::State::Idle, crate::catalog::Day::Today);
-        let data = crate::Catalog { projects: vec![], koala, waiting: false, unread: Default::default() };
+        let data = crate::Catalog { projects: vec![], koala, unread: Default::default() };
         Shell { data: Some(data), ..Default::default() }
     });
     let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
@@ -494,7 +494,7 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
             started: 0,
         };
         let projects = vec![crate::Project { root, threads: vec![], other_checkouts: vec![] }];
-        s.data = Some(crate::Catalog { projects, koala, waiting: false, unread: Default::default() });
+        s.data = Some(crate::Catalog { projects, koala, unread: Default::default() });
         s.project = 0;
         s.open_designs(cx);
         assert!(s.in_designs && s.page.is_none(), "the page gives way to Designs");
@@ -686,7 +686,7 @@ fn with_no_project_sign_in_stays_through_readings_and_closes_to_the_first_page_a
     view.update(cx, |s, cx| {
         s.agents_read = Some(Task::ready(()));
         let koala = crate::sidebar::tests::thread("", "koala", crate::State::Idle, crate::catalog::Day::Today);
-        s.data = Some(crate::Catalog { projects: vec![], koala, waiting: false, unread: Default::default() });
+        s.data = Some(crate::Catalog { projects: vec![], koala, unread: Default::default() });
         s.open_selected(cx);
     });
     cx.run_until_parked();
@@ -736,7 +736,7 @@ fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and
                 let project = |root: &str, threads| crate::Project { root: root.into(), threads, other_checkouts: vec![] };
                 let projects = vec![project("/no/such/empty", vec![]), project("/no/such/shop", vec![thread()])];
                 let koala = crate::sidebar::tests::thread("", "koala", crate::State::Idle, crate::catalog::Day::Today);
-                s.data = Some(crate::Catalog { projects, koala, waiting: false, unread: Default::default() });
+                s.data = Some(crate::Catalog { projects, koala, unread: Default::default() });
                 (s.agents_read, s.project, s.selected, s.document) = (Some(Task::ready(())), 0, None, None);
                 s.told.insert("%n-1".into(), (Some("/no/such/shop".into()), thread().key()));
                 open(s, place, cx);
