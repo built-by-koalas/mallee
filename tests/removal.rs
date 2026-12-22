@@ -198,6 +198,33 @@ fn ignored_files_need_an_explicit_matching_preview_and_the_branch_survives() {
 }
 
 #[test]
+fn only_the_worktree_that_was_meant_is_taken_away() {
+    let h = Repo::make();
+    h.ok("shop", &["worktree", "new", ".", "docs/api"]);
+    std::fs::create_dir_all(h.path("shop.feature/docs/api")).unwrap();
+    let refused = |dir: &str, target: &str| {
+        let o = h.call(dir, &["worktree", "remove", ".", target]);
+        assert!(!o.status.success() && h.path("shop.feature").is_dir() && h.path("shop.docs-api").is_dir(), "{target} {o:?}");
+        String::from_utf8(o.stderr).unwrap()
+    };
+    // a folder in a worktree is not that worktree
+    refused("shop.feature", "docs/nowhere");
+    refused("shop.feature", "./docs/api");
+    assert!(refused("shop.feature/docs", ".").contains("no worktree"));
+    // one's name, the other's branch
+    h.git("shop.feature", &["switch", "-qc", "cart"]);
+    h.git("shop.docs-api", &["switch", "-q", "feature"]);
+    assert!(refused("shop", "feature").contains("could be"));
+    // a branch that is also a folder where you stand is the branch's worktree
+    h.git("shop.docs-api", &["switch", "-q", "docs/api"]);
+    h.ok("shop.feature", &["worktree", "remove", ".", "docs/api"]);
+    assert!(h.path("shop.feature").is_dir() && !h.path("shop.docs-api").exists());
+    // and its own folder means it
+    h.ok("shop", &["worktree", "remove", ".", h.path("shop.feature").to_str().unwrap()]);
+    assert!(!h.path("shop.feature").exists());
+}
+
+#[test]
 fn detached_commits_locks_and_dirty_renames_block_removal() {
     let h = Repo::make();
     h.git("shop.feature", &["switch", "--detach", "-q"]);
