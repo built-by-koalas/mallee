@@ -208,7 +208,10 @@ fn a_window_gets_the_list_then_a_thread_and_can_do_nothing_more() {
     // asked at once, each is told its own
     std::thread::scope(|s| {
         let (there, nobody) = (s.spawn(|| web.call(stream, "open", json!({"thread": "claude:c1"}))), s.spawn(|| web.call(stream, "open", json!({"thread": "claude:nobody"}))));
-        assert_eq!((&there.join().unwrap()["result"], &nobody.join().unwrap()["code"]), (&json!(true), &json!("gone")));
+        let (there, nobody) = (there.join().unwrap(), nobody.join().unwrap());
+        assert_eq!(there, json!({"result": true}));
+        // (gone, or that another was opened: whichever came first)
+        assert!(nobody["error"].is_string() && nobody.get("result").is_none(), "{nobody}");
     });
 
     // its child ends with it
