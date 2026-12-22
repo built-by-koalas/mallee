@@ -1041,15 +1041,15 @@ mod tests {
         });
     }
 
-    /// hc's own commands, and no server, with a claude at its prompt in terminal t1: its folder, whose files `state` and
-    /// `machine` are its labels, `screen` what it shows and `sent` what it was sent. For a process that runs only this test.
+    /// hc's own commands, and no server, with a claude at its prompt in terminal t1: its folder, whose files `agent`, `state`
+    /// and `machine` are its labels, `screen` what it shows and `sent` what it was sent. For a process that runs only this test.
     fn hc_stands_in() -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
         let rule = "─".repeat(40);
         std::fs::write(dir.join("screen"), format!("❯ make it\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏸ manual mode on\n")).unwrap();
-        for (label, says) in [("state", "done"), ("machine", ""), ("sent", "")] { std::fs::write(dir.join(label), says).unwrap(); }
-        std::fs::write(dir.join("hc"), "#!/bin/sh\ncd \"$MALLEE_NO\"\ncase $1 in\nget) printf '{\"address\":\"t1\",\"state\":\"live\",\"labels\":{\"mallee_agent\":\"claude\",\"mallee_state\":\"%s\",\"mallee_machine\":\"%s\"}}' \"$(cat state)\" \"$(cat machine)\" ;;\nls) echo '{\"terminals\":[{\"address\":\"t1\"}]}' ;;\nread) cat screen ;;\nsend) echo \"$3\" >> sent ;;\n*) exit 1 ;;\nesac\n").unwrap();
+        for (label, says) in [("agent", "claude"), ("state", "done"), ("machine", ""), ("sent", "")] { std::fs::write(dir.join(label), says).unwrap(); }
+        std::fs::write(dir.join("hc"), "#!/bin/sh\ncd \"$MALLEE_NO\"\ncase $1 in\nget) printf '{\"address\":\"t1\",\"state\":\"live\",\"labels\":{\"mallee_agent\":\"%s\",\"mallee_state\":\"%s\",\"mallee_machine\":\"%s\"}}' \"$(cat agent)\" \"$(cat state)\" \"$(cat machine)\" ;;\nls) echo '{\"terminals\":[{\"address\":\"t1\"}]}' ;;\nread) cat screen ;;\nsend) echo \"$3\" >> sent ;;\n*) exit 1 ;;\nesac\n").unwrap();
         std::fs::set_permissions(dir.join("hc"), std::fs::Permissions::from_mode(0o700)).unwrap();
         // SAFETY: this process runs only this test
         unsafe {
@@ -1066,17 +1066,28 @@ mod tests {
             let dir = hc_stands_in();
             let sent = || std::fs::read_to_string(dir.join("sent")).unwrap();
             std::fs::write(dir.join("machine"), "lab").unwrap();
-            let prompt = std::fs::read(dir.join("screen")).unwrap();
-            std::fs::write(dir.join("screen"), "Welcome to Ubuntu\nkoala@lab:~$ \n").unwrap();
-            // (not by `say`, which asks first whether the machine is there)
-            let owner = all_panes().remove(0);
-            for owner in [None, Some(&owner)] {
-                let said = say_elsewhere("t1", "claude", owner, "go on");
-                assert!(said.as_ref().is_err_and(|e| e.contains("not at its prompt on lab") && !crate::sub::maybe_sent(e)), "{said:?}");
+            let claude = std::fs::read_to_string(dir.join("screen")).unwrap();
+            // a login shell's greeting, one that updates itself, and a shell whose own prompt is framed
+            let shells = ["Welcome to Ubuntu\nkoala@lab:~$ \n", "⠙ Updating oh-my-zsh…\n", "╭─ ~ ────────╮\n│ ❯ │\n╰────────────╯\n"];
+            for (agent, prompt) in [
+                ("claude", claude.as_str()),
+                ("agy", "────────\n> \n────────\n? for shortcuts        Gemini 4 Neon · low\n"),
+                ("grok", "  ╭────────╮\n  │ ❯      │\n  ╰── Grok 4.7 (high) ─╯\n  Shift+Tab:mode\n"),
+                ("opencode", "  ┃\n  ┃\n  ┃  Build · Kimi\n  ╹▀▀▀▀▀▀▀▀\n  ~/shop:main\n"),
+            ] {
+                std::fs::write(dir.join("agent"), agent).unwrap();
+                std::fs::write(dir.join("sent"), "").unwrap();
+                // (not by `say`, which asks first whether the machine is there)
+                let owner = all_panes().remove(0);
+                for (screen, owner) in shells.iter().flat_map(|s| [(s, None), (s, Some(&owner))]) {
+                    std::fs::write(dir.join("screen"), screen).unwrap();
+                    let said = say_elsewhere("t1", agent, owner, "go on");
+                    assert!(said.as_ref().is_err_and(|e| e.contains("not at its prompt on lab") && !crate::sub::maybe_sent(e)), "{agent}: {said:?}\n{screen}");
+                }
+                assert_eq!(sent(), "");
+                std::fs::write(dir.join("screen"), prompt).unwrap();
+                assert_eq!((say_elsewhere("t1", agent, None, "go on"), sent().as_str()), (Ok(()), "go on\n"), "{agent}");
             }
-            assert_eq!(sent(), "");
-            std::fs::write(dir.join("screen"), prompt).unwrap();
-            assert_eq!((say_elsewhere("t1", "claude", None, "go on"), sent().as_str()), (Ok(()), "go on\n"));
         });
     }
 

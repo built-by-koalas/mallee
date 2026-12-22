@@ -857,7 +857,23 @@ fn prompts(agent: &str, screen: &str) -> bool {
 /// `prompts`, where a login shell's greeting can stand first: pi marks its box with nothing, and two rules can be the
 /// greeting's. How full its context is ("12.5%/200k") stands under pi's alone.
 // ponytail: a pi whose foot an extension draws is never at its prompt there; it is written to in Terminal
+// ponytail: an agy, grok or opencode whose box is drawn another way is never at its prompt there either
 fn prompts_there(agent: &str, screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    // the last box on the screen, its first line and what stands from its foot on
+    let boxed = |top: &str, foot: &str| {
+        let foot = lines.iter().rposition(|l| l.trim_start().starts_with(foot))?;
+        let top = lines[..foot].iter().rposition(|l| l.trim_start().starts_with(top))?;
+        Some((lines[top + 1], &lines[foot..]))
+    };
+    match agent {
+        "agy" => return boxed("────", "────").is_some_and(|(first, under)| first.starts_with('>')
+            && (crate::live::mode(agent, screen).is_some() || under.iter().any(|l| l.contains("? for shortcuts") || l.contains("esc to cancel")))),
+        // (a shell's own prompt can have such a frame too: grok's has its model in it)
+        "grok" => return boxed("╭", "╰").is_some_and(|(first, under)| first.trim_start_matches([' ', '│']).starts_with('❯') && under[0].contains("Grok ")),
+        "opencode" => return mallee_driver::asks::beside_box(agent, screen).is_none(),
+        _ => {}
+    }
     let context = |w: &str| w.split_once('/').is_some_and(|(used, of)| {
         (used == "?" || used.strip_suffix('%').is_some_and(|n| n.parse::<f32>().is_ok())) && of.starts_with(|c: char| c.is_ascii_digit())
     });
@@ -865,13 +881,15 @@ fn prompts_there(agent: &str, screen: &str) -> bool {
     prompts(agent, screen) && (agent != "pi" || foot())
 }
 
-/// Before anything is typed for a message to a claude, codex or pi on another machine: that it shows its own prompt, or
-/// is at work, whoever sends it. Until then what is typed goes to ssh, a login shell or a greeting. Not to be asked once words are typed: they
-/// take its hint away.
+/// Before anything is typed for a message to an agent on another machine: that it shows its own prompt, or a claude, codex
+/// or pi that it is at work (the others show their box then too), whoever sends it. Until then what is typed goes to
+/// ssh, a login shell or a greeting. Not to be asked once words are typed: they take its hint away.
 pub(crate) fn at_prompt(p: &mux::Pane) -> Result<(), String> {
-    if p.machine.is_empty() || !matches!(p.agent.as_str(), "claude" | "codex" | "pi") { return Ok(()); }
+    if p.machine.is_empty() { return Ok(()); }
     let screen = mux::capture(&p.id);
-    if prompts_there(&p.agent, &screen) || crate::detail_of(&p.agent, &screen).working { return Ok(()); }
+    // (a spinner is any program's)
+    let works = matches!(p.agent.as_str(), "claude" | "codex" | "pi") && crate::detail_of(&p.agent, &screen).working;
+    if prompts_there(&p.agent, &screen) || works { return Ok(()); }
     Err(format!("{} is not at its prompt on {}. Nothing was sent. Check Terminal.", p.agent, p.machine))
 }
 
@@ -1204,7 +1222,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     crate::trace("sub ready");
     let p = mux::panes(root).into_iter().find(|p| p.id == pane).ok_or("its pane is gone")?;
     // on another machine a login shell's greeting can hold still first (whatever this finds is looked at below)
-    if !machine.is_empty() && matches!(agent.as_str(), "claude" | "codex" | "pi") { let _ = up(&p); }
+    if !machine.is_empty() { let _ = up(&p); }
     // it asks before it takes anything (a folder to trust): the task waits for the answer. A question
     // can come a moment after a screen that looked settled (codex's), so it is looked for a while,
     // and again once the task is typed: the question may have taken it, or be about it, so it is not given again
