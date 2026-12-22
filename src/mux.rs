@@ -595,10 +595,16 @@ pub fn is_sub_of(pane: &str, main: &str) -> bool {
 }
 
 /// The conversation its agent is in, as its terminal's labels say, "" while they do not. An opencode's hooks alone say it:
-/// one remembered from before may be another by now.
+/// one remembered from before may be another by now. A sub on another machine has its hooks there and says none here: it
+/// goes by its terminal and when it was started, which no other agent has and one started again after a lost connection keeps.
+// ponytail: a /clear or /new typed in its terminal is not seen; its machine would have to be asked as the words are written
 pub fn in_conversation(pane: &str, agent: &str) -> String {
     let said = tagged(pane, "session");
-    if said.is_empty() { last_conv(pane, agent) } else { said }
+    let known = if said.is_empty() { last_conv(pane, agent) } else { said };
+    // (a stream's terminal takes no words)
+    if !known.is_empty() || tagged(pane, "machine").is_empty() || !tagged(pane, "stream").is_empty() { return known; }
+    let since = tagged(pane, "since");
+    if since.is_empty() { since } else { format!("{pane} since {since}") }
 }
 
 /// Whether an agent's conversation is only the one its window says (`session`, by mallee's plugin in opencode). The
@@ -739,7 +745,9 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result
     let _input = input_lock(pane, agent)?;
     let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
-    if owner.conversation() != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
+    // here as it is listed: a shell's agent says its conversation by its process, not by a label
+    let now = if owner.machine.is_empty() { owner.conversation().to_string() } else { in_conversation(pane, agent) };
+    if now != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
     say_to_locked(&owner, text)
 }
 

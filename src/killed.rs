@@ -1193,3 +1193,37 @@ fn words_are_for_the_conversation_there_when_they_were_written() {
         assert_eq!((here, its_own, there), (true, false, (true, false)), "{screen}");
     });
 }
+
+#[test]
+fn a_sub_on_another_machine_is_known_by_its_terminal_and_its_start() {
+    alone("killed::a_sub_on_another_machine_is_known_by_its_terminal_and_its_start", || {
+        git(&["init", "-q", "shop"]);
+        let folder = std::fs::canonicalize("shop").unwrap().to_string_lossy().into_owned();
+        // its hooks are there: it says no conversation here
+        let pane = agent_in(&folder, "");
+        let mut app = beside("");
+        app.world.as_mut().unwrap().worktrees[1].windows[0].pane.clone_from(&pane);
+        let key = inbox_key("local", &format!("{}.side", app.session.root.display()), &pane);
+        app.details.insert(key, Detail { pane: pane.clone(), working: true, ..Default::default() });
+        let mut waits = |labels: &[(&str, &str)]| {
+            for (label, says) in labels { mux::tag(&pane, label, says); }
+            app.queued.clear();
+            app.say_next("side", "one".into());
+            (app.queued[0].to.clone(), for_side(&app) == [("one", true)])
+        };
+        let here = waits(&[]);
+        let unsaid = waits(&[("machine", "mini"), ("ssh", "fixture")]);
+        let first = waits(&[("since", "100")]);
+        // another sub since then
+        mux::tag(&pane, "since", "200");
+        app.run_queue();
+        let still = for_side(&app) == [("one", false)];
+        let now = |label: &str, says: &str| { mux::tag(&pane, label, says); mux::in_conversation(&pane, "codex") };
+        let (stream, said) = (now("stream", "/tmp/s"), now("session", "t1"));
+        tmux::run(&["kill-session", "-t", &format!("={}", tmux::session(&folder))]).unwrap();
+        assert_eq!((here, unsaid), ((String::new(), false), (String::new(), false)), "one that says nothing is offered");
+        assert_eq!(first, (format!("{pane} since 100"), true));
+        assert!(still, "it went, or waits for another sub");
+        assert_eq!((stream.as_str(), said.as_str()), ("", "t1"));
+    });
+}

@@ -11,7 +11,7 @@ pub struct Queued {
     /// its file, named as sent from before it is said until it is known that it was not
     pub(super) kept: Option<drafts::Draft>,
     /// the conversation it was written for, "" where that was not known: then it never goes by itself
-    to: String,
+    pub(super) to: String,
     /// when it was queued: they go in that order
     since: u128,
 }
