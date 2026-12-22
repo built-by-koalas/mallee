@@ -236,7 +236,8 @@ impl Api for FakeApi {
     fn drafts(&self, log: &str) -> Result<Drafts, String> {
         let world = self.world.lock().unwrap();
         let recipients = world.people.as_ref().map(recipients).unwrap_or_default();
-        Ok(Drafts { log: log.into(), epoch: 1, recipients, drafts: world.drafts.clone() })
+        let epoch = world.people.as_ref().map_or(1, |p| p.epoch);
+        Ok(Drafts { log: log.into(), epoch, head: format!("head {epoch}"), recipients, drafts: world.drafts.clone() })
     }
     fn act(&self, step: &Step, mut ask: Ask) -> Result<(), String> {
         if let Step::Devices(DeviceStep::Init(_)) = step {
@@ -1663,7 +1664,114 @@ fn a_held_draft_says_who_joined_and_goes_only_after_a_yes() {
     click(cx, "drafts-confirm");
     assert!(cx.debug_bounds("offer").is_some() && steps(&fake).is_empty());
     click(cx, "offer-yes");
-    assert_eq!(steps(&fake), [Step::Thread("lab/plans".into(), ThreadStep::Confirm)]);
+    assert_eq!(steps(&fake), [Step::Thread("lab/plans".into(), ThreadStep::Confirm(1, "head 1".into()))]);
+}
+
+fn held(id: &str, text: &str) -> HeldDraft {
+    let text = Some(Text::new(text.as_bytes(), 4000, 80));
+    HeldDraft { id: id.into(), queued_epoch: 1, held: true, text, added: vec![], removed: vec![], problem: None }
+}
+
+#[test]
+fn people_a_held_post_no_longer_reaches_are_told_apart() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    // Gone from the thread, and the relay gives them no name.
+    let ids = ["dead1", "dead2"];
+    let gone = ids.map(|id| Recipient { account: id.into(), fingerprint: "d".repeat(64), you: false });
+    world.drafts = vec![HeldDraft { removed: gone.to_vec(), ..held("p1", "before") }];
+    let (fake, view, cx) = signed_in(world, &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    until(cx, "the draft", |cx| cx.debug_bounds("draft-p1").is_some());
+    assert_eq!(team.read_with(cx, |v, _| ids.map(|id| v.names.who(id))), ["account dead1…", "account dead2…"]);
+}
+
+#[test]
+fn an_offer_to_send_held_posts_goes_when_someone_else_came_in_meanwhile() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    world.drafts = vec![held("p1", &"long ".repeat(2000))];
+    let (fake, view, cx) = signed_in(world, &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    until(cx, "the draft", |cx| cx.debug_bounds("draft-p1").is_some());
+    assert!(cx.debug_bounds("draft-omitted").is_some(), "it is longer than what is shown");
+    click(cx, "drafts-confirm");
+    fake.world.lock().unwrap().people.as_mut().unwrap().epoch = 2;
+    // Looking at who is in it learns of them first.
+    click(cx, "share");
+    until(cx, "the offer goes", |cx| cx.debug_bounds("offer").is_none());
+    assert!(steps(&fake).is_empty());
+    team.update(cx, |v, cx| v.toggle_people(cx));
+    click(cx, "drafts-confirm");
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [Step::Thread("lab/plans".into(), ThreadStep::Confirm(2, "head 2".into()))]);
+}
+
+#[test]
+fn a_review_counts_accounts_and_not_names() {
+    let mut app = TestAppContext::single();
+    let mut world = plans(Rank::Member);
+    let people = world.people.as_mut().unwrap();
+    people.members.push(ThreadDevice { account: "c3cccc".into(), fingerprint: "c".repeat(64), ..people.members[1].clone() });
+    world.names.as_mut().unwrap().insert("c3cccc".into(), named("bo"));
+    let list = recipients(world.people.as_ref().unwrap());
+    let (fake, view, cx) = signed_in(world, &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    team.read_with(cx, |v, _| {
+        assert_eq!(v.readers(&list), "ada, bo (b2…) and bo (c3cc…) can read it");
+        let news = v.news(Some(&Since { added: list[1..].to_vec(), removed: vec![] })).unwrap();
+        assert_eq!(news, "Since your last post: a device of bo (b2…) was added, a device of bo (c3cc…) was added.");
+    });
+    drop(fake);
+}
+
+#[test]
+fn a_review_ends_with_escape_and_whenever_the_thread_is_no_longer_what_it_was() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    let team = open_plans(&fake, row("lab/plans", 0), vec![], &view, cx);
+    click(cx, "team-draft");
+    cx.simulate_input("hello");
+    let review = |cx: &mut VisualTestContext| {
+        click(cx, "post-review");
+        until(cx, "a review", |cx| cx.debug_bounds("post-reviewed").is_some());
+    };
+    review(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("post-reviewed").is_none());
+    cx.simulate_input(" you");
+    assert_eq!(team.read_with(cx, |v, _| v.draft.buf.text.clone()), "hello you", "back in the words");
+    let mut bad = row("lab/plans", 0);
+    bad.quarantined = true;
+    let mut newer = row("lab/plans", 0);
+    newer.epoch += 1;
+    let reader = Reader { log: "lab/plans".into(), epoch: newer.epoch, seq: 0, quarantined: false, frozen: false, posts: vec![] };
+    for update in [LiveUpdate::StateChanged { log: "lab/plans".into(), row: bad }, LiveUpdate::Snapshot { reader, row: newer }] {
+        feed(&fake, LiveUpdate::StateChanged { log: "lab/plans".into(), row: row("lab/plans", 0) });
+        until(cx, "it can post", |cx| team.read_with(cx, |v, _| v.can_post() && v.posting == Posting::Writing));
+        review(cx);
+        feed(&fake, update);
+        until(cx, "the review goes", |cx| team.read_with(cx, |v, _| v.posting == Posting::Writing));
+    }
+}
+
+#[test]
+fn a_thread_opened_offline_can_be_written_to_from_this_machines_copy() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(plans(Rank::Member), &mut app);
+    fake.world.lock().unwrap().people = None;
+    click(cx, "team-lab/plans");
+    until(cx, "it is followed", |_| fake.world.lock().unwrap().live.is_some());
+    let team = team(&view, cx);
+    let lost = || LiveUpdate::Disconnected { log: "lab/plans".into(), retry_in_secs: 1, reason: "no route".into() };
+    feed(&fake, lost());
+    let mut out = row("lab/plans", 0);
+    out.frozen = true;
+    feed(&fake, LiveUpdate::StateChanged { log: "lab/plans".into(), row: out });
+    until(cx, "it is offline", |cx| team.read_with(cx, |v, _| v.link != Link::Opening && v.row.is_some()));
+    assert!(!team.read_with(cx, |v, _| v.can_post()), "not where this device is out");
+    feed(&fake, LiveUpdate::StateChanged { log: "lab/plans".into(), row: row("lab/plans", 0) });
+    until(cx, "it can be written to", |cx| cx.debug_bounds("team-draft").is_some());
 }
 
 #[test]

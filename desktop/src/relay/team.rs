@@ -249,6 +249,9 @@ impl Team {
             LiveUpdate::Snapshot { reader, row } => {
                 self.list.reset(reader.posts.len() + 1);
                 self.list.set_follow_mode(FollowMode::Tail);
+                if self.row.as_ref().is_some_and(|old| standing(old) != standing(&row)) {
+                    self.audience_changed(cx);
+                }
                 self.names.learn(reader.posts.iter().map(|p| (p.author.clone(), None)));
                 (self.reader, self.row) = (Some(reader), Some(row));
             }
@@ -365,6 +368,11 @@ impl Team {
                     v.invite = invite;
                 }
                 v.org = org.ok().or(v.org.take());
+                if let (Some(old), Some(new)) = (&v.drafts, &drafts)
+                    && (old.epoch, &old.head) != (new.epoch, &new.head)
+                {
+                    v.audience_changed(cx);
+                }
                 // A new key was refused: offer it again to whoever it would be for now.
                 let refused = v.refused.take().filter(|_| fresh);
                 if refused.is_some_and(|old| old != v.new_key()) && v.can_rotate() {
@@ -374,6 +382,9 @@ impl Team {
                 }
                 if matches!(&v.steps.read(cx).offer, Some(Offer { step: Step::Leave(_), .. })) {
                     v.leave(cx);
+                }
+                if let Some(d) = &drafts {
+                    v.meet(d.recipients.iter().chain(d.drafts.iter().flat_map(|h| h.added.iter().chain(&h.removed))));
                 }
                 v.drafts = drafts;
                 v.tail();

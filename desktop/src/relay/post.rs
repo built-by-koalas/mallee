@@ -5,7 +5,7 @@ use super::{
     form::{Look, button, hex, small},
     initial,
     steps::Offer,
-    team::Team,
+    team::{Link, Team, UNSIGNED},
 };
 use crate::{
     Theme,
@@ -28,7 +28,11 @@ impl Team {
     /// This device is in the signed audience and nothing holds the thread.
     pub(super) fn can_post(&self) -> bool {
         let row = self.row.as_ref().is_some_and(|r| !r.quarantined && !r.locked && !r.frozen);
-        row && self.people.as_ref().is_some_and(|p| p.epoch > 0 && !p.frozen && p.members.iter().any(|m| m.you))
+        row && match &self.people {
+            Some(p) => p.epoch > 0 && !p.frozen && p.members.iter().any(|m| m.you),
+            // Offline since it was opened: this machine's copy says who can read it, and the post waits as a draft.
+            None => matches!(self.link, Link::Lost(_)) && self.row.as_ref().is_some_and(|r| r.epoch > 0 && r.verified),
+        }
     }
 
     /// The end of the document changed its height.
@@ -41,6 +45,11 @@ impl Team {
         (self.posting, self.said) = (to, said);
         self.tail();
         cx.notify();
+    }
+
+    /// Accounts to tell from each other, before their names are known.
+    pub(super) fn meet<'a>(&mut self, them: impl Iterator<Item = &'a Recipient>) {
+        self.names.learn(them.map(|r| (r.account.clone(), None)));
     }
 
     /// Whoever can read it changed, so what was reviewed or offered is out of date.
@@ -69,6 +78,7 @@ impl Team {
             let Some(review) = read.get().await else { return };
             this.update(cx, |v, cx| match review {
                 Ok(review) => {
+                    v.meet(review.recipients.iter().chain(review.since.iter().flat_map(|s| s.added.iter().chain(&s.removed))));
                     v.showing_devices = v.news(review.since.as_ref()).is_some();
                     v.posting(Posting::Review(review, text), None, cx);
                 }
@@ -88,7 +98,7 @@ impl Team {
         let (relay, log) = (self.relay.clone(), self.log.clone());
         relay.update(cx, |r, _| r.unsent.remove(&log));
         let (to, words) = (log.clone(), text.clone());
-        let sent = self.me.ask(move |api| api.publish(&to, &words, &review.code));
+        let sent = self.me.act(move |api| api.publish(&to, &words, &review.code));
         cx.spawn(async move |this, cx| {
             let Some(sent) = sent.get().await else { return };
             let refused = matches!(&sent, Err(e) if !draft_kept(e));
@@ -128,7 +138,6 @@ impl Team {
             return;
         }
         match e.keystroke.key.as_str() {
-            "escape" if matches!(self.posting, Posting::Review(..)) => self.posting(Posting::Writing, None, cx),
             "enter" if !e.keystroke.modifiers.modified() => {
                 if !e.is_held {
                     self.prepare(cx);
@@ -140,17 +149,21 @@ impl Team {
         cx.stop_propagation();
     }
 
+    /// From the review back to the words.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus.clone(), cx);
+        self.posting(Posting::Writing, None, cx);
+    }
+
     /// Who can read it, by name: each account once, and two accounts that share a name both.
     pub(super) fn readers(&self, list: &[Recipient]) -> String {
-        let own = &self.me.info;
-        let mut seen = vec![own.account.as_str()];
-        let mut names = vec![own.name.to_string()];
+        let mut seen = vec![&self.me.info.account];
         for r in list {
-            if !seen.contains(&r.account.as_str()) {
+            if !seen.contains(&&r.account) {
                 seen.push(&r.account);
-                names.push(self.names.who(&r.account));
             }
         }
+        let names: Vec<_> = seen.into_iter().map(|id| self.names.who(id)).collect();
         match names.split_last() {
             Some((last, rest @ [_, ..])) => format!("{} and {last} can read it", rest.join(", ")),
             _ => "Only you can read it".into(),
@@ -161,15 +174,15 @@ impl Team {
     pub(super) fn news(&self, since: Option<&Since>) -> Option<String> {
         let Some(since) = since else { return Some("Your first post here from this device.".into()) };
         let told = |list: &[Recipient], what: &str| {
-            let mut of: Vec<(String, usize)> = vec![];
+            let mut of: Vec<(&str, usize)> = vec![];
             for r in list {
-                let who = self.names.who(&r.account);
-                match of.iter_mut().find(|(name, _)| *name == who) {
+                match of.iter_mut().find(|(id, _)| *id == r.account) {
                     Some((_, n)) => *n += 1,
-                    None => of.push((who, 1)),
+                    None => of.push((&r.account, 1)),
                 }
             }
             of.into_iter()
+                .map(|(id, n)| (self.names.who(id), n))
                 .map(|(who, n)| if n == 1 { format!("a device of {who} was {what}") } else { format!("{n} devices of {who} were {what}") })
                 .collect::<Vec<_>>()
         };
@@ -209,12 +222,16 @@ impl Team {
             .pb(px(16.))
             .child(small(state, t).when(d.held, |d| d.text_color(t.wait)))
             .child(div().text_size(px(15.)).line_height(px(23.)).text_color(t.t2).child(words))
+            .children(d.text.as_ref().filter(|text| text.omitted > 0).map(|text| {
+                small(format!("{} more characters are not shown.", text.omitted), t).debug_selector(|| "draft-omitted".into())
+            }))
             .children(part("It would now also reach:", &d.added))
             .children(part("It would no longer reach:", &d.removed))
+            .when(!d.added.is_empty() || !d.removed.is_empty(), |d| d.child(small(UNSIGNED, t)))
     }
 
     pub(super) fn end(&self, empty: bool, mono: &'static str, t: &Theme, cx: &Context<Self>) -> Div {
-        let quiet = empty && self.link == super::team::Link::Live;
+        let quiet = empty && self.link == Link::Live;
         let waiting = self.drafts.as_ref().map_or(&[][..], |d| &d.drafts);
         let held = waiting.iter().filter(|d| d.held).count();
         let reviewing = match &self.posting {
@@ -245,7 +262,7 @@ impl Team {
         let Some(drafts) = &self.drafts else { return };
         let held = drafts.drafts.iter().filter(|d| d.held).count();
         let offer = Offer {
-            step: Step::Thread(self.log.clone(), ThreadStep::Confirm),
+            step: Step::Thread(self.log.clone(), ThreadStep::Confirm(drafts.epoch, drafts.head.clone())),
             ask: if held == 1 { "Send the held post?".into() } else { format!("Send the {held} held posts?").into() },
             about: format!("All {} devices now in {} will be able to read what you wrote before.", drafts.recipients.len(), self.title()).into(),
             fingerprint: None,
@@ -292,7 +309,11 @@ impl Team {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(button("post-review", "Review…", Look::Main, can, t).on_click(cx.listener(|v, _, _, cx| v.prepare(cx))))
+                    .child(button("post-review", "Review…", Look::Main, can, t).on_click(cx.listener(|v, _, window, cx| {
+                        // The button goes, and Escape has to reach the review.
+                        window.focus(&v.focus.clone(), cx);
+                        v.prepare(cx);
+                    })))
                     .children(busy.map(|words| small(words, t))),
             )
     }
@@ -302,6 +323,13 @@ impl Team {
         let show = if self.showing_devices { "Hide devices" } else { "Show devices" };
         div()
             .debug_selector(|| "post-reviewed".into())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    v.back(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .p(px(14.))
             .rounded(px(8.))
             .bg(t.pop)
@@ -323,17 +351,14 @@ impl Team {
                 ),
             )
             .when(self.showing_devices, |d| {
-                d.child(self.devices(&review.recipients, mono, t).debug_selector(|| "post-devices".into()))
+                d.child(self.devices(&review.recipients, mono, t).debug_selector(|| "post-devices".into())).child(small(UNSIGNED, t))
             })
             .child(
                 div()
                     .flex()
                     .gap(px(8.))
                     .child(button("post-publish", "Post", Look::Main, true, t).on_click(cx.listener(|v, _, _, cx| v.publish(cx))))
-                    .child(button("post-back", "Keep writing", Look::Plain, true, t).on_click(cx.listener(|v, _, window, cx| {
-                        window.focus(&v.focus.clone(), cx);
-                        v.posting(Posting::Writing, None, cx);
-                    }))),
+                    .child(button("post-back", "Keep writing", Look::Plain, true, t).on_click(cx.listener(|v, _, window, cx| v.back(window, cx)))),
             )
     }
 }

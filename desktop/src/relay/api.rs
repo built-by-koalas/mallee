@@ -67,8 +67,8 @@ pub(crate) enum ThreadStep {
     Accept(String),
     /// A new key, for exactly who was shown to stay and to come in. It fails if that changed since.
     Rotate(NewKey),
-    /// The drafts held for an earlier audience go to the one it has now.
-    Confirm,
+    /// The drafts held for an earlier audience go to the one that was shown, by its epoch and head.
+    Confirm(u32, String),
 }
 
 /// Whom a new key is for, and whom it leaves out: who they are said to be, and their whole fingerprints.
@@ -270,7 +270,7 @@ impl Api for SignedIn {
                         devices.extend(key.joins.iter().chain(&key.stays).map(|(_, fingerprint)| fingerprint.clone()));
                         Membership::Admit { org, thread, devices: &devices }
                     }
-                    ThreadStep::Confirm => Membership::Confirm { org, thread },
+                    ThreadStep::Confirm(epoch, head) => Membership::Confirm { org, thread, reviewed: Some((*epoch, head)) },
                 };
                 self.session.change_thread(&self.root, step)
             }
