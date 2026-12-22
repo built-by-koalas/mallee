@@ -4,7 +4,7 @@ import UserNotifications
 
 // Local notifications only. They come while the app still holds its link: on screen elsewhere, or in the short time iOS
 // gives after leaving. A background refresh could not help: the SSH key opens only with the person there.
-@MainActor final class Notices: NSObject, UNUserNotificationCenterDelegate {
+@MainActor final class Notices: NSObject, @MainActor UNUserNotificationCenterDelegate {
     enum News: Equatable { case asks(AgentThread), done(AgentThread) }
 
     private let center = UNUserNotificationCenter.current()
@@ -123,7 +123,8 @@ import UserNotifications
         // The command arrives with the thread. It takes the place of the plain notice.
         if let id = chat.thread, let ask = chat.session?.asks, let request = ask.request, let shown = Self.approvable(ask), told != request {
             told = request
-            post(id, title: ask.text, subtitle: shown.by, body: shown.body, request: request)
+            // The agent’s own words can be long, and would push the command out of sight.
+            post(id, title: "Needs your OK", subtitle: shown.by, body: shown.body, request: request)
         }
     }
     private var told: String?
@@ -143,10 +144,15 @@ import UserNotifications
         center.add(UNNotificationRequest(identifier: thread, content: content, trigger: nil))
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    // Not the async form: that one tells UIKit it is done from a background thread, and UIKit then ends the app.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
-        guard let thread = info["thread"] as? String else { return }
-        await act(response.actionIdentifier, thread: thread, request: info["request"] as? String)
+        guard let thread = info["thread"] as? String else { return done() }
+        let action = response.actionIdentifier, request = info["request"] as? String
+        Task {
+            await act(action, thread: thread, request: request)
+            done()
+        }
     }
 
     func act(_ action: String, thread: String, request: String?, confirm: (String) async -> Bool = Notices.confirm) async {
