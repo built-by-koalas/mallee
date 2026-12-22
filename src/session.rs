@@ -282,7 +282,7 @@ impl Target {
         if !(asks::auto_notice(expected) || closes_with_esc(&screen))
             || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| asks::same(&a, expected))
         {
-            return Err("Open Terminal to check this prompt".into());
+            return Err("Open the agent's terminal to check this prompt".into());
         }
         mux::keys(&self.pane, &["Escape"])
     }
