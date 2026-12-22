@@ -324,7 +324,6 @@ impl Shell {
             self.offer_new_thread(cx);
         }
         (self.in_notes, self.page) = (false, None);
-        self.leave_designs(cx);
         let root = self.status_project().map(|p| p.root.clone()).unwrap_or_default();
         let tree = self.tree.as_ref().map(|t| t.path.clone()).filter(|_| self.thread().is_some());
         let checkout = tree.unwrap_or_else(|| root.clone());

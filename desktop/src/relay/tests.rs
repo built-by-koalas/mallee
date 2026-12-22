@@ -374,6 +374,13 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
     });
     click(cx, "account-row");
     view.read_with(cx, |s, _| assert!(!s.in_designs && s.page.is_some(), "over Designs"));
+    view.update(cx, |s, cx| {
+        s.open_machines(crate::machines::At::List, cx);
+        assert!(s.machines.is_some() && s.page.is_none(), "the page gives way to Machines");
+        s.open_account(cx);
+        assert!(s.machines.is_none() && s.page.is_some(), "over Machines");
+    });
+    cx.run_until_parked();
     // Opening Notes itself reads the person's notes, so only what it does to the page is looked at.
     view.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::Note("x".into()), cx));
     view.read_with(cx, |s, _| assert!(s.page.is_none(), "a tab is not opened behind the page"));
