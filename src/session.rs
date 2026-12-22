@@ -671,6 +671,8 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             "claude" => (live::working(&t.agent, &seen), claude_interrupted(&seen)),
             _ => (live::working(&t.agent, &seen), false),
         };
+        // (a question under the banner: it asks, whatever was stopped before)
+        let interrupted = interrupted && !asks::may_ask(&t.agent, &seen);
         let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
         // a sub with no screen of its own asks in its stream
         let asks = match t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
