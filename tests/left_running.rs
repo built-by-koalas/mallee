@@ -735,7 +735,7 @@ fn a_thread_open_in_two_places_is_said_to_be() {
     let agents = lab.root.join("agents");
     let first = lab.tmux(&agents, &["list-panes", "-a", "-f", "#{==:#{@mallee_agent},claude}", "-F", "#{pane_id}"]);
     let second = lab.tmux(&agents, &["split-window", "-d", "-P", "-F", "#{pane_id}", "-c", lab.root.join("shop").to_str().unwrap(), "-t", first.trim(), "sleep 300"]);
-    for (k, v) in [("@mallee_agent", "claude"), ("@mallee_conv", "a1b2c3d4-0000-4000-8000-000000000001")] { lab.tmux(&agents, &["set-option", "-p", "-t", second.trim(), k, v]); }
+    for (k, v) in [("@mallee_started", "1"), ("@mallee_agent", "claude"), ("@mallee_conv", "a1b2c3d4-0000-4000-8000-000000000001")] { lab.tmux(&agents, &["set-option", "-p", "-t", second.trim(), k, v]); }
     lab.close();
     lab.open(TAKE_UP);
     lab.sees("This thread is open in two places");
@@ -828,12 +828,15 @@ fn a_phones_words_go_to_the_agent_a_terminal_started_again() {
         lab.open(TAKE_UP);
         until("the terminal's agent", || (lab.agents().len() == 1 && lab.tmux(&agents, &["list-panes", "-a", "-f", "#{==:#{pane_dead},0}", "-F", "#{@mallee_conv}"]).contains("a1b2c3d4")).then_some(()));
         lab.settles("");
-        let (now, has) = (lab.agents(), owners(&lab));
+        // of the one that runs: the phone lets go of the one that ended
+        let follows = || lab.tmux(&agents, &["list-panes", "-a", "-f", "#{&&:#{==:#{@mallee_agent},claude},#{==:#{pane_dead},0}}", "-F", "#{@mallee_follower}"]);
+        let (now, has) = (lab.agents(), follows());
+        assert!(!has.trim().is_empty(), "no one follows it");
         std::fs::write(&there, "").unwrap();
         until("the phone's words", || lab.thread().contains("from the phone").then_some(()));
         let out = phone.join().unwrap();
         assert!(!String::from_utf8_lossy(&out.stdout).contains("already has a chat open"), "{out:?}");
-        assert_eq!((lab.agents(), owners(&lab)), (now, has), "another was started, or the phone took it");
+        assert_eq!((lab.agents(), follows()), (now, has), "another was started, or the phone took it");
     });
 }
 
@@ -937,8 +940,9 @@ fn a_place_file_opens_and_ends_nothing_that_is_not_its_own() {
     with_tabs(&lab);
     let agents = lab.root.join("agents");
     let places = lab.root.join("home/config/mallee/terminal-places");
-    let place = std::fs::read_dir(&places).unwrap().flatten().next().unwrap().path();
-    until("the tabs written", || std::fs::read_to_string(&place).unwrap().contains("peas.txt").then_some(()));
+    // (its lock lies beside it)
+    let place = until("the tabs written", || std::fs::read_dir(&places).ok()?.flatten().filter(|f| !f.file_name().to_string_lossy().starts_with('.'))
+        .map(|f| f.path()).find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("peas.txt"))));
     for h in lab.hosts() { lab.tmux(&h, &["kill-server"]); }
     lab.close();
     // no process has these numbers; the mark, right but for whose it is, is every session's by inheritance
@@ -1023,7 +1027,7 @@ fn a_shells_tab_comes_again_with_no_server_running() {
     until("no mallee", || lab.hosts().is_empty().then_some(()));
     lab.tmux(&lab.root.join("agents"), &["kill-server"]);
     lab.open("claude");
-    lab.sees("$ shell");
+    lab.sees("$\u{a0}shell");
 }
 
 #[test]
