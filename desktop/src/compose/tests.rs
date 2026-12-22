@@ -1104,6 +1104,7 @@ fn a_command_to_approve_is_shown_as_it_is() {
     };
     let line = height("$ echo done");
     assert_eq!(height("$ echo [done](\nrm -rf build\n)"), line * 3.);
+    assert_eq!(height("Allow it? Ran echo\nrm -rf ~"), line * 2.);
 }
 
 /// A command taller than the page is read from its top before it takes an answer, by a click or a key.

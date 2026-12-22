@@ -5,6 +5,7 @@ use crate::{
     catalog::{State, ThreadKey},
     compose::input::{Field, Input},
     icons::{agent_icon, state_glyph},
+    inbox::in_short,
     sidebar::button,
 };
 use gpui::{
@@ -1068,7 +1069,7 @@ impl Shell {
             agents.clear();
         }
         let asks = there.iter().find_map(|a| Some((a, a.question.as_ref()?)));
-        let words = asks.map(|(a, q)| format!("{} asks: {}", a.agent, q.asks.text.trim().lines().next().unwrap_or_default()));
+        let words = asks.map(|(a, q)| format!("{} asks: {}", a.agent, in_short(&q.asks.text)));
         let row = child_row()
             .child(div().flex().flex_none().w(px(27.)).child(icon!("branch", t.t2).size(px(13.))))
             .child(div().min_w_0().truncate().child(name.clone()))

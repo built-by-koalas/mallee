@@ -606,6 +606,18 @@ fn an_answer_counts_once_all_of_the_question_was_on_the_screen() {
     cx.simulate_keystrokes("1");
     assert_eq!(pick(cx), Some(("%4".into(), Some(1))));
 
+    // Two commands of one approval are two lines, and closed the line says that there is a second.
+    assert_eq!(in_short("Allow it? Ran echo\nrm -rf ~"), "Allow it? Ran echo …");
+    assert_eq!(in_short("\nAllow it? Ran ec\u{200b}ho\n"), "Allow it? Ran ec\\u{200b}ho");
+    let mut under = |text: &str| {
+        ask(cx, text);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.debug_bounds("inbox-question-rest").unwrap().size.height
+    };
+    let one = under("Allow it? Ran echo\nrm -rf ~");
+    assert_eq!(under("Allow it? Ran echo\nrm -rf ~\nls"), one + px(18.));
+
     // Forty lines: a digit moves on through them, and chooses only when the last choice was in view too.
     let lines = (0..40).map(|n| format!("echo {n}")).collect::<Vec<_>>().join("\n");
     ask(cx, &format!("Run this?\n{lines}"));

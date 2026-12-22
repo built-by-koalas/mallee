@@ -325,11 +325,8 @@ impl Inbox {
         let open = id.is_some() && self.open.as_ref().map(|(o, _)| Some(o.as_str())) == Some(id);
         let q = id.and_then(|id| self.question(id));
         let text = match (item.state, q, id.and_then(|id| self.asked.get(id))) {
-            (State::Waiting, Some(q), _) => {
-                // Closed, it says that there is more to read.
-                let more = if open || after_first_line(&q.asks.text).is_empty() { "" } else { " …" };
-                visible(first_line(&q.asks.text)) + more
-            }
+            (State::Waiting, Some(q), _) if open => visible(first_line(&q.asks.text)),
+            (State::Waiting, Some(q), _) => in_short(&q.asks.text),
             (State::Waiting, None, _) if id.is_none() => first_line(&item.said).to_owned(),
             (State::Waiting, None, Some(_)) => "Waiting on you in its thread".into(),
             (State::Waiting, None, None) => "Reading the question…".into(),
@@ -562,6 +559,11 @@ impl Inbox {
 
 fn first_line(text: &str) -> &str {
     text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
+}
+
+/// A question on one line, which says when there is more to read.
+pub(crate) fn in_short(text: &str) -> String {
+    visible(first_line(text)) + if after_first_line(text).is_empty() { "" } else { " …" }
 }
 
 /// What follows `first_line`, as the agent laid it out.
