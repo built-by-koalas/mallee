@@ -153,6 +153,12 @@ pub(crate) fn menu<V: 'static>(
     deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu))
 }
 
+/// A range between two whole commit hashes, as a factory's reviews are named, with each cut to seven.
+fn short_ends(label: &str) -> String {
+    let cut = |end: &str| if end.len() == 40 && end.bytes().all(|b| b.is_ascii_hexdigit()) { end[..7].to_owned() } else { end.to_owned() };
+    label.split("..").map(cut).collect::<Vec<_>>().join("..")
+}
+
 impl ReviewView {
     pub(crate) fn new(root: PathBuf, step: usize, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
@@ -441,7 +447,7 @@ impl ReviewView {
                 }))
         };
         // The picker swaps the review shown: it names the one shown, by its label once the list is read.
-        let against = self.kept.iter().find(|r| r.slug == state.slug).map_or_else(|| format!("against {}", self.against(state)), |r| r.label.clone());
+        let against = self.kept.iter().find(|r| r.slug == state.slug).map_or_else(|| format!("against {}", self.against(state)), |r| short_ends(&r.label));
         let base_open = self.menu == Some(Menu::Base);
         let base = self
             .button("review-base", t)
@@ -467,7 +473,7 @@ impl ReviewView {
                         let item = div().id(("review-kept", i)).on_click(cx.listener(move |view, _, _, cx| {
                             view.show(slug.clone(), cx);
                         }));
-                        (r.label.clone(), r.slug == state.slug, item)
+                        (short_ends(&r.label), r.slug == state.slug, item)
                     })
                     .collect();
                 d.child(self.menu(items, t, cx))
@@ -837,7 +843,7 @@ impl crate::Shell {
             .as_ref()
             .map(|doc| doc.read(cx))
             .filter(|doc| !doc.compose.replaced)
-            .map_or((None, SharedString::default()), |doc| (Some(doc.compose.recipient()), doc.initial.clone()));
+            .map_or_else(|| (None, crate::thread::initial()), |doc| (Some(doc.compose.recipient()), doc.initial.clone()));
         let tabs = self.tabs.get_mut(self.selected.as_ref()?)?;
         let view = match &tabs.review {
             Some((read, view)) if *read == root => view.clone(),

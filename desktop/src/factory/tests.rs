@@ -97,7 +97,7 @@ fn shell<'a>(app: &'a mut TestAppContext, run: &Run) -> (Entity<Shell>, &'a mut 
     let threads = vec![listed("%1", "Make saving atomic", State::Working), listed("%3", "draft-plan", State::Done), listed("%2", "draft-repro", State::Done)];
     let mut koala = listed("%9", "koala", State::Idle);
     koala.project = None;
-    let data = Catalog { projects: vec![Project { root: ROOT.into(), threads, other_checkouts: vec![] }], koala, waiting: false, unread: Default::default() };
+    let data = Catalog { projects: vec![Project { root: ROOT.into(), threads, other_checkouts: vec![] }], koala, unread: Default::default() };
     let (view, cx) = app.add_window_view(|_, _| Shell { data: Some(data), selected: Some(ThreadKey::Pane("%1".into())), ..Default::default() });
     cx.update(|window, _| window.activate_window());
     cx.simulate_resize(size(px(1440.), px(900.)));
@@ -165,7 +165,7 @@ fn the_inbox_lists_a_runs_question_once_and_opens_the_run() {
     let asked = ("Keep my draft · koala · Plan v2 · this Mac".to_owned(), State::Waiting, "Approve Plan v2?".to_owned());
     view.read_with(cx, |s, _| {
         assert_eq!(lines(s), [asked], "its finished subs are not news of their own");
-        assert!(s.data.as_ref().unwrap().waiting);
+        assert!(s.inbox_waits());
     });
     // Nor is one seen to finish just now.
     run.revision += 1;
@@ -192,6 +192,34 @@ fn the_inbox_lists_a_runs_question_once_and_opens_the_run() {
     view.read_with(cx, |s, _| assert_eq!(lines(s).iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["Keep my draft › draft-plan"]));
     cx.run_until_parked();
     assert!(cx.debug_bounds("run-open-sub").is_some());
+    // It still asks while the run stops and once it has: its row, its line and the mark beside Inbox stay.
+    for state in [RunState::Stopping, RunState::Stopped { why: "You stopped it".into() }] {
+        run.revision += 1;
+        run.state = state;
+        view.update(cx, |s, cx| s.took_runs(vec![(ROOT.into(), vec![run.clone()])], cx));
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| {
+            let run = s.data.as_ref().unwrap().projects[0].threads.iter().find(|t| is_run(t)).unwrap();
+            assert_eq!(run.subs.iter().find(|t| t.title() == "draft-plan").unwrap().state, State::Waiting);
+            assert_eq!(lines(s).iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["Keep my draft › draft-plan"]);
+        });
+        assert!(cx.debug_bounds("state-inbox").is_some());
+    }
+}
+
+#[test]
+fn a_runs_own_question_goes_quiet_while_it_stops() {
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    let (view, cx) = shell(&mut app, &run);
+    assert!(cx.debug_bounds("state-inbox").is_some());
+    run.state = RunState::Stopping;
+    took(&view, &mut run, cx);
+    assert!(cx.debug_bounds("state-inbox").is_none());
+    let marks = |state| (attempt_state(state, &RunState::Stopping), attempt_state(state, &RunState::NeedsYou));
+    assert_eq!(marks(AttemptState::Waiting), (State::Idle, State::Waiting));
+    assert_eq!(marks(AttemptState::Inconclusive), (State::Idle, State::Waiting));
+    assert_eq!(marks(AttemptState::Asking), (State::Waiting, State::Waiting), "its agent really asks");
 }
 
 #[test]
@@ -359,7 +387,7 @@ fn a_new_thread_shows_a_workflow_before_it_starts_and_says_what_is_missing() {
 #[test]
 fn an_agent_the_run_only_now_started_is_under_it() {
     let run = waiting();
-    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![listed("%1", "Make saving atomic", State::Working)], other_checkouts: vec![] }], koala: listed("%9", "koala", State::Idle), waiting: false, unread: Default::default() };
+    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![listed("%1", "Make saving atomic", State::Working)], other_checkouts: vec![] }], koala: listed("%9", "koala", State::Idle), unread: Default::default() };
     let mut new = listed("%7", "draft-fix", State::Working);
     new.pane = Some(std::sync::Arc::new(mallee::mux::Pane { id: "%7".into(), factory: run.id.clone(), ..Default::default() }));
     data.projects[0].threads.push(new);
@@ -405,7 +433,7 @@ fn a_runs_agent_keeps_its_name_once_its_terminal_closes() {
     let mut closed = listed("", "You do one step, Reproduce, of a longer run", State::Idle);
     (closed.pane, closed.head.conv.id) = (None, "c1".into());
     run.steps[1].attempts[0].sub.as_mut().unwrap().conversation = Some("c1".into());
-    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![closed], other_checkouts: vec![] }], koala: listed("%9", "koala", State::Idle), waiting: false, unread: Default::default() };
+    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![closed], other_checkouts: vec![] }], koala: listed("%9", "koala", State::Idle), unread: Default::default() };
     place(&mut data, &HashMap::from([(ROOT.to_owned(), vec![run])]));
     assert_eq!(data.projects[0].threads[0].subs[0].title(), "draft-repro");
 }
@@ -639,4 +667,24 @@ fn what_a_run_would_do_is_read_again_for_another_checkout_an_attachment_and_anot
     page.update(cx, |v, cx| v.set_agents(std::sync::Arc::new(vec![there]), vec![], cx));
     let (agent, true) = ready(cx) else { panic!("not read for the agent") };
     assert_eq!(agent.unwrap().1, "another");
+}
+
+#[test]
+fn a_plan_written_again_shows_its_version_not_when_the_last_one_was_answered() {
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    let answer = |attempt, pick| factory::Answered { key: AskKey { attempt, ..asks("Plan v1").key }, title: "Plan asks you".into(), pick, reason: String::new(), at: 0, bound: vec![] };
+    let again = attempt(2, sub("draft-plan-2", "%4"), "waiting", "", vec![Evidence::Note { slug: "plan".into(), version: 3 }]);
+    (run.answered, run.state) = (vec![answer(1, Pick::SendBack)], RunState::Unknown { why: "git did not answer".into() });
+    run.steps[2].attempts.push(again.clone());
+    let (view, cx) = shell(&mut app, &run);
+    click(cx, "Keep my draft");
+    let word = |cx: &mut VisualTestContext| page(&view, cx).read_with(cx, |v, _| v.left("plan", 2, &again).0);
+    assert_eq!(word(cx), "v3", "asked, though not known to go on");
+    run.ask = None;
+    took(&view, &mut run, cx);
+    assert_eq!(word(cx), "v3", "stopped: only the first was answered");
+    run.answered.push(answer(2, Pick::Approve));
+    took(&view, &mut run, cx);
+    assert!(word(cx).contains(':'), "when it was approved");
 }

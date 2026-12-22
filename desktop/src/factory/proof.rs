@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 impl Shell {
     /// `MALLEE_DESKTOP_FACTORY`: steps parted by `;`, each `<step>:<with>`. `page`, `step:<id>`, `check:<name>=<command>`,
-    /// `agent:<name>`, `preview`, `save` and `menu:<field>` are Factory's; `new:<words>`, `provided`, `workflow:<id>` and
-    /// `start` New thread's; `run`, `at:<step>` (waits for that question), `ended`, `option:<n>`, `why:<reason>` and
-    /// `send` a run's; `inbox`; `wait:<ms>`. `shot:<name>` prints that line and holds still for the picture.
+    /// `write:<name>` (opens a check's command), `agent:<name>`, `preview` and `save` are Factory's; `new:<words>`,
+    /// `workflows` (the menu), `provided`, `workflow:<id>` and `start` New thread's; `run`, `at:<step>` (waits for that
+    /// question), `ended`, `option:<n>`, `why:<reason>`, `send`, `log`, `review` and `stop` a run's; `inbox`;
+    /// `wait:<ms>`. `shot:<name>` prints that line and holds still for the picture, `do:<name>` for something done outside.
     pub(crate) fn proof_factory(&mut self, cx: &mut Context<Self>) -> bool {
         let Ok(steps) = std::env::var("MALLEE_DESKTOP_FACTORY") else { return false };
         if std::mem::replace(&mut self.proof_started, true) {
@@ -51,6 +52,7 @@ impl Shell {
                                 let set = with.split_once('=').expect("name=command");
                                 setup.expect("Factory").update(cx, |v, cx| v.proof_step("test", Some(set), cx));
                             }
+                            "write" => setup.expect("Factory").update(cx, |v, cx| v.write_check(with, window, cx)),
                             "agent" => setup.expect("Factory").update(cx, |v, cx| v.choose(Field::Agent, with, cx)),
                             "preview" => setup.expect("Factory").update(cx, |v, cx| v.preview(cx)),
                             "save" => setup.expect("Factory").update(cx, |v, cx| v.proof_save(cx)),
@@ -59,6 +61,7 @@ impl Shell {
                                 let from = if with == mallee::factory::REVIEW_ONLY { Origin::BuiltIn } else { Origin::Reviewed };
                                 v.pick_workflow(Some((from, with.to_owned())), cx);
                             }),
+                            "workflows" => new.expect("New thread").update(cx, |v, cx| v.proof_workflows(cx)),
                             "provided" => new.expect("New thread").update(cx, |v, cx| v.proof_provided(cx)),
                             "start" => new.expect("New thread").update(cx, |v, cx| v.send(cx)),
                             "run" => {
@@ -68,8 +71,9 @@ impl Shell {
                             "option" => s.run_view(cx).expect("a run").update(cx, |v, cx| v.pick(with.parse::<usize>().expect("n") - 1, window, cx)),
                             "why" => s.run_view(cx).expect("a run").update(cx, |v, cx| v.proof_reason(with, cx)),
                             "send" => s.run_view(cx).expect("a run").update(cx, |v, cx| v.send(cx)),
+                            "log" | "review" | "stop" => s.run_view(cx).expect("a run").update(cx, |v, cx| v.proof_press(step, cx)),
                             "inbox" => s.toggle_inbox(window, cx),
-                            "shot" => println!("shot {with}"),
+                            "shot" | "do" => println!("{step} {with}"),
                             "wait" | "at" | "ended" => {}
                             _ => panic!("no step {step}"),
                         }
@@ -77,7 +81,7 @@ impl Shell {
                     .ok();
                 wait(match step {
                     "wait" => with.parse().expect("ms"),
-                    "shot" => 2500,
+                    "shot" | "do" => 2500,
                     _ => 900,
                 })
                 .await;

@@ -314,7 +314,7 @@ impl Setup {
         self.writing.is_none()
     }
 
-    fn write_check(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn write_check(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.settled(cx) {
             return;
         }
@@ -601,8 +601,9 @@ impl Setup {
 
     fn check(&self, name: &str, check: &factory::Check, t: &Theme, cx: &Context<Self>) -> Div {
         if let Some((_, line)) = self.writing.as_ref().filter(|(n, _)| n == name) {
+            let what = small(format!("{name} · {} s", check.timeout_s), t).flex_none().h(px(36.)).flex().items_center();
             let keep = button("factory-keep", "Keep", Look::Plain, true, t).h(px(36.)).on_click(cx.listener(|v, _, _, cx| v.keep_check(cx)));
-            return div().flex().items_end().gap(px(8.)).child(line.clone()).child(keep);
+            return div().flex().items_end().gap(px(8.)).child(line.clone()).child(keep).child(what);
         }
         let mono = crate::theme::mono(cx);
         let (tag, own) = (format!("factory-check-{name}"), name.to_owned());

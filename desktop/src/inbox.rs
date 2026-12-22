@@ -562,6 +562,12 @@ pub(crate) fn open(_: &crate::ToggleInbox, cx: &mut gpui::App) {
 }
 
 impl Shell {
+    /// Whether the mark beside Inbox shows: only and always when a line of its list waits, whatever the sidebar
+    /// folds, mutes, hides or filters.
+    pub(crate) fn inbox_waits(&self) -> bool {
+        self.inbox_items().iter().any(|i| i.state == State::Waiting)
+    }
+
     /// Every thread waiting on you (subs and koala's too), newest first, then each finished one not read yet.
     pub(crate) fn inbox_items(&self) -> Vec<Item> {
         let Some(data) = &self.data else { return vec![] };

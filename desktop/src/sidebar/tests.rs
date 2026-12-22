@@ -60,7 +60,6 @@ fn shell(app: &mut TestAppContext, threads: Vec<Thread>, koala: Vec<Thread>) -> 
             },
         ],
         koala: Thread { subs: koala, ..thread("", "koala", State::Idle, Day::Today) },
-        waiting: false,
         unread: Default::default(),
     };
     let (view, cx) = app.add_window_view(|_, _| Shell { data: Some(catalog), marks: Marks::read(), ..Default::default() });

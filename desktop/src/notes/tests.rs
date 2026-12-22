@@ -36,7 +36,6 @@ fn open<'a>(f: &Fixture, app: &'a mut TestAppContext) -> (Entity<Shell>, &'a mut
     let data = Catalog {
         projects: vec![crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![thread(Some(0))], other_checkouts: vec![] }],
         koala: crate::Thread { head: Default::default(), ..thread(None) },
-        waiting: false,
         unread: Default::default(),
     };
     let (shell, cx) = app.add_window_view(|_, _| Shell { data: Some(data), selected: Some(ThreadKey::Pane("%1".into())), ..Default::default() });

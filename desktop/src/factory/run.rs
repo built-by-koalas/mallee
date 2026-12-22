@@ -302,7 +302,7 @@ impl RunView {
     }
 
     /// What an attempt left, in a word, and where it opens.
-    fn left(&self, step: &str, tries: usize, a: &Attempt) -> (String, Option<Event>) {
+    pub(super) fn left(&self, step: &str, tries: usize, a: &Attempt) -> (String, Option<Event>) {
         let last = a.evidence.last();
         let opens = last.map(|e| match e {
             Evidence::Command { log, .. } => Event::Tab(Tab::File(log.into())),
@@ -316,9 +316,9 @@ impl RunView {
             Some(Evidence::Review { findings: 1, .. }) => "1 finding".into(),
             Some(Evidence::Review { findings, .. }) => format!("{findings} findings"),
             Some(Evidence::Note { version, .. }) => {
-                // When it was approved, unless it is asked again: then the version that is asked about.
-                let asked = asked(&self.run).is_some_and(|a| a.key.step == step);
-                let at = self.run.answered.iter().rev().find(|x| x.key.step == step && !asked).map(|x| x.at);
+                // When this attempt's was answered, unless it is asked again: then the version that is asked about.
+                let asked = self.run.ask.as_ref().is_some_and(|a| a.key.step == step);
+                let at = self.run.answered.iter().rev().find(|x| x.key.step == step && x.key.attempt == a.number && !asked).map(|x| x.at);
                 at.and_then(clock).unwrap_or_else(|| format!("v{version}"))
             }
             Some(Evidence::File { path }) => Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned()),
@@ -350,7 +350,7 @@ impl RunView {
     fn steps(&self, t: &Theme, cx: &Context<Self>) -> Div {
         let r = &self.run;
         let line = || div().flex().items_center().h(px(26.)).text_size(px(13.5));
-        let glyph = |state, width: f32| div().flex().flex_none().w(px(width)).children(state_glyph(state, t));
+        let glyph = |state, width: f32| div().flex().flex_none().w(px(width)).children(state_glyph(attempt_state(state, &r.state), t));
         let mut list = div().flex().flex_col();
         for (planned, step) in r.setup.steps.iter().zip(&r.steps) {
             let name = |color| div().flex_none().w(px(84.)).text_color(color).child(planned.step.title.clone());
@@ -376,7 +376,7 @@ impl RunView {
             let who = a.sub.as_ref().map_or("you", |s| &s.name).to_owned();
             let id = step.id.clone();
             let row = line()
-                .child(glyph(attempt_state(a.state), 22.))
+                .child(glyph(a.state, 22.))
                 .child(name(if again { t.t3 } else { t.t1 }))
                 .child(div().flex_none().text_color(t.t2).child(who))
                 .child(div().flex_1().min_w_0().truncate().pl(px(9.)).text_color(t.t2).when(!a.line.is_empty(), |d| d.child(format!("— {}", a.line))))
@@ -400,7 +400,7 @@ impl RunView {
                 let sub = a.sub.as_ref().map_or(String::new(), |s| format!(" · {}", s.name));
                 let to = back.filter(|_| a.state == AttemptState::Failed).map_or(String::new(), |to| format!(" · returned to {to}"));
                 let words = format!("Attempt {}{sub} — {}{to}", a.number, a.line);
-                let row = line().text_size(px(13.)).text_color(t.t2).child(glyph(attempt_state(a.state), 20.)).child(div().flex_1().min_w_0().truncate().child(words));
+                let row = line().text_size(px(13.)).text_color(t.t2).child(glyph(a.state, 20.)).child(div().flex_1().min_w_0().truncate().child(words));
                 self.attempt_row(format!("run-step-{}-{}", step.id, a.number), row, a.sub.as_ref(), t, cx)
             })));
         }
@@ -660,6 +660,19 @@ impl RunView {
 
 #[cfg(all(debug_assertions, feature = "proof"))]
 impl RunView {
+    /// The last command's output, `Open Review` or Stop, as pressed.
+    pub fn proof_press(&mut self, what: &str, cx: &mut Context<Self>) {
+        let log = self.run.steps.iter().flat_map(|s| &s.attempts).flat_map(|a| &a.evidence).rev().find_map(|e| match e {
+            Evidence::Command { log, .. } => Some(PathBuf::from(log)),
+            _ => None,
+        });
+        match what {
+            "log" => cx.emit(Event::Tab(Tab::File(log.expect("a command")))),
+            "review" => cx.emit(Event::Review(reviewed(&self.run).map(|(_, slug, ..)| slug.to_owned()))),
+            _ => self.act(factory::stop, cx),
+        }
+    }
+
     pub fn proof_reason(&mut self, words: &str, cx: &mut Context<Self>) {
         self.reason.update(cx, |r, _| r.set(words));
         cx.notify();

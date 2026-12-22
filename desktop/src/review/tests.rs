@@ -312,3 +312,10 @@ fn the_review_tab_shown_again_reads_what_changed_outside() {
     cx.run_until_parked();
     view.read_with(cx, |v, _| assert_eq!(v.state().unwrap().threads[0].state, "resolved"));
 }
+
+#[test]
+fn a_range_of_whole_hashes_is_named_by_short_ones() {
+    let (a, b) = ("0e87fcec54088e5ed532e15fc2c5c63b02149368", "054a986c06914e74aacf65ede15e7e8a84b950d9");
+    assert_eq!(short_ends(&format!("{a}..{b}")), "0e87fce..054a986");
+    assert_eq!(short_ends("main..fix/draft"), "main..fix/draft");
+}

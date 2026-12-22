@@ -419,7 +419,6 @@ mod tests {
                     day: crate::catalog::Day::Today,
                     started: 0,
                 },
-                waiting: false,
                 unread: Default::default(),
             }),
             selected: Some(ThreadKey::Pane("open".into())),

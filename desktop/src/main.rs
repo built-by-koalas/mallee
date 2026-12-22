@@ -799,7 +799,6 @@ fn sidebar_clicks_select_fold_and_restore() {
         data: Some(Catalog {
             projects: vec![project, other],
             koala: thread("koala", vec![helper]),
-            waiting: false,
             unread,
         }),
         ..Default::default()
@@ -929,8 +928,8 @@ fn sidebar_clicks_select_fold_and_restore() {
     // A folded row shows no count; koala's rollup lines up under Inbox's.
     view.update(cx, |s, cx| {
         let data = s.data.as_mut().unwrap();
-        data.waiting = true;
         data.koala.subs[0].state = State::Waiting;
+        data.koala.subs[0].pane = Some(std::sync::Arc::new(mallee::mux::Pane { id: "%12".into(), ..Default::default() }));
         cx.notify();
     });
     cx.run_until_parked();
@@ -997,7 +996,6 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
                 day: Day::Today,
                 started: 0,
             },
-            waiting: false,
             unread: HashMap::new(),
         }
     };

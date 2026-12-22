@@ -496,7 +496,7 @@ impl Render for NewThread {
             window.focus(&self.focus, cx);
         }
         let t = cx.global::<Theme>().clone();
-        let initial = std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string();
+        let initial = crate::thread::initial();
         let who = if self.koala { "koala".to_owned() } else if self.factory.picked.is_some() { "the run".into() } else { self.agent.clone() };
         let first = self.project.is_empty();
         let hint = match first {

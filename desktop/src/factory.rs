@@ -130,9 +130,6 @@ fn place(data: &mut Catalog, runs: &HashMap<String, Vec<Run>>) {
         }
         project.threads = loose;
     }
-    let mut waiting = false;
-    data.each(&mut |t| waiting |= t.state == State::Waiting);
-    data.waiting |= waiting;
 }
 
 impl Shell {
@@ -198,7 +195,6 @@ impl Shell {
 
     fn runs_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(mut data) = self.data.take() {
-            data.waiting = false;
             self.place_runs(&mut data);
             self.data = Some(data);
         }
@@ -347,9 +343,11 @@ impl Shell {
     }
 }
 
-/// How an attempt stands, as a thread's state is drawn.
-fn attempt_state(state: AttemptState) -> State {
+/// How an attempt stands, as a thread's state is drawn. The run's own question goes quiet while it stops;
+/// an agent that asks one still does.
+fn attempt_state(state: AttemptState, run: &RunState) -> State {
     match state {
+        AttemptState::Waiting | AttemptState::Inconclusive if *run == RunState::Stopping => State::Idle,
         AttemptState::Launching | AttemptState::Working | AttemptState::Checking => State::Working,
         AttemptState::Asking | AttemptState::Waiting | AttemptState::Inconclusive => State::Waiting,
         AttemptState::Passed => State::Done,

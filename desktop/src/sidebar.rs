@@ -760,7 +760,7 @@ impl Shell {
                     .child(icon!("inbox", t.t2))
                     .child(label("Inbox"))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_inbox(window, cx)))
-                    .when(self.data.as_ref().is_some_and(|d| d.waiting), |r| {
+                    .when(self.inbox_waits(), |r| {
                         r.children(
                             state_glyph(State::Waiting, t)
                                 .map(|g| g.debug_selector(|| "state-inbox".into())),

@@ -186,7 +186,6 @@ impl Project {
 pub struct Catalog {
     pub projects: Vec<Project>,
     pub koala: Thread,
-    pub waiting: bool,
     /// Each finished thread not looked at yet, with the `(checkout, target)` lines that say so on disk.
     pub unread: HashMap<ThreadKey, Vec<(String, String)>>,
 }
@@ -408,7 +407,6 @@ impl Catalog {
         };
         let home_session = tmux::session(home);
         let is_koala = |p: &mux::Pane| p.session == home_session && p.parent.is_empty();
-        let waiting = states.values().any(|s| *s == State::Waiting);
         let sessions: HashMap<_, _> = folders
             .iter()
             .map(|(path, &index)| (tmux::session(path), (path, index)))
@@ -547,7 +545,6 @@ impl Catalog {
         Self {
             projects,
             koala,
-            waiting,
             unread,
         }
     }
@@ -696,7 +693,6 @@ mod tests {
             sources.heads(vec![], session::now()),
             &Zoned::now(),
         );
-        assert!(data.waiting);
         let project = &data.projects[0];
         assert_eq!(project.name(), "app");
         let roots = &project.threads;
@@ -739,7 +735,6 @@ mod tests {
             ..Default::default()
         };
         let data = Catalog::group(&sources, sources.heads(vec![], at), &now);
-        assert!(data.waiting);
         let rows: Vec<_> = data.projects[0]
             .threads
             .iter()
@@ -894,7 +889,6 @@ mod tests {
         assert_eq!(roots[2].subs[0].subs[0].head.id, "grandchild");
         assert_eq!(roots[2].state, State::Done);
         assert_eq!(roots[2].activity(), State::Waiting);
-        assert!(data.waiting);
         let project = &mut data.projects[0];
         let parent = &mut project.threads[2];
         parent.day = Day::Earlier;

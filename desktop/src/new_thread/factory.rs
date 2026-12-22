@@ -313,6 +313,10 @@ impl NewThread {
 
 #[cfg(all(debug_assertions, feature = "proof"))]
 impl NewThread {
+    pub fn proof_workflows(&mut self, cx: &mut Context<Self>) {
+        self.toggle(Menu::Workflow, cx);
+    }
+
     pub fn proof_provided(&mut self, cx: &mut Context<Self>) {
         self.factory.provided = true;
         self.read_run(cx);
