@@ -508,6 +508,19 @@ fn words_taken_back_before_their_agent_is_up_go_once_when_sent_again() {
     alone("words_taken_back_before_their_agent_is_up_go_once_when_sent_again", || called_off(|app| app.recover_draft()));
 }
 
+/// What is sent to opencode before its models are there opens its list of providers, however long its screen stands still.
+#[test]
+fn opencode_is_not_up_before_its_models_are_there() {
+    alone("opencode_is_not_up_before_its_models_are_there", || {
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", r"echo No provider selected; sleep 4; printf '\033[2J\033[Hready\n'; exec sleep 60"]);
+        let began = std::time::Instant::now();
+        let up = mallee::session::ready(&pane, "opencode");
+        let took = began.elapsed().as_secs_f32();
+        tmux(&["kill-server"]);
+        assert!(up.is_ok() && took > 3.0 && took < 20.0, "{up:?} {took}");
+    });
+}
+
 /// What a mallee that was killed left on the pane it was starting holds words back only while an agent may still start.
 #[test]
 fn an_agent_that_never_said_it_was_up_is_waited_for_no_longer_than_it_has() {

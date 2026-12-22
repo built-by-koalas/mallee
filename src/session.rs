@@ -1136,18 +1136,21 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
         if agent == "codex" && codex_locked(&screen) { return Err(CODEX_LOCKED.into()); }
         same = if screen == seen && !screen.trim().is_empty() { same + 1 } else { 0 };
         seen = screen;
-        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) {
+        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && !no_models(agent, &seen) {
             break;
         }
     }
     Ok(())
 }
 
+/// opencode before its models are there.
+fn no_models(agent: &str, screen: &str) -> bool { agent == "opencode" && screen.contains("No provider selected") }
+
 /// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
 /// when it shows no mode), something it asks first, or a sign-in. Not opencode before its models are there: what is
 /// sent to it then opens its list of providers, and stays unsent.
 pub(crate) fn takes_words(agent: &str, screen: &str) -> bool {
-    if agent == "opencode" && screen.contains("No provider selected") { return false; }
+    if no_models(agent, screen) { return false; }
     live::mode(agent, screen).is_some() || screen.contains("? for shortcuts") || asks::on_screen(agent, screen).is_some() || live::sign_in(screen)
 }
 
@@ -1535,6 +1538,7 @@ impl Session {
         if self.pane().is_empty() && plan.agent == "opencode" && reply == crate::plan::Reply::Start {
             return Err("opencode is not running: /resume, then Start. Nothing was sent.".into());
         }
+        if self.refuses_to_wait() { return Err(mux::STILL_STARTING.into()); }
         self.plan_asked = false;
         let words = plan.words(&reply);
         if reply == crate::plan::Reply::Start { self.plan_starting = Some(plan.key()); }
@@ -1609,6 +1613,9 @@ impl Session {
         true
     }
 
+    /// A client of `mallee serve` hears `true` and may be gone before a wait is over: it is told at once.
+    fn refuses_to_wait(&self) -> bool { mux::beside() && !self.home() && mux::starting(&self.pane()) }
+
     fn send_held(&mut self, text: &str, held: Option<Held>) {
         let (pane, agent) = (self.pane(), self.agent.clone());
         // A number while it asks answers the question
@@ -1617,6 +1624,10 @@ impl Session {
         // words while it asks, where it offers to take your own (claude's Type something): that option, then the words
         let owned = answer.is_none() && !text.starts_with('/') && question.as_ref().is_some_and(|a| asks::own_key(a, &agent).is_some());
         // typed into the agent off the screen's thread: the screen answers at once
+        if answer.is_none() && !owned && held.is_none() && self.refuses_to_wait() {
+            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, mux::STILL_STARTING.into()));
+            return;
+        }
         let line = text.to_string();
         let (tx, target) = (self.tx.clone(), self.target());
         // (first words are for an agent this mallee started itself, up by now)

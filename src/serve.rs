@@ -846,4 +846,34 @@ mod tests {
         assert_eq!(events[2]["event"], "state");
         assert!(said.previous.is_empty());
     }
+
+    /// In a process of its own: that it is beside the terminals holds for all of it.
+    #[test]
+    fn words_for_an_agent_still_starting_are_refused_at_once() {
+        use std::process::Command;
+        if std::env::var_os("MALLEE_SERVE_BESIDE").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let mut run = Command::new(std::env::current_exe().unwrap());
+            run.args(["--exact", "serve::tests::words_for_an_agent_still_starting_are_refused_at_once", "--nocapture"]).current_dir(home.path()).env("MALLEE_SERVE_BESIDE", "1");
+            for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+            for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
+            let out = run.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 60"]);
+        mux::go_beside();
+        mux::starts_up(&pane);
+        let (tx, rx) = mpsc::channel();
+        let target = crate::session::Target { pane, agent: "claude".into(), ..Default::default() };
+        let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, mpsc::channel().1);
+        let said = ask(&mut s, "say", &json!({"text":"fix it"}));
+        // before the call is answered: nothing is left waiting
+        let why = rx.try_iter().find_map(|m| match m { Msg::SendFailed(_, why) => Some(why), _ => None });
+        tmux(&["kill-server"]);
+        assert!(said.is_ok() && s.pending.is_none());
+        assert_eq!(why.as_deref(), Some(mux::STILL_STARTING));
+    }
 }
