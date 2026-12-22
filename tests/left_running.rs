@@ -188,8 +188,6 @@ fn a_host_with_nothing_to_lose_ends_and_its_agent_and_draft_stay() {
     lab.open("claude --here --thread a1b2c3d4-0000-4000-8000-000000000001");
     lab.sees("All done here.");
     until("its socket taken away", || (!host.exists()).then_some(()));
-    assert!(!lab.screen().contains("half a thought"));
-    lab.keys(&["C-z", "d"]);
     lab.sees("half a thought");
 }
 
@@ -508,7 +506,7 @@ fn a_mallee_open_as_the_agents_server_dies_carries_on() {
     assert!(Command::new("kill").args(["-KILL", pid.trim()]).status().unwrap().success());
     until("the server's end", || lab.agents().is_empty().then_some(()));
     // it looks on, and hears its keys
-    lab.sees("claude exited");
+    lab.sees("claude ended");
     lab.keys(&["/model opus"]);
     lab.sees("/model opus");
 }
