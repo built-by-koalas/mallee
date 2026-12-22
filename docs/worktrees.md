@@ -26,6 +26,14 @@ To group by project only, or not at all, press **o** in the sidebar and choose u
 
 ![The Worktrees list](screens/worktrees.png)
 
+## Focus on one worktree
+
+Press **f** in the sidebar to see only the worktree of the selected row. **Ctrl+Z** then **F** does it from anywhere, for the worktree you are in. Press it again, or click **show all**, to see them all. **w** in the sidebar picks which one.
+
+Mallee then goes to a thread in that worktree, or to a new thread's page if there is none. If the thread you are in is from elsewhere, it stays in the list under **Open from another worktree**.
+
+All of mallee's tabs in the window share the focus, and the next window starts with it. The Inbox and notifications are not narrowed: **2 waiting elsewhere** in the sidebar leads to the Inbox. To move threads by hand, show all worktrees first.
+
 ## Make a worktree
 
 In the list, highlight the branch to start from and press **n**. Type the new branch name, then **Enter** to create it and **Enter** again to open it.

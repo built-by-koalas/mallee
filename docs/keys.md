@@ -116,7 +116,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **g** **G** | First, last |
 | **n** | New worktree here |
 | **a** | Archive the conversation |
-| **p** **w** | Projects, worktrees |
+| **p** **w** | Projects, focus on one worktree |
 | **f** | Show only this worktree |
 | **q** | Close |
 | **Esc** or **Tab** | Back to your draft |
