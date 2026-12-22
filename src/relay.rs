@@ -57,7 +57,7 @@ mallee relay read <log>           verify and decrypt the local committed copy of
 mallee relay checkpoint <log>     print a signed checkpoint for out-of-band comparison
 mallee relay checkpoint verify <log>  verify a peer's signed checkpoint on stdin; quarantine forks
 mallee relay watch <log>          sync, then follow live posts, reconnecting with backoff
-mallee relay presence <log>       announce this device for 60 s and list who is here
+mallee relay presence <log>       announce this device for 90 s and list who is here
 mallee relay remote add <name> <ssh-target> [--command <remote command>]   pin a relay reached over SSH
 mallee relay remote list   ·   remote remove <name>
 mallee relay ops backup <dest>    online SQLite snapshot into a new 0600 file

@@ -523,7 +523,7 @@ relay, sends to an agent, answers a prompt or writes to a terminal other than it
 stdout. Every shown text is verified and decrypted first, then stripped of escape
 sequences (CSI, OSC, DCS and the like), C0 and C1 controls other than newline and tab, and
 bidirectional overrides. A post that fails verification shows why and none of its bytes.
-Add `--json` for the view model the TUI and desktop use (`mallee::relay::ui`).
+Add `--json` for the view model the desktop app uses (`mallee::relay::ui`).
 
 | Command | Does |
 | --- | --- |
