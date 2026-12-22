@@ -723,6 +723,13 @@ mod tests {
             app.open_row(&format!("send|%docs|{}|2", question("three").key()));
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "n" && app.session.pending.is_none() && app.sending_choice.is_empty(), "{}", app.session.note);
+            // nor after a key the card has no use for: it stays with the card, and the draft as it was
+            app.sub_answer.clear();
+            for key in [KeyCode::Right, KeyCode::Left, KeyCode::Home, KeyCode::End, KeyCode::Backspace, KeyCode::Delete, KeyCode::Char('7')] {
+                app.key(key.into());
+                app.key(KeyCode::Enter.into());
+                assert!(app.sub_card.is_some() && app.input.text == "n" && app.session.pending.is_none() && app.sending_choice.is_empty(), "{key:?} {}", app.session.note);
+            }
             // nor does a command begun in the box take that Enter for its menu, nor Tab, a number and Enter
             app.sending_choice.clear();
             app.input.set("/comp");
