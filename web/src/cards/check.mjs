@@ -1,5 +1,6 @@
 // The rules of the question card, played in a browser on made-up data. With `npm run dev` running:
 // PW=<path of playwright-core> [AT=http://127.0.0.1:5173] [SHOTS=<folder>] node src/cards/check.mjs
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
@@ -8,9 +9,12 @@ const AT = process.env.AT ?? "http://127.0.0.1:5173";
 const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
 const STILL = 800;
 
+/** The pages of the rule that is played: closed after it. */
+const mine = new AsyncLocalStorage();
 async function open(thread, more = {}, and = "") {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
   page.setDefaultTimeout(6000);
+  mine.getStore()?.push(page);
   page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
   await page.goto(`${AT}/?sample=cards${and}`);
   await page.locator(".side a", { hasText: thread }).first().click();
@@ -372,7 +376,13 @@ async function each(all, act) {
   await Promise.all(Array.from({ length: 4 }, async () => { for (let one = left.shift(); one; one = left.shift()) await act(one); }));
 }
 if (!process.env.SHOTS) await each(Object.entries(rules).filter(([name]) => name.includes(only)), async ([name, rule]) => {
-  try { await rule(); console.log("ok    ", name); } catch (e) { failed++; console.log("FAILED", name, "\n", e.message.slice(0, 600)); }
+  const pages = [];
+  try { await mine.run(pages, rule); console.log("ok    ", name); } catch (e) {
+    failed++;
+    const said = await Promise.all(pages.map((p) => p.locator(".q").innerText({ timeout: 1000 }).catch(() => "no card")));
+    console.log("FAILED", name, "\n", e.message.slice(0, 600), "\nThe card says:", said.join("\n--\n").slice(-600));
+  }
+  await Promise.all(pages.map((p) => p.close()));
 });
 else {
   const all = ["Export the orders", "Choose the columns", "Three questions", "Add up the basket", "A long command", "Not all of a command", "A command with hidden", "Still being drawn", "A plan to agree", "What was asked before"];

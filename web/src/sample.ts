@@ -328,7 +328,7 @@ class Host {
       return { result: true };
     }
     if (card?.told) return card.told;
-    if (!card?.deaf) this.after(400, () => this.asks(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
+    if (!card?.deaf) this.after(1500, () => this.asks(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
     return { result: true };
   }
 
