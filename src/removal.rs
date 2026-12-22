@@ -95,9 +95,24 @@ fn running(path: &str) -> Result<Vec<String>, String> {
     Ok(found.into_iter().collect())
 }
 
+/// The one worktree `target` means, to be taken away: a path is its own top, never a folder in it, and a word that is
+/// one's name and another's branch is neither.
+fn meant(repo: &mallee_branches::Repo, target: &str) -> Result<mallee_branches::Worktree, String> {
+    let at = if target.contains('/') || target == "." { std::fs::canonicalize(target).ok() } else { None };
+    let all = repo.worktrees()?;
+    let fits: Vec<_> = all.iter().filter(|w| at.as_ref() == Some(&w.path) || w.name.eq_ignore_ascii_case(target)
+        || w.branch.as_deref() == Some(target) || w.path.file_name().is_some_and(|n| n == target)).collect();
+    match fits[..] {
+        // (its path again: one whose .git is gone is refused there)
+        [w] => repo.resolve(w.path.to_str().ok_or("worktree path is not UTF-8")?),
+        [] => Err(format!("no worktree called {target:?}. Give its name, its branch or its own folder")),
+        _ => Err(format!("{target:?} could be {}. Give the full path", fits.iter().map(|w| w.path.display().to_string()).collect::<Vec<_>>().join(" or "))),
+    }
+}
+
 pub fn preview(root: &str, target: &str) -> Result<Preview, String> {
     let repo = mallee_branches::Repo::open(Path::new(root))?;
-    let w = repo.resolve(target)?;
+    let w = meant(&repo, target)?;
     if w.main { return Err(format!("{target} is the main checkout")); }
     let path = w.path.to_str().ok_or("worktree path is not UTF-8")?;
     let mut p = Preview {
