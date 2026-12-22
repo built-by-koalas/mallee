@@ -378,14 +378,14 @@ pub fn stands(key: &Key, places: &[Machine]) -> Option<bool> {
 
 /// The thread that focusing on `focus` opens. The one in hand, where the focus shows it: nothing changes under what is
 /// being typed. Else of the worktree's own threads one that waits, or whose sub does, then one at work, then the last
-/// active; the first of two alike. None: its new thread's page. A sub alone there is no reason to leave that page: words
-/// typed then would go to someone else's sub.
+/// active; the first of two alike. None: its new thread's page. A sub alone there, its parent listed or not, is no
+/// reason to leave that page: words typed then would go to someone else's sub. A new thread's page is no agent: whoever
+/// has one in hand keeps it.
 pub fn goes_to<'a>(focus: &Key, in_hand: Option<&str>, agents: &'a [Agent]) -> Option<&'a Agent> {
     if let Some((a, _)) = shown(focus, agents).agents.into_iter().find(|(a, _)| Some(a.id.as_str()) == in_hand) { return Some(a); }
     let over = |state| lines(agents).filter(|l| l[0].state == state).flatten().map(|a| a.id.as_str()).collect::<HashSet<_>>();
     let (waits, works) = (over(State::Waiting), over(State::Working));
-    let own: Vec<_> = lines(agents).filter(|l| l.len() == 1 && l[0].at.as_ref() == Some(focus)).map(|l| l[0]).collect();
-    own.into_iter().rev().filter(|a| !a.hidden || waits.contains(a.id.as_str()))
+    agents.iter().rev().filter(|a| a.parent.is_none() && a.at.as_ref() == Some(focus) && (!a.hidden || waits.contains(a.id.as_str())))
         .max_by_key(|a| (waits.contains(a.id.as_str()), works.contains(a.id.as_str()), a.active))
 }
 
