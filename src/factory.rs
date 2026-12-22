@@ -126,6 +126,10 @@ pub struct Role {
 #[serde(rename_all = "snake_case")]
 pub enum Mode { Ask, Edits, Plan }
 
+impl Mode {
+    pub fn name(self) -> &'static str { match self { Mode::Ask => "ask", Mode::Edits => "edits", Mode::Plan => "plan" } }
+}
+
 /// An agent, and its model and effort where they are not its own defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
@@ -238,6 +242,8 @@ pub enum By {
         mode: Mode,
         /// may change source
         edits: bool,
+        /// what it asks the person as it works, to show with the step. None until an agent is chosen
+        asks: Option<String>,
     },
 }
 
@@ -432,7 +438,8 @@ pub fn preview(dir: &Path, workflow: &Workflow, input: &Input) -> Result<Preview
                         if mode == Mode::Edits && !modes.contains(&"edits") { mode = Mode::Ask; }
                     }
                 }
-                By::Agent { role: step.owner.clone(), choice, mode, edits: role.mode == Mode::Edits }
+                let asks = choice.as_ref().map(|c| crate::commands::asks(&c.agent, mode.name()));
+                By::Agent { role: step.owner.clone(), choice, mode, edits: role.mode == Mode::Edits, asks }
             }
         };
         let skipped = (i < first).then(|| match &workflow.start {
@@ -593,7 +600,7 @@ mod tests {
         assert_eq!((full.branch.as_deref(), full.ends.as_str(), full.host.ssh.as_deref()), (Some("fix/draft"), "Ready for PR", None));
         assert!(full.steps[0].skipped.is_some() && full.steps[1].skipped.is_none());
         // codex has no edits mode: it is started asking, still the one role that edits
-        assert!(matches!(full.steps[3].by, By::Agent { mode: Mode::Ask, edits: true, .. }));
+        assert!(matches!(&full.steps[3].by, By::Agent { mode: Mode::Ask, edits: true, asks: Some(a), .. } if a.contains("asks you before edits")));
         assert_eq!(full.commands.iter().map(|c| c.purpose).collect::<Vec<_>>(), [Purpose::Setup, Purpose::Regression, Purpose::Check]);
         assert_eq!(full.stops.iter().map(|s| (s.step.as_str(), s.always)).collect::<Vec<_>>(), [("plan", true), ("try", false), ("accept", true)]);
         assert!(full.leaves.len() == 1 && full.leaves[0].by == Way::ModelProvider);

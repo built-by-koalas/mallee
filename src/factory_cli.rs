@@ -130,7 +130,10 @@ fn print_preview(p: &Preview) {
     println!("{} on {}, from {} ({})", p.workflow.title, p.host.label, p.base.name, p.base.commit.get(..7).unwrap_or(&p.base.commit));
     if let Some(b) = &p.branch { println!("Makes the branch {b}"); }
     println!("\nSteps");
-    for s in &p.steps { println!("  {}{}", s.step.title, s.skipped.as_ref().map(|w| format!("  (skipped: {w})")).unwrap_or_default()); }
+    for s in &p.steps {
+        println!("  {}{}", s.step.title, s.skipped.as_ref().map(|w| format!("  (skipped: {w})")).unwrap_or_default());
+        if let (None, factory::By::Agent { asks: Some(asks), .. }) = (&s.skipped, &s.by) { println!("    {asks}"); }
+    }
     if !p.commands.is_empty() { println!("\nCommands Mallee runs"); }
     for c in &p.commands {
         let when = match c.purpose { Purpose::Setup => "setup", Purpose::Regression => "regression", Purpose::Check => "check" };

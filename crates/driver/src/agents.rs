@@ -250,7 +250,7 @@ pub fn opencode_as(argv: Vec<String>, model: &str, agent: &str) -> Vec<String> {
     out
 }
 
-pub use crate::commands::mode_flags;
+pub use crate::commands::{mode_flags, with_mode};
 
 /// The command line that starts an agent on a model and an effort; `then`
 /// is what it goes on with (a conversation taken up), put before them.
@@ -341,6 +341,20 @@ mod tests {
         assert_eq!(mode_flags("claude", "edits").unwrap(), ["--permission-mode", "acceptEdits"]);
         assert_eq!(mode_flags("codex", "auto").unwrap(), ["--approve-for-me"]);
         assert!(mode_flags("codex", "").unwrap().is_empty());
+        // asking is said, never left to the machine's default
+        for agent in AGENTS {
+            let argv = with_mode(agent, "ask", vec![agent.to_string()]).unwrap().join(" ");
+            let says = match *agent {
+                "claude" => "--permission-mode manual",
+                "grok" => "--permission-mode default",
+                "codex" => "-a on-request -s read-only -c approvals_reviewer=user",
+                "agy" => r#""toolPermission":"request-review""#,
+                "opencode" => r#""resource":"shell:*","effect":"deny""#,
+                _ => { assert!(crate::commands::asks(agent, "ask").contains("never asks")); continue }
+            };
+            assert!(argv.contains(says), "{argv}");
+        }
+        assert!(with_mode("opencode", "ask", vec!["opencode".into()]).unwrap().ends_with(&["opencode".into(), "--standalone".into()]));
         assert!(mode_flags("pi", "auto").is_err());
         assert!(mode_flags("codex", "plan").is_err());
         assert_eq!(argv("codex", "gpt-6-luna", "low", &[]), ["codex", "--no-daemon", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=low"]);

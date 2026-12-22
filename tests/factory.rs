@@ -24,6 +24,7 @@ def play(task):
     step = re.search(r"You do one step, (\w+)", task).group(1).lower()
     with open(os.path.join(home, "launched"), "a") as f: f.write(step + "\n")
     with open(os.path.join(home, "told-" + step), "w") as f: f.write(task)
+    with open(os.path.join(home, "modes"), "a") as f: f.write(step + " " + (sys.argv[sys.argv.index("--permission-mode") + 1] if "--permission-mode" in sys.argv else "the machine's own") + "\n")
     # as its hooks do, before there is a transcript; the other steps' agents have none, and are known by theirs
     late = step == "reproduce"
     if not late: keep("user", task)
@@ -86,6 +87,7 @@ impl Lab {
         let repo = dir.join("garden");
         for d in ["bin", "play", ".claude", "config", "garden/.mallee"] { std::fs::create_dir_all(dir.join(d)).unwrap(); }
         script(&dir.join("bin/claude"), AGENT);
+        std::fs::write(dir.join(".claude/settings.json"), r#"{"permissions":{"defaultMode":"auto"}}"#).unwrap();
         std::fs::write(dir.join(".gitconfig"), "[user]\nname=Lab\nemail=test@example.invalid\n[init]\ndefaultBranch=main\n[maintenance]\nauto=false\n").unwrap();
         let lab = Lab { dir, repo, _temp: temp };
         for (step, text) in [("reproduce", PASS), ("fix", FIX), ("test", PASS), ("review", PASS)] { lab.play(step, text); }
@@ -262,6 +264,10 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     assert!(lab.refused(&["factory", "answer", &key(&second), "approve"]).contains("Nothing was sent"), "a second click");
 
     let run = lab.asked(&id, "accept", "approve");
+    // this machine starts claude in auto: no step may
+    let modes = std::fs::read_to_string(lab.dir.join("modes")).unwrap();
+    assert!(modes.contains("reproduce manual\n") && modes.contains("fix acceptEdits\n"), "{modes}");
+    assert!(modes.lines().all(|l| ["manual", "acceptEdits", "plan"].contains(&l.split_once(' ').unwrap().1)), "{modes}");
     assert!(lab.told("fix").contains("and nothing else."), "the approved words, not the first ones");
     assert!(lab.told("fix").contains("runs regression, `sh test.sh`") && lab.told("fix").contains("runs suite, `sh suite.sh`"), "it knows which test it is asked for");
     let tests = last(&run, "test")["evidence"].as_array().unwrap();

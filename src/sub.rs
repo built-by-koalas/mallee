@@ -615,8 +615,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !memory.is_empty() && (agent == "agy" || (!machine.is_empty() && agent != "grok")) {
         task = format!("{memory}\n{task}");
     }
-    let mut argv = crate::agents::argv(agent, &model, &effort, &then);
-    argv.extend(crate::agents::mode_flags(agent, &mode).map_err(|e| format!("mallee sub: {e}"))?);
+    let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
     // Claude and pi take the task after -- and hold it through any trust question.
     let given = (!headless && matches!(agent.as_str(), "claude" | "pi")).then_some(task.as_str());
     // Release the claim before any readiness wait or cleanup (which may need SSH).

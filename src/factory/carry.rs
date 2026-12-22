@@ -575,9 +575,8 @@ impl Carrier {
         let name = named(run, &step.id, number, &mux::try_all_panes()?);
         next.sub = Some(Sub { name: name.clone(), pane: None, conversation: None, choice: choice.clone() });
         self.update(|r| r.steps[i].attempts.push(next))?;
-        let mode = match mode { Mode::Ask => "ask", Mode::Edits => "edits", Mode::Plan => "plan" };
         let Choice { agent, model, effort } = choice;
-        let mut args = vec![agent, "--new".into(), "--name".into(), name.clone(), "--mode".into(), mode.into()];
+        let mut args = vec![agent, "--new".into(), "--name".into(), name.clone(), "--mode".into(), mode.name().into()];
         for (flag, value) in [("--model", model), ("--effort", effort)] { if let Some(v) = value { args.extend([flag.into(), v]); } }
         args.push(words);
         std::env::set_current_dir(&wt).map_err(|e| format!("{wt}: {e}"))?;

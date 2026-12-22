@@ -365,9 +365,8 @@ pub fn to_text(workflows: &[Workflow]) -> String {
     let roles: BTreeMap<&String, &Role> = all.iter().flat_map(|w| &w.roles).collect();
     if !roles.is_empty() { out += "\n[roles]\n"; }
     for (name, r) in roles {
-        let mode = match r.mode { Mode::Ask => "ask", Mode::Edits => "edits", Mode::Plan => "plan" };
         let c = r.choice.as_ref();
-        let keys = [("agent", c.map(|c| c.agent.as_str())), ("model", c.and_then(|c| c.model.as_deref())), ("effort", c.and_then(|c| c.effort.as_deref())), ("mode", Some(mode)), ("machine", r.machine.as_deref())];
+        let keys = [("agent", c.map(|c| c.agent.as_str())), ("model", c.and_then(|c| c.model.as_deref())), ("effort", c.and_then(|c| c.effort.as_deref())), ("mode", Some(r.mode.name())), ("machine", r.machine.as_deref())];
         let keys: Vec<String> = keys.into_iter().filter_map(|(k, v)| Some(format!("{k} = {}", q(v?)))).collect();
         let _ = writeln!(out, "{name} = {{ {} }}", keys.join(", "));
     }
