@@ -285,8 +285,9 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         rows.push((button(&label, inner), key));
         // the message box has the keys while the agent works: how the card gets them is said here, with hints off as well
         if quick.is_some() && !app.sending_choice.contains(&p.id) {
-            let refused = [crate::CHOOSE_FIRST, crate::CHOOSE].into_iter().find(|w| app.session.note == *w);
-            let how = if app.sub_card.as_deref() == Some(p.id.as_str()) { "↑↓ or number · Enter sends · Esc back" } else if app.session.state.asks.is_some() { "Click to answer" } else { "Tab or click to answer" };
+            let refused = [crate::CHOOSE_FIRST, crate::CHOOSE, crate::CARD_MOVED].into_iter().find(|w| app.session.note == *w);
+            let how = if app.session.state.asks.is_some() { "Click to answer" }
+                else if app.sub_card.as_deref() == Some(p.id.as_str()) { "↑↓ or number · Enter sends · Esc back" } else { "Tab or click to answer" };
             rows.push((view::one_row(vec![Span::styled(refused.unwrap_or(how), if refused.is_some() { Style::new().fg(Color::Yellow) } else { view::grey() })], inner), None));
         }
     }
@@ -575,11 +576,31 @@ mod tests {
             assert!(app.sending_choice.is_empty() && draw(&mut app, "one").contains(crate::CHOOSE));
             app.key(KeyCode::Char('2').into());
             assert_eq!(app.sub_answer.get("%docs"), Some(&(question("one").key(), 2)));
+            // its button is still drawn for the yes: enter in the same moment sends neither
+            app.key(KeyCode::Enter.into());
+            assert!(app.sending_choice.is_empty());
             assert!(draw(&mut app, "one").contains("Send 2 to docs"));
+            // the thread asks as well: enter meant for the sub is no answer to that
+            app.session.state.asks = Some(crate::plan_comments::runs("rm -rf build"));
+            app.key(KeyCode::Enter.into());
+            assert!(!app.question.sending && app.sending_choice.is_empty());
+            app.session.state.asks = None;
+            app.key(KeyCode::Tab.into());
             // another question in its place: enter sends nothing
             assert!(draw(&mut app, "two").contains(CHANGED));
             app.key(KeyCode::Enter.into());
             assert!(app.sending_choice.is_empty());
+            // a click right after the card moved was meant for what stood there before
+            let row = |app: &App, of: &str| crate::Hit::Row(view::row_id(app.folds.iter().map(|(_, k)| k).find(|k| k.starts_with(of) && k.ends_with("|2")).unwrap()));
+            app.card_rows.borrow_mut().values_mut().for_each(|at| *at = (at.0 + 3, None));
+            draw(&mut app, "two");
+            let hit = row(&app, "pick|");
+            crate::plan_comments::click(&mut app, hit);
+            assert!(app.session.note == crate::CARD_MOVED && app.sub_answer.get("%docs").is_none_or(|(of, _)| *of != question("two").key()));
+            app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
+            let hit = row(&app, "pick|");
+            crate::plan_comments::click(&mut app, hit);
+            assert_eq!(app.sub_answer.get("%docs"), Some(&(question("two").key(), 2)));
             // letters are the message box's again, and enter after them no answer
             app.key(KeyCode::Char('n').into());
             assert!(app.sub_card.is_none() && app.input.text == "n");
