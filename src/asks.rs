@@ -2,7 +2,7 @@
 //! through mallee-mux; mallee adds claude's own question as its transcript has it, found by the session
 //! its hooks label the pane with.
 
-pub use mallee_driver::asks::{own_key, visible};
+pub use mallee_driver::asks::{own_key, unread, visible};
 mod codex;
 pub use codex::takes_note;
 use mallee_driver::Asks;
