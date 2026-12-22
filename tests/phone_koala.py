@@ -436,6 +436,34 @@ fi
         assert (home / "grok.input").stat().st_size == 0
         print("PASS  no text delivered to an unverifiable write-in field")
 
+        # opencode fades its tab bar as it asks: only the redraw counter names its question, and one that rested is told
+        for name, redraws in [("fades", 6), ("spins", 10**6)]:
+            pane = extra(space, name, r"""stty -icanon -echo; i=0
+printf '\033[2J\033[H tab\n  ┃  Questions\n  ┃\n  ┃  Which plum?\n  ┃\n  ┃  1. Red\n  ┃     The red one.\n  ┃  2. Blue\n  ┃     The blue one.\n  ┃  3. Type your own answer\n  ┃\n  ┃  ↑↓ select  enter submit  esc dismiss\n  ┃\n'
+(while [ $i -lt %d ]; do printf '\0337\033[H\033[48;5;%%dm tab\033[0m\0338' $((232 + i %% 9)); i=$((i+1)); sleep .1; done) &
+cat > "$HOME/%s.input" """ % (redraws, name))
+            mux("set", "-p", "-t", pane, "@mallee_agent", "opencode")
+            mux("set", "-pu", "-t", pane, "@mallee_session")
+            target = dict(agent="opencode", pane=pane, pid=int(mux("display", "-pt", pane, "#{pane_pid}")), conv="")
+            assert phone.request("select", target=target).get("result") is True
+            mine = lambda r: r.get("event") == "state" and r.get("target") == target and r.get("asks")
+            if name == "spins":
+                end = time.monotonic() + 2
+                while time.monotonic() < end:
+                    q = phone.request("state")["result"]["asks"]
+                    assert not q or q["request"] is None, q
+                    time.sleep(.1)
+                mux("kill-pane", "-t", pane)
+                continue
+            seen = len(phone.events)
+            q = phone.until(lambda r: mine(r) and r["asks"]["request"])["asks"]
+            asked = {r["asks"]["request"] for r in phone.events[seen:] if mine(r)}
+            time.sleep(1.2)
+            again = phone.request("state")["result"]["asks"]
+            assert asked <= {None, q["request"]} and again["request"] == q["request"], (asked, q, again)
+            assert phone.request("answer", target=target, question=q, n=[1]).get("result") is True, phone.events[-1]
+        print("PASS  a question still being drawn has no request, and the one told after is the one answered")
+
         def interrupted(name, line, agent="codex"):
             banner = "■ Conversation interrupted - tell the model what to do differently." if agent == "codex" else "⎿ Interrupted · What should Claude do instead?"
             cmd = r"""printf '""" + banner + r"""\n──────────\n› %s\n──────────\n' '""" + line + """'; cat > "$HOME/""" + name + """.input" """

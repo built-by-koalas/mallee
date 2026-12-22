@@ -1232,6 +1232,9 @@ pub struct Session {
     /// what a phone answered last, whether its agent named it (asks::named), and when: its box can be read once more
     /// as it goes
     pub(crate) answered: Option<(types::Asks, bool, Instant)>,
+    /// the request of what is asked where only the redraw counter names it, since when it stands, and
+    /// whether it was told: once it rested
+    resting: std::cell::RefCell<Option<(String, Instant, bool)>>,
     /// replies about a plan on their way
     plan_replies: usize,
     /// the next message asks pi for a plan (it has no plan mode)
@@ -1717,6 +1720,26 @@ impl Session {
         Ok(true)
     }
 
+    /// An agent can draw on as it asks (opencode fades its tab bar), each time another request where nothing but the
+    /// redraw counter names one: only one that stood still a while is told. None: not yet, looked at again at `rests`.
+    pub(crate) fn rested(&self, request: Option<String>, a: &types::Asks) -> Option<String> {
+        let was = self.resting.take();
+        let request = request?;
+        let since = match was {
+            Some((id, since, _)) if id == request => since,
+            _ if asks::named(&self.pane(), &self.agent, a) => return Some(request),
+            _ => Instant::now(),
+        };
+        let still = since.elapsed() >= RESTS;
+        *self.resting.borrow_mut() = Some((request.clone(), since, still));
+        still.then_some(request)
+    }
+
+    /// When the request held back is to be looked at again.
+    pub(crate) fn rests(&self) -> Option<Instant> {
+        self.resting.borrow().as_ref().filter(|(_, _, told)| !told).map(|(_, since, _)| *since + RESTS)
+    }
+
     /// Whether what is asked is what was just answered, drawn a moment longer: the same words with no `request`, with
     /// the one answered, or no longer named by its agent. Asked anew it has a request of its own. One that stays, its
     /// key lost, is told again after these seconds.
@@ -1844,6 +1867,7 @@ impl Session {
             live: BTreeMap::new(),
             plan_starting: None,
             answered: None,
+            resting: Default::default(),
             plan_replies: 0,
             plan_next: false,
             plan_asked: false,
@@ -3159,6 +3183,20 @@ pub fn model_name(m: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_request_is_told_once_it_stood_still_and_a_redraw_begins_again() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = Session::new("/x".into(), "opencode".into(), Default::default(), tx, rx);
+        let told = |id: &str| s.rested(Some(id.into()), &types::Asks::default());
+        assert!(told("a").is_none() && s.rests().is_some());
+        thread::sleep(RESTS);
+        assert!(told("b").is_none(), "it was drawn again");
+        thread::sleep(RESTS);
+        assert_eq!(told("b").as_deref(), Some("b"));
+        assert!(s.rests().is_none() && told("b").is_some(), "nothing more to wait for");
+        assert!(told("c").is_none() && s.rested(None, &types::Asks::default()).is_none() && s.rests().is_none(), "its question is gone");
+    }
+
+    #[test]
     fn only_a_menu_that_says_so_closes_with_esc() {
         assert!(closes_with_esc("  ❯ Manage permissions\n    Turn off\n\n  ↑/↓ to navigate · enter to select · Esc to close\n\n"));
         assert!(!closes_with_esc("  ❯ 1. Yes\n    2. No\n  Esc to cancel"));
@@ -3602,6 +3640,7 @@ pub const STILL: Duration = Duration::from_secs(2);
 pub const AWAITS: Duration = Duration::from_secs(90);
 const SENT_GRACE: Duration = Duration::from_millis(1500);
 const STOP_TIMEOUT: Duration = Duration::from_secs(6);
+const RESTS: Duration = Duration::from_millis(300);
 const STALLED: Duration = Duration::from_secs(10);
 
 /// What waits for the agent's turn to end (alt enter in the TUI, ⌥⏎ on the desktop) goes once the turn
