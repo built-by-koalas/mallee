@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from tui_terminal import BIN, Terminal, end_servers, ends_cleanly, environment
+from tui_terminal import BIN, READY, Terminal, end_servers, ends_cleanly, environment
 
 
 def shortcuts(root: Path):
@@ -18,7 +18,7 @@ def shortcuts(root: Path):
     config.mkdir(parents=True)
     (config / "keys.toml").write_text("prefix = 'ctrl-b'\nworkspace-prefix = 'f6'\n[terminal]\nctrl-y = 'ctrl-n'\n")
     t = Terminal(home, cwd=root)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("draft stays", "C-b")
     t.expect("Tabs and panes · ⌃B")
     t.click("Hide sidebar")
@@ -74,12 +74,12 @@ def sidebar_actions(root: Path):
     t.keys("C-q", "e", "g", "Enter", "split right")
     t.expect("Split right")
     t.keys("Escape")
-    t.expect("More ▾", absent="Split right")
+    t.expect(READY, absent="Split right")
     # ⌃K searches from the focused sidebar too: it never moves the sidebar's cursor.
     t.keys("C-q", "e", "C-k", "split right")
     t.expect("Split right")
     t.keys("Escape")
-    t.expect("More ▾", absent="Split right")
+    t.expect(READY, absent="Split right")
     t.keys("C-q", "e", "g", "j", "Enter")
     t.expect("Refresh")
     t.keys("C-l")
@@ -87,7 +87,7 @@ def sidebar_actions(root: Path):
     t.keys("C-q", "e", "G", "Enter")
     t.expect("No remote machines configured")
     t.keys("Escape")
-    t.expect("More ▾")
+    t.expect(READY)
     for name, path, moves in (("Notes", "/", ["k", "k"]), ("Design", "/design", ["k"])):
         t.keys("C-q", "e", "G", *moves, "Enter")
         t.expect("Mallee " + name)
@@ -101,7 +101,7 @@ def sidebar_actions(root: Path):
     t.keys("C-q", "e", "Tab", "one", "C-q", "e", "C-l", "two")
     t.expect("onetwo")
     t.keys("C-u")
-    t.click("+ New thread")
+    t.click("    New thread  ")
     for _ in range(100):
         if len(t.tmux("list-windows", "-t", t.target).splitlines()) == 2: break
         time.sleep(.05)
@@ -132,8 +132,7 @@ def palette(root: Path):
     assert "⌃B b" in t.expect("Toggle sidebar")
     t.keys("Escape")
     t.expect("unsent words")
-    t.click("More ▾")
-    t.click("Commands")
+    t.keys("C-z", ":")
     t.keys("split right", "Enter")
     t.expect("a pane at the right")
     t.keys("Escape")
@@ -304,9 +303,9 @@ def menus(root: Path):
     t.keys("C-q", ":", "layout")
     t.click("Layout and appearance")
     t.click("Search all settings")
-    t.keys("thread bar")
-    t.click("Thread bar ·")
-    t.expect("show/hide")
+    t.keys("sidebar side")
+    t.click("Window · Sidebar side")
+    t.expect("Sidebar side", absent="Find ›")
     t.keys("Escape")
     t.expect("draft remains")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "10")
@@ -363,7 +362,7 @@ def stats(root: Path):
     rows = t.expect("sample reply 23").splitlines()
     assert any(row.rstrip().endswith("❯  You") for row in rows)
     assert any(row.rstrip().endswith("✳  claude") for row in rows)
-    t.expect("Open Terminal")
+    t.expect(READY)
     # the status line says how full memory is, never a reply's token count (each reply's own footer may)
     assert not any("3% memory" in row and "tokens" in row for row in t.expect("3% memory").splitlines())
     check_modes(t, "sample request 23", "sample reply 23")
@@ -382,7 +381,7 @@ def stats(root: Path):
     t.keys("Up", "Enter")
     assert "draft lines" in t.expect("claude in auto", absent="› auto")
     t.keys("C-n")
-    chat = t.expect("Canvas", absent="❯  You").splitlines()
+    chat = t.expect("Chat ·", absent="❯  You").splitlines()
     def column(text):
         return next(row.index(text) for row in chat if text in row)
     assert column("sample request 23") > column("sample reply 23") and "Send ↵" in chat[-4], chat
@@ -448,7 +447,7 @@ def stats(root: Path):
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
     t.expect("❯  You")
     t.keys("Escape")
-    t.expect("Open Terminal", absent="› auto")
+    t.expect(READY, absent="› auto")
     t.keys("C-u", "my draft", "PageUp")
     screen = t.expect("lines below")
     before = bottom(screen)
@@ -456,14 +455,14 @@ def stats(root: Path):
     t.keys("BTab")
     assert bottom(t.expect("its modes")) == before
     t.keys("Escape")
-    assert bottom(t.expect("Open Terminal", absent="its modes")) == before
+    assert bottom(t.expect(READY, absent="its modes")) == before
     # turn stats are on by default: hidden and shown again, the transcript stays where it was read
-    t.click("More ▾")
+    t.keys("C-z")
     t.click("Hide turn stats")
     time.sleep(.2)
     plain = t.expect("lines below", absent="89 tokens")
     assert bottom(plain) == before and "89 tokens" not in plain, (before, plain)
-    t.click("More ▾")
+    t.keys("C-z")
     t.click("Show turn stats")
     detailed = t.expect("89 tokens")
     assert bottom(detailed) == before and "my draft" not in detailed, (before, detailed)
@@ -505,11 +504,11 @@ def recovery(root: Path):
     agent.write_text("#!/bin/sh\necho '? for shortcuts'\nwhile read line; do echo \"$line\" >> received; done\n")
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/agent claude", "Enter", "lost receipt", "Enter")
     t.expect("Waiting for claude")
     t.expect("Delivery unconfirmed")
-    t.click("Recover draft")
+    t.keys("C-z", "d")
     screen = t.expect("Draft recovered")
     assert screen.count("lost receipt") == 1, screen
     assert (repo / "received").read_text().splitlines() == ["lost receipt"]
@@ -531,23 +530,23 @@ def spacing(root: Path):
     repo = root / "sample"
     repo.mkdir()
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/agent claude", "Enter", "test", "Enter")
-    t.expect("Open Terminal")
+    t.expect(READY)
     t.keys("draft words")
     for width, height in [(100, 22), (48, 12)]:
         t.tmux("resize-window", "-t", t.target, "-x", str(width), "-y", str(height))
-        for _mode in ("canvas", "chat"):
+        for mode in ("chat", "canvas"):
             time.sleep(.35)
             rows = t.expect("Esc stop").splitlines()
             draft = next(i for i, line in enumerate(rows) if "draft words" in line)
             status = next(i for i, line in enumerate(rows) if "Esc stop" in line)
             # Canvas flows from the top. Chat reserves its field above the status row.
             assert "Send ↵" in rows[draft], rows
-            if "Canvas" in rows[1]:
+            if mode == "chat":
                 assert 2 <= status - draft <= 3, rows
             else:
-                assert "Chat" in rows[1] and draft <= height // 2 + 2 and draft < status, rows
+                assert draft <= height // 2 + 2 and draft < status, rows
             # (the sidebar beside the thread keeps its own rows: only the thread's side is blank)
             assert all(not rows[i].split("│", 1)[-1].strip(" │─╰╯╭╮") for i in range(draft + 1, status)), rows
             t.keys("C-n")
@@ -583,7 +582,7 @@ def exercise(root: Path):
     t.keys("C-u")
     t.tmux("resize-window", "-t", t.target, "-x", "62", "-y", "18")
     (first / "verify.md").write_text("review this")
-    t.click("Review")
+    t.keys("C-r")
     t.expect("working tree")
     t.keys("Enter")
     t.expect("verify.md")
@@ -622,7 +621,7 @@ def exercise(root: Path):
     t.expect("w trees")
     t.keys("Escape")
     t.expect("⌃Q B hide")
-    t.click("Worktrees")
+    t.keys("C-z", "w")
     t.expect("Worktrees   /   " + str(second))
     t.click("p prefix")
     t.expect("Branch prefix")
@@ -760,7 +759,7 @@ def exercise(root: Path):
     data = f"\033[200~first\rsecond\r\n{wide}\033[201~"
     t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in data.encode()))
     screen = t.expect("END-91")
-    assert screen.count("研究") == 22 and "first" in screen and "second" in screen, screen
+    assert screen.count("研") == screen.count("究") == 22 and "first" in screen and "second" in screen, screen
     assert any(json.loads(p.read_text())[0] == "first\nsecond\n" + wide for p in drafts.iterdir())
     t.keys("C-u")
     print("PASS  bracketed paste preserves CR and CRLF line breaks and displays wide text through the end")
@@ -861,7 +860,7 @@ def exercise(root: Path):
     t.keys("held during startup", "Enter", "C-z", "d")
     assert "held during startup" in t.expect("Draft recovered · send cancelled")
     (first / "ready").touch()
-    assert "held during startup" in t.expect("Open Terminal")
+    assert "held during startup" in t.expect(READY)
     t.keys("C-u", "explicit retry", "Enter")
     for _ in range(100):
         if (first / "received").exists():
@@ -899,7 +898,7 @@ def split_inbox(root: Path, confirm=False):
         (config / "tui.toml").write_text("[questions]\nconfirm = true\n")
         (config / "keys.toml").write_text("[questions]\nsubmit = 'f4'\n")
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("keep this draft", "C-l")
     both = t.expect("2 things wait on you")
     first, second = ("api", "web") if "api quick" in both else ("web", "api")
@@ -970,7 +969,7 @@ exec /bin/sh -c "$*"
     ssh.chmod(0o700)
     prompt_panes(lab, remote)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("unsent draft", "C-l")
     both = t.expect("2 things wait on you")
     assert "on lab" in both
@@ -1051,26 +1050,16 @@ def layout(root: Path):
     assert solid not in t.tmux("capture-pane", "-pe", "-t", t.target)
     assert "never insert" not in first and next(line for line in first.splitlines() if "PROJECTS" in line).index("PROJECTS") < 10, first
     assert file.read_text() == original
-    t.click("More ▾")
-    t.expect("Toggle sidebar")
-    t.click("│   Layout ")
+    t.keys("C-z")
+    t.click("Layout")
     t.click("Sidebar side")
-    t.expect("Layout · preview")
-    t.click("Toolbar")
-    t.expect("bottom")
-    t.click("Home bar")
-    t.expect("show/hide")
-    t.keys("Right")
-    t.click("Inbox")
+    preview = t.expect("Layout · preview")
+    assert "Toolbar" not in preview and "Home bar" not in preview, preview
     t.click("Save")
     screen = t.expect("Layout saved")
-    bar = screen.splitlines()[-1]
-    assert bar.index("+ New") < bar.index("Worktrees") < bar.index("Inbox"), screen
     assert next(line for line in screen.splitlines() if "PROJECTS" in line).index("PROJECTS") > 75 and "unsent line" in screen, screen
     assert "# dotfiles" in file.read_text() and "# reading" in file.read_text()
-    t.click("More ▾")
-    t.expect("Toggle sidebar")
-    t.click("│   Layout ")
+    t.keys("C-z", "i")
     t.expect("Sidebar side")
     t.click("Canvas")
     t.expect("Output preview lines")
@@ -1089,7 +1078,7 @@ def layout(root: Path):
     t.expect("Sidebar side")
     t.keys("Right")
     t.expect("Layout · preview")
-    external = file.read_text().replace('"bottom"', '"hidden"')
+    external = file.read_text() + "# elsewhere\n"
     file.write_text(external)
     t.keys("Enter")
     t.expect("changed elsewhere")
@@ -1098,12 +1087,13 @@ def layout(root: Path):
     assert result.returncode != 0 and "changed" in result.stderr and file.read_text() == external
     t.keys("Escape")
     time.sleep(1.4)
-    assert "More ▾" not in t.expect("unsent line")
-    file.write_text("toolbar = 'missing'\n")
-    assert "More ▾" not in t.expect("tui.toml")
+    t.expect("unsent line")
+    file.write_text("mode = 'missing'\n")
+    t.expect("tui.toml")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
+    # a file that still names the old menu row loads, and nothing is said of it
     file.write_text("toolbar = 'bottom'\n")
-    t.expect("More ▾")
+    t.expect(READY, absent="tui.toml")
     t.keys("C-z","i")
     t.expect("Sidebar side")
     t.click("‹")
@@ -1116,7 +1106,7 @@ def layout(root: Path):
     t.expect("unsent line")
     t.keys("C-u", "/layout", "Enter")
     t.expect("Sidebar side")
-    print("PASS  Layout preview, moving sidebars and buttons, hot reload, safe cancel and narrow controls")
+    print("PASS  Layout preview, moving sidebars, an old toolbar setting, hot reload, safe cancel and narrow controls")
 
 
 def thread_config(root: Path):
@@ -1163,7 +1153,7 @@ def thread_config(root: Path):
     extra = f"canvas.event.{thread['agent']}:{command['kind']}"
     assert command["text"] == "/model opus" and command["note"] == "Selected **Opus**"
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("C-q", "b")
     # The title also appears on the previous home frame. Wait for the sidebar before clicking it.
     t.expect("▾ sample")
@@ -1178,7 +1168,7 @@ def thread_config(root: Path):
     t.expect("Earlier", absent="Personalize")
     t.keys("Right")
     t.click("Personalize")
-    t.expect("Open Terminal")
+    t.expect(READY)
     check_modes(t, "Personalize this view", "Hello")
     # A sidebar chord consumes its suffix. A separate plain b is still text.
     t.keys("Draft", "C-q", "b")
@@ -1207,11 +1197,11 @@ def thread_config(root: Path):
     draft = next(i for i, row in enumerate(rows) if "Unsent draft" in row)
     last = next(i for i, row in enumerate(rows) if "Selected **Opus**" in row)
     assert 2 <= draft - last <= 4, screen
-    t.click("Chat")
+    t.keys("C-n")
     t.expect("**Hello**")
     screen = t.expect("Unsent draft", absent="First street")
     assert "First street" not in screen and "Unsent draft" in screen and "Selected" not in screen, screen
-    t.click("Canvas")
+    t.keys("C-n")
     t.expect("Second street")
     set_layout(rule, "inherit", extra, "inherit")
     time.sleep(1.3)
@@ -1254,9 +1244,9 @@ done
 """)
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/agent claude", "Enter", "Show slash commands in Canvas, confirm answers and test it", "Enter")
-    t.expect("Open Terminal")
+    t.expect(READY)
     t.keys("next draft")
     t.expect("next draft")
     assert not (home / "wrong-version").exists(), "agent ran the stale mallee on PATH"
@@ -1305,13 +1295,18 @@ def right_sidebar(root: Path):
     subprocess.run([BIN, "notes", "write", "plan/shop", "--title", "The shop"], input="Price per pear",
                    text=True, cwd=repo, env=environment(home), check=True, capture_output=True)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.tmux("resize-window", "-t", t.target, "-x", "160", "-y", "48")
-    t.expect("⌃Z W worktrees")
+    t.expect("⌃Z W trees")
     t.keys("draft stays")
     t.expect("draft stays")
-    t.keys("C-z", "i")
+    # ◨ at the tab line's right end opens it and closes it, as ⌃Z i does
     header = "Files  Changes  Review  Notes"
+    t.click(READY)
+    t.expect(header)
+    t.click(READY)
+    t.expect("draft stays", absent=header)
+    t.keys("C-z", "i")
     host = "this Mac" if sys.platform == "darwin" else "this computer"
     screen = t.expect("Uncommitted · 2 files · +2 −1")
     assert header in screen and f"Changes  garden · {host}" in screen, screen
@@ -1378,7 +1373,7 @@ def right_sidebar(root: Path):
 def review_pass(root: Path):
     home, repo = review_change(root)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("C-r")
     t.expect("working tree")
     t.keys("R")
@@ -1409,7 +1404,7 @@ def review_split(root: Path):
     home, repo = review_change(root)
     def open_diff(user, name, split):
         t = Terminal(user, name, cwd=repo)
-        t.expect("More ▾")
+        t.expect(READY)
         t.keys("C-r")
         t.expect("working tree")
         t.keys("Tab")
@@ -1444,7 +1439,7 @@ def review_layout(root: Path):
     t.tmux("resize-window", "-t", t.target, "-x", "236", "-y", "32")
     t.keys("draft for later")
     t.expect("draft for later")
-    t.click("Review")
+    t.keys("C-r")
     t.expect("working tree")
     t.keys("Enter")
     t.expect("verify.md")
@@ -1454,7 +1449,6 @@ def review_layout(root: Path):
         return next(line.index(label) for line in screen.splitlines() if label in line)
     assert "draft for later" not in screen and "verify.md · diff ×" in screen.splitlines()[0], screen
     assert position("check changes") < position("PROJECTS") and position("PROJECTS") > 180, screen
-    assert "More ▾" in screen.splitlines()[-1], screen
     t.keys("Escape", "Escape")
     time.sleep(.4)
     screen = t.expect("draft for later")
@@ -1463,7 +1457,7 @@ def review_layout(root: Path):
     t.expect("check changes")
     t.click("×")
     t.expect("draft for later", absent="verify.md")
-    print("PASS  right sidebar beside Review, bottom toolbar, restored draft and mouse targets")
+    print("PASS  right sidebar beside Review, restored draft and mouse targets")
 
 
 def document_tabs(root: Path):
@@ -1472,7 +1466,7 @@ def document_tabs(root: Path):
     (repo / ".git/mallee-designs").mkdir()
     (repo / ".git/mallee-designs/phone.mled").write_text("<p>phone</p>\n")
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("draft for later")
     t.click("+")
     t.keys("fruit")
@@ -1595,7 +1589,7 @@ def thread_tabs(root: Path):
     for i in range(6):
         said = f"Local: http://localhost:{5170 + i}/" if i < 3 else "working"
         subprocess.run([BIN, "run", f"job{i}", "--", "sh", "-c", f"echo {said}; exec sleep 60"], cwd=repo, env=environment(home), check=True, capture_output=True)
-    t.expect("job5 · running")
+    t.expect("job5 running")
     t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "20")
     t.keys("C-z")
     t.expect("Projects & tools")
@@ -1656,7 +1650,7 @@ def action_keys(root: Path):
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "base"],
                    cwd=repo, env=environment(home), check=True)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("still typing")
     t.expect("Send F4")
     t.keys("C-q", ":")
@@ -1666,7 +1660,7 @@ def action_keys(root: Path):
     t.expect("F5 back")
     t.keys("F5")
     t.expect("still typing")
-    t.click("+ New")
+    t.keys("C-z", "n")
     assert "F5 cancel" in t.expect("F4 create")
     t.click("F5 cancel")
     t.expect("still typing")
@@ -1724,7 +1718,7 @@ while True:
 ''')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/agent codex", "Enter", "ask me", "Enter")
     screen = t.expect("Trust and continue")
     row = next(i for i, r in enumerate(screen.splitlines(), 1) if "Trust and continue" in r)
@@ -1774,7 +1768,7 @@ esac
     slow.chmod(0o700)
     t = Terminal(home, cwd=repo)
     try:
-        t.expect("More ▾")
+        t.expect(READY)
         screen = t.expect("Ready thread")
         t.keys("C-q", "e", "Down")
         t.expect("a Archive")
@@ -1784,7 +1778,11 @@ esac
     both = t.expect("Late thread")
     assert both.index("Late thread") < both.index("Ready thread"), both
     t.keys("Enter")
-    t.expect("Open Terminal")
+    t.expect(READY)
+    # READY was on screen before Enter too: the thread's agent starts a moment later
+    for _ in range(100):
+        if (home / "launched").exists(): break
+        time.sleep(0.08)
     assert "saved" in (home / "launched").read_text()
     print("PASS  ready providers paint early and focus follows the same thread across late arrivals")
 
@@ -1809,7 +1807,7 @@ def hook_health(root: Path):
     assert not (home / "config/mallee").exists()
     assert codex.read_text() == '{"private":"SECRET"}'
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/mallee-hooks", "Enter")
     screen = t.expect("Auto-install on")
     assert "Agent hooks" in screen and "current" in screen and "blocked" in screen and "SECRET" not in screen, screen
@@ -1825,7 +1823,7 @@ def hook_health(root: Path):
     t.click("refresh")
     t.expect("current   claude", absent="blocked")
     t.keys("Escape")
-    t.expect("More ▾", absent="Agent hooks")
+    t.expect(READY, absent="Agent hooks")
     t.keys("stay here", "C-q", ":", "agent hooks", "Enter")
     t.expect("Auto-install on")
     hooks("off", ok=False)
@@ -1840,7 +1838,7 @@ def hook_health(root: Path):
 def interrupted_layout(root: Path):
     home = root / "home"
     t = Terminal(home, cwd=root)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("keep this draft")
     with subprocess.Popen([BIN, "layout", "test"], cwd=root, env=environment(home),
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as child:
@@ -2026,7 +2024,10 @@ def create(root: Path):
     assert received.read_text().splitlines() == [task]
     print("PASS  native agent screen and back in both the host and nested tmux sessions")
 
-    t.click("Open Terminal")
+    # ⌃Z o shows it whole, as above; beside the chat it is in ⌃K
+    t.keys("C-k", "terminal in a split")
+    t.expect("Agent terminal in a split")
+    t.keys("Enter")
     t.expect("Open in Chat")
     assert "second checkout" in t.expect("? for shortcuts")
     assert len(t.tmux("list-panes", "-t", t.target).splitlines()) == 2
@@ -2091,7 +2092,7 @@ exec /bin/sh -c "$*"
     print("PASS  remote worktree, home-relative path, shell and private tmux attachment over simulated SSH")
 
 
-def toolbar(root: Path):
+def sidebar_mouse(root: Path):
     home = root / "home"
     home.mkdir()
     repo = root / "grove"
@@ -2119,27 +2120,34 @@ def toolbar(root: Path):
         raise AssertionError(t.tmux("capture-pane", "-pt", t.target))
 
     t.tmux("resize-window", "-t", t.target, "-x", "180", "-y", "32")
-    top = t.expect("⌃Z W worktrees").splitlines()[0]
-    assert top.startswith(" ⌃Z P projects") and "│    " in top, top
+    top = t.expect("⌃Z W trees").splitlines()[0]
+    assert top.startswith(" ⌃Z P projects") and "│  ✳ New thread" in top, top
     ansi = t.tmux("capture-pane", "-pe", "-t", t.target).splitlines()[0].split("│")[0]
-    assert "projects" in ansi and "worktrees" in ansi and "\033[1m" not in ansi, ansi
+    assert "projects" in ansi and "trees" in ansi and "\033[1m" not in ansi, ansi
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
-    bar = t.expect("⌃Z W trees").splitlines()[1]
+    t.expect(READY)   # cut off until Mallee itself has the new size; a resize puts ⌃Z's menu away
     os.replace(shutil.copy2(BIN, home / "upgrade"), staged)
-    assert "Worktrees     + New     Review" in bar and "Shell" not in bar, bar
     t.keys("keep my draft")
-    assert bar.index("Worktrees") == t.expect("Send ↵").splitlines()[1].index("Worktrees")
-    t.click("More ▾")
-    t.expect("Toggle sidebar")
+    # under the tab line only its rule: the menu row is gone, and everything in it is a key or a click away
+    screen = t.expect("keep my draft")
+    assert "More" not in screen and set(screen.splitlines()[1]) <= set("─━│┼ "), screen
+    t.keys("C-z")
+    t.expect("Projects & tools")
+    menu = t.expect("Keyboard shortcuts")   # its last row: all of it is painted
+    for label in ("Switch worktree", "New worktree", "Right sidebar", "Review changes", "Inbox", "Agents, board, memory", "Jobs and servers",
+                  "Popups", "Agent terminal", "Shell", "Agent commands", "Switch to Canvas", "Commands", "Layout", "Keyboard shortcuts"):
+        assert label in menu, (label, menu)
     t.keys("Escape")
-    assert "Nvim" not in t.expect("keep my draft")
-    t.keys("C-u")
-    t.click("More ▾")
-    t.click("Toggle sidebar")
-    t.expect("⌃Q B sidebar")
-    t.click("More ▾")
-    t.expect("Toggle sidebar")
-    t.keys("Up", "Enter")
+    t.expect("keep my draft", absent="Projects & tools")
+    t.click("+")
+    t.expect("a command, or a conversation")
+    t.keys("Escape")
+    t.expect("keep my draft", absent="a command, or a conversation")
+    t.keys("C-u", "C-z")
+    t.click("Hide sidebar")
+    t.expect("⌃Z E sidebar", absent="PROJECTS")
+    t.keys("C-z")
+    t.click("Show sidebar")
     assert "1 other checkout" in t.expect("PROJECTS")
     t.click("▾ grove")
     t.expect("▸ grove", absent="1 other checkout")
@@ -2167,15 +2175,14 @@ def toolbar(root: Path):
     t.expect("Esc back")
     t.keys("Down", "Enter", "Down", "Enter")
     active(feature)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("C-z", "b")
     t.click("▾ grove")
     t.expect("▸ grove")
     t.click("▸ grove")
     switch("main", repo)
-    t.expect("More ▾")
-    t.click("More ▾")
-    t.click("Shell")
+    t.expect(READY)
+    t.keys("C-z", "$")
     for _ in range(80):
         if len(t.tmux("list-panes", "-t", t.target).splitlines()) == 2:
             break
@@ -2189,7 +2196,7 @@ def toolbar(root: Path):
     switch("main", repo)
     assert t.tmux("display-message", "-pt", t.target, "#{pane_id}").strip() == original
     assert len(t.tmux("list-windows", "-t", t.target).splitlines()) == 2
-    print("PASS  stable toolbar, overflow menu, sidebar mouse and keyboard, return to main, narrow drawer")
+    print("PASS  no menu row, its items in ⌃Z, sidebar mouse and keyboard, return to main, narrow drawer")
 
 
 def checkout_branch(root: Path):
@@ -2304,7 +2311,7 @@ def branch_stack(root: Path):
     t.keys("NPage", "End")
     t.expect("› ● 6 other", absent="1 main")
     t.keys("Escape")
-    t.expect("More ▾", absent="Branch stack")
+    t.expect(READY, absent="Branch stack")
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
     t.expect("⌃Z W trees")
     t.keys("C-z", "s")
@@ -2427,7 +2434,7 @@ mallee run web -- python3 server.py >result 2>&1 && touch started
 """)
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/agent " + name, "Enter", "start web", "Enter")
     for _ in range(100):
         if (repo / "port").exists() and (repo / "started").exists(): break
@@ -2442,13 +2449,14 @@ mallee run web -- python3 server.py >result 2>&1 && touch started
     t.tmux("kill-session", "-t", t.target)
     probe()
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
-    assert "●" in next(line for line in t.expect("▸ web").splitlines() if "▸ web" in line)
-    t.click("▸ web")
-    t.expect("Back to Mallee")
-    t.expect("F12")
-    t.keys("F12")
-    t.expect("More ▾")
+    t.expect(READY)
+    # not in the sidebar: the status line says it runs, and a click there lists the jobs
+    screen = t.expect("web running")
+    assert "web running" in screen.splitlines()[-1] and "▸ web" not in screen, screen
+    t.click("web running")
+    t.expect("Jobs · mallee run")
+    t.keys("Escape")
+    t.expect(READY, absent="Jobs · mallee run")
     t.keys("C-z")
     t.expect("Projects & tools · ⌃Z")
     t.click("Jobs and servers")
@@ -2476,13 +2484,13 @@ mallee run web -- python3 server.py >result 2>&1 && touch started
     replaced = subprocess.run([BIN, "jobs", "--run-id", run, "stop", "web"], cwd=repo, env=environment(home), capture_output=True, text=True)
     assert replaced.returncode != 0 and "was replaced" in replaced.stderr, replaced
     t.keys("q")
-    t.expect("More ▾", absent="This job was cleared")
+    t.expect(READY, absent="This job was cleared")
     t.keys("C-z")
     t.expect("Projects & tools")
     t.keys("j")
     t.expect("web running")
     t.keys("Escape")
-    t.expect("More ▾", absent="Jobs · mallee run")
+    t.expect(READY, absent="Jobs · mallee run")
     t.keys("C-z")
     t.click("Review changes")
     t.expect("working tree")
@@ -2520,7 +2528,7 @@ while True:
 """)
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.keys("/agent " + name, "Enter")
     t.keys("/" + command)
     t.expect(name + " · terminal")
@@ -2543,7 +2551,7 @@ while True:
         assert (repo / "selected").read_text() == "1", (repo / "keys").read_bytes()
         t.expect("Answer in Terminal")
         t.keys("Escape")
-        t.expect("More ▾")
+        t.expect(READY)
         # pressed while "Reconnect extension" may still be on its way: held, then sent
         for _ in range(60):
             if (repo / "keys").read_bytes().endswith(b"\x1b"): break
@@ -2551,8 +2559,8 @@ while True:
         assert (repo / "keys").read_bytes().endswith(b"\x1b"), (repo / "keys").read_bytes()
     else:
         t.click("Back to Mallee")
-        t.expect("More ▾")
-        t.click("More ▾")
+        t.expect(READY)
+        t.keys("C-z")
         t.click("Agent commands")
         t.expect("Back to Mallee")
         assert (repo / "keys").read_bytes() == ("/" + command).encode()
@@ -2565,7 +2573,7 @@ for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
               shortcuts, sidebar_actions, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
-              live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, toolbar, exercise, create, inbox):
+              live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         path = os.environ["PATH"]

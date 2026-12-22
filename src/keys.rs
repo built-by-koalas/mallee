@@ -194,9 +194,20 @@ const WORKSPACE: Defaults = &[
     ("queue", "Recover queue", &[Char('q')]),
     ("tools", "Tool calls", &[Char('t')]),
     ("thinking", "Thinking", &[Char('h')]),
+    ("popups", "Popups", &[Char('u')]),
+    ("mode", "Switch Chat / Canvas", &[Char('c')]),
+    ("inbox", "Inbox", &[Char('x')]),
+    ("agents", "Agents, board, memory", &[Char('g')]),
+    ("shell", "Shell", &[Char('$')]),
+    ("agent-commands", "Agent commands", &[Char('/')]),
+    ("turn-stats", "Turn stats", &[Char('y')]),
+    ("commands", "Commands", &[Char(':')]),
     ("layout", SETTINGS, &[Char(',')]),
     ("shortcuts", "Keyboard shortcuts", &[Char('?')]),
 ];
+
+/// Actions that came after files that may already bind their keys: each yields.
+const LATER: &[&str] = &["right-sidebar", "popups", "mode", "inbox", "agents", "shell", "agent-commands", "turn-stats", "commands"];
 
 const SIDEBAR: Defaults = &[
     ("up", "Move up", &[Up, Char('k')]),
@@ -316,10 +327,10 @@ impl Chords {
             let taken: Vec<KeyCode> = next.keys.iter().filter(|(a, _)| **a != codes[0]).flat_map(|(_, k)| k.clone()).collect();
             if let Some(keys) = next.keys.get_mut(&codes[0]) { keys.retain(|k| !taken.contains(k)); }
         }
-        // Existing workspace bindings could already use i, before the right sidebar.
-        if group == "workspace" && !section.contains_key("right-sidebar")
-            && next.keys.iter().any(|(&action, keys)| action != Char('i') && keys.contains(&Char('i'))) {
-            next.keys.insert(Char('i'), vec![]);
+        for (name, _, codes) in self.defaults.iter().filter(|(n, ..)| group == "workspace" && LATER.contains(n)) {
+            if !section.contains_key(*name) && next.keys.iter().any(|(&action, keys)| action != codes[0] && keys.contains(&codes[0])) {
+                next.keys.insert(codes[0], vec![]);
+            }
         }
         let mut used = HashMap::new();
         for (name, _, codes) in self.defaults {
