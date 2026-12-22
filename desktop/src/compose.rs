@@ -959,7 +959,10 @@ impl ThreadView {
         }
         let queue = || c.queue.iter().enumerate().map(|(i, words)| self.queued(i, words, t, cx));
         if let Some(q) = &c.open {
-            return footer.children(queue()).child(self.ask(q, t, cx));
+            // The question has the message box's place: words that came back unsent, or wait there, are not lost.
+            let kept = Some(c.draft.buf.text.trim()).filter(|words| !words.is_empty());
+            let kept = kept.map(|words| line("kept-words", format!("Kept in the message box until this is answered: “{words}”")).line_clamp(2));
+            return footer.children(queue()).children(kept).child(self.ask(q, t, cx));
         }
         // What it does on a machine that doesn't answer is not known.
         if c.working() && c.offline.is_none() {

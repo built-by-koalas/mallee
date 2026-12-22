@@ -1047,6 +1047,25 @@ fn a_thread_answers_only_the_command_it_showed() {
     let (command, yes) = (cx.debug_bounds("asks-text").unwrap(), cx.debug_bounds("answer-1").unwrap());
     assert!(command.top() >= px(0.) && command.bottom() <= yes.top() && yes.bottom() <= px(800.));
 
+    // A message that is a number, queued or on its way as the command came, is never the answer to it.
+    let head = &thread.head;
+    let said = delivery::deliver(head, &mut Some(pane.clone()), &mut None, Action::Say("1".into())).unwrap_err();
+    assert!(said.contains("waiting for an answer") && received().is_empty(), "{said}");
+    // It comes back to the message box, which the question has the place of, and shows there that it is kept.
+    assert!(cx.debug_bounds("kept-words").is_none());
+    doc.update(cx, |v, cx| {
+        v.compose.keep_words("1".into());
+        v.update_tail(false, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("kept-words").is_some());
+    doc.update(cx, |v, cx| {
+        assert_eq!(v.compose.draft.buf.text, "1");
+        v.compose.draft = Input::default();
+        v.update_tail(false, cx);
+    });
+    cx.run_until_parked();
+
     // Another command comes with the first one's choice staged, before the page has looked.
     seen(cx);
     click(cx, "answer-1");
