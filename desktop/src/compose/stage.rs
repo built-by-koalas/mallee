@@ -42,6 +42,14 @@ impl Stage {
         }
     }
 
+    /// Its answer was refused. The key may have gone all the same, and be read late: Enter alone sends no second one.
+    /// Words being written keep the choice they go with: without it they would be another answer.
+    pub fn came_back(&mut self) {
+        if !self.writing {
+            self.pick = None;
+        }
+    }
+
     pub fn selected(&self, n: usize) -> bool {
         if self.own == Some(n) { self.writing } else { self.ticks.get(n - 1).copied().unwrap_or(self.pick == Some(n)) }
     }
@@ -130,5 +138,12 @@ mod tests {
         stage.choose(&a, 2);
         stage.choose(&a, 3);
         assert_eq!(stage.reply(&a, "why"), Some(Reply::Note(2, "why".into())));
+        // Refused, the note still goes with its choice; a choice alone is made again.
+        stage.came_back();
+        assert_eq!(stage.reply(&a, "why"), Some(Reply::Note(2, "why".into())));
+        stage.choose(&a, 1);
+        assert_eq!(stage.reply(&a, ""), Some(Reply::Choices(vec![1])));
+        stage.came_back();
+        assert_eq!(stage.reply(&a, ""), None);
     }
 }
