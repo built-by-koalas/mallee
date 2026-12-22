@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from tui_terminal import BIN, READY, Terminal, environment
+from tui_terminal import BIN, READY, Terminal, end_servers, ends_cleanly, environment
 
 
 def shortcuts(root: Path):
@@ -2560,6 +2560,7 @@ while True:
     print("PASS ", name, "native picker, input and menu routing")
 
 
+ends_cleanly()
 for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "codex", "keymap", "›"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
@@ -2573,6 +2574,4 @@ for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
             check(root)
         finally:
             os.environ["PATH"] = path
-            for socket in (root / "mux", root / "home/private.sock", root / "lab/private.sock"):
-                if socket.exists():
-                    subprocess.run(["tmux", "-S", str(socket), "kill-server"], capture_output=True, check=False)
+            end_servers(root)

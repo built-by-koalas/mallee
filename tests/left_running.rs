@@ -1,0 +1,479 @@
+//! A mallee whose terminal is gone ends itself once nothing can be lost, and one no one looks at starts
+//! next to no programs. Each test has a home, repository and tmux servers of its own.
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Seconds a host waits for its terminal here (MALLEE_HOST_GRACE).
+const GRACE: u64 = 2;
+/// Programs a mallee may start in a minute while no one looks, besides the one look for its terminal. It was
+/// 158 to 461.
+const A_MINUTE: usize = 6;
+
+/// Answers what it is told once, and keeps a transcript as claude does.
+const CLAUDE: &str = r#"#!/bin/sh
+case " $* " in *" -p "*) exit;; esac
+printf '? for shortcuts\n❯ '
+read said
+id=a1b2c3d4-0000-4000-8000-000000000001 at=$(date -u +%Y-%m-%dT%H:%M:%SZ) here=$(pwd)
+to="$HOME/.claude/projects/$(pwd | sed 's/[^a-zA-Z0-9]/-/g')"
+mkdir -p "$HOME/.claude/sessions" "$to"
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s"}' $$ $id "$here" > "$HOME/.claude/sessions/$$.json"
+printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' $id "$here" $at "$said" > "$to/$id.jsonl"
+case $said in ask*)
+# as mallee's hooks say it: the same question through each redraw
+[ "$said" = ask ] && tmux set -p -t $TMUX_PANE @mallee_permission one ';' set -p -t $TMUX_PANE @mallee_state asks
+q() { printf '\033[2J\033[HWhich test suite?\r\n%s 1. Unit\r\n%s 2. Type something.\r\nEnter to select · ↑/↓ to navigate · Esc to cancel' "$1" "$2"; }
+stty raw -echo; q '❯' ' '; dd bs=1 count=1 2>/dev/null >/dev/null; q ' ' '❯'; exec sleep 300;;
+esac
+printf '{"type":"assistant","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"assistant","model":"claude-opus-5-6","stop_reason":"end_turn","content":[{"type":"text","text":"All done here."}]}}\n' $id "$here" $at >> "$to/$id.jsonl"
+printf '\033[2J\033[H? for shortcuts\n❯ '
+while read more; do
+printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' $id "$here" $(date -u +%Y-%m-%dT%H:%M:%SZ) "$more" >> "$to/$id.jsonl"
+printf '\033[2J\033[H✻ Working… (esc to interrupt)\n'
+sleep 14
+printf '{"type":"assistant","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"assistant","model":"claude-opus-5-6","stop_reason":"end_turn","content":[{"type":"text","text":"The long turn is done."}]}}\n' $id "$here" $(date -u +%Y-%m-%dT%H:%M:%SZ) >> "$to/$id.jsonl"
+printf '\033[2J\033[H? for shortcuts\n❯ '
+done
+"#;
+
+struct Lab {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    grace: u64,
+}
+
+impl Lab {
+    fn new() -> Lab {
+        let dir = tempfile::Builder::new().prefix("mallee-left-").tempdir_in("/tmp").unwrap();
+        let lab = Lab { root: dir.path().canonicalize().unwrap(), _dir: dir, grace: GRACE };
+        for d in ["home/bin", "home/config/mallee", "home/.cache/mallee/driver", "shop"] { std::fs::create_dir_all(lab.root.join(d)).unwrap(); }
+        for agent in ["pi", "opencode", "agy", "grok"] { std::fs::write(lab.root.join(format!("home/.cache/mallee/driver/models-{agent}.json")), "[]").unwrap(); }
+        lab.program("claude", CLAUDE);
+        for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]] {
+            assert!(lab.run("git", args).status.success());
+        }
+        lab
+    }
+
+    fn program(&self, name: &str, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.root.join("home/bin").join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn run(&self, program: &str, args: &[&str]) -> std::process::Output {
+        let home = self.root.join("home");
+        let path = std::env::var("PATH").unwrap();
+        Command::new(program).args(args).current_dir(if self.root.join("shop").is_dir() { self.root.join("shop") } else { self.root.clone() })
+            .env_clear().env("HOME", &home).env("PATH", format!("{}:{path}", home.join("bin").display())).env("TERM", "xterm-256color").env("LANG", "C.UTF-8").env("SHELL", "/bin/sh")
+            .env("XDG_CONFIG_HOME", home.join("config")).env("XDG_DATA_HOME", home.join("data")).env("TMUX_TMPDIR", &self.root)
+            .env("MALLEE_MUX_TMUX_SOCKET", self.root.join("agents")).env("MALLEE_HOST_GRACE", self.grace.to_string())
+            .stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn tmux(&self, socket: &Path, args: &[&str]) -> String {
+        let out = self.run("tmux", &[&["-u", "-S", socket.to_str().unwrap(), "-f", "/dev/null"], args].concat());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// The terminal mallee is opened in, with a shell under it as a terminal has.
+    fn terminal(&self) -> PathBuf { self.root.join("pty") }
+
+    fn open(&self, args: &str) -> PathBuf {
+        let before = self.hosts();
+        if self.tmux(&self.terminal(), &["list-panes"]).is_empty() {
+            self.tmux(&self.terminal(), &["new-session", "-d", "-x", "120", "-y", "34", "env", "-u", "TMUX", "-u", "TMUX_PANE", "/bin/sh"]);
+        }
+        self.keys(&[&format!("{} {args}", env!("CARGO_BIN_EXE_mallee")), "Enter"]);
+        until("a host", || self.hosts().into_iter().find(|h| !before.contains(h)))
+    }
+
+    fn keys(&self, keys: &[&str]) { self.tmux(&self.terminal(), &[&["send-keys"], keys].concat()); }
+
+    fn screen(&self) -> String { self.tmux(&self.terminal(), &["capture-pane", "-p"]) }
+
+    /// Each agent's process, still there or not.
+    fn agents(&self) -> Vec<String> {
+        let all = self.tmux(&self.root.join("agents"), &["list-panes", "-a", "-F", "#{@mallee_agent} #{pane_pid} #{pane_dead}"]);
+        let mut all: Vec<_> = all.lines().filter(|l| l.starts_with("claude ") && l.ends_with(" 0")).map(String::from).collect();
+        all.retain(|l| Command::new("kill").args(["-0", l.split(' ').nth(1).unwrap()]).status().unwrap().success());
+        all.sort();
+        all
+    }
+
+    fn thread(&self) -> String {
+        let dir = std::fs::read_dir(self.root.join("home/.claude/projects")).unwrap().flatten().next().unwrap().path();
+        std::fs::read_to_string(dir.join("a1b2c3d4-0000-4000-8000-000000000001.jsonl")).unwrap()
+    }
+
+    fn sees(&self, text: &str) {
+        until(&format!("{text:?} on the screen"), || { let s = self.screen(); if s.contains(text) { Some(()) } else { LAST.set(s); None } });
+    }
+
+    /// The screen is another than `was`, and stays as it is a while.
+    fn settles(&self, was: &str) {
+        let mut last = (Instant::now(), self.screen());
+        until("a screen at rest", || {
+            let now = self.screen();
+            if now != last.1 { last = (Instant::now(), now); }
+            (last.1 != was && last.0.elapsed() > Duration::from_millis(900)).then_some(())
+        });
+    }
+
+    /// Closed as a window is: its programs lose their terminal.
+    fn close(&self) { self.tmux(&self.terminal(), &["kill-server"]); }
+
+    /// Hosts that answer.
+    fn hosts(&self) -> Vec<PathBuf> {
+        let folders = std::fs::read_dir(&self.root).unwrap().flatten().filter(|d| d.file_name().to_string_lossy().starts_with("tmux-"));
+        folders.flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten()).map(|f| f.path())
+            .filter(|f| f.file_name().unwrap().to_string_lossy().starts_with("mallee-ui-") && !self.tmux(f, &["list-panes", "-a"]).is_empty()).collect()
+    }
+
+    /// The drafts kept.
+    fn kept(&self) -> Vec<String> {
+        std::fs::read_dir(self.root.join("home/config/mallee/terminal-drafts")).into_iter().flatten().flatten().map(|f| std::fs::read_to_string(f.path()).unwrap()).collect()
+    }
+
+    fn ends(&self, host: &Path) {
+        until("the host's end", || {
+            let ps = self.run("ps", &["-A", "-ww", "-o", "pid=,ppid=,stat=,etime=,args="]);
+            let name = host.file_name().unwrap().to_str().unwrap();
+            let there: Vec<_> = String::from_utf8_lossy(&ps.stdout).lines().filter(|l| l.contains(name)).map(String::from).collect();
+            LAST.set(format!("{}\nclients: {}\npanes: {}\n{}", self.tmux(host, &["capture-pane", "-p"]), self.tmux(host, &["list-clients"]),
+                self.tmux(host, &["list-panes", "-a", "-F", "#{pane_pid} ready #{@mallee_ready} told #{@mallee_resume}"]), there.iter().map(|l| l.chars().take(170).collect::<String>()).collect::<Vec<_>>().join("\n")));
+            self.tmux(host, &["list-panes", "-a"]).is_empty().then_some(())
+        });
+    }
+
+    /// Longer than a host with nothing to lose would last.
+    fn stays(&self, host: &Path) {
+        std::thread::sleep(Duration::from_secs(GRACE * 2 + 1));
+        assert!(!self.tmux(host, &["list-panes", "-a"]).is_empty(), "the host ended: {:?}", self.kept());
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let hosts = self.hosts();
+        for s in hosts.iter().chain([&self.root.join("agents"), &self.root.join("back"), &self.terminal()]) { self.tmux(s, &["kill-server"]); }
+    }
+}
+
+thread_local! { static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
+
+fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(25) {
+        if let Some(t) = look() { return t; }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    panic!("no {what}\n{}", LAST.take());
+}
+
+#[test]
+fn a_host_with_nothing_to_lose_ends_and_its_agent_and_draft_stay() {
+    let lab = Lab::new();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.keys(&["half a thought", "BTab"]); // the modes, open over the draft at once
+    lab.sees("plan");
+    let agents = lab.agents();
+    assert_eq!(agents.len(), 1);
+    lab.close();
+    lab.ends(&host);
+    assert_eq!(lab.agents(), agents, "its agent went with it");
+    lab.open("claude --here --thread a1b2c3d4-0000-4000-8000-000000000001");
+    lab.sees("All done here.");
+    until("its socket taken away", || (!host.exists()).then_some(()));
+    assert!(!lab.screen().contains("half a thought"));
+    lab.keys(&["C-z", "d"]);
+    lab.sees("half a thought");
+}
+
+/// From koala: a window host never takes an agent down with it.
+#[test]
+fn an_agent_in_the_middle_of_a_turn_finishes_it_after_its_host_is_gone() {
+    let lab = Lab::new();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.agents();
+    assert_eq!(agents.len(), 1);
+    lab.keys(&["a long one", "Enter"]);
+    until("the turn", || lab.thread().contains("a long one").then_some(()));
+    lab.close();
+    lab.ends(&host);
+    assert!(!lab.thread().contains("The long turn is done."), "the turn was over before its host");
+    assert_eq!(lab.agents(), agents, "its agent went with it");
+    until("the turn's end", || lab.thread().contains("The long turn is done.").then_some(()));
+    assert_eq!(lab.agents(), agents);
+}
+
+#[test]
+fn an_agent_whose_own_screen_is_open_outlives_its_host() {
+    let lab = Lab::new();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.agents();
+    assert_eq!(agents.len(), 1);
+    lab.settles("");
+    lab.keys(&["C-\\"]);
+    let shown = || lab.tmux(&lab.root.join("agents"), &["list-clients", "-F", "#{client_control_mode}"]).lines().filter(|l| *l == "0").count();
+    until("its own screen", || { LAST.set(lab.screen()); (shown() == 1).then_some(()) });
+    lab.close();
+    lab.ends(&host);
+    assert_eq!(lab.agents(), agents, "its agent went with it");
+    assert_eq!(shown(), 0, "the view is left");
+}
+
+#[test]
+fn a_mallee_come_back_to_wakes_at_once() {
+    // its own look for a terminal comes only once a minute
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let log = lab.root.join("started");
+    lab.program("opencode", &format!("#!/bin/sh\necho \"$@\" >> {}\necho '{{\"data\":[]}}'\n", log.display()));
+    let data = lab.root.join("home/data/opencode");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("opencode.db"), "").unwrap();
+    let host = lab.open("--here");
+    lab.sees("shop");
+    std::thread::sleep(Duration::from_secs(3)); // it has asked for the focus by now
+    lab.tmux(&host, &["detach-client"]);
+    lab.sees("Resume with tmux -L mallee-ui-");
+    lab.close();
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(data.join("opencode.db"), "more").unwrap();
+    let asked = || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with("api")).count();
+    let before = asked();
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(asked(), before, "asked with no one there");
+    lab.tmux(&lab.terminal(), &["new-session", "-d", "-x", "120", "-y", "34", "env", "-u", "TMUX", "tmux", "-L", host.file_name().unwrap().to_str().unwrap(), "attach"]);
+    until("a look at opencode", || (asked() > before).then_some(()));
+    lab.tmux(&host, &["kill-server"]);
+}
+
+#[test]
+fn someone_back_at_an_agents_own_screen_is_not_put_out_of_it() {
+    let lab = Lab::new();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["C-\\"]);
+    let on = |server: &Path| lab.tmux(server, &["list-clients", "-F", "#{client_control_mode}"]).lines().filter(|l| *l == "0").count();
+    let agents = lab.root.join("agents");
+    until("its own screen", || (on(&agents) == 1).then_some(()));
+    // as one attached since ps was read: by a name ps doesn't tell as the host's
+    let (link, back) = (lab.root.join("link"), lab.root.join("back"));
+    std::os::unix::fs::symlink(&host, &link).unwrap();
+    lab.tmux(&back, &["new-session", "-d", "-x", "120", "-y", "34", "env", "-u", "TMUX", "tmux", "-S", link.to_str().unwrap(), "attach"]);
+    until("them back", || (on(&host) == 2).then_some(()));
+    lab.close();
+    lab.stays(&host);
+    assert_eq!((on(&host), on(&agents)), (1, 1), "put out of the agent's screen");
+    lab.tmux(&back, &["kill-server"]);
+    lab.ends(&host);
+}
+
+/// Whether the host stays for what `keys` left on the screen, and ends once `undo` has taken it away.
+fn keeps(args: &str, keys: &[&[&str]], sees: &str, undo: &[&str]) {
+    let lab = Lab::new();
+    std::fs::write(lab.root.join("shop/new.txt"), "a\nb\n").unwrap();
+    let host = lab.open(args);
+    lab.sees(if args.ends_with("ask") { "Which test suite?" } else { "shop" });
+    // (an agent's first question is read anew once its thread is found)
+    if args.ends_with("ask") { std::thread::sleep(Duration::from_secs(4)); }
+    lab.settles("");
+    for k in keys { let was = lab.screen(); lab.keys(k); lab.settles(&was); }
+    lab.sees(sees);
+    lab.close();
+    lab.stays(&host);
+    lab.tmux(&host, &[&["send-keys"], undo].concat());
+    lab.ends(&host);
+}
+
+#[test]
+fn a_fact_half_written_in_memory_keeps_its_host() {
+    keeps("--here", &[&["/memory", "Enter"], &["half a fact"]], "half a fact", &["Escape"]);
+}
+
+#[test]
+fn a_command_half_written_keeps_its_host() {
+    keeps("--here", &[&["/model opus"]], "/model opus", &["C-u"]);
+}
+
+#[test]
+fn a_branch_half_named_on_the_new_worktree_card_keeps_its_host() {
+    keeps("--here", &[&["/worktree", "Enter"], &["feat-half"]], "feat-half", &["C-u"]);
+}
+
+#[test]
+fn a_branch_half_named_on_the_projects_page_keeps_its_host() {
+    keeps("--here", &[&["/projects", "Enter"], &["Enter"], &["n"], &["feat-half"]], "feat-half", &["C-u"]);
+}
+
+#[test]
+fn an_answer_half_written_keeps_its_host() {
+    keeps("claude --here --say ask", &[&["half an answer"]], "half an answer", &["C-u"]);
+}
+
+#[test]
+fn an_answer_half_written_to_a_question_that_goes_becomes_a_draft() {
+    let lab = Lab::new();
+    // with no hooks, a question redrawn is another question
+    let host = lab.open("claude --here --say 'ask anew'");
+    lab.sees("Which test suite?");
+    lab.keys(&["half an answer"]);
+    lab.sees("half an answer");
+    lab.close();
+    lab.tmux(&lab.root.join("agents"), &["kill-server"]);
+    lab.ends(&host);
+    assert!(lab.kept().iter().any(|d| d.contains("half an answer")), "{:?}", lab.kept());
+}
+
+#[test]
+fn a_comment_half_written_in_a_review_keeps_its_host() {
+    keeps("--here", &[&["C-r"], &["Enter"], &["c"], &["half a comment"]], "half a comment", &["BSpace"; 20]);
+}
+
+#[test]
+fn answers_given_for_you_keep_their_host() {
+    keeps("--here", &[&["/auto shop", "Enter"]], "answered yes without you", &["/auto shop", "Enter"]);
+}
+
+#[test]
+fn a_host_told_how_to_be_come_back_to_just_as_it_ends_stays() {
+    let lab = Lab::new();
+    let host = lab.open("--here");
+    lab.sees("shop");
+    lab.keys(&["/model opus"]);
+    lab.sees("/model opus");
+    lab.close();
+    lab.stays(&host);
+    // it would end at the next key; its name is told an instant before
+    lab.tmux(&host, &["set", "-g", "@mallee_resume", "1", ";", "send-keys", "C-u"]);
+    lab.stays(&host);
+}
+
+#[test]
+fn two_mallees_in_a_host_end_together() {
+    let lab = Lab::new();
+    let host = lab.open("--here");
+    lab.sees("shop");
+    lab.tmux(&host, &["new-window", &format!("exec {} --here", env!("CARGO_BIN_EXE_mallee"))]);
+    lab.sees("shop");
+    std::thread::sleep(Duration::from_secs(1));
+    lab.keys(&["/model opus"]);
+    lab.sees("/model opus");
+    lab.close();
+    lab.stays(&host);
+    assert_eq!(lab.tmux(&host, &["list-panes", "-a"]).lines().count(), 2, "one ended beside the other");
+    lab.tmux(&host, &["send-keys", "C-u"]);
+    lab.ends(&host);
+}
+
+#[test]
+fn opencode_answers_every_mallee_at_once_and_its_errors_are_not_kept() {
+    let lab = Lab::new();
+    let (log, well) = (lab.root.join("started"), lab.root.join("well"));
+    lab.program("opencode", &format!("#!/bin/sh\ncase \"$1 $2\" in \"api GET\") echo api >> {}; [ -e {} ] || exit 1;; esac\necho '{{\"data\":[]}}'\n", log.display(), well.display()));
+    let data = lab.root.join("home/data/opencode");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("opencode.db"), "").unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let asked = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    lab.open("--here");
+    lab.sees("shop");
+    until("a second try", || (asked() >= 2).then_some(()));
+    std::fs::write(&well, "").unwrap();
+    let kept = lab.root.join("home/.cache/mallee-threads/opencode-1.json");
+    until("an answer kept", || kept.exists().then_some(()));
+    let before = asked();
+    lab.close();
+    lab.open("--here");
+    lab.sees("shop");
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(asked(), before, "asked again with nothing new");
+}
+
+#[test]
+fn a_program_in_a_shell_tab_keeps_its_host() {
+    let lab = Lab::new();
+    let host = lab.open("--here");
+    lab.sees("shop");
+    lab.tmux(&host, &["new-window", "-d", "sleep 300"]);
+    lab.close();
+    lab.stays(&host);
+}
+
+#[test]
+fn a_terminal_of_yours_beside_the_thread_keeps_its_host_until_it_ends() {
+    let lab = Lab::new();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.keys(&["C-q", "T"]);
+    let agents = lab.root.join("agents");
+    let shell = until("a shell", || lab.tmux(&agents, &["list-panes", "-a", "-F", "#{session_name}"]).lines().find(|s| s.starts_with("mallee-shell-")).map(String::from));
+    lab.tmux(&agents, &["send-keys", "-t", &shell, "sleep 300", "Enter"]);
+    lab.close();
+    lab.stays(&host);
+    let shells = lab.tmux(&agents, &["list-panes", "-t", &shell, "-F", "#{pane_current_command}"]);
+    assert!(shells.contains("sleep"), "its program ended: {shells}");
+    lab.tmux(&agents, &["kill-session", "-t", &shell]);
+    lab.ends(&host);
+}
+
+#[test]
+fn a_host_told_how_to_be_come_back_to_stays_while_its_folder_does() {
+    let lab = Lab::new();
+    let host = lab.open("--here");
+    lab.sees("shop");
+    lab.tmux(&host, &["detach-client"]);
+    lab.sees("Resume with tmux -L mallee-ui-");
+    until("the host marked", || (!lab.tmux(&host, &["show", "-gqv", "@mallee_resume"]).is_empty()).then_some(()));
+    lab.close();
+    lab.stays(&host);
+    let name = host.file_name().unwrap().to_str().unwrap();
+    lab.tmux(&lab.terminal(), &["new-session", "-d", "-x", "120", "-y", "34", "env", "-u", "TMUX", "tmux", "-L", name, "attach"]);
+    lab.sees("shop");
+    lab.close();
+    std::fs::remove_dir_all(lab.root.join("shop")).unwrap();
+    lab.ends(&host);
+}
+
+#[test]
+fn a_mallee_no_one_looks_at_starts_next_to_nothing() {
+    let lab = Lab::new();
+    let log = lab.root.join("started");
+    for name in ["git", "tmux", "ps", "ssh", "opencode"] {
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join(name)).find(|p| p.is_file());
+        let then = real.map_or("echo '{\"data\":[]}'".into(), |r| format!("exec {} \"$@\"", r.display()));
+        let then = if name == "opencode" { "echo '{\"data\":[]}'".into() } else { then };
+        lab.program(name, &format!("#!/bin/sh\necho {name} \"$@\" >> {}\n{then}\n", log.display()));
+    }
+    // an opencode somewhere goes on writing
+    let data = lab.root.join("home/data/opencode");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("opencode.db"), "").unwrap();
+    // what git says of files just written is asked again
+    std::thread::sleep(Duration::from_secs(4));
+    lab.open("--here");
+    lab.sees("shop");
+    std::thread::sleep(Duration::from_secs(3));
+    lab.keys(&["-H", "1b", "5b", "4f"]); // the terminal goes behind
+    std::thread::sleep(Duration::from_secs(1));
+    let started = || std::fs::read_to_string(&log).unwrap().lines().filter(|l| !l.contains("send-keys") && !l.starts_with("ps ")).map(String::from).collect::<Vec<_>>();
+    let before = started().len();
+    for n in 0..22 {
+        std::fs::write(data.join("opencode.db-wal"), "x".repeat(n)).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let now = started();
+    // two rounds of what it asks every ten seconds
+    assert!(now.len() - before <= A_MINUTE / 3, "{:#?}", now[before..].iter().map(|l| l.chars().take(120).collect::<String>()).collect::<Vec<_>>());
+    // in front again: opencode is asked at once
+    lab.keys(&["-H", "1b", "5b", "49"]);
+    until("a look at opencode", || started()[now.len()..].iter().any(|l| l.starts_with("opencode api")).then_some(()));
+}

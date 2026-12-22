@@ -624,6 +624,9 @@ def main():
 
 
 if __name__ == "__main__":
+    import signal
+    for stop in (signal.SIGTERM, signal.SIGHUP):    # a stopped run still ends its servers below
+        signal.signal(stop, lambda signum, _: sys.exit(128 + signum))
     with TEMP:
         try:
             main()

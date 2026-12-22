@@ -9,11 +9,13 @@
 //! Sessions and windows are mallee-mux's, agents mallee-agent-drive's, conversations mallee-threads'.
 
 pub mod at;
+mod kept;
 pub mod names;
 mod prepare;
 pub mod records;
 pub mod stack;
 
+pub use kept::{changed, looked};
 pub use records::Record;
 
 use names::Names;
@@ -88,6 +90,8 @@ pub fn mallee_home() -> PathBuf {
 
 /// git in a folder: what it printed, trimmed, or what it said went wrong.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    #[cfg(test)]
+    kept::RUN.with_borrow_mut(|r| r.push(args.join(" ")));
     let out = at::command(Command::new("git").arg("-C").arg(dir).args(args)).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -103,6 +107,11 @@ fn resolved(path: &Path) -> PathBuf {
         return path.to_path_buf();
     }
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The git folder a folder's repository keeps in common, None outside git.
+pub fn common_dir(dir: &Path) -> Option<PathBuf> {
+    kept::git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"], || kept::placed(dir)).ok().filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
 /// The top of the worktree a folder is in.
@@ -210,7 +219,7 @@ impl Repo {
 
     /// The repository a folder is in, with mallee's config folder at `home`.
     pub fn at(dir: &Path, home: PathBuf) -> Result<Repo, String> {
-        let said = git(dir, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"])// git's own words when it is not that the folder is no repository's (the prefix failing, as ssh's)
+        let said = kept::git(dir, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], || kept::placed(dir))// git's own words when it is not that the folder is no repository's (the prefix failing, as ssh's)
             .map_err(|e| match ["not a git repository", "cannot change to"].iter().any(|n| e.contains(n)) {
                 true => format!("{} is not inside a git repository", dir.display()),
                 false => e,
@@ -248,10 +257,20 @@ impl Repo {
         if let Some(b) = &self.config.base {
             return b.clone();
         }
-        if let Some(b) = git(&self.root, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok().filter(|b| !b.is_empty()) {
+        if let Some(b) = self.said(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok().filter(|b| !b.is_empty()) {
             return b;
         }
-        ["main", "master"].into_iter().find(|b| git(&self.root, &["rev-parse", "--verify", "--quiet", b]).is_ok()).unwrap_or_default().to_string()
+        ["main", "master"].into_iter().find(|b| self.commit(b).is_some()).unwrap_or_default().to_string()
+    }
+
+    /// git asked of the repository's branches and worktrees, again only once one of them has moved.
+    fn said(&self, args: &[&str]) -> Result<String, String> {
+        kept::git(&self.root, args, || kept::refs(&self.common))
+    }
+
+    /// The commit a branch or ref names, None where there is none.
+    pub fn commit(&self, name: &str) -> Option<String> {
+        self.said(&["rev-parse", "--verify", "--quiet", name]).ok()
     }
 
     /// The repository's worktrees, the main checkout first, as git lists them (those whose folder
@@ -261,7 +280,7 @@ impl Repo {
         let base = self.base();
         let stack = self.mallee_dir().join("stack.json");
         let mut list: Vec<Worktree> = vec![];
-        let porcelain = git(&self.root, &["worktree", "list", "--porcelain"])?;
+        let porcelain = self.said(&["worktree", "list", "--porcelain"])?;
         for block in porcelain.split("\n\n") {
             let mut w = Worktree { name: String::new(), path: PathBuf::new(), branch: None, head: String::new(), main: list.is_empty(), adopted: false, base: base.clone(), git_dir: PathBuf::new() };
             for line in block.lines() {

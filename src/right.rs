@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use mallee::alone::{self, Change, ChangedFile};
 use ratatui::Frame;
@@ -440,7 +439,7 @@ impl App {
     pub(super) fn poll_right(&mut self) {
         let Some(panel) = &mut self.right else { return };
         panel.poll();
-        if matches!(panel.section, Section::Files | Section::Changes) && panel.loading.is_none() && self.refreshed_at.elapsed() >= Duration::from_secs(3) {
+        if matches!(panel.section, Section::Files | Section::Changes) && panel.loading.is_none() && self.refreshed_at.elapsed() >= mallee::attention::every(crate::REFRESH.0, crate::REFRESH.1) {
             self.refreshed_at = std::time::Instant::now();
             panel.reload();
         }
@@ -725,6 +724,7 @@ impl Sidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn a_sidebar_docks_at_full_size_and_covers_a_small_terminal() {

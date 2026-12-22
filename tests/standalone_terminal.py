@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from tui_terminal import BIN, Terminal, environment, isolated, prepare
+from tui_terminal import BIN, Terminal, ends_cleanly, environment, isolated, prepare
 
 
 def named_subs(root):
@@ -522,6 +522,7 @@ def exercise(root):
             subprocess.run(["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True)
 
 
+ends_cleanly()
 isolated(named_subs)
 isolated(named_tabs)
 isolated(failed_sub)

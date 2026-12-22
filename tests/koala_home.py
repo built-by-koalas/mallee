@@ -558,11 +558,10 @@ exec sleep 60
     print("PASS  the phone can answer only the current question in the same project pane")
 
 
+tui_terminal.ends_cleanly()
 with tempfile.TemporaryDirectory(prefix="mallee-koala-", dir="/tmp") as folder:
     root = Path(folder).resolve()
     try:
         exercise(root)
     finally:
-        for socket in [*root.glob("home/tmux-*/mallee-ui-*"), root / "mux", root / "home/private.sock"]:
-            if socket.is_socket():
-                subprocess.run(["tmux", "-S", str(socket), "kill-server"], capture_output=True)
+        tui_terminal.end_servers(root)

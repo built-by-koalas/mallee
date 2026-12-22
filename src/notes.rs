@@ -261,9 +261,7 @@ pub fn repo_dir() -> Option<PathBuf> {
 
 /// The notes folder of the repository `dir` is in.
 pub fn repo_dir_in(dir: &Path) -> Option<PathBuf> {
-    let out = std::process::Command::new("git").arg("-C").arg(dir).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()?;
-    let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !dir.is_empty()).then(|| Path::new(&dir).join("mallee-notes"))
+    mallee_branches::common_dir(dir).map(|d| d.join("mallee-notes"))
 }
 
 /// Your notes everywhere.
