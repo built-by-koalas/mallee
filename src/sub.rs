@@ -29,7 +29,9 @@ mallee sub list [--all] [--json]           your subs here, or every folder's wit
 mallee sub rename <name> <new-name>        change a live name, keeping its ID and thread
 mallee sub wait [<name>…] [--timeout s]    wait for replies or a question (default 540 s)
 mallee sub ask <name> <words…>             tell a sub more as its next turn
-mallee sub answer <name> <n | words…>      answer by option number or in your own words
+mallee sub answer <name> --ask <id> <n | words…>
+                                          answer by option number or in your own words;
+                                          the id comes with the question
 mallee sub reply <name>                    answer a specific question using JSON on stdin
 mallee sub interrupt <name>                stop the current turn and leave the sub running
 mallee sub board [add <task…> | give <n> <name> | take [n] | done <n> [result…]]
@@ -102,7 +104,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "read" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
             let (phase, screen) = phase(&p);
-            println!("{} {} {}\n{}", p.name, p.agent, said_phase(&phase), reply(&root, &p, &screen).0);
+            let now = match &phase {
+                Phase::Asks(a, request) => format!("asks:\n{}\n", said_asks(&p.name, &p, a, request.as_deref())),
+                phase => said_phase(phase),
+            };
+            println!("{} {} {now}\n{}", p.name, p.agent, reply(&root, &p, &screen).0);
             Ok(())
         }
         "list" => {
@@ -817,7 +823,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     };
     let held = |a: Asks| {
         mux::tag(&pane, "pending", &task);
-        format!("{} {} started, and asks before it takes the task:\n{}\n", p.name, agent, said_asks(&p.name, &a))
+        format!("{} {} started, and asks before it takes the task:\n{}\n", p.name, agent, said_asks(&p.name, &p, &a, None))
     };
     // ready() returns on a question already on screen: only codex's comes after its prompt
     let late = if agent == "codex" { 1 } else { 0 };
@@ -964,7 +970,14 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
     };
     let reply = match params {
         Some(params) => asks::Reply::read(params, &describe(&a, &p.agent, request.as_deref()))?,
-        None => asks::Reply::cli(&words.join(" "), &a)?,
+        None => {
+            // it may have been answered since, and ask another: only the one that was read is answered
+            let refused = |why: &str| format!("{why} Nothing was sent. {} asks now:\n{}", p.name, said_asks(id, &p, &a, request.as_deref()));
+            let [flag, seen, words @ ..] = words else { return Err(refused("Say which question you answer.")) };
+            if flag != "--ask" { return Err(refused("Say which question you answer.")); }
+            if *seen != asks::shown_id(&p.id, &p.agent, &a, request.as_deref()) { return Err(refused("The question changed.")); }
+            asks::Reply::cli(&words.join(" "), &a)?
+        }
     };
     println!("{}", answer_to(&p, &a, request.as_deref(), reply)?);
     Ok(())
@@ -989,7 +1002,7 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
         std::thread::sleep(Duration::from_secs(1));
         crate::ready(&p.id, &p.agent)?;
         if let Some(a) = asking(&p.id, &p.agent, &mux::capture(&p.id)) {
-            return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, &a)));
+            return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, p, &a, None)));
         }
         give_held(p, &pending)?;
         return Ok(format!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name));
@@ -1045,19 +1058,19 @@ fn asking(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
     asks::on_pane(pane, agent, screen).filter(|a| !a.options.is_empty())
 }
 
-fn said_asks(target: &str, a: &Asks) -> String {
+fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> String {
     let opts: Vec<String> = a.options.iter().enumerate().map(|(i, o)| format!("  {} {o}", i + 1)).collect();
     let how = if a.ticked.is_empty() { "<number | words of your own>" } else { "<numbers…> (several taken together: each is ticked, then sent)" };
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     let who = if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
-    format!("{}\n{}\nanswer it ({who}): mallee sub answer {target} {how}", a.text, opts.join("\n"))
+    format!("{}\n{}\nanswer it ({who}): mallee sub answer {target} --ask {} {how}", a.text, opts.join("\n"), asks::shown_id(&p.id, &p.agent, a, request))
 }
 
 /// Whether a question asks leave to do something (run a command, trust a folder, edit a file) rather
 /// than something about the task. ponytail: read from its words and options; an agent's own words for
 /// leave that say none of these are taken as a question about the task.
-fn permission(a: &Asks) -> bool {
+pub(crate) fn permission(a: &Asks) -> bool {
     let t = a.text.to_lowercase();
     let asks_leave = ["trust", "proceed", "allow", "permission", "approve", "run this", "make this edit", "do you want to"].iter().any(|w| t.contains(w));
     let leave_options = a.options.iter().any(|o| {
@@ -1551,7 +1564,9 @@ impl Watch {
                 done.then(|| (format!("{sent}:{}replied:{}", if old { "nothing new:" } else { "" }, self.turn), format!("{name} {agent} replied:\n{words}")))
             }
             Phase::Asks(a, request) => {
-                let opts = format!("{}|{}", a.text, a.options.join("|"));
+                // drawn at another width it is the same question
+                let text = asks::squeezed(&a.text);
+                let opts = format!("{text}|{}", a.options.join("|"));
                 if self.asked != opts {
                     self.asked = opts;
                     return None;
@@ -1559,7 +1574,7 @@ impl Watch {
                 (self.state, self.said) = ("asks", a.text.clone());
                 let custom = asks::own_key(a, &p.agent).is_some();
                 self.question = Some(Question { asks: a.clone(), request: request.clone(), custom });
-                Some((format!("{sent}:asks:{}", a.text), format!("{name} {agent} asks:\n{}", said_asks(target, a))))
+                Some((format!("{sent}:asks:{text}"), format!("{name} {agent} asks:\n{}", said_asks(target, p, a, request.as_deref()))))
             }
             Phase::Ended(why) => {
                 self.state = "ended";
@@ -1809,8 +1824,9 @@ mod tests {
         assert_eq!(id_of(&p.id), "s23");
         assert_eq!(said_phase(&Phase::Working("Running cargo test".into())), "working: Running cargo test");
         let a = Asks { text: "Where should the tests go?".into(), options: vec!["one file".into(), "beside each".into()], ..Default::default() };
-        assert_eq!(said_asks(&p.name, &a), "Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer test-plan <number | words of your own>");
-        assert!(said_asks(&id_of(&p.id), &a).contains("mallee sub answer s23 "));
+        let id = asks::shown_id(&p.id, &p.agent, &a, None);
+        assert_eq!(said_asks(&p.name, &p, &a, None), format!("Where should the tests go?\n  1 one file\n  2 beside each\nanswer it (about its task: answer it yourself where what the person asked settles it, else ask them): mallee sub answer test-plan --ask {id} <number | words of your own>"));
+        assert!(said_asks(&id_of(&p.id), &p, &a, None).contains("mallee sub answer s23 --ask "));
     }
 
     #[test]
