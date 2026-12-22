@@ -940,8 +940,9 @@ fn a_place_file_opens_and_ends_nothing_that_is_not_its_own() {
     with_tabs(&lab);
     let agents = lab.root.join("agents");
     let places = lab.root.join("home/config/mallee/terminal-places");
-    let place = std::fs::read_dir(&places).unwrap().flatten().next().unwrap().path();
-    until("the tabs written", || std::fs::read_to_string(&place).unwrap().contains("peas.txt").then_some(()));
+    // (its lock lies beside it)
+    let place = until("the tabs written", || std::fs::read_dir(&places).ok()?.flatten().filter(|f| !f.file_name().to_string_lossy().starts_with('.'))
+        .map(|f| f.path()).find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("peas.txt"))));
     for h in lab.hosts() { lab.tmux(&h, &["kill-server"]); }
     lab.close();
     // no process has these numbers; the mark, right but for whose it is, is every session's by inheritance
