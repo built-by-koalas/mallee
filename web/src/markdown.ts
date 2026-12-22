@@ -21,10 +21,30 @@ export function webAddress(to: string): string | undefined {
   return (url.protocol === "https:" || url.protocol === "http:") && url.username === "" && url.password === "" ? url.href : undefined;
 }
 
+/** Where bold begins and ends in a line. Stars that begin nothing, end nothing or have no partner are only stars, as in a
+ *  pattern of file names. */
+function bolds(line: string): Set<number> {
+  // (stars in code are code)
+  const bare = line.replace(/`[^`]*`/g, (code) => "\u0001".repeat(code.length));
+  const all = [...bare.matchAll(/\*\*/g)].map((m) => {
+    const before = bare[m.index - 1] ?? " ";
+    const after = bare[m.index + 2] ?? " ";
+    return { at: m.index, begins: !/[\w/]/.test(before) && !/[\s/]/.test(after), ends: !/\s/.test(before) && !/[\w/]/.test(after) };
+  });
+  const last = all.findLastIndex((m) => m.ends);
+  const out = new Set<number>();
+  all.forEach((m, i) => (out.size % 2 === 1 ? m.ends : m.begins && i < last) && out.add(m.at));
+  // (one that is still open at the end was none)
+  if (out.size % 2 === 1) out.delete([...out].at(-1) ?? -1);
+  return out;
+}
+
 export function inline(line: string): Inline[] {
   if (line.length > LONG) return [{ kind: "text", text: line, bold: false }];
   const out: Inline[] = [];
   let bold = false;
+  const marks = bolds(line);
+  let at = 0;
   const text = (words: string): void => void (words && out.push({ kind: "text", text: words, bold }));
   const link = (words: string, to: string): void => {
     const url = webAddress(to);
@@ -34,13 +54,20 @@ export function inline(line: string): Inline[] {
     else out.push({ kind: "link", text: words, to: url, host: new URL(url).host, bold });
   };
   line.split("`").forEach((part, i, all) => {
-    if (i % 2 === 1 && i < all.length - 1) return void out.push({ kind: "code", text: part, bold });
+    if (i % 2 === 1 && i < all.length - 1) {
+      at += part.length + 1;
+      return void out.push({ kind: "code", text: part, bold });
+    }
     // A backtick with no other is only itself.
     const words = i % 2 === 1 ? `\`${part}` : part;
-    words.split("**").forEach((p, j) => {
+    const from = at - (words.length - part.length);
+    at += part.length + 1;
+    const cuts = [...words.matchAll(/\*\*/g)].map((m) => m.index).filter((k) => marks.has(from + k));
+    [0, ...cuts].forEach((cut, j) => {
       if (j > 0) bold = !bold;
+      const p = words.slice(j > 0 ? cut + 2 : 0, cuts[j]);
       let end = 0;
-      for (const m of p.matchAll(/!?\[([^\]]*)\]\(([^)\s]+)\)|https?:\/\/[^\s<>"')\]]*[^\s<>"')\].,;:!?]/g)) {
+      for (const m of p.matchAll(/!?\[([^[\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|https?:\/\/(?:[^\s<>"'()\]]|\([^\s<>"'()\]]*\))*(?:[^\s<>"'()\].,;:!?]|\([^\s<>"'()\]]*\))/g)) {
         text(p.slice(end, m.index));
         link(m[1] ?? m[0], m[2] ?? m[0]);
         end = m.index + m[0].length;
@@ -51,7 +78,7 @@ export function inline(line: string): Inline[] {
   return out;
 }
 
-const cells = (line: string): Inline[][] => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
+const cells = (line: string): Inline[][] => line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/).map((c) => inline(c.trim().replaceAll("\\|", "|")));
 
 export function pieces(words: string): Piece[] {
   const out: Piece[] = [];

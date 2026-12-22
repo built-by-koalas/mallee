@@ -27,7 +27,7 @@ test("a conversation is shown once all of it is here, and then changes by number
 test("until a thread is open, what comes is of the one before it", () => {
   const first = after(opened("a"), { event: "reset", count: 1 }, turn(1, "first"), stateOf("a"));
   let w = after(ask(first, "b"), turn(2, "late"), stateOf("a"), { event: "taken", thread: "a" }, { event: "opened", thread: "a" }, turn(3, "later"));
-  assert.deepEqual(w.open, { thread: "b", by: "b", asked: true }, "nothing of the first under the second's name");
+  assert.deepEqual(w.open, { thread: "b", by: "b", view: 2, asked: true }, "nothing of the first under the second's name");
   w = after(w, { event: "opened", thread: "b" }, { event: "reset", count: 1 }, turn(1, "second"), stateOf("b"));
   assert.deepEqual([texts(w), w.open?.state?.agent, "asks" in (w.open?.state ?? {})], [["second"], "claude", false]);
   assert.deepEqual(texts(ask(w, "b")), ["second"], "after a lost connection it stays");

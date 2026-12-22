@@ -764,7 +764,7 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: b
     if now != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
     // a sub's first task goes first (`sub::give_held` types it, by `say_to`)
     if !tagged(pane, "pending").is_empty() { return Err("The agent doesn't have its first task yet. Nothing was sent.".into()); }
-    if waited { crate::acts::may_go(&owner)?; }
+    if waited { crate::acts::may_go_unseen(&owner)?; }
     say_to_locked(&owner, text)?;
     if !waited { crate::acts::goes_on(pane); }
     Ok(())
@@ -1069,6 +1069,96 @@ mod tests {
             // they are in its editor, once, and whoever sent them hears that
             assert!(said.as_ref().is_err_and(|e| crate::sub::maybe_sent(e)), "{said:?}");
             assert_eq!(typed, "go on");
+        });
+    }
+
+    /// A claude at rest at its prompt, a stand-in in a tmux of its own, `draft` in its box. What it is sent is in the file typed-`name`.
+    fn resting(name: &str, draft: &str) -> Pane {
+        let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+        let rule = "─".repeat(40);
+        std::fs::write(dir.join(name), format!("\x1b[2J\x1b[H⏺ Done.\r\n{rule}\r\n❯ {draft}\r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
+        let agent = format!("cd \"$MALLEE_NO\"; stty raw -echo; exec 3<&0; cat <&3 >typed-{name} & cat {name}; wait");
+        let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &agent]).unwrap().trim().to_string();
+        for (k, v) in [("agent", "claude"), ("state", "done"), ("started", "1"), ("session", "t1")] { tag(&pane, k, v); }
+        for _ in 0..250 {
+            if capture(&pane).contains("manual mode on") { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        all_panes().into_iter().find(|p| p.id == pane).unwrap()
+    }
+
+    fn typed(name: &str) -> String { std::fs::read_to_string(std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join(format!("typed-{name}"))).unwrap() }
+
+    /// As another process marks it that sent a message this moment.
+    fn anothers_message() -> String {
+        format!("{} 1 began", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis())
+    }
+
+    #[test]
+    fn what_waits_looks_again_once_it_has_the_lock() {
+        apart("what_waits_looks_again_once_it_has_the_lock", || {
+            let p = resting("own", "");
+            let said = ["held", "acted"].map(|what| {
+                let lock = pane_lock(&p.id, "input").unwrap().unwrap();
+                let id = p.id.clone();
+                let sends = std::thread::spawn(move || say_if(&id, "claude", None, "WORDS", crate::acts::may_go));
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let waits = !sends.is_finished();
+                // done in the browser meanwhile
+                if what == "held" { crate::acts::hold(&p.id); } else { tag(&p.id, what, &anothers_message()); }
+                drop(lock);
+                let said = (waits, sends.join().unwrap());
+                untag(&p.id, what);
+                said
+            });
+            let typed = typed("own");
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(said, [(true, Err(crate::acts::HELD.to_string())), (true, Err(crate::acts::JUST.to_string()))]);
+            assert_eq!(typed, "");
+        });
+    }
+
+    #[test]
+    fn a_browsers_message_that_is_refused_says_why_and_nothing_is_typed() {
+        apart("a_browsers_message_that_is_refused_says_why_and_nothing_is_typed", || {
+            let (own, other) = (resting("own", ""), resting("other", "half a thought"));
+            let code = |p: &Pane, pid: u32, words: &str, waited: bool| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *s.target.lock().unwrap() = crate::session::Target {
+                    pane: p.id.clone(), agent: "claude".into(), conversation: "t1".into(), observing: Some((pid, "t1".into())), ..Default::default()
+                };
+                s.phone_prompt(words, false, waited).err().map(|e| e.reply(serde_json::Value::Null)["code"].as_str().unwrap_or("none").to_owned())
+            };
+            let (here, there) = (pid(&own.id).unwrap(), pid(&other.id).unwrap());
+            let mut told = vec![("a sign", code(&own, here, "a\u{7}b", false)), ("another agent", code(&own, here + 1, "WORDS", false)), ("a draft", code(&other, there, "WORDS", false))];
+            tag(&own.id, "state", "busy");
+            told.push(("at work", code(&own, here, "WORDS", false)));
+            tag(&own.id, "state", "done");
+            tag(&own.id, "acted", &anothers_message());
+            told.push(("another's message", code(&own, here, "WORDS", false)));
+            untag(&own.id, "acted");
+            crate::acts::hold(&own.id);
+            told.push(("stopped, and it waited", code(&own, here, "WORDS", true)));
+            let lock = pane_lock(&own.id, "input").unwrap();
+            told.push(("typed into", code(&own, here, "WORDS", false)));
+            drop(lock);
+            // (one that draws nothing counts as one that looks)
+            let mut looks = std::process::Command::new("tmux").args(["-C", "attach", "-t", "own"])
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+            for _ in 0..250 {
+                if tmux::check_unattached(&own.id).is_err() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            told.push(("its own screen open", code(&own, here, "WORDS", false)));
+            let typed = (typed("own"), typed("other"));
+            let _ = looks.kill();
+            let _ = looks.wait();
+            let _ = tmux::run(&["kill-server"]);
+            let told: Vec<_> = told.iter().map(|(what, code)| (*what, code.as_deref())).collect();
+            assert_eq!(told, [("a sign", Some("unsupported")), ("another agent", Some("gone")), ("a draft", Some("draft")), ("at work", Some("busy")),
+                ("another's message", Some("busy")), ("stopped, and it waited", Some("held")), ("typed into", Some("busy")), ("its own screen open", Some("own_screen"))]);
+            assert_eq!(typed, (String::new(), String::new()));
         });
     }
 

@@ -1411,10 +1411,11 @@ pub struct Session {
     pub stopped: Option<Instant>,
     /// Stop was requested but the agent has not yet returned to its prompt.
     pub stopping: Option<Instant>,
-    stop_seen: Arc<crate::acts::Seen>,
     /// whether its pane has said yet what its hooks say; and that it came to rest by its screen alone before that
     hook_read: bool,
     rest_unread: bool,
+    /// a turn from elsewhere is in the transcript, and it was not seen at work: one can be shorter than a look at it
+    unseen_turn: bool,
     /// the last message went to claude while it worked
     steered: bool,
     /// the last turn ended (not stopped): when, and how long it took
@@ -1823,7 +1824,7 @@ impl Session {
     /// `steer`: said while it works, as Enter in its own screen does. `waited`: it goes by itself, as its turn came.
     /// Every refusal before the paste has a code: nothing was typed. After it, none.
     pub(crate) fn phone_prompt(&mut self, words: &str, steer: bool, waited: bool) -> Result<(), crate::serve::Refusal> {
-        use crate::serve::Refusal::{Busy, Draft, Unsupported};
+        use crate::serve::Refusal::{Busy, Draft, Held, Unsupported};
         const CHECK: &str = "Check the active koala and any pending question before sending.";
         let target = self.target();
         if mux::starting(&target.pane) { return Err(Busy(mux::STILL_STARTING.into())); }
@@ -1832,9 +1833,9 @@ impl Session {
         if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             // no screen of its own: its stream takes each message as its next turn
             target.check_phone()?;
+            if waited && crate::acts::held(&p.id) { return Err(Held(crate::acts::HELD.into())); }
             let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
             if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(Busy(CHECK.into())); }
-            if waited && crate::acts::held(&p.id) { return Err(Busy(CHECK.into())); }
             mux::reach(&p.id).map_err(Busy)?;
             crate::headless::say(Path::new(&p.stream), words)?;
             mux::tag(&p.id, "sent", &now().to_string());
@@ -1845,7 +1846,11 @@ impl Session {
         let _input = mux::input(&target.pane).map_err(Busy)?;
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
-        if waited { crate::acts::may_go(&listed).map_err(Busy)?; } else if !steer { crate::acts::at_rest(&listed).map_err(Busy)?; }
+        if waited {
+            crate::acts::may_go(&listed).map_err(|e| if e == crate::acts::HELD { Held(e) } else { Busy(e) })?;
+        } else if !steer {
+            crate::acts::at_rest(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
+        }
         // the last permission its hooks told of: another one can come before its box is drawn
         let permission = asks::permission(&target.pane);
         let ready = |screen: &str| {
@@ -1872,7 +1877,7 @@ impl Session {
         let screen = settled(read, |screen| ready(screen) && tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok());
         if !ready(&screen) { return Err(Busy(CHECK.into())); }
         tmux::check_phone_input(&target.pane, &self.agent, &screen).map_err(Draft)?;
-        let canonical = tmux::line_input(&target.pane).map_err(Draft)?;
+        let canonical = tmux::line_input(&target.pane).map_err(Busy)?;
         if canonical && words.contains('\n') {
             return Err(Unsupported("A line-mode terminal cannot safely paste multiple lines.".into()));
         }
@@ -2098,9 +2103,9 @@ impl Session {
             first_after: None,
             stopped: None,
             stopping: None,
-            stop_seen: Default::default(),
             hook_read: false,
             rest_unread: false,
+            unseen_turn: false,
             steered: false,
             done: None,
             model_chosen: 0,
@@ -2211,6 +2216,8 @@ impl Session {
                     self.stopped = None; // it writes again
                     self.note.clear();
                 }
+                self.unseen_turn |= last > 0 && !self.busy && self.pending.is_none() && turns.iter().any(|t| t.n > last && t.kind == "asked")
+                    && self.stopped.is_none_or(|s| s.elapsed() > Duration::from_secs(2));
                 // a whole transcript come (to an empty thread, or over its end read first): its map built at once,
                 // its nodes full. Put in one by one they were left half empty (11 MB of a long thread's)
                 let mut whole: Option<(Vec<(u64, Box<Turn>)>, BTreeMap<u64, Box<Turn>>)> = (turns.len() >= 256 && turns.len() > self.live.len())
@@ -2311,7 +2318,7 @@ impl Session {
                 }
                 // (first words stay shown as on their way, and can be taken back)
                 if !matches!(held, Held::First(_)) { self.pending.take_if(|p| *p == held.words()); }
-                self.retry = Some(Instant::now() + if why == crate::acts::BUSY { SOON } else { AGAIN });
+                self.retry = Some(Instant::now() + if crate::acts::passes(&why) { SOON } else { AGAIN });
                 self.note = format!("{why} Kept, to send later.");
                 self.dirty = true;
                 match held {
@@ -2430,6 +2437,14 @@ impl Session {
             self.dirty = true;
         }
         self.state = state;
+        // stopped, and gone on from elsewhere: what waits may go. (At work after all, it is refused as it is to be typed)
+        if self.unseen_turn && self.hook_read && !self.state.interrupted && self.state.asks.is_none() {
+            self.unseen_turn = false;
+            if !self.busy {
+                if self.stopped.take().is_some() { self.note.clear(); }
+                self.rested = !self.phone();
+            }
+        }
         self.settle();
         if !self.phone() { self.tell_subs(); }
         // The first words, held while it asked, go once that is answered.
@@ -2727,7 +2742,7 @@ impl Session {
         let t = self.target();
         let (tx, sent) = (self.tx.clone(), Instant::now());
         let phone = self.phone();
-        let (epoch, delivered, seen) = (t.epoch, t.recipient.is_some(), self.stop_seen.clone());
+        let (epoch, delivered) = (t.epoch, t.recipient.is_some());
         let stop = move || {
             // after a message still being typed in; a phone is told at once, and can try again
             let _input = if phone { mux::input(&t.pane)? } else { mux::queued_input(&t.pane)? };
@@ -2758,8 +2773,7 @@ impl Session {
                 }
                 tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
             }
-            if !crate::acts::to_stop(&t.pane, &seen)? { return Ok(()); }
-            mux::stop(&t.pane, &t.agent)
+            crate::acts::stop(&t.pane, &t.agent)
         };
         if phone {
             // a phone is told true only once the key went
@@ -2915,7 +2929,7 @@ impl Session {
         self.stopped = None;
         self.hook.clear();
         self.title.clear();
-        (self.hook_read, self.rest_unread) = (false, false);
+        (self.hook_read, self.rest_unread, self.unseen_turn) = (false, false, false);
     }
 
 
@@ -3237,8 +3251,8 @@ impl Session {
             && self.changed.elapsed() >= STALLED
             && self.resting_since.is_some_and(|t| t.elapsed() >= STALLED);
         if self.hook == "busy" && stalled && self.screen_moved.elapsed() >= STALLED {
-            // said on its pane too, as its hook would have, so the next read does not say busy again
-            if !self.phone() { mux::tag(&self.pane(), "state", "done"); }
+            // said on its pane too, as its hook would have, so the next read does not say busy again, here or elsewhere
+            mux::tag(&self.pane(), "state", "done");
             self.hook = "done".into();
         }
         let pane_says = match mark {
@@ -4161,6 +4175,29 @@ mod tests {
     fn a_question_from_another_machine_is_known_by_its_prompt() {
         let ask = |prompt: &str| InboxPreview { question: Some("Run ls?".into()), prompt: Some(prompt.into()), ..Default::default() }.detail(false).asks.unwrap();
         assert!(asks::same(&ask("p1"), &ask("p1")) && !asks::same(&ask("p1"), &ask("p2")));
+    }
+
+    #[test]
+    fn a_turn_from_elsewhere_too_short_to_be_seen_lets_what_waits_go() {
+        let asked = |n| Turn { n, kind: "asked".into(), ..Default::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        s.take(Msg::Pane(0, "done".into(), String::new()));
+        s.take(Msg::Turns(0, vec![asked(1)]));
+        s.stopped = Some(Instant::now() - Duration::from_secs(3));
+        // its turn is read before the screen is without the banner
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        s.take(Msg::Turns(0, vec![asked(2)]));
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        assert!(s.stopped.is_some() && !s.rested);
+        s.see(WindowState::default());
+        assert!(s.stopped.is_none() && s.rested);
+        // seen at work, its end says it
+        s.rested = false;
+        s.take(Msg::Turns(0, vec![asked(3)]));
+        s.see(WindowState { working: true, ..Default::default() });
+        s.take(Msg::Pane(0, "busy".into(), String::new()));
+        assert!(s.busy && !s.rested);
     }
 
     #[test]

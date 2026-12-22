@@ -61,7 +61,8 @@ export function blocks(entries: readonly Entry[]): Block[] {
     const kind = kindOf(turn);
     if (kind === undefined) continue;
     const last = all.at(-1);
-    if (last?.kind === kind && (kind === "tools" || kind === "helpers")) last.turns.push(turn);
+    // (a plan stands by itself: gathered with others nobody would see it)
+    if (last?.kind === kind && (kind === "tools" || kind === "helpers") && !turn.plan && !last.turns[0]?.plan) last.turns.push(turn);
     else all.push({ id, kind, turns: [turn] });
   }
   return all;

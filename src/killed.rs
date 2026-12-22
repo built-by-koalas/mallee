@@ -1347,6 +1347,11 @@ fn words_are_for_the_conversation_there_when_they_were_written() {
             refused(super::alone::run(&words).map(|_| ()))
         };
         let there = (ask("t1"), ask("t2"));
+        // one that waited on another machine: not after a Stop there, which holds on
+        mallee::acts::hold(&pane);
+        let waited = ["inbox-tell", &tree.path, &tree.name, &pane, "codex", "WAITED", "t2", "waited"].map(String::from);
+        let stopped = super::alone::run(&waited).is_err_and(|e| e.contains(mallee::acts::HELD)) && mallee::acts::held(&pane) && !mux::capture(&pane).contains("WAITED");
+        mallee::acts::goes_on(&pane);
         // nor before a sub's first task, kept for it still
         let waits = |label: &str| {
             mux::tag(&pane, "pending", label);
@@ -1357,6 +1362,7 @@ fn words_are_for_the_conversation_there_when_they_were_written() {
         tmux::run(&["kill-session", "-t", &format!("={}", tmux::session(&tree.path))]).unwrap();
         assert!(still, "it went, or waits for another conversation");
         assert_eq!((here, its_own, there), (true, false, (true, false)), "{screen}");
+        assert!(stopped, "{screen}");
         assert_eq!(early, (true, false, false), "{screen}");
     });
 }

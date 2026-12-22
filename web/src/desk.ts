@@ -145,7 +145,7 @@ export class Desk {
       return sent.length > 0 ? [[thread, sent]] : [];
     });
     const others = Object.entries(this.remembered().sent).filter(([thread]) => this.boxes.get(thread)?.saved === undefined && !this.boxes.get(thread)?.sent.length && !this.names.has(thread));
-    this.memory.write(JSON.stringify({ sent: Object.fromEntries([...others, ...doubtful]), ...(this.start && { start: this.start }) } satisfies Remembered));
+    this.memory.write(JSON.stringify({ sent: Object.fromEntries([...others, ...doubtful]), ...(this.start && this.begin.at !== "failed" && { start: this.start }) } satisfies Remembered));
   }
 
   private remembered(): Remembered {
@@ -231,8 +231,11 @@ export class Desk {
       if (box?.saved === undefined || !this.mine.has(thread) || box.sent.some((s) => this.out.has(s.key))) return;
       const text = this.unsent(box);
       if (text === box.saved) {
+        if (box.taking.length === 0) return;
         for (const id of box.taking) await this.unqueue(thread, id);
-        return;
+        // (what was written meanwhile is saved too)
+        if (this.kept(thread).taking.length > 0) return;
+        continue;
       }
       const told = await this.ask("draft", { thread, text });
       if ("error" in told) {
@@ -312,7 +315,9 @@ export class Desk {
 
   /** mallee took the words, and could not type them. */
   failed(thread: ThreadId, error: string): void {
-    const sent = this.kept(thread).sent.findLast((s) => s.at !== "failed");
+    // It doesn't say which: they go in their order, so the first that is still on its way.
+    const { sent: all } = this.kept(thread);
+    const sent = all.find((s) => s.at === "sent" || s.at === "sending") ?? all.find((s) => s.at === "maybe");
     if (sent) this.mark(sent.key, { at: "failed", error });
     else this.set(thread, { error });
   }
@@ -364,7 +369,10 @@ export class Desk {
     this.set(thread, { worked: false, queue: box.queue.slice(1), sent: [...box.sent, sent] });
     this.out.add(sent.key);
     const told = await this.ask("say", { thread: this.at(thread), target, queued: first.id }, sent.key);
-    if ("result" in told) return this.settle(sent.key, told);
+    if ("result" in told) {
+      this.settle(sent.key, told);
+      return this.read(thread); // (loaded while it was on its way, the list has it still)
+    }
     this.out.delete(sent.key);
     // It is still mallee's: held there with its reason, or waiting as before.
     const busy = told.code === "busy";
@@ -379,6 +387,10 @@ export class Desk {
       }, BUSY);
       return;
     }
+    return this.read(thread);
+  }
+
+  private async read(thread: ThreadId): Promise<void> {
     const kept = await this.ask("kept", { thread: this.at(thread) });
     if ("result" in kept) this.set(thread, { queue: kept.result.queue });
   }
@@ -402,7 +414,8 @@ export class Desk {
     else if (pending !== undefined) this.type(thread, words(pending, box.text));
   }
 
-  /** Begins a thread. Pressed again after nobody knew, it is the same start, which mallee does once. */
+  /** Begins a thread. Pressed again it is the same start until it began: mallee goes on with it where it failed, and gives
+   *  the thread where it had begun after all. */
   async starts(params: Start): Promise<ThreadId | undefined> {
     if (this.begin.at === "starting") return undefined;
     const start = this.start && JSON.stringify(this.start.params) === JSON.stringify(params) ? this.start : { key: crypto.randomUUID(), params };
@@ -412,8 +425,7 @@ export class Desk {
     this.changed();
     const told = await this.ask("start", params, start.key);
     if ("error" in told) {
-      this.begin = { at: nothingSent(told.code) ? "failed" : "maybe", error: told.error };
-      if (this.begin.at === "failed") this.start = undefined;
+      this.begin = { at: told.code === "maybe" ? "maybe" : "failed", error: told.error };
       this.remember();
       this.changed();
       return undefined;
@@ -458,7 +470,6 @@ export class Desk {
     const used = new Set<Turn>();
     const still = !state?.busy && !state?.asks && state?.pending === undefined && !state?.starting;
     const left = sent.flatMap((s): Sent[] => {
-      if (s.at === "failed") return [s];
       const own = theirs.find((t) => t.n > s.through && holds(t.text, s.text) && !(used.has(t) && t.text.trim() === s.text.trim()));
       if (own) {
         used.add(own);

@@ -14,13 +14,14 @@ export interface Project {
 }
 
 export interface List {
-  /** The one open in the terminal, else the latest. */
-  koala?: Node;
+  /** The one that is current first, then every other that runs, wants something, or has helpers that do. */
+  koalas: Node[];
   projects: Project[];
   days: { name: "Today" | "Yesterday" | "Earlier"; threads: Node[] }[];
 }
 
-const URGENT: RowState[] = ["asks", "failed", "working", "unread", "idle"];
+/** What wants to be looked at first. */
+export const URGENT: readonly RowState[] = ["asks", "failed", "working", "unread", "idle"];
 const most = (states: RowState[]): RowState => URGENT.find((s) => states.includes(s)) ?? "idle";
 
 /** What a row and all under it want. */
@@ -43,7 +44,7 @@ export function list(rows: readonly Row[], project: string | undefined, now: Dat
   roots.sort(latest);
 
   const koalas = roots.filter((n) => n.row.koala);
-  const koala = koalas.find((n) => n.row.current) ?? koalas[0];
+  const first = koalas.find((n) => n.row.current) ?? koalas[0];
   const own = roots.filter((n) => !n.row.koala);
   const projects = [...Map.groupBy(own, (n) => n.row.project)]
     .map(([name, of]): Project => ({ name, threads: of.length, state: most(of.map(wants)) }))
@@ -61,7 +62,7 @@ export function list(rows: readonly Row[], project: string | undefined, now: Dat
     const threads = by.get(name);
     return threads ? [{ name, threads }] : [];
   });
-  return { ...(koala && { koala }), projects, days };
+  return { koalas: koalas.filter((n) => n === first || n.row.live || wants(n) !== "idle").sort((a, b) => Number(b === first) - Number(a === first)), projects, days };
 }
 
 export const holds = (node: Node, thread: ThreadId | undefined): boolean =>
