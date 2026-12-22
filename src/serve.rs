@@ -397,10 +397,10 @@ pub(crate) fn say_missing(agents: &mut Value, machine: &str) {
 }
 
 /// Whether an agent's own command does all it does without a screen only its terminal shows: a list to pick from, a page
-/// to read, something copied there.
+/// to read, something copied there. Not opencode's undo: it puts the words in its own box, and nothing is typed over those.
 fn without_a_screen(agent: &str, command: &str) -> bool {
     match command {
-        "compact" | "clear" | "new" | "init" | "undo" | "redo" | "reload" => true,
+        "compact" | "clear" | "new" | "init" | "reload" => true,
         // codex's review asks first what to review
         "context" | "review" => agent == "claude",
         _ => false,
@@ -750,7 +750,7 @@ mod tests {
         }
         let agent = |name: &str, installed| agents::AgentInfo { name: name.into(), installed, efforts: vec!["high".into()],
             models: vec![agents::Model { id: "one".into(), label: "One".into() }], ..Default::default() };
-        let list = [agent("claude", true), agent("codex", true), agent("agy", true), agent("grok", true), agent("pi", false)];
+        let list = [agent("claude", true), agent("codex", true), agent("agy", true), agent("grok", true), agent("pi", false), agent("opencode", true)];
         let told = composer(&list, "MacBook", dir.path());
         assert_eq!(told["machine"], "MacBook");
         let of = |i: usize, name: &str| told["agents"][i]["commands"].as_array().unwrap().iter().find(|c| c["name"] == name).cloned();
@@ -760,6 +760,8 @@ mod tests {
         assert!(of(1, "tidy-beds").is_none(), "claude's alone");
         for name in ["mcp", "permissions", "memory", "agents", "rewind", "status"] { assert!(of(0, name).is_none(), "{name} opens a screen"); }
         for name in ["approvals", "review", "diff", "mention"] { assert!(of(1, name).is_none(), "{name} opens a screen"); }
+        for name in ["undo", "redo"] { assert!(of(5, name).is_none(), "{name} leaves words in its box"); }
+        assert!(of(5, "compact").is_some());
         for i in [2, 3, 4] { assert!(told["agents"][i].get("commands").is_none(), "{}", told["agents"][i]); }
         assert_eq!(told["agents"][4]["missing"], "Not installed on MacBook");
         assert!(told["agents"][0].get("missing").is_none());
