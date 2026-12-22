@@ -504,6 +504,12 @@ fn claude_interrupted(screen: &str) -> bool {
     false
 }
 
+/// Whether an agent whose hooks said last that it asks does not: claude refused a permission stops, and no hook
+/// says so. Its screen does, with nothing asked on it.
+pub(crate) fn asks_no_more(agent: &str, screen: &str) -> bool {
+    agent == "claude" && claude_interrupted(screen) && asks::on_screen(agent, screen).is_none()
+}
+
 fn background_jobs(screen: &str) -> usize {
     screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(8).find_map(|l| {
         let (n, rest) = l.split_once(' ')?;
@@ -1529,8 +1535,7 @@ impl Session {
                 "claude" => claude_interrupted(screen),
                 _ => false,
             };
-            // claude refused a permission stops, and no hook says so: its screen does, with nothing asked on it
-            let refused = hook == "asks" && self.agent == "claude" && claude_interrupted(screen) && asks::permission(&target.pane) == permission;
+            let refused = hook == "asks" && asks_no_more(&self.agent, screen) && asks::permission(&target.pane) == permission;
             (hook != "asks" || refused) && (steer || hook != "busy" || interrupted)
                 // the call it stopped at still stands above, as if it did that
                 && !screen.trim().is_empty() && (steer || refused || interrupted || !detail_of(&self.agent, screen).working)
@@ -3172,7 +3177,9 @@ mod tests {
     fn claude_stopped_says_so_just_above_its_prompt() {
         let rule = "─".repeat(40);
         let stopped = format!("❯ run the bash command: sleep 45\n  ⎿  $ sleep 45\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n");
-        assert!(claude_interrupted(&stopped));
+        assert!(claude_interrupted(&stopped) && asks_no_more("claude", &stopped) && !asks_no_more("codex", &stopped));
+        let asked = format!("{stopped}\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n");
+        assert!(!asks_no_more("claude", &asked) && !asks_no_more("claude", ""));
         let asked_again = format!("  ⎿  Interrupted · What should Claude do instead?\n\n❯ go on\n\n✻ Thinking…\n{rule}\n❯ \n{rule}\n  ? for shortcuts\n");
         assert!(!claude_interrupted(&asked_again), "an interruption before the last turn: not this one's");
         let working = format!("⏺ Sleeping\n  ⎿  $ sleep 45 (11s)\n✻ Coalescing… (19s)\n{rule}\n❯ \n{rule}\n  esc to interrupt\n");

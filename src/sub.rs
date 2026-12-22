@@ -1001,6 +1001,7 @@ fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> S
     let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     match State::hook(hook) {
         State::Idle if d.working || spinner => State::Working,
+        State::Waiting if crate::session::asks_no_more(&p.agent, screen) => State::Idle,
         state => state,
     }
 }
@@ -1046,7 +1047,8 @@ fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
         return (if q.is_some() { State::Waiting } else { State::hook(&p.state) }, q);
     }
     let hook = State::hook(&p.state);
-    if !question && hook != State::Idle { return (hook, None); }
+    // claude's word that it asks can be old
+    if !question && hook != State::Idle && !(hook == State::Waiting && p.agent == "claude") { return (hook, None); }
     let screen = mux::capture(&p.id);
     if question && let Some(a) = asking(&p.id, &p.agent, &screen) {
         let custom = asks::own_key(&a, &p.agent).is_some();
