@@ -137,7 +137,8 @@ pub fn unread(agent: &str, a: &Asks) -> bool {
     if a.drawn.is_empty() { return a.across || approval(agent, a); }
     let command = approval(agent, a) || ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
         || a.drawn.contains("△ Permission required");
-    command && a.drawn.contains('…')
+    // agy marks it "⋯ (12 lines hidden)" or "↓ 12 more lines"
+    command && (a.drawn.contains(['…', '⋯']) || a.drawn.lines().any(|l| l.trim_end().ends_with(" more lines")))
 }
 
 /// Whether two looks at a screen found one question.
@@ -154,7 +155,14 @@ fn opencode(screen: &str) -> Option<Asks> {
     let head = lines[top..row].iter().position(|l| l.starts_with("△ Permission required")).map(|i| top + i);
     // its box taller than the screen, by its row of choices: `unread`, and never a list in its command instead
     if head.is_none() && !(raw[row].trim_start().starts_with('┃') && lines[row].starts_with("Allow once  ")) { return None; }
-    let (what, drawn) = (unframed(raw[head.map_or(top, |i| i + 1)..row].iter().copied()), head.map_or_else(String::new, |i| unframed(raw[i..row].iter().copied())));
+    // it draws no more than 15 rows of it, and doesn't say what it left out: a box that high may be cut. In a narrow
+    // window its keys stand under the choices, two rows more; made as high as the window, nobody can tell
+    let keys = lines[row..].iter().take(4).find(|l| l.contains("enter confirm") || l.contains("ctrl+"));
+    let narrow = !lines[row].contains("enter confirm");
+    let cut = head.is_some_and(|i| row - i >= if narrow { 10 } else { 12 }) || keys.is_some_and(|l| l.contains("minimize"));
+    let mut what = unframed(raw[head.map_or(top, |i| i + 1)..row].iter().copied());
+    if cut { what.push_str("\n…"); }
+    let drawn = head.filter(|_| !cut).map_or_else(String::new, |i| unframed(raw[i..row].iter().copied()));
     let options: Vec<String> = lines[row].split("  ").map(str::trim).filter(|o| !o.is_empty()).take_while(|o| !o.contains("ctrl+") && !o.contains('⇆')).map(String::from).collect();
     (options.len() >= 2).then(|| Asks { text: format!("Allow {what}"), drawn, options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
 }
@@ -930,6 +938,7 @@ mod tests {
             assert!(plan.text == "Implement this plan?" && !unread(agent, &plan), "{agent}: {plan:?}");
         }
         assert!(file("/etc/passwd").text.contains("/etc/passwd") && !unread("agy", &file("/etc/passwd")));
+        for left in ["⋯ (12 lines hidden)", "↓ 12 more lines"] { assert!(unread("agy", &file(&format!("/etc/passwd\n{left}"))), "{left}"); }
     }
 
     #[test]
@@ -940,6 +949,14 @@ mod tests {
         let pressed = std::cell::RefCell::new(vec![]);
         assert!(answer("opencode", 1, || screen.into(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).is_err());
         assert!(!pressed.borrow().contains(&"Enter".to_string()));
+        // the real one (2.5.1), 100 and 70 columns wide: it shows 8 and 6 lines of a longer command, and no sign of the rest
+        let real = |n: usize, narrow: bool, keys: &str| format!("  ┃\n  ┃  △ Permission required\n  ┃\n{}  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject{}{keys}  ⇆ select  enter confirm\n  ┃\n",
+            (1..=n).map(|i| format!("  ┃  {}rm -rf build/part-{i:02}\n", if i == 1 { "$ " } else { "" })).collect::<String>(), if narrow { "\n  ┃\n  ┃  " } else { "      " });
+        for (n, narrow, keys, cut) in [(2, false, "ctrl+f fullscreen", false), (7, false, "ctrl+f fullscreen", false), (8, false, "ctrl+f fullscreen", true),
+            (5, true, "ctrl+f fullscreen", false), (6, true, "ctrl+f fullscreen", true), (2, false, "ctrl+f minimize", true), (2, true, "ctrl+f minimize", true)] {
+            let a = by("opencode", &real(n, narrow, keys)).unwrap();
+            assert!(unread("opencode", &a) == cut && a.text.ends_with('…') == cut && a.text.contains("rm -rf build/part-02"), "{n} {narrow} {keys}: {a:?}");
+        }
         // a line without the bar cuts its box: nothing of the command is told, and nothing is answered
         let broken = screen.replace("  ┃  E\n", "E\n");
         let a = by("opencode", &format!("  ┃  △ Permission required\n{broken}")).unwrap();
