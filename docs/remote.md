@@ -4,7 +4,7 @@ Mallee can reach another computer over SSH, such as a build server, to start wor
 
 ## What you need
 
-On the other machine: Git, tmux, the **same version of mallee**, the agents you want to run, and a clone of the repository with shared history. The SSH host must already work without a password prompt (keys, or an alias in `~/.ssh/config`, including Tailscale hosts). Only add machines you trust.
+On the other machine: Git, tmux, the **same version of mallee** (an older one there keeps its old faults until you update it), the agents you want to run, and a clone of the repository with shared history. The SSH host must already work without a password prompt (keys, or an alias in `~/.ssh/config`, including Tailscale hosts). Only add machines you trust.
 
 ## Add a machine
 
