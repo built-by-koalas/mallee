@@ -25,7 +25,7 @@ async function keys(): Promise<string[]> {
       if (told.thread !== undefined) history.replaceState(undefined, "", href({ at: "thread", thread: told.thread }));
     }
   }
-  return [given, localStorage.getItem(KEY) ?? undefined].filter((k) => k !== undefined);
+  return [...new Set([given, localStorage.getItem(KEY) ?? undefined])].filter((k) => k !== undefined);
 }
 
 class Page implements Does {

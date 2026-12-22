@@ -159,7 +159,7 @@ mod tests {
         alone("browser::tests::an_address_is_whole_at_any_width_and_stays_until_esc", || {
             let (mut app, _tx) = app();
             app.browser_said(String::new(), Some(url.into()));
-            app.input.set("half a message".into());
+            app.input.set("half a message");
             for key in [KeyCode::Char('1'), KeyCode::Enter, KeyCode::Char('q')] { app.key(key.into()); }
             app.browser_said("something else is said".into(), None);
             assert!(app.address.as_ref().is_some_and(|a| a.url == url) && app.input.text == "half a message");
