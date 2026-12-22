@@ -159,7 +159,7 @@ struct Look<'a> {
     hidden: bool,
 }
 
-fn row() -> Div {
+pub(crate) fn row() -> Div {
     div()
         .flex()
         .flex_none()
@@ -182,7 +182,7 @@ fn heading(text: &'static str, t: &Theme) -> Div {
         .child(text)
 }
 
-fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Stateful<Div> {
+pub(crate) fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Stateful<Div> {
     let hover = t.hov;
     let focus = t.tint_s;
     row.id(id)
@@ -823,8 +823,10 @@ impl Shell {
                     .child(row().child(icon!("server", t.t2)).child("Machines")),
             )
             .child(
-                row()
+                button(row(), "settings".into(), "Settings", false, t)
+                    .debug_selector(|| "sidebar-settings".into())
                     .h(px(37.))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenSettings), cx))
                     .border_t_1()
                     .border_color(t.line)
                     .child(
@@ -842,7 +844,8 @@ impl Shell {
                             .line_height(px(10.))
                             .child(initial),
                     )
-                    .child(label("Mallee account")),
+                    .child(label("Mallee account"))
+                    .child(icon!("gear", t.t3).size(px(14.))),
             )
             .child(scroll_hint(self.sidebar_scroll.clone()))
     }
@@ -866,4 +869,4 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

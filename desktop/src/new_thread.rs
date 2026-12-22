@@ -3,7 +3,7 @@
 use crate::compose::attach::{Attach, Attaching};
 use crate::compose::delivery::{self, Start};
 use crate::compose::input::{Field, Input};
-use crate::{Shell, Theme, icons::agent_icon};
+use crate::{Shell, Theme, icons::agent_icon, settings::prose};
 use gpui::{
     Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Task, Window, div,
     prelude::*, px, rgb,
@@ -499,8 +499,8 @@ impl Render for NewThread {
             .justify_center()
             .pt(px(30.))
             .px(px(52.))
-            .text_size(px(16.))
-            .line_height(px(23.))
+            .text_size(prose(16., cx))
+            .line_height(prose(23., cx))
             .child(column);
         let root = div()
             .relative()
@@ -548,28 +548,36 @@ impl Shell {
         view.update(cx, |v, _| v.focus_on_open = true);
         if let Some(agents) = self.agents.clone() {
             view.update(cx, |v, cx| v.set_agents(agents, cx));
-        } else if self.agents_read.is_none() {
-            // The agents known without asking any come first; each installed one's own list replaces them as it answers.
-            let (send, found) = async_channel::unbounded();
-            cx.background_spawn(async move { mallee::agents::discover(|list| drop(send.send_blocking(list))) }).detach();
-            self.agents_read = Some(cx.spawn(async move |this, cx| {
-                while let Ok(list) = found.recv().await {
-                    let agents = Arc::new(list);
-                    let alive = this.update(cx, |shell, cx| {
-                        shell.agents = Some(agents.clone());
-                        if let Some(view) = &shell.new_thread {
-                            view.update(cx, |v, cx| v.set_agents(agents, cx));
-                        }
-                    });
-                    if alive.is_err() {
-                        break;
-                    }
-                }
-            }));
         }
+        self.read_agents(cx);
         self.new_thread = Some(view);
         self.selected = None;
         cx.notify();
+    }
+
+    /// Every agent and its models, read once.
+    pub(crate) fn read_agents(&mut self, cx: &mut Context<Self>) {
+        if self.agents.is_some() || self.agents_read.is_some() {
+            return;
+        }
+        // The agents known without asking any come first; each installed one's own list replaces them as it answers.
+        let (send, found) = async_channel::unbounded();
+        cx.background_spawn(async move { mallee::agents::discover(|list| drop(send.send_blocking(list))) }).detach();
+        self.agents_read = Some(cx.spawn(async move |this, cx| {
+            while let Ok(list) = found.recv().await {
+                let agents = Arc::new(list);
+                let alive = this.update(cx, |shell, cx| {
+                    shell.agents = Some(agents.clone());
+                    if let Some(view) = &shell.new_thread {
+                        view.update(cx, |v, cx| v.set_agents(agents, cx));
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Closes the new thread page, keeping one with words on it.

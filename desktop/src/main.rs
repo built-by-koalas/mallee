@@ -16,6 +16,7 @@ use mallee::{alone, places::Worktree};
 use std::collections::{HashMap, HashSet};
 
 use catalog::{Catalog, Project, State, Thread, ThreadKey};
+use settings::{Look, Prefs, Settings};
 use theme::Theme;
 use thread::ThreadView;
 
@@ -47,13 +48,14 @@ mod jobs;
 mod new_thread;
 mod notes;
 mod review;
+mod settings;
 mod terminal;
 mod sidebar;
 mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox, OpenSettings]);
 
 /// The palette's key in tests: ⌘K on macOS, Ctrl-K elsewhere.
 #[cfg(test)]
@@ -72,6 +74,7 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new(panel, TogglePanel, None),
         KeyBinding::new("ctrl-`", ToggleShell, None),
         KeyBinding::new(palette, OpenPalette, None),
+        KeyBinding::new(if mac { "cmd-," } else { "ctrl-," }, OpenSettings, None),
         KeyBinding::new("ctrl-l", ToggleInbox, None),
         // A shell keeps ctrl-l to clear its screen, on every platform.
         KeyBinding::new("ctrl-l", gpui::NoAction, Some("Terminal")),
@@ -520,6 +523,7 @@ impl Render for Shell {
 }
 
 fn appearance(window: &mut Window, cx: &mut App) {
+    let look = cx.global::<Prefs>().look;
     #[cfg(all(debug_assertions, feature = "proof"))]
     if std::env::var_os("MALLEE_DESKTOP_SHOT").is_some() {
         match std::env::var("MALLEE_DESKTOP_THEME").as_deref() {
@@ -529,6 +533,8 @@ fn appearance(window: &mut Window, cx: &mut App) {
         }
     }
     cx.set_global(match window.appearance() {
+        _ if look == Look::Dark => Theme::dark(),
+        _ if look == Look::Light => Theme::light(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme::dark(),
         WindowAppearance::Light | WindowAppearance::VibrantLight => Theme::light(),
     });
@@ -539,10 +545,16 @@ fn appearance(window: &mut Window, cx: &mut App) {
 /// The app's window: the active one, else the first. X11 without a window manager, and XWayland
 /// until focus is reported, name no active window, and ⌘K and ⌘W did nothing there.
 pub(crate) fn shell_window(cx: &App) -> Option<gpui::WindowHandle<Shell>> {
-    cx.active_window().and_then(|w| w.downcast::<Shell>()).or_else(|| cx.windows().iter().find_map(|w| w.downcast::<Shell>()))
+    match cx.active_window() {
+        Some(window) => window.downcast(),
+        None => cx.windows().iter().find_map(|w| w.downcast()),
+    }
 }
 
 fn close(cx: &mut App) {
+    if let Some(settings) = cx.active_window().and_then(|w| w.downcast::<Settings>()) {
+        return cx.defer(move |cx| drop(settings.update(cx, |_, window, _| window.remove_window())));
+    }
     // The window is still handling the key: updated once it is done.
     let Some(window) = shell_window(cx) else { return };
     cx.defer(move |cx| {
@@ -635,6 +647,16 @@ fn main() {
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(palette::open);
             cx.on_action(inbox::open);
+            cx.on_action(settings::open);
+            cx.set_global(Prefs::read());
+            settings::dress(cx);
+            // Settings alone does not keep the app open.
+            cx.on_window_closed(|cx, _| {
+                if !cx.windows().iter().any(|w| w.downcast::<Shell>().is_some()) {
+                    cx.quit();
+                }
+            })
+            .detach();
             cx.on_action(|_: &Close, cx| close(cx));
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(

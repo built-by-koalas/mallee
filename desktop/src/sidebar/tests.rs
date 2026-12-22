@@ -9,7 +9,7 @@ use std::{
 
 /// One private config and data folder for every test here, where `mallee::kept` writes its lists, taken
 /// by one test at a time: the list options are one file.
-fn private_home() -> (&'static PathBuf, MutexGuard<'static, ()>) {
+pub(crate) fn private_home() -> (&'static PathBuf, MutexGuard<'static, ()>) {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     static ONE: Mutex<()> = Mutex::new(());
     let home = HOME.get_or_init(|| {

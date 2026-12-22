@@ -28,7 +28,7 @@ fn agent_label(agent: &str, model: &str) -> String {
         .join(" · ")
 }
 
-fn top_strip(line: Hsla) -> Div {
+pub(crate) fn top_strip(line: Hsla) -> Div {
     div()
         .flex()
         .items_center()
@@ -43,7 +43,7 @@ const LIGHTS: f32 = if cfg!(target_os = "macos") { 82. } else { 10. };
 
 /// Empty title-bar space. Off macOS it moves the window, maximises it on a double click and opens the
 /// window menu on a right click; macOS does all that under its own transparent title bar.
-fn drag() -> Div {
+pub(crate) fn drag() -> Div {
     let space = div().flex_1().h_full();
     if cfg!(target_os = "macos") {
         return space;
@@ -56,7 +56,7 @@ fn drag() -> Div {
 }
 
 /// Minimise, maximise and close, drawn only when the window draws its own frame (GNOME on Wayland).
-fn window_controls(window: &Window, t: &Theme) -> Option<Div> {
+pub(crate) fn window_controls(window: &Window, t: &Theme) -> Option<Div> {
     if !matches!(window.window_decorations(), Decorations::Client { .. }) {
         return None;
     }
