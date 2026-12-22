@@ -614,9 +614,18 @@ fn a_number_said_gives_no_leave_and_comes_back() {
         app.drain();
         assert_eq!((up(&app), app.input.text.as_str(), app.session.note.as_str()), (true, "1", mallee::session::ON_CARD));
         // queued, it is first there again
-        app.session.send_queued("2".to_string().into());
+        let next: drafts::Queued = "2".to_string().into();
+        app.outgoing = Some(drafts::unqueued(&app.draft_path(), &next, true).unwrap());
+        app.session.send_queued(next);
+        // another goes out before the refusal is heard
+        app.session.sends += 1;
+        app.session.awaiting = true;
         app.drain();
         assert!(up(&app) && app.session.queue[0].words == "2" && app.session.note.starts_with(mallee::session::ON_CARD), "{}", app.session.note);
+        assert!(app.session.awaiting, "that one is still on its way");
+        // no such choice: the question stays
+        app.session.say("9");
+        assert!(up(&app));
         // a no goes, and so does a number for a question about the task
         for (asks, n) in [(long_approval(), "3"), (runs("ls"), "2"), (suites("Which suite?"), "1")] {
             let (mut app, _tx) = super::plan_comments::app();

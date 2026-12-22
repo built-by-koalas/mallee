@@ -23,7 +23,7 @@ use crate::{agents, asks, handoff, hc, live, memory, mux, recap, slash, sub, thr
 
 /// Why a number said to an agent that asks leave for something was not taken as a yes: nothing was typed, and the words
 /// went back (`Msg::Unsent` to who held them, `Msg::SendFailed` where nobody did).
-pub const ON_CARD: &str = "Answer it on its card";
+pub const ON_CARD: &str = "Answer it on its card.";
 
 /// What mallee sends when its turn comes, not as you say it.
 #[derive(Clone)]
@@ -1566,10 +1566,11 @@ impl Session {
         let question = self.state.asks.clone();
         let answer = question.as_ref().filter(|a| !a.options.is_empty()).and_then(|_| text.parse::<u64>().ok()).filter(|&n| n >= 1);
         // but gives no leave: here nobody knows whether the question was seen, let alone all of it
-        if let (Some(n), Some(a)) = (answer, &question) && sub::leave(a) && sub::grants(a, n) {
+        if let (Some(n), Some(a)) = (answer, &question) && (sub::leave(a) || mallee_driver::asks::approval(&agent, a))
+            && (sub::grants(a, n) || n as usize > a.options.len()) {
             let (at, why) = (self.target().epoch, ON_CARD.to_string());
-            // (not counted as sent: nothing that is on its way is touched)
-            let _ = self.tx.send(match held { Some(held) => Msg::Unsent(at, self.sends + 1, held, why), None => Msg::SendFailed(at, why) });
+            // (no send has the number 0: what is on its way, or goes before this is heard, is not touched)
+            let _ = self.tx.send(match held { Some(held) => Msg::Unsent(at, 0, held, why), None => Msg::SendFailed(at, why) });
             return;
         }
         // words while it asks, where it offers to take your own (claude's Type something): that option, then the words
