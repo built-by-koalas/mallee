@@ -4679,6 +4679,10 @@ impl App {
         self.session.dirty = true;
         // (the keys a thread's own question has)
         let action = self.keys.questions.action(key);
+        // a letter is the message box's again, and what goes over the whole page keeps the keys where they are. No other key gives
+        // them back unseen (→, End, a number with no choice): the next Enter would send the draft
+        let letter = matches!(key, KeyCode::Char(c) if !c.is_ascii_digit()) && !matches!(action, Some(KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc));
+        let passes = matches!(key, KeyCode::PageUp | KeyCode::PageDown | KeyCode::F(_));
         let of = format!("pick|{pane}|");
         let choices: Vec<(u64, u64)> = self.folds.iter().filter_map(|(_, k)| k.strip_prefix(&of)?.split_once('|'))
             .filter_map(|(asked, n)| Some((asked.parse().ok()?, n.parse().ok()?))).collect();
@@ -4690,9 +4694,8 @@ impl App {
                 self.session.note.clear();
                 return true;
             }
-            let mine = matches!(key, KeyCode::Enter | KeyCode::Char('0'..='9')) || matches!(action, Some(KeyCode::Enter | KeyCode::Up | KeyCode::Down));
-            if mine { self.session.note = CARD_GONE.into(); } else if !matches!(key, KeyCode::PageUp | KeyCode::PageDown) { self.sub_card = None; }
-            return mine;
+            if letter { self.sub_card = None; } else if !passes { self.session.note = CARD_GONE.into(); }
+            return !letter && !passes;
         };
         // pressed for the question before, maybe in the same words: this one is looked at first
         if asked != seen && (key == KeyCode::Enter || matches!(key, KeyCode::Char('0'..='9')) || matches!(action, Some(KeyCode::Enter | KeyCode::Up | KeyCode::Down))) {
@@ -4733,9 +4736,8 @@ impl App {
                 return true;
             }
             KeyCode::Char(c) if let Some(n) = c.to_digit(10).map(u64::from).filter(|n| (1..=last).contains(n)) => n,
-            // read on, the keys stay
-            KeyCode::PageUp | KeyCode::PageDown => return false,
-            _ => { self.sub_card = None; return false; }
+            _ if letter => { self.sub_card = None; return false; }
+            _ => return !passes,
         };
         self.session.note.clear();
         self.open_row(&format!("pick|{pane}|{asked}|{n}"));
