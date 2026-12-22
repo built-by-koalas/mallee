@@ -983,7 +983,7 @@ mod tests {
             assert!(title.is_empty() || !line.contains(title), "{line:?}");
         }
         // Changing state sign never changes the tab's width.
-        let widths: Vec<_> = [State::Waiting, State::Working, State::Done, State::Failed, State::Idle]
+        let widths = [State::Waiting, State::Working, State::Done, State::Failed, State::Idle]
             .map(|s| tabs.label(&Tab::Thread, "Any title", "claude", Some(crate::sidebar::state_mark(s)), true).width(false));
         assert!(widths.windows(2).all(|w| w[0] == w[1]), "{widths:?}");
     }
