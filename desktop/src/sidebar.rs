@@ -5,7 +5,7 @@ use crate::{
 };
 use gpui::{
     Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, Role, ScrollHandle, Stateful,
-    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 use mallee::kept::{self, ListOptions, Place, Sort};
 
@@ -307,7 +307,7 @@ impl Shell {
                     cx.notify();
                 } else {
                     this.project = i;
-                    this.in_notes = false;
+                    (this.in_notes, this.page) = (false, None);
                     this.earlier = false;
                     this.hidden_open = false;
                     this.other_checkouts = false;
@@ -347,7 +347,7 @@ impl Shell {
         let options = self.marks.options;
         let key = thread.key();
         let root = look.koala && depth == 0;
-        let selected = !self.in_notes && self.selected.as_ref() == Some(&key)
+        let selected = !self.in_notes && self.page.is_none() && self.selected.as_ref() == Some(&key)
             || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
@@ -728,12 +728,6 @@ impl Shell {
 
     pub fn sidebar(&self, palette_key: String, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let initial = std::env::var("USER")
-            .ok()
-            .and_then(|name| name.chars().next())
-            .unwrap_or('M')
-            .to_uppercase()
-            .to_string();
         div()
             .w(px(240.))
             .when(cfg!(target_os = "macos"), |bar| {
@@ -746,13 +740,6 @@ impl Shell {
             .border_r_1()
             .border_color(t.line)
             .child(self.sidebar_top(cx))
-            .child(
-                row()
-                    .h(px(37.))
-                    .text_color(t.t2)
-                    .child(label("koalas"))
-                    .child(icon!("updown", t.t2)),
-            )
             .child(
                 button(row().mt(px(4.)), "sidebar-search".into(), "Search", false, t)
                     .child(icon!("search", t.t2))
@@ -822,28 +809,7 @@ impl Shell {
                     .child(row().child(icon!("design", t.t2)).child("Designs"))
                     .child(row().child(icon!("server", t.t2)).child("Machines")),
             )
-            .child(
-                row()
-                    .h(px(37.))
-                    .border_t_1()
-                    .border_color(t.line)
-                    .child(
-                        div()
-                            .size(px(18.))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(rgb(0x5e6ad2))
-                            .text_color(rgb(0xffffff))
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(10.))
-                            .child(initial),
-                    )
-                    .child(label("Mallee account")),
-            )
+            .child(self.account_row(row().h(px(37.)).border_t_1().border_color(t.line), cx))
             .child(scroll_hint(self.sidebar_scroll.clone()))
     }
 }

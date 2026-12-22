@@ -524,6 +524,7 @@ impl Shell {
     pub(crate) fn open_new_thread(&mut self, koala: bool, words: &str, cx: &mut Context<Self>) {
         let Some(project) = self.project() else { return };
         let root = project.root.clone();
+        self.page = None;
         let cwd = self
             .thread()
             .filter(|t| t.project == Some(self.project) && t.remote.is_none())

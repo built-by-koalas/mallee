@@ -188,7 +188,7 @@ impl Shell {
     }
 
     pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.in_notes = false;
+        (self.in_notes, self.page) = (false, None);
         if let Some(key) = self.selected.clone() {
             self.tabs.entry(key).or_default().open(tab);
             self.tab_changed(cx);
