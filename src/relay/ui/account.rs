@@ -34,6 +34,18 @@ pub fn hosts_relay(root: &Path) -> bool {
     root.join("relay").join(STORE).is_file()
 }
 
+/// Who the relay this machine keeps is.
+fn own_origin(root: &Path) -> Result<String, String> {
+    use rusqlite::{Connection, OpenFlags};
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    Connection::open_with_flags(root.join("relay").join(STORE), flags)
+        .and_then(|db| {
+            db.busy_timeout(std::time::Duration::from_secs(5))?;
+            db.query_row("SELECT origin FROM relay WHERE id=1", [], |r| r.get(0))
+        })
+        .map_err(|_| "This machine's own relay cannot be read".into())
+}
+
 /// Account, organization, group, thread and remote names: a lowercase letter, then letters, digits, `-` or `_`.
 pub fn valid_name(name: &str) -> bool {
     auth::name_ok(name)
@@ -84,7 +96,7 @@ fn credentials(name: &str, password: &str) -> Result<Zeroizing<String>, String> 
     if !valid_name(name) {
         return Err("account names start with a lowercase letter, then letters, digits, - or _ (32 maximum)".into());
     }
-    auth::normalized_password(password).map(Zeroizing::new).ok_or_else(|| PASSWORD_RULE.into())
+    auth::normalized_password(password).ok_or_else(|| PASSWORD_RULE.into())
 }
 
 /// Create an account. It does not sign in.
@@ -95,7 +107,7 @@ pub fn sign_up(root: &Path, name: &str, password: &Zeroizing<String>, remote: Op
 #[doc(hidden)]
 pub fn sign_up_over(name: &str, password: &Zeroizing<String>, route: &Route) -> Result<(), String> {
     let password = credentials(name, password)?;
-    plain(Relay::default().exchange(route, |input, out| Ok(client::register(name, || Ok(password.to_string()), input, out)?)))
+    plain(Relay::default().exchange(route, |input, out| Ok(client::register(name, || Ok(password), input, out)?)))
 }
 
 /// Sign in and keep the session in the OS keychain. The device's keys are made here if it has none.
@@ -108,7 +120,7 @@ pub fn sign_in_over(root: &Path, name: &str, password: &Zeroizing<String>, route
     keychain::available(root)?;
     let password = credentials(name, password)?;
     let mut session =
-        plain(Relay::default().exchange(route, |i, o| Ok(client::log_in(root, name, || Ok(password.to_string()), i, o)?)))?;
+        plain(Relay::default().exchange(route, |i, o| Ok(client::log_in(root, name, || Ok(password), i, o)?)))?;
     session.wrap = keychain::wrapping(root, &session, true)?;
     Ok(session)
 }
@@ -135,7 +147,7 @@ pub fn recover_account(
     root: &Path,
     name: &str,
     remote: Option<&str>,
-    prompt: impl FnMut(Prompt<'_>) -> Result<String, String>,
+    prompt: impl FnMut(Prompt<'_>) -> Result<Zeroizing<String>, String>,
 ) -> Result<(), String> {
     let route = Route::find(root, remote)?;
     let done = Relay::default()
@@ -155,6 +167,8 @@ pub struct AccountInfo {
     pub origin: String,
     /// The pinned relay it is on. None for this machine's own.
     pub remote: Option<String>,
+    /// Why its relay cannot be told, such as its pin having been removed.
+    pub unpinned: Option<String>,
     /// Unix time at which the session ends.
     pub expires: i64,
     /// This device's full fingerprint. None while its wrapping key is locked.
@@ -355,11 +369,13 @@ impl Session {
     }
 
     pub fn account_info(&self, root: &Path) -> AccountInfo {
+        let remote = self.remote(root);
         AccountInfo {
             name: one_line(&self.user.name),
             account: self.user.account.clone(),
             origin: self.origin.clone(),
-            remote: self.remote(root).ok().flatten(),
+            remote: remote.clone().ok().flatten(),
+            unpinned: remote.err(),
             expires: self.user.expires,
             fingerprint: self.fingerprint().ok(),
         }
@@ -371,7 +387,7 @@ impl Session {
         let pinned = super::remotes(root)?.into_iter().find(|r| r.origin == self.origin);
         match pinned {
             Some(r) => Ok(Some(r.name)),
-            None if hosts_relay(root) => Ok(None),
+            None if hosts_relay(root) && own_origin(root)? == self.origin => Ok(None),
             None => Err("This account's relay is no longer pinned. Add it again".into()),
         }
     }
@@ -422,7 +438,7 @@ impl Session {
         &self,
         root: &Path,
         step: Roster<'_>,
-        prompt: impl FnMut(Prompt<'_>) -> Result<String, String>,
+        prompt: impl FnMut(Prompt<'_>) -> Result<Zeroizing<String>, String>,
     ) -> Result<(), String> {
         self.change_devices_over(root, step, prompt, &self.route(root)?)
     }
@@ -432,7 +448,7 @@ impl Session {
         &self,
         root: &Path,
         step: Roster<'_>,
-        prompt: impl FnMut(Prompt<'_>) -> Result<String, String>,
+        prompt: impl FnMut(Prompt<'_>) -> Result<Zeroizing<String>, String>,
         route: &Route,
     ) -> Result<(), String> {
         self.once(root, route, |input, out| {

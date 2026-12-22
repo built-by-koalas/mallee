@@ -88,7 +88,7 @@ fn a_new_device_joins_by_its_full_fingerprint_and_the_kit_is_shown_once_and_type
         let prompt = |p: Prompt<'_>| match p {
             Prompt::Save(kit) => {
                 shown.borrow_mut().push(kit.to_owned());
-                Ok(reply(kit))
+                Ok(reply(kit).into())
             }
             _ => Err("unexpected prompt".into()),
         };
@@ -213,4 +213,14 @@ fn signing_in_keeps_one_session_with_its_keys_and_signing_out_forgets_it() {
     assert!(sign_in_over(home, "dee", &password, &route(&s)).err().unwrap().contains("already signed in"));
     session.sign_out_over(home, &route(&s)).unwrap();
     assert!(signed_in(home).unwrap().is_none());
+}
+
+#[test]
+fn a_session_whose_pin_is_gone_is_not_taken_for_this_machines_own_relay() {
+    let (s, other) = (Server::new(), Server::new());
+    let here = |server: &Server| server.path().join("mallee");
+    assert_eq!(s.ada.session.remote(&here(&s)), Ok(None), "its own relay");
+    assert!(s.ada.session.remote(&here(&other)).unwrap_err().contains("no longer pinned"));
+    let info = s.ada.session.account_info(&here(&other));
+    assert!(info.remote.is_none() && info.unpinned.is_some());
 }

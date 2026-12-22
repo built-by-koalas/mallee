@@ -88,7 +88,7 @@ impl Session {
     pub fn login(
         source: DeviceSource<'_>,
         name: &str,
-        password: impl FnOnce() -> Result<String, String>,
+        password: impl FnOnce() -> Result<Zeroizing<String>, String>,
         input: &mut impl BufRead,
         out: &mut impl Write,
     ) -> Result<Self, String> {
@@ -1058,12 +1058,12 @@ struct Draft {
     conflict: bool,
 }
 
-fn password(from_stdin: bool) -> Result<String, String> {
+fn password(from_stdin: bool) -> Result<Zeroizing<String>, String> {
     let secret = if from_stdin {
         if io::stdin().is_terminal() {
             return Err("use the hidden password prompt on a terminal".into());
         }
-        let mut line = String::new();
+        let mut line = Zeroizing::new(String::with_capacity(auth::MAX_PASSWORD_INPUT + 3));
         io::stdin()
             .lock()
             .take(auth::MAX_PASSWORD_INPUT as u64 + 3)
@@ -1078,6 +1078,7 @@ fn password(from_stdin: bool) -> Result<String, String> {
         line
     } else {
         rpassword::prompt_password("Mallee password: ")
+            .map(Zeroizing::new)
             .map_err(|_| "cannot prompt for a password on the controlling terminal")?
     };
     auth::normalized_password(&secret)
@@ -1117,7 +1118,7 @@ pub(super) fn manage(
 
 pub(super) fn register(
     name: &str,
-    password: impl FnOnce() -> Result<String, String>,
+    password: impl FnOnce() -> Result<Zeroizing<String>, String>,
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<(), String> {
@@ -1132,7 +1133,7 @@ pub(super) fn register(
 pub(super) fn log_in(
     root: &Path,
     name: &str,
-    password: impl FnOnce() -> Result<String, String>,
+    password: impl FnOnce() -> Result<Zeroizing<String>, String>,
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<Session, String> {

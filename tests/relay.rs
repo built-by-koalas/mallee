@@ -96,7 +96,7 @@ impl Client {
         let session = mallee::relay::client::Session::login(
             DeviceSource::Memory(&key, &sha2::Sha256::digest(seed).into()),
             name,
-            || Ok(password.into()),
+            || Ok(password.to_owned().into()),
             &mut p.output,
             p.child.stdin.as_mut().unwrap(),
         )?;
@@ -152,7 +152,8 @@ impl Client {
                 }
                 Prompt::Password | Prompt::ConfirmPassword | Prompt::NewPassword => password.to_owned(),
                 Prompt::Code => code.to_owned(),
-            })
+            }
+            .into())
         })?;
         Ok(next)
     }
