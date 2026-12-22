@@ -1471,9 +1471,10 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
         if p.stream.is_empty() { return Err("The agent changed streams.".into()); }
         mux::reach(&p.id)?;
         let dir = std::path::PathBuf::from(&p.stream);
-        asks::answers(&p.id, a, request);
+        let before = mux::tagged(&p.id, "moved_on");
+        let mine = asks::answers(&p.id, a, request);
         let said = answer_stream(&dir, request, a, reply).map_err(|e| {
-            asks::moves_on(&p.id, a);
+            asks::refused(&p.id, &mine, &before);
             format!("mallee sub answer {}: {e}", p.name)
         })?;
         mux::tag(&p.id, "sent", &now().to_string());
