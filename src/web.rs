@@ -330,8 +330,8 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
 }
 
 /// All of a question but the agent's own cursor and ticks, which move while it is the same.
-const QUESTION: [&str; 21] = ["request", "prompt", "kind", "text", "options", "notes", "multi", "tabs", "tab", "custom", "write_in",
-    "asked_by", "machine", "cwd", "command", "whole", "once", "deny", "plan", "plan_version", "no_plan"];
+const QUESTION: [&str; 22] = ["request", "prompt", "kind", "text", "options", "notes", "multi", "tabs", "tab", "custom", "write_in",
+    "asked_by", "machine", "cwd", "command", "whole", "once", "deny", "plan", "plan_version", "no_plan", "change"];
 
 /// Whether this answers what the window was shown last, and may from there. The child then holds it to what is asked now.
 fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
@@ -341,7 +341,9 @@ fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
     // what it lets run isn't known whole: a no is all it can be given
     let no = shown["deny"].is_u64() && p["n"] == json!([shown["deny"]]) && p.get("text").is_none();
     if may_be_a_plan(shown) && !no { return Err(refused("This approves a plan, or may do so. Answer it in its own terminal. Nothing was sent.", "unsupported")); }
-    if shown["kind"] != "question" && shown["whole"] != true && !no {
+    // but for an edit whose change was shown whole beside it: that one, this once
+    let edit = shown["change"]["id"].is_string() && shown["once"].is_u64() && p["n"] == json!([shown["once"]]) && p.get("text").is_none();
+    if shown["kind"] != "question" && shown["whole"] != true && !no && !edit {
         return Err(refused("The whole request is shown only in its own terminal. Answer it there. Nothing was sent.", "unsupported"));
     }
     Ok(())
@@ -1121,6 +1123,19 @@ mod tests {
         let part = |change: &[(&str, Value)]| { let mut q = shown.clone(); for (k, v) in change { q[*k] = v.clone(); } q };
         let cut = part(&[("whole", json!(false))]);
         assert_eq!((code(&cut, &cut, 1).as_deref(), code(&cut, &cut, 2)), (Some("unsupported"), None), "only a no");
+        // an edit taller than its window: the change shown whole beside it, this once, and no other
+        let tall = part(&[("whole", json!(false)), ("command", Value::Null), ("options", json!(["Yes", "Yes, allow all edits during this session", "No"])), ("deny", json!(3)),
+            ("change", json!({"id": "c1", "tool": "Edit", "path": "/srv/shop/cart.ts", "old": "a", "new": "b", "all": false}))]);
+        assert_eq!((code(&tall, &tall, 1), code(&tall, &tall, 2).as_deref(), code(&tall, &tall, 3)), (None, Some("unsupported"), None));
+        for (key, other) in [("id", json!("c2")), ("new", json!("c")), ("all", json!(true))] {
+            let mut seen = tall.clone();
+            seen["change"][key] = other;
+            assert_eq!(code(&tall, &seen, 1).as_deref(), Some("changed"), "{key}");
+        }
+        let mut blind = tall.clone();
+        blind.as_object_mut().unwrap().remove("change");
+        assert_eq!(code(&tall, &blind, 1).as_deref(), Some("changed"), "shown without its change");
+        assert!(answers(&tall, &json!({"question": tall, "n": [1], "text": "yes"})).is_err());
         let words = answers(&cut, &json!({"question": cut, "n": [2], "text": "yes"}));
         assert!(words.is_err() && answers(&cut, &json!({"question": cut, "text": "yes"})).is_err());
         let unsure = part(&[("whole", json!(false)), ("deny", Value::Null)]);

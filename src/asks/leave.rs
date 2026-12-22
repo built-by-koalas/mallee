@@ -240,6 +240,151 @@ pub(crate) fn file_known<'a>(text: &str, turns: impl Iterator<Item = &'a Turn>) 
     })
 }
 
+const EDITS: [&str; 3] = ["Do you want to make this edit to ", "Do you want to create ", "Do you want to overwrite "];
+
+/// The path claude's question about an edit names, however it wraps.
+fn edits(a: &Asks) -> Option<String> {
+    let said = spaced(&a.text);
+    let at = EDITS.iter().filter_map(|q| said.rfind(q).map(|i| i + q.len())).max()?;
+    Some(squeezed(said[at..].strip_suffix('?')?)).filter(|p| !p.is_empty())
+}
+
+/// Whether it is claude's box about an edit, and taller than its window: then only `change` says what it is about.
+pub(crate) fn tall_edit(agent: &str, a: &Asks) -> bool {
+    agent == "claude" && a.drawn.is_empty() && mallee_driver::asks::approval(agent, a) && edits(a).is_some()
+}
+
+/// The whole change such a box asks leave for, as claude's call gives it, with an `id` made of all of that. Only where one
+/// open call alone fits all the box shows, in its own transcript and its helpers'. Whatever isn't sure is None.
+/// The transcripts are read first and the box after them: what this says is so once both are.
+pub(crate) fn change(pane: &str, a: &Asks) -> Option<serde_json::Value> {
+    use crate::mux::tagged;
+    if !tall_edit("claude", a) || !mallee_mux::at::At::now().is_here() || !tagged(pane, "machine").is_empty() || !tagged(pane, "stream").is_empty() { return None; }
+    let named = edits(a)?;
+    let calls = crate::readers::claude::open_calls(&tagged(pane, "session"))?;
+    let (screen, _) = super::look(pane, "claude", a)?;
+    only(&screen, &named, calls.iter().map(|c| (c.name.as_str(), &c.input)))
+}
+
+fn only<'a>(screen: &str, named: &str, calls: impl Iterator<Item = (&'a str, &'a serde_json::Value)>) -> Option<serde_json::Value> {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    let rows = rows(screen)?;
+    let mut found = None;
+    for (tool, input) in calls {
+        let Some(path) = input["file_path"].as_str().or(input["notebook_path"].as_str()) else { continue };
+        let whole = squeezed(path);
+        if whole != named && !whole.strip_suffix(named).is_some_and(|dir| dir.ends_with('/')) { continue; }
+        let given = |known: &[&str]| input.as_object().is_some_and(|o| o.keys().all(|k| known.contains(&k.as_str())));
+        let text = |k: &str| input[k].as_str();
+        let there = match std::fs::metadata(path) {
+            Ok(m) if m.is_file() && m.len() <= 4 << 20 => Some(std::fs::read_to_string(path).ok()?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => return None,
+        };
+        // (a tool that isn't known here, or is given more than is shown, could be the one that asks)
+        let (fits, mut told) = match tool {
+            "Read" => continue,
+            "Edit" if given(&["file_path", "old_string", "new_string", "replace_all"]) => {
+                let (old, new, all) = (text("old_string")?, text("new_string")?, match &input["replace_all"] { serde_json::Value::Null => false, all => all.as_bool()? });
+                (there.as_deref().is_some_and(|was| edited(was, old, new, all).is_some_and(|e| e.shows(&rows))), json!({"old": old, "new": new, "all": all}))
+            }
+            "Write" if given(&["file_path", "content"]) => {
+                let new = text("content")?;
+                let fits = match &there {
+                    Some(was) => Edited { was: lines(was, true), is: lines(new, true) }.shows(&rows),
+                    None => creates(new, &rows),
+                };
+                (fits, json!({"new": new, "replaces": there.is_some()}))
+            }
+            _ => return None,
+        };
+        if !fits { continue; }
+        // of two, nobody knows which
+        if found.is_some() || told.to_string().len() > 256 << 10 { return None; }
+        (told["tool"], told["path"]) = (json!(tool), json!(path));
+        // (`replaces` is no part of the call, but was shown as well)
+        told["id"] = json!(crate::hex(&Sha256::digest(json!([tool, input, told["replaces"]]).to_string())));
+        found = Some(told);
+    }
+    found
+}
+
+/// A line of the change as the box draws it: its number, "+", "-" or " ", and its words without their spaces.
+#[derive(Debug, PartialEq)]
+struct Row { n: usize, sign: char, words: String }
+
+/// What the box shows above its question, from wherever it is cut. None where a line isn't drawn in a way known here.
+fn rows(screen: &str) -> Option<Vec<Row>> {
+    let all: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let end = all.iter().rposition(|l| EDITS.iter().any(|q| l.trim_start().starts_with(q.trim_end())))?;
+    let mut above: Vec<&str> = all[..end].iter().copied().filter(|l| !l.trim().is_empty()).collect();
+    above.pop_if(|l| l.trim().chars().all(|c| c == '╌'));
+    let mut rows: Vec<Row> = vec![];
+    for l in above {
+        let l = l.trim_start();
+        // (between two parts of it)
+        if l == "..." { continue; }
+        if l.contains(['…', '⋯', '╌', '─']) { return None; }
+        let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());
+        match l[..l.len() - rest.len()].parse() {
+            Ok(n) if rest.is_empty() || rest.starts_with(' ') => {
+                let rest = rest.get(1..).unwrap_or("");
+                let sign = rest.chars().next().filter(|c| matches!(c, '+' | '-')).unwrap_or(' ');
+                rows.push(Row { n, sign, words: squeezed(rest.strip_prefix(sign).unwrap_or(rest)) });
+            }
+            // the rest of a line too long for the window
+            _ => rows.last_mut()?.words.push_str(&squeezed(l)),
+        }
+    }
+    Some(rows)
+}
+
+/// Each line without its spaces, and whether the change touches it.
+fn lines(text: &str, touched: bool) -> Vec<(String, bool)> { text.lines().map(|l| (squeezed(l), touched)).collect() }
+
+struct Edited { was: Vec<(String, bool)>, is: Vec<(String, bool)> }
+
+/// The file before and after it. None where claude itself would refuse the edit.
+fn edited(was: &str, old: &str, new: &str, all: bool) -> Option<Edited> {
+    let places = if old.is_empty() { 0 } else { was.matches(old).count() };
+    if places == 0 || places > 1 && !all { return None; }
+    let is = was.replace(old, new);
+    let mut out = Edited { was: lines(was, false), is: lines(&is, false) };
+    let (mut before, mut after, mut rest) = (0, 0, was);
+    while let Some(at) = rest.find(old) {
+        let above = rest[..at].matches('\n').count();
+        for (list, from, words) in [(&mut out.was, before + above, old), (&mut out.is, after + above, new)] {
+            // (one that ends its last line touches none after it)
+            let last = from + words.strip_suffix('\n').unwrap_or(words).matches('\n').count();
+            for l in list.iter_mut().take(last + 1).skip(from) { l.1 = true; }
+        }
+        before += above + old.matches('\n').count();
+        after += above + new.matches('\n').count();
+        rest = &rest[at + old.len()..];
+    }
+    Some(out)
+}
+
+impl Edited {
+    /// Every row, in order: "-" among what goes, "+" among what comes, any other in the file before and after. One that
+    /// changes something has to be there, and not only a blank one.
+    fn shows(&self, rows: &[Row]) -> bool {
+        let found = |file: &[(String, bool)], not: char| {
+            let mut file = file.iter();
+            rows.iter().filter(|r| r.sign != not).all(|r| file.any(|(words, touched)| *words == r.words && (r.sign == ' ' || *touched)))
+        };
+        rows.iter().any(|r| r.sign != ' ' && !r.words.is_empty()) && found(&self.was, '+') && found(&self.is, '-')
+    }
+}
+
+/// A new file has no signs in its box: every line stands at its own number.
+fn creates(new: &str, rows: &[Row]) -> bool {
+    let new = lines(new, true);
+    rows.iter().any(|r| !r.words.is_empty())
+        && rows.iter().all(|r| r.sign == ' ' && r.n.checked_sub(1).and_then(|i| new.get(i)).is_some_and(|(words, _)| *words == r.words))
+}
+
 /// The command of a stream's request, and whether it is all the request asks for: claude's own Bash, with nothing
 /// beside it but words about it. What is allowed is the whole input: a switch or a host nobody was shown as well.
 pub(crate) fn requested(tool: &str, input: &serde_json::Value) -> Option<Run> {
@@ -260,6 +405,60 @@ mod tests {
 
     fn command<'a>(agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<(String, bool)> {
         run(agent, screen, turns).map(|r| (r.command, r.whole))
+    }
+
+    #[test]
+    fn a_tall_box_is_the_only_open_edit_that_fits_all_it_shows() {
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cart.ts");
+        let was: String = (1..=60).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(&file, &was).unwrap();
+        let path = file.to_str().unwrap();
+        let edit = |old: &str, new: &str| json!({"file_path": path, "old_string": old, "new_string": new});
+        let screen = |body: &str, ask: &str| format!("{body}\n Do you want to {ask} cart.ts?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n");
+        let told = |body: &str, calls: &[(&str, &Value)]| only(&screen(body, "make this edit to"), "cart.ts", calls.iter().copied());
+        let first = edit("line 40\nline 41", "row 40\n\nrow 41");
+        let body = " 40 -line 40\n 41 -line 41\n 40 +row 40\n 41 +\n 42 +row 41\n 43  line 42\n 44  line 43\n╌╌╌╌╌╌";
+        let got = told(body, &[("Edit", &first)]).expect("it fits");
+        assert_eq!((&got["tool"], &got["path"], &got["old"], &got["new"], &got["all"]), (&json!("Edit"), &json!(path), &first["old_string"], &first["new_string"], &json!(false)));
+        // all it is given makes its id
+        let mut every = first.clone();
+        every["replace_all"] = json!(true);
+        assert_ne!(told(body, &[("Edit", &every)]).unwrap()["id"], got["id"]);
+        // another edit of the file that shows something else doesn't matter; one that fits as well does, whoever's it is
+        let (elsewhere, wider) = (edit("line 9", "row 9"), edit("line 39\nline 40\nline 41", "line 39\nrow 40\n\nrow 41"));
+        assert_eq!(told(body, &[("Edit", &elsewhere), ("Edit", &first)]).unwrap()["id"], got["id"]);
+        for others in [[("Edit", &first), ("Edit", &first)], [("Edit", &first), ("Edit", &wider)]] { assert_eq!(told(body, &others), None, "of two nobody knows which"); }
+        // not one that may be about this file in a way not known here
+        let mut more = first.clone();
+        more["mode"] = json!("fast");
+        for other in [("MultiEdit", &first), ("Edit", &more)] { assert_eq!(told(body, &[("Edit", &first), other]), None); }
+        // nothing changed is in view, or only a blank line; a line of another change, out of order, cut, or drawn unlike any
+        for bad in [" 43  line 42\n 44  line 43", " 41 +\n 43  line 42", " 40 +row 40\n 42 +row 42", " 42 +row 41\n 40 +row 40",
+            " 40 +row 4…", "row 40\n 41 +row 41", " 42 +row 41\n 43  line 44x", " 40 -line 42", " 9 +row 9", ""] {
+            assert_eq!(told(bad, &[("Edit", &first)]), None, "{bad}");
+        }
+        // a line that wraps, at a space or in a word
+        assert!(told(" 40 +row 40\n 41 +\n 42 +ro\n    w 41", &[("Edit", &first)]).is_some());
+        // another file of that name's end, and an edit claude would refuse
+        assert_eq!(only(&screen(body, "make this edit to"), "xcart.ts", [("Edit", &first)].into_iter()), None);
+        assert_eq!(told(" 1 +row", &[("Edit", &edit("line 1", "row"))]), None, "it stands there more than once");
+        // a file written anew: said so; one that is new has no signs, and stands at its numbers
+        let write = json!({"file_path": path, "content": "row 1\nrow 2\n"});
+        assert_eq!(told(" 1 +row 1\n 2 +row 2", &[("Write", &write)]).unwrap()["replaces"], true);
+        std::fs::remove_file(&file).unwrap();
+        let new = |body: &str| only(&screen(body, "create"), "cart.ts", [("Write", &write)].into_iter());
+        assert_eq!(new(" 1 row 1\n 2 row 2").unwrap()["replaces"], false);
+        assert_eq!((new(" 2 row 1"), new(" 1 row 1\n 3 row 2")), (None, None));
+    }
+
+    #[test]
+    fn a_question_about_an_edit_names_its_file_however_it_wraps() {
+        let named = |text: &str| edits(&Asks { text: text.into(), ..Default::default() });
+        assert_eq!(named("Do you want to make this edit to\n /srv/shop/ca\n rt.ts?").as_deref(), Some("/srv/shop/cart.ts"));
+        assert_eq!(named("Do you want to create a.rs?").as_deref(), Some("a.rs"));
+        assert_eq!((named("Do you want to proceed?"), named("Do you want to create ?")), (None, None));
     }
 
     #[test]

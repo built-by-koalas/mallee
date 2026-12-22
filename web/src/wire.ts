@@ -123,8 +123,14 @@ export interface Question {
   cwd: string;
   /** what would run */
   command?: string;
-  /** all of what would run is known. Without it only `deny` may be offered */
+  /** all of what would run is known. Without it only `deny` may be offered, and beside a `change` shown whole `once` too */
   whole?: boolean;
+  /** an edit whose box is taller than its window: the change it asks leave for, from the agent's transcript. `once` may be
+   *  offered only with all of this on the page, and no other yes. A Write that `replaces` writes a file anew that is there.
+   *  Another `id` is another question */
+  change?: { id: string; path: string } & (
+    | { tool: "Edit"; old: string; new: string; /** each place in the file that reads `old` */ all: boolean }
+    | { tool: "Write"; new: string; replaces: boolean });
   /** the option, from 1, that allows this one time, and the one that refuses: missing where mallee isn't sure */
   once?: number;
   deny?: number;

@@ -301,7 +301,9 @@ fn words(a: &Asks) -> String {
 fn answered_at(pane: &str, agent: &str, a: &Asks) -> String {
     // an agy's by its call (@), the last one in its transcript: once that is another, the one before is over
     let name = permission(pane).map(digest).or_else(|| if agent == "agy" { leave::called(pane, a).map(|call| format!("@{}", digest(call))) } else { None });
-    format!("{} {} {}", name.unwrap_or("-".into()), words(a), digest(squeezed(&a.drawn)))
+    // an edit taller than its window by its change ("!", with nothing after it where that isn't known): its box says nothing
+    let drawn = if leave::tall_edit(agent, a) { format!("!{}", leave::change(pane, a).and_then(|c| Some(c["id"].as_str()?.to_owned())).unwrap_or_default()) } else { digest(squeezed(&a.drawn)) };
+    format!("{} {} {drawn}", name.unwrap_or("-".into()), words(a))
 }
 
 /// Whether what is asked now may be what the pane was answered at: the same words under the same name, or under any other
@@ -311,7 +313,9 @@ fn answered_at(pane: &str, agent: &str, a: &Asks) -> String {
 fn still_answered(was: &str, now: &str) -> bool {
     let (was, now): (Vec<_>, Vec<_>) = (was.split(' ').collect(), now.split(' ').collect());
     let (&[of, words, drawn, ..], &[by, same, again, ..]) = (&was[..], &now[..]) else { return false };
-    words == same && (of == by && of != "-" || drawn == again && !(of.starts_with('@') && by.starts_with('@')))
+    let unsure = |one: &str, other: &str| one == "!" && other.starts_with('!');
+    let alike = drawn == again || unsure(drawn, again) || unsure(again, drawn);
+    words == same && (of == by && of != "-" || alike && !(of.starts_with('@') && by.starts_with('@')))
 }
 
 /// Nothing typed lies unread, or it can't be seen from here.
@@ -385,6 +389,8 @@ struct Prompt<'a> {
     told: std::cell::Cell<bool>,
     /// a key went that can answer it: kept on the pane, for whoever answers next
     answers: std::cell::Cell<bool>,
+    /// what `tried` will say of an edit taller than its window: its transcripts are read before the last look, never after
+    tall: Option<String>,
 }
 
 impl<'a> Prompt<'a> {
@@ -392,13 +398,16 @@ impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
         let stamp = appearance(pane, agent, expected).filter(|s| &standing_id(pane, agent, expected, s).0 == id).ok_or(crate::sub::CHANGED)?;
-        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: Default::default() })
+        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: Default::default(), tall: leave::tall_edit(agent, expected).then(|| answered_at(pane, agent, expected)) })
     }
 
     /// From here on nobody else answers it. Kept before the key goes, were this ended in between.
     fn goes(&self) {
         match &self.asks.prompt { Some(id) => { answers(self.pane, &self.asks, id); } None => moves_on(self.pane, &self.asks) }
-        if !self.answers.replace(true) { crate::mux::tag(self.pane, "tried", &format!("{} {}", answered_at(self.pane, &self.agent, &self.asks), own_mark())); }
+        if !self.answers.replace(true) {
+            let at = self.tall.clone().unwrap_or_else(|| answered_at(self.pane, &self.agent, &self.asks));
+            crate::mux::tag(self.pane, "tried", &format!("{at} {}", own_mark()));
+        }
     }
 
     /// As `keys`, for one that can answer it: not a tick, nor what only opens a field or moves the mark.
@@ -1045,6 +1054,9 @@ fn a_question_is_held_by_its_name_or_by_its_box() {
     for now in ["a x d", "b w e", "- w e", ""] { assert!(!still_answered("a w d", now), "{now}"); }
     assert!(still_answered("- w d", "- w d") && !still_answered("- w d", "- w e"));
     assert!(still_answered("@a w d", "@a w d") && !still_answered("@a w d", "@b w d"), "an agy's next call");
+    // an edit taller than its window: another change is another question, one that isn't known may be the same
+    for now in ["b w !one", "b w !", "a w !two"] { assert!(still_answered("a w !one", now), "{now}"); }
+    assert!(still_answered("a w !", "b w !one") && !still_answered("a w !one", "b w !two") && !still_answered("a w !", "b w d"));
     // (whose answer it was, and which, says nothing of the question)
     assert!(still_answered("a w d me.1", "a w d") && !still_answered("a w d me.1", "a x d"));
 }

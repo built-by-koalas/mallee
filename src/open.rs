@@ -149,8 +149,12 @@ impl Opened {
                 .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns())),
         };
         // its call can be written after `request` was looked for: told so once it can be answered as well. Of an edit whose
-        // box isn't all on the screen the transcript is no help yet: `reply` refuses its yes
+        // box isn't all on the screen only `change` says what it is
         asks["whole"] = json!(!unread && !there && asks["request"].is_string() && command.as_ref().map_or_else(|| given || !unseen && asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        // shown whole beside its box, that very change can be allowed this once (`phone_answer`). `whole` stays false: who
+        // doesn't know of `change` has only the no
+        if unseen && !there && command.is_none() && asks["request"].is_string() && asks["once"].is_u64()
+            && let Some(change) = asks::leave::change(&s.pane(), a) { asks["change"] = change; }
         if let Some(run) = command {
             asks["command"] = json!(run.command);
             if let Some(at) = run.folder { asks["cwd"] = json!(tilde(&Path::new(folder).join(at).to_string_lossy())); }
