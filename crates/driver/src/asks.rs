@@ -666,8 +666,8 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
             _ => Ok(()),
         };
     }
-    let enter = || match by(agent, &read()) {
-        Some(now) if still(&now, &asks) && !cut(agent, &now) => keys(&["Enter"]),
+    let press = |key: &str| match by(agent, &read()) {
+        Some(now) if still(&now, &asks) && !cut(agent, &now) => keys(&[key]),
         _ => Err("The question changed; nothing was answered".into()),
     };
     // opencode's choices go round, and which is marked is a colour only (the mouse passing over one marks it): arrows can
@@ -677,7 +677,8 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
     if asks.across {
         return match asks.options[n as usize - 1].as_str() {
             "Reject" => {
-                keys(&["Escape"])?;
+                // its box as high as the window would only shrink: that one is `unread`
+                press("Escape")?;
                 std::thread::sleep(std::time::Duration::from_millis(400));
                 // a sub of its own refused, it asks what to say to that first
                 let now = read();
@@ -686,7 +687,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
                 }
                 Ok(())
             }
-            "Allow once" if asks.options == ["Allow once", "Reject"] => enter(),
+            "Allow once" if asks.options == ["Allow once", "Reject"] => press("Enter"),
             _ => Err("Answer this one in Terminal. Nothing was answered.".into()),
         };
     }
@@ -702,7 +703,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
         moves += 1;
     }
     std::thread::sleep(std::time::Duration::from_millis(80));
-    enter()
+    press("Enter")
 }
 
 /// A number toggles a checkbox without moving into its text field.
@@ -1202,6 +1203,9 @@ mod tests {
                 if options[picked] == "Allow once" { assert_eq!(took.is_some(), options.len() == 2); }
             }
         }
+        // as high as the window, Escape only makes its box smaller: not pressed, and no no is told
+        let high = "  ┃  △ Permission required\n  ┃\n  ┃  $ ls\n  ┃\n  ┃   Allow once   Reject      ctrl+f minimize  ⇆ select  enter confirm\n  ┃\n\n";
+        assert!(answer("opencode", 2, || high.into(), |k: &[&str]| panic!("{k:?}")).is_err());
         // a sub's no is asked about first
         let asked = std::cell::Cell::new(false);
         let screen = "  ┃  △ Permission required\n  ┃\n  ┃  $ ls\n  ┃\n  ┃   Allow once   Reject      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n";
