@@ -478,11 +478,13 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     press(cx, "enter");
     assert_eq!(rows(cx), [row("Relay API", None)]);
     assert_eq!(asks(cx), all);
-    // The repository there is gone: so is the filter. It comes back.
+    assert!(shows(cx, "worktree-chip-machine"));
+    // The repository there is gone: so is the filter, which is said. It comes back.
     let there = format!("{}/box/.local/bin/mallee", std::env::var("FAKE").unwrap());
     fs::write(&there, "#!/bin/sh\necho '[]'\n").unwrap();
     click(cx, "worktrees");
     until(cx, "the filter gone", |cx| !shows(cx, "worktree-chip"));
+    assert!(shows(cx, "worktree-gone"));
     fs::write(&there, MALLEE).unwrap();
     press(cx, "escape");
     find(cx, "relay-live");
@@ -510,7 +512,7 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     assert!(shows(cx, "worktree-menu") && view.read_with(cx, |s, cx| s.worktrees.picker.as_ref().unwrap().1.read(cx).renaming.is_none()));
     press(cx, "escape escape");
     click(cx, "Show all worktrees");
-    assert!(!shows(cx, "worktree-chip"));
+    assert!(!shows(cx, "worktree-chip") && !shows(cx, "worktree-gone"));
 
     // Older threads are not left behind a folded Earlier; an empty worktree says so.
     find(cx, "kilwa");
@@ -605,6 +607,20 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     click(cx, "Remove box…");
     click(cx, "Remove box");
     until(cx, "the filter gone with box", |cx| !shows(cx, "worktree-chip"));
+    // The person took it away: nothing to say. A folder deleted from outside is said at the next reading.
+    assert!(!shows(cx, "worktree-gone"));
+    find(cx, "kilwa");
+    press(cx, "enter");
+    let kilwa = view.read_with(cx, |s, _| s.worktree_filter().unwrap().path.clone());
+    view.update(cx, |s, cx| s.check_filter(cx));
+    cx.run_until_parked();
+    assert!(shows(cx, "worktree-chip"));
+    fs::remove_dir_all(&kilwa).unwrap();
+    view.update(cx, |s, cx| s.check_filter(cx));
+    until(cx, "that it is gone", |cx| shows(cx, "worktree-gone"));
+    assert!(!shows(cx, "worktree-chip") && view.read_with(cx, |s, _| s.worktree_filter().is_none()));
+    click(cx, "Show all worktrees");
+    assert!(!shows(cx, "worktree-gone"));
 }
 
 #[test]

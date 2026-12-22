@@ -800,7 +800,7 @@ impl Shell {
                         } else if let Some(p) = self.project().filter(|_| self.worktree_filter().is_some()) {
                             list.child(self.project_threads(p, cx))
                         } else {
-                            list.child(self.threads(self.listed(), None, cx))
+                            list.children(self.worktree_gone(cx)).child(self.threads(self.listed(), None, cx))
                         }
                     })
                     .when(self.data.is_none(), |list| {

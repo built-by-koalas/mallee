@@ -235,6 +235,7 @@ impl Shell {
                             shell.open_notes(cx);
                         }
                         shell.place_agents(cx);
+                        shell.check_filter(cx);
                         shell.sync_inbox(cx);
                         shell.show_listed(cx);
                         shell.prune_tabs();

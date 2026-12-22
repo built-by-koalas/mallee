@@ -38,6 +38,8 @@ struct Places {
     machines: Vec<Machine>,
     agents: Vec<Agent>,
     filter: Option<Filter>,
+    /// What the list was narrowed to until it was deleted: said in the chip's place until the next pick.
+    gone: Option<String>,
     /// Which reading this is: what an earlier one still says is dropped.
     read: u64,
 }
@@ -62,9 +64,11 @@ impl Places {
 
     /// The filter under the name its worktree has now, or none once that is gone.
     fn follow(&mut self) {
-        let Some(key) = self.filter.as_ref().map(|f| &f.key) else { return };
-        let entry = self.entries().into_iter().find(|e| e.key == *key);
-        self.filter = self.filter.take().zip(entry).map(|(f, e)| Filter { name: e.name, branch: e.branch, ..f });
+        let Some(f) = self.filter.take() else { return };
+        match self.entries().into_iter().find(|e| e.key == f.key) {
+            Some(e) => self.filter = Some(Filter { name: e.name, branch: e.branch, ..f }),
+            None => self.gone = Some(called(&f.name, &f.branch).0.to_owned()),
+        }
     }
 }
 
@@ -225,6 +229,28 @@ impl Shell {
         }
     }
 
+    /// After each reading of the threads: the folder the list is narrowed to may have been deleted since.
+    pub(crate) fn check_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.project().map(|p| p.root.clone()) else { return };
+        let Some(path) = self.worktree_filter().filter(|k| k.machine.is_empty()).map(|k| k.path.clone()) else { return };
+        let gone = cx.background_spawn(async move { (!Path::new(&path).is_dir()).then_some(path) });
+        cx.spawn(async move |this, cx| {
+            let Some(path) = gone.await else { return };
+            this.update(cx, |s, cx| {
+                let Some(at) = s.worktrees.projects.get_mut(&root) else { return };
+                // Git goes on listing a folder that was deleted without it.
+                for m in at.machines.iter_mut().filter(|m| m.name.is_empty()) {
+                    m.worktrees.retain(|w| w.path != path);
+                }
+                at.follow();
+                s.place_agents(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The open project's list narrowed to the worktree in this folder, with no machine asked.
     #[cfg(test)]
     pub(crate) fn narrow(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -276,7 +302,8 @@ impl Shell {
     pub(crate) fn forget_worktrees(&mut self, machine: &str, cx: &mut Context<Self>) {
         for at in self.worktrees.projects.values_mut() {
             at.machines.retain(|m| m.name != machine);
-            at.follow();
+            // Taken away by the person: nothing to tell.
+            at.filter.take_if(|f| f.key.machine == machine);
         }
         self.place_agents(cx);
     }
@@ -335,6 +362,7 @@ impl Shell {
         let Some(root) = self.project().map(|p| p.root.clone()) else { return };
         let Some(at) = self.worktrees.projects.get_mut(&root) else { return };
         let entry = key.and_then(|key| at.entries().into_iter().find(|e| e.key == key));
+        at.gone = None;
         at.filter = entry.map(|e| Filter { key: e.key, name: e.name, branch: e.branch, focus: cx.focus_handle() });
         let narrowed = at.filter.is_some();
         self.project_folded = false;
@@ -375,11 +403,52 @@ impl Shell {
         out
     }
 
+    fn clear_filter(cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.global::<Theme>();
+        button(div(), "worktree-clear".into(), "Show all worktrees", false, t)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .rounded(px(4.))
+            .child(icon!("x", t.t3).size(px(11.)))
+            .on_click(cx.listener(|s, _, window, cx| {
+                s.show_worktree(None, cx);
+                s.focus_back(None, window, cx);
+            }))
+    }
+
+    /// In the chip's place, once the worktree the open project's list was narrowed to is deleted.
+    pub(super) fn worktree_gone(&self, cx: &Context<Self>) -> Option<Div> {
+        let name = self.places(self.project()?)?.gone.as_ref()?;
+        let words = format!("{name} is gone. All worktrees are shown.");
+        Some(
+            div()
+                .debug_selector(|| "worktree-gone".into())
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .mt(px(2.))
+                .mr(px(13.))
+                .mb(px(6.))
+                .ml(px(32.))
+                .text_size(px(12.))
+                .text_color(cx.global::<Theme>().t2)
+                .child(div().flex_1().min_w_0().child(words))
+                .child(Self::clear_filter(cx)),
+        )
+    }
+
     /// The open project's rows: all of its threads, or the chip and one worktree's.
     pub(super) fn project_threads(&self, project: &Project, cx: &Context<Self>) -> Div {
         let Some(at) = self.places(project) else { return self.all_threads(project, cx) };
-        let Some(filter) = &at.filter else { return self.all_threads(project, cx) };
+        let Some(filter) = &at.filter else {
+            return div().children(self.worktree_gone(cx)).child(self.all_threads(project, cx));
+        };
         let t = cx.global::<Theme>();
+        let (name, branch) = called(&filter.name, &filter.branch);
+        let machine = &filter.key.machine;
         let others = worktrees::shown(&filter.key, &at.agents).left_out;
         let chip = div()
             .id("worktree-chip")
@@ -399,7 +468,7 @@ impl Shell {
             .rounded(px(6.))
             .bg(t.sel)
             .child(icon!("branch", t.tint).size(px(13.)))
-            .child(div().min_w_0().truncate().child(filter.name.clone()))
+            .child(div().min_w_0().truncate().child(name.to_owned()))
             .child(
                 div()
                     .min_w_0()
@@ -407,22 +476,13 @@ impl Shell {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(t.t3)
-                    .when(filter.branch != filter.name, |d| d.child(filter.branch.clone())),
+                    .child(branch.to_owned()),
             )
-            .child(
-                button(div(), "worktree-clear".into(), "Show all worktrees", false, t)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.))
-                    .rounded(px(4.))
-                    .child(icon!("x", t.t3).size(px(11.)))
-                    .on_click(cx.listener(|s, _, window, cx| {
-                        s.show_worktree(None, cx);
-                        s.focus_back(None, window, cx);
-                    })),
-            );
+            .when(!machine.is_empty(), |c| {
+                let on = div().debug_selector(|| "worktree-chip-machine".into()).flex_none().text_size(px(12.)).text_color(t.t3);
+                c.child(on.child(machine.clone()))
+            })
+            .child(Self::clear_filter(cx));
         let list = div().child(chip).child(self.threads(self.in_worktree(project), Some(filter), cx));
         list.when(others > 0, |l| {
             l.child(
