@@ -143,6 +143,10 @@ fn read(root: &std::path::Path) -> Read {
 }
 
 impl Setup {
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     pub fn new(root: &str, project: &str, agents: Option<Arc<Vec<AgentInfo>>>, cx: &mut Context<Self>) -> Self {
         // The agents known without asking any come first, as in New thread.
         let _agents = agents.is_none().then(|| {

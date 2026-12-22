@@ -56,6 +56,7 @@ mod new_thread;
 mod notify;
 mod notes;
 mod relay;
+mod restart;
 mod review;
 mod settings;
 mod terminal;
@@ -169,6 +170,9 @@ struct Shell {
     /// The sidebar's Designs, kept with its canvas while a thread is shown.
     designs: Option<gpui::Entity<designs::DesignsView>>,
     in_designs: bool,
+    /// Where the person is and each thread's tabs, as last written down for the next start.
+    kept: restart::Kept,
+    resume: restart::Resume,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
     /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
@@ -228,9 +232,7 @@ impl Shell {
                         }
                         shell.place_agents(cx);
                         shell.sync_inbox(cx);
-                        if !shell.follow_new_thread(cx) {
-                            shell.open_selected(cx);
-                        }
+                        shell.show_listed(cx);
                         shell.prune_tabs();
                     })
                     .is_err()
@@ -245,6 +247,7 @@ impl Shell {
             marks: sidebar::Marks::read(),
             ..Default::default()
         };
+        shell.start_keeping(cx);
         shell.start_relay(cx);
         shell.watch_runs(cx);
         shell.restore_new_threads(cx);
@@ -331,6 +334,7 @@ impl Shell {
             self.adding_tab = None;
         }
         self.selected = key;
+        self.resume_tabs();
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, &self.marks, cx));
         }
@@ -701,6 +705,7 @@ fn main() {
             cx.on_action(settings::open);
             cx.on_action(new_thread::welcome::open);
             cx.set_global(Prefs::read());
+            cx.set_global(restart::Keeps(mallee::config_file("")));
             settings::dress(cx);
             notify::start(cx);
             // Settings alone does not keep the app open.

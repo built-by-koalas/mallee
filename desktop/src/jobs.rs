@@ -96,6 +96,8 @@ pub(crate) struct Jobs {
     title: String,
     forwards: std::collections::BTreeMap<u16, forward::Forward>,
     pub rows: Vec<JobInfo>,
+    /// They were read once, or could not be.
+    pub known: bool,
     pub open: bool,
     error: Option<String>,
     read_error: Option<String>,
@@ -109,6 +111,7 @@ impl Jobs {
             title,
             forwards: Default::default(),
             rows: vec![],
+            known: false,
             open: false,
             error: None,
             read_error: None,
@@ -142,7 +145,7 @@ impl Jobs {
                         }
                         Err(error) => jobs.read_error.replace(error.clone()) != Some(error),
                     };
-                    if changed {
+                    if changed | !std::mem::replace(&mut jobs.known, true) {
                         cx.notify();
                     }
                     jobs.rows.clone()
@@ -183,10 +186,10 @@ impl Jobs {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn info(status: Status) -> JobInfo {
+    pub(crate) fn info(status: Status) -> JobInfo {
         JobInfo {
             job: Job {
                 status,
@@ -219,6 +222,7 @@ mod tests {
             title: "mallee".into(),
             forwards: Default::default(),
             rows: vec![row],
+            known: true,
             open: true,
             error: None,
             read_error: None,

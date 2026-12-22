@@ -37,7 +37,11 @@ pub(crate) fn key(run: &Run) -> ThreadKey {
 
 /// A run's row, not an agent's.
 pub(crate) fn is_run(thread: &Thread) -> bool {
-    thread.head.pane.starts_with(THREAD)
+    is_run_pane(&thread.head.pane)
+}
+
+pub(crate) fn is_run_pane(pane: &str) -> bool {
+    pane.starts_with(THREAD)
 }
 
 fn state(run: &Run) -> State {
@@ -141,6 +145,8 @@ impl Shell {
             loop {
                 let roots = this.read_with(cx, |s, _| (s.factory.taken, s.data.iter().flat_map(|d| &d.projects).map(|p| p.root.clone()).collect::<Vec<_>>()));
                 let Ok((taken, roots)) = roots else { return };
+                // Until the projects are listed there is nothing to read.
+                let next = Duration::from_millis(if roots.is_empty() { 200 } else { 2000 });
                 let read = cx.background_spawn(async move {
                     // One that cannot be read now keeps what was read before.
                     roots.into_iter().filter_map(|root| factory::runs(Path::new(&root)).ok().map(|runs| (root, runs))).collect::<Vec<_>>()
@@ -149,7 +155,7 @@ impl Shell {
                 if this.update(cx, |s, cx| s.took_reading(taken, read, cx)).is_err() {
                     return;
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                cx.background_executor().timer(next).await;
             }
         }));
     }
@@ -178,6 +184,14 @@ impl Shell {
         if changed {
             self.runs_changed(cx);
         }
+        // The last run of the app may have been left on one of these.
+        if self.resume.on {
+            self.show_listed(cx);
+        }
+    }
+
+    pub(crate) fn runs_read(&self, root: &str) -> bool {
+        self.factory.runs.contains_key(root)
     }
 
     /// One run as an answer, Carry on or Stop left it, or one just started.
@@ -369,4 +383,4 @@ fn attempt_state(state: AttemptState, run: &RunState) -> State {
 #[cfg(all(debug_assertions, feature = "proof"))]
 mod proof;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

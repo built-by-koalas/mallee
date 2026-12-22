@@ -157,6 +157,12 @@ pub fn keep<T: serde::Serialize + Default + PartialEq>(file: &Path, value: &T) -
     Ok(())
 }
 
+/// The file name of a note's unsaved edit, by its notes folder and its name (empty for a new note).
+pub fn note_file(notes: &Path, slug: &str) -> String {
+    use sha2::{Digest, Sha256};
+    crate::hex(&Sha256::digest(format!("note\0{}\0{slug}", notes.display()).as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

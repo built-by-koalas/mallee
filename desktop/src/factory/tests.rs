@@ -46,7 +46,7 @@ fn attempt(number: u32, sub: serde_json::Value, state: &str, line: &str, evidenc
 }
 
 /// A run that waits at Plan: Reproduce passed, `draft-plan` wrote v2.
-fn waiting() -> Run {
+pub(crate) fn waiting() -> Run {
     let setup = preview();
     let steps: Vec<_> = setup.steps.iter().map(|p| RunStep { id: p.step.id.clone(), skipped: p.skipped.clone(), passed: false, attempts: vec![] }).collect();
     let mut run: Run = serde_json::from_value(json!({

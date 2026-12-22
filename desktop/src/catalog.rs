@@ -31,7 +31,7 @@ impl Day {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ThreadKey {
     Transcript(String, std::path::PathBuf),
     Pane(String),
@@ -361,6 +361,24 @@ impl Catalog {
         for t in self.projects.iter().flat_map(|p| &p.threads) {
             walk(t, visit);
         }
+    }
+
+    /// The key of that thread as it is listed: one changes when its pane gets a transcript or its transcript moves on.
+    pub fn now(&self, key: &ThreadKey) -> Option<ThreadKey> {
+        let (mut same, mut listed) = (None, false);
+        self.each(&mut |t| {
+            let now = t.key();
+            listed |= now == *key;
+            let follows = match (key, &now) {
+                (ThreadKey::Transcript(id, _), ThreadKey::Transcript(new, _)) => id == new,
+                (ThreadKey::Pane(pane), _) => *pane == t.head.pane,
+                _ => false,
+            };
+            if same.is_none() && follows {
+                same = Some(now);
+            }
+        });
+        if listed { Some(key.clone()) } else { same }
     }
 
     #[cfg(all(debug_assertions, feature = "proof"))]

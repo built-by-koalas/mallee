@@ -84,7 +84,7 @@ pub(crate) struct NewThread {
     factory: factory::Picker,
     focus_on_open: bool,
     /// Opened because there was nothing else to show.
-    offered: bool,
+    pub offered: bool,
     read: Task<()>,
 }
 

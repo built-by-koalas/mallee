@@ -383,6 +383,7 @@ impl Shell {
             if relay.read(cx).me.is_none() && matches!(shell.page, Some(Page::Account(_))) {
                 shell.page = None;
             }
+            shell.resume_account(cx);
             cx.notify();
         })
         .detach();
@@ -431,7 +432,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_org(&mut self, org: String, cx: &mut Context<Self>) {
+    pub(crate) fn open_org(&mut self, org: String, cx: &mut Context<Self>) {
         let Some(relay) = self.relay.clone() else { return };
         let Some(me) = relay.read(cx).me.clone() else { return };
         let page = cx.new(|cx| OrgPage::new(relay, me, org, cx));
