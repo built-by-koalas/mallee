@@ -1,22 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Turn } from "../wire.ts";
-import type { Entry } from "../world.ts";
-import { said } from "./made-up.ts";
-import { planOf } from "./plan.ts";
+import type { Question } from "../wire.ts";
+import { planFor, type Given } from "./plan.ts";
 
-const entry = (turn: Turn, before = false): Entry => ({ id: `${turn.n}`, before, turn });
-const call = (n: number, plan: string, status: string): Entry => entry({ ...said(n, "Used ExitPlanMode", plan), kind: "tool", name: "ExitPlanMode", status });
-const asked = (n: number, text: string): Entry => entry({ ...said(n, text), kind: "asked" });
+const q: Question = {
+  request: "r1", kind: "question", text: "Would you like to proceed?", options: ["Yes", "No"], notes: [], selected: 1, multi: false, ticked: [], tabs: [], tab: 0,
+  custom: false, asked_by: { name: "", agent: "claude" }, machine: "here", cwd: "~/shop", plan: true, plan_version: "v2",
+};
+const given = (more: Partial<Given> = {}) => ({ result: { version: "v2", agent: "claude", started: false, title: "", markdown: "# Mend the till", steps: [], ...more } });
 
-test("only the plan that waits is the one an approval is about", () => {
-  assert.equal(planOf(undefined), undefined);
-  assert.equal(planOf([asked(1, "Plan it"), call(2, "one", "")]), "one");
-  assert.equal(planOf([asked(1, "Plan it"), entry(said(2, "Here it is", "one"))]), "one");
-  // refused, and the next one isn't in the conversation yet
-  assert.equal(planOf([call(2, "one", "rejected")]), undefined);
-  assert.equal(planOf([call(2, "one", "rejected"), call(3, "two", "running")]), "two");
-  assert.equal(planOf([entry(said(2, "", "one")), asked(3, "Not like that")]), undefined);
-  assert.equal(planOf([entry(said(2, "", "one")), asked(3, "[mallee] news")]), "one");
-  assert.equal(planOf([entry(said(2, "", "one"), true)]), undefined, "of the conversation before");
+test("only the plan in the version that is asked about is shown for its approval", () => {
+  assert.equal(planFor(q, given()), "# Mend the till");
+  assert.equal(planFor(q, given({ version: "v1" })), undefined);
+  assert.equal(planFor(q, given({ started: true })), undefined);
+  assert.equal(planFor(q, given({ markdown: " " })), undefined);
+  assert.equal(planFor(q, { error: "This thread has no plan." }), undefined);
+  const { plan_version: _, ...none } = q;
+  assert.equal(planFor(none, given()), undefined);
+  assert.equal(planFor(q, given({ markdown: "Tidy\u200b up" })), "Tidy‹U+200B› up");
 });

@@ -14,6 +14,8 @@ export interface MadeUp {
   /** Its answer is given, and the agent asks on. */
   deaf?: true;
   plan?: string;
+  /** Of the plan mallee gives. */
+  version?: string;
   /** What was said before it asks. */
   before?: Turn[];
 }
@@ -58,8 +60,9 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-half", title: "Half a question", asks: { request: "r20", kind: "question", text: "Which one?", multi: false, custom: true } as unknown as Question },
   { thread: "ask-wait", title: "Still being drawn", asks: drawn },
   { thread: "ask-tall", title: "A question taller than the window", asks: asks("r10", `Which of these is right?\n${Array.from({ length: 70 }, (_, i) => `${i + 1}. The shelf by the door holds ${i + 3} pots.`).join("\n")}`, ["The first half", "The second half"]) },
-  { thread: "ask-plan", title: "A plan to agree to", plan: "## Round once\n\n1. Add the rows first\n2. Round the total\n3. Mend the test in `till.test.ts`", asks: asks("r11", "Would you like to proceed?", ["Yes, and accept edits", "Yes, and ask for each edit", "Tell claude what to change"], { plan: true, custom: false }) },
+  { thread: "ask-plan", title: "A plan to agree to", version: "v1", plan: "## Round once\n\n1. Add the rows first\n2. Round the total\n3. Mend the test in `till.test.ts`", asks: asks("r11", "Would you like to proceed?", ["Yes, and accept edits", "Yes, and ask for each edit", "Tell claude what to change"], { plan: true, plan_version: "v1", custom: false }) },
   { thread: "ask-noplan", title: "A plan that isn’t there", asks: asks("r12", "Would you like to proceed?", ["Yes", "No"], { plan: true, custom: false }) },
+  { thread: "ask-older", title: "A plan of another version", version: "v1", plan: "## The older one", asks: asks("r13", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v2", custom: false }) },
   { thread: "ask-changes", title: "A question that changes", asks: which, then: { ms: 2500, asks: back } },
   { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },
   { thread: "ask-refused", title: "An answer that is refused", asks: which, told: { error: "The question changed or closed. Nothing was sent.", code: "changed" } },

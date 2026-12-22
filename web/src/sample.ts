@@ -297,6 +297,11 @@ class Host {
       this.rows = this.rows.map((r) => (r.thread === thread && r.state === "unread" ? { ...r, state: "idle" } : r));
       this.after(50, () => this.home());
     }
+    if (method === "plan") {
+      const card = CARDS.find((c) => c.thread === thread);
+      if (!card?.plan || !card.version) return { error: "This thread has no plan." };
+      return { result: { version: card.version, agent: "claude", started: false, title: "", markdown: card.plan, steps: [] } } as Told<M>;
+    }
     if (method === "answer" && this.kind === "cards" && thread !== undefined) return (await this.answered(thread, params)) as Told<M>;
     if (method === "home") this.open = undefined;
     if (method === "open" && thread !== undefined) {

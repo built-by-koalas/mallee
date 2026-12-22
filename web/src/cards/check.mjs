@@ -8,11 +8,11 @@ const AT = process.env.AT ?? "http://127.0.0.1:5173";
 const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
 const STILL = 800;
 
-async function open(thread, more = {}) {
+async function open(thread, more = {}, and = "") {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
   page.setDefaultTimeout(6000);
   page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
-  await page.goto(`${AT}/?sample=cards`);
+  await page.goto(`${AT}/?sample=cards${and}`);
   await page.locator(".side a", { hasText: thread }).first().click();
   await page.locator(".q").waitFor();
   return page;
@@ -211,6 +211,20 @@ const rules = {
 };
 
 Object.assign(rules, {
+  async "turned on, a plan is approved only beside its own version"() {
+    let p = await open("A plan to agree to", {}, "&plans");
+    await p.locator(".q-plan", { hasText: "Round the total" }).waitFor();
+    await p.waitForTimeout(STILL);
+    await option(p, "Yes, and ask").click();
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r11", n: [2] }]);
+    for (const name of ["A plan of another version", "A plan that isn’t there"]) {
+      p = await open(name, {}, "&plans");
+      await p.locator(".q-why", { hasText: "own window" }).waitFor();
+      assert.equal(await p.locator(".q-plan, .q-option input:enabled, .q-send").count(), 0);
+    }
+  },
   async "on a phone all that can be pressed is 44 high"() {
     const narrow = { viewport: { width: 390, height: 844 } };
     for (const name of ["A long command", "Still being drawn", "Export the orders"]) {
