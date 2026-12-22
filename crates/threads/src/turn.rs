@@ -127,8 +127,6 @@ pub struct Usage {
     pub window: u64,
 }
 
-fn is_zero(n: &u64) -> bool { *n == 0 }
-
 /// Seconds since 1970 of an RFC 3339 time, as mallee writes them
 /// ("2026-11-30T10:00:04.123Z" or with an offset); None when it is not one.
 pub fn seconds(at: &str) -> Option<i64> {
