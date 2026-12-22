@@ -11,7 +11,7 @@ const at: OpenState = {
 };
 const asks = (more: Partial<Question> = {}): Question => ({
   request: "r1", kind: "question", text: "Which bed?", options: ["Long", "Round", "Type something."], notes: [], selected: 1, multi: false, ticked: [],
-  tabs: [], tab: 0, custom: true, write_in: 3, asked_by: { name: "", agent: "claude" }, machine: "here", cwd: "~/shop", ...more,
+  tabs: [], tab: 0, custom: true, write_in: 3, no_plan: true, asked_by: { name: "", agent: "claude" }, machine: "here", cwd: "~/shop", ...more,
 });
 const leave = (more: Partial<Question> = {}): Question =>
   asks({ kind: "permission", text: "Bash command", options: ["Yes", "Always", "No"], custom: false, command: "npm test", whole: true, once: 1, deny: 3, ...more });
@@ -123,6 +123,16 @@ test("after an answer that may have arrived the choice is gone, and the words st
   assert.deepEqual(settles(flies(pick(fresh(q), q, 2), "k"), "k", closed, "")?.picks, [2], "surely nothing was sent");
   const sent = settles(flies(pick(fresh(q), q, 1), "k"), "k", { result: true }, "Long");
   assert.deepEqual(sent && [stands(sent).picks, stands(sent).round], [[], 1]);
+});
+
+test("a pick stays but isn't sent while nobody knows whether it is no plan, and an answer stays given", () => {
+  const q = asks();
+  const picked = pick(fresh(q), q, 1);
+  const unsure = { ...q, no_plan: false };
+  assert.equal(reply(unsure, meets(picked, at, unsure), true), undefined);
+  assert.deepEqual(reply(q, meets(meets(picked, at, unsure), at, q), true), { n: [1] });
+  const sent = settles(flies(picked, "k"), "k", { result: true }, "Long");
+  assert.equal(sent && meets(sent, at, unsure).sent, "Long");
 });
 
 test("the question goes back whole and as it came, and nothing goes without a connection", () => {

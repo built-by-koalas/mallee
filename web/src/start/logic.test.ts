@@ -105,7 +105,7 @@ test("folder helpers use opaque IDs and keep path readable only", () => {
   assert.equal(canUseFolder(s, true), false);
 });
 
-test("A5: blink while adding never leaves dialog locked, and maybe is plain", () => {
+test("A5/b-review: blink or stream drop while adding is uncertain, never claims nothing changed", () => {
   let s = reduceFolder(INITIAL_FOLDER_STATE, { type: "load_ok", path: "Home", folders: [SHOP] });
   s = reduceFolder(s, { type: "pick", folder: SHOP });
   s = reduceFolder(s, { type: "add_start" });
@@ -113,11 +113,36 @@ test("A5: blink while adding never leaves dialog locked, and maybe is plain", ()
   assert.equal(canUseFolder(s, false), false);
   assert.equal(folderUseLabel(s), "Adding…");
 
-  s = reduceFolder(s, { type: "add_err", error: "lost", code: "maybe" });
-  assert.equal(s.adding, false);
-  assert.equal(s.addUncertain, true);
-  assert.match(s.addError ?? "", /may or may not have been added/);
-  assert.equal(folderUseLabel(s), "Check again");
+  for (const code of ["maybe", "stream"] as const) {
+    const after = reduceFolder(s, { type: "add_err", error: "lost", code });
+    assert.equal(after.adding, false);
+    assert.equal(after.addUncertain, true);
+    assert.match(after.addError ?? "", /may or may not have been added/);
+    assert.doesNotMatch(after.addError ?? "", /Nothing was changed/);
+    assert.equal(folderUseLabel(after), "Check again");
+    assert.equal(canUseFolder(after, true), true);
+  }
+});
+
+test("b-review/A10: button names the project only when known, and compares lastNameOf(path) while keeping full id", () => {
+  const src: Folder = { id: "f-src", name: "src", git: false, project: false };
+  let s = reduceFolder(INITIAL_FOLDER_STATE, { type: "load_ok", folderId: "f-shop", path: "Home / shop", folders: [src, SHOP] });
+  assert.equal(folderUseLabel(s), "Use this folder");
+
+  s = reduceFolder(s, { type: "pick", folder: SHOP });
+  assert.equal(folderUseLabel(s), "Use “shop”");
+  // Same folder returned as a full path matches lastNameOf("/home/me/src/shop") === "shop".
+  assert.equal(lastNameOf("/home/me/src/shop"), SHOP.name);
+
+  s = reduceFolder(s, { type: "pick", folder: src });
+  assert.equal(folderUseLabel(s), "Use this folder");
+
+  // Enclosing repo returned as full path shows the readable name, keeps full id for onAdded.
+  const addedId = "/home/me/src/shop";
+  s = reduceFolder(s, { type: "add_other", picked: "src", id: addedId, name: lastNameOf(addedId) });
+  assert.equal(folderUseLabel(s), "Open “shop”");
+  assert.equal(s.addedProject?.id, addedId);
+  assert.equal(s.addedProject?.name, "shop");
   assert.equal(canUseFolder(s, true), true);
 });
 

@@ -105,14 +105,16 @@ export function footerLabel(path: string, selected: Folder | undefined): string 
   return path;
 }
 
+/** Losing the connection mid-add is uncertain, just like `maybe`: never claim nothing changed. */
 export function addErrorText(error: string, code?: Code): string {
-  if (code === "maybe") {
+  if (code === "maybe" || code === "stream") {
     return "This folder may or may not have been added. Check your projects before you try again.";
   }
-  if (code === "stream") {
-    return "Connection lost while adding this folder. Nothing was changed.";
-  }
   return error;
+}
+
+export function isUncertainAdd(code?: Code): boolean {
+  return code === "maybe" || code === "stream";
 }
 
 export interface FolderState {
@@ -133,6 +135,8 @@ export interface FolderState {
   addError?: string;
   addUncertain: boolean;
   adding: boolean;
+  /** Set when mallee added an enclosing project different from the folder picked (e.g. `src` -> `/home/me/src/shop`). */
+  addedProject?: { picked: string; id: string; name: string };
   /** Increments on each successful load so focus can move cleanly. */
   loads: number;
 }
@@ -155,6 +159,7 @@ export type FolderEvent =
   | { type: "pick"; folder: Folder }
   | { type: "add_start" }
   | { type: "add_err"; error: string; code?: Code }
+  | { type: "add_other"; picked: string; id: string; name: string }
   | { type: "add_reset" };
 
 export function reduceFolder(state: FolderState, event: FolderEvent): FolderState {
@@ -162,7 +167,7 @@ export function reduceFolder(state: FolderState, event: FolderEvent): FolderStat
     case "reset":
       return INITIAL_FOLDER_STATE;
     case "load_start": {
-      const { listError: _, addError: __, selected: ___, requestedId: ____, ...rest } = state;
+      const { listError: _, addError: __, selected: ___, requestedId: ____, addedProject: _____, ...rest } = state;
       return {
         ...rest,
         ...(event.folderId !== undefined && { requestedId: event.folderId }),
@@ -171,7 +176,7 @@ export function reduceFolder(state: FolderState, event: FolderEvent): FolderStat
       };
     }
     case "load_ok": {
-      const { listError: _, addError: __, selected: ___, currentId: ____, parentId: _____, ...rest } = state;
+      const { listError: _, addError: __, selected: ___, currentId: ____, parentId: _____, addedProject: ______, ...rest } = state;
       return {
         ...rest,
         loaded: true,
@@ -195,7 +200,7 @@ export function reduceFolder(state: FolderState, event: FolderEvent): FolderStat
     case "pick": {
       const changed = event.folder.id !== state.selected?.id;
       if (!changed) return state;
-      const { addError: _, ...rest } = state;
+      const { addError: _, addedProject: __, ...rest } = state;
       return {
         ...rest,
         selected: event.folder,
@@ -203,7 +208,7 @@ export function reduceFolder(state: FolderState, event: FolderEvent): FolderStat
       };
     }
     case "add_start": {
-      const { addError: _, ...rest } = state;
+      const { addError: _, addedProject: __, ...rest } = state;
       return { ...rest, adding: true, addUncertain: false };
     }
     case "add_err":
@@ -211,7 +216,13 @@ export function reduceFolder(state: FolderState, event: FolderEvent): FolderStat
         ...state,
         adding: false,
         addError: addErrorText(event.error, event.code),
-        addUncertain: event.code === "maybe",
+        addUncertain: isUncertainAdd(event.code),
+      };
+    case "add_other":
+      return {
+        ...state,
+        adding: false,
+        addedProject: { picked: event.picked, id: event.id, name: event.name },
       };
     case "add_reset":
       return { ...state, adding: false };
@@ -227,17 +238,20 @@ export function targetFolderName(state: FolderState): string {
 }
 
 export function canUseFolder(state: FolderState, up: boolean): boolean {
+  if (state.addedProject !== undefined) return true;
   if (!up || state.loading || state.adding) return false;
   if (state.listError !== undefined) return false;
   if (state.selected?.closed !== undefined) return false;
   return targetFolderId(state) !== undefined;
 }
 
+/** Name the project only when we know it (a git repo root, or after `add` returned it). */
 export function folderUseLabel(state: FolderState): string {
+  if (state.addedProject !== undefined) return `Open “${state.addedProject.name}”`;
   if (state.adding) return "Adding…";
   if (state.addError !== undefined && state.selected?.closed === undefined) {
     return state.addUncertain ? "Check again" : "Try again";
   }
-  const name = targetFolderName(state);
-  return name ? `Use “${name}”` : "Use this folder";
+  if (state.selected?.git === true) return `Use “${state.selected.name}”`;
+  return "Use this folder";
 }

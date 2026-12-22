@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { Link } from "../link.ts";
 import { Logo } from "../Marks.tsx";
-import { drawable, offer, signs, Steady } from "../question.ts";
+import { drawable, mayBePlan, offer, signs, Steady } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
 import { flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, write, type Draft, type Note } from "./answer.ts";
 import { planFor } from "./plan.ts";
@@ -295,9 +295,10 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
             )}
           </fieldset>
         </div>
-        {none ? <Elsewhere agent={who(q)} why={q.request === undefined ? "drawn" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
+        {none ? <Elsewhere agent={who(q)} why={q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
           <>
             {folded ? <p class="q-why">Read all of the command first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
+              : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, answer this in its own terminal.</p>
               : q.kind === "permission" && q.whole !== true && <p class="q-why">mallee can’t show all that this would run, so here you can only say no. To allow it, answer in mallee in the terminal.</p>}
             <div class="q-send">
               <button
@@ -338,11 +339,11 @@ function Noted({ note, agent, text }: { note: Note; agent: string; text: string 
   return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" || note.of === "answered" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={says} /></span></p>;
 }
 
-function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "plan" | "reading" | undefined }) {
+function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "unsure" | "plan" | "reading" | undefined }) {
   if (why === "reading") return <p class="q-why">Reading the plan…</p>;
   return (
     <div class="q-why">
-      <p>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own window.</p>
+      <p>{why === "unsure" ? <>This may approve a plan, so it can’t be answered here yet. That can change within a few seconds. If it stays so, answer this in its own terminal.</> : <>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own window.</>}</p>
       <details>
         <summary>How to get there</summary>
         <p>Open a terminal and run <code>mallee</code>. Choose this thread in its list, then “Answer in Terminal”.</p>

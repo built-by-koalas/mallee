@@ -23,6 +23,11 @@ pub fn looked(on: bool) {
     CHANGED.notify_all();
 }
 
+/// Something new is there to be listed, though nobody looked away: as if someone looked again.
+pub(crate) fn look_again() {
+    NOW.lock().unwrap_or_else(|e| e.into_inner()).2 += 1;
+}
+
 pub fn on() -> bool {
     now().0
 }

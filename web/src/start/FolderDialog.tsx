@@ -8,8 +8,10 @@ import {
   folderUseLabel,
   footerLabel,
   INITIAL_FOLDER_STATE,
+  lastNameOf,
   reduceFolder,
   targetFolderId,
+  targetFolderName,
 } from "./logic.ts";
 
 export interface FolderDialogProps {
@@ -25,6 +27,7 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
   const dlgRef = useRef<HTMLDialogElement>(null);
   const firstRowRef = useRef<HTMLButtonElement>(null);
   const backBtnRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | undefined>(undefined);
   const listSeqRef = useRef(0);
   const addSeqRef = useRef(0);
   const openRef = useRef(open);
@@ -57,6 +60,8 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
   useEffect(() => {
     const dlg = dlgRef.current;
     if (!open || !dlg) return;
+    const active = document.activeElement;
+    openerRef.current = active instanceof HTMLElement && active !== document.body ? active : undefined;
     if (!dlg.open) dlg.showModal();
     loadedRef.current = false;
     dispatch({ type: "reset" });
@@ -66,6 +71,9 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       loadedRef.current = false;
       dispatch({ type: "reset" });
       if (dlg.open) dlg.close();
+      const opener = openerRef.current;
+      openerRef.current = undefined;
+      if (opener?.isConnected) opener.focus();
     };
   }, [open]);
 
@@ -76,9 +84,9 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
     void loadFolder(undefined);
   }, [open, up, state.loading, state.listError]);
 
-  // Move focus to the first row after navigating into a subfolder, or Back if the folder is empty (C1).
+  // Move focus to the first row when Home loads and after navigating into a subfolder, or Back if empty (C1).
   useEffect(() => {
-    if (!open || state.loads <= 1 || state.loading || state.selected !== undefined) return;
+    if (!open || state.loads < 1 || state.loading || state.selected !== undefined) return;
     (firstRowRef.current ?? backBtnRef.current ?? dlgRef.current)?.focus();
   }, [open, state.loads, state.loading, state.selected]);
 
@@ -108,7 +116,12 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
   };
 
   const handleUse = async (): Promise<void> => {
+    if (state.addedProject !== undefined) {
+      onAdded(state.addedProject.id);
+      return;
+    }
     if (!usable || targetId === undefined) return;
+    const pickedName = targetFolderName(state);
     const seq = ++addSeqRef.current;
     dispatch({ type: "add_start" });
     const told = await ask("add", { folder: targetId });
@@ -121,8 +134,15 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       });
       return;
     }
+    // `add` returns the project's full path/id (A10): compare its readable name, pass the whole id to onAdded.
+    const addedId = told.result.project;
+    const addedName = lastNameOf(addedId);
+    if (addedName !== pickedName && pickedName !== "") {
+      dispatch({ type: "add_other", picked: pickedName, id: addedId, name: addedName });
+      return;
+    }
     dispatch({ type: "add_reset" });
-    onAdded(told.result.project);
+    onAdded(addedId);
   };
 
   return (
@@ -226,9 +246,19 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
           {shownError}
         </p>
       )}
+      {state.addedProject !== undefined && shownError === undefined && (
+        <p class="ws-note" role="status">
+          “{state.addedProject.picked}” is inside the project <strong>{state.addedProject.name}</strong>, so mallee added <strong>{state.addedProject.name}</strong>.
+        </p>
+      )}
       {state.adding && shownError === undefined && (
         <p class="ws-note" role="status">
           Adding this folder. Closing this window won’t stop it.
+        </p>
+      )}
+      {!state.adding && state.addedProject === undefined && state.selected !== undefined && !state.selected.git && shownError === undefined && (
+        <p class="ws-note">
+          If this folder is inside a project, mallee adds that project.
         </p>
       )}
 

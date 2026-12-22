@@ -15,6 +15,7 @@ export function understood(q: Question): boolean {
     && typeof q.multi === "boolean" && typeof q.custom === "boolean"
     && Array.isArray(q.ticked) && q.ticked.every((t) => typeof t === "boolean") && (!q.multi || q.ticked.length === n)
     && Array.isArray(q.tabs) && (q.command === undefined || isText(q.command)) && (q.whole === undefined || typeof q.whole === "boolean")
+    && (q.no_plan === undefined || typeof q.no_plan === "boolean")
     && place(q.once) && place(q.deny) && (q.write_in === undefined || Number.isInteger(q.write_in));
 }
 
@@ -35,17 +36,22 @@ export interface Offer {
   words: boolean;
 }
 
+/** It may approve a plan, and nothing says so: the server takes only its no. The same rule as `may_be_a_plan` in src/web.rs,
+ *  but for what is known to be a plan (`plan`), which the card shows or refuses by itself. */
+export const mayBePlan = (q: Question): boolean => q.plan !== true && (q.no_plan === false || (q.kind === "question" && q.no_plan !== true));
+
 /** What can be answered from here. Nothing at all: "Answer in its terminal". */
 export function offer(q: Question): Offer {
   if (!isText(q.request) || !understood(q)) return { choices: [], words: false };
-  if (q.kind === "permission" && q.whole !== true) return { choices: q.deny === undefined ? [] : [q.deny], words: false };
+  if (mayBePlan(q) || (q.kind === "permission" && q.whole !== true)) return { choices: q.deny === undefined ? [] : [q.deny], words: false };
   return { choices: q.options.map((_, i) => i + 1).filter((n) => !(q.custom && n === q.write_in)), words: q.custom };
 }
 
 /** Two are the same question of a thread while this is: a change of it clears the choice. The agent's cursor and ticks may
- *  move, and its conversation can get its name while it asks: it is the same process that asks the same. */
+ *  move, and its conversation can get its name while it asks: it is the same process that asks the same.
+ *  `no_plan` comes a moment after the question, and goes as its answer is written down: `offer` looks at the newest. */
 export function identity(state: Pick<OpenState, "target">, q: Question): string {
-  const { selected: _, ticked: __, ...rest } = q;
+  const { selected: _, ticked: __, no_plan: ___, ...rest } = q;
   const { pane, pid, agent, machine } = state.target ?? {};
   return JSON.stringify([pane, pid, agent, machine, Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : 1))]);
 }

@@ -1025,6 +1025,9 @@ impl ThreadView {
                         if holds || stops {
                             c.hold = Hold::Turn;
                         }
+                        if answering && c.revision == revision {
+                            c.stage.came_back();
+                        }
                         this.put_back(sent.as_deref(), commented, approving, why, cx);
                     }
                 }

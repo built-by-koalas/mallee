@@ -1204,6 +1204,48 @@ fn an_answer_refused_for_a_question_that_changed_leaves_no_yes_to_enter() {
 }
 
 #[test]
+fn an_answer_that_came_back_is_not_sent_again_by_enter_alone() {
+    alone("an_answer_that_came_back_is_not_sent_again_by_enter_alone", || {
+        let late = || Err("claude still asks this, or asks it again. Look before you answer.".to_string());
+        // by its number, by an arrow, by a click, and by enter alone on the agent's own mark
+        for way in 0..4 {
+            let (mut app, tx) = app();
+            app.session.state.asks = Some(runs("npm test"));
+            app.question.given = true;
+            let chosen = |app: &mut App| {
+                screen(app);
+                match way { 0 => types(app, "1"), 1 => { app.key(KeyCode::Down.into()); types(app, "\n"); } 2 => click(app, Hit::Answer(1)), _ => types(app, "\n") }
+            };
+            chosen(&mut app);
+            assert!(app.question.sending);
+            hear(&mut app, &tx, Msg::Answered(0, Box::new(runs("npm test")), late()));
+            // enter held, or pressed again, and its Send
+            for _ in 0..3 {
+                screen(&mut app);
+                types(&mut app, "\n");
+                assert!(!app.question.sending && app.question.error.as_deref() == Some(super::LOOK_AGAIN), "{way}: {:?}", app.question.error);
+                app.submit_question();
+                assert!(!app.question.sending);
+            }
+            if way == 3 { types(&mut app, "1"); } else { chosen(&mut app); }
+            assert!(app.question.sending, "{way}: chosen again, it goes: {:?}", app.question.error);
+        }
+        // words of your own stay in their field, and go again once they are touched
+        let (mut app, tx) = app();
+        drawn(&mut app, suites("Which suite?"));
+        types(&mut app, "only the beds\n");
+        assert!(app.question.sending);
+        hear(&mut app, &tx, Msg::Answered(0, Box::new(suites("Which suite?")), late()));
+        types(&mut app, "\n\n");
+        assert!(!app.question.sending && field(&app) == Some("only the beds"));
+        types(&mut app, "1 more");
+        assert_eq!((field(&app), app.question.pick), (Some("only the beds1 more"), None));
+        types(&mut app, "\n");
+        assert!(app.question.sending);
+    });
+}
+
+#[test]
 fn words_typed_at_an_approval_never_answer_it() {
     alone("words_typed_at_an_approval_never_answer_it", || {
         for given in [false, true] {

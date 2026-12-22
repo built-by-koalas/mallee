@@ -90,6 +90,17 @@ pub(crate) fn line_input(pane: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// How much was typed into a pane that its program hasn't read yet. None where that can't be seen from here.
+pub(crate) fn unread(pane: &str) -> Option<u64> {
+    use rustix::fs::{Mode, OFlags, open};
+    if crate::mux::under() != mallee_mux::Mux::Tmux || !mallee_mux::at::At::now().is_here() { return None; }
+    // (another machine's agent runs under an ssh here, which reads every key at once)
+    if !crate::mux::tagged(pane, "machine").is_empty() { return None; }
+    let tty = run(&["display", "-p", "-t", pane, "#{pane_tty}"]).ok()?;
+    let fd = open(tty.trim_end(), OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    rustix::io::ioctl_fionread(&fd).ok()
+}
+
 /// A draft can survive detaching the terminal. Dim suggestions need the styled capture.
 pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result<(), String> {
     if matches!(agent, "claude" | "codex") {

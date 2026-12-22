@@ -133,6 +133,9 @@ export interface Question {
   /** which plan that is: a choice may be offered only beside the text `plan` gives with this same `version`. Missing: not
    *  known, and it can only be answered in its own terminal */
   plan_version?: string;
+  /** known by the agent's tool to approve no plan. While plans are off, a question without it gets no answer here, and of
+   *  what has it false only `deny` goes: the server refuses the rest as `unsupported`, for its own terminal */
+  no_plan?: boolean;
 }
 
 export interface ChangedFile { path: string; added?: number; removed?: number }
@@ -307,6 +310,7 @@ export interface Calls {
    *  were left out */
   folders: { params: { folder?: FolderId }; result: { path: string; up?: FolderId; folders: Folder[]; more?: number } };
   /** 5. Makes a project of it: it comes in `places` from then on */
+  /** `project` is its id, as in `places`: a whole path, not a name to show */
   add: { params: { folder: FolderId }; result: { project: string } };
   /** After each hello, and as it changes. A window that hasn't said it counts as visible */
   visible: { params: { visible: boolean }; result: true };

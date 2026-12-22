@@ -3,7 +3,7 @@ import { Field } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
 import { Koala } from "./Marks.tsx";
 import type { Link } from "./link.ts";
-import { places, type Where } from "./places.ts";
+import { places, repeats, type Where } from "./places.ts";
 import { Top } from "./Top.tsx";
 import type { Places, Row } from "./wire.ts";
 
@@ -27,8 +27,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const starting = begin.at === "starting";
   // A start nobody knows of is pressed again as it was, but only here: in another project it is another one.
   const undecided = desk.undecided && whereOf(desk.undecided);
-  const begun = typeof told === "object" && undecided ? places(told, host, undefined, [], undecided).project : undefined;
-  const again = begun !== undefined && begun.id === undecided?.project && (props.project ?? begun.name) === begun.name;
+  const again = typeof told === "object" && undecided !== undefined && repeats(told, host, props.project, undecided.project);
   const at = typeof told === "object" ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }) : undefined;
   const ready = up && !starting && box.text.trim() !== "" && at?.project !== undefined && at.agent !== undefined;
   const start = (): void => {
@@ -52,7 +51,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
 
   return (
     <>
-      <Top title="New thread" who={name} back={{ at: "list", ...(props.project !== undefined && { project: props.project }) }} />
+      <Top title="New thread" who={name} back={{ at: "list", ...(name !== undefined && { project: name }) }} />
       <div class="scroll">
         <div class="column first">
           <Koala thinks={starting} />

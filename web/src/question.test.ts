@@ -9,6 +9,24 @@ const asks = (more: Partial<Question> = {}): Question => ({
 });
 const without = (key: keyof Question): Question => { const q = asks(); delete q[key]; return q; };
 
+test("what may approve a plan gets no yes, as the server has it", () => {
+  const none = { choices: [], words: false };
+  const question = { ...without("deny"), kind: "question" as const, custom: true };
+  assert.deepEqual(offer(question), none, "an older mallee doesn't say it");
+  assert.deepEqual(offer({ ...question, no_plan: false }), none);
+  assert.deepEqual(offer({ ...question, no_plan: true }), { choices: [1, 2, 3], words: true });
+  assert.deepEqual(offer(asks({ no_plan: false })), { choices: [3], words: false });
+  assert.deepEqual(offer(asks({ no_plan: true })), { choices: [1, 2, 3], words: false });
+  assert.deepEqual(offer({ ...question, no_plan: "yes" } as unknown as Question), none);
+});
+
+test("it is the same question before and after it is known to be no plan", () => {
+  const is = (q: Question): string => identity({}, q);
+  assert.equal(is(asks({ no_plan: false })), is(asks({ no_plan: true })));
+  assert.equal(is(asks()), is(asks({ no_plan: true })));
+  assert.notEqual(is(asks({ plan: true })), is(asks()));
+});
+
 test("a yes is offered only where all of what it allows is known", () => {
   assert.deepEqual(offer(asks()), { choices: [1, 2, 3], words: false });
   assert.deepEqual(offer(asks({ whole: false })), { choices: [3], words: false });
@@ -19,7 +37,7 @@ test("a yes is offered only where all of what it allows is known", () => {
 });
 
 test("the option that stands for words of one's own is not a choice", () => {
-  assert.deepEqual(offer(asks({ kind: "question", custom: true, write_in: 3 })), { choices: [1, 2], words: true });
+  assert.deepEqual(offer(asks({ kind: "question", no_plan: true, custom: true, write_in: 3 })), { choices: [1, 2], words: true });
 });
 
 test("a question that isn't fully understood offers nothing", () => {
