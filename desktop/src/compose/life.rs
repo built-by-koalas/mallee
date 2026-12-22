@@ -874,6 +874,20 @@ fn a_sub_whose_connection_drops_goes_on_with_the_next_message() {
     assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
     l.keys("one more", "enter");
     l.until("the words", |l| l.told_on_box().len() == 3);
+    l.until("rest", |l| l.compose(|c| !c.sending));
+    // Once more, and known to run again before the sidebar is read.
+    l.dies(&pane);
+    l.until("its end", |l| l.compose(|c| c.state == State::Failed));
+    l.keys("and again", "enter");
+    l.until("the words", |l| l.told_on_box().len() == 4);
+    l.until("rest", |l| l.compose(|c| !c.sending && c.state != State::Failed));
+    // Started again from elsewhere: the page stays this one's.
+    l.dies(&pane);
+    l.until("its end", |l| l.compose(|c| c.state == State::Failed));
+    let ended = l.compose(|c| c.pane.clone()).unwrap();
+    mallee::sub::again(&ended, "from the terminal").unwrap();
+    l.read();
+    assert!(!l.compose(|c| c.replaced), "{}", l.says());
 }
 
 // 40. Only "Jobs unavailable" changed while box was silent.
