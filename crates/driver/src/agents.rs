@@ -342,7 +342,10 @@ mod tests {
         assert_eq!(mode_flags("codex", "auto").unwrap(), ["--approve-for-me"]);
         assert!(mode_flags("codex", "").unwrap().is_empty());
         assert!(mode_flags("pi", "auto").is_err());
-        assert!(mode_flags("codex", "plan").is_err());
+        assert_eq!(mode_flags("agy", "plan").unwrap(), ["--mode", "plan"]);
+        assert_eq!(mode_flags("grok", "plan").unwrap(), ["--permission-mode", "plan"]);
+        for agent in ["codex", "opencode", "pi"] { assert!(mode_flags(agent, "plan").unwrap().is_empty()); }
+        assert!(mode_flags("agy", "auto").is_err());
         assert_eq!(argv("codex", "gpt-6-luna", "low", &[]), ["codex", "--no-daemon", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=low"]);
         assert_eq!(argv("pi", "", "high", &[]), ["pi", "--thinking", "high"]);
         assert_eq!(argv("grok", "grok-5", "high", &[]), ["grok", "--model", "grok-5", "--reasoning-effort", "high"]);
