@@ -6240,6 +6240,11 @@ fn run() -> Result<(), String> {
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
+    // it ended among keys just taken: what they wrote is kept too
+    if result.is_err() && app.overlay == Overlay::None && !app.input.text.is_empty() && !app.input.text.trim_start().starts_with('/') {
+        let scope = app.draft_path();
+        let _ = drafts::checkpoint(&mut app.draft, &scope, &app.input);
+    }
     app.save_place();
     // its terminal went and no hang-up was heard: nothing can be put back or said there, where print! would abort
     let mut out = std::io::stdout();
