@@ -37,8 +37,9 @@ const HEADERS: &str = "Content-Security-Policy: default-src 'none'; script-src '
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'\r\n\
 X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
-/// A browser keeps six connections to one address, and each window's stream holds one.
-const WINDOWS: usize = 4;
+/// A browser keeps six connections to one address, and each window's stream holds one. The rest are for a No or a Stop
+/// while a start or some words are still on their way.
+const WINDOWS: usize = 3;
 const BODY: usize = 1 << 20;
 /// A line at least this often, by which the page knows that it is still connected.
 const STILL: Duration = Duration::from_secs(5);
@@ -70,6 +71,8 @@ struct Stream {
     host: OnceLock<String>,
     /// the one it has open
     thread: Mutex<Option<String>>,
+    /// what that asks, as the window was told it last
+    asks: Mutex<Value>,
 }
 
 struct Asked {
@@ -80,7 +83,18 @@ struct Asked {
 
 /// A line of the child's: an answer, or an event.
 #[derive(Deserialize)]
-struct Line { id: Option<u64>, event: Option<String>, thread: Option<String> }
+struct Line {
+    id: Option<u64>,
+    event: Option<String>,
+    thread: Option<String>,
+    was: Option<String>,
+    asks: Option<Value>,
+    threads: Option<Vec<Named>>,
+}
+
+/// A thread, and the id it had before its agent named the conversation.
+#[derive(Deserialize)]
+struct Named { thread: String, was: Option<String> }
 
 #[derive(Deserialize)]
 struct Ask {
@@ -97,7 +111,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a != "--no-open") { return Err("mallee web [--no-open]".into()); }
     crate::mux::missing()?;
     let (listener, port) = http::listen(7447..7467)?;
-    let server = Server { key: http::key()?, host: format!("127.0.0.1:{port}"), streams: Mutex::default(), words: Words(crate::config_file("browser-words")), done: Mutex::default() };
+    let server = Server { key: http::key()?, host: format!("127.0.0.1:{port}"), streams: Mutex::default(), words: Words { dir: crate::config_file("browser-words"), run: http::key()? }, done: Mutex::default() };
     // behind the #, so that it is in no request
     let url = format!("http://{}/#k={}", server.host, server.key);
     println!("Mallee: {url}\n(If the browser shows nothing, open this address. ⌃C to stop; your agents go on)");
@@ -119,8 +133,32 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         "interrupt" => json!({"thread": p["thread"], "target": target()}),
         "start" => json!({"machine": p["machine"], "project": p["project"], "worktree": p["worktree"], "branch": p["branch"],
             "agent": p["agent"], "model": p["model"], "effort": p["effort"], "text": p["text"]}),
+        // each field of the question, missing ones too: one the child would pass over because it isn't there is a difference
+        "answer" => {
+            let question: serde_json::Map<_, _> = QUESTION.iter().map(|&k| (k.to_owned(), p["question"][k].clone())).collect();
+            let mut answer = json!({"thread": p["thread"], "target": target(), "question": question});
+            for k in ["n", "text", "ticked"] { if let Some(v) = p.get(k) { answer[k] = v.clone(); } }
+            answer
+        }
         _ => return None,
     })
+}
+
+/// All of a question but the agent's own cursor and ticks, which move while it is the same.
+const QUESTION: [&str; 19] = ["request", "prompt", "kind", "text", "options", "notes", "multi", "tabs", "tab", "custom", "write_in",
+    "asked_by", "machine", "cwd", "command", "whole", "once", "deny", "plan"];
+
+/// Whether this answers what the window was shown last, and may from there. The child then holds it to what is asked now.
+fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
+    let asked = &p["question"];
+    if !shown.is_object() || QUESTION.iter().any(|&k| asked[k] != shown[k]) { return Err(refused("The question changed or closed. Nothing was sent.", "changed")); }
+    if !shown["request"].is_string() { return Err(refused("This can only be answered in its own terminal. Nothing was sent.", "unsupported")); }
+    // what it lets run isn't known whole: a no is all it can be given
+    let no = shown["deny"].is_u64() && p["n"] == json!([shown["deny"]]) && p.get("text").is_none();
+    if shown["kind"] != "question" && shown["whole"] != true && !no {
+        return Err(refused("The whole request is shown only in its own terminal. Answer it there. Nothing was sent.", "unsupported"));
+    }
+    Ok(())
 }
 
 fn refused(error: &str, code: &str) -> Value { json!({"error": error, "code": code}) }
@@ -165,7 +203,7 @@ impl Server {
     }
 
     fn ask(&self, ask: &Ask) -> Value {
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -216,7 +254,7 @@ impl Server {
             "say" if let Some(queued) = p.get("queued") => {
                 let id = queued.as_str().unwrap_or("");
                 if params["target"].is_null() || p["steer"] == true { return refused("A message that waits goes only to an agent that runs and rests. Nothing was sent.", "gone"); }
-                params["text"] = match self.words.take(thread, id) {
+                params["text"] = match self.words.take(thread, id, &params["target"]) {
                     Ok(text) => json!(text),
                     Err(e) => return refused(&e, "changed"),
                 };
@@ -231,6 +269,10 @@ impl Server {
                 let told = stream.ask(method, params, None, true);
                 if let Some(text) = sent && told.get("result").is_some() { let _ = self.words.sent(thread, &text); }
                 told
+            }
+            "answer" => {
+                if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
+                stream.ask(method, params, None, true)
             }
             _ => stream.ask(method, params, None, method == "interrupt"),
         }
@@ -270,7 +312,7 @@ impl Server {
                 self.gone(&name, &stream);
             });
             s.spawn(|| {
-                hear(&stream, out, &name, send);
+                hear(&stream, out, &name, &self.words, send);
                 self.gone(&name, &stream);
             });
             let mut write = |line: &str| (&socket).write_all(format!("{line}\n").as_bytes()).is_ok();
@@ -309,7 +351,7 @@ fn begin() -> Result<(Child, Arc<Stream>), String> {
     // on their way are said. In the terminal's group they could stay half typed
     let mut child = Command::new(exe).args(["connect", "--koala", "--sessions"]).process_group(0)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default() };
+    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default() };
     Ok((child, Arc::new(stream)))
 }
 
@@ -325,7 +367,7 @@ fn ended(child: &mut Child) {
 }
 
 /// All the child says, until it ends or nobody takes it.
-fn hear(stream: &Stream, out: impl Read, name: &str, send: mpsc::SyncSender<String>) {
+fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>) {
     let mut out = BufReader::new(out);
     let mut line = String::new();
     let mut first = true;
@@ -341,7 +383,13 @@ fn hear(stream: &Stream, out: impl Read, name: &str, send: mpsc::SyncSender<Stri
             continue;
         }
         let Ok(head) = serde_json::from_str::<Line>(&line) else { continue };
-        if head.event.as_deref() == Some("state") { *stream.thread.lock().unwrap() = head.thread; }
+        // (before the window hears of the new name and asks for what is kept under it)
+        for t in head.threads.iter().flatten() { if let Some(was) = &t.was { let _ = words.moved(was, &t.thread); } }
+        if head.event.as_deref() == Some("state") {
+            if let (Some(now), Some(was)) = (&head.thread, &head.was) { let _ = words.moved(was, now); }
+            *stream.thread.lock().unwrap() = head.thread;
+            *stream.asks.lock().unwrap() = head.asks.unwrap_or_default();
+        }
         let told = match (head.event.as_deref(), head.id) {
             (Some("home" | "agents" | "reset" | "turn" | "state" | "note" | "send_failed"), _) => line.trim_end().to_owned(),
             (None, Some(id)) => {
@@ -388,7 +436,7 @@ mod tests {
     use super::*;
 
     fn server(dir: &std::path::Path) -> Server {
-        Server { key: String::new(), host: String::new(), streams: Mutex::default(), words: Words(dir.join("words")), done: Mutex::default() }
+        Server { key: String::new(), host: String::new(), streams: Mutex::default(), words: Words { dir: dir.join("words"), run: "today".into() }, done: Mutex::default() }
     }
 
     #[test]
@@ -425,6 +473,42 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_to_what_was_shown_and_a_yes_only_to_all_of_it() {
+        let shown = json!({"request": "r1", "prompt": "r1", "kind": "permission", "text": "Bash command", "options": ["Yes", "No"], "notes": [], "selected": 1,
+            "multi": false, "ticked": [], "tabs": [], "tab": 0, "custom": false, "write_in": null, "asked_by": {"name": "", "agent": "claude"},
+            "machine": "here", "cwd": "~/shop", "command": "npm test", "whole": true, "once": 1, "deny": 2});
+        // as the page has it: nothing for null, and the agent's cursor may have moved
+        let mut seen = shown.clone();
+        seen.as_object_mut().unwrap().remove("write_in");
+        seen["selected"] = json!(2);
+        let code = |shown: &Value, seen: &Value, n: u64| answers(shown, &json!({"question": seen, "n": [n]})).err().map(|e| e["code"].as_str().unwrap().to_owned());
+        assert_eq!((code(&shown, &seen, 1), code(&shown, &seen, 2)), (None, None));
+        for (key, other) in [("request", json!("r2")), ("command", json!("rm -rf build")), ("command", Value::Null), ("cwd", json!("/")), ("kind", json!("question")),
+            ("whole", json!(false)), ("options", json!(["No", "Yes"])), ("deny", json!(1))] {
+            let mut seen = seen.clone();
+            seen[key] = other;
+            assert_eq!(code(&shown, &seen, 1).as_deref(), Some("changed"), "{key}");
+        }
+        assert_eq!(code(&Value::Null, &seen, 2).as_deref(), Some("changed"), "it is closed");
+
+        let part = |change: &[(&str, Value)]| { let mut q = shown.clone(); for (k, v) in change { q[*k] = v.clone(); } q };
+        let cut = part(&[("whole", json!(false))]);
+        assert_eq!((code(&cut, &cut, 1).as_deref(), code(&cut, &cut, 2)), (Some("unsupported"), None), "only a no");
+        let words = answers(&cut, &json!({"question": cut, "n": [2], "text": "yes"}));
+        assert!(words.is_err() && answers(&cut, &json!({"question": cut, "text": "yes"})).is_err());
+        let unsure = part(&[("whole", json!(false)), ("deny", Value::Null)]);
+        assert!(code(&unsure, &unsure, 2).is_some());
+        let drawn = part(&[("request", Value::Null)]);
+        assert_eq!(code(&drawn, &drawn, 2).as_deref(), Some("unsupported"));
+        let question = part(&[("kind", json!("question")), ("whole", Value::Null)]);
+        assert_eq!(code(&question, &question, 1), None);
+
+        let sent = passed("answer", &json!({"thread": "claude:c1", "question": {"request": "r1", "more": 1}, "n": [1], "prompt": true})).unwrap();
+        assert_eq!((sent["question"].as_object().unwrap().len(), &sent["n"], sent.get("text"), sent.get("prompt")), (QUESTION.len(), &json!([1]), None, None));
+        assert!(sent["question"].get("command").is_some_and(Value::is_null), "said to be missing");
+    }
+
+    #[test]
     fn a_request_is_passed_on_with_its_own_fields_alone() {
         let all = json!({"thread": "claude:c1", "text": "Hello", "steer": "yes", "prompt": true, "hand": true, "conv": "c2",
             "target": {"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": "box", "more": 1}});
@@ -432,6 +516,6 @@ mod tests {
         assert_eq!(passed("say", &all).unwrap(), json!({"thread": "claude:c1", "target": target, "text": "Hello", "steer": false}));
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
-        for method in ["answer", "fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
+        for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
     }
 }
