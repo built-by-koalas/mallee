@@ -135,8 +135,8 @@ export interface FolderState {
   addError?: string;
   addUncertain: boolean;
   adding: boolean;
-  /** Set when mallee added an enclosing project different from the folder picked (e.g. `src` -> `shop`). */
-  addedProject?: { picked: string; project: string };
+  /** Set when mallee added an enclosing project different from the folder picked (e.g. `src` -> `/home/me/src/shop`). */
+  addedProject?: { picked: string; id: string; name: string };
   /** Increments on each successful load so focus can move cleanly. */
   loads: number;
 }
@@ -159,7 +159,7 @@ export type FolderEvent =
   | { type: "pick"; folder: Folder }
   | { type: "add_start" }
   | { type: "add_err"; error: string; code?: Code }
-  | { type: "add_other"; picked: string; project: string }
+  | { type: "add_other"; picked: string; id: string; name: string }
   | { type: "add_reset" };
 
 export function reduceFolder(state: FolderState, event: FolderEvent): FolderState {
@@ -222,7 +222,7 @@ export function reduceFolder(state: FolderState, event: FolderEvent): FolderStat
       return {
         ...state,
         adding: false,
-        addedProject: { picked: event.picked, project: event.project },
+        addedProject: { picked: event.picked, id: event.id, name: event.name },
       };
     case "add_reset":
       return { ...state, adding: false };
@@ -247,7 +247,7 @@ export function canUseFolder(state: FolderState, up: boolean): boolean {
 
 /** Name the project only when we know it (a git repo root, or after `add` returned it). */
 export function folderUseLabel(state: FolderState): string {
-  if (state.addedProject !== undefined) return `Open “${state.addedProject.project}”`;
+  if (state.addedProject !== undefined) return `Open “${state.addedProject.name}”`;
   if (state.adding) return "Adding…";
   if (state.addError !== undefined && state.selected?.closed === undefined) {
     return state.addUncertain ? "Check again" : "Try again";

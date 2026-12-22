@@ -124,19 +124,25 @@ test("A5/b-review: blink or stream drop while adding is uncertain, never claims 
   }
 });
 
-test("b-review: button names the project only when known (git root or after add)", () => {
+test("b-review/A10: button names the project only when known, and compares lastNameOf(path) while keeping full id", () => {
   const src: Folder = { id: "f-src", name: "src", git: false, project: false };
   let s = reduceFolder(INITIAL_FOLDER_STATE, { type: "load_ok", folderId: "f-shop", path: "Home / shop", folders: [src, SHOP] });
   assert.equal(folderUseLabel(s), "Use this folder");
 
   s = reduceFolder(s, { type: "pick", folder: SHOP });
   assert.equal(folderUseLabel(s), "Use “shop”");
+  // Same folder returned as a full path matches lastNameOf("/home/me/src/shop") === "shop".
+  assert.equal(lastNameOf("/home/me/src/shop"), SHOP.name);
 
   s = reduceFolder(s, { type: "pick", folder: src });
   assert.equal(folderUseLabel(s), "Use this folder");
 
-  s = reduceFolder(s, { type: "add_other", picked: "src", project: "shop" });
+  // Enclosing repo returned as full path shows the readable name, keeps full id for onAdded.
+  const addedId = "/home/me/src/shop";
+  s = reduceFolder(s, { type: "add_other", picked: "src", id: addedId, name: lastNameOf(addedId) });
   assert.equal(folderUseLabel(s), "Open “shop”");
+  assert.equal(s.addedProject?.id, addedId);
+  assert.equal(s.addedProject?.name, "shop");
   assert.equal(canUseFolder(s, true), true);
 });
 

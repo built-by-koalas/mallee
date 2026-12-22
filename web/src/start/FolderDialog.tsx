@@ -8,6 +8,7 @@ import {
   folderUseLabel,
   footerLabel,
   INITIAL_FOLDER_STATE,
+  lastNameOf,
   reduceFolder,
   targetFolderId,
   targetFolderName,
@@ -116,7 +117,7 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
 
   const handleUse = async (): Promise<void> => {
     if (state.addedProject !== undefined) {
-      onAdded(state.addedProject.project);
+      onAdded(state.addedProject.id);
       return;
     }
     if (!usable || targetId === undefined) return;
@@ -133,12 +134,15 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       });
       return;
     }
-    if (told.result.project !== pickedName && pickedName !== "") {
-      dispatch({ type: "add_other", picked: pickedName, project: told.result.project });
+    // `add` returns the project's full path/id (A10): compare its readable name, pass the whole id to onAdded.
+    const addedId = told.result.project;
+    const addedName = lastNameOf(addedId);
+    if (addedName !== pickedName && pickedName !== "") {
+      dispatch({ type: "add_other", picked: pickedName, id: addedId, name: addedName });
       return;
     }
     dispatch({ type: "add_reset" });
-    onAdded(told.result.project);
+    onAdded(addedId);
   };
 
   return (
@@ -244,7 +248,7 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       )}
       {state.addedProject !== undefined && shownError === undefined && (
         <p class="ws-note" role="status">
-          “{state.addedProject.picked}” is inside the project <strong>{state.addedProject.project}</strong>, so mallee added <strong>{state.addedProject.project}</strong>.
+          “{state.addedProject.picked}” is inside the project <strong>{state.addedProject.name}</strong>, so mallee added <strong>{state.addedProject.name}</strong>.
         </p>
       )}
       {state.adding && shownError === undefined && (
