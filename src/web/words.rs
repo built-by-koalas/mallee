@@ -16,7 +16,8 @@ pub(super) struct Words {
     /// the last number of each window's stream in each thread, for as long as this runs: what hung on its way can come
     /// after its window, and what goes to two threads in any order. A page of an earlier start hasn't this one's key
     pub counts: Mutex<HashMap<(String, String), u64>>,
-    /// the messages that left the queue since this started: whether they were sent, else they were taken back, and their words
+    /// the messages that left the queue since this started: whether they were sent, else they were taken back, and their words.
+    /// Noted before that is written, for a window can close just between: the queue is asked first
     pub went: Mutex<HashMap<String, (bool, String)>>,
 }
 
@@ -161,15 +162,14 @@ impl Words {
             }
             "draft" => text().and_then(|mut text| {
                 let ids = || p["unqueue"].as_array().into_iter().flatten().filter_map(Value::as_str);
-                let mut went = vec![];
-                let told = self.change_if(thread, may, |k, now| {
+                self.change_if(thread, may, |k, now| {
                     if self.older(stream, now, p) { return changed("Something was written after this. This draft was not kept."); }
                     for id in ids() {
                         let at = k.queue.iter().position(|w| w.id == id);
                         if let Some(at) = at && (!k.queue[at].maybe || p["anyway"] == true) {
                             let back = k.queue.remove(at);
                             k.given_back(&back.id);
-                            went.push((back.id, (false, back.text)));
+                            self.went.lock().unwrap().insert(back.id, (false, back.text));
                             continue;
                         }
                         // It was sent meanwhile, or taken back already, also by this window, which never heard so. The rest of the
@@ -186,10 +186,7 @@ impl Words {
                     k.sent.retain(|s| !has(&p["done"], &s.key));
                     k.boxed(text, &p["left"], &p["over"])?;
                     Ok(if p["text"] == *k.draft { json!(true) } else { json!({"draft": k.draft}) })
-                })?;
-                // (only once it is written down)
-                self.went.lock().unwrap().extend(went);
-                Ok(told)
+                })
             }),
             // its id is the key: asked again, it is the same message
             "queue" => text().and_then(|text| self.change_if(thread, may, |k, now| {
@@ -205,12 +202,12 @@ impl Words {
                 Ok(json!({"id": key}))
             })),
             "unqueue" => self.change(thread, |k| {
-                let back = k.queue.iter().position(|w| p["id"] == *w.id).map(|at| k.queue.remove(at));
-                if let Some(back) = &back { k.given_back(&back.id); }
-                Ok(back)
-            }).map(|back| {
-                self.went.lock().unwrap().extend(back.map(|w| (w.id, (false, w.text))));
-                json!(true)
+                if let Some(at) = k.queue.iter().position(|w| p["id"] == *w.id) {
+                    let back = k.queue.remove(at);
+                    k.given_back(&back.id);
+                    self.went.lock().unwrap().insert(back.id, (false, back.text));
+                }
+                Ok(json!(true))
             }),
             _ => return None,
         })
@@ -378,8 +375,11 @@ impl Words {
     }
 
     pub fn settle(&self, thread: &str, id: &str, told: &Value) -> Result<(), Value> {
-        let sent = self.change(thread, |k| {
-            let sent = k.queue.iter().position(|w| w.id == id && told.get("result").is_some()).map(|at| k.queue.remove(at));
+        self.change(thread, |k| {
+            if let Some(at) = k.queue.iter().position(|w| w.id == id && told.get("result").is_some()) {
+                let sent = k.queue.remove(at);
+                self.went.lock().unwrap().insert(sent.id, (true, sent.text));
+            }
             if let Some(w) = k.queue.iter_mut().find(|w| w.id == id) {
                 w.held = match told["code"].as_str() {
                     Some("maybe") => Some(MAY_BE_THERE.into()),
@@ -391,10 +391,8 @@ impl Words {
                 };
                 w.maybe = !super::nothing_was_sent(told);
             }
-            Ok(sent)
-        })?;
-        self.went.lock().unwrap().extend(sent.map(|w| (w.id, (true, w.text))));
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Whether a message waits there, by the name it has now. One can, where that can't be read.
