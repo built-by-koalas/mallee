@@ -760,6 +760,8 @@ struct App {
     pub pinned: Vec<String>,
     /// what another mallee is asked for
     asking: Option<Asking>,
+    /// the terminal ⌃\ opens while the note that offers it stands: its pane, and the note
+    offered: Option<(String, String)>,
     /// the thread in hand and its tabs, as last written (in_hand.rs)
     kept_in_hand: Option<in_hand::Thread>,
     /// when opencode's window last didn't say the thread in hand
@@ -971,6 +973,7 @@ impl App {
             heads_read: false,
             pinned: mallee::kept::ids("pinned"),
             asking: None,
+            offered: None,
             kept_in_hand: None,
             unsaid: None,
             archived: mallee::kept::ids("archived"),
@@ -2020,10 +2023,33 @@ impl App {
         }
         // refused before the draft here is put away
         if !hand_to_mine && h.pane.is_empty() && let Err(e) = mux::folder(&h.cwd) { return self.session.note = e; }
+        if !hand_to_mine && (h.pane.is_empty() || !mux::alive(&h.pane)) && self.offers_terminal(&h.conv) { return; }
         // in another window here, or to be asked for
         if !hand_to_mine && !h.pane.is_empty() && mux::held_elsewhere(&h.pane) { return self.open_checkout(h.cwd.into(), Some(h.id)); }
         if !self.leave_thread() { return; }
         self.session.take_up(h, hand_to_mine);
+    }
+
+    /// Where no agent may be started on this conversation, as one that runs may have it (`mux::can_resume`): says why,
+    /// and offers that one's own terminal.
+    fn offers_terminal(&mut self, c: &Conversation) -> bool {
+        let warm = if let Some(Warm::Ready(.., pane)) = &self.session.warm { pane.clone() } else { String::new() };
+        let mut panes = mux::all_panes();
+        panes.retain(|p| p.id != warm && p.agent == c.agent && p.alive != Some(false) && p.in_directory(&c.cwd));
+        let Err(why) = mux::can_resume(c.agent, &c.id, &c.cwd, &panes) else { return false };
+        self.session.note = why;
+        // (one that says it has it is joined by its thread, not by its terminal)
+        if let Some(p) = panes.iter().find(|p| p.conversation().is_empty()) {
+            self.session.note = format!("⌃\\ opens the terminal of the {} that runs here · {}", c.agent, self.session.note);
+            self.offered = Some((p.id.clone(), self.session.note.clone()));
+        }
+        self.session.dirty = true;
+        true
+    }
+
+    /// The terminal offered, while the note on the screen says so.
+    fn takes_offer(&mut self) -> Option<String> {
+        self.offered.take().filter(|(_, note)| self.session.note.starts_with(note.as_str())).map(|(pane, _)| pane)
     }
 
     /// A draft stays with the conversation it was written for, including across subagent tabs.
@@ -2183,6 +2209,8 @@ impl App {
             }
             let (starts, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), self.session.pane());
             let msg = self.session.take(msg);
+            // words for a thread whose agent ended, and none may be started for them
+            if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
                 self.native_menu(command);
             }
@@ -3660,7 +3688,7 @@ impl App {
     }
 
     fn own_screen(&mut self) {
-        let agent = self.session.pane();
+        let agent = self.takes_offer().unwrap_or_else(|| self.session.pane());
         if agent.is_empty() {
             return self.session.note = "no agent runs yet".into();
         }
@@ -6709,6 +6737,7 @@ fn run() -> Result<(), String> {
         let roots = [app.session.root.to_string_lossy().into_owned()];
         match readers::find(args.agent.as_deref(), &roots, id) {
             Some(c) => {
+                let conv = c.clone();
                 // never an empty chat that takes the words meant for it
                 match in_hand::free(c) {
                     Ok(h) => app.session.take_up(h, false),
@@ -6719,8 +6748,14 @@ fn run() -> Result<(), String> {
                     note if !app.session.home() || app.session.starting.is_some() => app.session.note = note,
                     e => {
                         ratatui::restore();
+                        if app.offers_terminal(&conv) && let Some((pane, _)) = app.offered.take() {
+                            // (⌃C closes this)
+                            eprintln!("mallee: {e}\n\n↵ opens that {}'s terminal · ⌃C closes this", conv.agent);
+                            if std::io::stdin().read_line(&mut String::new()).is_ok_and(|n| n > 0) {
+                                tmux::agent_screen(&pane, false)?.status().map_err(|e| format!("mallee: {e}"))?;
+                            }
                         // its own tmux would close over the reason
-                        if app.host_socket.is_some() {
+                        } else if app.host_socket.is_some() {
                             eprintln!("mallee: {e}\n\n↵ closes this");
                             let _ = std::io::stdin().read_line(&mut String::new());
                         }
@@ -6731,7 +6766,9 @@ fn run() -> Result<(), String> {
             None => app.session.note = "That thread is no longer in this checkout".into(),
         }
     } else if let Ok(Some(h)) = last {
+        let conv = h.conv.clone();
         app.session.take_up(h, false);
+        if app.session.home() && app.session.starting.is_none() { app.offers_terminal(&conv); }
         if app.session.home() && app.session.starting.is_none() { app.session.note.push_str(" · a new thread here"); }
     } else if !args.dash && args.agent.is_some() {
         app.session.warm_up();

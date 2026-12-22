@@ -221,6 +221,41 @@ fn a_queued_comment_is_not_picked_again_by_another_messages_failure() {
     });
 }
 
+/// An opencode that doesn't say its conversation may be in the thread picked: none is started beside it, what was
+/// being written stays, and ⌃\ opens its terminal while the note says so.
+#[test]
+fn an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started() {
+    alone("an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started", || {
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let tmux = |args: &[&str]| String::from_utf8(std::process::Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "-c", &here, "sleep 60"]);
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "opencode"]);
+        let conv = mallee::readers::Conversation { agent: "opencode", id: "ses_old".into(), cwd: here.clone(), ..Default::default() };
+        let (mut app, _tx) = app();
+        app.session.root = here.into();
+        app.session.heads = vec![mallee::session::head(conv, &[])];
+        let picks = |app: &mut App| { app.input.set("not sent yet"); app.take_up("ses_old", false); };
+        picks(&mut app);
+        let said = app.session.note.clone();
+        app.own_screen();
+        let opened = app.foreground.take().map(|c| format!("{c:?}"));
+        // gone with its note
+        picks(&mut app);
+        app.session.note = "something else".into();
+        let after = app.takes_offer();
+        // one that says another conversation is no reason
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_session", "ses_other"]);
+        let conv = app.session.heads[0].conv.clone();
+        let free = !app.offers_terminal(&conv);
+        let panes = tmux(&["list-panes", "-a"]).lines().count();
+        tmux(&["kill-server"]);
+        assert!(said.starts_with("⌃\\ opens the terminal of the opencode that runs here"), "{said}");
+        assert_eq!((app.input.text.as_str(), app.session.starting.is_some(), panes), ("not sent yet", false, 1));
+        assert!(opened.as_ref().is_some_and(|c| c.contains("mallee-native-")), "{opened:?}");
+        assert_eq!((after, free), (None, true));
+    });
+}
+
 #[test]
 fn a_mallee_with_something_on_its_way_does_not_end() {
     alone("a_mallee_with_something_on_its_way_does_not_end", || {

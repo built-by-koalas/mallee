@@ -2541,6 +2541,13 @@ impl Session {
                     return self.note = "A remote agent cannot restart locally to switch models".into();
                 }
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
+                // (its own one is closed for the new one)
+                let own = self.pane();
+                let free = mux::try_all_panes().and_then(|mut now| {
+                    now.retain(|p| p.id != own);
+                    mux::can_resume(&self.agent, &conv.id, &conv.cwd, &now)
+                });
+                if let Err(e) = free { return self.note = e; }
                 let mut argv = agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv));
                 // opencode keeps the agent it was in (plan) when it starts again
                 if self.agent == "opencode" && self.mode == "plan" {
