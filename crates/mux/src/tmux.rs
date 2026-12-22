@@ -900,7 +900,9 @@ mod tests {
             assert_eq!(labelled(&pane, "mallee_words"), words);
         }
         label(&pane, "mallee_task", "say $HOME and ${x}");
-        assert_eq!(panes(&["mallee_task"]).unwrap()[0].labels["mallee_task"], "say $HOME and ${x}");
+        // (mallee's own watch session can be listed before it)
+        let listed = panes(&["mallee_task"]).unwrap().into_iter().find(|p| p.id == pane).unwrap();
+        assert_eq!(listed.labels["mallee_task"], "say $HOME and ${x}");
         // Leaving a quiet pane stops the reader without needing one last change to its screen.
         let current = std::sync::Arc::new(());
         let reading = std::sync::Arc::downgrade(&current);
