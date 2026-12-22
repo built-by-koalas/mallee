@@ -177,7 +177,7 @@ and restrict its SSH keys to the relay command before admitting other people.
 
 | Command | Does |
 | --- | --- |
-| `mallee relay signup <name>` | Register on this relay. Start with a lowercase ASCII letter, then use lowercase letters, digits, `-` or `_` (32 characters total). |
+| `mallee relay signup <name>` | Register on this relay. Start with a lowercase ASCII letter, then use lowercase letters, digits, `-` or `_` (32 characters total). `you` is reserved. |
 | `mallee relay login <name>` | Prompt without echo and save a 24-hour session in macOS Keychain or the Linux user keyring. |
 | `mallee relay whoami` | Check the session and device with the relay and print the account name. |
 | `mallee relay device` | Print this account's verified device public key. |

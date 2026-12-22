@@ -1260,7 +1260,7 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         && !auth::name_ok(name)
     {
         return Err(
-            "account names start with a lowercase ASCII letter, then letters, digits, - or _ (32 maximum)".into()
+            "account names start with a lowercase ASCII letter, then letters, digits, - or _ (32 maximum). \"you\" is taken".into()
         );
     }
     let remote = remote.map(|name| super::remote::find(root, name)).transpose()?;

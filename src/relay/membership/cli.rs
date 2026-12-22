@@ -283,9 +283,16 @@ impl Session {
                         }),
                     )?;
                 }
+                // Signed by both sides for this epoch, as `Rotate` wants it. Anything else let nobody in.
+                let sound = |a: &&SignedAcceptance| {
+                    a.valid(&self.origin, org, thread)
+                        && a.invite.invite.previous == history.head()
+                        && a.invite.invite.epoch == history.epoch()
+                };
+                let accepted: Vec<_> = accepted.iter().filter(sound).map(|a| &a.acceptance.target).collect();
                 for p in pending {
                     // Its fingerprint covers its account ID, so comparing the one confirms the other.
-                    let target = accepted.iter().map(|a| &a.acceptance.target).find(|t| t.fingerprint() == p.fingerprint);
+                    let target = accepted.iter().find(|t| t.fingerprint() == p.fingerprint);
                     send(
                         display,
                         &serde_json::json!({
@@ -294,7 +301,7 @@ impl Session {
                             "id": target.map(|t| &t.account),
                             "signing": p.signing,
                             "fingerprint": p.fingerprint,
-                            "accepted": p.accepted,
+                            "accepted": target.is_some(),
                             "expires": p.expires,
                         }),
                     )?;

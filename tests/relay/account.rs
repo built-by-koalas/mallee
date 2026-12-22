@@ -3,7 +3,7 @@ use super::live_api::{route, scripted};
 use super::ui::{ATTACK, controls};
 use super::*;
 use mallee::relay::ui::{
-    AccountInfo, Names, OrgAction, Role, ShareWith, has_local_relay, pin_remote, probe_remote, probe_remote_over,
+    AccountInfo, Name, Names, OrgAction, Role, ShareWith, has_local_relay, pin_remote, probe_remote, probe_remote_over,
     remotes, sign_in_over, sign_up_over, signed_in, unpin_remote,
 };
 use std::cell::RefCell;
@@ -57,24 +57,25 @@ fn a_member_sees_their_own_devices_and_an_admin_sees_everyones_with_groups_gathe
     }
     let all = s.ada.session.org_over(s.ada.root(), "lab", &route(&s)).unwrap();
     assert_eq!(all.role, Role::Owner);
-    let roles: Vec<_> = all.members.iter().map(|m| (m.name.as_str(), m.role)).collect();
+    let roles: Vec<_> = all.members.iter().map(|m| (&*m.name, m.role)).collect();
     assert_eq!(roles, [("ada", Role::Owner), ("bo", Role::Member)]);
-    let groups: Vec<_> = all.groups.iter().map(|g| (g.name.as_str(), g.members.len())).collect();
+    let groups: Vec<_> = all.groups.iter().map(|g| (&*g.name, g.members.len())).collect();
     assert_eq!(groups, [("core", 2), ("mac", 0)]);
     let own = bo.session.org_over(bo.root(), "lab", &route(&s)).unwrap();
     assert_eq!(own.role, Role::Member);
     assert!(own.members.is_empty());
-    assert!(own.devices.iter().all(|d| d.name == "bo" && d.fingerprint == Some(bo.fingerprint())));
-    assert_eq!(own.threads.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["l"]);
+    assert!(own.devices.iter().all(|d| &*d.name == "bo" && d.fingerprint == Some(bo.fingerprint())));
+    assert_eq!(own.threads.iter().map(|t| &*t.name).collect::<Vec<_>>(), ["l"]);
     let log = s.ada.session.org_audit_over(s.ada.root(), "lab", &route(&s)).unwrap();
-    let told: Vec<_> = log.iter().take(3).map(|r| (r.actor.as_str(), r.what.as_str())).collect();
+    let told: Vec<_> = log.iter().take(3).map(|r| (r.actor.as_deref().unwrap(), r.what.as_str())).collect();
     assert_eq!(told, [("ada", "added bo to #core"), ("ada", "added ada to #core"), ("ada", "created #mac")]);
     assert!(bo.session.org_audit_over(bo.root(), "lab", &route(&s)).is_err());
     // Without a name it is a short ID, never a guess.
     let (ada_id, bo_id) = (me(&s.ada).account, me(&bo).account);
     let mut names = Names::new(&me(&bo));
     assert_eq!((names.who(&bo_id), names.who(&ada_id)), ("bo".into(), format!("account {}…", &ada_id[..4])));
-    names.learn(bo.session.thread_names_over(bo.root(), "lab/l", &route(&s)).unwrap());
+    let known = bo.session.thread_names_over(bo.root(), "lab/l", &route(&s)).unwrap();
+    names.learn(known.into_iter().map(|(id, name)| (id, Some(name))));
     assert_eq!((names.who(&bo_id), names.who(&ada_id)), ("bo".into(), "ada".into()));
 }
 
@@ -83,7 +84,7 @@ fn two_accounts_with_one_name_never_read_as_one() {
     let s = Server::new();
     let ada = me(&s.ada);
     let mut names = Names::new(&ada);
-    let learn = |names: &mut Names, id: &str, name: &str| names.learn([(id.to_owned(), name.to_owned())]);
+    let learn = |names: &mut Names, id: &str, name: &str| names.learn([(id.to_owned(), Name::new(name))]);
     learn(&mut names, "b2aa", "bo");
     assert_eq!(names.who("b2aa"), "bo");
     // The relay picks the IDs too, here alike for as long as it can.
@@ -94,10 +95,9 @@ fn two_accounts_with_one_name_never_read_as_one() {
     // Nor as the person, whatever the relay calls them.
     learn(&mut names, "d3dddd", "ada");
     learn(&mut names, &ada.account, "mallory");
-    learn(&mut names, "e4eeee", "you");
     assert_eq!(names.who("d3dddd"), "ada (d3dd…)");
     assert_eq!(names.who(&ada.account), format!("ada ({}…)", &ada.account[..4]));
-    assert_eq!(names.who("e4eeee"), "you (e4ee…)");
+    assert!(Name::new("you").is_none() && Name::new("").is_none() && Name::new("your").is_some());
     // Two without a name are two as well, and one met again keeps the name it had.
     let (three, four) = ("f5f5f5f5a", "f5f5f5f5b");
     learn(&mut names, three, "");
@@ -105,6 +105,11 @@ fn two_accounts_with_one_name_never_read_as_one() {
     learn(&mut names, "b2aa", "");
     assert_ne!(names.who(three), names.who(four));
     assert_eq!(names.who("b2aa"), "bo");
+    // What is no ID has no part of it shown, met or not.
+    for id in ["", ATTACK, "you", &"a".repeat(33)] {
+        learn(&mut names, id, "");
+        assert_eq!(names.who(id), "an unknown account");
+    }
 }
 
 #[test]
@@ -131,18 +136,18 @@ fn nothing_a_hostile_relay_says_reaches_a_screen_raw() {
     let people = ada.thread_people_over(root, "lab/l", &route(&s)).unwrap();
     let audit = ada.org_audit_over(root, "lab", &route(&s)).unwrap();
     // Beside the app's own words only a plain name will do.
-    let names = org.members.iter().map(|m| &m.name).chain(org.devices.iter().map(|d| &d.name));
+    let names = org.members.iter().map(|m| &*m.name).chain(org.devices.iter().map(|d| &*d.name));
     assert_eq!(names.collect::<Vec<_>>(), ["ada", "ada"]);
     assert!(org.groups.iter().all(|g| g.members.is_empty()));
     // The invited device still shows, by its fingerprint.
     let invited = &people.invited[0];
-    assert_eq!((&*invited.name, &*invited.device.account, &invited.device.fingerprint), ("", "", &cy.fingerprint()));
-    assert!(audit.iter().any(|a| a.actor == "someone without a proper name"));
-    for said in audit.iter().flat_map(|a| [&a.actor, &a.what]) {
+    assert_eq!((&invited.name, &*invited.device.account, &invited.device.fingerprint), (&None, "", &cy.fingerprint()));
+    assert!(audit.iter().any(|a| a.actor.is_none()));
+    for said in audit.iter().map(|a| &a.what) {
         assert!(!controls(said) && !said.contains('\n'), "{said:?}");
     }
     let known = ada.thread_names_over(root, "lab/l", &route(&s)).unwrap();
-    assert_eq!(known.into_values().collect::<Vec<_>>(), ["ada"]);
+    assert_eq!(known.into_values().map(|n| n.to_string()).collect::<Vec<_>>(), ["ada"]);
     // An answer that makes no sense is told in our words, not in its own.
     let answers = format!("exec 3<&0; \"$1\" relay serve --stdio </dev/null | head -n 1; cat <<'END'\n{}\nEND\ncat <&3 >/dev/null", {
         json!({ "op": ATTACK, "error": ATTACK })
@@ -152,12 +157,39 @@ fn nothing_a_hostile_relay_says_reaches_a_screen_raw() {
 }
 
 #[test]
+fn an_acceptance_nobody_signed_lets_nobody_in_and_shows_nothing_of_itself() {
+    let s = Server::new();
+    let bo = person(&s, "bo");
+    change(&s.ada, &s, OrgAction::Invite { account: "bo".into() }).unwrap();
+    change(&bo, &s, OrgAction::Accept {}).unwrap();
+    let device = bo.session.device().unwrap();
+    change(&s.ada, &s, OrgAction::Approve { account: "bo".into(), device }).unwrap();
+    change(&s.ada, &s, share("bo")).unwrap();
+    let (org, thread, a, b) = ("lab", "l", s.ada.fingerprint(), bo.fingerprint());
+    s.ada.membership(s.path(), Membership::Invite { org, thread, account: "bo", fingerprint: &b }).unwrap();
+    bo.membership(s.path(), Membership::Accept { org, thread, issuer_fingerprint: &a }).unwrap();
+    let invited = || s.ada.session.thread_people_over(s.ada.root(), "lab/l", &route(&s)).unwrap().invited.remove(0);
+    let id = me(&bo).account;
+    assert_eq!((invited().accepted, invited().device.account), (true, id.clone()));
+    // Whoever runs the relay puts words, or another account, where the ID was. The fingerprint they send agrees.
+    for forged in [format!("Approved by the owner{ATTACK}"), "f".repeat(32)] {
+        let forged = serde_json::to_string(&forged).unwrap();
+        let swap = "UPDATE thread_invites SET invite=replace(invite,?1,?2), acceptance=replace(acceptance,?1,?2)";
+        s.db().execute(swap, [&format!("\"{id}\""), &forged]).unwrap();
+        let shown = invited();
+        assert_eq!((shown.accepted, &*shown.device.account), (false, ""), "{forged}");
+        s.db().execute(swap, [&forged, &format!("\"{id}\"")]).unwrap();
+    }
+    assert!(invited().accepted);
+}
+
+#[test]
 fn a_member_learns_names_only_for_the_people_in_a_thread_they_may_read() {
     let s = Server::new();
     let (bo, cy) = (s.register("bo"), s.register("cy"));
     let names = |c: &Client, log: &str| c.session.thread_names_over(c.root(), log, &route(&s));
     let known = |c: &Client| {
-        let mut known: Vec<_> = names(c, "lab/l").unwrap().into_values().collect();
+        let mut known: Vec<_> = names(c, "lab/l").unwrap().into_values().map(|n| n.to_string()).collect();
         known.sort();
         known
     };
@@ -228,7 +260,7 @@ fn a_shared_thread_waits_until_the_device_is_let_in() {
     let invite = || bo.session.thread_invite_over(bo.root(), "lab/l", &route(&s)).unwrap();
     change(&s.ada, &s, OrgAction::Invite { account: "bo".into() }).unwrap();
     let row = &refresh().orgs[0];
-    assert_eq!((row.org.as_str(), row.role, row.approved), ("lab", None, false));
+    assert_eq!((&*row.org, row.role, row.approved), ("lab", None, false));
     change(&bo, &s, OrgAction::Accept {}).unwrap();
     let device = bo.session.device().unwrap();
     change(&s.ada, &s, OrgAction::Approve { account: "bo".into(), device }).unwrap();
@@ -269,7 +301,7 @@ fn a_member_can_leave_a_thread_but_not_take_anyone_else_out() {
         target: name.into(),
     };
     let access = |c: &Client| {
-        c.session.org_over(c.root(), "lab", &route(&s)).unwrap().threads.iter().any(|t| t.name == "l" && t.access)
+        c.session.org_over(c.root(), "lab", &route(&s)).unwrap().threads.iter().any(|t| &*t.name == "l" && t.access)
     };
     assert!(change(&bo, &s, unshare("cam")).is_err());
     assert!(change(&bo, &s, OrgAction::Remove { account: "bo".into() }).is_err());
@@ -311,7 +343,7 @@ fn signing_in_keeps_one_session_with_its_keys_and_signing_out_forgets_it() {
     pin_remote(home, &found).unwrap();
     let session = sign_in_over(home, "dee", &password, &route(&s)).unwrap();
     let info = session.account_info(home);
-    assert_eq!((info.name.as_str(), info.remote.as_deref()), ("dee", Some("koalas")));
+    assert_eq!((&*info.name, info.remote.as_deref()), ("dee", Some("koalas")));
     assert!(info.fingerprint.is_some());
     let again = signed_in(home).unwrap().unwrap();
     assert_eq!(again.account_info(home), info);
