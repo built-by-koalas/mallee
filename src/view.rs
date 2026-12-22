@@ -292,10 +292,17 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
     q.ticks.as_ref().unwrap_or(&a.ticked).iter().enumerate().filter(|(i, tick)| **tick || Some(i + 1) == custom).count()
 }
 
+/// Whether something is drawn over the thread (or the Inbox), all of it or a part: each thing that is, is named here.
+/// (An overlay takes the question's place, the drawer the thread's, and the sidebars push it aside.)
+fn covered(app: &App) -> bool {
+    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.more.is_some()
+}
+
 /// The rows of a question that `room` shows, where they begin, how many they are of its text's and how far they go.
 /// A text too long goes by over the choices, which stay, and says that it is cut; where they leave it no two rows,
 /// all goes by. What was shown of the text is kept: a yes waits for all of it.
 fn question_rows(q: &crate::Question, asked: &str, mut rows: Vec<(Line<'static>, Option<Hit>)>, room: usize, w: u16, pick: u64, says: impl Fn(usize, usize) -> Line<'static>) -> (Vec<(Line<'static>, Option<Hit>)>, usize, usize, usize) {
+    let was = q.covered.get().then(|| (q.read.get(), q.whole.get(), q.of.borrow().clone()));
     // its text's rows, before the blank one over the choices
     let text = rows.iter().position(|(_, h)| h.is_some()).unwrap_or(rows.len()).saturating_sub(1);
     let win = room.saturating_sub(rows.len() - text);
@@ -328,6 +335,11 @@ fn question_rows(q: &crate::Question, asked: &str, mut rows: Vec<(Line<'static>,
     if skip <= read { read = read.max((skip + win).min(text)); }
     q.read.set((w, read));
     if read >= text { q.whole.set(true); }
+    if let Some((read, whole, of)) = was {
+        q.read.set(read);
+        q.whole.set(whole);
+        q.of.replace(of);
+    }
     if pinned {
         let choices = rows.split_off(text + 1);
         rows = rows.drain(skip..skip + win).chain([(says(text - skip - win, text), None)]).chain(choices).collect();
@@ -342,6 +354,7 @@ fn question_rows(q: &crate::Question, asked: &str, mut rows: Vec<(Line<'static>,
 fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a: &crate::types::Asks) {
     if n == 0 || w == 0 { return; }
     let q = &app.question;
+    q.covered.set(covered(app));
     let bottom = y + n;
     hit(app, x, y, w, n, Hit::QuestionBody);
     let notes = crate::asks::takes_note(a);
@@ -5520,7 +5533,8 @@ fn dashboard(app: &App, frame: &mut Frame) {
     let bottom = py.saturating_sub(2);
     let held = Style::new().bg(Color::Indexed(236));
     // the line in hand stays in sight
-    app.inbox_shown.replace(None);
+    let covered = covered(app);
+    if !covered { app.inbox_shown.replace(None); }
     let preview = app.inbox_pick.as_ref().and_then(|(key, expected, n)| {
         let row = rows.get(app.dash_pick)?;
         let a = app.details.get(&row.key)?.asks.as_ref()?;
@@ -5582,7 +5596,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 Some(_) if app.sending_choice.contains(&r.key) => body.push(Line::styled("Sending answer…", grey())),
                 Some(a) => {
                     if let Some(lines) = &inline {
-                        app.inbox_shown.replace(Some((r.key.clone(), a.clone())));
+                        if !covered { app.inbox_shown.replace(Some((r.key.clone(), a.clone()))); }
                         for (line, action) in lines {
                             if let Some(target) = match action {
                                 Some(Hit::Answer(n)) => Some(Hit::InboxAnswer(*n)),
@@ -6610,6 +6624,29 @@ mod tests {
         assert!(no("No") && no("No, quit") && no("no (esc)") && no("Reject") && no("Cancel"));
         assert!(!no("No-verify push") && !no("No_sandbox") && !no("no.verify") && !no("Cancel-protection off"));
         assert!(!no("No sandbox") && !no("Don't ask again") && !no("Not now, always") && !no("Allow once") && !no("Nothing") && !no(""));
+    }
+
+    #[test]
+    fn a_question_under_something_else_was_not_shown() {
+        use crate::asks::Reply;
+        let ask = |text: &str| crate::types::Asks { text: text.into(), options: vec!["Yes".into(), "No".into()], ..Default::default() };
+        let q = crate::Question::default();
+        let draw = |a: &crate::types::Asks, covered: bool| {
+            q.covered.set(covered);
+            super::question_rows(&q, &a.text, super::question_body(&q, a, None, 60, crate::tui::Notes::All, 13), 13, 60, 1, |_, _| Line::default());
+        };
+        let (first, next, yes) = (ask("Run ls?"), ask("Run rm?"), Reply::Choices(vec![1]));
+        draw(&first, true);
+        assert!(q.unread(&first, &yes) && !q.unread(&first, &Reply::Choices(vec![2])));
+        draw(&first, false);
+        assert!(!q.unread(&first, &yes));
+        // seen, it stays so under a menu; another that comes there wasn't
+        draw(&first, true);
+        assert!(!q.unread(&first, &yes));
+        draw(&next, true);
+        assert!(q.unread(&next, &yes));
+        draw(&next, false);
+        assert!(!q.unread(&next, &yes));
     }
 
     #[test]

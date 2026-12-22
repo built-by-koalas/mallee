@@ -675,6 +675,8 @@ struct Question {
     whole: std::cell::Cell<bool>,
     /// the text that was shown
     of: std::cell::RefCell<String>,
+    /// something is drawn over it: what is under that was not shown
+    covered: std::cell::Cell<bool>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     sending: bool,
