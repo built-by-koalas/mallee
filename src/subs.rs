@@ -209,12 +209,17 @@ fn nested(app: &App, s: &Sub, depth: usize, width: usize, page: &mut Page<'_>) {
 /// Whether a line of the thread, its gutter before it, is one of a sub's question that has the keys.
 pub fn asked(line: &Line) -> bool { line.spans.get(1).is_some_and(|s| *s == ask_card::bar(true)) }
 
+/// The lines of the sub's question that line `at` of the thread is of.
+pub fn card_at(lines: &[Line], at: usize) -> Option<std::ops::Range<usize>> {
+    let of_card = |l: &&Line| l.spans.get(1).is_some_and(|s| *s == ask_card::bar(true) || *s == ask_card::bar(false));
+    let end = at + lines.get(at..)?.iter().take_while(of_card).count();
+    let start = at - lines[..at].iter().rev().take_while(of_card).count();
+    (at < end).then_some(start..end)
+}
+
 /// The lines of the thread's last question of a sub, where nothing but empty lines follows it.
 pub fn last_card(lines: &[Line]) -> Option<std::ops::Range<usize>> {
-    let of_card = |l: &Line| l.spans.get(1).is_some_and(|s| *s == ask_card::bar(true) || *s == ask_card::bar(false));
-    let end = lines.iter().rposition(|l| l.width() > 0 && l.spans.iter().any(|s| !s.content.trim().is_empty()))? + 1;
-    let start = end - lines[..end].iter().rev().take_while(|l| of_card(l)).count();
-    (start < end).then_some(start..end)
+    card_at(lines, lines.iter().rposition(|l| l.spans.iter().any(|s| !s.content.trim().is_empty()))?)
 }
 
 /// A choice's line with `⏎ send` at its end as one that opens the sub's thread.
@@ -1125,6 +1130,18 @@ while True:
             };
             ask("docs");
             ask("tests");
+            // Tab shows the card it gives the keys to, also where the next one fills the window
+            (app.cols, app.reading) = (80, 74);
+            app.layout_thread();
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 16)).unwrap();
+            for name in ["tests", "docs"] {
+                t.draw(|f| view::draw(&mut app, f)).unwrap();
+                app.key(ratatui::crossterm::event::KeyCode::Tab.into());
+                t.draw(|f| view::draw(&mut app, f)).unwrap();
+                let rows: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+                assert!(app.sub_card.as_ref().is_some_and(|(on, _)| *on == format!("%{name}")) && rows.contains(&format!("{name} no")) && rows.contains("Nothing picked yet"), "{name} {rows}");
+            }
+            app.sub_card = None;
             let asked = app.session.tabs[0].question.as_ref().unwrap().key();
             app.sub_answer.insert("%docs".into(), (asked, 1));
             app.sub_card = Some(("%docs".into(), asked));

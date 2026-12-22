@@ -4672,24 +4672,36 @@ impl App {
         self.sub_card.as_ref().is_some_and(|(pane, _)| !pane.is_empty() || note == CARD_GONE) && !note.is_empty() && !note.starts_with("Answered ") && !note.starts_with("Sending to ")
     }
 
-    /// Tab: the keys to the card of the next sub that asks in the thread, after the last one back to the message box.
+    /// Tab: the keys to the card of the next sub up that asks in the thread, after the topmost one back to the message box.
     fn next_card(&mut self) -> bool {
         let mut cards: Vec<(String, u64)> = self.folds.iter().filter_map(|(_, k)| {
             let mut of = k.strip_prefix("pick|")?.split('|');
             Some((of.next()?.into(), of.next()?.parse().ok()?))
         }).collect();
         cards.dedup();
+        // the lowest first: that is the one in view, whose words say Tab
+        cards.reverse();
         let i = self.sub_card.as_ref().and_then(|on| cards.iter().position(|c| c.0 == on.0)).map_or(0, |i| i + 1);
         let (next, any) = (cards.get(i).cloned(), !cards.is_empty());
         // (its question gone, the card keeps them as its words say: till Esc)
         if !any { return self.sub_card.is_some(); }
         self.sub_card = None;
         if let Some((pane, asked)) = next {
-            self.scroll = 0;
+            self.scroll = self.card_scroll(&pane);
             self.to_card(&pane, asked);
         }
         self.session.dirty = true;
         any
+    }
+
+    /// How far up a sub's card stands: 0 where the end of the thread shows it, else its last row is the last shown.
+    fn card_scroll(&self, pane: &str) -> usize {
+        let start = format!("pick|{pane}|");
+        let Some(card) = self.folds.iter().find(|(_, k)| k.starts_with(&start)).and_then(|(row, _)| subs::card_at(&self.shown, *row)) else { return 0 };
+        if subs::last_card(&self.shown).is_some_and(|last| last == card) { return 0; }
+        let rows = |lines: std::ops::Range<usize>| lines.map(|i| self.height(i, self.reading) as usize).sum::<usize>();
+        let after = self.inline_rows + rows(card.end..self.shown.len());
+        if after + rows(card) <= self.body_rows as usize { 0 } else { after }
     }
 
     /// The keys to a sub's card, for this question, by Tab or a click. Vim's keys would take what the card says it takes, and Enter
