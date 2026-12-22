@@ -2379,7 +2379,7 @@ impl App {
             if self.session.state.asks.is_some() && let Msg::State(e, state) = &msg && *e == self.session.target().epoch {
                 let q = &mut self.question;
                 if state.asks.is_none() && !state.sign_in && !state.interrupted
-                    && !state.working && (q.words.is_some() || q.paused.is_some() || q.ticks.is_some() || q.pick.is_some()) {
+                    && !state.working && (q.words.is_some() || q.paused.is_some() || q.ticks.is_some() || q.pick.is_some() || q.stale) {
                     if q.missing_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(750) { continue; }
                 } else {
                     q.missing_since = None;
@@ -2425,7 +2425,7 @@ impl App {
                 let old = std::mem::take(&mut self.question);
                 self.question.given = old.given;
                 // (another tab of the same questions is where you went yourself)
-                self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some())
+                self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
                 if self.question.stale { self.question.error = Some(CHOOSE_AGAIN.into()); }
                 if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
@@ -2561,7 +2561,7 @@ impl App {
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     // the choice went: the next question has none yet, and is no changed one (one chosen in it meanwhile stays)
-                    if result.is_ok() && let Some((pane, asked)) = &self.sub_changed && self.sub_answer.get(pane).is_some_and(|(chosen, _)| chosen == asked) {
+                    if result.is_ok() && let Some((pane, asked)) = &self.sub_changed && *pane == key && self.sub_answer.get(pane).is_some_and(|(chosen, _)| chosen == asked) {
                         self.sub_answer.remove(pane);
                     }
                     if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed = None; }

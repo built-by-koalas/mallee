@@ -877,20 +877,23 @@ fn a_number_said_gives_no_leave_and_comes_back() {
 #[test]
 fn a_choice_for_a_question_that_changed_is_not_sent_as_the_agents_own() {
     alone("a_choice_for_a_question_that_changed_is_not_sent_as_the_agents_own", || {
-        let (mut app, tx) = app();
         let asked = |id: &str| Asks { prompt: Some(id.into()), ..runs("npm test") };
-        app.session.state.asks = Some(asked("as first drawn"));
-        app.question.given = true;
-        screen(&mut app);
-        app.key(KeyCode::Down.into());
-        assert!(app.question.pick.is_some());
-        hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(asked("its call written")), ..Default::default() }));
-        assert!(screen(&mut app).iter().any(|r| r.contains("The question changed")));
-        types(&mut app, "\n");
-        assert!(!app.question.sending && app.question.error.is_some());
-        app.key(KeyCode::Down.into());
-        types(&mut app, "\n");
-        assert!(app.question.sending);
+        // chosen, or words of your own begun
+        for own in [false, true] {
+            let (mut app, tx) = app();
+            app.session.state.asks = Some(asked("as first drawn"));
+            app.question.given = true;
+            screen(&mut app);
+            if own { app.question.type_words("no, keep it"); } else { app.key(KeyCode::Down.into()); }
+            assert_eq!(app.question.pick.is_none(), own);
+            hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(asked("its call written")), ..Default::default() }));
+            assert!(screen(&mut app).iter().any(|r| r.contains("The question changed")));
+            types(&mut app, "\n");
+            assert!(!app.question.sending && app.question.error.is_some());
+            app.key(KeyCode::Down.into());
+            types(&mut app, "\n");
+            assert!(app.question.sending);
+        }
     });
 }
 
