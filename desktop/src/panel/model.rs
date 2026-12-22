@@ -79,7 +79,7 @@ impl Entry {
         match self {
             Self::Folder(..) => None,
             Self::File(path, _) => Some(Tab::File(root.join(path))),
-            Self::Changed(f, Group::Branch) => Some(Tab::Diff(root.join(&f.path))),
+            Self::Changed(f, Group::Branch) => Some(Tab::Committed(root.join(&f.path))),
             Self::Changed(f, Group::Uncommitted) => Some(Tab::Uncommitted(root.join(&f.path))),
             Self::Finding { file, .. } if file.is_empty() => None,
             Self::Finding { file, .. } => Some(Tab::Diff(root.join(file))),
