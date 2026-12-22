@@ -2861,8 +2861,8 @@ impl App {
         tabs.iter().find(|t| t.pane == pane)
     }
 
-    fn active_title(&self) -> Option<&str> {
-        self.current_sub().map(|s| s.name.as_str()).or_else(|| view::conversation_title(self))
+    fn active_title(&self) -> Option<String> {
+        self.current_sub().map(|s| s.name.clone()).or_else(|| view::conversation_title(self))
     }
 
     fn agent_name(&self) -> &str {
@@ -6856,6 +6856,38 @@ fn own_host() -> Option<String> {
     (name.starts_with("mallee-ui-") && Path::new(socket).file_name() == Some(name.as_ref())).then(|| socket.to_string())
 }
 
+/// Where the hosts' sockets are.
+fn host_folder() -> PathBuf {
+    let tmp = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
+    PathBuf::from(tmp).join(format!("tmux-{}", rustix::process::getuid().as_raw()))
+}
+
+/// Whether this terminal is shown in a mallee host already: a tab of it, or a session of the agents' server open in
+/// one of its tabs. The name in MALLEE_UI_HOST alone says nothing: a tmux server hands it on to every shell long
+/// after that host is gone. Only the terminal nearest to this one is looked at, and only hosts whose sockets are
+/// where this one's would be; a session open both in a host and outside counts as in it.
+fn in_a_host() -> bool {
+    if own_host().is_some() { return true; }
+    let (Ok(tmux), Ok(pane)) = (std::env::var("TMUX"), std::env::var("TMUX_PANE")) else { return false };
+    let Some(socket) = tmux.rsplitn(3, ',').nth(2) else { return false };
+    // a server that doesn't answer must not hold the start
+    let ttys = |socket: &Path, args: &[&str]| {
+        let socket = socket.to_string_lossy();
+        let mut argv = vec!["tmux", "-S", &*socket];
+        argv.extend(args);
+        let said = mallee_machines::machines::run(&mallee_machines::Where::Here, &argv, Some(Duration::from_secs(1)));
+        said.unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>()
+    };
+    let clients = ttys(Path::new(socket), &["list-clients", "-t", &pane, "-F", "#{client_tty}"]);
+    if clients.is_empty() {
+        // begun before a tab attaches to it (alone::start_in), or drawn from its screen (a Terminal tab, a job)
+        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        return real(socket) == real(&mallee_mux::tmux::socket());
+    }
+    let hosts = std::fs::read_dir(host_folder()).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("mallee-ui-"));
+    hosts.into_iter().any(|host| ttys(&host.path(), &["list-panes", "-a", "-F", "#{pane_tty}"]).iter().any(|tty| clients.contains(tty)))
+}
+
 fn reload_host(setup: impl FnOnce(&mut Command)) -> Result<(), String> {
     // Only the server created by this launch. Never modify an inherited or nested tmux.
     let Some(socket) = own_host() else { return Ok(()) };
@@ -6890,6 +6922,13 @@ fn tab_label(app: &App, state: &str, subs: &[&str]) -> String {
         let place = app.session.root.file_name().unwrap_or_default().to_string_lossy();
         label.push_str(&format!("{} · {place}", app.session.agent));
     }
+    unstyled(label)
+}
+
+/// Without "#[", which begins a style for tmux however it is escaped: it leaves the words after it out as it cuts a
+/// tab, and counts them as it pads it.
+fn unstyled(mut label: String) -> String {
+    while label.contains("#[") { label = label.replace("#[", "["); }
     label
 }
 
@@ -6950,7 +6989,7 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
     // in your own tmux too: mallee's host opens inside its pane, its tabs and keys apart from yours.
     // Not inside a mallee host already, nor when told to start right here (MALLEE_START=here).
     let inside = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
-    if (inside && (std::env::var_os("MALLEE_UI_HOST").is_some() || std::env::var("MALLEE_START").as_deref() == Ok("here")))
+    if (inside && (std::env::var("MALLEE_START").as_deref() == Ok("here") || in_a_host()))
         || mux::under() != mallee_mux::Mux::Tmux
     {
         return Ok(false);
@@ -6995,25 +7034,25 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
     shell_keys(&mut host, &keys::Keys::read().0);
     let status = host.status().map_err(|e| format!("mallee: could not start tmux: {e}"))?;
     // tmux leaves the socket after its last pane exits. Never unlink a detached session.
-    let tmp = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
-    if let Ok(uid) = Command::new("id").arg("-u").output()
-        && let Ok(uid) = String::from_utf8_lossy(&uid.stdout).trim().parse::<u32>()
-    {
-        let socket = PathBuf::from(tmp).join(format!("tmux-{uid}")).join(&name);
-        match std::os::unix::net::UnixStream::connect(&socket) {
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
-            // it stays for as long as it was told how to come back: not when the terminal is what went. Marked
-            // before the words, so none reads them of a host that may end; taken off where they weren't said
-            Ok(_) => if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                let mark = |args: &[&str]| Command::new("tmux").arg("-S").arg(&socket).args(args).status().is_ok_and(|s| s.success());
-                if mark(&["set", "-g", hosted::TOLD, "1"])
-                    && std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_err()
-                {
-                    mark(&["set", "-gu", hosted::TOLD]);
-                }
-            },
-            _ => {}
-        }
+    let socket = host_folder().join(&name);
+    // its last tab closed, this client ends a moment before the server does: one with no session left is let go first
+    let ending = || Command::new("tmux").arg("-S").arg(&socket).arg("list-sessions").output().is_ok_and(|o| o.stdout.is_empty())
+        && std::os::unix::net::UnixStream::connect(&socket).is_ok();
+    let since = Instant::now();
+    while ending() && since.elapsed() < Duration::from_secs(1) { thread::sleep(Duration::from_millis(10)); }
+    match std::os::unix::net::UnixStream::connect(&socket) {
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
+        // it stays for as long as it was told how to come back: not when the terminal is what went. Marked
+        // before the words, so none reads them of a host that may end; taken off where they weren't said
+        Ok(_) => if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            let mark = |args: &[&str]| Command::new("tmux").arg("-S").arg(&socket).args(args).status().is_ok_and(|s| s.success());
+            if mark(&["set", "-g", hosted::TOLD, "1"])
+                && std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_err()
+            {
+                mark(&["set", "-gu", hosted::TOLD]);
+            }
+        },
+        _ => {}
     }
     if !status.success() { return Err(format!("mallee: tmux exited with {status}")); }
     Ok(true)
@@ -7805,9 +7844,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         let mut tell = if in_herdr { herdr::status(state) } else { String::new() };
         if !in_tmux {
             // what the subs do first: the title is cut at 60
-            let asked = app.active_title().unwrap_or("");
+            let asked = app.active_title().unwrap_or_default();
             let said = herdr::subs(&subs);
-            tell += &herdr::title(&if said.is_empty() { asked.to_string() } else { format!("{said} · {asked}") });
+            tell += &herdr::title(&if said.is_empty() { asked } else { format!("{said} · {asked}") });
         }
         if tell != told {
             use std::io::Write;
@@ -8026,6 +8065,13 @@ mod sizes;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tabs_words_begin_no_style() {
+        for (title, tab) in [("Review #[bg=red] #3", "Review [bg=red] #3"), ("##[x", "[x"), ("#42", "#42")] {
+            assert_eq!(super::unstyled(title.into()), tab);
+        }
+    }
+
     #[test]
     fn what_waits_is_taken_back_past_what_is_being_sent() {
         use super::{Queued, Telling};

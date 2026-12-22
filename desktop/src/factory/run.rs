@@ -1,6 +1,6 @@
 //! A run's page: its steps with who did them and what they left, the proof of its last checks, the reviewer's
 //! reading path, and what it asks. Looking at it changes nothing; only Send, Carry on and Stop do.
-use super::{asked, attempt_state, title};
+use super::attempt_state;
 use crate::{
     State, Theme,
     icons::state_glyph,
@@ -14,7 +14,7 @@ use gpui::{
     SharedString, Stateful, Window, div, point, prelude::*, px,
 };
 use mallee::{
-    factory::{self, AnswerError, Ask, AskKey, AskKind, Attempt, AttemptState, By, Choose, Evidence, Run, RunState, Sub},
+    factory::{self, AnswerError, Ask, AskKey, AskKind, Attempt, AttemptState, By, Choose, Evidence, Run, RunState, Sub, said::*},
     transcript::{PatchLine, patch_lines},
 };
 use std::path::{Path, PathBuf};
@@ -69,30 +69,6 @@ fn took(s: u64) -> String {
     if s < 60 { format!("{s} s") } else { format!("{} min {} s", s / 60, s % 60) }
 }
 
-/// What a question is about and how that stands, where it says both: `Plan v2`, `head 3f9e1c2`, `proof.txt <hash>`.
-fn stands(bound: &str) -> Option<(&str, &str)> {
-    let (what, at) = bound.rsplit_once(' ')?;
-    let version = at.strip_prefix('v').is_some_and(|v| v.parse::<i64>().is_ok());
-    let hash = at.len() >= 7 && at.chars().all(|c| c.is_ascii_hexdigit());
-    (version || hash).then_some((what, at))
-}
-
-/// A file's hash says nothing to a person: its name does.
-pub(super) fn shown(bound: &str) -> &str {
-    stands(bound).filter(|(_, at)| at.len() == 12).map_or(bound, |(what, _)| what)
-}
-
-/// What moved between two askings: from `Plan v2` to `Plan v3`, `Plan changed to v3`. None when nothing named did.
-fn moved(was: &[String], now: &[String]) -> Option<String> {
-    let old: Vec<_> = was.iter().filter_map(|b| stands(b)).collect();
-    let (what, at) = now.iter().filter_map(|b| stands(b)).find(|(what, at)| old.iter().any(|(w, a)| w == what && a != at))?;
-    Some(match (what, at.len()) {
-        (_, 12) => format!("{what} changed"),
-        ("head", _) => format!("The branch moved to {at}"),
-        _ => format!("{what} changed to {at}"),
-    })
-}
-
 /// A git patch as `patch_lines` reads one: a file's name in place of git's own header lines.
 fn patch(diff: &str) -> String {
     let (mut out, mut header) = (String::new(), false);
@@ -113,30 +89,6 @@ fn patch(diff: &str) -> String {
 fn clock(at: i64) -> Option<String> {
     let at = jiff::Timestamp::from_second(at).ok()?;
     Some(at.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string())
-}
-
-/// An approval given and asked for again: what it was of has changed since, so it no longer counts. What is said of
-/// it, and the approval as it was.
-fn lapsed(run: &Run) -> Option<(String, String)> {
-    let ask = asked(run)?;
-    // A step can ask more than one kind of question; the title tells them apart.
-    let last = run.answered.iter().rev().find(|a| a.key.step == ask.key.step && a.title == ask.title)?;
-    (last.pick == factory::Pick::Approve && last.key != ask.key).then(|| {
-        // Not always one of the things named: a check or the worktree can have changed. Older answers name none.
-        let said = moved(&last.bound, &ask.bound).unwrap_or_else(|| "What you approved has changed since".into());
-        (format!("{said}. Your approval no longer counts."), format!("Approved {}", clock(last.at).unwrap_or_default()))
-    })
-}
-
-/// The last review left: its attempt, slug, findings and how many of them block.
-fn reviewed(run: &Run) -> Option<(&Attempt, &str, usize, usize)> {
-    let mut reviews = run.steps.iter().flat_map(|s| &s.attempts).filter_map(|a| {
-        a.evidence.iter().rev().find_map(|e| match e {
-            Evidence::Review { slug, findings, blockers, .. } => Some((a, slug.as_str(), *findings, *blockers)),
-            _ => None,
-        })
-    });
-    reviews.next_back()
 }
 
 impl RunView {
@@ -169,12 +121,8 @@ impl RunView {
     }
 
     fn stale(&mut self, was: &Ask, n: usize, now: Option<&Ask>) {
-        let said = match now {
-            None => "This is no longer asked".into(),
-            Some(now) => moved(&was.bound, &now.bound).filter(|_| was.key.step == now.key.step).unwrap_or_else(|| "The question changed".into()),
-        };
-        let label = was.options.get(n).map_or_else(String::new, |o| o.label.clone());
-        (self.picked, self.note) = (None, Some(Note::Stale(said, label)));
+        let label = was.options.get(n).map_or_else(String::new, |o| option(&self.run, was, o).0);
+        (self.picked, self.note) = (None, Some(Note::Stale(since(was, now), label)));
     }
 
     fn choice(&self) -> Option<(&Ask, usize, &Choose)> {
@@ -357,15 +305,15 @@ impl RunView {
         self.run.setup.workflow.steps.iter().find(|s| s.id == id).map_or(id, |s| &s.title)
     }
 
-    /// `Bug fix · a81c2e4 · this Mac · 19 of 30 min · returns 1 of 2`, and Stop while it runs.
+    /// `Bug fix · a81c2e4 · this computer · 19 of 30 min · 1 of 2 returns`, and Stop while it runs.
     fn meta(&self, t: &Theme, cx: &Context<Self>) -> Div {
         let r = &self.run;
         let words = [
             r.setup.workflow.title.clone(),
             short(&r.setup.base.commit).to_owned(),
-            r.setup.host.label.clone(),
+            place(&r.setup.host).to_owned(),
             format!("{} of {} min", r.active_seconds / 60, r.limit_seconds / 60),
-            format!("returns {} of {}", r.returns_used, r.returns_allowed),
+            format!("{} of {} returns", r.returns_used, r.returns_allowed),
         ];
         let live = !r.state.over() && r.state != RunState::Stopping;
         div()
@@ -448,7 +396,7 @@ impl RunView {
             let name = |color| div().flex_none().w(px(84.)).text_color(color).child(planned.step.title.clone());
             let Some(a) = step.attempts.last() else {
                 let who = match (&step.skipped, &planned.by) {
-                    (Some(why), _) => format!("skipped  — {why}"),
+                    (Some(why), _) => format!("skipped  — {}", skip(why)),
                     (None, By::Person) => "you".into(),
                     (None, By::Agent { role, .. }) => role.clone(),
                 };
@@ -509,7 +457,7 @@ impl RunView {
             None if !r.prepared.is_empty() => ("Setup".into(), None, &r.prepared),
             None => return None,
         };
-        let at = [Some(r.setup.host.label.clone()), r.setup.branch.clone().zip(r.head.as_deref()).map(|(b, h)| format!("{b} @ {}", short(h)))];
+        let at = [Some(place(&r.setup.host).to_owned()), r.setup.branch.clone().zip(r.head.as_deref()).map(|(b, h)| format!("{b} @ {}", short(h)))];
         let at = at.into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let title = div()
             .flex()
@@ -634,10 +582,10 @@ impl RunView {
     fn ask(&self, ask: &Ask, mono: &'static str, t: &Theme, cx: &Context<Self>) -> Div {
         let picked = self.choice().map(|(_, n, _)| n);
         let why = match ask.recommend.and_then(|p| ask.options.iter().find(|o| o.pick == p)) {
-            Some(o) => format!("**koala recommends {}.** {}", o.label, ask.why),
+            Some(o) => format!("**koala recommends {}.** {}", option(&self.run, ask, o).0, ask.why),
             None => ask.why.clone(),
         };
-        let mut body = self.said(state_glyph(State::Waiting, t), &ask.title, &ask.bound.iter().map(|b| shown(b)).collect::<Vec<_>>().join(" · "), &ask.question, mono, t).debug_selector(|| "run-ask".into());
+        let mut body = self.said(state_glyph(State::Waiting, t), &heading(ask), &ask.bound.iter().map(|b| shown(b)).collect::<Vec<_>>().join(" · "), &question(&self.run, ask), mono, t).debug_selector(|| "run-ask".into());
         if !ask.why.is_empty() {
             body = body.child(div().mt(px(6.)).text_size(px(14.)).line_height(px(21.)).text_color(t.t2).child(rich(&why, t, mono)));
         }
@@ -655,12 +603,13 @@ impl RunView {
         let hover = t.hov;
         for (n, o) in ask.options.iter().enumerate() {
             let on = picked == Some(n);
+            let (label, does) = option(&self.run, ask, o);
             body = body.child(
                 div()
                     .id(("run-option", n))
                     .debug_selector(move || format!("run-option-{}", n + 1))
                     .role(Role::Button)
-                    .aria_label(o.label.clone())
+                    .aria_label(label.clone())
                     .aria_selected(on)
                     .cursor_pointer()
                     .min_h(px(38.))
@@ -676,13 +625,13 @@ impl RunView {
                     .when(on, |r| r.border_color(t.tint).bg(t.tint_s))
                     .when(!on, |r| r.hover(move |s| s.bg(hover)))
                     .child(div().min_w(px(10.)).text_size(px(12.)).text_color(if on { t.tint_t } else { t.t3 }).child((n + 1).to_string()))
-                    .child(div().flex_1().min_w_0().child(o.label.clone()))
-                    .child(div().max_w(gpui::relative(0.55)).text_size(px(12.5)).line_height(px(17.)).text_color(t.t3).child(o.consequence.clone()))
+                    .child(div().flex_1().min_w_0().child(label))
+                    .child(div().max_w(gpui::relative(0.55)).text_size(px(12.5)).line_height(px(17.)).text_color(t.t3).child(does))
                     .on_click(cx.listener(move |v, _, window, cx| v.pick(n, window, cx))),
             );
         }
         let sending = self.sending.is_some();
-        let label = format!("{} koala on {}", if sending { "Sending to" } else { "Send to" }, self.run.setup.host.label);
+        let label = format!("{} koala on {}", if sending { "Sending to" } else { "Send to" }, place(&self.run.setup.host));
         body.when(self.choice().is_some_and(|(_, _, o)| o.needs_reason), |b| b.child(div().mt(px(8.)).child(self.reason.clone()))).child(
             div()
                 .mt(px(14.))
@@ -717,11 +666,11 @@ impl RunView {
             RunState::Stopping => self.said(mark(State::Working), "Stopping", "", "Ending what still runs. Its branch and commits stay.", mono, t),
             RunState::Stopped { why } => self.said(None, "Stopped", "its branch and commits stay", why, mono, t),
             RunState::Finished { ends } => {
-                let done = self.said(mark(State::Done), "Finished", "", ends, mono, t);
+                let done = self.said(mark(State::Done), "Finished", "", finish(ends), mono, t);
                 match &self.run.pr_draft {
                     Some(draft) => {
                         let copied = draft.clone();
-                        done.child(div().mt(px(6.)).text_color(t.t2).child("Pushing and opening the pull request stay yours. Its text, to copy:"))
+                        done.child(div().mt(px(6.)).text_color(t.t2).child("Only you push and open the pull request. Its text, to copy:"))
                             .child(div().debug_selector(|| "run-pr".into()).mt(px(10.)).p(px(12.)).rounded(px(8.)).bg(t.code).font_family(mono).text_size(px(12.)).line_height(px(19.)).child(draft.clone()))
                             .child(div().mt(px(10.)).flex().child(button("run-copy", "Copy", Look::Plain, true, t).on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
@@ -757,7 +706,7 @@ impl RunView {
         let (said, was) = match &self.note {
             Some(Note::Said(words)) => return Some(note.child(words.clone()).into_any_element()),
             Some(Note::Stale(moved, label)) => (format!("{moved}. Your answer was not sent."), label.clone()),
-            None => lapsed(&self.run)?,
+            None => lapsed(&self.run).map(|(said, at)| (said, format!("Approved {}", clock(at).unwrap_or_default())))?,
         };
         Some(
             note.child(div().text_size(px(16.)).line_height(px(23.)).font_weight(FontWeight::SEMIBOLD).text_color(t.t1).child(said))
@@ -877,7 +826,7 @@ mod tests {
         assert_eq!(moved(&["Plan v2"], &["Plan v2", "The worktree has changes that are not committed"]), None);
         assert_eq!(moved(&["The evidence proof.txt is gone"], &["The worktree has changes that are not committed"]), None);
         assert_eq!(moved(&[], &["Plan v2"]), None, "an older answer");
-        assert_eq!((shown("proof.txt 0a1b2c3d4e5f"), shown("Plan v2"), shown("tests/a.sh")), ("proof.txt", "Plan v2", "tests/a.sh"));
+        assert_eq!(["proof.txt 0a1b2c3d4e5f", "Plan v2", "tests/a.sh"].map(shown), ["proof.txt", "Plan v2", "tests/a.sh"]);
     }
 
     #[test]

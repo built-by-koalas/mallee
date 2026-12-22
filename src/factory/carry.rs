@@ -418,7 +418,7 @@ fn draft(run: &Run) -> String {
         Evidence::Command { argv, commit, exit, expected: true, .. } => Some(format!("- `{}` at {}: {}", shown_line(argv), short(commit), if *exit == Some(0) { "passes" } else { "fails, as it should without the fix" })),
         _ => None,
     }).collect();
-    if !checks.is_empty() { out += &format!("\n## Checked on {}\n\n{}\n\nThese ran locally. They are not this pull request's CI.\n", run.setup.host.label, checks.join("\n")); }
+    if !checks.is_empty() { out += &format!("\n## Checked on {}\n\n{}\n\nThese ran locally. They are not this pull request's CI.\n", super::said::place(&run.setup.host), checks.join("\n")); }
     for (s, r) in run.setup.workflow.steps.iter().zip(&run.steps) {
         if let (Some(Gate::Judgment { question }), Some(a)) = (&s.gate, r.attempts.last()) { out += &format!("\n## {}\n\n{question}\n\n{}\n", s.title, a.line); }
     }

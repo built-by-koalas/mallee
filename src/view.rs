@@ -4775,9 +4775,9 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
 }
 
 /// A native thread title wins over the first request. Ignore handoff boilerplate.
-pub(super) fn conversation_title(app: &App) -> Option<&str> {
+pub(super) fn conversation_title(app: &App) -> Option<String> {
     let named = app.session.named.trim();
-    if !named.is_empty() { return Some(named); }
+    if !named.is_empty() { return Some(named.into()); }
     if let Some(c) = &app.session.conv && !is_handoff(&c.asked) && let Some(words) = request_title(&c.asked) { return Some(words); }
     // a handed one is named by what was said with the handoff, as the threads list names it; the
     // conversation it carried on from only when nothing was
@@ -4785,16 +4785,17 @@ pub(super) fn conversation_title(app: &App) -> Option<&str> {
 }
 
 /// What a turn asked, in a line, for a title: a handoff's own words (none when it said nothing with it).
-fn asked_words(t: &crate::types::Turn) -> Option<&str> {
+fn asked_words(t: &crate::types::Turn) -> Option<String> {
     if t.kind != "asked" { return None; }
     let text = if is_handoff(&t.text) { t.text.split_once(crate::handoff::SAID)?.1 } else { &t.text };
     request_title(text)
 }
 
-fn request_title(text: &str) -> Option<&str> {
-    let text = mallee::plan::title(text);
-    let line = text.trim_start().trim_start_matches("/goal ").trim().lines().next()?;
-    (!line.starts_with(['[', '/'])).then(|| mallee::compose::title(line))
+/// As the threads list makes it, so the title stays the same once the thread is found on disk.
+fn request_title(text: &str) -> Option<String> {
+    let line = mallee::readers::title(text);
+    let line = mallee::compose::title(mallee::plan::title(&line));
+    (!line.is_empty() && !line.starts_with(['[', '/'])).then(|| line.into())
 }
 
 /// The subs' sidebar's columns, its rule included.
@@ -4986,10 +4987,10 @@ fn sidebar(app: &App, frame: &mut Frame) {
             y += 1;
             // its thread, and how many facts were kept from it
             let title = shown.then(|| conversation_title(app)).flatten()
-                .or_else(|| app.session.heads.iter().find(|h| h.id == t.thread && !h.asked.is_empty()).map(|h| h.asked.as_str()));
+                .or_else(|| app.session.heads.iter().find(|h| h.id == t.thread && !h.asked.is_empty()).map(|h| h.asked.clone()));
             if title.is_some() || !here.is_empty() {
                 let kept = if here.is_empty() { String::new() } else { format!(" · {} fact{}", here.len(), if here.len() == 1 { "" } else { "s" }) };
-                let title = cut(title.unwrap_or("thread"), w.saturating_sub(2 + kept.chars().count()));
+                let title = cut(title.as_deref().unwrap_or("thread"), w.saturating_sub(2 + kept.chars().count()));
                 put(frame, x, y - 1, w as u16, Line::from(vec![bar, Span::styled(title, Style::new().fg(Color::Magenta)), Span::styled(kept, dim())]));
                 y += 1;
             }
@@ -6280,12 +6281,12 @@ pub(crate) mod tests {
     fn a_handed_thread_is_titled_by_what_was_said_with_it() {
         let asked = |t: &str| crate::types::Turn { kind: "asked".into(), text: t.into(), ..Default::default() };
         let handed = format!("Read /r/.git/mallee/handoffs/pi-1.md: it is our conversation so far.{}Add --csv too", crate::handoff::SAID);
-        assert_eq!(super::asked_words(&asked(&handed)), Some("Add --csv too"));
+        assert_eq!(super::asked_words(&asked(&handed)).as_deref(), Some("Add --csv too"));
         assert_eq!(super::asked_words(&asked("Read /r/.git/mallee/handoffs/pi-1.md")), None);
-        assert_eq!(super::asked_words(&asked("  fix it\nmore")), Some("fix it"));
+        assert_eq!(super::asked_words(&asked("  fix it\nmore")).as_deref(), Some("fix it more"), "as the threads list has it");
         assert_eq!(super::asked_words(&asked("/model opus")), None);
         assert_eq!(super::asked_words(&asked("/goal ")), None);
-        assert_eq!(super::asked_words(&asked("/goal Fix search")), Some("Fix search"));
+        assert_eq!(super::asked_words(&asked("/goal Fix search")).as_deref(), Some("Fix search"));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{Context, Entity, Role, Task, div, prelude::*, px};
 use mallee::{
-    factory::{self, Ask, AttemptState, Run, RunState, Sub},
+    factory::{self, AttemptState, Run, RunState, Sub, said::{asked, finish, question, shown, state, title}},
     readers::Conversation,
     types::ConversationHead,
 };
@@ -42,27 +42,6 @@ pub(crate) fn is_run(thread: &Thread) -> bool {
 
 pub(crate) fn is_run_pane(pane: &str) -> bool {
     pane.starts_with(THREAD)
-}
-
-fn state(run: &Run) -> State {
-    match run.state {
-        RunState::Preparing | RunState::Working | RunState::Stopping => State::Working,
-        RunState::NeedsYou | RunState::Unknown { .. } => State::Waiting,
-        RunState::Finished { .. } => State::Done,
-        RunState::Stopped { .. } => State::Idle,
-    }
-}
-
-/// What the run asks the person now. Its last question stays in its file while it stops, or is not known to go on:
-/// no answer to it would count.
-fn asked(run: &Run) -> Option<&Ask> {
-    run.ask.as_ref().filter(|_| run.state == RunState::NeedsYou)
-}
-
-/// The goal's first line. A review can be started with none.
-pub(crate) fn title(run: &Run) -> &str {
-    let goal = run.setup.input.goal.lines().map(str::trim).find(|l| !l.is_empty());
-    goal.unwrap_or(&run.setup.workflow.title)
 }
 
 /// By its conversation once that is known: a pane's id can be used again after it closes.
@@ -101,9 +80,9 @@ fn thread(run: &Run, i: usize, mut own: Vec<Thread>, now: &jiff::Zoned) -> Threa
             cwd: run.worktree.clone().unwrap_or_else(|| run.root.clone()),
             asked: title(run).to_owned(),
             said: match (asked(run), &run.state) {
-                (Some(ask), _) => ask.question.clone(),
+                (Some(ask), _) => question(run, ask),
                 (_, RunState::Unknown { why }) => why.clone(),
-                (_, RunState::Finished { ends }) => ends.clone(),
+                (_, RunState::Finished { ends }) => finish(ends).to_owned(),
                 _ => String::new(),
             },
             worktree: run.setup.branch.clone().unwrap_or_default(),
@@ -271,8 +250,8 @@ impl Shell {
             RunState::Unknown { .. } | RunState::Finished { .. } => true,
             _ => false,
         };
-        let bound = asked(run).into_iter().flat_map(|a| a.bound.first().map(|b| run::shown(b).to_owned()));
-        let words = [self.marks.name(thread).to_owned(), "koala".into()].into_iter().chain(bound).chain([run.setup.host.label.clone()]);
+        let bound = asked(run).into_iter().flat_map(|a| a.bound.first().map(|b| shown(b)));
+        let words = [self.marks.name(thread).to_owned(), "koala".into()].into_iter().chain(bound).chain([factory::said::place(&run.setup.host).to_owned()]);
         asks.then(|| words.collect::<Vec<_>>().join(" · "))
     }
 
