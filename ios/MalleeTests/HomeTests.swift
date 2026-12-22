@@ -191,6 +191,61 @@ private func threads(_ json: String) throws -> [AgentThread] {
     #expect(summary(step(nil, "a"), step(nil, "b")) == "2 steps")
 }
 
+private func question(_ fields: String, options: String = #""Yes","Yes, always","No""#) throws -> Question {
+    try JSONDecoder().decode(Question.self, from: Data(#"{"text":"Run it?","options":[\#(options)],"notes":[],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":true,"write_in":null\#(fields)}"#.utf8))
+}
+
+@Test func runOnceNeedsEverythingTheHostKnows() throws {
+    let full = #","request":"r","kind":"permission","command":"ls","whole":true"#
+    #expect(try question(full + #","once":1,"deny":3"#).buttons == .run(once: 1, deny: 3, others: [2]))
+    // An option that allows more is never taken for "once".
+    #expect(try question(full + #","deny":3"#).buttons == .options([1, 2, 3]))
+    #expect(try question(full + #","once":1"#).buttons == .options([1, 2, 3]))
+    #expect(try question(full + #","once":1,"deny":1"#).buttons == .options([1, 2, 3]))
+    #expect(try question(full + #","once":9,"deny":3"#).buttons == .options([1, 2, 3]))
+    // Cut, unknown or unverifiable: nothing here approves, and refusing needs the host to know how.
+    #expect(try question(#","request":"r","kind":"permission","command":"ls…","whole":false,"once":1,"deny":3"#).buttons == .elsewhere(deny: 3))
+    #expect(try question(#","request":"r","kind":"permission","command":"ls","once":1,"deny":3"#).buttons == .elsewhere(deny: 3))
+    #expect(try question(#","kind":"permission","command":"ls","whole":true,"once":1,"deny":3"#).buttons == .elsewhere(deny: nil))
+    #expect(try question(#","request":"r","kind":"permission","whole":false"#).buttons == .elsewhere(deny: nil))
+    #expect(try question(#","request":"r","kind":"permission","whole":false,"deny":9"#).buttons == .elsewhere(deny: nil))
+    // A plain question, and a permission with no command, keep the agent's own words.
+    #expect(try question(#","request":"r","kind":"question""#).buttons == .options([1, 2, 3]))
+    #expect(try question(#","request":"r","kind":"permission","whole":true,"once":1,"deny":3"#).buttons == .options([1, 2, 3]))
+}
+
+@Test func hiddenCharactersInACommandAreSpelledOut() {
+    #expect(Plain.string("ls -la\necho hi") == "ls -la\necho hi")
+    #expect(Plain.string("a\u{202E}b\u{200B}c\u{1B}[2K\td\r") == "a<U+202E>b<U+200B>c<U+001B>[2K<U+0009>d<U+000D>")
+    #expect(Plain.string("rm\u{A0}-rf\u{2028}x\u{E0041}\u{FEFF}") == "rm<U+00A0>-rf<U+2028>x<U+E0041><U+FEFF>")
+    #expect(Plain.string("héllo 🐨 日本") == "héllo 🐨 日本")
+    #expect(Plain.parts("a\u{202E}b").map(\.hidden) == [false, true, false])
+    // Right-to-left letters stay in the order the machine reads them.
+    #expect(String(Plain.shown("echo שלום x").characters).hasPrefix("\u{202D}"))
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aStaleAnswerSendsNothingAndACurrentOneEchoesTheQuestion() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    phone.chat.open("a")
+    let asks = #","asks":{"text":"Run it?","options":["Yes","No"],"notes":[],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":true,"write_in":null,"request":"r1","kind":"permission","command":"ls","whole":true,"once":1,"deny":2}"#
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("a", more: asks))
+    let shown = try #require(phone.chat.session?.asks)
+    let target = try #require(phone.chat.session?.target)
+    try phone.receive(phone.state("a", more: asks.replacing("r1", with: "r2")))
+    phone.chat.answer(shown, target: target, choices: [1])
+    phone.chat.draft = "Not that"
+    phone.chat.write(shown)
+    #expect(!phone.chat.answering)
+    let now = try #require(phone.chat.session?.asks)
+    phone.chat.answer(now, target: target, choices: [1])
+    let call = try await phone.call()
+    #expect(call.method == "answer" && call.params.n == [1] && call.params.thread == "a" && call.params.question?.request == "r2")
+    #expect(call.params.question?.command == "ls")
+    try phone.receive(#"{"id":\#(call.id),"error":"The question changed.","code":"changed"}"#)
+    #expect(!phone.chat.answering && phone.chat.notice == "The question changed." && phone.chat.thread == "a")
+}
+
 @MainActor @Test(.timeLimit(.minutes(1))) func aThreadThatGetsItsLastingIdKeepsItsDraftAndTrail() async throws {
     let phone = try Phone()
     defer { phone.close() }

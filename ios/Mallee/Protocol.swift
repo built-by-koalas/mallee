@@ -213,6 +213,17 @@ struct Question: Codable, Hashable {
     let write_in: Int?
     var request: String?
     var prompt: String?
+    var kind: String?
+    // The full text to run. `whole` is true only when the host has all of it, not what fitted on a screen.
+    var command: String?
+    var whole: Bool?
+    var asked_by: Asker?
+    var machine: String?
+    var cwd: String?
+    // One-based options the host knows to mean "this one time" and "refuse".
+    var once: Int?
+    var deny: Int?
+
     var title: String {
         guard !tabs.isEmpty else { return "koala asks" }
         let page = tabs.indices.contains(tab) ? tabs[tab].name : "Review"
@@ -416,4 +427,5 @@ struct Answer: Encodable {
     var n: [Int]?
     var text: String?
     var ticked: [Bool]?
+    var thread: String?
 }

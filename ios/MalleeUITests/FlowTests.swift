@@ -103,6 +103,96 @@ final class FlowTests: XCTestCase {
         see(app.buttons["Search threads"])
     }
 
+    func testACommandRunsOnceAndOnlyThatOnce() {
+        launch("asks")
+        see(button("Run the relay tests on box?"))
+        button("Run the relay tests on box?").tap()
+        see(app.buttons["Run once"])
+        XCTAssertEqual(app.staticTexts["command"].label, "Command: cargo test --locked --test relay")
+        XCTAssertTrue(button("don’t ask again").exists)
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: app.buttons["Run once"])
+        waitForExpectations(timeout: 10)
+        app.buttons["Run once"].tap()
+        XCTAssertTrue(app.buttons["Run once"].waitForNonExistence(timeout: 10))
+        see(app.buttons["Stop"])
+    }
+
+    private func readsToTheEndFirst() {
+        let run = app.buttons["Run once"], why = app.staticTexts["Scroll to the end of the command to run it."]
+        see(run)
+        see(why)
+        XCTAssertFalse(run.isEnabled)
+        XCTAssertTrue(app.buttons["Don’t run"].isEnabled)
+        for _ in 0..<30 where !run.isEnabled { app.scrollViews.firstMatch.swipeUp(velocity: .fast) }
+        XCTAssertTrue(run.isEnabled)
+        XCTAssertFalse(why.exists)
+    }
+
+    func testOneLongLineAlsoHasToBeReadToItsEndEvenAtTheLargestText() {
+        for largest in [false, true] {
+            launch("asks", largest: largest)
+            see(button("Check every part?"))
+            button("Check every part?").tap()
+            readsToTheEndFirst()
+        }
+    }
+
+    func testALongCommandShowsWholeAndACutOneCannotBeApproved() {
+        launch("asks")
+        see(button("Run this script?"))
+        button("Run this script?").tap()
+        readsToTheEndFirst()
+        let command = app.staticTexts["command"].label
+        XCTAssertTrue(command.contains("echo step 40") && command.hasSuffix("rm -rf ./build <U+202E># txt.sj"), command)
+        app.buttons["Don’t run"].tap()
+        see(app.buttons["Stop"])
+        app.buttons["Back"].tap()
+        see(button("Run a long command?"))
+        button("Run a long command?").tap()
+        see(app.staticTexts["Answer this on box"])
+        XCTAssertFalse(app.buttons["Run once"].exists)
+        XCTAssertFalse(app.buttons["Yes"].exists)
+        shot("approve-elsewhere")
+        app.buttons["Don’t run"].tap()
+        see(app.buttons["Stop"])
+    }
+
+    func testAnEditSaysItsChangeIsNotShownAndReadsTheAnswerBack() {
+        launch("asks")
+        see(button("Edit src/relay.rs?"))
+        button("Edit src/relay.rs?").tap()
+        see(app.staticTexts["The change itself isn’t shown here."])
+        XCTAssertFalse(app.buttons["Run once"].exists)
+        shot("approve-edit")
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: app.buttons["Yes"])
+        waitForExpectations(timeout: 10)
+        app.buttons["Yes"].tap()
+        see(app.alerts["Send this answer?"])
+        app.alerts.buttons["Send answer"].tap()
+        see(app.buttons["Stop"])
+    }
+
+    func testAQuestionThatChangesSendsNothing() {
+        launch("changing")
+        see(button("Run the relay tests on box?"))
+        button("Run the relay tests on box?").tap()
+        see(app.staticTexts["This question changed. Nothing was sent."])
+        XCTAssertFalse(app.buttons["Run once"].exists)
+        app.buttons["Show the new question"].tap()
+        see(app.staticTexts["Delete the relay folder?"])
+        XCTAssertEqual(app.staticTexts["command"].label, "Command: rm -rf relay")
+    }
+
+    func testShotsOfTheApproveSheet() {
+        for (name, title) in [("approve", "Run the relay tests on box?"), ("approve-long", "Run this script?")] {
+            looks(name, sample: "asks") {
+                see(button(title))
+                button(title).tap()
+                see(app.buttons["Run once"])
+            }
+        }
+    }
+
     func testShotsOfAThread() {
         looks("thread") {
             see(button("Build the factory core"))
