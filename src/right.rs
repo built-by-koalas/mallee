@@ -338,6 +338,11 @@ pub(super) fn width(cols: u16) -> u16 {
     if cols < DOCKED { cols } else { (cols / 3).max(SIDEBAR) }
 }
 
+/// Whether the right sidebar lies over the thread, as last drawn.
+pub(super) fn over(app: &App) -> bool {
+    !app.on_agent && app.right.as_ref().is_some_and(|p| !p.docked.get())
+}
+
 pub(super) fn main_width(app: &App, cols: u16) -> u16 {
     if app.right.is_some() {
         if cols < DOCKED { cols } else { cols - width(cols) }

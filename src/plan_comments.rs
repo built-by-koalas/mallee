@@ -74,7 +74,7 @@ fn closes(app: &mut App, tx: &mpsc::Sender<Msg>) {
     assert!(app.session.state.asks.is_none());
 }
 
-fn click(app: &mut App, hit: Hit) {
+pub(super) fn click(app: &mut App, hit: Hit) {
     *app.hits.borrow_mut() = vec![(Rect::new(5, 5, 1, 1), hit)];
     app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 5, row: 5, modifiers: KeyModifiers::NONE });
 }
@@ -241,6 +241,7 @@ fn types(app: &mut App, keys: &str) {
 /// A question on the screen, its card with the keys.
 fn drawn(app: &mut App, asks: Asks) {
     app.question.given = true;
+    app.question.whole.set(true);
     *app.question.shown.borrow_mut() = Some((app.session.pane(), asks.clone(), 0));
     app.session.state.asks = Some(asks);
 }
@@ -493,4 +494,181 @@ fn words_for_an_agent_whose_folder_is_gone_stay_in_the_composer() {
         assert_eq!((app.input.text.as_str(), &app.session.note, app.session.live.len()), ("not sent yet", &why, 1));
         assert!(app.session.starting.is_none());
     });
+}
+
+/// The screen as 80x24 shows it, each row its words.
+fn screen(app: &mut App) -> Vec<String> {
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    t.draw(|f| view::draw(app, f)).unwrap();
+    let b = t.backend().buffer();
+    (0..24).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect::<String>()).collect()
+}
+
+/// An approval of a command of 40 lines.
+fn long_approval() -> Asks {
+    let command: Vec<String> = (1..=40).map(|n| format!("   rm -rf build/part-{n:02}")).collect();
+    Asks { prompt: Some("long".into()), text: format!("Bash command\n\n{}\n\nDo you want to proceed?", command.join("\n")),
+        options: ["Yes", "Yes, and don't ask again", "No, and say what to do"].map(String::from).into(), selected: 1, numbered: true, ..Default::default() }
+}
+
+#[test]
+fn a_yes_to_a_long_command_waits_until_all_of_it_was_on_the_screen() {
+    alone("a_yes_to_a_long_command_waits_until_all_of_it_was_on_the_screen", || {
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(long_approval());
+        app.question.given = true;
+        let has = |rows: &[String], words: &str| rows.iter().any(|r| r.contains(words));
+        let choices = |rows: &[String]| has(rows, "1  Yes") && has(rows, "2  Yes, and") && has(rows, "3  No, and") && has(rows, "Send to");
+        let first = screen(&mut app);
+        assert!(choices(&first) && has(&first, "part-01") && !has(&first, "part-40"), "{first:#?}");
+        let says = first.iter().position(|r| r.contains("more lines · ") && r.contains("shows all")).unwrap();
+        assert!(first[says + 1].contains("1  Yes"), "right over the choices");
+        // a yes by its number, by enter and by a click: not sent
+        types(&mut app, "1");
+        assert!(!app.question.sending && app.question.error.is_some());
+        types(&mut app, "\n");
+        click(&mut app, Hit::Answer(2));
+        click(&mut app, Hit::Submit);
+        assert!(!app.question.sending);
+        // read to its end, keys coming faster than the screen is drawn pass nothing by; the choices stay where they are
+        let mut seen: Vec<String> = first.clone();
+        for _ in 0..40 {
+            if app.question.whole.get() { break; }
+            for _ in 0..3 { app.question_key(KeyCode::PageDown); }
+            let now = screen(&mut app);
+            assert!(choices(&now), "{now:#?}");
+            seen.extend(now);
+        }
+        for n in 1..=40 { assert!(has(&seen, &format!("part-{n:02}")), "line {n} was never shown"); }
+        assert!(app.question.whole.get());
+        // back at its top it was still read
+        for _ in 0..9 { app.question_key(KeyCode::PageUp); }
+        assert!(has(&screen(&mut app), "part-01"));
+        assert_eq!(app.session.state.asks.as_ref().unwrap().text, long_approval().text, "only what is drawn is cut");
+        types(&mut app, "1\n");
+        assert!(app.question.sending);
+    });
+}
+
+#[test]
+fn a_question_that_came_under_something_else_takes_no_answer_before_it_is_drawn() {
+    alone("a_question_that_came_under_something_else_takes_no_answer_before_it_is_drawn", || {
+        type Way = (&'static str, fn(&mut App), fn(&mut App));
+        let ways: [Way; 5] = [
+            ("the right sidebar", |a| a.toggle_right(), |a| a.close_right()),
+            ("the left sidebar", |a| a.focus_left(), |a| a.left_at = None),
+            ("help", |a| a.help = Some(super::Help::default()), |a| a.help = None),
+            ("the leader's keys", |a| a.leader = true, |a| a.leader = false),
+            ("the stop menu", |a| a.stop = Some(super::stop::Menu::of_no_pane()), |a| a.stop_key(KeyCode::Esc.into())),
+        ];
+        for (name, open, close) in ways {
+            let (mut app, _tx) = app();
+            app.cols = 80;
+            screen(&mut app);
+            open(&mut app);
+            screen(&mut app);
+            assert!(view::covered(&app, 80), "{name}");
+            app.session.state.asks = Some(runs("rm -rf ~"));
+            app.question.given = true;
+            screen(&mut app);
+            // what closes it and the yes come at once, no draw between them
+            close(&mut app);
+            app.on_agent = true;
+            types(&mut app, "1\n");
+            assert!(!app.question.sending && app.question.shown.borrow().is_none(), "{name}");
+            app.input.clear();
+            app.ahead = 0;
+            app.question.given = true;
+            screen(&mut app);
+            types(&mut app, "1\n");
+            assert!(app.question.sending, "{name}");
+        }
+    });
+}
+
+#[test]
+fn esc_beside_a_review_is_the_questions_while_one_is_up() {
+    alone("esc_beside_a_review_is_the_questions_while_one_is_up", || {
+        let (mut app, _tx) = app();
+        app.review = Some(super::review::Review::kept(std::env::current_dir().unwrap(), "worktree"));
+        app.on_agent = true;
+        app.session.state.asks = Some(runs("ls"));
+        app.question.given = true;
+        screen(&mut app);
+        app.question.type_words("half a no");
+        app.key(KeyCode::Esc.into());
+        assert!(app.on_agent && app.question.words.is_none());
+        app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(!app.on_agent);
+    });
+}
+
+#[test]
+fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
+    alone("a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew", || {
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(long_approval());
+        app.question.given = true;
+        screen(&mut app);
+        app.question.whole.set(true);
+        app.session.state.asks.as_mut().unwrap().text.push_str("\n\nNow?");
+        screen(&mut app);
+        assert!(!app.question.whole.get());
+        // its agent's window wider, the same command in fewer rows: read anew, though more rows than it has were read
+        let short: String = app.session.state.asks.as_ref().unwrap().text.lines().take(18).collect::<Vec<_>>().join("\n");
+        app.question.read.set((app.question.read.get().0, 30));
+        app.session.state.asks.as_mut().unwrap().text = short;
+        screen(&mut app);
+        assert!(!app.question.whole.get() && app.question.read.get().1 < 18);
+        types(&mut app, "3\n");
+        assert!(app.question.sending);
+    });
+}
+
+/// An approval of these lines, as claude's box has them.
+pub(super) fn runs(command: &str) -> Asks {
+    Asks { prompt: Some("runs".into()), text: format!("Bash command\n{command}\nDo you want to proceed?"),
+        options: vec!["Yes".into(), "No".into()], selected: 1, numbered: true, ..Default::default() }
+}
+
+/// Whether two commands show as two: on rows of their own, or on one with the line's end seen.
+pub(super) fn two(rows: &[String]) -> bool {
+    rows.iter().any(|r| r.contains("rm -rf ~")) && !rows.iter().any(|r| r.contains("echo rm") || r.contains("echorm"))
+        && rows.iter().all(|r| !(r.contains("echo") && r.contains("rm -rf")) || r.contains("echo ⏎ rm -rf ~"))
+}
+
+#[test]
+fn the_card_shows_a_commands_own_lines_and_marks_the_rows_it_makes() {
+    alone("the_card_shows_a_commands_own_lines_and_marks_the_rows_it_makes", || {
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(runs("echo\nrm -rf ~"));
+        let rows = screen(&mut app);
+        assert!(two(&rows) && !rows.iter().any(|r| r.contains('⏎') || r.contains('↪')), "{rows:#?}");
+        // a character that hides is spelled out, and the question kept as it came
+        app.session.state.asks = Some(runs("echo a\u{202e}b"));
+        assert!(screen(&mut app).iter().any(|r| r.contains("echo a\\u{202e}b")));
+        assert!(app.session.state.asks.as_ref().unwrap().text.contains('\u{202e}'));
+    });
+}
+
+#[test]
+fn a_sub_that_asks_is_told_on_one_row_with_its_lines_ends_seen() {
+    alone("a_sub_that_asks_is_told_on_one_row_with_its_lines_ends_seen", || {
+        for width in [80, 160] {
+            let (mut app, _tx) = app();
+            let main = app.session.pane();
+            app.plan_closed = app.session.plan().map(|p| p.key());
+            app.session.tabs = vec![mallee::sub::Tab { pane: main, ..tab("codex", "") }, mallee::sub::Tab { said: "echo\nrm -rf ~".into(), ..tab("docs", "asks") }];
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 40)).unwrap();
+            t.draw(|f| view::draw(&mut app, f)).unwrap();
+            let b = t.backend().buffer();
+            let rows: Vec<String> = (0..40).map(|y| (0..width).map(|x| b[(x, y)].symbol()).collect()).collect();
+            assert!(rows.iter().any(|r| r.contains("echo ⏎ rm")) && !rows.iter().any(|r| r.contains("echo rm")), "{width}: {rows:#?}");
+        }
+    });
+}
+
+fn tab(name: &str, state: &'static str) -> mallee::sub::Tab {
+    mallee::sub::Tab { pane: format!("%{name}"), pid: 0, agent: "codex".into(), name: name.into(), children: vec![], task: String::new(), state, doing: String::new(),
+        said: String::new(), question: None, model: String::new(), place: String::new(), from: String::new(), thread: String::new() }
 }

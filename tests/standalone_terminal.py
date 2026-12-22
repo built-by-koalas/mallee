@@ -142,7 +142,8 @@ sleep 60
     print("PASS  live rename in the sidebar, 46-column header, question and drawer")
     t.keys("Escape")
     t.expect("Which cases?", absent="agents  2")
-    sub("answer", name, "1")
+    ask = re.search(r"--ask (\w+)", sub("read", name))[1]
+    sub("answer", name, "--ask", ask, "1")
     t.expect(name, absent="Which cases?")
     old, = json.loads(sub("list", "--json"))
     sub("board", "add", "Review findings", cwd=repo)

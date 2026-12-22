@@ -694,6 +694,23 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     return s
 
 @scene
+def thread_command():
+    """A command of 40 lines to approve: cut over its choices, all of it shown by PageDown."""
+    (HOME / "tab-questions").write_text("─" * 60 + "\n Bash command\n" + "".join(f"   rm -rf build/part-{n:02}\n" for n in range(1, 41))
+        + " Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again\n   3. No\n Esc to cancel\n")
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass")
+    s.keys("lit:Clear the old builds", "Enter")
+    s.wait("shows all"); s.shot("thread-command")
+    for _ in range(12):
+        if "lines shown" in s.text(): break
+        was = s.text(); s.keys("PageDown")
+        end = time.monotonic() + 10
+        while s.text() == was and time.monotonic() < end: time.sleep(.1)
+    s.wait("lines shown"); s.shot("thread-command-end")
+    (HOME / "tab-questions").unlink()
+    return s
+
+@scene
 def thread_subs():
     folder = HOME / "config/mallee/agent"
     started = lambda name, who: f"{name} {who} started on its task; mallee sub wait {name} for its reply"
