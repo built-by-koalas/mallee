@@ -86,6 +86,7 @@ pub fn port_in(output: &str) -> Option<u16> {
         .lines()
         .flat_map(|line| line.split_whitespace().filter(move |w| w.contains("://") || says(line)))
         .filter_map(|word| {
+            let word = word.trim_matches(['(', ')', '<', '>', '"', '\'', ',']);
             let url = word.strip_prefix("http://").or_else(|| word.strip_prefix("https://")).unwrap_or(word);
             let (host, number) = url.split('/').next()?.rsplit_once(':')?;
             let port = number.parse::<u16>().ok().filter(|&p| p != 0)?;
@@ -444,6 +445,8 @@ mod tests {
     fn ports_come_only_from_local_addresses() {
         assert_eq!(port_in("Local: http://localhost:5173/"), Some(5173));
         assert_eq!(port_in("ready on [::1]:8080"), Some(8080));
+        // python3 -m http.server
+        assert_eq!(port_in("Serving HTTP on 0.0.0.0 port 8123 (http://0.0.0.0:8123/) ..."), Some(8123));
         assert_eq!(port_in("Local: http://localhost:5173/\nrestarted\nLocal: http://localhost:5174/"), Some(5174));
         assert_eq!(port_in("Local: http://localhost:5173/\nError: connect ECONNREFUSED 127.0.0.1:8080\npostgres at localhost:5432"), Some(5173));
         assert_eq!(
