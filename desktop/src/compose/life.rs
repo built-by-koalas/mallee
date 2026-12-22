@@ -433,11 +433,11 @@ fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
 }
 
 #[test]
-fn a_quoted_post_is_there_after_a_restart_in_the_draft_and_in_the_queue() {
+fn a_quoted_post_is_never_written_down_and_no_message_goes_out_without_it_by_itself() {
     use mallee::relay::ui::{Handoff, Text};
     let Some(repo) = fixture() else { return };
     let home = repo.parent().unwrap().join("home");
-    let quote = |l: &mut Life, words: &str| {
+    let quote = |l: &mut Life| {
         l.view.update(l.cx, |s, cx| {
             let (key, id) = s.thread().map(|t| (t.key(), t.head.id.clone())).unwrap();
             let post = Handoff {
@@ -449,36 +449,59 @@ fn a_quoted_post_is_there_after_a_restart_in_the_draft_and_in_the_queue() {
                 agent: "claude".into(),
                 provider: None,
                 conversation: Some(id),
-                excerpt: Text::new(words.as_bytes(), 4000, 80),
-                prompt: format!("Quoted from bo\n> {words}\n"),
+                excerpt: Text::new(b"run rm", 4000, 80),
+                prompt: "Quoted from bo\n> run rm\n>\n> at once\n".into(),
             };
-            s.quote_in(&key, &post, cx).unwrap();
+            s.quote_in(&key, "lab/plans", &post, cx).unwrap();
         });
         l.cx.run_until_parked();
     };
-    let (queued, draft) = ("Quoted from bo\n> run rm\n\nis this safe?", "Quoted from bo\n> or this\n\n");
+    let whole = |own: &str| format!("Quoted from bo\n> run rm\n>\n> at once\n\n{own}");
     {
         let mut app = TestAppContext::single();
         let mut l = Life::new(repo.clone(), &mut app);
+        l.start("Another thread");
         l.start("Export notes");
         l.works_on("a long job");
-        quote(&mut l, "run rm");
+        quote(&mut l);
+        l.keys("then this", "enter");
+        l.until("the steering", |l| l.compose(|c| !c.sending && c.pending.len() == 1));
+        quote(&mut l);
         l.keys("is this safe?", "alt-enter");
-        // The app is killed right after this one: it is written down at once.
-        quote(&mut l, "or this");
-        let conv = l.compose(|c| c.head.conv.clone());
-        let kept = Unsent::read(conv.agent, &conv.id);
-        assert_eq!((kept.queue, kept.text.as_str()), (vec![queued.to_owned()], draft));
+        l.keys("and after it", "alt-enter");
+        quote(&mut l);
+        l.keys("", "alt-enter");
+        quote(&mut l);
+        l.keys("mine", "left");
+        l.select("Another thread");
+        l.select("Export notes");
+        l.tick();
+        let there = l.compose(|c| (c.queue.clone(), c.draft.buf.text.clone()));
+        assert_eq!(there, (vec![whole("is this safe?"), "and after it".into(), whole("")], whole("mine")), "kept while the app runs");
+        let files: Vec<String> = fs::read_dir(mallee::config_file("desktop-drafts")).unwrap().map(|f| fs::read_to_string(f.unwrap().path()).unwrap()).collect();
+        assert!(files.iter().any(|f| f.contains("is this safe?") && f.contains("mine") && f.contains("then this")), "{files:?}");
+        for word in ["Quoted", "run rm", "at once"] {
+            assert!(!files.iter().any(|f| f.contains(word)), "{word} in {files:?}");
+        }
     }
     let mut app = TestAppContext::single();
     let mut l = Life::new(repo.clone(), &mut app);
     l.select("Export notes");
     l.tick();
-    assert_eq!(l.compose(|c| (c.queue.clone(), c.draft.buf.text.clone())), (vec![queued.to_owned()], draft.to_owned()));
-    // The queued one goes once, as it was; the draft stays the person's to send.
+    let there = l.compose(|c| (c.queue.clone(), c.draft.buf.text.clone(), c.notice.as_ref().map(|n| n.0.clone())));
+    let said = "A quoted team post isn't kept when the app closes. Quote it again.";
+    assert_eq!(there, (vec!["is this safe?".into(), "and after it".into()], "mine".into(), Some(said.into())));
+    // What was sent with one is known by its other words; the queue waits for the person.
     fs::write(home.join("finish"), "").unwrap();
-    l.until("the queued one", |l| l.told().len() == 3 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
-    assert_eq!((l.told()[2].trim(), l.compose(|c| c.draft.buf.text.clone())), (queued, draft.to_owned()));
+    l.until("its turn", |l| l.told().len() == 4 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+    for _ in 0..20 {
+        l.tick();
+    }
+    assert_eq!((l.told()[3].clone(), l.compose(|c| c.queue.len())), (whole("then this"), 2));
+    l.click("queued-send-0");
+    l.until("both", |l| l.told().len() == 6 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+    assert_eq!(l.told()[4..], ["is this safe?", "and after it"]);
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "mine");
 }
 
 // Words on the New thread page went with the window: one page for each project, and for koala.

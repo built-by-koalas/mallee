@@ -101,6 +101,10 @@ pub struct Unsent {
     pub queue: Vec<String>,
     /// Sent, and when (ms), with no turn seen for it yet.
     pub pending: Vec<(String, i64)>,
+    /// A quoted team post was left out: none is ever written here.
+    pub quoted: bool,
+    /// The words, in the queue and among those sent, that one was left out of.
+    pub short: Vec<String>,
 }
 
 impl Unsent {
