@@ -291,13 +291,28 @@ def frozen(t: Terminal):
         os.kill(pid, signal.SIGCONT)
 
 
+def turn_to(t: Terminal, words: str) -> None:
+    """The question went while something was chosen in it: no digit and no Enter is for the new one until an arrow says so."""
+    t.expect("is gone, ")
+    t.expect(words)
+    t.keys("1", "Enter")
+    time.sleep(.5)
+    t.expect("is gone, ", absent="Send answer")
+    t.keys("Down")
+    screen = t.expect("1  Yes", absent="is gone, ")
+    assert "changed" not in screen and "Send answer" not in screen, screen
+
+
 def inbox(root: Path) -> None:
     t, first, other = open_inbox(root)
     print("PASS  two lines of a command stand on two rows of the Inbox")
 
+    def nothing_sent() -> None:
+        assert (first.got(), other.got()) == (b"", b""), (first.got(), other.got())
+
     def nothing() -> None:
         t.expect("changed")
-        assert (first.got(), other.got()) == (b"", b""), (first.got(), other.got())
+        nothing_sent()
 
     digit, sent = (lambda: t.keys("1", "Enter")), (lambda: click(t, "Send answer"))
     # another question in the row that is drawn; the first one in the same words
@@ -309,10 +324,8 @@ def inbox(root: Path) -> None:
             first.ask(f"echo {first.name}-{n}\nrm -rf ~")
             way()
         nothing()
-        t.expect(f"echo {first.name}-{n}")
-        # any key clears what was said
-        t.keys("g")
-        t.expect("1  Yes", absent="changed")
+        turn_to(t, f"echo {first.name}-{n}")
+        nothing_sent()
     print("PASS  a digit and Enter, or a click, for a question that changed, or was asked again in the same words, sends nothing")
 
     # the keys right behind ⌃L are never for the question it left
@@ -359,6 +372,8 @@ def confirm(root: Path) -> None:
         nothing()
         t.expect(f"echo {first.name}-{n}", absent="Send answer")
         t.keys("F4")
+        turn_to(t, f"echo {first.name}-{n}")
+        t.keys("F4")
         t.expect("Choose an answer first")
         assert (first.got(), other.got()) == (b"", b""), (first.got(), other.got())
     print("PASS  Confirm by key sends nothing once other words are asked, or the same ones again")
@@ -368,7 +383,7 @@ def confirm(root: Path) -> None:
         first.ask(f"echo {first.name}-3\nrm -rf ~")
         click(t, "Send answer")
     nothing()
-    t.expect(f"echo {first.name}-3", absent="Send answer")
+    turn_to(t, f"echo {first.name}-3")
     print("PASS  a click on Confirm sends nothing once the question changed")
 
     chosen()

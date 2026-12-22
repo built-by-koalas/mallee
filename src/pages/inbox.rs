@@ -186,7 +186,12 @@ type Read = HashMap<String, Seen>;
 
 /// An answer of your own, and what of it is kept in its file.
 #[derive(Default)]
-struct Typed { words: Composer, kept: String }
+struct Typed {
+    words: Composer,
+    kept: String,
+    /// another mallee's words came into these, and all of them were not yet on the screen at once
+    joined: bool,
+}
 
 impl Typed {
     /// Written down, never over words another mallee kept there since: those come first, then these. Whether there were any.
@@ -194,7 +199,10 @@ impl Typed {
         if self.words.text == self.kept { return Ok(false); }
         let there: String = drafts::kept(file);
         let theirs = !there.is_empty() && there != self.kept && there != self.words.text;
-        if theirs { self.words.set(if self.words.text.is_empty() { there } else { format!("{there}\n{}", self.words.text) }); }
+        if theirs {
+            self.joined = true;
+            self.words.set(if self.words.text.is_empty() { there } else { format!("{there}\n{}", self.words.text) });
+        }
         drafts::keep(file, &self.words.text).map_err(|e| format!("Your answer is not kept: {e}"))?;
         self.kept.clone_from(&self.words.text);
         Ok(theirs)
@@ -237,6 +245,13 @@ struct Inbox {
     mine: bool,
     /// you came to it yourself: only then is the agent's own choice taken for a pick
     came: bool,
+    /// a question went by itself while you wrote or chose, with what became of that: until you turn to the one now in
+    /// hand yourself (⌃L, a click, an arrow) no other key is for it
+    gone: Option<&'static str>,
+    /// an answer to the one in hand came back with this
+    failed: Option<String>,
+    /// `gone` stood on the screen: what was pressed before it did was still meant for the one that went
+    gone_seen: bool,
     /// the row for words of your own, and the file they are kept in
     own: Option<usize>,
     file: Option<PathBuf>,
@@ -280,6 +295,8 @@ impl Inbox {
     }
 
     fn next(&mut self, app: &mut App) {
+        // the one that came in its place is the next one
+        if self.gone.is_some() && let Some(key) = self.in_hand().map(|i| i.key.clone()) { return self.take_up(key); }
         let waiting = self.waiting();
         let at = self.in_hand().and_then(|i| waiting.iter().position(|w| w.key == i.key));
         match at {
@@ -329,14 +346,18 @@ impl Inbox {
     fn dropped(&mut self, app: &mut App) {
         if std::mem::take(&mut self.mine) {
             let words = self.file.as_ref().filter(|_| self.pick == self.own).and_then(|f| self.typed.get(f)).map(|t| sub::on_one_row(&t.words.text)).filter(|w| !w.is_empty());
-            app.session.note = words.map_or(CHANGED.into(), |w| format!("{CHANGED} Your words were: {w}"));
+            // (what is known of an answer that was tried stands, and is never said to be nothing)
+            let failed = self.failed.take();
+            let became = if failed.is_some() { "see below how your answer went" } else if words.is_some() { "your words are kept" } else { "nothing was sent" };
+            (self.gone, self.gone_seen) = (Some(became), false);
+            app.session.note = failed.unwrap_or_else(|| words.map_or(CHANGED.into(), |w| format!("{CHANGED} Your words were: {w}")));
         }
         self.let_go();
     }
 
     /// Whatever comes in hand next is drawn before a key counts for it.
     fn let_go(&mut self) {
-        (self.shown, self.pick, self.own, self.file) = (None, None, None, None);
+        (self.shown, self.pick, self.own, self.file, self.failed) = (None, None, None, None, None);
         (self.mine, self.came) = (false, false);
         self.ticks.clear();
     }
@@ -344,7 +365,7 @@ impl Inbox {
     /// Goes to one that waits, as the person said.
     fn take_up(&mut self, key: String) {
         self.let_go();
-        (self.open, self.came) = (Some(key), true);
+        (self.open, self.came, self.gone) = (Some(key), true, None);
     }
 
     fn choose(&mut self, app: &mut App, i: usize) {
@@ -417,6 +438,7 @@ impl Inbox {
         let chosen = self.chosen();
         let typed = self.file.as_ref().filter(|_| own).and_then(|f| self.typed.get(f)).map(|t| t.words.text.clone());
         let stop = if typed.as_ref().is_some_and(|w| w.trim().is_empty()) { Some("Type your answer first") }
+            else if own && self.unseen && self.file.as_ref().and_then(|f| self.typed.get(f)).is_some_and(|t| t.joined) { Some("Another mallee's words are in it too, and not all in sight: make it shorter first") }
             else if own && self.unseen { Some("Your answer is not all in sight yet") }
             else if chosen.is_empty() { Some("Choose at least one") }
             else if !self.q.whole.get() && self.grants(&q.asks) { Some("Read all of it before you say yes") }
@@ -429,6 +451,7 @@ impl Inbox {
         let (tx, rx) = mpsc::channel();
         let (news, root) = (app.session.tx.clone(), app.checkout().to_string_lossy().into_owned());
         let (key, shown, ticks, file) = (item.key.clone(), q.clone(), self.ticks.clone(), self.file.clone().filter(|_| own));
+        self.failed = None;
         self.sending = Some((key.clone(), q, rx));
         std::thread::spawn(move || {
             let said = format!("Sent to {} on {}", item.agent, item.host);
@@ -468,6 +491,12 @@ impl Inbox {
                 self.sent.insert(key, (q, Instant::now()));
                 self.items.retain(|i| !hidden(&self.sent, &self.read, i));
                 app.refresh_inbox();
+            }
+            else if let Some((_, now)) = self.shown.as_ref().filter(|(k, _)| *k == key) {
+                // another may have been drawn in its place meanwhile: the keys that follow are not for that one
+                let moved = !same(now, &q);
+                (self.mine, self.failed) = (true, said.as_ref().err().cloned());
+                if moved { self.dropped(app); }
             }
             app.session.note = said.unwrap_or_else(|e| e);
         }
@@ -531,8 +560,8 @@ impl Inbox {
                         t.words.set(t.kept.clone());
                         t
                     });
-                    // words begun for it are offered again
-                    if !typed.words.text.is_empty() { (self.pick, self.mine) = (self.own, true); }
+                    // words begun for it are offered again: chosen only where you came to it, else they stand in their row
+                    if came && !typed.words.text.is_empty() { (self.pick, self.mine) = (self.own, true); }
                 }
             } else if self.q.read.get().0 != w || self.shown.as_ref().is_some_and(|(_, was)| was.asks.text != q.asks.text) {
                 // laid out anew: as many rows are not the same rows
@@ -638,7 +667,8 @@ impl Inbox {
         // the field for words of your own stands in what sends them
         let field = self.file.as_ref().filter(|_| self.pick.is_some() && self.pick == self.own).and_then(|f| self.typed.get(f))
             .map(|t| t.words.layout(w as usize - 6));
-        let lines = field.as_ref().map_or(0, |(rows, _)| rows.len().clamp(1, 4) as u16);
+        let joined = field.is_some() && self.file.as_ref().and_then(|f| self.typed.get(f)).is_some_and(|t| t.joined);
+        let lines = field.as_ref().map_or(0, |(rows, _)| rows.len().clamp(1, if joined { 10 } else { 4 }) as u16);
         let (large, small) = (5 + lines, 2 + lines.min(1));
         let mut card = if self.way != Way::Here { 2 } else if self.pick.is_some() { large } else { 0 };
         let mut avail = end.saturating_sub(y + foot) as usize;
@@ -725,13 +755,15 @@ impl Inbox {
         put(frame, x + 2, title, room as u16, Line::styled(cut(&says, room), HOME_TEXT.bg(CARD).bold()));
         if let Some((rows, (row, col))) = field {
             let room = if big { lines as usize } else { 1 };
+            let whole = rows.len() <= room;
             let first = (row + 1).saturating_sub(room);
             put(frame, x + 2, top, 2, Line::styled("›", Style::new().fg(accent()).bg(CARD)));
             for (i, line) in rows.into_iter().skip(first).take(room).enumerate() { put(frame, x + 4, top + i as u16, w - 6, Line::styled(line, HOME_TEXT.bg(CARD))); }
             if !covered && !going && app.overlay == crate::Overlay::None && app.left_at.is_none() && (app.right.is_none() || app.on_agent) {
                 frame.set_cursor_position((x + 4 + col as u16, top + (row - first) as u16));
             }
-            self.unseen = covered;
+            self.unseen = covered || joined && !whole;
+            if joined && !self.unseen && let Some(t) = self.file.as_ref().and_then(|f| self.typed.get_mut(f)) { t.joined = false; }
         }
         if big { put(frame, x + 2, sends, w - 4 - rw, Line::styled(if wide { "Only the selected answer will be sent." } else { "Only this answer." }, HOME_META.bg(CARD))); }
         put(frame, x + w - 2 - rw, sends, rw, right);
@@ -757,6 +789,7 @@ impl Inbox {
         let bold = |s: &'static str| Span::styled(s, HOME_TEXT.bold());
         let Some(at) = open else {
             put(frame, x, y, w, Line::from(bold("Nothing waits on you")));
+            self.says_gone(app, frame, Rect { y: y + 1, height: area.height.saturating_sub(1).min(1), ..area }, false);
             return self.rest(app, frame, Rect { y: y + 1, height: area.height - 1, ..area }, items.iter().map(|i| (i, false)).collect());
         };
         let item = &items[at];
@@ -765,6 +798,7 @@ impl Inbox {
         let right = if !wide { Line::styled(item.age(), HOME_META) } else if waiting > 1 { keys(app, &[("ctrl-l", "next waiting")]) } else { Line::default() };
         let rw = right.width() as u16;
         if w > rw + 30 { put(frame, x + w - rw, y, rw, right); }
+        self.says_gone(app, frame, Rect { y: y + 1, height: area.height.saturating_sub(1).min(1), ..area }, true);
         let mut top = y + 2;
         if wide {
             put(frame, x, top, w, Line::styled("─".repeat(w as usize), branch()));
@@ -776,6 +810,17 @@ impl Inbox {
         let foot = if others.is_empty() { 0 } else { ENTRY };
         let y = if top + 4 <= end { self.question(app, frame, Rect { x, y: top, width: w, height: end - top }, foot, item, wide) } else { end };
         self.rest(app, frame, Rect { y, height: end.saturating_sub(y), ..area }, others);
+    }
+
+    /// In the row under the title, for as long as keys do nothing: why, and what ends it.
+    fn says_gone(&mut self, app: &App, frame: &mut Frame, at: Rect, another: bool) {
+        let Some(became) = self.gone.filter(|_| at.height > 0) else { return };
+        let what = if another { "to answer this one" } else { "to go on" };
+        let whole = format!("That question is gone, {became} · ↑↓ or a click {what}");
+        let short = format!("It is gone, {became} · ↑↓ or a click");
+        let says = if Span::raw(&whole).width() <= at.width as usize { whole } else { short };
+        put(frame, at.x, at.y, at.width, Line::styled(cut(&says, at.width as usize), AMBER));
+        if !crate::view::covered(app, frame.area().width) { self.gone_seen = true; }
     }
 
     /// The others, as many as there is room for, and the machines whose agents can't be asked now.
@@ -855,18 +900,28 @@ impl Page for Inbox {
     }
 
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
-        self.heard(app);
+        if self.gone.is_none() { self.heard(app); }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let typing = self.typing();
         // answered, it can still be read, and left
         let going = self.sending.is_some() && self.sending.as_ref().map(|(k, ..)| k) == self.shown.as_ref().map(|(k, _)| k);
         match key.code {
             KeyCode::Char('l') if ctrl => { self.next(app); return Did::Kept; }
-            KeyCode::Char('\\' | '4') if ctrl => return self.terminal(),
+            KeyCode::Char('\\' | '4') if ctrl && self.gone.is_none() => return self.terminal(),
             KeyCode::Char('u') if ctrl && typing && !going => { self.edit(app, Composer::clear); return Did::Kept; }
             KeyCode::Char('w') if ctrl && typing && !going => { self.edit(app, Composer::kill_word); return Did::Kept; }
             KeyCode::Esc => return Did::Passed,
             _ if !(key.modifiers - KeyModifiers::SHIFT).is_empty() => return Did::Passed,
+            // meant for the one that went, whatever keys.toml makes of a letter. An arrow only turns to this one: it
+            // may have been pressed to choose in the other
+            _ if self.gone.is_some() => {
+                match key.code {
+                    KeyCode::Up | KeyCode::Down if self.gone_seen => { self.gone = None; self.heard(app); }
+                    KeyCode::PageUp | KeyCode::PageDown => self.page_by(key.code == KeyCode::PageDown),
+                    _ => {}
+                }
+                return Did::Kept;
+            }
             _ => {}
         }
         // a letter is the field's while it has the keys, whatever it does elsewhere
@@ -889,6 +944,7 @@ impl Page for Inbox {
     }
 
     fn paste(&mut self, app: &mut App, text: &str) {
+        if self.gone.is_some() { return; }
         // it goes to the field, and to none that is not on the screen
         if self.sending.is_none() && self.file.is_some() && self.own.is_some_and(|i| self.seen.contains(&i)) && self.still(app).is_some() {
             self.pick = self.own;
@@ -908,10 +964,15 @@ impl Page for Inbox {
                 return false;
             }
         }
+        // what came of an answer meanwhile is still said: nobody reads it here any more
+        if self.sending.is_some() { self.follow(app); }
         true
     }
 
     fn click(&mut self, app: &mut App, n: u32) -> Did {
+        // (one on what was drawn before the other went is for neither)
+        if self.gone.is_some() && !self.gone_seen { return Did::Kept; }
+        self.gone = None;
         self.heard(app);
         match self.clicks.get(n as usize) {
             Some(Click::Item(key)) => match self.items.iter().find(|i| i.key == *key) {
@@ -1012,11 +1073,144 @@ mod tests {
                 types(&mut p, &mut app, "\n");
                 assert!(p.sending.is_none() && p.pick.is_none() && app.session.note.contains("changed"), "{}", app.session.note);
                 assert!(!draw(&mut p, &mut app, 80, 24).contains("Send “"), "nothing is chosen in the one that took its place");
-                types(&mut p, &mut app, "\n");
-                assert!(p.sending.is_none());
+                types(&mut p, &mut app, "2\n");
+                assert!(p.sending.is_none() && p.pick.is_none(), "nor is a key taken for it");
+                p.key(&mut app, KeyCode::Down.into());
                 types(&mut p, &mut app, "2\n");
                 assert!(p.sending.as_ref().is_some_and(|(_, q, _)| q.asks.prompt.as_deref() == Some("two")));
             }
+        });
+    }
+
+    /// The same, and a second agent (%8) that asks `b` and is not in hand.
+    fn two(a: sub::Question, b: sub::Question, words: &str) -> Inbox {
+        let mut p = page(a);
+        let other = Pane { id: "%8".into(), conv: "c8".into(), ..pane() };
+        p.items.push(Item { key: "%8".into(), title: "Fix the list".into(), at: At::Here(Box::new(other)), ..p.items[0].clone() });
+        p.read.insert("%8".into(), Seen { state: State::Waiting, asks: Some(b), words: words.into() });
+        p
+    }
+
+    #[test]
+    fn keys_meant_for_a_question_that_went_never_answer_the_next() {
+        alone("pages::inbox::tests::keys_meant_for_a_question_that_went_never_answer_the_next", || {
+            let yes = || asked("b", "Do you want to proceed?", &["Yes", "No"]);
+            // half a sentence, or only a choice, on the first
+            for (begun, said) in [("3run ", "your words are kept"), ("2", "nothing was sent")] {
+                // it goes from the list, or its agent asks something new in its place
+                for replaced in [false, true] {
+                    let (mut app, _tx) = app();
+                    let mut p = two(asked("a", "Which suite?", SUITE), yes(), "");
+                    draw(&mut p, &mut app, 80, 24);
+                    types(&mut p, &mut app, begun);
+                    if replaced { p.read.get_mut("%9").unwrap().asks = Some(yes()); } else { p.items.remove(0); }
+                    p.follow(&mut app);
+                    // before it is drawn, and after: an arrow then is still for the first
+                    p.key(&mut app, KeyCode::Down.into());
+                    for _ in 0..2 {
+                        types(&mut p, &mut app, "1\no");
+                        p.paste(&mut app, "1");
+                        assert!(p.sending.is_none() && p.pick.is_none() && p.gone.is_some());
+                        let screen = draw(&mut p, &mut app, 80, 24);
+                        assert!(screen.contains(said) && screen.contains("1  Yes") && !screen.contains("Send “"), "{screen}");
+                    }
+                    // the arrow that turns to it chooses nothing yet
+                    p.key(&mut app, KeyCode::Down.into());
+                    assert!(p.gone.is_none());
+                    types(&mut p, &mut app, "\n");
+                    assert!(p.sending.is_none() && app.session.note.contains("Choose"), "{}", app.session.note);
+                    types(&mut p, &mut app, "2\n");
+                    assert!(p.sending.as_ref().is_some_and(|(_, q, _)| q.asks.prompt.as_deref() == Some("b")), "{}", app.session.note);
+                }
+            }
+
+            // ⌃L turns to the one that came in its place, and not past it
+            let (mut app, _tx) = app();
+            let mut p = two(asked("a", "Which suite?", SUITE), yes(), "");
+            draw(&mut p, &mut app, 80, 24);
+            types(&mut p, &mut app, "3run");
+            p.items.remove(0);
+            p.follow(&mut app);
+            draw(&mut p, &mut app, 80, 24);
+            p.key(&mut app, KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
+            assert!(p.gone.is_none() && p.open.as_deref() == Some("%8"));
+        });
+    }
+
+    #[test]
+    fn a_refused_answer_says_so_once_and_the_question_in_its_place_gets_no_key() {
+        alone("pages::inbox::tests::a_refused_answer_says_so_once_and_the_question_in_its_place_gets_no_key", || {
+            // the new one is read before the refusal comes, or after
+            for early in [true, false] {
+                let (mut app, _tx) = app();
+                let q = asked("a", "Which suite?", SUITE);
+                let mut p = page(q.clone());
+                draw(&mut p, &mut app, 80, 24);
+                let (tx, rx) = mpsc::channel();
+                p.sending = Some(("%9".into(), q, rx));
+                let anew = || seen(asked("b", "Do you want to proceed?", &["Yes", "No"]));
+                if early { p.read = anew(); p.follow(&mut app); draw(&mut p, &mut app, 80, 24); }
+                tx.send(Err("It is not known whether it went".into())).unwrap();
+                p.follow(&mut app);
+                if !early { p.read = anew(); p.follow(&mut app); }
+                assert_eq!(app.session.note, "It is not known whether it went");
+                assert!(draw(&mut p, &mut app, 80, 24).contains("see below how your answer went"));
+                types(&mut p, &mut app, "1\n");
+                assert!(p.sending.is_none() && p.pick.is_none());
+            }
+        });
+    }
+
+    #[test]
+    fn words_begun_are_chosen_only_where_you_came_to_them() {
+        alone("pages::inbox::tests::words_begun_are_chosen_only_where_you_came_to_them", || {
+            let (mut app, _tx) = app();
+            let mut p = two(asked("a", "Which suite?", SUITE), asked("b", "Which branch?", SUITE), "half of");
+            draw(&mut p, &mut app, 80, 24);
+            // the first was answered: the other comes by itself, its words in sight
+            p.let_go();
+            p.items.remove(0);
+            assert!(draw(&mut p, &mut app, 80, 24).contains("half of"));
+            types(&mut p, &mut app, "\n");
+            assert!(p.pick.is_none() && p.sending.is_none() && app.session.note.contains("Choose"), "{}", app.session.note);
+            p.take_up("%8".into());
+            assert!(draw(&mut p, &mut app, 80, 24).contains("› half of"));
+        });
+    }
+
+    #[test]
+    fn another_mallees_words_are_not_sent_before_all_of_them_were_shown() {
+        alone("pages::inbox::tests::another_mallees_words_are_not_sent_before_all_of_them_were_shown", || {
+            let (mut app, _tx) = app();
+            let mut p = page(asked("one", "Which suite?", SUITE));
+            draw(&mut p, &mut app, 80, 24);
+            types(&mut p, &mut app, "3mine");
+            let theirs: Vec<String> = (0..30).map(|n| format!("theirs {n}")).collect();
+            drafts::keep(&p.file.clone().unwrap(), &theirs.join("\n")).unwrap();
+            types(&mut p, &mut app, "!");
+            draw(&mut p, &mut app, 80, 24);
+            types(&mut p, &mut app, "\n");
+            assert!(p.sending.is_none() && app.session.note.contains("Another mallee"), "{}", app.session.note);
+            p.key(&mut app, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+            types(&mut p, &mut app, "mine");
+            draw(&mut p, &mut app, 80, 24);
+            types(&mut p, &mut app, "\n");
+            assert!(p.sending.is_some(), "{}", app.session.note);
+        });
+    }
+
+    #[test]
+    fn what_came_of_an_answer_is_said_as_the_page_goes() {
+        alone("pages::inbox::tests::what_came_of_an_answer_is_said_as_the_page_goes", || {
+            let (mut app, _tx) = app();
+            let q = asked("one", "Which suite?", SUITE);
+            let mut p = page(q.clone());
+            draw(&mut p, &mut app, 80, 24);
+            let (tx, rx) = mpsc::channel();
+            p.sending = Some(("%9".into(), q, rx));
+            tx.send(Err("Nothing was sent: it is busy".into())).unwrap();
+            assert!(p.leave(&mut app));
+            assert!(app.session.note.contains("it is busy"), "{}", app.session.note);
         });
     }
 
