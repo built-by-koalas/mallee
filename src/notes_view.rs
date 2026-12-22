@@ -123,7 +123,7 @@ fn same(s: &str) -> String {
 }
 
 /// Each block's words, to look for a comment's in.
-pub fn shown(blocks: &[Block]) -> Vec<String> {
+pub fn texts(blocks: &[Block]) -> Vec<String> {
     blocks.iter().map(|b| same(&words(&b.text))).collect()
 }
 
@@ -138,7 +138,7 @@ pub fn hits(texts: &[String], quote: &str) -> Vec<(usize, Range<usize>)> {
 }
 
 pub fn talks(blocks: &[Block], comments: Vec<Comment>) -> Vec<Talk> {
-    let texts = shown(blocks);
+    let texts = texts(blocks);
     // One edited away falls back to the first.
     let find = |quote: &str, occurrence: usize| {
         let hits = hits(&texts, quote);

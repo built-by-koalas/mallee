@@ -791,7 +791,7 @@ impl NotesView {
                             On::Picked => {
                                 // Found again in the note as it is now: it may have changed since it was read.
                                 let note = notes.read(&slug)?.ok_or_else(|| format!("There is no note {slug} any more."))?;
-                                let texts = notes::shown(&notes::blocks(notes::body_without_title(&note.body, &note.title)));
+                                let texts = notes::texts(&notes::blocks(notes::body_without_title(&note.body, &note.title)));
                                 picked.ok_or(page::CHANGED)?.quote(&texts)?
                             }
                         };
@@ -1221,7 +1221,7 @@ impl NotesView {
 
     fn article(&self, note: &Note, comments: &[Comment], t: &Theme, cx: &Context<Self>) -> Div {
         let blocks = notes::blocks(notes::body_without_title(&note.body, &note.title));
-        let texts = notes::shown(&blocks);
+        let texts = notes::texts(&blocks);
         let own = comments.iter().filter(|c| c.slug == note.slug).cloned().collect();
         let (placed, loose): (Vec<Talk>, Vec<Talk>) = notes::talks(&blocks, own).into_iter().partition(|t| t.at.is_some());
         let versions = Page::Versions(note.slug.clone(), None);
@@ -1680,7 +1680,7 @@ impl Shell {
                     Some(("key", key)) => press(cx, key),
                     Some(("pick", words)) => view.update(cx, |v, cx| {
                         let note = v.note().expect("a note");
-                        let texts = notes::shown(&notes::blocks(notes::body_without_title(&note.body, &note.title)));
+                        let texts = notes::texts(&notes::blocks(notes::body_without_title(&note.body, &note.title)));
                         let (i, at) = texts.iter().enumerate().find_map(|(i, t)| Some((i, t.find(words)?))).expect("its words");
                         v.selected = Some(Picked { from: (i, at), to: (i, at + words.len()), said: Some(texts[i].clone()) });
                         cx.notify();
