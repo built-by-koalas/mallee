@@ -246,6 +246,37 @@ private func question(_ fields: String, options: String = #""Yes","Yes, always",
     #expect(!phone.chat.answering && phone.chat.notice == "The question changed." && phone.chat.thread == "a")
 }
 
+@MainActor @Test(.timeLimit(.minutes(1))) func aRepeatedStartKeepsItsKeyAndSpellsOutWhatIsNotChosen() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    let koala = NewThread(machine: "box", text: " Where are we? ", key: "k1")
+    let data = try JSONEncoder().encode(koala)
+    let written: [String: String?] = ["machine": "box", "project": nil, "worktree": "", "agent": "", "model": "", "effort": "",
+                                      "text": "Where are we?", "key": "k1"]
+    #expect(try JSONDecoder().decode([String: String?].self, from: data) == written)
+    let fresh = NewThread(machine: "box", project: "p", tree: .new, agent: "codex", text: "Go", key: "k2")
+    let tree = try JSONDecoder().decode([String: String?].self, from: JSONEncoder().encode(fresh))["worktree"]
+    #expect(tree == .some(nil))
+    async let first = phone.chat.call(.start, fresh)
+    let sent = try await phone.call()
+    #expect(sent.method == "start" && sent.params.key == "k2")
+    try phone.receive(#"{"id":\#(sent.id),"result":{"thread":"t9"}}"#)
+    guard case .started("t9") = try await first else { Issue.record("Expected the new thread"); return }
+    // An answer this app can't read is told to the caller. The link stays up.
+    async let odd = phone.chat.call(.places, [String: String]())
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":{"machines":7}}"#)
+    guard case .unreadable = try await odd else { Issue.record("Expected an unreadable answer"); return }
+    #expect(phone.chat.connected)
+    // A lost link answers everyone who waits.
+    async let lost = phone.chat.call(.start, fresh)
+    _ = try await phone.call()
+    phone.chat.suspend()
+    do {
+        _ = try await lost
+        Issue.record("A lost link must not look like an answer")
+    } catch let error as ConnectionError { #expect(error == .closed) }
+}
+
 @MainActor @Test(.timeLimit(.minutes(1))) func aThreadThatGetsItsLastingIdKeepsItsDraftAndTrail() async throws {
     let phone = try Phone()
     defer { phone.close() }

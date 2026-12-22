@@ -300,12 +300,25 @@ struct Turn: Decodable, Identifiable, Equatable {
 
 enum Refusal: String { case gone, occupied, changed, unsupported }
 
+struct Refused: LocalizedError {
+    let message: String
+    let code: Refusal?
+    var errorDescription: String? { message }
+}
+
+// A reply that carries more than "done".
+enum Outcome {
+    case done, unreadable, places(Places), started(String)
+}
+
 enum Packet: Decodable {
     case greeting(Greeting), agents([Agent]), koalas([Koala]), opened, state(SessionState), reset(Int), turn(Turn)
     case windows([Worktree.Window]), threads(ThreadList)
     case reply(Int, String?, withdrawn: Bool = false, code: Refusal? = nil, through: UInt64? = nil), failed(String, thread: String? = nil), note(String), other
+    case result(Int, Outcome)
 
-    private enum Key: CodingKey { case connect, event, agents, koalas, id, result, withdrawn, through, error, code, turn, before, count, text, thread }
+    fileprivate enum Key: CodingKey { case connect, event, agents, koalas, id, result, withdrawn, through, error, code, turn, before, count, text, thread }
+    fileprivate enum ResultKey: CodingKey { case machines, thread }
 
     init(from decoder: Decoder) throws {
         if var array = try? decoder.unkeyedContainer() {
@@ -321,6 +334,10 @@ enum Packet: Decodable {
             self = .greeting(greeting)
         } else if let id = try fields.decodeIfPresent(Int.self, forKey: .id) {
             let result = try? fields.nestedContainer(keyedBy: Key.self, forKey: .result)
+            if let keys = try? fields.nestedContainer(keyedBy: ResultKey.self, forKey: .result), let outcome = Self.outcome(keys, fields) {
+                self = .result(id, outcome)
+                return
+            }
             self = .reply(id, try fields.decodeIfPresent(String.self, forKey: .error),
                           withdrawn: try result?.decodeIfPresent(Bool.self, forKey: .withdrawn) ?? false,
                           code: try fields.decodeIfPresent(String.self, forKey: .code).flatMap(Refusal.init),
@@ -345,6 +362,15 @@ enum Packet: Decodable {
             default: self = .other
             }
         }
+    }
+}
+
+private extension Packet {
+    // One answer this app can't read must not take the whole connection down with it.
+    static func outcome(_ result: KeyedDecodingContainer<ResultKey>, _ fields: KeyedDecodingContainer<Key>) -> Outcome? {
+        if result.contains(.machines) { return (try? fields.decode(Places.self, forKey: .result)).map(Outcome.places) ?? .unreadable }
+        if result.contains(.thread) { return (try? result.decode(String.self, forKey: .thread)).map(Outcome.started) ?? .unreadable }
+        return nil
     }
 }
 
@@ -402,7 +428,7 @@ struct Transcript {
 }
 
 enum Method: String, Encodable {
-    case say, answer, interrupt, select, home, new, ping, watch, read, open
+    case say, answer, interrupt, select, home, new, ping, watch, read, open, places, start
 }
 
 struct Request<Parameters: Encodable>: Encodable {
