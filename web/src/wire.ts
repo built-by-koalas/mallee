@@ -344,6 +344,8 @@ export type Code =
   /** a waiting message after a Stop: nothing was sent. It waits on, first in its list, and the page doesn't try it again by
    *  itself: it goes when a person presses it, or as a turn ends that a person's message began */
   | "held"
+  /** a message that waited (`waited: true`): nothing shows that the one before it was taken up. Nothing was typed. A person's own Send goes */
+  | "unsure"
   /** an answer: one may have reached the agent already, which hasn't shown it yet. Nothing more was sent */
   | "answered"
   /** a start: surely none began, and `error` says why. The same key tries it again */
