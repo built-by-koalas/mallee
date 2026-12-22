@@ -3272,8 +3272,9 @@ impl Session {
             return;
         }
         let news = Held::News(news);
-        // (sent by itself: what is said to you meanwhile, as why an Enter sent nothing, stays to be read)
-        let said = std::mem::take(&mut self.note);
+        // (sent by itself: what is said to you meanwhile, as why an Enter sent nothing, stays to be read.
+        // Not that this very news was kept)
+        let said = Some(std::mem::take(&mut self.note)).filter(|n| !n.ends_with("Kept, to send later.")).unwrap_or_default();
         self.send_held(&news.words(), Some(news));
         if self.note.is_empty() { self.note = said; }
     }

@@ -4699,7 +4699,8 @@ impl App {
             }
             KeyCode::Esc => {
                 self.sub_card = None;
-                if CARD_REFUSED.contains(&self.session.note.as_str()) { self.session.note.clear(); }
+                // ("Enter again sends it" isn't so any more: enter is the message box's)
+                self.session.note.clear();
                 return true;
             }
             KeyCode::Char(c) if let Some(n) = c.to_digit(10).map(u64::from).filter(|n| (1..=last).contains(n)) => n,
