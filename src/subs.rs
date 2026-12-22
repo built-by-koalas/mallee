@@ -37,7 +37,7 @@ fn sub_line(s: &Sub, now: &Now, width: usize) -> Line<'static> {
         what.push(Span::styled(format!("{SINCE}{since}"), view::dim()));
     }
     let row = |place: String| {
-        let mut spans = vec![view::agent_mark(&s.agent), sign.clone(), Span::styled(format!(" {}", s.name), Style::new().bold()),
+        let mut spans = vec![view::agent_mark(&s.agent), sign.clone(), Span::styled(format!("{}{}", view::CLEAR, s.name), Style::new().bold()),
             Span::styled(format!(" · {}{place} — ", s.agent), view::dim())];
         spans.extend(what.iter().cloned());
         spans
@@ -104,7 +104,7 @@ pub fn block(app: &App, style: view::Content<'_>, subs: &[&Sub], width: usize, p
 /// "▾ 4 subs" with whose they are and how many stand how: its mark leads it, in one column open or folded.
 fn summary(all: &[(&Sub, Now)], folded: bool, width: usize) -> Line<'static> {
     let mut spans = vec![Span::styled(if folded { "▸ " } else { "▾ " }, view::dim()), Span::styled(format!("{} subs ", all.len()), Style::new().bold())];
-    for (s, _) in all { spans.extend([Span::raw(" "), view::agent_mark(&s.agent)]); }
+    for (s, _) in all { spans.extend([Span::raw(view::CLEAR), view::agent_mark(&s.agent)]); }
     for (word, sample) in [("asks", Now::Asks(String::new())), ("running", Now::Working(String::new())), ("failed", Now::Failed(String::new())), ("replied", Now::Replied(String::new()))] {
         let n = all.iter().filter(|(_, now)| std::mem::discriminant(now) == std::mem::discriminant(&sample)).count();
         if n > 0 { spans.extend([Span::styled(" · ", view::dim()), Span::styled(format!("{n} {word}"), sign(&sample).style)]); }
@@ -208,7 +208,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     // its ground reaches the column's right edge, its words stop two before that
     let inner = width.saturating_sub(4);
     let mut rows: Vec<(Line<'static>, Option<String>)> = Vec::new();
-    let head = vec![view::agent_mark(&s.agent), Span::styled(format!("◆ {} · {}{host} asks you", s.name, s.agent), Style::new().fg(Color::Yellow).bold()),
+    let head = vec![view::agent_mark(&s.agent), Span::styled(format!("◆{}{} · {}{host} asks you", view::CLEAR, s.name, s.agent), Style::new().fg(Color::Yellow).bold()),
         Span::styled(format!("  ·  sub of {}", app.agent_name()), view::grey())];
     rows.push((view::one_row(head, inner), None));
     let picked = pane.zip(question).and_then(|(p, q)| app.sub_answer.as_ref().filter(|(id, asked, _)| *id == p.id && *asked == q.key()).map(|(_, _, n)| *n as usize));
@@ -267,7 +267,7 @@ fn compare(app: &App, style: view::Content<'_>, all: &[(&Sub, Now)], width: usiz
             let top = |s: &Sub| {
                 let host = s.pane().map_or(String::new(), |p| format!(" · {}", host_label(&p.machine)));
                 let title = view::one_row(vec![Span::styled("╭─ ", edge), view::agent_mark(&s.agent), sign(&Now::Replied(String::new())),
-                    Span::styled(format!(" {}", s.name), Style::new().bold()), Span::styled(format!(" · {}{host} ", s.agent), view::grey())], half.saturating_sub(1));
+                    Span::styled(format!("{}{}", view::CLEAR, s.name), Style::new().bold()), Span::styled(format!(" · {}{host} ", s.agent), view::grey())], half.saturating_sub(1));
                 let rest = half.saturating_sub(1 + title.width());
                 let mut spans = title.spans;
                 spans.push(Span::styled(format!("{}╮", "─".repeat(rest)), edge));
@@ -345,7 +345,7 @@ pub fn helper(t: &Turn, who: &str, width: usize, page: &mut Page<'_>) {
         else { let (m, c) = mark(sub::State::Done); (m, c, count) };
     page.blank();
     // the task gives way before how it stands
-    let mut spans = view::one_row(vec![view::agent_mark(who), Span::styled(sign.clone(), c), Span::styled(format!(" {}", t.from), Style::new().bold()), Span::styled(format!(" · {}", t.text), view::dim())],
+    let mut spans = view::one_row(vec![view::agent_mark(who), Span::styled(sign.clone(), c), Span::styled(format!("{}{}", view::CLEAR, t.from), Style::new().bold()), Span::styled(format!(" · {}", t.text), view::dim())],
         width.saturating_sub(what.chars().count() + 5)).spans;
     spans.push(Span::styled(format!(" — {what}"), if t.status == "error" && !running { c } else { Style::new().fg(Color::Gray) }));
     let room = width.saturating_sub(spans.iter().map(Span::width).sum::<usize>() + 5);
@@ -381,9 +381,9 @@ mod tests {
         let failed = sub(Some(running("tests", "working", "")));
         assert_eq!(failed.now(|m| m == "box"), Now::Failed("box is offline".into()));
         let line = |s: &Sub, w| text(&sub_line(s, &s.now(|_| false), w));
-        assert!(line(&failed, 80).ends_with("● tests · codex on box — running tests"));
-        assert!(line(&failed, 38).ends_with("● tests · codex — running tests"), "its place gives way before what it does");
-        assert!(line(&sub(None), 80).ends_with("○ tests · codex — not running"));
+        assert!(line(&failed, 80).ends_with("●\u{a0}tests · codex on box — running tests"));
+        assert!(line(&failed, 38).ends_with("●\u{a0}tests · codex — running tests"), "its place gives way before what it does");
+        assert!(line(&sub(None), 80).ends_with("○\u{a0}tests · codex — not running"));
         // a question asked once is not still asked by one that is gone
         let mut asked = sub(None);
         asked.news = Some(SubStanding::Asks { text: "Which?".into(), options: vec![] });

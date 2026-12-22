@@ -1629,7 +1629,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 first.kind = "said".into();
                 first.text = format!("{} asked it: {}", app.session.agent, first.text);
             }
-            let mut trail = vec![Span::styled(format!("{} ", app.session.agent), dim()), Span::styled("›  ", dim()), agent_mark(&app.session.agent), Span::styled(format!(" {}", t.from), Style::new().fg(accent()).bold()), Span::styled(format!("  {}", t.text), grey())];
+            let mut trail = vec![Span::styled(format!("{} ", app.session.agent), dim()), Span::styled("›  ", dim()), agent_mark(&app.session.agent), Span::styled(format!("{CLEAR}{}", t.from), Style::new().fg(accent()).bold()), Span::styled(format!("  {}", t.text), grey())];
             trail.push(if running { Span::styled(format!("    {SPINNING} at work"), Style::new().fg(accent())) } else { Span::styled("    ✓ done", Style::new().fg(Color::Green)) });
             out.push(Line::from(trail));
             out.push(Line::styled("─".repeat(width.min(120)), dim()));
@@ -5479,7 +5479,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
             let amber = Style::new().fg(Color::Yellow);
             frame.render_widget(Block::default().style(Style::new().bg(ASKS)), Rect::new(x, top, w, height).intersection(frame.area()));
             for y in top..top + height { put(frame, x, y, 1, Line::styled("▌", amber)); }
-            let mut head = vec![Span::styled("◆ ", amber), Span::styled(format!("{} asks you", app.agent_name()), amber.bold())];
+            let mut head = vec![Span::styled(format!("◆{CLEAR}"), amber), Span::styled(format!("{} asks you", app.agent_name()), amber.bold())];
             let mut more = Vec::new();
             if let Some(parent) = app.parent_name() { more.push(format!("sub of {parent}")); }
             if let Some(p) = app.thread_pane() { more.push(mallee::places::host_label(&p.machine)); }
