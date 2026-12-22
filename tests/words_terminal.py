@@ -1,4 +1,5 @@
 """Nothing a person typed vanishes, goes to another agent, or goes twice. Run with python3 tests/words_terminal.py target/debug/mallee [check…]."""
+from functools import partial
 from pathlib import Path
 import json
 import os
@@ -7,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from tui_terminal import Terminal, end_servers, ends_cleanly, environment, prepare
+from tui_terminal import Terminal, end_servers, ends_cleanly, environment, prepare, run_all
 
 # claude as mallee sees it: its prompt, hooks, transcript, steering, and that, stopped, it goes on at once with what steered it.
 # "work" goes on until Esc, ⌃C or the file finish; "ask" asks a question; any other turn is short.
@@ -673,8 +674,8 @@ CHECKS = [steered, esc, shell, inbox, unsent, queued, ends, killed, ended, comme
 
 if __name__ == "__main__":
     ends_cleanly()
-    for check in CHECKS:
-        if sys.argv[2:] and check.__name__ not in sys.argv[2:]: continue
+
+    def run_check(check):
         with tempfile.TemporaryDirectory(prefix="mw-", dir="/tmp") as directory:
             root = Path(directory).resolve()
             try:
@@ -687,3 +688,7 @@ if __name__ == "__main__":
                 raise
             finally:
                 end_servers(root)
+
+    checks = [check for check in CHECKS if not sys.argv[2:] or check.__name__ in sys.argv[2:]]
+    if not run_all(partial(run_check, check) for check in checks):
+        sys.exit(1)
