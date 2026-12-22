@@ -301,7 +301,7 @@ private func question(_ fields: String, options: String = #""Yes","Yes, always",
     #expect(try decode(plain.replacing(#""multi""#, with: #""plan":true,"multi""#)).plan == true)
 }
 
-@MainActor @Test(.timeLimit(.minutes(1))) func aChangedPlanDoesNotStart() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func plansAndReviewsKeepTheirVersionAndReason() async throws {
     let phone = try Phone()
     defer { phone.close() }
     async let start = phone.chat.call(.planStart, PlanStart(thread: "a", version: "v1"))
@@ -312,6 +312,11 @@ private func question(_ fields: String, options: String = #""Yes","Yes, always",
         _ = try await start
         Issue.record("A changed plan must not start")
     } catch let refused as Refused { #expect(refused.code == .changed) }
+    async let review = phone.chat.call(.review, ThreadID(thread: "a"))
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":{"added":1,"removed":1,"files":1,"cut":true,"stops":[{"title":"T","why":"W","file":"a.rs","added":1,"removed":1,"rows":[{"kind":"del","old":3,"text":"\tx"}],"findings":[{"id":"f","by":"r","agent":"claude","severity":"Major","text":"t","line":3,"state":"resolved"}]}]}}"#)
+    guard case .review(let found) = try await review else { Issue.record("Expected a review"); return }
+    #expect(found.cut == true && found.stops[0].open.isEmpty)
+    #expect(found.stops[0].rows[0].words == "Removed line 3:     x")
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func aThreadThatGetsItsLastingIdKeepsItsDraftAndTrail() async throws {

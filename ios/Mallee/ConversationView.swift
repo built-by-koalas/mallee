@@ -133,6 +133,8 @@ private struct ThreadCards: View {
     @State private var showsFiles = false
     @Environment(\.dynamicTypeSize) private var type
 
+    private var reviewable: Bool { chat.session?.review == true }
+
     var body: some View {
         if chat.session?.plan == true {
             Button { show(.plan) } label: {
@@ -168,7 +170,7 @@ private struct ThreadCards: View {
         }
         if let files = chat.session?.files, let first = files.first {
             VStack(alignment: .leading, spacing: 0) {
-                Button { showsFiles.toggle() } label: {
+                Button { if reviewable { show(.review) } else { showsFiles.toggle() } } label: {
                     let large = type.isAccessibilitySize
                     let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
                     layout {
@@ -186,7 +188,8 @@ private struct ThreadCards: View {
                     .padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityElement(children: .combine)
-                .accessibilityValue(showsFiles ? "Expanded" : "Collapsed")
+                .accessibilityValue(reviewable ? "" : showsFiles ? "Expanded" : "Collapsed")
+                .accessibilityHint(reviewable ? "Opens the review" : "")
                 if showsFiles {
                     ForEach(files, id: \.self) { file in
                         Rectangle().fill(Color.line).frame(height: 1)
