@@ -28,7 +28,8 @@ Start other agents with `mallee sub`, in the folder of the repository the work i
   `--worktree <branch> --on <machine>` runs it on another machine (`mallee machine list`).
 - Compare with `mallee sub start claude,codex --name save "<task>"`, then `mallee sub wait save-claude save-codex`.
 - `mallee sub wait <name>…` until each replies or asks; `mallee sub read <name>` for what it said;
-  `mallee sub ask <name> <words…>` to tell it more; `mallee sub answer <name> <n | words>` when it asks.
+  `mallee sub ask <name> <words…>` to tell it more; `mallee sub answer <name> --ask <id> <n | words>` when it asks
+  (the id is printed with the question; without it nothing is sent).
 - `mallee sub pass <from> <to> <note>` hands one's reply to another (tests → review).
 - `mallee sub list --all` shows every sub; `mallee sub stop <name>` ends one.
 Use the exact sub name from any folder. `--name relay-tests` starts fresh. Otherwise a new sub takes
