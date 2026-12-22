@@ -11,7 +11,7 @@ use ratatui::{Terminal, backend::TestBackend, crossterm::event::{KeyCode, KeyEve
 use super::{App, JobMenu, Overlay, review, tabs::Tab, view};
 
 const VIEWS: &[&str] = &["home", "thread", "canvas", "question", "note beside", "files", "changes", "notes", "the thread by the files",
-    "review beside", "the thread by a review", "review section", "file tab", "diff tab", "terminal beside", "terminal tab", "sidebar", "agents",
+    "review beside", "the thread by a review", "review section", "file tab", "diff tab", "terminal beside", "terminal tab", "sidebar", "thread menu", "list options", "agents",
     "inbox", "jobs", "leader", "prefix", "help", "palette", "timeline", "ribbon", "modes", "places", "subs", "memory", "stack", "new worktree", "split"];
 
 /// A thread under way in a checkout with subs three deep, its names wide ones.
@@ -74,6 +74,12 @@ fn show(app: &mut App, view: &str) {
         "terminal beside" => app.tabs.strip.split = Some(Tab::Preview("http://localhost:5173".into())),
         "terminal tab" => { app.tabs.strip.open.push(Tab::Preview("http://localhost:5173".into())); app.tabs.strip.active = 1; }
         "sidebar" => app.focus_left(),
+        "thread menu" => {
+            app.focus_left();
+            app.open_menu(crate::sidebar::Item::Agent("%2".into()));
+            app.menu_key(KeyCode::Char('c').into());
+        }
+        "list options" => { app.focus_left(); app.open_menu(crate::sidebar::Item::Projects); }
         "agents" => app.agents_open = Some(true),
         "inbox" => app.dash = true,
         "jobs" => app.jobs = Some(JobMenu { rows: vec![], selected: 0, updated: Some((0, Instant::now())) }),
@@ -145,12 +151,118 @@ fn every_view_draws_at_every_size() {
 fn numbers_are_the_buttons_and_every_button_is_in_the_palette() {
     super::plan_comments::alone("sizes::numbers_are_the_buttons_and_every_button_is_in_the_palette", || {
         assert!(!crate::keys::Keys::from("[workspace]\nsidebar = '3'\n").1.is_empty());
+        let mut home = app("home");
         let mut app = app("thread");
         let buttons: String = (1..=12).map(|n| format!("[[buttons]]\nlabel = 'Mine {n}'\naction = 'tools'\n")).collect();
         app.layout = crate::tui::parse(&buttons).unwrap();
-        let mine = app.palette().into_iter().filter(|g| matches!(g, super::Go::Button(l, _) if l.starts_with("Mine"))).count();
-        assert_eq!(mine, 12);
+        home.layout = app.layout.clone();
+        assert!(home.session.home());
+        for app in [&home, &app] {
+            assert_eq!(app.palette().into_iter().filter(|g| matches!(g, super::Go::Button(l, _) if l.starts_with("Mine"))).count(), 12);
+        }
         app.input.set("terminal split");
         assert!(app.palette().iter().any(|g| matches!(g, super::Go::Do(n, _) if *n == super::SPLIT_TERMINAL)));
+    });
+}
+
+fn wheel(app: &mut App, column: u16, row: u16) {
+    use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
+    app.mouse(MouseEvent { kind: MouseEventKind::ScrollUp, column, row, modifiers: KeyModifiers::NONE });
+}
+
+fn drawn(app: &mut App, w: u16, h: u16) -> ratatui::buffer::Buffer {
+    app.cols = w;
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| view::draw(app, f)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn what(app: &App, x: u16, y: u16) -> Option<super::Hit> {
+    app.hits.borrow().iter().rev().find(|(r, _)| r.contains((x, y).into())).map(|(_, h)| *h)
+}
+
+/// The wheel over the thread the sidebar covers moves nothing; a click anywhere beside the sidebar goes back.
+#[test]
+fn nothing_under_the_sidebar_is_reached() {
+    super::plan_comments::alone("sizes::nothing_under_the_sidebar_is_reached", || {
+        let mut long = app("sidebar");
+        (long.shown, long.reading) = ((0..200).map(|n| format!("line {n}").into()).collect(), 80);
+        drawn(&mut long, 80, 24);
+        wheel(&mut long, 60, 10);
+        assert!(long.scroll > 0, "the thread itself scrolls");
+        long.scroll = 0;
+        long.focus_left();
+        drawn(&mut long, 80, 24);
+        assert!(view::left_over(&long, 80));
+        for x in [32, 60, 79] { wheel(&mut long, x, 10); }
+        assert_eq!(long.scroll, 0);
+
+        // At the right, with the agents' panel open past it.
+        let mut app = app("agents");
+        (app.agents_open, app.layout.sidebar) = (Some(true), crate::tui::Side::Right);
+        app.focus_left();
+        let width = (100..140).find(|&w| { app.cols = w; view::left_over(&app, w) && view::side_open(&app, w) }).expect("both at one width");
+        drawn(&mut app, width, 30);
+        let from = width - view::side_w(&app) - view::LEFT_OVER;
+        for x in 0..width {
+            let back = matches!(what(&app, x, 15), Some(super::Hit::SideKey(KeyCode::Esc)));
+            assert_eq!(back, !(from..from + view::LEFT_OVER).contains(&x), "column {x} of {width}, the sidebar from {from}");
+        }
+    });
+}
+
+/// The arrow folds a sub however deep it hangs, and its logo opens it.
+#[test]
+fn a_click_on_the_arrow_folds_at_every_depth() {
+    super::plan_comments::alone("sizes::a_click_on_the_arrow_folds_at_every_depth", || {
+        let mut app = app("sidebar");
+        app.sidebar.nested(&["%1", "%2", "%3", "%4", "%5", "%6", "%7"]);
+        app.focus_left();
+        let screen = drawn(&mut app, 160, 40);
+        let mut depths = 0;
+        for y in 0..40 {
+            let Some(x) = (0..31).find(|&x| screen[(x, y)].symbol() == "▾") else { continue };
+            let Some(super::Hit::Left(i)) = what(&app, x, y) else { continue };
+            if !matches!(app.sidebar_row(i), Some(crate::sidebar::Item::Agent(_) | crate::sidebar::Item::Thread { .. })) { continue; }
+            depths += 1;
+            app.click_left(i, x, 32);
+            assert_eq!(drawn(&mut app, 160, 40)[(x, y)].symbol(), "▸", "row {y}, the arrow at {x}");
+            app.click_left(i, x, 32);
+            drawn(&mut app, 160, 40);
+        }
+        assert!(depths >= 5, "{depths} arrows");
+    });
+}
+
+/// A menu is as wide as its words are drawn, and a submenu without room beside it takes its place. A screen too
+/// small for a menu (under 8 columns or 7 rows) shows only the way back, so none is drawn at width 1.
+#[test]
+fn menus_fit_wide_names_and_narrow_screens() {
+    super::plan_comments::alone("sizes::menus_fit_wide_names_and_narrow_screens", || {
+        let dir = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap()).join("mallee");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sections"), "c1\t検索の空の結果を直す\n").unwrap();
+        let mut app = app("sidebar");
+        app.sidebar.nested(&[]);
+        app.sidebar.marks = crate::sidebar::Marks::read();
+        app.focus_left();
+        let path = app.session.heads[0].cwd.clone();
+        app.open_menu(crate::sidebar::Item::Thread { id: "c1".into(), path });
+        app.menu_key(KeyCode::Char('s').into());
+        let text = |b: &ratatui::buffer::Buffer, w: u16, y: u16| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>().replace(' ', "");
+        let wide = drawn(&mut app, 160, 30);
+        let all: Vec<_> = (0..30).map(|y| text(&wide, 160, y)).collect();
+        assert!(all.iter().any(|l| l.contains("✓検索の空の結果を直す│")), "the whole name, then the border: {all:#?}");
+        assert!(all.iter().any(|l| l.contains("Rename…r│")), "{all:#?}");
+        let subs = |app: &App| app.hits.borrow().iter().filter(|(_, h)| matches!(h, super::Hit::SideMenu(true, _))).count();
+        let mains = |app: &App| app.hits.borrow().iter().filter(|(_, h)| matches!(h, super::Hit::SideMenu(false, _))).count();
+        assert!(subs(&app) == 3 && mains(&app) == 8, "both, whole: {} {}", subs(&app), mains(&app));
+        let narrow = drawn(&mut app, 40, 30);
+        assert!(subs(&app) == 3 && mains(&app) == 0, "the submenu alone");
+        assert_eq!((0..30).filter(|&y| text(&narrow, 40, y).contains('╭')).count(), 1);
+        for (w, h) in [(1, 30), (7, 30), (40, 6)] {
+            drawn(&mut app, w, h);
+            assert_eq!(subs(&app) + mains(&app), 0, "{w}x{h}");
+        }
     });
 }

@@ -226,7 +226,7 @@ class Screen:
             tmux("respawn-pane", "-k", "-t", self.name, "-c", str(cwd), *run)
 
     def text(self):
-        return tmux("capture-pane", "-pt", self.name)
+        return tmux("capture-pane", "-pt", self.name).replace("\u00a0", " ")   # the clear cell after a sign
 
     def wait(self, words, gone=None, secs=60):
         end = time.monotonic() + secs
@@ -237,6 +237,34 @@ class Screen:
                 return s
             time.sleep(.1)
         raise AssertionError(f"waiting for {words!r}\n{self.text()}")
+
+    def sidebar(self) -> list[str]:
+        """Its own 32 columns, without the marks a drawn logo's cells carry."""
+        return ["".join(c for c in line if not unicodedata.combining(c))[:32] for line in self.text().splitlines()]
+
+    def row(self, *words, cursor=False, gone=None, secs=60):
+        """Wait for a row of the sidebar with all of `words`, the one its cursor is on if said, and none with `gone`."""
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            rows = self.sidebar()
+            if any(all(w in r for w in words) and (r.startswith("›") or not cursor) for r in rows) and not any(gone and gone in r for r in rows):
+                time.sleep(.4)        # let it finish drawing
+                return
+            time.sleep(.1)
+        raise AssertionError(f"waiting for the row {words}, without {gone!r}\n{self.text()}")
+
+    def to(self, words):
+        """The cursor onto a row by its name, wherever the list has it: one key, then its move seen."""
+        on = lambda: next((r for r in self.sidebar() if r.startswith("›")), "")
+        self.keys("g")
+        self.row("Search", cursor=True)
+        for _ in range(40):
+            was = on()
+            if words in was: return
+            self.keys("j", pause=0)
+            end = time.monotonic() + 60
+            while on() in ("", was) and time.monotonic() < end: time.sleep(.05)
+        raise AssertionError(f"no row {words!r}\n{self.text()}")
 
     def keys(self, *keys, pause=.5):
         for k in keys:
@@ -437,7 +465,7 @@ def tabs():
     for path in ("src/search.js", "src/products.js", "src/cart.js", "README.md"):
         choose(path, path)
         s.wait("≡ " + path.rsplit("/", 1)[-1])
-    choose("design search", "Design · search-page"); s.wait("◫ search-page")
+    choose("design search", "Design · search-page"); s.wait("⧉ search-page")
     s.keys("C-q", "p", "C-q", "p", "C-q", "p"); s.wait("≡ products.js ×"); s.shot("tabs")
     s.keys("C-q", "Enter"); s.wait("x close tab"); s.shot("tabs-list")
     s.keys("Up", "Up", "Enter"); s.wait(" · diff ×", gone="x close tab"); s.shot("tabs-diff")
@@ -539,7 +567,7 @@ def sidebar():
         return sh("tmux", "-S", str(HOME / "private.sock"), *args, env=env()).strip()
 
     def agent(session, parent, name, who, state):
-        pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", session + ":", "-n", name, "sleep", "120")
+        pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", session + ":", "-n", name, "sleep", "3000")
         for key, value in dict(started="1", parent=parent, name=name, agent=who, state=state).items():
             private("set-option", "-p", "-t", pane, "@mallee_" + key, value)
         return pane
@@ -575,20 +603,58 @@ def sidebar():
         if any("edge-cases" in line[:32] for line in lines) and any("relay-docs" in line[:32] for line in lines): break
         if COLS >= 100 and "agents  " in "\n".join(lines) and not any(line.startswith(" PROJECTS") for line in lines): s.keys("C-s")
         time.sleep(1)
-    s.wait("edge-cases")
-    s.wait("relay-docs")
+    s.row("edge-cases")
+    s.row("relay-docs")
+    if COLS >= 140: s.wait("hides this")    # both fit: the agents' panel is beside the thread, read apart from the sidebar
     s.shot("sidebar")
     if COLS >= 100:
         s.keys("C-z", "e")
+    s.to("Empty search")
     s.keys("h")
+    s.row("Empty search", cursor=True, gone="review-50")
     s.shot("sidebar-folded")
-    s.keys("l", "j", "j", "j", "j", "Enter")
-    s.wait("Rotate staging keys")
-    s.keys("j", "j", "Enter")
+    s.keys("l")
+    s.row("review-50")
+    s.to("Earlier")
+    s.keys("Enter")
+    s.row("Earlier", "▾", cursor=True)
+    s.row("Rotate staging keys")
+    s.to("other checkout")
+    s.keys("Enter")
+    s.row("other checkout", "▾", cursor=True)
     s.shot("sidebar-revealed")
     s.keys("Escape", "C-l")
-    s.wait("Inbox")
+    s.wait("edge-cases · sydney", gone="PROJECTS")
     s.shot("sidebar-inbox")
+    # v4, set as the thread menu sets it: the selected thread pinned, the cart in a section, the old one
+    # hidden until it replies. Then the thread menu with Add to section › open, and the list options.
+    kept = HOME / "config/mallee"
+    (kept / "pinned").write_text("a1b2c3d4-fix-empty\n")
+    (kept / "sections").write_text("c2345678-cart\tRelease 0.3\n")
+    (kept / "hidden").write_text("b1234567-old\t9999999999\n")
+    s.keys("Escape")
+    s.wait("Send ↵", gone="Esc back")
+    if COLS < 100:
+        s.keys("C-z", "e")
+    s.row("Pinned")
+    s.row("Release 0.3", gone="Rotate staging keys")
+    s.shot("sidebar-v4")
+    if COLS >= 100:
+        s.keys("C-z", "e")
+    s.to("Count items in a cart")
+    s.keys(".")
+    s.wait("Add to section")
+    s.keys("s")
+    s.wait("New section")
+    s.shot("sidebar-menu")
+    s.keys("Escape")
+    s.wait("Add to section", gone="New section")
+    s.keys("Escape")
+    s.wait("PROJECTS", gone="Add to section")
+    s.keys("o")
+    s.wait("Mark all read")
+    s.shot("sidebar-options")
+    s.keys("o")
     k.close()
     return s
 

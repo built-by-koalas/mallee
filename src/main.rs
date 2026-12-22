@@ -64,6 +64,10 @@ pub enum HomeAction { Inbox, Resume, NewWorktree, Projects, Commands }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
+    /// a sidebar menu's row: in its submenu, and which
+    SideMenu(bool, usize),
+    /// a key of the focused sidebar's, as a button
+    SideKey(KeyCode),
     /// a rule between two parts, to drag
     Edge(Edge),
     /// home's "needs you": an agent of a worktree, by its place in App::dash_rows
@@ -1099,6 +1103,15 @@ impl App {
         self.set_apart_head(c, h);
     }
 
+    /// A thread's transcript kept aside, and the thread off every list here.
+    fn delete_thread(&mut self, h: &ConversationHead) -> Result<(), String> {
+        mallee::kept::delete(&h.conv)?;
+        self.session.heads.retain(|x| x.id != h.id);
+        self.sidebar.forget(&h.id);
+        self.session.note = "deleted: kept in ~/.local/share/mallee/deleted".into();
+        Ok(())
+    }
+
     /// set_apart on one thread, from this project or another the sidebar shows.
     fn set_apart_head(&mut self, c: char, h: ConversationHead) {
         let (list, selected, said) = match c {
@@ -1115,14 +1128,7 @@ impl App {
                 if h.running {
                     return self.session.note = "its agent is running: stop it first".into();
                 }
-                self.session.note = match mallee::kept::delete(&h.conv) {
-                    Ok(()) => {
-                        self.session.heads.retain(|x| x.id != h.id);
-                        self.sidebar.forget(&h.id);
-                        "deleted: kept in ~/.local/share/mallee/deleted".into()
-                    }
-                    Err(e) => e,
-                };
+                if let Err(e) = self.delete_thread(&h) { self.session.note = e; }
                 return;
             }
             _ => return,
@@ -4067,6 +4073,7 @@ impl App {
     }
 
     fn toggle_left(&mut self) {
+        self.sidebar.menu = None;
         if self.left_at.is_some() || view::left_open(self, self.cols) {
             self.left = false;
             self.left_at = None;
@@ -4182,9 +4189,7 @@ impl App {
         }
         let mut rows: Vec<Go> = COMMANDS.iter().filter(|(n, k)| fits(&format!("{n} {k} {}", self.keys.shown(k)))).map(|(n, k)| Go::Do(n, k)).collect();
         self.tab_choices(&mut rows, fits);
-        if !self.session.home() {
-            rows.extend(self.layout.buttons.iter().enumerate().filter(|(_, b)| fits(&b.label)).map(|(i, b)| Go::Button(b.label.clone(), i)));
-        }
+        rows.extend(self.layout.buttons.iter().enumerate().filter(|(_, b)| fits(&b.label)).map(|(i, b)| Go::Button(b.label.clone(), i)));
         rows.extend(popups::list(self.checkout()).into_iter().filter(popup_fits).map(Go::Popup));
         if !q.trim().is_empty() {
             if let Some(m) = &self.world {
@@ -4698,8 +4703,11 @@ impl App {
     /// A button of your own: what it sends goes as the draft would, its action as its key, its run as a job.
     fn custom(&mut self, i: usize) {
         let Some(b) = self.layout.buttons.get(i).cloned() else { return };
-        if b.send.starts_with('/') {
-            // a command runs as typed; the draft in hand waits for it
+        if !b.send.is_empty() && !b.send.starts_with('/') && self.session.home() {
+            // words start a thread; the draft in hand, and its recovery, wait
+            self.tell(&b.send);
+        } else if b.send.starts_with('/') {
+            // a command runs as typed; the draft in hand waits
             let kept = std::mem::take(&mut self.input);
             self.input.text = b.send.clone();
             self.submit();
@@ -4841,10 +4849,15 @@ impl App {
             }
             return;
         }
-        if self.document_click(m, hit) { return; }
-        if self.right_mouse(m, hit) { return; }
+        // The sidebar over the thread, or the whole screen: the wheel moves its cursor, and nothing under it is reached.
+        let over = self.left_at.is_some() && self.overlay == Overlay::None && !view::left_open(self, self.cols);
+        if over && let Some(key) = match m.kind { MouseEventKind::ScrollUp => Some(KeyCode::Up), MouseEventKind::ScrollDown => Some(KeyCode::Down), _ => None } {
+            if let Some(Hit::Left(i)) = hit { self.scroll_left(i, key); }
+            return;
+        }
+        if !over && (self.document_click(m, hit) || self.right_mouse(m, hit)) { return; }
         // beside a review: what lands on it is the review's (and gives it the keys); on mallee, mallee's
-        if let Some(r) = self.review.as_mut().filter(|_| self.review_slide.is_none() && self.overlay == Overlay::None) {
+        if let Some(r) = self.review.as_mut().filter(|_| !over && self.review_slide.is_none() && self.overlay == Overlay::None) {
             let rx = r.x.get();
             if let Some((x, y)) = self.tabs.review_point(m, rx, right::review_top(self.right.as_ref())) {
                 let out = match m.kind {
@@ -4893,7 +4906,16 @@ impl App {
             MouseEventKind::ScrollUp => return self.scroll_up(3),
             MouseEventKind::ScrollDown => return self.scroll = self.scroll.saturating_sub(3),
             MouseEventKind::Down(MouseButton::Left) => {}
+            // A thread's menu, from its row in the sidebar.
+            MouseEventKind::Down(MouseButton::Right) => {
+                if let Some(Hit::Left(i)) = hit && let Some(row) = self.sidebar_row(i) { self.open_menu(row); }
+                return;
+            }
             _ => return,
+        }
+        // A click off an open sidebar menu closes it.
+        if !matches!(hit, Some(Hit::SideMenu(..))) && self.sidebar.menu.take().is_some() {
+            return self.session.dirty = true;
         }
         let enter = KeyEvent::from(KeyCode::Enter);
         match hit {
@@ -4991,9 +5013,12 @@ impl App {
                 } else { self.pick = i; }
                 self.overlay_key(enter);
             }
+            Some(Hit::SideMenu(sub, i)) => self.click_menu(sub, i),
+            Some(Hit::SideKey(c)) => self.left_key(c.into()),
             Some(Hit::Left(i)) => {
                 if self.overlay != Overlay::None { self.overlay_key(KeyCode::Esc.into()); }
-                self.click_left(i, m.column.saturating_sub(target.map_or(0, |(area, _)| area.x)));
+                let area = target.map_or_else(Default::default, |(area, _)| area);
+                self.click_left(i, m.column.saturating_sub(area.x), area.width);
             }
             Some(Hit::Subs) => self.open_subs(),
             Some(Hit::Dock(i)) => self.dock_to(i),
@@ -5200,6 +5225,11 @@ impl App {
         if self.overlay == Overlay::Stack { return self.overlay_key(key); }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if self.sidebar.menu.is_some() && self.overlay == Overlay::None && !self.leader {
+            if self.left_at.is_some() || view::left_open(self, self.cols) { return self.menu_key(key); }
+            // Its sidebar went (a narrower screen): a menu not on the screen takes no keys.
+            self.sidebar.menu = None;
+        }
         if self.left_at.is_some() && self.overlay == Overlay::None && !self.leader {
             if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return self.left_key(key); }
             if let Some(action) = self.keys.sidebar.action(key.code) { return self.left_key(action.into()); }

@@ -25,29 +25,35 @@ fn read(list: &str) -> Result<Vec<String>, String> {
 
 /// A list of threads, kept.
 pub fn keep_ids(list: &str, ids: &[String]) -> Result<(), String> {
-    files::write(&file(list), &ids.iter().map(|i| format!("{i}\n")).collect::<String>())
+    change(list, |kept| *kept = ids.to_vec()).map(drop)
 }
 
-/// One thread put first on a list ("pinned", "archived", "muted"), or taken off it. The list is
-/// read again first: another mallee may have changed it since.
-pub fn set(list: &str, id: &str, on: bool) -> Result<Vec<String>, String> {
+/// A list changed as it is on disk now, and what it became: another mallee may have changed it since it was read.
+pub fn change(list: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<Vec<String>, String> {
     let _turn = files::turn(&file(list))?;
     let mut ids = read(list)?;
-    ids.retain(|i| i != id);
-    if on {
-        ids.insert(0, id.to_owned());
-    }
-    keep_ids(list, &ids).map(|()| ids)
+    change(&mut ids);
+    files::write(&file(list), &ids.iter().map(|i| format!("{i}\n")).collect::<String>()).map(|()| ids)
+}
+
+/// One thread put first on a list ("pinned", "archived", "muted"), or taken off it.
+pub fn set(list: &str, id: &str, on: bool) -> Result<Vec<String>, String> {
+    change(list, |ids| {
+        ids.retain(|i| i != id);
+        if on {
+            ids.insert(0, id.to_owned());
+        }
+    })
 }
 
 /// A value a thread, one "id\tvalue" a line, in ~/.config/mallee/<list>: "sections" (its section's
 /// name; a project's sections are ordered as they first appear), "hidden" (when it was last
 /// active, hidden until it replies), "names" (what you renamed it to), "sidebar" (list options).
 pub fn values(list: &str) -> Vec<(String, String)> {
-    pairs(ids(list))
+    pairs(&ids(list))
 }
 
-fn pairs(lines: Vec<String>) -> Vec<(String, String)> {
+fn pairs(lines: &[String]) -> Vec<(String, String)> {
     lines.iter().filter_map(|l| l.split_once('\t')).map(|(id, v)| (id.to_owned(), v.to_owned())).collect()
 }
 
@@ -58,25 +64,23 @@ fn put(all: &mut Vec<(String, String)>, id: &str, value: Option<&str>) {
     all.extend(value.map(|v| (id.to_owned(), v)));
 }
 
-fn keep_values(list: &str, all: Vec<(String, String)>) -> Result<Vec<(String, String)>, String> {
-    keep_ids(list, &all.iter().map(|(i, v)| format!("{i}\t{v}")).collect::<Vec<_>>()).map(|()| all)
+fn change_values(list: &str, with: impl FnOnce(&mut Vec<(String, String)>)) -> Result<Vec<(String, String)>, String> {
+    change(list, |lines| {
+        let mut all = pairs(lines);
+        with(&mut all);
+        *lines = all.iter().map(|(i, v)| format!("{i}\t{v}")).collect();
+    }).map(|lines| pairs(&lines))
 }
 
-/// One thread's value set or taken off, the list read again first.
+/// One thread's value set or taken off.
 pub fn set_value(list: &str, id: &str, value: Option<&str>) -> Result<Vec<(String, String)>, String> {
-    let _turn = files::turn(&file(list))?;
-    let mut all = pairs(read(list)?);
-    put(&mut all, id, value);
-    keep_values(list, all)
+    change_values(list, |all| put(all, id, value))
 }
 
 /// Every thread of one value (a section) moved to just before the first of another, as sections
 /// are ordered by hand.
 pub fn move_before(list: &str, value: &str, other: &str) -> Result<Vec<(String, String)>, String> {
-    let _turn = files::turn(&file(list))?;
-    let mut all = pairs(read(list)?);
-    before(&mut all, value, other);
-    keep_values(list, all)
+    change_values(list, |all| before(all, value, other))
 }
 
 fn before(all: &mut Vec<(String, String)>, value: &str, other: &str) {
@@ -183,6 +187,15 @@ impl ListOptions {
 
     pub fn keep(&self) -> Result<(), String> {
         keep_ids("sidebar", &self.lines())
+    }
+
+    /// Some of them changed, the others left as they are kept now.
+    pub fn change(with: impl FnOnce(&mut Self)) -> Result<(), String> {
+        change("sidebar", |lines| {
+            let mut options = Self::from(&pairs(lines));
+            with(&mut options);
+            *lines = options.lines();
+        }).map(drop)
     }
 }
 

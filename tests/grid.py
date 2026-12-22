@@ -59,9 +59,9 @@ class Shot:
             words = row.strip()
             if not words: self.want(self.words(y - 1, 0, w).strip() != "", "two blank rows", y); continue
             logo = [x for x in range(w) if self.grid[y][x].startswith(LOGO)]
-            if words == "PROJECTS":
+            if words.startswith("PROJECTS"):
                 koala = False; seen.add("projects")
-                self.want(row.index("P") == 1, "PROJECTS not at column 1", y)
+                self.want(row.index("P") == 1 and row[w - 2] == "≡", "PROJECTS not at column 1, or no ≡ at the right", y)
                 self.want(not self.words(y - 1, 0, w).strip(), "no blank row over PROJECTS", y)
             elif logo:
                 at = logo[0]; seen.add("logo")
@@ -75,7 +75,7 @@ class Shot:
                 seen.add("name"); self.want(row[2] == " " and row[3].isalpha(), "an icon at 1 and its name at 3 wanted", y)
             elif row[1] in "▾▸":
                 seen.add("project"); self.want(row[2] == " " and row[3] != " ", "a project's name not at 3", y)
-            elif re.match(r"(Earlier|Hidden|New thread|\d+ (other|in other))", words.lstrip("›▌ ")):
+            elif re.match(r"(Pinned|Today|Yesterday|Release 0\.3|Earlier|Hidden|New thread|\d+ (other|in other))", words.lstrip("›▌ ")):
                 seen.add("quiet"); self.want(self.first(y, 1, w) == 4, "a quiet row not at column 4", y)
                 self.want("+" not in row, "a quiet row with a plus", y)
             elif "⑂" in row:
@@ -127,9 +127,14 @@ class Shot:
 
 def check(shot: Shot) -> None:
     name, cols = shot.scene, shot.cols
-    left = SIDEBAR + 1 if shot.words(3)[SIDEBAR:SIDEBAR + 1] == "│" and "Search" in shot.words(2) else 0
+    left = SIDEBAR + 1 if all(shot.grid[y][SIDEBAR] == "│" for y in range(3, shot.rows - 3)) and "Machines" in shot.words(shot.rows - 2)[:SIDEBAR] else 0
     if left: shot.sidebar(SIDEBAR)
-    elif cols < 100 and name.startswith("sidebar") and name != "sidebar-inbox": return shot.sidebar(cols)
+    if name in ("sidebar-menu", "sidebar-options"):
+        tops = [shot.words(y).index("╭") for y in range(shot.rows) if "╭" in shot.words(y)]
+        shot.want(bool(left) and bool(tops) and min(tops) == left, "the menu not right beside the sidebar", 3)
+        return
+    # focused on a narrow screen it lies over the thread, as wide as ever
+    if cols < 100 and name.startswith("sidebar") and name != "sidebar-inbox": return shot.want(bool(left), "no sidebar over the thread", 3)
     rules = [x for x in range(left + 20, cols) if all(shot.grid[y][x] == "│" for y in range(3, shot.rows - 3))]
     if name == "sidebar-inbox":
         shot.want(shot.first(0) == MARGIN and shot.first(3) == MARGIN and shot.first(shot.rows - 1) == MARGIN, "the inbox not at the margin", 3)
