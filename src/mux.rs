@@ -799,11 +799,12 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     crate::sub::at_prompt(owner)?;
     // a terminal that takes whole lines echoes them, and has no editor to look in
     let lines = !matches!(tmux::line_input(pane), Ok(false));
+    let asked = tagged(pane, "permission");
     let ready = || {
         let panes = all_panes();
         let p = owner.current(&panes)?;
         let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane])?;
-        if !takes_words(Some(p), agent, &screen) { return Err(NO_PROMPT.into()); }
+        if !takes_words(Some(p), agent, &screen) || asked_since(pane, &asked) { return Err(NO_PROMPT.into()); }
         Ok(())
     };
     mallee_mux::tmux::say_checked(pane, agent, text, |typed| {
@@ -825,6 +826,10 @@ fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
         || (agent == "codex" && crate::session::codex_locked(screen)))
 }
 
+/// Whether the agent asked leave for something new since `asked` was read: its hook notes that before it says "asks", so a
+/// fresh request isn't taken for the one an "Interrupted" on its screen was about, before its box is drawn.
+fn asked_since(pane: &str, asked: &str) -> bool { tagged(pane, "permission") != asked }
+
 /// Ghostty gives no screen out: whether the agent asks something there can't be seen, so nothing is typed.
 fn can_look(mux: Mux) -> Result<(), String> {
     if mux != Mux::Ghostty { return Ok(()); }
@@ -836,13 +841,14 @@ fn can_look(mux: Mux) -> Result<(), String> {
 fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> Result<(), String> {
     let mux = under();
     can_look(mux)?;
+    let asked = tagged(pane, "permission");
     let ready = || {
         let panes = all_panes();
         let p = match owner {
             Some(owner) => Some(owner.current(&panes)?),
             None => panes.iter().find(|p| p.id == pane && p.agent == agent),
         };
-        if takes_words(p, agent, &capture(pane)) { Ok(()) } else { Err(NO_PROMPT.to_string()) }
+        if takes_words(p, agent, &capture(pane)) && !asked_since(pane, &asked) { Ok(()) } else { Err(NO_PROMPT.to_string()) }
     };
     ready()?;
     if mux == Mux::Hc { return mux.say(pane, agent, text); }

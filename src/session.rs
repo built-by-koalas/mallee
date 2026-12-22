@@ -3121,9 +3121,11 @@ impl Session {
         let just_sent = self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
         if self.state.interrupted && self.stopping.is_some() && self.steered && self.pending.is_some() { return self.goes_on(); }
         if self.state.interrupted && (!just_sent || self.stopping.is_some()) && self.state.asks.is_none() {
-            // (claude and codex say nothing to their hooks after a no, or stopped in a command they were allowed: "asks" stays)
+            // (claude and codex say nothing to their hooks after a no, or stopped in a command they were allowed: "asks" stays.
+            // After a no it is only read as rest here: the pane's own mark may be of a request whose box isn't drawn yet)
             if matches!(self.hook.as_str(), "busy" | "asks") {
-                if !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
+                let ours = self.hook == "busy" || self.stopping.is_some();
+                if ours && !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
                 self.hook = "done".into();
             }
             if self.stopped.is_none() { self.confirm_stop(); }
