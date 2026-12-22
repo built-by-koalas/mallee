@@ -1076,3 +1076,238 @@ test("sent, and no answer yet as the thread is taken: where its conversation isn
   desk.look(lost());
   assert.deepEqual([desk.held("a"), desk.held("a", true)], [[], [{ text: "Count them", maybe: true, going: true }]]);
 });
+
+for (const own of ["", "Own words"]) for (const how of ["not sent yet", "never arrives", "arrived, no answer", "arrives after the closing save"] as const) for (const closing of ["never", undefined] as const) test(`typed after a take-back (${how}${own && ", beside own words"}), then a reload${closing ? " whose last save is lost" : ""}: nothing of it is lost`, async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  mallee.draft = own;
+  mallee.queue = [{ id: "q1", text: "Taken back" }];
+  const desk = window();
+  await desk.load("a");
+  const more = own === "" ? "Typed after" : `${own}\n\nTyped after`;
+  line["draft"] = how === "arrived, no answer" ? "lost" : "hangs";
+  if (how === "arrived, no answer") line["kept"] = "hangs";
+  void desk.takeBack("a", "q1");
+  if (how !== "not sent yet") await pass(100);
+  desk.type("a", more);
+  line["draft"] = closing;
+  desk.closes();
+  await pass();
+  // (what left before the closing save comes behind it, and is refused as older)
+  if (how === "arrives after the closing save") mallee.keeps.save({ thread: "a", text: own === "" ? "Taken back" : `${own}\n\nTaken back`, unqueue: ["q1"], n: 1 });
+  const { text, queue } = (await anew()).box("a");
+  const all = [...text.split("\n\n"), ...queue.map((w) => w.text)].filter((p) => p !== "").sort();
+  assert.deepEqual(all, [...(own === "" ? [] : [own]), "Taken back", "Typed after"]);
+});
+
+/** What a window that remembers nothing finds after this one was closed for good. */
+async function found(mallee: Mallee, pass: (ms?: number) => Promise<void>): Promise<string[]> {
+  const next = new Desk(mallee.ask, () => {}, memory());
+  await next.load("a");
+  await pass(50);
+  const { text, sent, queue } = next.box("a");
+  return [...text.split("\n\n"), ...sent.map((s) => s.text), ...queue.map((w) => w.text)].filter((t) => t !== "").sort();
+}
+
+for (const first of ["lost", "never"] as const) for (const reads of ["never", "unsaved", "stream", "hangs"] as const) test(`sent (${first}), what is kept not read since (${reads}), typed on and closed for good: nothing is lost`, async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  const desk = window();
+  await desk.load("a");
+  mallee.said = { result: { through: 0 } };
+  desk.type("a", "First");
+  await pass(600);
+  line["say"] = first;
+  line["kept"] = reads;
+  desk.send(open({ target }));
+  await pass(50);
+  desk.type("a", "Typed since");
+  await pass(2000);
+  desk.closes();
+  await pass(50);
+  assert.deepEqual(await found(mallee, pass), ["First", "Typed since"]);
+});
+
+// (Not where the take-back's answer is lost and nothing was read since, or where it arrived and has no answer yet: what
+// was typed after it is then in this tab's memory alone.)
+for (const [how, reads] of [["lost", undefined], ["never", undefined], ["hangs", undefined], ["hangs", "never"]] as const) test(`taken back (${how})${reads ? ", what is kept can't be read" : ""}, typed on and closed for good: nothing is lost`, async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "Waiting");
+  void desk.wait(open({ target, busy: true }));
+  await pass(100);
+  line["kept"] = reads;
+  line["draft"] = how;
+  void desk.takeBack("a", desk.box("a").queue[0]?.id ?? "");
+  await pass(20);
+  line["draft"] = undefined;
+  desk.type("a", [desk.box("a").text, "Typed since"].filter(Boolean).join("\n\n"));
+  await pass(50);
+  desk.closes();
+  await pass(50);
+  assert.deepEqual(await found(mallee, pass), ["Typed since", "Waiting"]);
+});
+
+for (const how of ["sent", "to wait"] as const) for (const reads of ["never", "hangs"] as const) test(`one waits, a second is ${how} and never arrives, what is kept ${reads === "never" ? "can't be read" : "has no answer"}, typed on and closed for good: nothing is lost`, async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  mallee.queue = [{ id: "q1", text: "First waits" }];
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "Second");
+  await pass(600);
+  line[how === "sent" ? "say" : "queue"] = "never";
+  line["kept"] = reads;
+  if (how === "sent") desk.send(open({ target }));
+  else void desk.wait(open({ target, busy: true }));
+  await pass(50);
+  desk.type("a", "Typed on");
+  await pass(2000);
+  desk.closes();
+  await pass(50);
+  assert.deepEqual(await found(mallee, pass), ["First waits", "Second", "Typed on"]);
+});
+
+/** A field as in the page: a change is drawn 16 ms later, or at once where the desk says so, and a key gives all that it
+ *  shows with that key. */
+async function field(t: TestContext, more: Partial<Mallee> = {}, thread = "a") {
+  const { mallee, pass } = await setup(t, more);
+  let at = thread;
+  let shown = "";
+  let still = false;
+  let draws = 0;
+  const shows = (): void => void (([shown, still] = [desk.box(at).text, at === "new" && desk.begin.at === "starting"]), draws++);
+  const desk: Desk = new Desk(mallee.ask, (now) => void (now ? shows() : setTimeout(shows, 16)), memory());
+  const key = (typed: string): void => void (still || ((shown += typed), desk.type(at, shown)));
+  await desk.load(at);
+  await pass(100);
+  return { desk, mallee, pass, key, all: () => desk.box(at).text, goes: (to: string) => void (at = to), draws: () => draws };
+}
+
+type Way = Awaited<ReturnType<typeof field>>;
+/** All that the page itself puts into the box or takes out of it: up to the very moment before a key. */
+const WAYS: Record<string, [does: (way: Way) => Promise<void>, box: string]> = {
+  "taken back": [async ({ desk, mallee, key, pass }) => {
+    mallee.queue = [{ id: "q1", text: "X" }];
+    await desk.load("a");
+    key("Own");
+    await pass(1000);
+    await desk.takeBack("a", "q1");
+  }, "Own\n\nXk"],
+  "the draft that is kept arrives": [async ({ desk, mallee }) => {
+    mallee.draft = "X";
+    await desk.load("a");
+  }, "Xk"],
+  "the draft that is kept arrives as somebody types": [async ({ desk, mallee, key }) => {
+    const kept = later();
+    mallee.draft = "X";
+    mallee.told["kept"] = kept.answer;
+    const loads = desk.load("a");
+    key("Own");
+    kept.give({ result: { draft: "X", queue: [], sent: [] } });
+    await loads;
+  }, "X\n\nOwnk"],
+  "used here again, with another draft": [async ({ desk, mallee, key, pass }) => {
+    key("Own");
+    await pass(1000);
+    desk.look(lost());
+    mallee.draft = "Own\n\nX";
+    await desk.load("a");
+  }, "Own\n\nXk"],
+  "one that failed is put back": [async ({ desk, mallee, key, pass }) => {
+    mallee.said = { error: "It is busy.", code: "busy" };
+    key("X");
+    desk.send(open({ target }));
+    await pass(100);
+    key("Own");
+    await pass(100);
+    desk.back("a", desk.box("a").sent[0]?.key ?? "");
+  }, "X\n\nOwnk"],
+  "back after a refusal": [async ({ desk, mallee, key }) => {
+    mallee.told["queue"] = { error: "Not kept.", code: "unsaved" };
+    key("X");
+    await desk.wait(open({ target, busy: true }));
+  }, "Xk"],
+  "stopped before it began with these": [async ({ desk, mallee }) => {
+    mallee.told["interrupt"] = { result: { taken: true } };
+    await desk.stop(open({ target, busy: true, pending: "X" }));
+  }, "Xk"],
+  "sent": [async ({ desk, key, pass }) => {
+    key("X");
+    await pass(1000);
+    desk.send(open({ target }));
+  }, "k"],
+  "to wait": [async ({ desk, key, pass }) => {
+    key("X");
+    await pass(1000);
+    void desk.wait(open({ target, busy: true }));
+  }, "k"],
+  "named": [async ({ desk, key, pass, goes }) => {
+    key("X");
+    await pass(1000);
+    goes("b");
+    desk.rename("a", "b");
+  }, "Xk"],
+};
+for (const [way, [does, box]] of Object.entries(WAYS)) test(`a key in the moment before the page draws again (${way}) undoes nothing`, async (t) => {
+  const all = await field(t);
+  await does(all);
+  all.key("k");
+  assert.equal(all.all(), box);
+});
+
+test("a key as a new thread starts, and as it began, brings none of its words back", async (t) => {
+  const start = later();
+  const { desk, mallee, pass, key, all } = await field(t, {}, "new");
+  mallee.told["start"] = start.answer;
+  key("X");
+  await pass(1000);
+  const starts = desk.starts({ machine: "macbook", project: "p1", agent: "claude", model: "", effort: "", text: "X" });
+  key("k");
+  assert.equal(all(), "X");
+  await pass(100);
+  start.give({ result: { thread: "t1" } });
+  await starts;
+  key("k");
+  assert.equal(all(), "k");
+});
+
+test("what the person types is not drawn key by key", async (t) => {
+  const { key, draws } = await field(t);
+  const before = draws();
+  for (const k of "Count") key(k);
+  assert.equal(draws(), before);
+});
+
+test("asked for again after the line broke, and closed before it is heard that it is open: the last save doesn't go over another window's words", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  desk.type("a", "Mine");
+  desk.opens("a");
+  mallee.draft = "Theirs";
+  desk.closes();
+  await pass();
+  assert.equal(mallee.draft, "Theirs");
+});
+
+test("opened under a name that was given to another: the one it was given to is saved as the window closes", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  desk.rename("a", "b");
+  await pass(100);
+  mallee.told["kept"] = later().answer;
+  void desk.load("a");
+  mallee.asked = [];
+  desk.type("b", "Typed");
+  desk.closes();
+  await pass();
+  assert.deepEqual(mallee.of("draft").map((d) => [d["thread"], d["text"]]), [["b", "Typed"]]);
+});
+
+test("typed while what is kept is read, and that is lost on the way: it is read again, and saved", async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  line["kept"] = "never";
+  const desk = window();
+  void desk.load("a");
+  desk.type("a", "Typed");
+  await pass(1000);
+  line["kept"] = undefined;
+  for (let i = 0; i < 20; i++) await pass(1000);
+  assert.equal(mallee.draft, "Typed");
+});

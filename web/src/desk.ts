@@ -63,8 +63,10 @@ interface Kept extends Box {
   taking: readonly string[];
   /** Keys mallee needn't keep any more: a turn has the words, or they are in the draft again. Told with the next one. */
   done: readonly string[];
-  /** It is opened again: another window can have written since, so nothing is saved until that is read. */
+  /** What mallee has can be another than this knows: nothing is saved or sent until it is read. */
   stale: boolean;
+  /** Opened, or asked for, and not read since: another window can have written, so not even the last save goes. */
+  opened: boolean;
 }
 
 /** Where what may have been sent is remembered over a reload: only this window needs it. */
@@ -98,7 +100,7 @@ interface Remembered {
 export const NEW = "new";
 export type Start = Calls["start"]["params"];
 export type Begin = { at: "idle" | "starting" } | { at: "failed" | "maybe"; error: string };
-const EMPTY: Kept = { text: "", sent: [], queue: [], worked: false, taking: [], done: [], asked: [], stale: false };
+const EMPTY: Kept = { text: "", sent: [], queue: [], worked: false, taking: [], done: [], asked: [], stale: false, opened: false };
 const UNREAD = "Mallee can’t read what is kept for this thread now. Nothing was sent.";
 /** After the last key, until the draft is saved. */
 const PAUSE = 500;
@@ -204,10 +206,12 @@ export class Desk {
   /** The thread being started, or why it was not. */
   begin: Begin = { at: "idle" };
   private readonly ask: Link["ask"];
-  private readonly changed: () => void;
+  /** `now`: a box was changed by this and not by the person. Shown in the same moment, no key can fall between: a field
+   *  gives all that it shows, and would undo it. */
+  private readonly changed: (now: boolean) => void;
   private readonly memory: Memory;
 
-  constructor(ask: Link["ask"], changed: () => void, memory: Memory) {
+  constructor(ask: Link["ask"], changed: (now: boolean) => void, memory: Memory) {
     this.ask = ask;
     this.changed = changed;
     this.memory = memory;
@@ -226,7 +230,7 @@ export class Desk {
   }
 
   box(thread: ThreadId): Box {
-    const { taking, done, asked, stale, ...box } = this.kept(thread);
+    const { taking, done, asked, stale, opened, ...box } = this.kept(thread);
     return box;
   }
 
@@ -255,11 +259,12 @@ export class Desk {
     return this.boxes.get(this.at(thread)) ?? EMPTY;
   }
 
-  private set(thread: ThreadId, more: Partial<Kept>): void {
-    const box = { ...this.kept(thread), ...more };
+  private set(thread: ThreadId, more: Partial<Kept>, typed = false): void {
+    const before = this.kept(thread);
+    const box = { ...before, ...more };
     this.boxes.set(this.at(thread), box);
     this.typing(this.at(thread), box);
-    this.changed();
+    this.changed(!typed && box.text !== before.text);
   }
 
   // --- What outlasts this window
@@ -283,10 +288,21 @@ export class Desk {
     this.remember();
   }
 
-  /** It was opened, again after a lost connection too: what mallee keeps for it. `named` just now: a draft that isn't
-   *  under that name yet is no reason to drop it here. */
-  load(thread: ThreadId, named = false): Promise<void> {
-    if (!named) this.names.delete(thread); // it is really this one now
+  /** It is asked for: mallee can have given it before this hears so, and another window can have had it until then. */
+  opens(thread: ThreadId): void {
+    this.set(thread, { opened: true });
+  }
+
+  /** It was opened, again after a lost connection too: what mallee keeps for it. */
+  load(thread: ThreadId): Promise<void> {
+    this.names.delete(thread); // it is really this one now
+    this.opens(thread);
+    return this.reads(thread);
+  }
+
+  /** `named` just now: a draft that isn't under that name yet is no reason to drop it here. */
+  private reads(thread: ThreadId, named = false): Promise<void> {
+    if (!named) this.names.delete(thread);
     this.mine.add(thread);
     this.set(thread, { worked: false, ...(!named && { stale: true }) });
     const loading = this.loads(thread, named).finally(() => this.loading.get(thread) === loading && this.loading.delete(thread));
@@ -333,7 +349,7 @@ export class Desk {
       const lost = former.filter((n) => none(n.key) && !n.unsure && !box.sent.some((s) => s.key === n.key) && !box.queue.some((w) => w.id === n.key)).reduce((d, n) => restored(d, n.text), given.length > 0 ? both(draft, typed?.text ?? "") : newest(draft, typed, queue));
       const { [thread]: _, ...prior } = this.prior;
       this.prior = prior;
-      this.set(thread, { saved: draft, asked: [], stale: false, ...this.joined(thread, box, lost, named, given, queue) });
+      this.set(thread, { saved: draft, asked: [], stale: false, opened: false, ...this.joined(thread, box, lost, named, given, queue) });
     }
     if (back.length > 0) this.set(thread, { text: words(...back, this.kept(thread).text) });
     this.forget(former.map((n) => n.key));
@@ -377,7 +393,7 @@ export class Desk {
     if (!stands()) return;
     if (through !== undefined) return this.mark(key, { late: true });
     this.mark(key, { at: "maybe" });
-    await this.load(this.at(thread));
+    await this.reads(this.at(thread));
   }
 
   /** What waits, with what is on its way there. */
@@ -419,7 +435,7 @@ export class Desk {
     clearTimeout(this.timers.get(from));
     this.boxes.delete(from);
     this.set(thread, box);
-    void this.load(thread, true).then(() => box.worked && this.set(thread, { worked: true }));
+    void this.reads(thread, true).then(() => box.worked && this.set(thread, { worked: true }));
   }
 
   /** What a window before this one noted under the older name is this thread's. */
@@ -446,7 +462,7 @@ export class Desk {
     clearTimeout(this.timers.get(at));
     this.timers.set(at, setTimeout(() => {
       const now = this.at(at);
-      if (!this.known(now) && this.mine.has(now) && !this.loading.has(now) && !this.going(now)) void this.load(now);
+      if (!this.known(now) && this.mine.has(now) && !this.loading.has(now) && !this.going(now)) void this.reads(now);
       else void this.write(at);
     }, wait));
   }
@@ -476,10 +492,10 @@ export class Desk {
   }
 
   /** Whether it is known what mallee has. Not before that was read, nor after a take-back without an answer: written over,
-   *  the only copy of those words could go. */
-  private known(thread: ThreadId): boolean {
+   *  the only copy of those words could go. `unread`: also where it is to be read once more. */
+  private known(thread: ThreadId, unread = false): boolean {
     const { saved, asked, taking, stale } = this.kept(thread);
-    return saved !== undefined && !stale && (taking.length > 0 || !asked.some((a) => a.back !== undefined));
+    return saved !== undefined && (unread || !stale) && (taking.length > 0 || !asked.some((a) => a.back !== undefined));
   }
 
   /** Whether a `say` or `queue` is on its way. */
@@ -509,7 +525,7 @@ export class Desk {
         if (taking.length > 0) {
           // It still waits, or went, or it was done and only the answer was lost: mallee knows.
           this.set(at, { taking: [], error: told.error });
-          return void this.load(at);
+          return void this.reads(at);
         }
         if (told.code === "maybe") return this.save(at, BUSY);
         // (not connected, or another window has the thread: joined with what is kept once this one has it, by `load`)
@@ -534,7 +550,8 @@ export class Desk {
     for (const [thread, all] of this.boxes) {
       // (one taken back whose `queue` has no answer yet is in `left`, and nowhere else: mallee may not know it)
       const box = { ...all, taking: all.taking.filter((id) => !this.out.has(id)) };
-      if (!this.known(thread) || !this.mine.has(thread)) continue;
+      // (after a lost answer nobody else has had the thread, so what stands here is the newest, read again or not)
+      if (box.opened || !this.known(thread, true) || !this.mine.has(thread)) continue;
       const left = this.unanswered(thread);
       if (thread === NEW && this.start && this.begin.at === "starting") left.push({ key: this.start.key, text: this.start.params.text });
       const own = thread === NEW && this.begin.at === "starting" && box.text === this.start?.params.text ? "" : this.unsent(box);
@@ -555,8 +572,8 @@ export class Desk {
 
   // --- Sending
 
-  type(thread: ThreadId, text: string): void {
-    this.set(thread, { text, error: undefined });
+  type(thread: ThreadId, text: string, typed = true): void {
+    this.set(thread, { text, error: undefined }, typed);
     this.save(thread, PAUSE);
   }
 
@@ -612,7 +629,7 @@ export class Desk {
    *  that can't be read, twice, the words wouldn't be kept there either. */
   private async ready(thread: ThreadId): Promise<boolean> {
     await this.loaded(thread);
-    if (!this.known(thread)) await this.load(this.at(thread));
+    if (!this.known(thread)) await this.reads(this.at(thread));
     await this.loaded(thread);
     await this.write(thread);
     return this.known(thread);
@@ -665,7 +682,7 @@ export class Desk {
   /** No answer came: mallee is asked what became of it, now or once it is there again. */
   private lost(thread: ThreadId, key: string): void {
     this.former.add(key);
-    void this.load(this.at(thread));
+    void this.reads(this.at(thread));
   }
 
   private mark(key: string, more: Partial<Sent>): void {
@@ -809,7 +826,7 @@ export class Desk {
     const box = this.kept(thread);
     const sent = box.sent.findLast((s) => s.at === "sent");
     if (sent) this.back(thread, sent.key);
-    else if (pending !== undefined) this.type(thread, words(pending, box.text));
+    else if (pending !== undefined) this.type(thread, words(pending, box.text), false);
   }
 
   /** Whether this is the key of the start of which nobody knows. */
@@ -827,13 +844,13 @@ export class Desk {
     this.start = start;
     this.begin = { at: "starting" };
     this.remember();
-    this.changed();
+    this.changed(true);
     await this.write(NEW); // (mallee takes them out of the draft as it begins)
     const told = await this.ask("start", { ...params, n: ++this.n }, start.key);
     if ("error" in told) {
       this.begin = { at: told.code === "maybe" ? "maybe" : "failed", error: told.error };
       this.remember();
-      this.changed();
+      this.changed(false);
       return undefined;
     }
     this.start = undefined;
@@ -849,7 +866,7 @@ export class Desk {
     this.set(thread, { sent: [sent] });
     const box = this.kept(NEW);
     this.set(NEW, { sent: box.sent.filter((s) => s.key !== key) });
-    if (box.text === text) this.type(NEW, "");
+    if (box.text === text) this.type(NEW, "", false);
     this.save(NEW, 0);
     setTimeout(() => this.mark(sent.key, { late: true }), LATE * 5);
   }

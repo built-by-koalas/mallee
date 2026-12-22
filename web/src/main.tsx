@@ -70,7 +70,7 @@ class Page implements Does {
   private status: Status = { at: "connecting" };
   private route: Route = route(location.pathname);
   private readonly link: Link;
-  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), () => this.draw(), SENT);
+  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT);
   private readonly root: Element;
   private drawing = false;
   private looked = "";
@@ -112,6 +112,7 @@ class Page implements Does {
     const { asks } = this.world;
     this.draw();
     if (this.status.at !== "up") return; // asked for once it is
+    this.desk.opens(thread);
     void this.link.ask("open", { thread, ...(take && { take: true }) }).then((told) => {
       // A stream that is over opens the thread again when it is back.
       if (!("error" in told) || told.code === "stream") {
@@ -214,11 +215,15 @@ class Page implements Does {
     this.drawing = true;
     setTimeout(() => {
       this.drawing = false;
-      const shown: Shown = { world: this.world, status: this.status, route: this.route, now: Date.now() };
-      document.title = titleOf(shown);
-      render(<App {...shown} does={this} />, this.root);
-      this.focus();
+      this.shows();
     }, 16);
+  }
+
+  private shows(): void {
+    const shown: Shown = { world: this.world, status: this.status, route: this.route, now: Date.now() };
+    document.title = titleOf(shown);
+    render(<App {...shown} does={this} />, this.root);
+    this.focus();
   }
 }
 
