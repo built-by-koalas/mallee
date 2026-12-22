@@ -229,8 +229,9 @@ impl App {
     }
 
     /// The tmux session of this thread's n-th terminal.
-    pub(super) fn shell(&self, n: u32) -> String {
-        let row = &self.tabs.strip;
+    pub(super) fn shell(&self, n: u32) -> String { self.shell_of(&self.tabs.strip, n) }
+
+    pub(super) fn shell_of(&self, row: &Strip, n: u32) -> String {
         row.shells.get(&n).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| shell_session(self.checkout(), row.id, n))
     }
 

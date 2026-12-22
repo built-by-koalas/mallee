@@ -274,6 +274,20 @@ impl Tabs {
 }
 
 impl App {
+    /// Whether a shell runs here of the thread left in this pane. Where its conversation isn't known, of any left.
+    pub(super) fn left_shell(&self, pane: &str) -> bool {
+        let panes = mallee::mux::all_panes();
+        let id = panes.iter().find(|p| p.id == pane).map_or("", |p| p.conversation());
+        self.tabs.others.iter().any(|(thread, saved)| {
+            let its = match thread {
+                Thread::Pane(p) => p == pane,
+                Thread::Conversation(c) => id.is_empty() || c == id,
+                Thread::New => false,
+            };
+            its && saved.strip.open.iter().any(|t| matches!(t, Tab::Terminal(n) if crate::terminals::mine(&self.shell_of(&saved.strip, *n))))
+        })
+    }
+
     pub(super) fn follow_thread_tabs(&mut self) {
         let thread = if let Some(c) = &self.session.conv {
             Thread::Conversation(c.id.clone())

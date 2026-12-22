@@ -282,6 +282,7 @@ const LAYOUT: Defaults = &[
     ("cancel", "Cancel changes", &[KeyCode::Esc]),
 ];
 
+#[derive(Clone)]
 pub struct Chords {
     defaults: Defaults,
     keys: HashMap<KeyCode, Vec<KeyCode>>,

@@ -142,6 +142,8 @@ const PLEASE: &str = "please";
 /// Asks the mallee that follows this agent to let go of it. One left without a terminal keeps what was written
 /// there and ends itself, or where another thread is in hand there gives up this one alone; one with a terminal, or with something it can't keep, says no, and why.
 pub fn ask_free(pane: &str) -> Result<(), String> {
+    // (tmux takes no name for the pane it is asked from: another agent's, and its mallee would let go of that one)
+    if pane.is_empty() { return Ok(()); }
     let owner = tagged(pane, "follower");
     if !followed_elsewhere(&owner) { return Ok(()); }
     if under() != Mux::Tmux { return Err("This agent already has a chat open.".into()); }
@@ -234,7 +236,8 @@ pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
+/// Has this agent follow this mallee, or finds that it does. False where another, still running, has it.
+pub fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
     claim_locked(pane, project, false)
 }
 

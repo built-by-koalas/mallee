@@ -228,7 +228,7 @@ def gone_folder(root):
         servers = [p for p in root.rglob("*") if p.is_socket()]
         return sorted(line for s in servers for line in subprocess.run(
             ["tmux", "-S", str(s), "list-panes", "-a", "-F", "#{pane_id} #{session_name}"],
-            env=environment(home), text=True, capture_output=True).stdout.splitlines() if "_watch" not in line)
+            env=environment(home), text=True, capture_output=True).stdout.splitlines() if "mallee-watch" not in line)
 
     before = panes()
     for name, keys in [("/terminal", ["/terminal", "Enter"]), ("/popup", ["/popup type", "Enter"]),

@@ -3,9 +3,11 @@
 //! neither moves the other. Not the desktop's, which can be open beside this one.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use mallee::drafts::{keep, kept};
-use mallee::session::{config_file, head};
+use mallee::files::turn;
+use mallee::session::{config_file, head, matches_conversation};
 use mallee::types::ConversationHead;
 use mallee::{mux, readers};
 use sha2::{Digest, Sha256};
@@ -45,6 +47,15 @@ fn file(common: &Path) -> PathBuf {
     config_file("terminal-places").join(name)
 }
 
+/// The kept threads changed, no other mallee's change between the read and the write; as they were where `f` says
+/// that it changed none.
+fn change(file: &Path, f: impl FnOnce(&mut Vec<Thread>) -> bool) -> Result<(), String> {
+    let _turn = turn(file)?;
+    let mut all: Vec<Thread> = kept(file);
+    if f(&mut all) { keep(file, &all).map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
 /// `t` in hand now.
 fn put(all: &mut Vec<Thread>, t: Thread) {
     all.retain(|o| o.id != t.id);
@@ -67,6 +78,10 @@ pub fn last(agent: &str) -> Result<Option<ConversationHead>, String> {
 /// This conversation to be taken up here, once no other mallee has its agent.
 pub fn free(c: readers::Conversation) -> Result<ConversationHead, String> {
     let here = mux::panes(&c.cwd);
+    // no one of them to ask for
+    if here.iter().filter(|p| p.alive != Some(false) && matches_conversation(p, &c)).count() > 1 {
+        return Err("This thread is open in two places · close one of them first".into());
+    }
     let h = head(c, &here);
     mux::ask_free(&h.pane)?;
     Ok(ConversationHead { pane: String::new(), ..h })
@@ -100,11 +115,20 @@ impl App {
     /// Written when it is not as this mallee last wrote it.
     pub(super) fn keep_in_hand(&mut self) {
         let Some(now) = self.in_hand().filter(|t| self.kept_in_hand.as_ref() != Some(t)) else { return };
-        let file = file(&self.session.common);
-        let mut all: Vec<Thread> = kept(&file);
-        put(&mut all, now.clone());
-        if let Err(e) = keep(&file, &all) { crate::log(format!("keep the thread in hand: {e}")); }
+        if !self.says(&now) { return; }
+        if let Err(e) = change(&file(&self.session.common), |all| { put(all, now.clone()); true }) { crate::log(format!("keep the thread in hand: {e}")); }
         self.kept_in_hand = Some(now);
+    }
+
+    /// opencode's window alone says its conversation, and /new leaves the one mallee last saw there: its place is kept
+    /// only while the window says this one. Asked again a second later where it doesn't.
+    fn says(&mut self, t: &Thread) -> bool {
+        if t.agent != "opencode" { return true; }
+        if self.unsaid.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) { return false; }
+        let pane = self.session.pane();
+        let says = !pane.is_empty() && mux::tagged(&pane, "session") == t.id;
+        self.unsaid = (!says).then(Instant::now);
+        says
     }
 
     /// The tabs this thread had, where it has none here. The one in front only while nothing is being written.
@@ -178,13 +202,15 @@ impl App {
 
     /// As mallee closes its shells: their tabs get new ones when their thread is opened again.
     pub(super) fn start_again(&mut self) {
-        let file = file(&self.session.common);
-        let mut all: Vec<Thread> = kept(&file);
-        let mut changed = false;
-        for t in all.iter_mut().filter(|t| t.shells.values().any(|s| self.tabs.shells.contains(&s.session))) {
-            (t.server, changed) = (String::new(), true);
-        }
-        if changed && let Err(e) = keep(&file, &all) { crate::log(format!("keep the closed shells: {e}")); }
+        if self.tabs.shells.is_empty() { return; }
+        let closed = change(&file(&self.session.common), |all| {
+            let mut changed = false;
+            for t in all.iter_mut().filter(|t| t.shells.values().any(|s| self.tabs.shells.contains(&s.session))) {
+                (t.server, changed) = (String::new(), true);
+            }
+            changed
+        });
+        if let Err(e) = closed { crate::log(format!("keep the closed shells: {e}")); }
     }
 }
 
@@ -197,4 +223,18 @@ fn the_thread_in_hand_is_first_and_the_oldest_go() {
     put(&mut all, Thread { front: 1, ..t(7) });
     assert_eq!((all[0].id.as_str(), all[0].front, all.len()), ("7", 1, THREADS));
     assert!(!all.iter().any(|t| t.id == "0") && all.iter().filter(|t| t.id == "7").count() == 1);
+}
+
+#[cfg(test)]
+#[test]
+fn of_two_mallees_that_write_at_once_neither_loses_its_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("places");
+    std::thread::scope(|s| for who in ["a", "b"] {
+        let file = &file;
+        s.spawn(move || for n in 0..THREADS / 2 {
+            change(file, |all| { put(all, Thread { id: format!("{who}{n}"), ..Default::default() }); true }).unwrap();
+        });
+    });
+    assert_eq!(kept::<Vec<Thread>>(&file).len(), THREADS);
 }

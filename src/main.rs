@@ -257,6 +257,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Quit", "ctrl-d"),
 ];
 
+/// Another mallee is asked for this thread; the one in hand stays usable until it answers.
+struct Asking {
+    thread: String,
+    /// the pane in hand as it was asked for
+    from: String,
+    /// keys went somewhere since
+    typed: bool,
+}
+
 #[derive(Default)]
 struct Help {
     hooks: Option<hooks::Status>,
@@ -783,10 +792,12 @@ struct App {
     /// threads set apart (mallee::kept, the window's too): pinned first, archived out of the list
     /// unless shown; the one ⌥X was pressed on once, to be deleted on the second
     pub pinned: Vec<String>,
-    /// the thread another mallee is asked for
-    asking: Option<String>,
+    /// what another mallee is asked for
+    asking: Option<Asking>,
     /// the thread in hand and its tabs, as last written (in_hand.rs)
     kept_in_hand: Option<in_hand::Thread>,
+    /// when opencode's window last didn't say the thread in hand
+    unsaid: Option<Instant>,
     pub archived: Vec<String>,
     pub show_archived: bool,
     /// the machines mallee reaches (mallee-machines' list), read as ⌃K opens
@@ -1020,6 +1031,7 @@ impl App {
             pinned: mallee::kept::ids("pinned"),
             asking: None,
             kept_in_hand: None,
+            unsaid: None,
             archived: mallee::kept::ids("archived"),
             show_archived: false,
             reach: vec![],
@@ -2813,7 +2825,13 @@ impl App {
         if t.pane == self.session.pane() {
             return;
         }
-        if !self.leave_thread() { return; }
+        // another mallee may have it in hand: said before anything here changes
+        match if t.pane.is_empty() { Ok(true) } else { mux::claim(&t.pane, None) } {
+            Ok(true) => {}
+            Ok(false) => return self.session.note = format!("{} is open in another Mallee", t.name),
+            Err(why) => return self.session.note = why,
+        }
+        if !self.leave_thread() { return self.session.sets_aside(t.pane); }
         self.session.before.clear();
         self.session.clear_turns();
         self.session.live_from = None;
@@ -3355,6 +3373,13 @@ impl App {
         } else if !self.queued.is_empty() || Self::commenting(&self.parked) {
             let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
             hosted::answer(pane, Some(&format!("{back}half-written words are there")));
+        } else if self.left_shell(pane) {
+            // the next mallee can't take it from one that runs, and here no tab would show it
+            let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
+            hosted::answer(pane, Some(&format!("{back}a shell of that thread runs there")));
+        } else if let Some(why) = hosted::reached(self.host_socket.as_deref()) {
+            // someone came since it was asked for
+            hosted::answer(pane, Some(&why));
         } else {
             let given = self.session.gives_up(pane);
             hosted::answer(pane, (!given).then_some("Another Mallee still has this thread · try again in a moment"));
@@ -3364,11 +3389,14 @@ impl App {
     /// Ends by the one way out (`hosted::leave`). Returns where this mallee stays, all in it as it was.
     fn goes(&mut self, socket: &str, gone: bool, since: Option<u64>) {
         self.save_place();
-        // the agent ready for a first message has none: ended before, as nothing runs here after, and started again
-        let warm = if let Some(Warm::Ready(.., pane)) = &self.session.warm { mux::close(pane); true } else { false };
-        if warm { self.session.warm = None; }
-        hosted::leave(socket, gone, since);
-        if warm { self.session.warm_up(); }
+        // the agent ready for a first message has none: it ends with this mallee
+        let warm = if let Some(Warm::Ready(.., pane)) = &self.session.warm { Some(pane.clone()) } else { None };
+        if warm.is_none() || mux::under() == mallee_mux::Mux::Tmux { return hosted::leave(socket, gone, since, warm.as_deref()); }
+        // (another multiplexer's is ended before, as nothing runs here after, and started again)
+        if let Some(pane) = &warm { mux::close(pane); }
+        self.session.warm = None;
+        hosted::leave(socket, gone, since, None);
+        self.session.warm_up();
     }
 
     /// Ends this mallee where no one is left to see it, or another asks for its agent. Returns where it stays.
@@ -3382,7 +3410,8 @@ impl App {
     fn asks_for(&mut self, pane: &str, path: &Path, thread: &str) -> bool {
         if pane.is_empty() || !mux::held_elsewhere(pane) { return false; }
         let (pane, path, thread, tx) = (pane.to_string(), path.to_path_buf(), thread.to_string(), self.session.tx.clone());
-        if self.asking.replace(thread.clone()).as_deref() != Some(&thread) {
+        let was = self.asking.replace(Asking { thread: thread.clone(), from: self.session.pane(), typed: false });
+        if was.is_none_or(|a| a.thread != thread) {
             self.session.note = "Taking it over from the window you closed…".into();
             std::thread::spawn(move || { let said = mux::ask_free(&pane); let _ = tx.send(Msg::Freed(path, thread, said)); });
         }
@@ -3391,9 +3420,11 @@ impl App {
 
     fn freed(&mut self, path: PathBuf, thread: String, said: Result<(), String>) {
         // another was picked since
-        if self.asking.take_if(|a| *a == thread).is_none() { return; }
+        let Some(asked) = self.asking.take_if(|a| a.thread == thread) else { return };
         match said {
             Err(why) => self.session.note = why,
+            // the rest of a sentence would go to the other thread's agent
+            Ok(()) if asked.typed || asked.from != self.session.pane() => self.session.note = "That thread is free now, open it again".into(),
             Ok(()) if path == self.session.root && self.session.heads.iter().any(|h| h.id == thread) => self.take_up(&thread, false),
             Ok(()) => self.open_checkout(path, Some(thread)),
         }
@@ -7660,6 +7691,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 *text = text.replace("\r\n", "\n").replace('\r', "\n");
             }
             App::attend(&ev);
+            if let Some(asked) = &mut app.asking
+                && (matches!(ev, Term::Paste(_)) || matches!(ev, Term::Key(key) if key.kind == KeyEventKind::Press)) { asked.typed = true; }
             // back in sight, or another size: the terminal may have let go of the pictures; sent again
             if matches!(ev, Term::FocusGained | Term::Resize(..)) {
                 review::send_again();
