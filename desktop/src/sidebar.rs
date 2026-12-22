@@ -93,13 +93,13 @@ impl Marks {
         }
     }
 
-    /// Each root in its one home: Pinned, a section, its day, Earlier (archived ones too) or Hidden.
+    /// Each root in its one home: Pinned, a section, its day, Earlier, Hidden or Archived.
     pub fn groups<'a>(&self, roots: Vec<Listed<'a>>) -> Groups<'a> {
         let mut g = Groups::default();
         for l in roots {
             let t = l.thread;
             if Self::has(&self.archived, t) {
-                g.earlier.push(l);
+                g.archived.push(l);
             } else if self.hidden(t) {
                 g.hidden.push(l);
             } else if self.pinned(t) {
@@ -139,6 +139,7 @@ pub(crate) struct Groups<'a> {
     pub yesterday: Vec<Listed<'a>>,
     pub earlier: Vec<Listed<'a>>,
     pub hidden: Vec<Listed<'a>>,
+    pub archived: Vec<Listed<'a>>,
 }
 
 /// "now", "8m", "5h", "2d": how long ago.
@@ -311,6 +312,7 @@ impl Shell {
                     this.leave_designs(cx);
                     this.earlier = false;
                     this.hidden_open = false;
+                    this.archived_open = false;
                     this.other_checkouts = false;
                     this.selected = None;
                     this.open_selected(cx);
@@ -563,7 +565,7 @@ impl Shell {
         roots
     }
 
-    /// Pinned, your sections, Today, Yesterday, Earlier ›, Hidden ›, then New thread; `project` is the one
+    /// Pinned, your sections, Today, Yesterday, Earlier ›, Hidden ›, Archived ›, then New thread; `project` is the one
     /// whose threads these are, None for every project's.
     fn threads(&self, roots: Vec<Listed>, project: Option<&Project>, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
@@ -619,31 +621,25 @@ impl Shell {
                     .children(rows.iter().map(|l| root(l, false)));
             }
         }
-        // Working, waiting and selected rows stay in sight under a folded Earlier or Hidden.
-        let fold = |name: &str, open: bool, rows: &[Listed], hidden: bool, list: Div| {
+        // Working, waiting and selected rows stay in sight under a folded Earlier, Hidden or Archived.
+        let fold = |name: &str, open: fn(&mut Self) -> &mut bool, is_open: bool, rows: &[Listed], list: Div| {
             if rows.is_empty() {
                 return list;
             }
-            let toggle = disclosure(name, open, t).pl(px(inset));
-            let toggle = if hidden {
-                toggle.on_click(cx.listener(|this, _, _, cx| {
-                    this.hidden_open = !this.hidden_open;
-                    cx.notify();
-                }))
-            } else {
-                toggle.on_click(cx.listener(|this, _, _, cx| {
-                    this.earlier = !this.earlier;
-                    cx.notify();
-                }))
-            };
+            let toggle = disclosure(name, is_open, t).pl(px(inset)).on_click(cx.listener(move |this, _, _, cx| {
+                let open = open(this);
+                *open = !*open;
+                cx.notify();
+            }));
             list.child(toggle).children(
                 rows.iter()
-                    .filter(|l| open || l.thread.stays(selected))
-                    .map(|l| root(l, hidden)),
+                    .filter(|l| is_open || l.thread.stays(selected))
+                    .map(|l| root(l, name == "Hidden")),
             )
         };
-        list = fold("Earlier", self.earlier, &groups.earlier, false, list);
-        list = fold("Hidden", self.hidden_open, &groups.hidden, true, list);
+        list = fold("Earlier", |s| &mut s.earlier, self.earlier, &groups.earlier, list);
+        list = fold("Hidden", |s| &mut s.hidden_open, self.hidden_open, &groups.hidden, list);
+        list = fold("Archived", |s| &mut s.archived_open, self.archived_open, &groups.archived, list);
         let new = self.new_thread_view().is_some_and(|n| !n.read(cx).koala);
         list = list.child(
             button(row().pl(px(inset)), "new-thread".into(), "New thread", new, t)

@@ -120,7 +120,7 @@ impl Thread {
         (!conv.file.as_os_str().is_empty()).then_some(conv)
     }
 
-    /// Working, waiting or holding the selection: never folded away under Earlier or Hidden.
+    /// Working, waiting or holding the selection: never folded away under Earlier, Hidden or Archived.
     pub fn stays(&self, selected: Option<&ThreadKey>) -> bool {
         self.activity() >= State::Working || selected.is_some_and(|key| self.find(key).is_some())
     }

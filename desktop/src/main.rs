@@ -120,6 +120,8 @@ struct Shell {
     earlier: bool,
     /// Hidden ›, threads hidden until they reply, unfolded.
     hidden_open: bool,
+    /// Archived ›, threads hidden for good, unfolded.
+    archived_open: bool,
     folded_sections: HashSet<String>,
     marks: sidebar::Marks,
     menu: Option<sidebar::Menu>,

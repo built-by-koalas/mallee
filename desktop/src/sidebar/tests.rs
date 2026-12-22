@@ -127,8 +127,9 @@ fn every_root_has_one_home_and_a_hidden_one_returns_when_it_replies_or_asks() {
     assert_eq!(sections, [("Phone", vec!["g-phone".to_owned()]), ("Release 0.3", vec!["g-release".into(), "g-release-2".into()])]);
     assert_eq!(ids(&g.today), ["g-today"]);
     assert_eq!(ids(&g.yesterday), ["g-yesterday"]);
-    // For good lives under Earlier, not Hidden.
-    assert_eq!(ids(&g.earlier), ["g-archived"]);
+    // For good is Archived's, today's thread too, not Earlier or Hidden.
+    assert!(g.earlier.is_empty());
+    assert_eq!(ids(&g.archived), ["g-archived"]);
     assert_eq!(ids(&g.hidden), ["g-hidden"]);
     // A reply brings it back to its day; so does a question.
     threads[7].head.conv.active = 51;
@@ -478,6 +479,30 @@ fn ungrouped_a_thread_of_another_project_opens_its_subs_line_up_and_sections_mov
 }
 
 #[test]
+fn hide_for_good_puts_todays_thread_in_a_folded_archived_row_last_before_new_thread() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    kept::hide("a-3", 0, false).unwrap();
+    let threads = [("a-1", "Try the old diff view", Day::Today), ("a-2", "Old plan", Day::Earlier), ("a-3", "Ship the notes", Day::Today)];
+    let (_, cx) = shell(&mut app, threads.map(|(id, title, day)| thread(id, title, State::Idle, day)).into(), vec![]);
+    right_click(cx, "Try the old diff view");
+    hover(cx, "menu-Hide");
+    click(cx, "menu-For good");
+    assert!(cx.debug_bounds("Try the old diff view").is_none() && cx.debug_bounds("label-Today").is_none());
+    click(cx, "Earlier");
+    click(cx, "Hidden");
+    assert!(cx.debug_bounds("Try the old diff view").is_none());
+    let archived = bounds(cx, "Archived");
+    assert!(bounds(cx, "Earlier").bottom() <= bounds(cx, "Hidden").top());
+    assert!(bounds(cx, "Ship the notes").bottom() <= archived.top());
+    click(cx, "Archived");
+    let row = bounds(cx, "Try the old diff view");
+    assert!(archived.bottom() <= row.top() && row.bottom() <= bounds(cx, "New thread").top());
+    kept::set("archived", "a-1", false).unwrap();
+    kept::set_value("hidden", "a-3", None).unwrap();
+}
+
+#[test]
 fn a_hidden_or_archived_thread_can_be_unhidden_and_pinning_brings_it_back() {
     let _home = private_home();
     let mut app = TestAppContext::single();
@@ -489,14 +514,14 @@ fn a_hidden_or_archived_thread_can_be_unhidden_and_pinning_brings_it_back() {
         vec![],
     );
     view.update(cx, |s, cx| {
-        (s.earlier, s.hidden_open) = (true, true);
+        (s.archived_open, s.hidden_open) = (true, true);
         cx.notify();
     });
     right_click(cx, "Rotate relay keys");
     assert!(cx.debug_bounds("menu-Hide").is_none());
     click(cx, "menu-Unhide");
     assert!(kept::ids("archived").is_empty());
-    assert!(cx.debug_bounds("Earlier").is_none() && cx.debug_bounds("label-Today").is_some());
+    assert!(cx.debug_bounds("Archived").is_none() && cx.debug_bounds("label-Today").is_some());
     right_click(cx, "Ship the notes");
     click(cx, "menu-Pin");
     assert!(kept::values("hidden").is_empty());
