@@ -291,9 +291,10 @@ pub fn elsewhere(agent: &str, a: &Asks) -> String {
 
 /// The choice, from 1, that is the no to a request that is `unread`: the one answer it takes from here (`refuse`). None
 /// where Escape isn't known to be the agent's no.
-// ponytail: grok's Escape was never tried, so its no is given in Terminal.
+// ponytail: Escape was never tried at grok's boxes nor at agy's (one of agy's says "esc Skip", others nothing), so their
+// no is given in Terminal. Once somebody has seen that it refuses there, the agent goes in the list below.
 pub fn no(agent: &str, a: &Asks) -> Option<u64> {
-    if !matches!(agent, "claude" | "codex" | "agy" | "opencode") || !a.tabs.is_empty() || !a.ticked.is_empty() { return None; }
+    if !matches!(agent, "claude" | "codex" | "opencode") || !a.tabs.is_empty() || !a.ticked.is_empty() { return None; }
     // codex's leave for a tool says it in a word that is a no only there
     let tool = agent == "codex" && mallee_driver::asks::approval(agent, a) && a.options.first().is_some_and(|o| o.starts_with("Allow"));
     let n = if tool { a.options.iter().position(|o| leave::label(o) == "Cancel").map(|i| i + 1) } else { leave::once_and_deny(agent, a).1 };
@@ -566,6 +567,9 @@ fn a_request_that_is_not_read_whole_has_one_no() {
         ("codex", ask(&["Keep", "Cancel"], "Which?"), None),
         ("opencode", ask(&["Allow once", "Always allow", "Reject"], "Allow $ ls"), Some(3)),
         ("grok", ask(&["Yes, proceed", "No, reject"], "grok asks to go on"), None),
+        // a no in words known here, but not that Escape says it
+        ("agy", ask(&["Yes, run command", "No, cancel"], "Requesting permission for:\nrm …\n\nRun this command?"), None),
+        ("agy", ask(&["Yes, allow access", "No, deny access"], "Allow access to this file?"), None),
         ("pi", ask(&["Yes", "No"], "Do you want to proceed?"), None),
     ] {
         assert_eq!(no(agent, &a), want, "{agent} {a:?}");
