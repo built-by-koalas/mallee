@@ -1921,7 +1921,7 @@ impl Session {
     /// A client needs delivery errors before it dismisses a question.
     pub fn reply(&mut self, a: &types::Asks, reply: &asks::Reply, request: Option<&str>) -> Result<(), String> {
         let target = self.target();
-        let _input = mux::input(&target.pane)?;
+        let input = mux::input(&target.pane)?;
         target.check_input()?;
         if self.phone_lease.is_some() && (request.is_none() || asks::pane_prompt(&target.pane, &self.agent, a).as_deref() != request) {
             return Err("The question changed. Review it again.".into());
@@ -1930,7 +1930,7 @@ impl Session {
         if self.phone_lease.is_some() && tmux::line_input(&target.pane)? {
             return Err("Finish this line-mode question in Terminal.".into());
         }
-        asks::reply_locked(&target.pane, &self.agent, a, reply, request, None)?;
+        asks::reply_locked(input, &target.pane, &self.agent, a, reply, request, None)?;
         let choice = match reply {
             asks::Reply::Choices(ns) if a.ticked.is_empty() => ns.first().copied(),
             _ => None,
@@ -2021,6 +2021,7 @@ impl Session {
         let _input = mux::input_known(&t.pane)?;
         t.check_input()?;
         asks::current(&t.pane, &t.agent, a)?;
+        asks::leaves(&t.pane, &t.agent, a)?;
         mux::keys(&t.pane, &vec![if i < a.tab { "Left" } else { "Right" }; i.abs_diff(a.tab)])
     }
 
