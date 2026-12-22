@@ -4,14 +4,18 @@ struct ConversationView: View {
     @Bindable var chat: Chat
     let show: (ThreadPage) -> Void
     @State private var atEnd = true
-    @State private var drawn = 20
+    @State private var from: Exchange.ID? // The first one drawn, while the end is not in view.
+    @State private var place = Place()
+    @State private var position = ScrollPosition()
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         GeometryReader { area in
             ScrollViewReader { proxy in
                 let exchanges = chat.transcript.exchanges
-                let shown = exchanges.suffix(drawn)
+                // At the end the last 20. Elsewhere a new one takes none away above: that would move what is read.
+                let first = exchanges.firstIndex { $0.id == from } ?? max(0, exchanges.count - 20)
+                let shown = exchanges[first...]
                 ScrollView {
                     // Not lazy: a lazy stack can place its rows forever when one changes while large text is scrolled.
                     // A thread can be long, so its earlier part is drawn only when asked for.
@@ -20,12 +24,12 @@ struct ConversationView: View {
                             Label("Open it on \(chat.session?.machine ?? "its machine")", systemImage: "laptopcomputer")
                                 .sized(16).foregroundStyle(Color.second).frame(maxWidth: .infinity).padding(.vertical, 40)
                         }
-                        if shown.count < exchanges.count, let top = shown.first?.id {
+                        if first > 0 {
                             Button("Show earlier messages") {
+                                let top = exchanges[first].id
+                                place.kept = (top, (place.tops[top] ?? 0) - place.offset)
+                                from = exchanges[max(0, first - 20)].id
                                 atEnd = false
-                                drawn += 20
-                                // Once they are laid out: what was read stays where it was.
-                                Task { proxy.scrollTo(top, anchor: .top) }
                             }
                             .sized(14).foregroundStyle(Color.second).buttonStyle(.plain)
                             .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
@@ -52,6 +56,11 @@ struct ConversationView: View {
                                     }
                                     else { Reply(text: reply.text) }
                                 }
+                            }
+                            // What was read stays where it was while the earlier ones come above it, their Markdown a moment later.
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("thread")).minY } action: { top in
+                                place.tops[exchange.id] = top
+                                if let kept = place.kept, kept.id == exchange.id { position.scrollTo(y: top - kept.y) }
                             }
                         }
                         if let pending = chat.pending {
@@ -84,7 +93,10 @@ struct ConversationView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .coordinateSpace(.named("thread"))
                 }
+                .scrollPosition($position)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { place.offset = $1 }
                 .overlay {
                     if chat.transcript.replaying && exchanges.isEmpty { ProgressView("Reading conversation…") }
                 }
@@ -101,14 +113,16 @@ struct ConversationView: View {
                     if atEnd { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 .onScrollPhaseChange { _, phase, context in
-                    if phase == .interacting { atEnd = false }
+                    if phase == .interacting { atEnd = false; place.kept = nil }
                     if phase == .idle && !atEnd {
                         atEnd = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
                     }
                 }
+                .onChange(of: atEnd) { from = atEnd ? nil : shown.first?.id }
                 .onChange(of: chat.sending) {
                     if chat.sending != nil {
                         atEnd = true
+                        place.kept = nil
                         proxy.scrollTo("bottom", anchor: .bottom)
                     }
                 }
@@ -116,6 +130,7 @@ struct ConversationView: View {
                     if !atEnd {
                         Button {
                             atEnd = true
+                            place.kept = nil
                             withAnimation(still ? nil : .default) { proxy.scrollTo("bottom", anchor: .bottom) }
                         } label: {
                             Image(systemName: "arrow.down").font(.subheadline)
@@ -139,6 +154,13 @@ struct ConversationView: View {
             .accessibilityLabel("You: \(text)")
     }
 
+}
+
+// Where the exchanges stand and the one that keeps its place. Not observed: it changes with every scrolled point.
+@MainActor private final class Place {
+    var offset: CGFloat = 0
+    var tops: [Exchange.ID: CGFloat] = [:]
+    var kept: (id: Exchange.ID, y: CGFloat)?
 }
 
 // Who works for this thread and what it changed, under the last reply.

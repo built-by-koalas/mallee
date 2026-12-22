@@ -136,6 +136,7 @@ extension Identity {
                 try? await Task.sleep(for: .milliseconds(500))
                 let words = String(repeating: "more ", count: n % 9)
                 emit(home.replacing("304 of 421 tests", with: "\(n) of 421 tests, and \(words)"))
+                if open == "core", n % 8 == 0 { emit(#"{"event":"turn","turn":\#(turn(60 + n, "asked", #""Go on with step \#(30 + n / 8).""#))}"#) }
                 if let open, let talk = talk(open) { emit(talk.state.replacing(#""doing":"""#, with: #""doing":"Step \#(n) \#(words)""#)) }
             }
         }
@@ -195,7 +196,7 @@ extension Identity {
     private func talk(_ id: String) -> Talk? {
         switch id {
         case "core" where kind == .lively:
-            Talk(turns: (1...30).flatMap { [turn($0 * 2 - 1, "asked", #""Part \#($0)""#), turn($0 * 2, "said", #""Part \#($0) is done. \#(String(repeating: "It took a while. ", count: $0 % 7))""#)] }, state: core)
+            Talk(turns: (1...30).flatMap { [turn($0 * 2 - 1, "asked", #""Go on with step \#($0).""#), turn($0 * 2, "said", #""Step \#($0) is done, and its tests pass. \#(String(repeating: "The types are in `factory.rs`. ", count: $0 % 7))""#)] }, state: core)
         case "core":
             Talk(turns: [
                 turn(1, "asked", #""Read the workflow file, check it, and show me every step before anything runs.""#),
