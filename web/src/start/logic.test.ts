@@ -4,11 +4,14 @@ import type { Agent, Folder } from "../wire.ts";
 import {
   agentMeta,
   canUseFolder,
+  folderUseLabel,
   footerLabel,
   formatReadyHeading,
+  INITIAL_FOLDER_STATE,
   installChoices,
   joinList,
   lastNameOf,
+  reduceFolder,
   resolveOs,
   summarizeStart,
   targetFolderId,
@@ -24,6 +27,9 @@ const agent = (name: string, more: Partial<Agent> = {}): Agent => ({
   efforts: ["high"],
   ...more,
 });
+
+const SHOP: Folder = { id: "f-shop", name: "shop", git: true, project: false };
+const PICS: Folder = { id: "f-pics", name: "Pictures", git: false, project: false, closed: "Not allowed" };
 
 test("joinList formats one, two, and more names in plain English", () => {
   assert.equal(joinList([]), "");
@@ -79,21 +85,72 @@ test("terminalSteps tailors instructions to macOS vs Linux", () => {
   assert.doesNotMatch(terminalSteps("linux").detail, /⌘/);
 });
 
-test("folder helpers use opaque IDs and respect closed/refusal states", () => {
-  const okEntry: Folder = { id: "f-shop", name: "shop", git: true, project: false };
-  const badEntry: Folder = { id: "f-pics", name: "Pictures", git: false, project: false, closed: "Not allowed" };
-
+test("folder helpers use opaque IDs and keep path readable only", () => {
   assert.equal(lastNameOf("/home/sam/Documents"), "Documents");
+  assert.equal(lastNameOf("Home / Documents"), "Documents");
   assert.equal(footerLabel("Home", undefined), "Home");
-  assert.equal(footerLabel("Home", okEntry), "Home / shop");
-  assert.equal(targetFolderId("f-home", undefined), "f-home");
-  assert.equal(targetFolderId("f-home", okEntry), "f-shop");
-  assert.equal(targetFolderName("Home / Documents", undefined), "Documents");
-  assert.equal(targetFolderName("Home / Documents", okEntry), "shop");
+  assert.equal(footerLabel("Home", SHOP), "Home / shop");
 
-  assert.equal(canUseFolder("f-home", okEntry, undefined, false), true);
-  assert.equal(canUseFolder("f-home", badEntry, undefined, false), false);
-  assert.equal(canUseFolder("f-home", okEntry, "refused", false), false);
-  assert.equal(canUseFolder("f-home", okEntry, undefined, true), false);
-  assert.equal(canUseFolder(undefined, undefined, undefined, false), false);
+  let s = reduceFolder(INITIAL_FOLDER_STATE, { type: "load_ok", folderId: "f-home", path: "Home", folders: [SHOP, PICS] });
+  assert.equal(targetFolderId(s), "f-home");
+  assert.equal(targetFolderName(s), "Home");
+  assert.equal(canUseFolder(s, true), true);
+
+  s = reduceFolder(s, { type: "pick", folder: SHOP });
+  assert.equal(targetFolderId(s), "f-shop");
+  assert.equal(targetFolderName(s), "shop");
+  assert.equal(canUseFolder(s, true), true);
+
+  s = reduceFolder(s, { type: "pick", folder: PICS });
+  assert.equal(canUseFolder(s, true), false);
+});
+
+test("A5: blink while adding never leaves dialog locked, and maybe is plain", () => {
+  let s = reduceFolder(INITIAL_FOLDER_STATE, { type: "load_ok", path: "Home", folders: [SHOP] });
+  s = reduceFolder(s, { type: "pick", folder: SHOP });
+  s = reduceFolder(s, { type: "add_start" });
+  assert.equal(s.adding, true);
+  assert.equal(canUseFolder(s, false), false);
+  assert.equal(folderUseLabel(s), "Adding…");
+
+  // Connection blinked mid-add and returned maybe.
+  s = reduceFolder(s, { type: "add_err", error: "lost", code: "maybe" });
+  assert.equal(s.adding, false);
+  assert.equal(s.addUncertain, true);
+  assert.match(s.addError ?? "", /may or may not have been added/);
+  assert.equal(folderUseLabel(s), "Check again");
+  assert.equal(canUseFolder(s, true), true);
+});
+
+test("B3: load_ok keeps current folder and selection until another folder loads", () => {
+  let s = reduceFolder(INITIAL_FOLDER_STATE, { type: "load_ok", folderId: "f-docs", path: "Home / Documents", up: "f-home", folders: [SHOP] });
+  s = reduceFolder(s, { type: "pick", folder: SHOP });
+  // Disconnecting does not wipe folder state or send us back to Home.
+  assert.equal(s.currentId, "f-docs");
+  assert.equal(s.selected?.id, "f-shop");
+  assert.equal(canUseFolder(s, false), false);
+  assert.equal(canUseFolder(s, true), true);
+});
+
+test("B4: failed folder list sets listError and disables Use", () => {
+  let s = reduceFolder(INITIAL_FOLDER_STATE, { type: "load_start" });
+  s = reduceFolder(s, { type: "load_err", error: "Can’t be read." });
+  assert.equal(s.listError, "Can’t be read.");
+  assert.equal(s.loading, false);
+  assert.equal(canUseFolder(s, true), false);
+});
+
+test("B5: after add fails once, Use stays enabled as Try again until another folder is picked", () => {
+  let s = reduceFolder(INITIAL_FOLDER_STATE, { type: "load_ok", path: "Home", folders: [SHOP, PICS] });
+  s = reduceFolder(s, { type: "pick", folder: SHOP });
+  s = reduceFolder(s, { type: "add_start" });
+  s = reduceFolder(s, { type: "add_err", error: "Permission denied." });
+  assert.equal(s.adding, false);
+  assert.equal(s.addError, "Permission denied.");
+  assert.equal(canUseFolder(s, true), true);
+  assert.equal(folderUseLabel(s), "Try again");
+
+  // Picking the same folder keeps the error; picking another clears it.
+  assert.equal(reduceFolder(s, { type: "pick", folder: SHOP }).addError, "Permission denied.");
+  assert.equal(reduceFolder(s, { type: "pick", folder: PICS }).addError, undefined);
 });

@@ -1,5 +1,5 @@
-// Pure helpers for the first-start page and folder chooser.
-import type { Agent, AgentName, Folder, FolderId } from "../wire.ts";
+// Pure helpers and folder-chooser state for the first-start page.
+import type { Agent, AgentName, Code, Folder, FolderId } from "../wire.ts";
 
 export interface AgentMeta {
   by: string;
@@ -105,21 +105,136 @@ export function footerLabel(path: string, selected: Folder | undefined): string 
   return path;
 }
 
-export function targetFolderId(currentId: FolderId | undefined, selected: Folder | undefined): FolderId | undefined {
-  return selected?.id ?? currentId;
+export function addErrorText(error: string, code?: Code): string {
+  if (code === "maybe") {
+    return "This folder may or may not have been added. Check your projects before you try again.";
+  }
+  if (code === "stream") {
+    return "Connection lost while adding this folder. Nothing was changed.";
+  }
+  return error;
 }
 
-export function targetFolderName(path: string, selected: Folder | undefined): string {
-  return selected?.name ?? lastNameOf(path);
+export interface FolderState {
+  /** Whether at least one folder listing has succeeded for this dialog session. */
+  loaded: boolean;
+  /** Which folder id is shown (`undefined` = home). */
+  currentId?: FolderId;
+  /** Which folder id we are trying to load right now, if retrying. */
+  requestedId?: FolderId;
+  path: string;
+  parentId?: FolderId;
+  folders: Folder[];
+  selected?: Folder;
+  loading: boolean;
+  /** Error from `ask("folders", …)`. Disables `Use` because the listing isn't trusted. */
+  listError?: string;
+  /** Error from `ask("add", …)`. Keeps `Try again` enabled unless the folder itself is closed. */
+  addError?: string;
+  addUncertain: boolean;
+  adding: boolean;
+  /** Increments on each successful load so focus can move cleanly. */
+  loads: number;
 }
 
-export function canUseFolder(
-  currentId: FolderId | undefined,
-  selected: Folder | undefined,
-  error: string | undefined,
-  blocked: boolean,
-): boolean {
-  if (blocked || error !== undefined) return false;
-  if (selected?.closed !== undefined) return false;
-  return targetFolderId(currentId, selected) !== undefined;
+export const INITIAL_FOLDER_STATE: FolderState = {
+  loaded: false,
+  path: "",
+  folders: [],
+  loading: false,
+  addUncertain: false,
+  adding: false,
+  loads: 0,
+};
+
+export type FolderEvent =
+  | { type: "load_start"; folderId?: FolderId }
+  | { type: "load_ok"; folderId?: FolderId; path: string; up?: FolderId; folders: Folder[] }
+  | { type: "load_err"; error: string }
+  | { type: "pick"; folder: Folder }
+  | { type: "add_start" }
+  | { type: "add_err"; error: string; code?: Code }
+  | { type: "add_reset" };
+
+export function reduceFolder(state: FolderState, event: FolderEvent): FolderState {
+  switch (event.type) {
+    case "load_start": {
+      const { listError: _, addError: __, selected: ___, requestedId: ____, ...rest } = state;
+      return {
+        ...rest,
+        ...(event.folderId !== undefined && { requestedId: event.folderId }),
+        loading: true,
+        addUncertain: false,
+      };
+    }
+    case "load_ok": {
+      const { listError: _, addError: __, selected: ___, currentId: ____, parentId: _____, ...rest } = state;
+      return {
+        ...rest,
+        loaded: true,
+        ...(event.folderId !== undefined && { currentId: event.folderId }),
+        ...(event.up !== undefined && { parentId: event.up }),
+        path: event.path,
+        folders: event.folders,
+        loading: false,
+        addUncertain: false,
+        loads: state.loads + 1,
+      };
+    }
+    case "load_err": {
+      const { selected: _, ...rest } = state;
+      return {
+        ...rest,
+        loading: false,
+        listError: event.error,
+      };
+    }
+    case "pick": {
+      const changed = event.folder.id !== state.selected?.id;
+      if (!changed) return state;
+      const { addError: _, ...rest } = state;
+      return {
+        ...rest,
+        selected: event.folder,
+        addUncertain: false,
+      };
+    }
+    case "add_start": {
+      const { addError: _, ...rest } = state;
+      return { ...rest, adding: true, addUncertain: false };
+    }
+    case "add_err":
+      return {
+        ...state,
+        adding: false,
+        addError: addErrorText(event.error, event.code),
+        addUncertain: event.code === "maybe",
+      };
+    case "add_reset":
+      return { ...state, adding: false };
+  }
+}
+
+export function targetFolderId(state: FolderState): FolderId | undefined {
+  return state.selected?.id ?? state.currentId;
+}
+
+export function targetFolderName(state: FolderState): string {
+  return state.selected?.name ?? lastNameOf(state.path);
+}
+
+export function canUseFolder(state: FolderState, up: boolean): boolean {
+  if (!up || state.loading || state.adding) return false;
+  if (state.listError !== undefined) return false;
+  if (state.selected?.closed !== undefined) return false;
+  return targetFolderId(state) !== undefined;
+}
+
+export function folderUseLabel(state: FolderState): string {
+  if (state.adding) return "Adding…";
+  if (state.addError !== undefined && state.selected?.closed === undefined) {
+    return state.addUncertain ? "Check again" : "Try again";
+  }
+  const name = targetFolderName(state);
+  return name ? `Use “${name}”` : "Use this folder";
 }

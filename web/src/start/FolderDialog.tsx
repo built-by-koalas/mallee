@@ -1,9 +1,16 @@
 import type { JSX } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useReducer, useRef } from "preact/hooks";
 import type { Link } from "../link.ts";
+import { Icon } from "../Marks.tsx";
 import type { Folder, FolderId } from "../wire.ts";
-import { ChevIcon, FolderIcon } from "./Icons.tsx";
-import { canUseFolder, footerLabel, targetFolderId, targetFolderName } from "./logic.ts";
+import {
+  canUseFolder,
+  folderUseLabel,
+  footerLabel,
+  INITIAL_FOLDER_STATE,
+  reduceFolder,
+  targetFolderId,
+} from "./logic.ts";
 
 export interface FolderDialogProps {
   open: boolean;
@@ -17,113 +24,98 @@ export interface FolderDialogProps {
 export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogProps): JSX.Element | undefined {
   const dlgRef = useRef<HTMLDialogElement>(null);
   const firstRowRef = useRef<HTMLButtonElement>(null);
-  const reqRef = useRef(0);
+  const backBtnRef = useRef<HTMLButtonElement>(null);
+  const listSeqRef = useRef(0);
+  const addSeqRef = useRef(0);
+  const openRef = useRef(open);
   const loadedRef = useRef(false);
 
-  const [currentId, setCurrentId] = useState<FolderId | undefined>(undefined);
-  const [path, setPath] = useState("");
-  const [parentId, setParentId] = useState<FolderId | undefined>(undefined);
-  const [folders, setFolders] = useState<Folder[]>([]);
-  const [selected, setSelected] = useState<Folder | undefined>(undefined);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | undefined>(undefined);
-  const [adding, setAdding] = useState(false);
-  const [loadedCount, setLoadedCount] = useState(0);
+  const [state, dispatch] = useReducer(reduceFolder, INITIAL_FOLDER_STATE);
+  openRef.current = open;
+  loadedRef.current = state.loaded;
 
   const loadFolder = async (folderId?: FolderId): Promise<void> => {
-    const seq = ++reqRef.current;
-    setLoading(true);
-    setError(undefined);
-    setSelected(undefined);
+    const seq = ++listSeqRef.current;
+    dispatch(folderId === undefined ? { type: "load_start" } : { type: "load_start", folderId });
     const told = await ask("folders", folderId === undefined ? {} : { folder: folderId });
-    if (seq !== reqRef.current) return;
-    setLoading(false);
+    if (seq !== listSeqRef.current || !openRef.current) return;
     if ("error" in told) {
-      setError(told.error);
+      dispatch({ type: "load_err", error: told.error });
       return;
     }
-    loadedRef.current = true;
-    setCurrentId(folderId);
-    setPath(told.result.path);
-    setParentId(told.result.up);
-    setFolders(told.result.folders);
-    setLoadedCount((n) => n + 1);
+    dispatch({
+      type: "load_ok",
+      ...(folderId !== undefined && { folderId }),
+      ...(told.result.up !== undefined && { up: told.result.up }),
+      path: told.result.path,
+      folders: told.result.folders,
+    });
   };
 
   useEffect(() => {
     const dlg = dlgRef.current;
     if (!open || !dlg) return;
     if (!dlg.open) dlg.showModal();
-    loadedRef.current = false;
-    setLoadedCount(0);
-    setCurrentId(undefined);
-    setPath("");
-    setParentId(undefined);
-    setFolders([]);
-    setSelected(undefined);
-    setError(undefined);
+    dispatch({ type: "add_reset" });
     return () => {
-      reqRef.current++;
+      listSeqRef.current++;
+      addSeqRef.current++;
+      dispatch({ type: "add_reset" });
       if (dlg.open) dlg.close();
     };
   }, [open]);
 
-  // Load home on open (and once connection returns if it opened offline) without losing current folder on reconnect.
+  // Load home when opened (or after coming back online if it never loaded once).
+  // A blink after loading keeps the current folder and selection (B3) and never cancels an in-flight add (A5).
   useEffect(() => {
-    if (!open) return;
-    if (up && !loadedRef.current && !loading) {
-      void loadFolder(undefined);
-    }
-  }, [open, up]);
+    if (!open || !up || loadedRef.current || state.loading || state.listError !== undefined) return;
+    void loadFolder(undefined);
+  }, [open, up, state.loading, state.listError]);
 
+  // Move focus to the first row after navigating into a subfolder, or Back if the folder is empty (C1).
   useEffect(() => {
-    if (open && loadedCount > 1 && !loading && !selected) {
-      firstRowRef.current?.focus();
-    }
-  }, [open, loadedCount, loading, selected]);
+    if (!open || state.loads <= 1 || state.loading || state.selected !== undefined) return;
+    (firstRowRef.current ?? backBtnRef.current ?? dlgRef.current)?.focus();
+  }, [open, state.loads, state.loading, state.selected]);
 
   if (!open) return undefined;
 
   const offlineError = !up ? "Not connected. Try again once mallee is back." : undefined;
-  const shownError = selected?.closed ?? offlineError ?? error;
-  const targetId = targetFolderId(currentId, selected);
-  const targetName = targetFolderName(path, selected);
-  const usable = canUseFolder(currentId, selected, error, !up || loading || adding);
+  const shownError = state.selected?.closed ?? offlineError ?? state.listError ?? state.addError;
+  const targetId = targetFolderId(state);
+  const usable = canUseFolder(state, up);
 
-  const handlePick = (entry: Folder): void => {
-    if (adding) return;
-    const changed = entry.id !== selected?.id;
-    setSelected(entry);
-    // Clear an error from a prior add attempt only when picking a different folder.
-    if (changed && entry.closed === undefined && error !== undefined) setError(undefined);
+  const handleClose = (): void => {
+    // Never lock the user inside the dialog (A5): closing cancels waiting on any in-flight add.
+    addSeqRef.current++;
+    dispatch({ type: "add_reset" });
+    onClose();
   };
 
   const handleInto = (entry: Folder): void => {
-    if (adding || !up) return;
+    if (state.adding || !up) return;
     if (entry.closed !== undefined) {
-      setSelected(entry);
+      dispatch({ type: "pick", folder: entry });
       return;
     }
     void loadFolder(entry.id);
   };
 
-  const handleUp = (): void => {
-    if (adding || !up || parentId === undefined) return;
-    void loadFolder(parentId);
-  };
-
   const handleUse = async (): Promise<void> => {
     if (!usable || targetId === undefined) return;
-    const seq = ++reqRef.current;
-    setAdding(true);
-    setError(undefined);
+    const seq = ++addSeqRef.current;
+    dispatch({ type: "add_start" });
     const told = await ask("add", { folder: targetId });
-    if (seq !== reqRef.current) return;
-    setAdding(false);
+    if (seq !== addSeqRef.current || !openRef.current) return;
     if ("error" in told) {
-      setError(told.error);
+      dispatch({
+        type: "add_err",
+        error: told.error,
+        ...(told.code !== undefined && { code: told.code }),
+      });
       return;
     }
+    dispatch({ type: "add_reset" });
     onAdded(told.result.project);
   };
 
@@ -134,28 +126,31 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       aria-labelledby="ws-dlg-title"
       onCancel={(e) => {
         e.preventDefault();
-        if (!adding) onClose();
+        handleClose();
       }}
     >
       <h2 id="ws-dlg-title">Choose a folder</h2>
 
       <div class="ws-path">
-        {parentId !== undefined && (
+        {state.parentId !== undefined && (
           <button
+            ref={backBtnRef}
             type="button"
             class="ws-up"
             aria-label="Go up one folder"
-            aria-disabled={!up || adding ? "true" : undefined}
-            onClick={handleUp}
+            aria-disabled={!up || state.adding ? "true" : undefined}
+            onClick={() => {
+              if (!state.adding && up && state.parentId !== undefined) void loadFolder(state.parentId);
+            }}
           >
-            <ChevIcon small flip />
+            <Icon of="back" />
             <span>Back</span>
           </button>
         )}
-        <span class="ws-cut">{path || "Home"}</span>
+        <span class="ws-cut">{state.path || "Home"}</span>
       </div>
 
-      {loading ? (
+      {state.loading ? (
         <ul aria-busy="true" aria-label="Folders">
           <li class="ws-sk-wrap" role="status" aria-label="Reading folders">
             <span class="ws-sk w1" aria-hidden="true" />
@@ -166,24 +161,39 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
         </ul>
       ) : (
         <ul aria-label="Folders">
-          {folders.length === 0 ? (
+          {state.listError !== undefined ? (
+            <li class="ws-empty-row ws-fail-row">
+              <span>This folder couldn’t be read.</span>
+              {up && (
+                <button
+                  type="button"
+                  class="ws-link"
+                  onClick={() => void loadFolder(state.requestedId ?? state.currentId)}
+                >
+                  Try again
+                </button>
+              )}
+            </li>
+          ) : state.folders.length === 0 ? (
             <li class="ws-empty-row">
-              {up ? "No folders in here. You can use this one." : "Not connected yet."}
+              {state.loaded ? "No folders in here. You can use this one." : "Not connected yet."}
             </li>
           ) : (
-            folders.map((entry, i) => {
-              const isSelected = selected?.id === entry.id;
+            state.folders.map((entry, i) => {
+              const isSelected = state.selected?.id === entry.id;
               return (
                 <li key={entry.id}>
                   <button
                     {...(i === 0 && { ref: firstRowRef })}
                     type="button"
-                    autoFocus={i === 0 && !selected}
+                    autoFocus={i === 0 && state.selected === undefined}
                     aria-pressed={isSelected}
-                    onClick={() => handlePick(entry)}
+                    onClick={() => {
+                      if (!state.adding) dispatch({ type: "pick", folder: entry });
+                    }}
                     onDblClick={() => handleInto(entry)}
                   >
-                    <FolderIcon />
+                    <Icon of="folder" />
                     <span class="ws-grow ws-cut">{entry.name}</span>
                     {entry.project && <span class="ws-tag">Added</span>}
                   </button>
@@ -195,7 +205,7 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
                       title="Look inside"
                       onClick={() => handleInto(entry)}
                     >
-                      <ChevIcon />
+                      <Icon of="right" />
                     </button>
                   )}
                 </li>
@@ -212,15 +222,8 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       )}
 
       <footer>
-        <span class="ws-grow ws-cut">{footerLabel(path, selected)}</span>
-        <button
-          type="button"
-          class="ws-b quiet"
-          aria-disabled={adding ? "true" : undefined}
-          onClick={() => {
-            if (!adding) onClose();
-          }}
-        >
+        <span class="ws-grow ws-cut">{footerLabel(state.path, state.selected)}</span>
+        <button type="button" class="ws-b quiet" onClick={handleClose}>
           Cancel
         </button>
         <button
@@ -231,7 +234,7 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
             if (usable) void handleUse();
           }}
         >
-          {adding ? "Adding…" : targetName ? `Use “${targetName}”` : "Use this folder"}
+          {folderUseLabel(state)}
         </button>
       </footer>
     </dialog>

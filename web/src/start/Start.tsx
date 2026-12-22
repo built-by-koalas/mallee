@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Link } from "../link.ts";
-import { Logo } from "../Marks.tsx";
+import { Icon, Logo } from "../Marks.tsx";
 import type { Route } from "../route.ts";
 import { Top } from "../Top.tsx";
 import type { Agent } from "../wire.ts";
 import { FolderDialog } from "./FolderDialog.tsx";
-import { FolderIcon, KoalaLarge } from "./Icons.tsx";
 import {
   agentMeta,
   formatReadyHeading,
@@ -72,7 +71,7 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
       <Top title="Welcome" />
       <div class="ws-doc" tabIndex={-1}>
         <div class="ws-col">
-          <KoalaLarge />
+          <span class="ws-koala" aria-hidden="true" />
           <h2>{heading}</h2>
           <p class="ws-lead">
             mallee lets coding agents work on your projects, on this computer. You don’t need an account with mallee.
@@ -184,7 +183,7 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
                       if (up) setDialogOpen(true);
                     }}
                   >
-                    <FolderIcon />
+                    <Icon of="folder" />
                     Choose a folder…
                   </button>
                 )}
