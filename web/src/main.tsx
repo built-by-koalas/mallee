@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
-import { Desk, NEW, type Start } from "./desk.ts";
+import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import type { FromServer, ThreadId } from "./wire.ts";
@@ -18,12 +18,30 @@ function keys(): string[] {
   return [given, localStorage.getItem(KEY) ?? undefined].filter((k) => k !== undefined);
 }
 
+/** What may have been sent, over a reload of this window. Storage can be blocked: then it is only not remembered. */
+const SENT: Memory = {
+  read() {
+    try {
+      return sessionStorage.getItem("mallee-sent") ?? undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  write(text) {
+    try {
+      sessionStorage.setItem("mallee-sent", text);
+    } catch {
+      // (as above)
+    }
+  },
+};
+
 class Page implements Does {
   private world: World = {};
   private status: Status = { at: "connecting" };
   private route: Route = route(location.pathname);
   private readonly link: Link;
-  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), () => this.draw());
+  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), () => this.draw(), SENT);
   private readonly root: Element;
   private drawing = false;
   private looked = "";
