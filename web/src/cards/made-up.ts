@@ -16,6 +16,8 @@ export interface MadeUp {
   plan?: string;
   /** Of the plan mallee gives. */
   version?: string;
+  /** The plan isn't there yet when it is asked for first. */
+  late?: true;
   /** What was said before it asks. */
   before?: Turn[];
 }
@@ -70,6 +72,7 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-noplan", title: "A plan that isn’t there", asks: asks("r12", "Would you like to proceed?", ["Yes", "No"], { plan: true, custom: false }) },
   { thread: "ask-answered", title: "It may have its answer", asks: which, told: { error: "It may have your answer already. Look in the thread.", code: "answered" } },
   { thread: "ask-odd-plan", title: "A plan that hides things", version: "v1", plan: ODD, asks: asks("r21", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v1", custom: false }) },
+  { thread: "ask-late-plan", title: "A plan that comes late", version: "v1", late: true, plan: "Add the rows first", asks: asks("r22", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v1", custom: false }) },
   { thread: "ask-older", title: "A plan of another version", version: "v1", plan: "## The older one", asks: asks("r13", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v2", custom: false }) },
   { thread: "ask-changes", title: "A question that changes", asks: which, then: { ms: 2500, asks: back } },
   { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },

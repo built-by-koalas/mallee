@@ -117,6 +117,7 @@ class Host {
   private kept = new Map<string, { draft: string; queue: Waiting[] }>();
   private said = new Map<string, Turn[]>();
   private stopped = false;
+  private planned = false;
   private readonly kind: Kind;
   private readonly hears: Hears;
 
@@ -300,7 +301,9 @@ class Host {
     }
     if (method === "plan") {
       const card = CARDS.find((c) => c.thread === thread);
-      if (!card?.plan || !card.version) return { error: "This thread has no plan." };
+      const early = card?.late && !this.planned;
+      this.planned = true;
+      if (!card?.plan || !card.version || early) return { error: "This thread has no plan." };
       return { result: { version: card.version, agent: "claude", started: false, title: "", markdown: card.plan, steps: [] } } as Told<M>;
     }
     if (method === "answer" && this.kind === "cards" && thread !== undefined) return (await this.answered(thread, params)) as Told<M>;

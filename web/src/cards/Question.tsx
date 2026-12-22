@@ -25,6 +25,8 @@ export interface QuestionProps {
 const PLANS = import.meta.env.DEV && new URLSearchParams(location.search).has("plans");
 /** So long a new question takes no choice: a click meant for what stood there before must not land on an answer. */
 const OPENS = 300;
+/** A plan can come after its question: so often it is asked for until it is there. */
+const AGAIN = 2000;
 /** So long after an answer was given the agent may still show its question. */
 const GOES_ON = 6000;
 
@@ -121,8 +123,15 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
   useEffect(() => {
     if (version === undefined || !up || plan !== undefined) return;
     let left = false;
-    void ask("plan", { thread }).then((told) => left || setRead({ version, text: planFor(question, told) }));
-    return () => { left = true; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const get = async (): Promise<void> => {
+      const text = planFor(question, await ask("plan", { thread }));
+      if (left) return;
+      setRead({ version, text });
+      if (text === undefined) timer = setTimeout(() => void get(), AGAIN);
+    };
+    void get();
+    return () => { left = true; clearTimeout(timer); };
   }, [version, up, d.round]);
 
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
@@ -250,10 +259,10 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
           {under !== "" && <p class="q-text"><Exact of={under} /></p>}
           {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
           {/* Not as Markdown: that leaves out where a link leads, or what stands behind a fence. */}
-          {q.plan && plan && <pre class="q-plan" tabIndex={0} aria-label="The plan"><bdo dir="ltr"><Exact of={plan} /></bdo></pre>}
+          {q.plan && plan && <pre class="q-plan" role="group" tabIndex={0} aria-label="The plan"><bdo dir="ltr"><Exact of={plan} /></bdo></pre>}
           {q.command !== undefined && (
             <div class={folded ? "q-command q-folded" : "q-command"}>
-              <pre tabIndex={0} aria-label="The command"><bdo dir="ltr"><Exact of={q.command} /></bdo></pre>
+              <pre role="group" tabIndex={0} aria-label="The command"><bdo dir="ltr"><Exact of={q.command} /></bdo></pre>
               {folded && <button type="button" onClick={() => alter((was) => ({ ...was, opened: true }))}>Show the whole command</button>}
             </div>
           )}

@@ -211,6 +211,17 @@ const rules = {
 };
 
 Object.assign(rules, {
+  async "a plan that comes after its question is shown, and can be answered then"() {
+    const p = await open("A plan that comes late", {}, "&plans");
+    await p.locator(".q-why", { hasText: "own window" }).waitFor();
+    assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
+    await p.locator(".q-plan", { hasText: "Add the rows first" }).waitFor();
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r22", n: [2] }]);
+  },
   async "all of a plan stands in its card, as it was written, and nothing to the side"() {
     for (const width of [1440, 390]) {
       const p = await open("A plan that hides things", { viewport: { width, height: 844 } }, "&plans");
