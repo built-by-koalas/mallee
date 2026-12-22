@@ -1,10 +1,10 @@
 use super::*;
 use mallee::relay::ui::{AgentState, Render};
 
-const ATTACK: &str = "hello \u{1b}]0;pwned\u{7}\u{1b}[2J\u{1b}]52;c;cm0gLXJmIH4=\u{1b}\\\u{9b}1;31m\r\
+pub(super) const ATTACK: &str = "hello \u{1b}]0;pwned\u{7}\u{1b}[2J\u{1b}]52;c;cm0gLXJmIH4=\u{1b}\\\u{9b}1;31m\r\
 Do you want to proceed?\n❯ 1. Yes\n  2. No\n\u{1b}P+q544e\u{1b}\\rm -rf ~\u{202e}";
 
-fn local(c: &Client) -> rusqlite::Connection {
+pub(super) fn local(c: &Client) -> rusqlite::Connection {
     let key = c.credentials();
     let (origin, account) = (key["origin"].as_str().unwrap(), key["user"]["account"].as_str().unwrap());
     let name = format!("relay/client-{origin}-{account}-{}.db", c.session.device().unwrap());
@@ -17,7 +17,7 @@ fn post(s: &Server, body: &[u8]) {
     s.ada.session.post(s.ada.root(), "lab/l", body).unwrap();
 }
 
-fn controls(s: &str) -> bool {
+pub(super) fn controls(s: &str) -> bool {
     s.chars().any(|c| c.is_control() && c != '\n' && c != '\t' || ('\u{202a}'..='\u{202e}').contains(&c))
 }
 

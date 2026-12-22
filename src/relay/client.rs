@@ -478,6 +478,27 @@ impl Session {
         }
     }
 
+    /// Sign in, then verify and store the membership and posts this copy is missing. Sends no draft.
+    pub(super) fn pull(
+        &self,
+        root: &Path,
+        log: &str,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+    ) -> Result<(Connection, membership::ThreadHistory, i64), SyncError> {
+        let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
+        let me = self.device_record()?;
+        let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
+        self.resume(input, out)?;
+        let mut history = membership::sync_history(self, root, log, input, out)?;
+        let mut db = self.client(root, log)?;
+        let after = head(&db, log).map_err(|e| e.to_string())?;
+        let after =
+            catch_up_verified(self, root, &mut db, log, org, thread, &me, wrap, &mut history, after, None, input, out)?;
+        Ok((db, history, after))
+    }
+
+    /// Catch up with the relay, then send this thread's drafts in order.
     pub fn sync(
         &self,
         root: &Path,
@@ -488,13 +509,8 @@ impl Session {
         let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
         let me = self.device_record()?;
         let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
-        self.resume(input, out)?;
-        self.warn_legacy(root);
-        let mut history = membership::sync_history(self, root, log, input, out)?;
-        let mut db = self.client(root, log)?;
         // Learn what committed before a lost receipt, then send the oldest remaining item.
-        let mut after = head(&db, log).map_err(|e| e.to_string())?;
-        after = catch_up_verified(self, root, &mut db, log, org, thread, &me, wrap, &mut history, after, None, input, out)?;
+        let (mut db, mut history, mut after) = self.pull(root, log, input, out)?;
         loop {
             // The prefix and the next draft must come from one SQLite snapshot.
             let next = db
@@ -627,6 +643,26 @@ impl Session {
         caught_up: &mut bool,
     ) -> Result<(), SyncError> {
         self.sync(root, log, input, out)?;
+        self.stream(root, log, input, out, |after| {
+            *caught_up = true;
+            if shown.is_none_or(|seq| after > seq) {
+                // Another local sync may have stored more than this stream has delivered.
+                *shown = Some(self.read_from(root, log, shown.unwrap_or(0), display)?);
+            }
+            Ok(())
+        })
+    }
+
+    /// Verify and store live events on a caught-up connection. `each` runs at the replay boundary, after
+    /// every later burst and on heartbeats, with the last stored sequence. Returns only with an error.
+    pub(super) fn stream(
+        &self,
+        root: &Path,
+        log: &str,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+        mut each: impl FnMut(i64) -> Result<(), String>,
+    ) -> Result<(), SyncError> {
         let Some((org, thread)) = log.split_once('/') else { return Err("invalid relay log ID".into()) };
         let me = self.device_record()?;
         let wrap = self.wrap.as_ref().ok_or("missing relay wrapping key. Unlock the OS keychain and retry")?;
@@ -640,11 +676,7 @@ impl Session {
                 CatchUp::Done(seq) | CatchUp::More(seq) => seq,
                 CatchUp::NeedEpoch(_) => return Err(NEW_EPOCH.into()),
             };
-            *caught_up = true;
-            if shown.is_none_or(|seq| after > seq) {
-                // Another local sync may have stored more than this stream has delivered.
-                *shown = Some(self.read_from(root, log, shown.unwrap_or(0), display)?);
-            }
+            each(after)?;
         }
     }
 
@@ -658,14 +690,23 @@ impl Session {
         display: &mut impl Write,
     ) -> Result<(), SyncError> {
         self.resume(input, out)?;
+        for item in self.here(log, Some(ttl), input, out)? {
+            send(display, &item)?;
+        }
+        Ok(())
+    }
+
+    /// The presence request on a signed-in connection. No `ttl` neither announces nor leaves. The answer is the relay's unsigned claim.
+    pub(super) fn here(
+        &self,
+        log: &str,
+        ttl: Option<u32>,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+    ) -> Result<Vec<super::Here>, SyncError> {
         send(out, &Request::Presence { log: log.into(), ttl })?;
         match receive(input)? {
-            Reply::Present { here } => {
-                for item in here {
-                    send(display, &item)?;
-                }
-                Ok(())
-            }
+            Reply::Present { here } => Ok(here),
             Reply::Unauthorized => Err(SyncError::Refused),
             Reply::Forbidden => Err(FORBIDDEN.into()),
             _ => Err("unexpected relay presence reply".into()),
@@ -675,24 +716,24 @@ impl Session {
 
 /// Reconnect delays double from one second to a minute. After 15 minutes without reaching the
 /// replay boundary, give up and report the relay unreachable.
-struct Backoff {
-    delay: Duration,
-    since: Option<Instant>,
+pub(super) struct Backoff {
+    pub delay: Duration,
+    pub since: Option<Instant>,
 }
 
 impl Backoff {
     const FIRST: Duration = Duration::from_secs(1);
     const MAX: Duration = Duration::from_secs(60);
-    const HORIZON: Duration = Duration::from_secs(15 * 60);
+    pub const HORIZON: Duration = Duration::from_secs(15 * 60);
 
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self { delay: Self::FIRST, since: None }
     }
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         *self = Self::new();
     }
     // ponytail: no jitter; add it if many clients reconnect to one relay at once.
-    fn next(&mut self, now: Instant) -> Option<Duration> {
+    pub fn next(&mut self, now: Instant) -> Option<Duration> {
         let since = *self.since.get_or_insert(now);
         if now.duration_since(since) >= Self::HORIZON {
             return None;
@@ -705,8 +746,17 @@ impl Backoff {
 
 /// Only a lost connection or a new epoch is worth another attempt. Everything else, including a refusal,
 /// rollback, tampered post or full quota, is an answer and must stop the client.
-fn retryable(error: &str) -> bool {
-    error == DROPPED || error == super::TORN || error == NEW_EPOCH
+pub(super) fn retryable(error: &str) -> bool {
+    disconnected(error) || error == NEW_EPOCH
+}
+
+/// The connection was lost, so the relay gave no answer.
+pub(super) fn disconnected(error: &str) -> bool {
+    error == DROPPED || error == super::TORN
+}
+
+pub(super) fn unreachable(error: &str) -> String {
+    format!("relay unreachable for 15 minutes ({error}). Your local copy and drafts are kept")
 }
 
 /// Follow a log across connection drops, network changes and relay restarts.
@@ -742,7 +792,7 @@ fn follow(
             backoff.reset();
         }
         let Some(delay) = backoff.next(Instant::now()) else {
-            return Err(format!("relay unreachable for 15 minutes ({error}). Your local copy and drafts are kept"));
+            return Err(unreachable(&error));
         };
         eprintln!("relay connection lost ({error}); retrying in {} s", delay.as_secs());
         std::thread::sleep(delay);
@@ -852,7 +902,7 @@ fn catch_up_verified(
     }
 }
 
-fn last_epoch(db: &Connection, origin: &str, org: &str, thread: &str, log: &str, after: i64) -> Result<u32, String> {
+pub(super) fn last_epoch(db: &Connection, origin: &str, org: &str, thread: &str, log: &str, after: i64) -> Result<u32, String> {
     if after <= 0 {
         return Ok(0);
     }
@@ -1117,7 +1167,10 @@ fn exchange(
                 Operation::Manage(command) => manage(&session, command, input, out, display),
                 Operation::Device => session.resume(input, out).and_then(|()| session.device().map_err(Into::into)),
                 Operation::Whoami => session.resume(input, out).map(|()| session.user.name.clone()),
-                Operation::Sync(log) => session.sync(root, log, input, out).map(|()| String::new()),
+                Operation::Sync(log) => {
+                    session.warn_legacy(root);
+                    session.sync(root, log, input, out).map(|()| String::new())
+                }
                 Operation::Watch(log) => {
                     session.watch(root, log, input, out, display, &mut None, &mut false).map(|()| String::new())
                 }
@@ -1139,7 +1192,7 @@ fn exchange(
     }
 }
 
-const PRESENCE_TTL: u32 = 60;
+pub(super) const PRESENCE_TTL: u32 = 60;
 
 pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     let (args, remote) = match args {

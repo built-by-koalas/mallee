@@ -154,10 +154,11 @@ enum Request {
         #[serde(default, deserialize_with = "read_checkpoint", skip_serializing_if = "Option::is_none")]
         checkpoint: Option<String>,
     },
-    /// Expiring presence, kept outside the ordered log. `ttl` 0 leaves.
+    /// Expiring presence, kept outside the ordered log. `ttl` 0 leaves. Without one it only asks who is here.
     Presence {
         log: String,
-        ttl: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl: Option<u32>,
     },
 }
 
@@ -709,21 +710,23 @@ fn watch(
     Ok(())
 }
 
-/// Announce or leave, then list unexpired devices that are still thread members, still eligible for the
+/// Announce, leave or neither, then list unexpired devices that are still thread members, still eligible for the
 /// thread and still signed in. EXISTS keeps a member with several grants to one row.
-fn presence(db: &mut Connection, binding: &auth::Binding, log: &str, ttl: u32) -> rusqlite::Result<Reply> {
+fn presence(db: &mut Connection, binding: &auth::Binding, log: &str, ttl: Option<u32>) -> rusqlite::Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(reply) = membership::denied(&tx, binding, log, None)? {
         return Ok(reply);
     }
     let (Some(digest), Some((org, thread))) = (binding, log.split_once('/')) else { return Ok(Reply::Invalid) };
     tx.execute("DELETE FROM presence WHERE expires <= unixepoch()", [])?;
-    tx.execute(
-        "DELETE FROM presence WHERE org=?1 AND thread=?2
-         AND (account, device) IN (SELECT account, device FROM sessions WHERE digest=?3)",
-        params![org, thread, digest.as_slice()],
-    )?;
-    if ttl > 0 {
+    if ttl.is_some() {
+        tx.execute(
+            "DELETE FROM presence WHERE org=?1 AND thread=?2
+             AND (account, device) IN (SELECT account, device FROM sessions WHERE digest=?3)",
+            params![org, thread, digest.as_slice()],
+        )?;
+    }
+    if let Some(ttl @ 1..) = ttl {
         tx.execute(
             "INSERT INTO presence(org, thread, account, device, expires)
              SELECT ?1, ?2, account, device, unixepoch() + ?3 FROM sessions WHERE digest=?4",
@@ -831,7 +834,7 @@ fn serve(db: &mut Connection, limits: &Limits, input: &mut impl BufRead, out: &m
                 let denied = || membership::denied(db, &binding, &log, None).map_err(|e| e.to_string());
                 return watch(db, &log, after, checkpoint, limits, deadline, denied, out);
             }
-            Some(Request::Presence { log, ttl }) if org::valid_log(&log) && ttl <= 300 => {
+            Some(Request::Presence { log, ttl }) if org::valid_log(&log) && ttl.is_none_or(|t| t <= 300) => {
                 presence(db, &binding, &log, ttl).map_err(|e| e.to_string())?
             }
             Some(
