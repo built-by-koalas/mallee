@@ -883,6 +883,8 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
     ready()?;
     if mux == Mux::Hc && asked.1 { return Err(HC_ASKS.into()); }
     if asked.1 { std::thread::sleep(undrawn(&asked.0)); ready()?; }
+    let panes = all_panes();
+    if let Some(p) = owner.or_else(|| panes.iter().find(|p| p.id == pane && p.agent == agent)) { crate::sub::at_prompt(p)?; }
     if mux == Mux::Hc { return mux.say(pane, agent, text); }
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
     mux.paste(pane, text)?;
@@ -1039,23 +1041,50 @@ mod tests {
         });
     }
 
+    /// hc's own commands, and no server, with a claude at its prompt in terminal t1: its folder, whose files `state` and
+    /// `machine` are its labels, `screen` what it shows and `sent` what it was sent. For a process that runs only this test.
+    fn hc_stands_in() -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+        let rule = "─".repeat(40);
+        std::fs::write(dir.join("screen"), format!("❯ make it\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏸ manual mode on\n")).unwrap();
+        for (label, says) in [("state", "done"), ("machine", ""), ("sent", "")] { std::fs::write(dir.join(label), says).unwrap(); }
+        std::fs::write(dir.join("hc"), "#!/bin/sh\ncd \"$MALLEE_NO\"\ncase $1 in\nget) printf '{\"address\":\"t1\",\"state\":\"live\",\"labels\":{\"mallee_agent\":\"claude\",\"mallee_state\":\"%s\",\"mallee_machine\":\"%s\"}}' \"$(cat state)\" \"$(cat machine)\" ;;\nls) echo '{\"terminals\":[{\"address\":\"t1\"}]}' ;;\nread) cat screen ;;\nsend) echo \"$3\" >> sent ;;\n*) exit 1 ;;\nesac\n").unwrap();
+        std::fs::set_permissions(dir.join("hc"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        // SAFETY: this process runs only this test
+        unsafe {
+            std::env::set_var("PATH", format!("{}:/usr/bin:/bin", dir.display()));
+            std::env::set_var("MALLEE_MUX", "hc");
+            std::env::remove_var("HC_TERMINAL_SOCKET");
+        }
+        dir
+    }
+
+    #[test]
+    fn outside_tmux_too_a_login_shell_on_another_machine_gets_no_words() {
+        apart("outside_tmux_too_a_login_shell_on_another_machine_gets_no_words", || {
+            let dir = hc_stands_in();
+            let sent = || std::fs::read_to_string(dir.join("sent")).unwrap();
+            std::fs::write(dir.join("machine"), "lab").unwrap();
+            let prompt = std::fs::read(dir.join("screen")).unwrap();
+            std::fs::write(dir.join("screen"), "Welcome to Ubuntu\nkoala@lab:~$ \n").unwrap();
+            // (not by `say`, which asks first whether the machine is there)
+            let owner = all_panes().remove(0);
+            for owner in [None, Some(&owner)] {
+                let said = say_elsewhere("t1", "claude", owner, "go on");
+                assert!(said.as_ref().is_err_and(|e| e.contains("not at its prompt on lab") && !crate::sub::maybe_sent(e)), "{said:?}");
+            }
+            assert_eq!(sent(), "");
+            std::fs::write(dir.join("screen"), prompt).unwrap();
+            assert_eq!((say_elsewhere("t1", "claude", None, "go on"), sent().as_str()), (Ok(()), "go on\n"));
+        });
+    }
+
     #[test]
     fn hc_sends_nothing_to_an_agent_that_may_still_ask() {
         apart("hc_sends_nothing_to_an_agent_that_may_still_ask", || {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
-            let rule = "─".repeat(40);
-            std::fs::write(dir.join("screen"), format!("❯ make it\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏸ manual mode on\n")).unwrap();
-            // hc's own commands, and no server
-            std::fs::write(dir.join("hc"), "#!/bin/sh\ncd \"$MALLEE_NO\"\ncase $1 in\nget) printf '{\"address\":\"t1\",\"state\":\"live\",\"labels\":{\"mallee_agent\":\"claude\",\"mallee_state\":\"%s\"}}' \"$(cat state)\" ;;\nls) echo '{\"terminals\":[{\"address\":\"t1\"}]}' ;;\nread) cat screen ;;\nsend) echo \"$3\" >> sent ;;\n*) exit 1 ;;\nesac\n").unwrap();
-            std::fs::set_permissions(dir.join("hc"), std::fs::Permissions::from_mode(0o700)).unwrap();
-            // SAFETY: this process runs only this test
-            unsafe {
-                std::env::set_var("PATH", format!("{}:/usr/bin:/bin", dir.display()));
-                std::env::set_var("MALLEE_MUX", "hc");
-                std::env::remove_var("HC_TERMINAL_SOCKET");
-            }
-            let sent = || std::fs::read_to_string(dir.join("sent")).unwrap_or_default();
+            let dir = hc_stands_in();
+            let sent = || std::fs::read_to_string(dir.join("sent")).unwrap();
             std::fs::write(dir.join("state"), "asks").unwrap();
             let said = say("t1", "claude", "go on");
             assert!(said.as_ref().is_err_and(|e| e.contains("Nothing was sent") && !crate::sub::maybe_sent(e)), "{said:?}");
