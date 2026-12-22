@@ -74,12 +74,12 @@ impl App {
                 && let Some(q) = Queued::read(file, drafts::kind(&path) == drafts::Kept::Sent, &kept.text) { self.queued.push(q); }
         }
         self.queued.sort_by_key(|q| q.since);
-        if let Some(i) = self.queued.iter().position(|q| q.telling == Telling::Look) { self.hold(i, "may have been told already"); }
+        if let Some(i) = self.queued.iter().position(|q| q.telling == Telling::Look) { self.hold_back(i, "may have been told already"); }
         self.sync_watch();
     }
 
     /// It does not go by itself any more.
-    fn hold(&mut self, i: usize, why: &str) {
+    fn hold_back(&mut self, i: usize, why: &str) {
         self.queued[i].telling = Telling::Look;
         self.session.note = format!("{} {why} · {}", self.queued[i].target, self.keys.hint("alt-up", "takes back what waits"));
         self.session.dirty = true;
@@ -149,13 +149,13 @@ impl App {
             let q = &self.queued[i];
             let another = if q.to.is_empty() { q.at != at } else { !now.is_empty() && q.to != now };
             if another {
-                self.hold(i, "is in another conversation now");
+                self.hold_back(i, "is in another conversation now");
                 continue;
             }
             // each target's first, which stays here until it is told
             if self.queued[..i].iter().any(|x| x.target == r.target) || Instant::now() < after || !matches!(r.state, "rest" | "done") { continue; }
             if now.is_empty() {
-                if r.agent == "opencode" { self.hold(i, "does not say which conversation it is in"); continue; }
+                if r.agent == "opencode" { self.hold_back(i, "does not say which conversation it is in"); continue; }
                 if !q.to.is_empty() { continue; }
             }
             // written down as sent before it is: after a kill it is never said again by itself
