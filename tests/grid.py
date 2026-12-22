@@ -62,9 +62,9 @@ class Shot:
             if not words: self.want(self.words(y - 1, 0, w).strip() != "", "two blank rows", y); continue
             # drawn, or with no kitty in front its sign and a blank
             logo = [x for x in range(w) if self.grid[y][x].startswith(LOGO)] or [at for x in range(3, 11) if row[x] in "✳◎▲π" and row[x + 2] in STATES for at in (x, x + 1)]
-            if words.startswith("PROJECTS"):
+            if words.startswith(("PROJECTS", "ONE WORKTREE")):
                 koala = False; seen.add("projects")
-                self.want(row.index("P") == 1 and row[w - 2] == "≡", "PROJECTS not at column 1, or no ≡ at the right", y)
+                self.want(self.first(y, 0, w) == 1 and row[w - 2] == "≡", "PROJECTS not at column 1, or no ≡ at the right", y)
                 self.want(not self.words(y - 1, 0, w).strip(), "no blank row over PROJECTS", y)
             elif logo:
                 at = logo[0]; seen.add("logo")
@@ -80,17 +80,17 @@ class Shot:
                 seen.add("project"); self.want(row[2] == " " and row[3] != " ", "a project's name not at 3", y)
             elif row[2] in "▾▸":    # a worktree's heading, its threads under it
                 seen.add("worktree"); self.want(row[1] == " " and row[3] == " " and row[4] != " ", "a worktree's name not at 4", y)
-            elif re.match(r"(Pinned|Today|Yesterday|Release 0\.3|Earlier|Hidden|New thread|No threads|\d+ in other|\d+ more worktree)", words.lstrip("›▌ ")):
+            elif re.match(r"(Pinned|Today|Yesterday|Release 0\.3|Earlier|Hidden|New thread|No threads|\d+ in other|\d+ more worktree|Open from|\d+ waiting)", words.lstrip("›▌ ")):
                 seen.add("quiet"); self.want(self.first(y, 1, w) == 4, "a quiet row not at column 4", y)
                 self.want("+" not in row, "a quiet row with a plus", y)
-            elif "⑂" in row:    # the one worktree shown, its branch and machine under its name
-                self.want((row[4], row[5]) == ("⑂", " ") and row[6] != " " and row[w - 2] == "×", "the worktree not at 4 and 6, or its × not at the right", y)
+            elif "⑂" in row:    # the worktree in focus, its branch under its name
+                self.want((row[1], row[2]) == ("⑂", " ") and row[3] != " " and row[w - 2] == "×", "the worktree not at 1 and 3, or its × not at the right", y)
                 only = y
-            elif only == y - 1: self.want(self.first(y, 1, w) == 6, "a worktree's branch not under its name", y)
+            elif only == y - 1: self.want(self.first(y, 1, w) == 3, "a worktree's branch not under its name", y)
             else:   # a selected thread's second row
                 self.want(self.first(y, 1, w) == 8, "a second row not under its title", y)
         agents = set() if self.scene in ("home", "koala", "jobs") else {"logo"}
-        self.want({"name", "projects", "project", "quiet"} | agents <= seen, f"only saw {seen}", 2)
+        self.want({"name", "projects", "quiet"} | ({"project"} if only is None else set()) | agents <= seen, f"only saw {seen}", 2)
         if self.scene == "sidebar":
             self.want(levels == {4, 7, 10}, f"threads and subs of subs at {levels}", 2)
             self.want("worktree" in seen, "no worktree's heading over the threads", 2)

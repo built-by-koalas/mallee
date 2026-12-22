@@ -2999,8 +2999,10 @@ fn resting(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     let usage = if app.layout.thread().context_meter && !app.koala_welcome() && let Some((used, of, cost)) = memory(app) { dial(used, of, cost) } else { vec![] };
     let jobs = app.jobs_status();
     let sidebar = left_open(app, frame.area().width);
-    // each step leaves out one thing more than the step before: first the search the sidebar shows as well
-    for (step, find) in [(0, true), (0, !sidebar)].into_iter().chain((1..=7).map(|step| (step, step < 6 && !sidebar))) {
+    let focus = app.in_focus().map(|only| vec![Span::styled(format!("⑂ {}", only.name), HOME_META)]).unwrap_or_default();
+    // each step leaves out one thing more than the step before: first the search the sidebar shows as well, then the
+    // name of the worktree in focus
+    for (step, find, named) in [(0, true, true), (0, !sidebar, true), (0, !sidebar, false)].into_iter().chain((1..=7).map(|step| (step, step < 6 && !sidebar, false))) {
         let mut left = vec![];
         if app.session.disconnected() && app.session.starting.is_none() && app.session.conv.is_some() {
             left.push((key("ctrl-z r", "reconnect"), Hit::Leader('r')));
@@ -3008,6 +3010,7 @@ fn resting(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
         if find { left.push((key(if app.input.text.is_empty() { "ctrl-k" } else { "prefix :" }, "find"), Hit::Palette)); }
         left.push((inbox.clone(), Hit::Control('l')));
         if !sidebar && step < 7 { left.push((key("ctrl-z e", "sidebar"), Hit::Leader('e'))); }
+        if step < 3 && !focus.is_empty() { left.push((key("ctrl-z f", "show all"), Hit::Leader('f'))); }
         if step < 5 { left.push((key("ctrl-z", "more"), Hit::ShowKeys)); }
         let jobs = match step { 0 | 1 => jobs.first(), 2 => jobs.get(1), 3..=6 => jobs.get(2), _ => None }.cloned().unwrap_or_default();
         let (agent, mode_w) = if step < 4 { controls(app, w) }
@@ -3015,7 +3018,8 @@ fn resting(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
         let usage = if step == 0 { usage.as_slice() } else { &[] };
         let gap = |n: u16| if n > 0 { n + 3 } else { 0 };
         let lw = left.iter().map(|(s, _)| width(s) + 3).sum::<u16>();
-        let rw = width(&agent) + gap(width(usage));
+        let focus = if named { focus.as_slice() } else { &[] };
+        let rw = width(&agent) + gap(width(usage)) + gap(width(focus));
         if step < 7 && lw + gap(width(&jobs)) + rw > w { continue; }
         let mut at = x;
         for (spans, action) in left {
@@ -3039,6 +3043,7 @@ fn resting(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
         hit(app, at + mode_w, y, n - mode_w, 1, Hit::Picker);
         at += n + 3;
         if !usage.is_empty() { put(frame, at, y, end - at, Line::from(usage.to_vec())); }
+        if !focus.is_empty() { put(frame, end - width(focus), y, width(focus), Line::from(focus.to_vec())); }
         return;
     }
 }
@@ -4374,6 +4379,8 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
     let mut room = app.tab_action_space(w, &labels);
     let branch = app.canvas_on() && !app.session.branch.is_empty();
     let show_subs = !side_open(app, frame.area().width);
+    // the sidebar says it where it is open
+    let focus = if left_open(app, frame.area().width) { None } else { app.in_focus() };
     let mut item = |text: String, style: Style, action: Hit| {
         if room < 6 { return; }
         let text = if matches!(action, Hit::Machines) && branch {
@@ -4393,6 +4400,9 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
     };
     if !matches!(app.overlay, Overlay::None | Overlay::Modes | Overlay::Split(_) | Overlay::Palette | Overlay::Ribbon) {
         item(app.keys.hint("esc", "back"), grey(), Hit::Back);
+    }
+    if let Some(only) = focus {
+        item(format!("⑂ {} ×", only.name), grey(), Hit::Leader('f'));
     }
     let subs = app.session.tabs.get(1..).unwrap_or_default();
     if !subs.is_empty() && show_subs {
@@ -6059,6 +6069,9 @@ fn conversation_start(app: &App, frame: &mut Frame, body: Rect) -> u16 {
     };
     if app.layout.hints && !left_open(app, app.cols) { action("prefix b", "sidebar", Hit::ToggleLeft); }
     if !app.session.heads.is_empty() { action("up", "Resume", Hit::Leader('l')); }
+    if body.height >= 8 && let Some(only) = app.in_focus().filter(|only| only.new) {
+        put(frame, x, y + 1, w, Line::from(vec![Span::styled("It starts in ", grey()), Span::styled(format!("⑂ {}", only.name), home_key()), Span::styled(format!("  {}", only.place), HOME_META)]));
+    }
     let agent_y = y + if body.height >= 8 { 2 } else { 1 };
     dock(app, frame, x, agent_y, w);
     agent_y + 2

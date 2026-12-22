@@ -6316,7 +6316,7 @@ impl App {
         }
         if self.left_at.is_some() && self.overlay == Overlay::None && !self.leader {
             if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return self.left_key(key); }
-            // Tab always goes back to the draft; Esc first shows a project's other worktrees again.
+            // Tab always goes back to the draft.
             if key.code == KeyCode::Tab && self.keys.sidebar.action(key.code) == Some(KeyCode::Esc) {
                 self.left_at = None;
                 return self.session.dirty = true;

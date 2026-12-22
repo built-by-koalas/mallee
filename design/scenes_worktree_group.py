@@ -1,4 +1,4 @@
-# Scenes for the sidebar grouped by worktree (piece 2).
+# Scenes for the sidebar grouped by worktree, and in focus.
 # Runs inside design/screens.py: Screen, Thread, HOME, SHOP, agent, git, mallee, pane_of, private, time are defined there.
 
 @scene
@@ -30,4 +30,25 @@ def sidebar_worktrees():
     s.keys("o")
     s.wait("By worktree")
     s.shot("sidebar-worktrees-options")
+    return s
+
+@scene
+def sidebar_focus():
+    """Focus: the menu on a worktree's head, then sydney alone with the thread in hand."""
+    hobart = HOME / "code/hobart"
+    if not hobart.exists():
+        git("worktree", "add", "-q", "-b", "gift-card-balance", str(hobart), "main")
+    (Thread(hobart, "w2-gift-card", "Gift card balance page")
+        .you("Build the balance page").says("Ready for review.").write())
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass")
+    s.keys("C-z", "e")
+    s.row("sydney")
+    s.to("sydney")
+    s.keys(".")
+    s.wait("New worktree from it")
+    s.shot("sidebar-focus-menu")
+    s.keys("f")
+    s.wait("New thread in sydney")
+    s.shot("sidebar-focus")
     return s

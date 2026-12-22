@@ -1,16 +1,42 @@
-//! One worktree of a project at a time: the picker (`w`), and what picking one leaves of the project's list.
-//! A filter of this window's, never kept; the Inbox, the marks on folded rows and notifications don't know it.
+//! Focus: one worktree at a time (`f`, or picked with `w`), its threads alone in the sidebar. It goes to that worktree;
+//! what is in hand stays whole wherever it is from. The mallee tabs of one session of mallee's own host share it, for
+//! they are one window; anywhere else it is this process's. The Inbox and notifications don't know it.
 
 use super::*;
 use mallee::places::{Machine, Worktree};
 use mallee::worktrees::{self, Agent, Entry, Key};
 
-/// The worktree a project's list is narrowed to, as its row says it.
+/// The worktree in focus, as its row says it.
 pub struct Only {
     pub key: Key,
     pub name: String,
-    /// Its branch and machine.
+    /// Its branch, and its machine where that is another.
     pub place: String,
+    /// The page in hand is a new thread's there.
+    pub new: bool,
+}
+
+/// The focus as mallee's host keeps it: in letters no tmux changes as it prints them. "-" shows all.
+fn written(focus: Option<&(String, Key)>) -> String {
+    focus.map_or("-".into(), |(project, k)| serde_json::json!([project, k.machine, k.path]).to_string().bytes().map(|b| format!("{b:02x}")).collect())
+}
+
+fn read(said: &str) -> Option<(String, Key)> {
+    let bytes: Option<Vec<u8>> = said.as_bytes().chunks(2).map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()).collect();
+    let (project, machine, path) = serde_json::from_slice(&bytes?).ok()?;
+    Some((project, Key { machine, path }))
+}
+
+/// tmux on mallee's own host, about this session: never the person's server. None without one.
+fn on_host(args: &[&str]) -> Option<String> {
+    let (socket, pane) = (crate::own_host()?, std::env::var("TMUX_PANE").ok()?);
+    let out = Command::new("tmux").args(["-S", &socket, args[0], "-t", &pane]).args(&args[1..]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// What this session is focused on, as `written`; "" where none of its tabs has said.
+pub(super) fn host_focus() -> Option<String> {
+    on_host(&["display-message", "-p", "#{@mallee_focus}"])
 }
 
 /// Its own among all rows' agents, whatever the machine.
@@ -22,7 +48,7 @@ pub(super) fn id(item: &Item) -> String {
     }
 }
 
-/// A worktree's name without the project's in front, which is said over it: mallee.arusha is arusha.
+/// A worktree's name without the project's in front, which is said over it: shop.pear is pear.
 fn short<'a>(name: &'a str, project: &str) -> &'a str {
     let repo = project.rsplit('/').next().unwrap_or(project);
     name.strip_prefix(repo).and_then(|n| n.strip_prefix('.')).unwrap_or(name)
@@ -58,23 +84,48 @@ impl Thread {
     }
 }
 
-impl Project {
-    /// Narrowed to its worktree, if one is picked: that one's row, its threads, New thread there, and how many
-    /// agents the other worktrees have.
-    pub(super) fn narrow(&mut self) {
-        let Some(only) = self.only.take() else { return };
-        let agents = agents(&self.threads);
-        let shown = worktrees::shown(&only.key, &agents);
-        let ids = shown.agents.iter().map(|(a, _)| a.id.as_str()).collect();
-        self.threads = std::mem::take(&mut self.threads).into_iter().flat_map(|t| t.narrowed(&ids, None)).collect();
-        let row = |item, label: String| Row { depth: 1, ..Row::new(item, label) };
-        self.tail = vec![row(Item::NewIn(self.path.clone()), format!("New thread in {}", only.name))];
-        if shown.left_out > 0 {
-            self.tail.extend([row(Item::Label, String::new()), row(Item::Elsewhere(self.path.clone()), format!("{} in other worktrees", shown.left_out))]);
-        }
-        self.head = vec![Row { subtitle: Some(only.place), ..row(Item::Only(self.path.clone()), only.name) }];
-        if self.threads.is_empty() { self.head.push(row(Item::Label, "No threads here yet".into())); }
-        self.extra.clear();
+/// The thread in hand, wherever it hangs.
+fn in_hand(threads: &[Thread]) -> Option<&Thread> {
+    threads.iter().find_map(|t| if t.row.selected { Some(t) } else { in_hand(&t.children) })
+}
+
+/// The list in focus, of `projects[i]`'s worktree: its row, its threads, New thread there, the thread in hand where that
+/// is from elsewhere, and how many wait out of sight.
+pub(super) fn focused(mut projects: Vec<Project>, i: usize, only: Only, now: i64, folds: &Folds) -> Vec<Row> {
+    let row = |item, label: String| Row { depth: 1, ..Row::new(item, label) };
+    let gap = || row(Item::Label, String::new());
+    let all: Vec<_> = projects.iter().map(|p| agents(&p.threads)).collect();
+    let ids: HashSet<&str> = worktrees::shown(&only.key, &all[i]).agents.into_iter().map(|(a, _)| a.id.as_str()).collect();
+    let hand = projects.iter().find_map(|p| in_hand(&p.threads).map(|t| (p, t, id(&t.row.item))));
+    let each: Vec<_> = all.iter().map(Vec::as_slice).collect();
+    let waiting = worktrees::waiting_elsewhere(&only.key, hand.as_ref().map(|(.., id)| id.as_str()), &each).len();
+    let away = hand.filter(|(.., id)| !ids.contains(id.as_str())).map(|(p, t, _)| Row {
+        depth: 1, sub: false, open: None, count: None, aside: None, away: true,
+        subtitle: if t.at.path.is_empty() { t.row.subtitle.clone() } else { Some(tree_name(&p.places, &t.at, &p.path)) }, ..t.row.clone()
+    });
+
+    let mut p = projects.swap_remove(i);
+    let path = p.path.clone();
+    let mut rows = vec![Row::new(Item::Projects, "One worktree"),
+        Row { subtitle: Some(only.place).filter(|place| !place.is_empty()), ..Row::new(Item::Only(path.clone()), only.name.as_str()) }, gap()];
+    let (before, known) = (rows.len(), !p.places.is_empty());
+    p.threads = std::mem::take(&mut p.threads).into_iter().flat_map(|t| t.narrowed(&ids, None)).collect();
+    p.extra.clear();
+    p.emit_worktrees(&mut rows, true, now, folds, true);
+    if rows.len() == before && known { rows.push(row(Item::Label, "No threads here yet".into())); }
+    rows.push(Row { selected: only.new, ..row(Item::NewIn(path.clone()), format!("New thread in {}", only.name)) });
+    if let Some(away) = away { rows.extend([gap(), row(Item::Label, "Open from another worktree".into()), away]); }
+    if waiting > 0 { rows.extend([gap(), Row { glyph: Some(sub::State::Waiting), ..row(Item::Elsewhere(path), format!("{waiting} waiting elsewhere")) }]); }
+    rows
+}
+
+/// What a worktree is called, as over its threads in the whole list; its folder's name while it isn't known.
+fn tree_name(places: &[Machine], key: &Key, project: &str) -> String {
+    match App::tree(places, key) {
+        Some(Worktree { label: Some(label), .. }) => label,
+        Some(w) if w.main => "main checkout".into(),
+        Some(w) if !w.name.is_empty() => short(&w.name, project).to_owned(),
+        _ => short(key.path.rsplit('/').next().unwrap_or_default(), project).to_owned(),
     }
 }
 
@@ -122,7 +173,7 @@ impl App {
             _ => {}
         }
         let at = rows.iter().position(|r| Some(&r.item) == item && r.depth > 0);
-        at.and_then(|at| rows[..at].iter().rev().find_map(|r| match &r.item { Item::Project(path) => Some(path.clone()), _ => None }))
+        at.and_then(|at| rows[..at].iter().rev().find_map(|r| match &r.item { Item::Project(path) | Item::Only(path) => Some(path.clone()), _ => None }))
             .unwrap_or_else(|| self.sidebar_root())
     }
 
@@ -149,15 +200,37 @@ impl App {
             .worktrees.iter().find(|w| path(&w.path) == path(&key.path)).cloned()
     }
 
-    /// What `project` is narrowed to, named as its worktree is now.
+    /// The project and worktree in focus. One that isn't there any more isn't: everything shows, and it does again
+    /// should it only not have been read yet.
+    pub(crate) fn focus(&self) -> Option<&(String, Key)> {
+        self.sidebar.focus.as_ref().filter(|_| !self.sidebar.focus_gone)
+    }
+
+    /// The worktree in focus, where that is one of `project`'s.
+    pub(super) fn focus_in(&self, project: &str) -> Option<&Key> {
+        self.focus().filter(|(p, _)| p == project).map(|(_, key)| key)
+    }
+
+    /// The worktree of `project` in focus, named as it is now.
     pub(super) fn only(&self, projects: &[Project], project: &str) -> Option<Only> {
-        let key = self.sidebar.only.get(project)?.clone();
-        let tree = Self::tree(&self.places_of(projects, project), &key).unwrap_or_default();
-        let name = tree.label.or((!tree.name.is_empty()).then_some(tree.name)).unwrap_or_else(|| key.path.rsplit('/').next().unwrap_or_default().into());
-        let name = short(&name, project).to_owned();
-        let host = places::host_label(&key.machine);
-        let place = if tree.branch.is_empty() { host } else { format!("{} · {host}", tree.branch) };
-        Some(Only { key, name, place })
+        let key = self.focus_in(project)?.clone();
+        let places = self.places_of(projects, project);
+        let branch = Self::tree(&places, &key).unwrap_or_default().branch;
+        let host = (!key.machine.is_empty()).then(|| places::host_label(&key.machine));
+        let place = [Some(strip_user_prefix(&branch, current_user()).to_owned()).filter(|b| !b.is_empty()), host];
+        Some(Only { name: tree_name(&places, &key, project), place: place.into_iter().flatten().collect::<Vec<_>>().join(" · "), new: self.new_page_in(&key), key })
+    }
+
+    /// The same, for what is drawn beside the sidebar.
+    pub(crate) fn in_focus(&self) -> Option<Only> {
+        let (project, _) = self.focus()?;
+        self.only(&self.left_tree().1, project)
+    }
+
+    /// The page in hand is a new thread's in this worktree.
+    fn new_page_in(&self, key: &Key) -> bool {
+        let here = Key::new("", &self.checkout().to_string_lossy());
+        self.session.home() && self.session.target().conversation.is_empty() && key == self.sidebar.at.get(&here).unwrap_or(&here)
     }
 
     /// Which worktree each agent runs in, worked out once a reading: it looks folders up on disk.
@@ -166,12 +239,16 @@ impl App {
         let (_, projects) = self.left_tree();
         let mut found = HashMap::new();
         for p in &projects {
-            if !self.sidebar.marks.options.grouped_by_worktree() && !self.sidebar.only.contains_key(&p.path) && self.sidebar.pick.as_ref().is_none_or(|pick| pick.project != p.path) { continue; }
+            if !self.sidebar.marks.options.grouped_by_worktree() && self.focus_in(&p.path).is_none() && self.sidebar.pick.as_ref().is_none_or(|pick| pick.project != p.path) { continue; }
             let places = self.places_of(&projects, &p.path);
             for at in agents(&p.threads).into_iter().filter_map(|a| a.at) {
                 found.entry(at).or_insert_with_key(|at| Key::of(&at.machine, &at.path, &places));
             }
         }
+        // the folder in hand too, which can be reached through a link
+        let here = Key::new("", &self.checkout().to_string_lossy());
+        let key = Key::of("", &here.path, &self.places_of(&projects, &self.sidebar_root()));
+        found.insert(here, key);
         self.sidebar.at = found;
     }
 
@@ -181,9 +258,73 @@ impl App {
         // Opened before the first reading, it took this checkout for the project.
         let here = self.checkout().to_string_lossy().into_owned();
         if let Some(pick) = self.sidebar.pick.as_mut().filter(|pick| pick.project == here) { pick.project = root.clone(); }
-        let gone = |key: &Key| key.machine.is_empty() && self.world.as_ref().is_some_and(|w| w.here(&key.path).is_none());
-        if self.sidebar.only.get(&root).is_some_and(gone) { self.sidebar.only.remove(&root); }
-        if self.sidebar.marks.options.grouped_by_worktree() || !self.sidebar.only.is_empty() || self.sidebar.pick.is_some() { self.locate(); }
+        // The first tab of a session begins where the last window was. Another may have said meanwhile: then that holds.
+        if self.sidebar.focus_said.is_none() && self.sidebar.polled.is_some() && self.world.as_ref().is_some_and(|w| !w.worktrees.is_empty()) {
+            self.sidebar.focus = worktrees::last_focus(worktrees::App::Terminal, &root).map(|key| (root, key));
+            self.tell_focus("-qo", vec![]);
+        }
+        self.sidebar.focus_gone = self.sidebar.focus.as_ref().is_some_and(|(project, key)| {
+            worktrees::stands(key, &self.places_of(&self.left_tree().1, project)) == Some(false)
+        });
+        if self.sidebar.marks.options.grouped_by_worktree() || self.focus().is_some() || self.sidebar.pick.is_some() { self.locate(); }
+    }
+
+    /// What this session is focused on, as another of its tabs may have set it since.
+    pub(super) fn take_focus(&mut self, said: Option<String>) {
+        let Some(said) = said.filter(|s| !s.is_empty() && self.sidebar.focus_said.as_ref() != Some(s)) else { return };
+        self.sidebar.focus = read(&said);
+        self.sidebar.focus_said = Some(said);
+        self.places_read();
+        // the cursor's row can be gone with it: another's would take its key
+        if self.left_at.as_ref().is_some_and(|at| !self.left_rows().iter().any(|r| r.item == *at)) {
+            self.left_at = Some(self.focus().map_or(Item::Projects, |(project, _)| Item::Only(project.clone())));
+        }
+        self.session.dirty = true;
+    }
+
+    /// The sidebar on one worktree, or on all of them again: here, in this session's other tabs, and for a window opened
+    /// later to begin with.
+    pub(super) fn set_focus(&mut self, focus: Option<(String, Key)>) {
+        self.sidebar.focus_set = Some(Instant::now());
+        let before = std::mem::replace(&mut self.sidebar.focus, focus.clone());
+        let left = before.filter(|(p, _)| focus.as_ref().is_none_or(|(now, _)| now != p));
+        let kept = left.iter().map(|(p, _)| (p.clone(), None)).chain(focus.iter().map(|(p, key)| (p.clone(), Some(key.clone())))).collect();
+        self.tell_focus("-q", kept);
+        let head = match (&focus, left) {
+            (Some((project, _)), _) => Some(Item::Only(project.clone())),
+            (None, Some((project, key))) => {
+                self.sidebar.folds.set(Item::Project(project.clone()), true);
+                Some(if self.sidebar.marks.options.grouped_by_worktree() { Item::Worktree { project, key: Some(key) } } else { Item::Project(project) })
+            }
+            _ => None,
+        };
+        if self.left_at.is_some() && head.is_some() { self.left_at = head; }
+        self.places_read();
+        self.session.dirty = true;
+    }
+
+    /// Tells the focus to this session's other tabs and keeps it, after whatever was told before. `how`: tmux's own
+    /// flags, "-qo" where one said already holds.
+    fn tell_focus(&mut self, how: &'static str, kept: Vec<(String, Option<Key>)>) {
+        let (said, before) = (written(self.sidebar.focus.as_ref()), self.sidebar.telling.take());
+        self.sidebar.focus_said = Some(said.clone());
+        self.sidebar.telling = Some(std::thread::spawn(move || {
+            if let Some(before) = before { let _ = before.join(); }
+            let refused = crate::own_host().is_some() && on_host(&["set-option", how, "@mallee_focus", &said]).is_none();
+            for (project, key) in kept {
+                if let Err(e) = worktrees::keep_focus(worktrees::App::Terminal, &project, key.as_ref()) { mallee::session::log(format!("keep the focus: {e}")); }
+            }
+            refused.then(|| host_focus().unwrap_or_default())
+        }));
+    }
+
+    /// Waits until it is told. Where the host didn't take it, this tab keeps its own: what the host has is no news.
+    pub(super) fn told(&mut self) {
+        if let Some(telling) = self.sidebar.telling.take() && let Ok(Some(there)) = telling.join() {
+            self.sidebar.focus_said = Some(there);
+            self.session.note = "Your other tabs were not told of this focus".into();
+            self.session.dirty = true;
+        }
     }
 
     /// Another project's worktrees, read beside the keys.
@@ -210,46 +351,93 @@ impl App {
         }
     }
 
-    /// The project's list narrowed to a worktree, or whole again.
-    pub(super) fn show_only(&mut self, project: String, key: Option<Key>) {
-        self.sidebar.folds.set(Item::Project(project.clone()), true);
-        if self.left_at.is_some() {
-            self.left_at = Some(if key.is_some() { Item::Only(project.clone()) } else { Item::Project(project.clone()) });
-        }
-        match key {
-            Some(key) => { self.sidebar.only.insert(project, key); }
-            None => { self.sidebar.only.remove(&project); }
-        }
-        self.locate();
-        self.session.dirty = true;
-    }
-
-    /// × on its row.
+    /// × on the row of the worktree in focus; "focus" on another's, or on the thread in hand from elsewhere.
     pub(crate) fn show_all(&mut self, i: usize) {
-        if let Some(Item::Only(project)) = self.sidebar_row(i) { self.show_only(project, None); }
+        match self.sidebar_row(i) {
+            Some(Item::Only(_)) => self.set_focus(None),
+            row => self.focus_row(row),
+        }
     }
 
-    /// `f`: the worktree of the row in hand alone, or all of them again.
+    /// `f`: the worktree of the row in hand, else of the thread in hand, or all of them again.
     pub(crate) fn focus_tree(&mut self) {
-        if self.left_at.is_none() { self.focus_left(); }
-        let project = self.project_in_hand();
-        if self.sidebar.only.contains_key(&project) { return self.show_only(project, None); }
-        let (_, mut projects) = self.left_tree();
+        self.focus_row(self.left_at.clone());
+    }
+
+    pub(super) fn focus_row(&mut self, row: Option<Item>) {
+        let (_, projects) = self.left_tree();
+        let all: Vec<_> = projects.iter().map(|p| (&p.path, agents(&p.threads))).collect();
+        let row_id = row.as_ref().map(id).filter(|id| !id.is_empty());
+        let thread = |id: &str| all.iter().find_map(|(p, agents)| agents.iter().find(|a| a.id == id)?.at.clone().map(|at| ((*p).clone(), at)));
+        if let Some((project, key)) = self.focus() {
+            let shown = |id: &str| all.iter().filter(|(p, _)| *p == project).any(|(_, agents)| worktrees::shown(key, agents).agents.iter().any(|(a, _)| a.id == id));
+            // Only from the thread that is open from elsewhere does it go on to another.
+            let away = row_id.filter(|id| !shown(id)).and_then(|id| thread(&id));
+            return match away {
+                Some((project, key)) => self.focus_on(project, key),
+                None => self.set_focus(None),
+            };
+        }
+        let hand = || projects.iter().find_map(|p| in_hand(&p.threads)).and_then(|t| thread(&id(&t.row.item)));
+        let (project, at) = match &row {
+            Some(Item::Worktree { project, key: Some(key) }) => (project.clone(), key.clone()),
+            Some(Item::Worktree { key: None, .. }) => return self.session.note = "These worktrees are deleted".into(),
+            Some(item) if row_id.is_none() => (self.project_at(&self.left_rows(), Some(item)),
+                Key::new("", &self.sidebar_checkout().unwrap_or_else(|| self.checkout().to_string_lossy().into_owned()))),
+            _ => row_id.and_then(|id| thread(&id)).or_else(hand)
+                .unwrap_or_else(|| (self.sidebar_root(), Key::new("", &self.checkout().to_string_lossy()))),
+        };
         let places = self.places_of(&projects, &project);
-        let row = self.left_at.as_ref().map(id).filter(|id| !id.is_empty());
-        let thread = row.and_then(|row| projects.iter_mut().flat_map(|p| agents(&p.threads)).find(|a| a.id == row)).and_then(|a| a.at);
-        let at = thread.unwrap_or_else(|| Key {
-            path: self.sidebar_checkout().unwrap_or_else(|| self.checkout().to_string_lossy().into_owned()), ..Default::default()
-        });
         let key = Key::of(&at.machine, &at.path, &places);
-        if Self::tree(&places, &key).is_some() { self.show_only(project, Some(key)); } else { self.open_picker(Some(project)); }
+        if Self::tree(&places, &key).is_some() { self.focus_on(project, key); } else { self.open_picker(Some(project)); }
+    }
+
+    /// Focuses on a worktree and goes there: to the thread `goes_to` names, else to its new thread's page. What is in hand
+    /// stays where it is there already, a new thread's page with words begun too; its words are kept as at any other
+    /// move. From the sidebar the cursor stays there, and a thread that waits isn't opened in another window: its row says
+    /// so, for the person to open. Where the move is refused (a queue waits here), its reason is said and only the sidebar changes.
+    pub(super) fn focus_on(&mut self, project: String, key: Key) {
+        self.set_focus(Some((project.clone(), key.clone())));
+        let new = self.new_page_in(&key);
+        if new && (!self.input.text.trim().is_empty() || !self.input.images.is_empty()) { return; }
+        let (_, projects) = self.left_tree();
+        let threads = projects.iter().find(|p| p.path == project).map_or(&[][..], |p| &p.threads[..]);
+        let hand = in_hand(threads).map(|t| id(&t.row.item));
+        let agents = agents(threads);
+        let to = worktrees::goes_to(&key, hand.as_deref(), &agents);
+        if to.is_some_and(|a| Some(&a.id) == hand.as_ref()) { return; }
+        // the window it goes to begins with this focus: told before it is opened
+        self.told();
+        match to {
+            // (never a sub, so among the first)
+            Some(a) => if let Some(t) = threads.iter().find(|t| id(&t.row.item) == a.id) {
+                // the sidebar keeps the keys: its next Enter would answer what mallee, not the person, opened
+                let side = self.left_at.clone();
+                let here = match &t.row.item {
+                    Item::Thread { id, path } => self.session.heads.iter().any(|h| h.id == *id && (h.pane.is_empty() || !mux::held_elsewhere(&h.pane))) && std::path::Path::new(path) == self.session.root,
+                    Item::Agent(pane) => self.session.tabs.iter().any(|t| t.pane == *pane),
+                    _ => false,
+                };
+                // another window would have them
+                if side.is_some() && !here && t.urgency() == Some(sub::State::Waiting) {
+                    return self.session.note = format!("{} waits for you", t.row.label);
+                }
+                self.left_do(t.row.clone());
+                if here { self.left_at = side; }
+            }
+            None if new => {}
+            None => {
+                self.left_at = None;
+                self.new_thread_in(&project);
+            }
+        }
     }
 
     /// `w`: which one worktree of a project to show, the project in hand if none is said.
     pub(crate) fn open_picker(&mut self, project: Option<String>) {
         if self.left_at.is_none() { self.focus_left(); }
         let project = project.unwrap_or_else(|| self.project_in_hand());
-        let on = self.sidebar.only.get(&project).map_or(On::All, |key| On::Tree(key.clone()));
+        let on = self.focus_in(&project).map_or(On::All, |key| On::Tree(key.clone()));
         self.read_trees(&project);
         let _ = self.refresh_machines.try_send(());
         self.sidebar.menu = None;
@@ -359,8 +547,8 @@ impl App {
 
     fn pick_do(&mut self, pick: Pick, on: On) {
         match on {
-            On::All => self.show_only(pick.project, None),
-            On::Tree(key) => self.show_only(pick.project, Some(key)),
+            On::All => self.set_focus(None),
+            On::Tree(key) => self.focus_on(pick.project, key),
             On::More => self.sidebar.pick = Some(Pick { all: true, on: On::All, ..pick }),
             On::New => {
                 self.left_at = Some(Item::Project(pick.project));
@@ -395,9 +583,9 @@ impl App {
         self.read_trees(project);
     }
 
-    /// New thread in the worktree a project is narrowed to, on its machine.
+    /// New thread in the worktree in focus; one on another machine is only opened there.
     pub(super) fn new_thread_in(&mut self, project: &str) {
-        let Some(key) = self.sidebar.only.get(project).cloned() else { return };
+        let Some(key) = self.focus_in(project).cloned() else { return };
         if key.machine.is_empty() { return self.new_thread(key.path); }
         let (_, projects) = self.left_tree();
         if let Some(w) = Self::tree(&self.places_of(&projects, project), &key) { self.go_there(&format!("{}@{}", w.name, key.machine)); }
@@ -427,7 +615,7 @@ pub(super) fn draw_pick(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
     let longest = |of: fn(&Entry) -> &str| list.rows.iter().filter_map(|(_, e)| e.as_ref()).map(|e| Span::raw(of(e)).width()).max().unwrap_or(0);
     let name_w = longest(|e| &e.name).min(words - longest(|e| &e.branch).min(words / 2));
     let branch_w = words.saturating_sub(name_w);
-    let current = app.sidebar.only.get(&pick.project);
+    let current = app.focus_in(&pick.project);
     let check = |on: bool| Span::styled(if on { " ✓ " } else { "   " }, home_key());
     let tree = |e: &Entry| {
         let mut l = Line::from(vec![
@@ -526,5 +714,92 @@ pub(super) fn draw_pick(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
         let ly = rect.y + 1 + i as u16;
         put(frame, rect.x + 1, ly, w.saturating_sub(2), line);
         if name.is_none() { hit(app, rect.x + 1, ly, w.saturating_sub(2), 1, Hit::SideMenu(true, i)); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_focus_leaves_what_is_in_hand_and_is_the_sessions() {
+        crate::plan_comments::alone("sidebar::worktrees::tests::a_focus_leaves_what_is_in_hand_and_is_the_sessions", || {
+            let odd = ("/src/a $HOME ~".to_string(), Key { machine: "box".into(), path: "/src/#{x} é 'y'\nz\\".into() });
+            let said = written(Some(&odd));
+            assert!(said.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert_eq!((read(&said), read("-"), read("7é")), (Some(odd), None, None));
+
+            let mut app = crate::sizes::app("sidebar");
+            let here = app.checkout().to_string_lossy().into_owned();
+            let tree = |n: usize, name: &str| Worktree { name: name.into(), path: if n == 0 { here.clone() } else { format!("{here}.{n}") }, main: n == 0, ..Default::default() };
+            app.world = Some(crate::PlaceState { worktrees: vec![tree(0, "shop"), tree(1, "pear")], ..Default::default() });
+            app.places_read();
+            assert!(app.focus().is_none());
+            let kept = |app: &mut App| {
+                app.sidebar.telling.take().unwrap().join().unwrap();
+                worktrees::last_focus(worktrees::App::Terminal, &here)
+            };
+            // the thread in hand is there: it stays, and nothing is opened
+            app.focus_tree();
+            let own = Key::new("", &here);
+            assert_eq!(app.focus(), Some(&(here.clone(), own.clone())));
+            assert!(app.foreground.is_none() && app.left_at.is_none());
+            assert_eq!(kept(&mut app), Some(own));
+            app.focus_tree();
+            assert!(app.focus().is_none() && kept(&mut app).is_none());
+
+            // set in another tab of this session: the list alone changes, and what was kept is that one's to keep
+            let pear = (here.clone(), Key::new("", &format!("{here}.1")));
+            app.take_focus(Some(written(Some(&pear))));
+            for said in [None, Some(String::new())] {
+                app.take_focus(said);
+                assert_eq!(app.focus(), Some(&pear));
+            }
+            let labels: Vec<_> = app.left_rows().into_iter().map(|r| r.label).collect();
+            assert!(["pear", "New thread in pear", "Open from another worktree"].iter().all(|l| labels.iter().any(|r| r == l)), "{labels:?}");
+            assert!(app.foreground.is_none() && app.sidebar.telling.is_none());
+            app.take_focus(Some("-".into()));
+            assert!(app.focus().is_none());
+            // one that isn't there any more hides nothing
+            app.take_focus(Some(written(Some(&(here.clone(), Key::new("", &format!("{here}.9")))))));
+            assert!(app.focus().is_none());
+
+            // from the sidebar, a thread that waits isn't opened in another window, which would have the keys; one that doesn't is
+            let mut head = ConversationHead { id: "there".into(), agent: "codex".into(), cwd: pear.1.path.clone(), asked: "there".into(), ..Default::default() };
+            head.conv.active = now();
+            for (activity, opens) in [("asks", false), ("done", true)] {
+                app.take_focus(Some("-".into()));
+                head.activity = activity;
+                app.session.heads.retain(|h| h.id != "there");
+                app.session.heads.push(head.clone());
+                app.left_at = Some(Item::Worktree { project: here.clone(), key: Some(pear.1.clone()) });
+                app.focus_tree();
+                assert_eq!((app.focus(), app.later.take().is_some()), (Some(&pear), opens), "{activity}");
+                assert_eq!(app.left_at, (!opens).then(|| Item::Only(here.clone())), "{activity}");
+                assert!(app.foreground.is_none());
+            }
+
+            // one that opens in this window leaves the keys in the sidebar: they answer nothing there
+            head.cwd = here.clone();
+            head.activity = "asks";
+            app.session.heads.retain(|h| h.id != "there");
+            app.session.heads.push(head);
+            app.take_focus(Some("-".into()));
+            // (what is in hand is from the other worktree)
+            app.sidebar.panes.clear();
+            app.session.heads.iter_mut().find(|h| h.id == "c1").unwrap().cwd = pear.1.path.clone();
+            app.left_at = Some(Item::Worktree { project: here.clone(), key: Some(Key::new("", &here)) });
+            app.focus_tree();
+            assert!(app.later.take().is_some());
+            assert_eq!(app.left_at, Some(Item::Only(here.clone())));
+            app.session.state.asks = Some(Default::default());
+            app.key(KeyCode::Down.into());
+            assert!(app.left_at.as_ref().is_some_and(|at| !matches!(at, Item::Only(_))) && !app.question.sending);
+
+            // the cursor's row went in another tab: it goes to the head, and takes no other row's key
+            app.left_at = Some(Item::Thread { id: "gone".into(), path: here.clone() });
+            app.take_focus(Some("-".into()));
+            assert_eq!(app.left_at, Some(Item::Projects));
+        });
     }
 }

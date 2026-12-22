@@ -436,6 +436,20 @@ def exercise(root):
         wait_for(lambda: "w trees" in screen(), True)
         keys("Escape")
         wait_for(lambda: "⌃Q B hide" in screen(), True)
+        # the focus is this session's: said on mallee's own host, and heard there as from another of its tabs
+        wait_for(lambda: info("#{@mallee_focus}"), "-")
+        keys("C-z", "f")
+        wait_for(lambda: "ONE WORKTREE" in screen() and "PROJECTS" not in screen(), True)
+        wait_for(lambda: info("#{@mallee_focus}") not in ("", "-"), True)
+        focus = info("#{@mallee_focus}")
+        tmux(host, "set-option", "@mallee_focus", "-")
+        wait_for(lambda: "PROJECTS" in screen(), True)
+        tmux(host, "set-option", "@mallee_focus", focus)
+        wait_for(lambda: "ONE WORKTREE" in screen(), True)
+        keys("C-z", "f")
+        wait_for(lambda: ("PROJECTS" in screen(), info("#{@mallee_focus}")), (True, "-"))
+        assert len(tmux(host, "list-windows").splitlines()) == 1
+        print("PASS  one focus for the tabs of a session, kept on mallee's own host")
         original = info("#{pane_id}")
         assert "+ New tab ▾  Ctrl+Q then C" in bar() and info("#{@mallee_tab}").endswith("a user's checkout"), (bar(), info("#{@mallee_tab}"))
 

@@ -2438,10 +2438,10 @@ def places(root: Path):
     assert before == run("git", "worktree", "list", "--porcelain")
     place("team/cart")
     t.keys("keep draft", "C-q", "f")
-    t.expect("New thread in shop")
-    t.keys("f")
+    # what is in hand is there: it stays, words and all
+    assert "keep draft" in t.expect("New thread in main")
+    t.keys("C-q", "f")
     t.expect("    New thread", absent="New thread in")
-    t.keys("Escape")
     t.expect("keep draft")
     time.sleep(.15)
     t.keys("C-u", "C-q", "b")
@@ -3121,7 +3121,7 @@ def home_button(root: Path):
 
 
 def one_worktree(root: Path):
-    """`w`: one worktree of a project alone, found by typing, until Esc or ×; its thread, name and folder from there."""
+    """`w`: one worktree in focus, found by typing, until `f` or ×; its new thread, name and folder from there."""
     home, repo = root / "home", root / "orchard"
     repo.mkdir(parents=True)
     def run(*args):
@@ -3143,22 +3143,26 @@ def one_worktree(root: Path):
     t.keys("medl")
     t.expect("fix/medlar", absent="fix/quince")
     t.keys("Enter")
-    screen = t.expect("New thread in", absent="Show one worktree")
+    # it has no thread: its new thread's page, in a window of its own, and that begins with this focus
+    screen = t.expect("New thread in medlar", absent="Show one worktree")
     row = next(line for line in screen.splitlines() if "⑂ " in line.split("│")[0])
     assert "medlar" in row and row.split("│")[0].rstrip().endswith("×"), row
-    for words in ("fix/medlar", "No threads here yet", "all worktrees"):
+    for words in ("fix/medlar", "No threads here yet", "ONE WORKTREE", "It starts in ⑂ medlar"):
         assert words in screen, f"{words}\n{screen}"
-    t.keys("Tab")   # back to the draft, the list as it is
-    assert "half a thought" in t.expect("⌃Q B hide") and "New thread in" in t.expect("PROJECTS")
+    assert "half a thought" not in screen, screen
+    t.tmux("select-window", "-t", f"{t.target}:^")   # the page it left has its words, and the list as it is
+    assert "half a thought" in t.expect("New thread in medlar")
     t.keys("C-q", "e", "Escape")
-    assert "all worktrees" not in t.expect("    New thread", absent="New thread in")
+    t.expect("New thread in medlar")
+    t.keys("C-q", "e", "f")
+    t.expect("    New thread", absent="New thread in")
     t.keys("w", "quin", "Enter")
-    lines = t.expect("New thread in").splitlines()
+    lines = t.expect("New thread in quince").splitlines()
     y = next(i for i, line in enumerate(lines) if "×" in line.split("│")[0])
     click = f"\033[<0;{lines[y].index('×') + 1};{y + 1}M\033[<0;{lines[y].index('×') + 1};{y + 1}m".encode()
     t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in click))
     t.expect("    New thread", absent="New thread in")
-    t.keys("w", "quin", ".")
+    t.keys("C-q", "e", "w", "medl", ".")
     screen = t.expect("Delete…")
     assert "Open" in screen and "Rename…" in screen and "Stack" not in screen, screen
     t.keys("r", *["BSpace"] * 20, "Hedge", "Enter", *["BSpace"] * 4)
@@ -3173,13 +3177,13 @@ def one_worktree(root: Path):
     t.expect("PROJECTS")
     assert (root / "orchard.damson").is_dir()
     t.keys("C-q", "e", "w", "damson", "Enter")
-    t.click("New thread in")
+    t.expect("New thread in damson")
     for _ in range(100):
         paths = t.tmux("list-panes", "-s", "-t", t.target, "-F", "#{pane_current_path}").splitlines()
         if str(root / "orchard.damson") in paths: break
         time.sleep(.05)
     else: raise AssertionError(paths)
-    print("PASS  one worktree shown alone: found, left by Esc and ×, renamed, its folder asked about, a thread begun there")
+    print("PASS  one worktree in focus: found, gone to, left by f and ×, renamed, its folder asked about, a thread begun there")
 
 
 def stops_and_answers(root: Path):

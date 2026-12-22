@@ -26,9 +26,12 @@ enum Act {
     CopyText(String),
     Stop,
     Delete,
+    FocusTree,
     OpenTree,
     NewThreadHere,
     StackTree,
+    /// A new worktree, from this one's branch.
+    NewFrom,
     Sort(Sort),
     Group(GroupMode),
     Logo,
@@ -143,12 +146,12 @@ impl App {
                     check("Last activity time", o.time, Act::Time),
                     check("Sub count when folded", o.sub_count, Act::SubCount),
                     rule(),
-                    Entry { key: Some('w'), ..check("One worktree…", self.sidebar.only.contains_key(&self.project_at(&rows, self.left_at.as_ref())), Act::Worktree) },
+                    Entry { key: Some('w'), ..check("One worktree…", self.focus().is_some(), Act::Worktree) },
                     check("Mark all read", false, Act::MarkRead),
                 ]
             }
             (Item::Worktree { project, key: Some(key) }, None) => {
-                let mut list = vec![entry("Open", Some('o'), "", Act::OpenTree)];
+                let mut list = vec![entry("Focus", Some('f'), "", Act::FocusTree), entry("Open", Some('o'), "", Act::OpenTree)];
                 if key.machine.is_empty() {
                     list.push(entry("New thread here", Some('t'), "", Act::NewThreadHere));
                     list.push(rule());
@@ -156,6 +159,7 @@ impl App {
                     if self.checkout() == std::path::Path::new(&key.path) {
                         list.push(entry("Stack", Some('s'), "", Act::StackTree));
                     }
+                    list.push(entry("New worktree from it…", Some('n'), "", Act::NewFrom));
                     let main = self.world.as_ref().and_then(|w| w.here(&key.path)).is_none_or(|w| w.main);
                     if project == &self.sidebar_root() && !main {
                         list.push(rule());
@@ -340,6 +344,15 @@ impl App {
                     _ => row.map(|r| r.label).unwrap_or_default(),
                 };
                 return self.set_menu(|m| m.typing = Some((Act::Rename, name)));
+            }
+            Act::FocusTree => {
+                self.sidebar.menu = None;
+                return self.focus_row(Some(item));
+            }
+            Act::NewFrom => {
+                self.sidebar.menu = None;
+                self.left_at = Some(item);
+                return self.open_new_wt();
             }
             Act::OpenTree => {
                 let Item::Worktree { project, key: Some(key) } = &item else { return };
@@ -541,7 +554,7 @@ impl App {
                 _ => return,
             },
             // Past one it can't see, it would land where nobody put it.
-            Item::Thread { .. } if self.sidebar.only.contains_key(&self.project_at(rows, Some(&row.item))) => Err("Show all worktrees to move a thread".into()),
+            Item::Thread { .. } if self.focus().is_some() => Err("Show all worktrees to move a thread".into()),
             Item::Thread { id, .. } if row.depth == 1 => {
                 let Some(Item::Thread { id: other, .. }) = next(|i| matches!(i, Item::Thread { .. })) else { return };
                 let drawn: Vec<String> = rows.iter().filter(|r| r.depth == 1).filter_map(|r| match &r.item {
