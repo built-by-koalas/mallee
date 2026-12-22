@@ -1,10 +1,11 @@
+mod lab;
 use std::{path::Path, process::{Command, Output}};
 
-struct Repo(tempfile::TempDir);
+struct Repo(lab::Lab);
 
 impl Repo {
     fn make() -> Self {
-        let h = Self(tempfile::tempdir().unwrap());
+        let h = Self(lab::Lab::new());
         std::fs::create_dir(h.path("shop")).unwrap();
         h.git("shop", &["init", "-q", "-b", "main"]);
         std::fs::write(h.path("shop/.gitignore"), ".env\ncache/\n").unwrap();
@@ -57,12 +58,6 @@ impl Repo {
         let o = Command::new("tmux").arg("-S").arg(self.path("socket")).args(args).output().unwrap();
         assert!(o.status.success(), "{o:?}");
         String::from_utf8(o.stdout).unwrap()
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = Command::new("tmux").arg("-S").arg(self.path("socket")).arg("kill-server").output();
     }
 }
 

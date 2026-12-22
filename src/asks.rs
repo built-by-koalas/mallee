@@ -486,7 +486,9 @@ pub fn manual_only(a: &Asks) -> bool {
 
 /// The unnumbered notice precedes the command approval. Leave permission changes in Terminal.
 pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
+    // codex's numbered question keeps a box for its note, and knows its own foot
     if agent == "codex" && let Some(a) = codex::on_screen(screen) { return Some(a); }
+    let screen = &mallee_driver::asks::beside_box(agent, screen)?;
     if agent == "claude" && let Some((_, notice)) = screen.rsplit_once(AUTO_NOTICE) {
         let content = notice.split_whitespace().collect::<Vec<_>>().join(" ");
         if content.ends_with("enter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel")
@@ -500,15 +502,7 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
             });
         }
     }
-    let a = on(screen)?;
-    // agy's question takes its prompt box's place, under the last rule; a numbered list over one is a
-    // message, or a draft in the box
-    if agent == "agy" && a.numbered {
-        let lines: Vec<_> = screen.lines().collect();
-        let under = lines.iter().rposition(|l| l.trim_start().starts_with("────")).map_or(0, |i| i + 1);
-        on(&lines[under..].join("\n"))?;
-    }
-    Some(a)
+    on(screen)
 }
 
 #[test]
@@ -542,6 +536,15 @@ fn parse(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
         mallee_driver::asks::as_asked(&mut a, &crate::readers::claude::open_questions(&crate::mux::tagged(pane, "session")));
     }
     Some(a)
+}
+
+#[test]
+fn a_list_agy_wrote_is_never_offered_as_choices() {
+    let rule = "─".repeat(40);
+    let rest = format!("{rule}\n> Review it.\n\n  Sent 2 items:\n  1. Fix the id.\n  2. Order the sections.\n  Press enter to open them.\n{rule}\n>\n{rule}\n? for shortcuts          auto · Gemini Neon · high\n");
+    assert!(on(&rest).is_some() && on_screen("agy", &rest).is_none());
+    let asks = "Allow access to this file?\n\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel          auto · Gemini Neon · high\n";
+    assert_eq!(on_screen("agy", asks).unwrap().options.len(), 2);
 }
 
 #[test]
