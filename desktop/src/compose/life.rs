@@ -39,6 +39,7 @@ impl<'a> Life<'a> {
             agents_read: Some(Task::ready(())),
             ..Default::default()
         });
+        view.update(cx, |s, cx| s.restore_new_threads(cx));
         cx.update(|window, _| window.activate_window());
         cx.simulate_resize(size(px(1200.), px(900.)));
         Self { repo, view, cx }
@@ -389,6 +390,60 @@ fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
     run(&|l| {
         open(l);
         assert!(l.compose(|c| !c.unfinished()), "{}", l.says());
+    });
+}
+
+// Words on the New thread page went with the window: one page for each project, and for koala.
+#[test]
+fn a_new_threads_draft_is_there_after_a_restart_until_it_is_sent_or_cleared() {
+    let Some(repo) = fixture() else { return };
+    let run = |go: &dyn Fn(&mut Life)| {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        go(&mut l);
+        l.tick();
+        l.tick();
+    };
+    let open = |l: &mut Life, koala: bool| {
+        l.view.update(l.cx, |s, cx| s.open_new_thread(koala, "", cx));
+        l.cx.run_until_parked();
+        l.view.read_with(l.cx, |s, cx| {
+            let page = s.new_thread.as_ref().unwrap().read(cx);
+            (page.draft_text().to_owned(), page.draft_attached())
+        })
+    };
+    run(&|l| {
+        assert_eq!(open(l, false), (String::new(), 0));
+        l.keys("Export notes", "left");
+        let pr = mallee::compose::Attachment::Pr { number: 68, title: "Release".into() };
+        l.view.update(l.cx, |s, cx| s.new_thread.as_ref().unwrap().update(cx, |v, _| v.attach_for_test(pr)));
+        // Left for koala's own: both are kept, each its own.
+        assert_eq!(open(l, true), (String::new(), 0));
+        l.keys("What is open?", "left");
+    });
+    run(&|l| {
+        // Another project's page has none of it.
+        l.view.update(l.cx, |s, _| s.data.as_mut().unwrap().projects[0].root = "/elsewhere".into());
+        assert_eq!(open(l, false), (String::new(), 0));
+        l.read();
+        assert_eq!(open(l, true), ("What is open?".into(), 0));
+        l.keys("", "secondary-a");
+        l.keys("", "backspace");
+        assert_eq!(open(l, false), ("Export notes".into(), 1));
+        l.view.update(l.cx, |s, cx| {
+            s.new_thread.as_ref().unwrap().update(cx, |v, _| (v.agent, v.model) = ("claude".into(), String::new()))
+        });
+        assert!(l.told().is_empty(), "never sent by itself");
+        l.cx.simulate_keystrokes("enter");
+        l.until("its thread", |l| {
+            l.read();
+            l.told().len() == 1 && l.view.read_with(l.cx, |s, _| s.document.is_some())
+        });
+    });
+    run(&|l| {
+        assert_eq!(open(l, false), (String::new(), 0));
+        assert_eq!(open(l, true), (String::new(), 0));
+        assert_eq!(l.told().len(), 1);
     });
 }
 

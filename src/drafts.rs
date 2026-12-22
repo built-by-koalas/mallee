@@ -119,6 +119,22 @@ impl Unsent {
     }
 }
 
+/// What is written on a New thread page, of `koala`'s or a project, and the checkout it is for.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NewThread {
+    pub koala: bool,
+    pub project: String,
+    pub cwd: String,
+    pub text: String,
+    pub attached: Vec<Attachment>,
+}
+
+/// Where the desktop's New thread pages are kept, all of them.
+pub fn new_threads() -> PathBuf {
+    crate::config_file("desktop-drafts").join("new-threads")
+}
+
 /// What `keep` wrote there, or the default.
 pub fn kept<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
     fs::read(file).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default()
