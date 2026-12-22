@@ -735,7 +735,7 @@ fn a_thread_open_in_two_places_is_said_to_be() {
     let agents = lab.root.join("agents");
     let first = lab.tmux(&agents, &["list-panes", "-a", "-f", "#{==:#{@mallee_agent},claude}", "-F", "#{pane_id}"]);
     let second = lab.tmux(&agents, &["split-window", "-d", "-P", "-F", "#{pane_id}", "-c", lab.root.join("shop").to_str().unwrap(), "-t", first.trim(), "sleep 300"]);
-    for (k, v) in [("@mallee_agent", "claude"), ("@mallee_conv", "a1b2c3d4-0000-4000-8000-000000000001")] { lab.tmux(&agents, &["set-option", "-p", "-t", second.trim(), k, v]); }
+    for (k, v) in [("@mallee_started", "1"), ("@mallee_agent", "claude"), ("@mallee_conv", "a1b2c3d4-0000-4000-8000-000000000001")] { lab.tmux(&agents, &["set-option", "-p", "-t", second.trim(), k, v]); }
     lab.close();
     lab.open(TAKE_UP);
     lab.sees("This thread is open in two places");
