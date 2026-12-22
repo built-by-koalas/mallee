@@ -19,7 +19,7 @@ from run_all import run_all
 from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare
 
 # ask-1, ask-2 … are drawn as they are put into its folder, each under a permission of its own as its hook gives one.
-# An answer takes its box away after "slow" seconds, and "then", where it is there, is what it asks next at once.
+# An answer marks its choice and takes its box away after "slow" seconds, and "then", where it is there, is what it asks next at once.
 # It is never done by itself: its tmux server ends it.
 AGENT = r'''#!/usr/bin/env python3
 import os, select, subprocess, sys, time, tty
@@ -39,13 +39,18 @@ while True:
     if following.exists():
         asked += 1
         label(permission=f"{box.name}-{asked}", state="asks")
-        draw(following.read_text())
+        text = following.read_text()
+        draw(text)
         (box / "shown").write_text(str(asked))
     if select.select([0], [], [], .05)[0]:
         key = os.read(0, 64)
         if not key: break
         with (box / "keys").open("ab") as f: f.write(key)
-        if (box / "slow").exists(): time.sleep(float((box / "slow").read_text()))
+        if (box / "slow").exists():
+            # its mark goes to the choice meanwhile
+            n = key.decode()
+            draw(text.replace("❯", " ").replace(f"  {n}. ", f"❯ {n}. "))
+            time.sleep(float((box / "slow").read_text()))
         if (box / "then").exists():
             (box / "then").rename(box / f"ask-{asked + 1}")
             continue
@@ -248,19 +253,19 @@ def card(root: Path) -> None:
         agent.gets(sent)
     print("PASS  Enter sends nothing in a thread come back to until something is chosen")
     # claude slow to take its box away, and one that asks the next at once: both in the same words, under an id of its own
-    for name, slow in (("slow", "1"), ("at once", "0")):
+    for name, slow, n in (("slow", "1", "1"), ("slower than mallee waits", "3", "2"), ("at once", "0", "1")):
         agent.ask(f"echo {name}")
         t.expect(f"echo {name}")
         (agent.box / "slow").write_text(slow)
         (agent.box / "then").write_text(agent.draw(f"echo {name}", "cancel"))
         agent.asked += 1
-        t.keys("1")
-        sent += b"1"
+        t.keys(n)
+        sent += n.encode()
         until("the next was not asked", lambda: (agent.box / "shown").read_text() == str(agent.asked))
         # longer than mallee waits for the box to go
         time.sleep(3)
         assert agent.got() == sent, (name, agent.got(), sent)
-        assert "still asks this" not in t.tmux("capture-pane", "-pt", t.target)
+        if slow != "3": assert "still asks this" not in t.tmux("capture-pane", "-pt", t.target)
         (agent.box / "slow").unlink()
     print("PASS  no Enter follows a number into the next request, however slow the answered box goes")
 
