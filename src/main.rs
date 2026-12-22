@@ -1683,6 +1683,10 @@ impl App {
         let held = self.dash_held.clone();
         self.session.note.clear();
         self.dash_moved |= matches!(key.code, KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k' | 'g' | 'G'));
+        // what is typed for a row is never for the one shown in its place
+        if self.dash_lost && matches!(key.code, KeyCode::Char('1'..='9' | 'x' | 't')) {
+            return self.session.note = "The agent you were on left the list. Pick one first".into();
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Up | KeyCode::Char('k') => {
                 let at = self.held_at(&rows).unwrap_or(0);
@@ -1739,7 +1743,6 @@ impl App {
                 None => {}
             },
             KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
-                if self.dash_lost { return self.session.note = "The agent you were on left the list. Pick the one to answer first".into(); }
                 let Some(r) = held else { return };
                 let n = c.to_digit(10).unwrap() as u64;
                 if let Some(a) = self.shown_question().filter(|a| n <= a.options.len() as u64).cloned() {
@@ -5048,6 +5051,7 @@ impl App {
             Some(Hit::NoteNew(i)) => if let Some((_, f)) = self.notes_new.get(i).cloned() { self.open_note(f) },
             Some(Hit::Needs(i)) => {
                 let Some(row) = self.dash_drawn.borrow().get(i).cloned() else { return };
+                self.dash_moved = true;
                 self.hold(Some(&row));
                 self.settle();
                 if self.dash_lost { return; }

@@ -292,7 +292,21 @@ fn sends(dir: &Path) {
     assert!(e.contains("a sub started from here, runs on mini"), "{e}");
     assert!(mallee(&["machine", "list"]).unwrap().contains("mini"));
     std::fs::write(&machines, "[]").unwrap();
-    until("it to be forgotten", || { let _ = wake.send(()); listed.try_iter().last().filter(|n| *n == 0) });
+    let forgotten = || until("it to be forgotten", || { let _ = wake.send(()); listed.try_iter().last().filter(|n| *n == 0) });
+    forgotten();
+    // known again, it has one stream: the forgotten one is not there to open too
+    let streams = || std::fs::read_to_string(dir.join("calls")).unwrap().lines().filter(|l| l.contains("mallee connect")).count();
+    let before = streams();
+    net("up");
+    std::fs::write(&machines, &kept).unwrap();
+    wake.send(()).unwrap();
+    until("its stream", || can_send("mini").ok().filter(|_| streams() > before));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(streams(), before + 1);
+    net("offline");
+    std::fs::write(&machines, "[]").unwrap();
+    assert!(Command::new("kill").arg(std::fs::read_to_string(dir.join("stream")).unwrap().trim()).status().unwrap().success());
+    forgotten();
     std::fs::write(&machines, &kept).unwrap();
 
     // no stream: asked about long after, it is looked at again behind the answer

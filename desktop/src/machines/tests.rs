@@ -196,6 +196,18 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "box");
     assert!(cx.debug_bounds("run-Start the phone app").is_some() && cx.debug_bounds("worktree-phone-app").is_some());
     assert!(cx.debug_bounds("run-Make saving atomic").is_none());
+    // By the name you gave it, as in the sidebar.
+    let named = |id: &str, name: &str, cx: &mut VisualTestContext| {
+        view.update(cx, |s, cx| {
+            s.data.as_mut().unwrap().projects[0].threads[1].head.id = id.into();
+            s.marks.names = vec![("t-2".into(), name.into())];
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    named("t-2", "Phone", cx);
+    assert!(cx.debug_bounds("run-Phone").is_some() && cx.debug_bounds("run-Start the phone app").is_none());
+    named("", "", cx);
 
     // Read again while an earlier reading hangs, which then says its own: too late to be shown.
     let there = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.machines.as_ref().unwrap().machines[0].worktrees.len());

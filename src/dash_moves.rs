@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 use mallee::session::{Detail, Msg};
 use mallee::types::Asks;
-use ratatui::{Terminal, backend::TestBackend, style::Color, crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind}};
+use ratatui::{Terminal, backend::TestBackend, layout::Rect, style::Color, crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind}};
 use serde_json::json;
 
 use super::plan_comments::{alone, app, hear};
@@ -69,6 +69,12 @@ fn a_row_that_leaves_gives_no_other_its_digit() {
         // no key but one that moves you picks it
         for key in ['1', 'r', '1', 'a', 'a', '1'] { press(&mut app, key); }
         assert!(sent(&app).is_empty() && app.session.note.contains("left the list"), "{}", app.session.note);
+        // nor is a command written for it
+        for key in ['x', 't'] {
+            app.session.note.clear();
+            press(&mut app, key);
+            assert!(app.input.text.is_empty() && app.session.note.contains("left the list"), "{key}: {}", app.input.text);
+        }
         // nor once it is back, until you pick
         far(&mut app, &tx, json!([{"kind": "agent", "name": "claude", "agent": "claude", "pane": "%3"}]));
         press(&mut app, '1');
@@ -76,6 +82,8 @@ fn a_row_that_leaves_gives_no_other_its_digit() {
         press(&mut app, 'g');
         press(&mut app, '1');
         assert_eq!(sent(&app).len(), 1);
+        press(&mut app, 'x');
+        assert_eq!(app.input.text, format!("/remove {}", picked(&app)));
     });
 }
 
@@ -179,6 +187,24 @@ fn a_click_is_on_the_row_that_was_drawn() {
         hook(&mut app, "%2");
         app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: at.x + 1, row: at.y, modifiers: KeyModifiers::NONE });
         assert_eq!(picked(&app), "side");
+    });
+}
+
+#[test]
+fn a_click_on_home_opens_the_row_that_was_drawn() {
+    alone("a_click_on_home_opens_the_row_that_was_drawn", || {
+        let (mut app, _tx) = dashboard();
+        draw(&mut app);
+        let i = app.dash_drawn.borrow().iter().position(|r| r.name == "side").unwrap();
+        // home, where that row is, and you have not moved; then the first question comes
+        app.dash = false;
+        app.hits.replace(vec![(Rect::new(4, 4, 20, 1), Hit::Needs(i))]);
+        assert!(!app.dash_moved);
+        hook(&mut app, "%2");
+        assert_eq!(app.dash_rows()[0].name, "near");
+        app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 5, row: 4, modifiers: KeyModifiers::NONE });
+        assert_eq!(picked(&app), "side");
+        assert!(app.session.note.contains("this agent's terminal"), "opened: {}", app.session.note);
     });
 }
 
