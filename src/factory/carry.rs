@@ -1021,7 +1021,7 @@ fn prompt(run: &Run, i: usize, attempt: u32, review: Option<&str>, wt: &str) -> 
         let Some(a) = r.attempts.last() else { continue };
         if let Some((slug, version)) = plan_of(a) {
             let dir = notes::repo_dir_in(Path::new(wt)).ok_or("No notes folder")?;
-            let body = notes::Notes::open(&dir)?.version(slug, version)?.map(|v| v.1).unwrap_or_default();
+            let (_title, _summary, body, _by, _at) = notes::Notes::open(&dir)?.version(slug, version)?.ok_or_else(|| format!("{slug} has no version {version}"))?;
             let _ = writeln!(out, "\n{} v{version}, approved by the person:\n{body}", s.title);
         } else if !a.line.is_empty() { let _ = writeln!(out, "\n{}: {}", s.title, a.line); }
     }
