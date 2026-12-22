@@ -299,7 +299,8 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
                 continue;
             }
             if s.sessions && let Msg::Agents(list) = &msg {
-                say(&mut out, &json!({"event":"agents", "agents":list}))?;
+                let host = home.as_ref().map_or("this computer", |h| h.host.as_str());
+                say(&mut out, &json!({"event":"agents", "agents":told_agents(list, host)}))?;
             }
             if matches!(msg, Msg::Request(_)) {
                 next = Some(msg);
@@ -425,6 +426,48 @@ pub(crate) fn session_request(s: &mut Session, method: &str, p: &Value) -> Resul
         _ => return Err(format!("no koala method {method}").into()),
     }
     Ok(json!(true))
+}
+
+/// The agents as a phone is told them: one that isn't there says so, and where.
+pub(crate) fn told_agents(agents: &[agents::AgentInfo], machine: &str) -> Value {
+    let mut told = json!(agents);
+    say_missing(&mut told, machine);
+    told
+}
+
+/// By the name the phone's own host has for that machine, whatever it calls itself.
+pub(crate) fn say_missing(agents: &mut Value, machine: &str) {
+    for a in agents.as_array_mut().into_iter().flatten().filter(|a| a["installed"] == false) {
+        a["missing"] = json!(format!("Not installed on {machine}"));
+    }
+}
+
+/// Whether an agent's own command does all it does without a screen only its terminal shows: a list to pick from, a page
+/// to read, something copied there. Not opencode's undo: it puts the words in its own box, and nothing is typed over those.
+fn without_a_screen(agent: &str, command: &str) -> bool {
+    match command {
+        "compact" | "clear" | "new" | "init" | "reload" => true,
+        // codex's review asks first what to review
+        "context" | "review" => agent == "claude",
+        _ => false,
+    }
+}
+
+/// Every agent a thread in `folder` can go on with, each with its commands and what to type for one: its own, then the
+/// skills it finds there. agy's and grok's can't be listed: they have no `commands`.
+pub(crate) fn composer(agents: &[agents::AgentInfo], machine: &str, folder: &std::path::Path) -> Value {
+    use crate::slash;
+    let mut told = told_agents(agents, machine);
+    for (a, info) in told.as_array_mut().into_iter().flatten().zip(agents) {
+        let own = slash::builtins(&info.name);
+        if own.is_empty() || !info.installed { continue; }
+        let command = |name: &str, about: &str, text: String| json!({"name": name, "about": koala::short(about), "text": text});
+        let mut all: Vec<Value> = own.iter().filter(|(name, _)| without_a_screen(&info.name, name)).map(|(name, about)| command(name, about, format!("/{name}"))).collect();
+        all.extend(slash::skills(&info.name, folder).iter().filter(|s| !own.iter().any(|(name, _)| *name == s.name))
+            .map(|s| command(&s.name, &s.about, slash::call_skill(&info.name, &s.name, ""))));
+        a["commands"] = json!(all);
+    }
+    json!({"machine": machine, "agents": told})
 }
 
 /// The agent, model and effort a phone chose, of those it was told.
@@ -747,6 +790,39 @@ mod tests {
         tmux(&["kill-server"]);
         assert!(said.is_ok() && s.state.asks.is_some());
         assert_eq!(why.as_deref(), Some(crate::session::ON_CARD));
+    }
+
+    #[test]
+    fn the_composer_is_told_each_agents_commands_and_why_one_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        for skills in [".claude/skills/tidy-beds", ".agents/skills/water-beds"] {
+            let skill = dir.path().join(skills);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "---\ndescription: Tidies up\n---\n").unwrap();
+        }
+        let agent = |name: &str, installed| agents::AgentInfo { name: name.into(), installed, efforts: vec!["high".into()],
+            models: vec![agents::Model { id: "one".into(), label: "One".into() }], ..Default::default() };
+        let list = [agent("claude", true), agent("codex", true), agent("agy", true), agent("grok", true), agent("pi", false), agent("opencode", true)];
+        let told = composer(&list, "MacBook", dir.path());
+        assert_eq!(told["machine"], "MacBook");
+        let of = |i: usize, name: &str| told["agents"][i]["commands"].as_array().unwrap().iter().find(|c| c["name"] == name).cloned();
+        assert_eq!(of(0, "compact").unwrap()["text"], "/compact");
+        assert_eq!(of(0, "tidy-beds"), Some(json!({"name": "tidy-beds", "about": "Tidies up", "text": "/tidy-beds"})));
+        assert_eq!(of(1, "water-beds").unwrap()["text"], "Use the water-beds skill.");
+        assert!(of(1, "tidy-beds").is_none(), "claude's alone");
+        for name in ["mcp", "permissions", "memory", "agents", "rewind", "status"] { assert!(of(0, name).is_none(), "{name} opens a screen"); }
+        for name in ["approvals", "review", "diff", "mention"] { assert!(of(1, name).is_none(), "{name} opens a screen"); }
+        for name in ["undo", "redo"] { assert!(of(5, name).is_none(), "{name} leaves words in its box"); }
+        assert!(of(5, "compact").is_some());
+        for i in [2, 3, 4] { assert!(told["agents"][i].get("commands").is_none(), "{}", told["agents"][i]); }
+        assert_eq!(told["agents"][4]["missing"], "Not installed on MacBook");
+        assert!(told["agents"][0].get("missing").is_none());
+        assert_eq!((&told["agents"][0]["models"][0]["label"], &told["agents"][0]["efforts"]), (&json!("One"), &json!(["high"])));
+        // what a phone read of an agent before is there as it was
+        let was = json!(list);
+        for (now, was) in told["agents"].as_array().unwrap().iter().zip(was.as_array().unwrap()) {
+            for (key, value) in was.as_object().unwrap() { assert_eq!(&now[key], value); }
+        }
     }
 
     #[test]
