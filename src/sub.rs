@@ -584,9 +584,15 @@ fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
     })
 }
 
-/// `own`: the session a claude on another machine is started as, "" for none: what `last_session` reads is noted by it.
+/// `own`: what the session of a claude, codex or pi on another machine is noted by there, "" for none: `last_session`
+/// reads it. Claude is started as that one; pi says its own there, by an extension given to it alone; codex in its title.
 pub fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str, own: &str) -> Vec<String> {
-    if !own.is_empty() {
+    let agent = argv[0].clone();
+    if !own.is_empty() && agent == "codex" {
+        // its default title, with its session: a hook given to it here would ask to be trusted there
+        argv.extend(["-c".into(), r#"tui.terminal_title=["activity","thread-id","thread-title","project-name"]"#.into()]);
+    }
+    if !own.is_empty() && agent == "claude" {
         // at its start, after /clear or /resume, and with each message
         let note = format!(r#"s=$(tr -d '\n' | sed -n 's/.*"session_id" *: *"\([^"]*\)".*/\1/p'); echo "$s" > "$HOME/.cache/mallee/own-{own}""#);
         let on = serde_json::json!([{ "hooks": [{ "type": "command", "command": note }] }]);
@@ -598,7 +604,12 @@ pub fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd
     }
     if on.is_empty() { return argv; }
     if !own.is_empty() {
-        let line = format!(r#"{}; mkdir -p "${{f%/*}}"; echo "$$ $(born $$)" > "$f.pid"; exec "$@""#, noted(own));
+        // at its start and after /new, /resume or /fork
+        let says = format!(r#"import {{ writeFileSync }} from "node:fs";
+export default (pi) => {{ pi.on("session_start", (_, ctx) => {{ try {{ writeFileSync(process.env.HOME + "/.cache/mallee/own-{own}", ctx.sessionManager.getSessionId()); }} catch {{}} }}); }};
+"#);
+        let run = if agent == "pi" { format!(r#"printf %s {} > "$f.ts"; pi="$1"; shift; exec "$pi" -e "$f.ts" "$@""#, tmux::quote(&says)) } else { r#"exec "$@""#.into() };
+        let line = format!(r#"{}; mkdir -p "${{f%/*}}"; echo "$$ $(born $$)" > "$f.pid"; {run}"#, noted(own));
         argv.splice(0..0, ["sh".into(), "-c".into(), line, "sh".into()]);
     }
     // Keep the interactive PATH without oh-my-zsh's update question taking the first paste.
@@ -606,7 +617,7 @@ pub fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd
     vec!["ssh".into(), "-t".into(), on.into(), "--".into(), format!(r#"exec env DISABLE_AUTO_UPDATE=true "$SHELL" -lic {}"#, tmux::quote(&line))]
 }
 
-/// An id for a session of claude's: a random uuid.
+/// An id for a session of claude's, and what another agent's is noted by: a random uuid.
 fn session_id() -> Result<String, String> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(|e| e.to_string())?;
@@ -615,23 +626,45 @@ fn session_id() -> Result<String, String> {
     Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
 }
 
-/// Whether it is an id as `session_id` makes them and claude names its sessions: it goes into a command and a file's name.
+/// Whether it is an id as `session_id` makes them and claude, codex and pi name their sessions: it goes into a command and a file's name.
 fn is_session(id: &str) -> bool {
     id.len() == 36 && id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
 }
 
-/// Where a claude on another machine has its session noted, and in `.pid` its process and when that began.
+/// Where an agent on another machine has its session noted (codex's is in its title), and in `.pid` its process and when that began.
 fn noted(own: &str) -> String {
     format!(r#"born() {{ echo $(ps -o lstart= -p "$1"); }}; f="$HOME/.cache/mallee/own-{own}""#)
 }
 
-/// The session a sub's claude was in last on its machine, its process there ended if it runs on without its
-/// connection: two would write to one session. One that ended and is not yet collected (Z) is still listed, by name.
-fn last_session(p: &mux::Pane) -> Result<String, String> {
-    let line = format!(r#"{}; runs() {{ case "$(ps -o stat= -o args= -p "$p")" in [!Z]*claude*) ;; *) false ;; esac; }}
+/// How a codex's session begins, as its title says it: codex cuts it to 29 letters and "...".
+fn titled(title: &str) -> Option<&str> {
+    title.split([' ', '|']).filter_map(|w| w.strip_suffix("...")).find(|id| id.len() == 29 && is_session(&format!("{id}0000000")))
+}
+
+/// Ends the sub's agent on its machine where it still runs, and says the session it was in last: as noted, or for codex
+/// the one that begins as `codex` says. That is no subagent's, and the only one of that name, or it is none.
+fn last_line(p: &mux::Pane, codex: &str) -> String {
+    let session = if p.agent == "codex" {
+        format!(r#"c=$(find "${{CODEX_HOME:-$HOME/.codex}}/sessions/" -type f -name 'rollout-*-{codex}*.jsonl'); s=
+if [ -f "$c" ] && ! head -n 1 "$c" | grep -q '"parent_thread_id":"'; then s=${{c%.jsonl}}; s={codex}${{s##*{codex}}}; fi"#)
+    } else {
+        r#"s=$(cat "$f")"#.into()
+    };
+    // another program can have its number by now, and "pi" is in many a name
+    let named = if p.agent == "pi" { r"[\ /]pi" } else { p.agent.as_str() };
+    format!(r#"{}; runs() {{ case "$(ps -o stat= -o args= -p "$p")" in [!Z]*{}*) ;; *) false ;; esac; }}
 read -r p at < "$f.pid" && [ -n "$at" ] || {{ echo "mallee-own none"; exit; }}
 if [ "$(born "$p")" = "$at" ]; then kill "$p"; n=0; while runs && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done; fi
-if runs; then echo "mallee-own running"; else s=$(cat "$f"); echo "mallee-own ${{s:-none}}"; fi"#, noted(&p.own));
+if runs; then echo "mallee-own running"; else {session}
+echo "mallee-own ${{s:-none}}"; fi"#, noted(&p.own), named)
+}
+
+/// The session a sub's agent was in last on its machine, its process there ended if it runs on without its
+/// connection: two would write to one session. One that ended and is not yet collected (Z) is still listed, by name.
+fn last_session(p: &mux::Pane) -> Result<String, String> {
+    let unsaid = || format!("{} doesn't say which conversation {} had there. Nothing was sent. Start a new thread with these words.", p.machine, p.agent);
+    let codex = if p.agent == "codex" { titled(&p.title).ok_or_else(unsaid)? } else { "" };
+    let line = last_line(p, codex);
     use crate::remote::machine as hosts;
     let m = hosts::Machine { name: p.machine.clone(), ssh: p.ssh.clone(), ..Default::default() };
     match hosts::request(&m, &line).unwrap_or_default().lines().find_map(|l| l.strip_prefix("mallee-own ")) {
@@ -639,7 +672,7 @@ if runs; then echo "mallee-own running"; else s=$(cat "$f"); echo "mallee-own ${
         Some(id) if is_session(id) => Ok(id.into()),
         // not a word of it: the connection went meanwhile
         None => Err(format!("{} didn't answer. Nothing was sent. {} may still be running there. Send it again once {} answers.", p.machine, p.agent, p.machine)),
-        Some(_) => Err(format!("{} doesn't say which conversation {} had there. Nothing was sent. Start a new thread with these words.", p.machine, p.agent)),
+        Some(_) => Err(unsaid()),
     }
 }
 
@@ -668,7 +701,7 @@ fn mode_again(started: &str, screen: &str) -> &'static str {
 
 /// Whether `again` can start it once it ended: a sub on another machine, its agent gone with the connection to it, and
 /// its session noted there. The last one in its folder may be another agent's.
-// ponytail: claude alone, which is told its session's id as it starts; codex and pi would have to say theirs from there.
+// ponytail: claude, codex and pi, which say their session from there without mallee's hooks; the others don't.
 pub fn can_go_on(p: &mux::Pane) -> bool {
     !p.parent.is_empty() && !p.ssh.is_empty() && !p.worktree.is_empty() && p.stream.is_empty() && is_session(&p.own)
 }
@@ -682,7 +715,8 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let now_there = |alive| Ok::<_, String>(mux::try_all_panes()?.into_iter().find(|now| now.id == p.id && now.since == p.since && (now.alive != Some(false)) == alive));
     let p = &now_there(false)?.filter(can_go_on).ok_or("The agent changed. Nothing was sent.")?;
     mux::reach(&p.id)?;
-    let then = [p.agent.clone(), "--resume".into(), last_session(p)?];
+    let resume = match p.agent.as_str() { "codex" => "resume", "pi" => "--session", _ => "--resume" };
+    let then = [p.agent.clone(), resume.into(), last_session(p)?];
     let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
     let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
     let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
@@ -700,7 +734,8 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let began = Instant::now();
     while began.elapsed() < Duration::from_secs(5) {
         let works = !busy && now_there(true).ok().flatten().is_some_and(|p| observe(&p).0 == State::Working);
-        if works || shown(&mux::capture(&p.id)) > before && tmux::check_draft(&p.id, &p.agent).is_ok() {
+        let unsent = || tmux::check_draft(&p.id, &p.agent).is_err() || tmux::pasted(&p.agent, &tmux::screen(&p.id, &p.agent), words) == Some(true);
+        if works || shown(&mux::capture(&p.id)) > before && !unsent() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -938,9 +973,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         task = format!("{memory}\n{task}");
     }
     let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
-    // On another machine its hooks don't reach this one: its session is known by being given one.
-    let own = if agent == "claude" && !machine.is_empty() && !headless { session_id()? } else { String::new() };
-    if !own.is_empty() { argv.extend(["--session-id".into(), own.clone()]); }
+    // On another machine its hooks don't reach this one: its session is noted there.
+    let own = if matches!(agent.as_str(), "claude" | "codex" | "pi") && !machine.is_empty() && !headless { session_id()? } else { String::new() };
+    if !own.is_empty() && agent == "claude" { argv.extend(["--session-id".into(), own.clone()]); }
     if mode == "plan" {
         if agent == "opencode" { argv = crate::agents::opencode_as(argv, &model, "plan"); }
         if agent == "codex" { task = format!("/plan {task}"); }
@@ -2092,6 +2127,55 @@ mod tests {
         for own in ["", "x\"; touch /tmp/a; \"", &id[1..], &id.replace('-', "a"), &"-".repeat(36), &format!("{}$(a)", &id[..32]), &id.replacen('-', "é", 1)] {
             assert!(!can_go_on(&p(own)), "{own}");
         }
+    }
+
+    #[test]
+    fn a_codex_or_pi_on_another_machine_says_its_own_session() {
+        let id = "01a291a1-72c3-77f2-afca-e0f880ee42d8";
+        assert_eq!(titled("⠇ 01a291a1-72c3-77f2-afca-e0f88... | Fix it | shop"), Some(&id[..29]));
+        assert_eq!(titled("[ ! ] Action Required | 01a291a1-72c3-77f2-afca-e0f88..."), Some(&id[..29]));
+        for title in ["", "shop", "a long name that was cut to its...", "01a291a1-72c3-77f2-afca-$(a);..."] { assert_eq!(titled(title), None, "{title}"); }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let sh = |line: &str| {
+            let out = std::process::Command::new("sh").args(["-c", line]).env("HOME", home).env("SHELL", "/bin/sh").env_remove("CODEX_HOME").output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let own = session_id().unwrap();
+        let notes = home.join(".cache/mallee");
+        // pi is given the extension that notes its session, before its other words
+        let pi = home.join("pi");
+        std::fs::write(&pi, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&pi).status().unwrap();
+        // (a login shell sets its own PATH first)
+        std::fs::write(home.join(".profile"), "PATH=\"$HOME:$PATH\"\n").unwrap();
+        let bare = interactive_argv(vec!["pi".into(), "--model".into(), "a b".into()], Some("say hi"), "host", home.to_str().unwrap(), &own);
+        let said = sh(&bare[4]);
+        let ts = notes.join(format!("own-{own}.ts"));
+        assert_eq!(said, format!("-e\n{}\n--model\na b\n--\nsay hi", ts.display()));
+        assert!(std::fs::read_to_string(ts).unwrap().contains(&format!("own-{own}\", ctx.sessionManager.getSessionId()")));
+
+        // its process is long gone, and is no other's by now
+        std::fs::write(notes.join(format!("own-{own}.pid")), "999999 long ago\n").unwrap();
+        let p = |agent: &str| mux::Pane { agent: agent.into(), own: own.clone(), ..Default::default() };
+        assert_eq!(sh(&last_line(&p("pi"), "")), "mallee-own none");
+        std::fs::write(notes.join(format!("own-{own}")), id).unwrap();
+        assert_eq!(sh(&last_line(&p("pi"), "")), format!("mallee-own {id}"));
+
+        // codex: the one session that begins so; not a subagent's, and none where two do
+        let day = home.join(".codex/sessions/2026/12/19");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = |id: &str, parent: &str| std::fs::write(day.join(format!("rollout-2026-12-19T23-06-46-{id}.jsonl")), format!("{{\"type\":\"session_meta\",\"payload\":{{{parent}\"id\":\"{id}\"}}}}\n")).unwrap();
+        let last = || sh(&last_line(&p("codex"), &id[..29]));
+        rollout("01a28f8b-e30e-76a2-a7b9-4fc9a2e9cfd2", "");
+        assert_eq!(last(), "mallee-own none", "never the last one there");
+        rollout(id, "\"parent_thread_id\":\"01a28f8b-e30e-76a2-a7b9-4fc9a2e9cfd2\",");
+        assert_eq!(last(), "mallee-own none");
+        rollout(id, "");
+        assert_eq!(last(), format!("mallee-own {id}"));
+        rollout(&format!("{}0000000", &id[..29]), "");
+        assert_eq!(last(), "mallee-own none");
     }
 
     #[test]
