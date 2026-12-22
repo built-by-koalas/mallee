@@ -7547,7 +7547,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         app.drain();
         if app.picking {
-            let picks = app.overlay != Overlay::None || app.later.is_some() || app.asking.is_some() || app.switch_to.is_some() || app.foreground.is_some();
+            // (a click into the sidebar closes the picker, and what is picked there counts too)
+            let picks = app.overlay != Overlay::None || app.later.is_some() || app.asking.is_some() || app.switch_to.is_some() || app.foreground.is_some()
+                || app.left_at.is_some() || app.sidebar.menu.is_some();
             if picks { picker_said.clone_from(&app.session.note); } else {
                 // nothing picked, or it is in another window: this one has no use. One that could not be opened says why here
                 app.picking = false;
