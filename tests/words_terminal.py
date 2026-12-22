@@ -328,7 +328,45 @@ def unsent(root: Path):
     print("PASS  unsent words are in the field again, cleared ones by ⌃Z D, and sent ones never by themselves")
 
 
-CHECKS = [steered, esc, shell, inbox, unsent]
+def queued(root: Path):
+    g = Garden(root)
+    finish = g.home / "finish"
+    for i, end in enumerate((("C-d",), ())):
+        g.works(f"work on bed {i}")
+        g.say(f"then the corn {i}", key="M-Enter")
+        g.t.expect("waits")
+        time.sleep(.5)
+        g.again(*end)
+        assert f"then the corn {i}" in g.t.expect("waits")
+        # Seen at work, then at rest: it goes by itself.
+        g.t.expect("Esc stop")
+        finish.touch()
+        g.t.expect(f"Done: then the corn {i}", absent="waits")
+        finish.unlink()
+    # The turn ended while Mallee was away: it waits for a key, and the row says which.
+    g.works("work on the fence")
+    g.say("then the gate", key="M-Enter")
+    g.t.expect("waits")
+    time.sleep(.5)
+    pid = g.t.tmux("display-message", "-pt", g.t.target, "#{pane_pid}").strip()
+    os.kill(int(pid), signal.SIGKILL)
+    finish.touch()
+    until(lambda: "Done: work on the fence" in g.agent("capture-pane", "-pt", "%0"), "the turn's end")
+    g.open()
+    screen = g.t.expect("sends · alt ↑")
+    assert "waits" in screen and "then the gate" in screen, screen
+    time.sleep(2)
+    assert g.told()[-1] == "work on the fence", g.told()
+    g.t.keys("Enter")
+    g.t.expect("Done: then the gate", absent="waits")
+    g.again()
+    time.sleep(1)
+    assert "waits" not in g.t.expect("Done: then the gate")
+    g.tells("Plant the peas", "work on bed 0", "then the corn 0", "work on bed 1", "then the corn 1", "work on the fence", "then the gate")
+    print("PASS  queued messages wait again after quitting and after a kill, and each goes once")
+
+
+CHECKS = [steered, esc, shell, inbox, unsent, queued]
 
 if __name__ == "__main__":
     for check in CHECKS:

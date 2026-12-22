@@ -772,6 +772,9 @@ struct App {
     /// the conversation whose kept words were looked for, and those put in the field by themselves
     kept_for: Option<PathBuf>,
     put_back: Option<String>,
+    /// what waits in the queue as it is on disk, and under which conversation
+    queue_draft: Option<drafts::Draft>,
+    queue_kept: (PathBuf, Vec<String>),
     picker_draft: Option<compose::Composer>,
     draft_choices: Vec<(String, PathBuf)>,
     popup_choices: Vec<popups::Popup>,
@@ -959,6 +962,8 @@ impl App {
             outgoing: None,
             kept_for: None,
             put_back: None,
+            queue_draft: None,
+            queue_kept: Default::default(),
             picker_draft: None,
             draft_choices: Vec::new(),
             popup_choices: Vec::new(),
@@ -2295,6 +2300,10 @@ impl App {
     }
 
     fn submit(&mut self) {
+        if self.queue_waits_for_you() {
+            let next = self.session.queue.remove(0);
+            self.input.set(next);
+        }
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
         if !command && self.session.state.asks.is_some() {
@@ -3244,6 +3253,7 @@ impl App {
             self.draft = None;
         }
         self.kept_for = Some(scope.clone());
+        self.queue_back();
         let mut paths = drafts::available(&scope).unwrap_or_default();
         paths.retain(|path| match drafts::kind(path) {
             drafts::Kept::Unsent => true,
@@ -3257,6 +3267,59 @@ impl App {
         } else if !paths.is_empty() && self.session.note.is_empty() {
             self.session.note = self.keys.hint("ctrl-z d", "recover private draft");
         }
+    }
+
+    /// What waited when Mallee ended waits again. It goes by itself once the agent was at work and rests, or by ⏎.
+    fn queue_back(&mut self) {
+        let scope = self.thread_path("terminal-queues", &self.session.target().conversation);
+        let mut merged = Vec::new();
+        // each window's own file, held while it is open: no two send the same message
+        for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
+            let Ok((file, words)) = drafts::read(&scope, path) else { continue };
+            self.session.queue.extend(words.images);
+            merged.push(file);
+        }
+        if merged.is_empty() { return; }
+        self.session.dirty = true;
+        self.keep_queue();
+        if self.queue_kept.1 == self.session.queue {
+            for file in merged { let _ = file.delivered(); }
+        }
+    }
+
+    fn keep_queue(&mut self) {
+        let scope = self.thread_path("terminal-queues", &self.session.target().conversation);
+        let queue = &self.session.queue;
+        if self.queue_kept.1 == *queue && (queue.is_empty() || self.queue_kept.0 == scope) { return; }
+        let words = compose::Composer { images: queue.clone(), ..Default::default() };
+        match drafts::checkpoint(&mut self.queue_draft, &scope, &words) {
+            Ok(()) => self.queue_kept = (scope, queue.clone()),
+            Err(e) => self.session.note = format!("Queue not saved: {e}"),
+        }
+    }
+
+    /// The first that waits, when nothing but you sends it: the agent rests, or has ended.
+    pub fn queue_waits_for_you(&self) -> bool {
+        let s = &self.session;
+        !s.queue.is_empty() && self.input == compose::Composer::default() && !s.working() && s.state.asks.is_none()
+            && s.pending.is_none() && s.starting.is_none() && s.first.is_none()
+    }
+
+    /// A turn ended and the first that waited went: kept as a sent message is, until its turn is seen.
+    fn settle(&mut self) {
+        let first = self.session.queue.first().cloned();
+        let waiting = self.session.queue.len();
+        self.session.settle();
+        if self.session.queue.len() < waiting && let Some(words) = first {
+            let mut input = compose::Composer::default();
+            input.set(words);
+            let (scope, mut draft) = (self.draft_path(), None);
+            if drafts::checkpoint(&mut draft, &scope, &input).is_ok() && let Some(mut d) = draft {
+                let _ = d.mark(drafts::Kept::Sent);
+                self.outgoing = Some((d, input));
+            }
+        }
+        self.keep_queue();
     }
 
     /// Whether a sent draft has its turn in the conversation: it is let go of then.
@@ -6570,7 +6633,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
         }
         let sent = app.session.sent;
-        app.session.settle();
+        app.settle();
         app.went_down(sent);
         app.watch_reviews();
         app.watch_show();
@@ -6905,6 +6968,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         {
             app.session.note = format!("Draft not saved: {e}");
         }
+        app.keep_queue();
     }
     Ok(())
 }
