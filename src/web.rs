@@ -519,10 +519,11 @@ impl Server {
         if method == "visible" {
             let stream = self.streams.lock().unwrap().get(&ask.stream).cloned();
             if let Some(stream) = stream {
-                // its child looks around less while nobody sees it. (Told under the lock: of two at once both keep the same)
-                let mut away = stream.away.lock().unwrap();
-                *away = (p["visible"] == false).then(Instant::now);
-                stream.tell(&json!({"id": 0, "method": "visible", "params": {"visible": p["visible"] != false}}));
+                // its child looks around less while nobody sees it. (Kept before another can tell it: of two at once both keep
+                // the same. Not under `away`'s own lock, which whoever makes room for a window waits for)
+                let mut child = stream.stdin.lock().unwrap();
+                if let Some(to) = child.as_mut() { let _ = to.write_all(format!("{}\n", json!({"id": 0, "method": "visible", "params": {"visible": p["visible"] != false}})).as_bytes()); }
+                *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now);
             }
             return json!({"result": true});
         }
