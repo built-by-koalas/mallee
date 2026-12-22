@@ -494,7 +494,7 @@ fn replies_follow_the_question_and_the_final_selection() {
 pub fn answer(pane: &str, agent: &str, n: u64) -> Result<(), String> {
     let a = on_pane(pane, agent, &crate::mux::capture(pane)).ok_or("The agent is no longer asking")?;
     // nothing here says which question was seen
-    if leave(agent, &a) { return Err("Open this conversation to answer".into()); }
+    if leave(agent, &a) { return Err("Nothing was sent: this is an approval, and this command can't tell which one you read. Open the worktree's conversation in mallee and answer it there.".into()); }
     pick(pane, agent, &a, n)
 }
 
