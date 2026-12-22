@@ -136,6 +136,8 @@ pub struct Sub {
     pub name: String,
     /// None until it is known to have started
     pub pane: Option<String>,
+    /// The agent's own session id, once known: opens its thread when its pane is gone
+    pub conversation: Option<String>,
     pub choice: Choice,
 }
 
@@ -402,8 +404,18 @@ impl Store {
         let socket = std::env::var("MALLEE_MUX_TMUX_SOCKET").ok().filter(|s| !s.is_empty()).map(|s| format!("export MALLEE_MUX_TMUX_SOCKET={}; ", crate::tmux::quote(&s)));
         // Its mark is in place before it starts anything.
         let line = format!("{}export {}={}; exec {} factory carry {}", socket.unwrap_or_default(), crate::mux::FACTORY, run.id, crate::tmux::quote(&exe.to_string_lossy()), run.id);
-        crate::jobs::start(&run.root, &format!("factory-{}", run.id), &line)?;
-        self.update(|r| { r.launched = now(); Ok::<_, String>(()) }).map(|_| ())
+        let name = format!("factory-{}", run.id);
+        self.update(|r| { r.launched = now(); Ok::<_, String>(()) })?;
+        // tmux shows a process that just died as alive for a moment, and `start` leaves a live job be. Only the
+        // owner's lock says that one has it.
+        for _ in 0..20 {
+            crate::jobs::start(&run.root, &name, &line)?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if self.carried() || self.read()?.state.over() { return Ok(()); }
+        }
+        // slow to start is not dead
+        if crate::jobs::list()?.iter().any(|j| j.run.name == name && j.run.wt == run.root && j.status.live()) { return Ok(()); }
+        Err("Its process ended as it started".into())
     }
 
     /// The state with what only a look at its process can say.

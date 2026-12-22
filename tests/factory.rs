@@ -24,7 +24,10 @@ def play(task):
     step = re.search(r"You do one step, (\w+)", task).group(1).lower()
     with open(os.path.join(home, "launched"), "a") as f: f.write(step + "\n")
     with open(os.path.join(home, "told-" + step), "w") as f: f.write(task)
-    keep("user", task)
+    # as its hooks do, before there is a transcript; the other steps' agents have none, and are known by theirs
+    late = step == "reproduce"
+    if not late: keep("user", task)
+    if late: subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_session", ident], check=True)
     if os.path.exists(os.path.join(home, "play", step + "-asks")):
         subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_permission", "sample"], check=True)
         state("asks")
@@ -36,6 +39,7 @@ def play(task):
     env = dict(os.environ, SLUG=(re.search(r"-t ([^\s`]+)", task) or [None, ""])[1],
                EVIDENCE=(re.search(r"Put evidence you make in (\S+)\.\n", task) or [None, ""])[1])
     done = subprocess.run(["sh", os.path.join(home, "play", step)], capture_output=True, text=True, env=env)
+    if late: keep("user", task)
     keep("assistant", [{"type": "text", "text": done.stdout or done.stderr}])
     state("idle")
     print("\n? for shortcuts\n❯ ", end="", flush=True)
@@ -259,6 +263,7 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
 
     let run = lab.asked(&id, "accept", "approve");
     assert!(lab.told("fix").contains("and nothing else."), "the approved words, not the first ones");
+    assert!(lab.told("fix").contains("runs regression, `sh test.sh`") && lab.told("fix").contains("runs suite, `sh suite.sh`"), "it knows which test it is asked for");
     let tests = last(&run, "test")["evidence"].as_array().unwrap();
     let shown: Vec<_> = tests.iter().map(|e| (e["name"].as_str().unwrap(), e["exit"].as_i64().unwrap(), e["expected"].as_bool().unwrap())).collect();
     assert_eq!(shown, [("regression", 1, true), ("regression", 0, true), ("suite", 0, true)]);
@@ -322,10 +327,12 @@ fn a_dead_process_is_replaced_once_and_nothing_is_launched_twice() {
     let lab = Lab::new("");
     lab.play("reproduce", &format!("while [ ! -e \"$HOME/go\" ]; do sleep 0.1; done\n{PASS}"));
     let id = lab.start();
-    lab.until(&id, "sub at work", |r| step(r, "reproduce")["attempts"][0]["state"] == "working");
+    lab.until(&id, "sub at work, its thread known", |r| step(r, "reproduce")["attempts"][0]["state"] == "working" && step(r, "reproduce")["attempts"][0]["sub"]["conversation"].is_string());
     assert!(lab.refused(&[&["factory", "start"], &Lab::BUG[..], &["--confirm", "000000000000"]].concat()).contains("changed since"));
     // its process dies, and two windows open it at once
     lab.kill(&id);
+    // tmux still shows a live job in its place for a moment
+    lab.until(&id, "its terminal free", |_| lab.try_mallee(&["run", &format!("factory-{id}"), "--", "sleep", "1"]).status.success());
     let windows: Vec<_> = (0..2).map(|_| lab.command(&["factory", "open", &id]).spawn().unwrap()).collect();
     for mut w in windows { assert!(w.wait().unwrap().success()); }
     lab.until(&id, "a process that has it", |r| r["state"]["kind"] == "working");
@@ -337,8 +344,15 @@ fn a_dead_process_is_replaced_once_and_nothing_is_launched_twice() {
     // and stopping it leaves its work
     assert!(!lab.alive(&id).is_empty(), "its idle subs are still there");
     lab.json(&["factory", "stop", &id]);
-    lab.until(&id, "stop", |r| r["state"]["kind"] == "stopped");
+    let run = lab.until(&id, "stop", |r| r["state"]["kind"] == "stopped");
     assert_eq!(lab.alive(&id), [""; 0]);
+    // their windows are closed, and their threads still open
+    let threads = ["reproduce", "plan"].map(|s| last(&run, s)["sub"]["conversation"].as_str().unwrap_or_default().to_owned());
+    assert_ne!(threads[0], threads[1]);
+    for (t, goal) in threads.iter().zip(["one step, Reproduce", "one step, Plan"]) {
+        let out = lab.command(&["thread", "show", t]).current_dir(run["worktree"].as_str().unwrap()).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains(goal), "{t}: {out:?}");
+    }
     assert!(lab.refused(&["factory", "stop", &id]).contains("already over"));
 }
 

@@ -58,6 +58,9 @@ pub(super) fn git(dir: &str, args: &[&str]) -> Result<String, String> {
     if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).trim().into()) } else { Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim())) }
 }
 
+/// A command as a person types it: quotes only where a word needs them.
+fn shown_line(argv: &[String]) -> String { argv.iter().map(|a| crate::tmux::quote(a)).collect::<Vec<_>>().join(" ") }
+
 fn short(commit: &str) -> &str { commit.get(..7).unwrap_or(commit) }
 
 fn first_line(text: &str) -> String { proof::redact(text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default()).chars().take(200).collect() }
@@ -195,7 +198,7 @@ fn back(run: &mut Run, to: &str, why: &str) {
     let mut told = why.to_owned();
     // not an older attempt's, of another commit
     for e in run.attempt().filter(|a| a.from == run.head).into_iter().flat_map(|a| &a.evidence) {
-        if let Evidence::Command { argv, commit, excerpt, expected: false, .. } = e { told += &format!("\n\n$ {}  (at {})\n{excerpt}", mallee_machines::run::shell_join(argv), short(commit)); }
+        if let Evidence::Command { argv, commit, excerpt, expected: false, .. } = e { told += &format!("\n\n$ {}  (at {})\n{excerpt}", shown_line(argv), short(commit)); }
         if let Evidence::Review { slug, blockers: 1.., .. } = e { told += &format!("\n\nRead the findings with `mallee review -t {slug} threads`."); }
     }
     let Some(i) = run.steps.iter().position(|s| s.id == to) else { return };
@@ -357,7 +360,7 @@ pub(super) fn answered(run: &mut Run, ask: &Ask, pick: Pick, reason: String) {
 fn draft(run: &Run) -> String {
     let mut out = format!("# {}\n\n{}\n", first_line(&run.setup.input.goal), run.setup.input.goal.trim());
     let checks: Vec<String> = evidence(run).filter_map(|e| match e {
-        Evidence::Command { argv, commit, exit, expected: true, .. } => Some(format!("- `{}` at {}: {}", mallee_machines::run::shell_join(argv), short(commit), if *exit == Some(0) { "passes" } else { "fails, as it should without the fix" })),
+        Evidence::Command { argv, commit, exit, expected: true, .. } => Some(format!("- `{}` at {}: {}", shown_line(argv), short(commit), if *exit == Some(0) { "passes" } else { "fails, as it should without the fix" })),
         _ => None,
     }).collect();
     if !checks.is_empty() { out += &format!("\n## Checked on {}\n\n{}\n\nThese ran locally. They are not this pull request's CI.\n", run.setup.host.label, checks.join("\n")); }
@@ -570,7 +573,7 @@ impl Carrier {
             None => {}
         }
         let name = named(run, &step.id, number, &mux::try_all_panes()?);
-        next.sub = Some(Sub { name: name.clone(), pane: None, choice: choice.clone() });
+        next.sub = Some(Sub { name: name.clone(), pane: None, conversation: None, choice: choice.clone() });
         self.update(|r| r.steps[i].attempts.push(next))?;
         let mode = match mode { Mode::Ask => "ask", Mode::Edits => "edits", Mode::Plan => "plan" };
         let Choice { agent, model, effort } = choice;
@@ -631,6 +634,12 @@ impl Carrier {
         if self.watch.as_ref().is_none_or(|(id, _)| *id != p.id) { (self.watch, self.silent) = (Some((p.id.clone(), sub::Watch::default())), None); }
         let watch = &mut self.watch.as_mut().expect("just set").1;
         let outcome = watch.step(run.worktree.as_deref().unwrap_or(&run.root), p, &s.name);
+        // From its hooks, else the transcript the watch just matched. Saved now: its pane may be gone at the next look.
+        let id = Some(p.conversation().to_owned()).filter(|c| !c.is_empty()).unwrap_or_else(|| mux::tagged(&p.id, "conv"));
+        if !id.is_empty() && s.conversation.as_ref() != Some(&id) {
+            self.update(|r| if let Some(s) = r.attempt_mut().and_then(|a| a.sub.as_mut()) { s.conversation = Some(id); })?;
+        }
+        let watch = &self.watch.as_ref().expect("just set").1;
         let told = outcome.is_some();
         let (state, said) = (watch.state, watch.said.clone());
         match state {
@@ -1034,6 +1043,13 @@ fn prompt(run: &Run, i: usize, attempt: u32, review: Option<&str>, wt: &str) -> 
     if editing {
         let tested = w.steps[i..].iter().any(|s| matches!(s.gate, Some(Gate::Tests { regression: Some(_), .. })));
         if tested { let _ = writeln!(out, "\nCommit the regression test alone first, then the fix in later commits. The test must fail at its own commit and pass unchanged at the last one. To change the test, make its commit again from {} and put the fix back on top.", short(&run.setup.base.commit)); }
+        // Its test has to be where the regression check looks for it.
+        for s in &w.steps[i..] {
+            let Some(Gate::Tests { regression, checks }) = &s.gate else { continue };
+            for (name, on) in regression.iter().map(|r| (r, "at the test's own commit, where it must fail, and at the last, where it must pass")).chain(checks.iter().map(|c| (c, "at the last commit, where it must pass"))) {
+                if let Some(c) = w.checks.get(name) { let _ = writeln!(out, "Mallee then runs {name}, `{}`, {on}.", shown_line(&c.argv)); }
+            }
+        }
         let _ = writeln!(out, "Commit all of your work to {}.", run.setup.branch.as_deref().unwrap_or("this branch"));
     } else { let _ = writeln!(out, "\nDo not change, commit or stage any file in {wt}. Put evidence you make in {}.", evidence_dir(run, &step.id, attempt)?.display()); }
     let _ = write!(out, "Never push, open a pull request or merge.\n\n{}", proof::FORM);
