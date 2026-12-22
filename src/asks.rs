@@ -431,6 +431,10 @@ fn an_approval_is_for_the_command_its_box_draws() {
     assert!(a.text.ends_with("\n$ ls build"), "told with the question: {}", a.text);
     let hidden = codex("ls \u{202e}build");
     assert!(hidden.text.ends_with("\n$ ls \\u{202e}build") && !same_content(&a, &hidden), "{}", hidden.text);
+    let grok = on_screen("grok", "   ›  Tidy up\n   │ ls \u{202e}build\n   2 (●) Yes, proceed\n   3 (○) No, reject\n   2/3:select  │  Tab:next option\n").unwrap();
+    assert!(grok.text.starts_with("grok asks to: Tidy up") && grok.text.contains("ls \\u{202e}build"), "{}", grok.text);
+    let own = on_screen("claude", " Which emoji do you allow?\n\n ❯ 1. 👩\u{200d}💻\n   2. None\n   3. Type something.\n\n Enter to select · ↑/↓ to navigate · Esc to cancel\n").unwrap();
+    assert_eq!(own.options[0], "👩\u{200d}💻", "claude's own question stays as its transcript has it");
     let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
     assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::unread("codex", &a));
 }
@@ -574,8 +578,9 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
         }
     }
     let mut a = mallee_driver::asks::by(agent, screen)?;
-    // asking leave, it is shown to the letter wherever it is drawn: with what a screen would hide
-    if mallee_driver::asks::approval(agent, &a) || crate::sub::permission(&a) {
+    // asking leave, it is shown to the letter wherever it is drawn: with what a screen would hide. By its words alone
+    // one of claude's own questions can look so, and that is compared with its transcript
+    if mallee_driver::asks::approval(agent, &a) || agent != "claude" && crate::sub::permission(&a) {
         for said in std::iter::once(&mut a.text).chain(&mut a.options).chain(&mut a.notes) { *said = visible(said); }
     }
     Some(a)
