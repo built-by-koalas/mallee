@@ -44,6 +44,7 @@ pub mod look;
 pub mod memory;
 pub mod notes;
 pub mod notes_page;
+pub mod notes_view;
 pub mod notify;
 pub mod serve;
 pub mod places;
