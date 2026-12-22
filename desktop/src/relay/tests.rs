@@ -1,15 +1,17 @@
 use super::{
-    api::{Ask, Secret},
+    api::{Ask, DeviceStep, Secret, Step},
     *,
 };
 use gpui::{TestAppContext, VisualTestContext, size};
-use mallee::relay::ui::{RemoteInfo, Zeroizing};
+use mallee::relay::ui::{AuditRow, Group, Index, Member, Org, OrgAction, OrgDevice, OwnDevice, Refreshed, RemoteInfo, Role as Rank, Zeroizing};
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
 
 const ORIGIN: &str = "ab12cd34ab12cd34ab12cd34ab12cd34";
+const OWN: &str = "1111222233334444555566667777888811112222333344445555666677778888";
+const OTHER: &str = "9999222233334444555566667777888811112222333344445555666677778888";
 const PASSWORD: &str = "a made up password";
 
 /// A made-up relay: what it was asked, and what it answers. Nothing here reaches ssh, a file or the keychain.
@@ -21,6 +23,17 @@ struct Fake {
     /// Taken by a test to keep a step waiting.
     hold: Arc<Mutex<()>>,
     sign_out: Arc<Mutex<Option<String>>>,
+    world: Arc<Mutex<World>>,
+}
+
+/// What a signed-in account finds.
+#[derive(Default)]
+struct World {
+    devices: Vec<OwnDevice>,
+    orgs: Vec<OrgRow>,
+    org: Option<Org>,
+    steps: Vec<Step>,
+    refuse: Option<String>,
 }
 
 impl Fake {
@@ -37,6 +50,7 @@ struct FakeApi {
     log: Arc<Mutex<Vec<String>>>,
     hold: Arc<Mutex<()>>,
     sign_out: Arc<Mutex<Option<String>>>,
+    world: Arc<Mutex<World>>,
 }
 
 impl Door for Fake {
@@ -69,7 +83,7 @@ impl Door for Fake {
         if let Some(why) = self.refuse_sign_in.lock().unwrap().take() {
             return Err(why);
         }
-        Ok(Arc::new(FakeApi { name: name.into(), log: self.log.clone(), hold: self.hold.clone(), sign_out: self.sign_out.clone() }))
+        Ok(Arc::new(FakeApi { name: name.into(), log: self.log.clone(), hold: self.hold.clone(), sign_out: self.sign_out.clone(), world: self.world.clone() }))
     }
     fn recover(&self, name: &str, remote: Option<&str>, mut ask: Ask) -> Result<(), String> {
         self.say(format!("recover {name} {remote:?}"));
@@ -88,7 +102,7 @@ impl Api for FakeApi {
             remote: Some("koalas".into()),
             origin: ORIGIN.into(),
             expires: mallee::session::now() + 3600,
-            fingerprint: None,
+            fingerprint: Some(OWN.into()),
             unpinned: None,
             account: "a1".into(),
         }
@@ -100,6 +114,32 @@ impl Api for FakeApi {
     }
     fn forget(&self) -> Result<(), String> {
         self.log.lock().unwrap().push("forget".into());
+        Ok(())
+    }
+    fn devices(&self) -> Result<Vec<OwnDevice>, String> {
+        Ok(self.world.lock().unwrap().devices.clone())
+    }
+    fn org(&self, _: &str) -> Result<Org, String> {
+        self.world.lock().unwrap().org.clone().ok_or("no such organization".into())
+    }
+    fn audit(&self, _: &str) -> Result<Vec<AuditRow>, String> {
+        Ok(vec![AuditRow { seq: 1, at: 1, actor: "ada".into(), device: String::new(), what: "joined".into() }])
+    }
+    fn refresh(&self, _: Option<&str>) -> Result<Refreshed, String> {
+        let world = self.world.lock().unwrap();
+        match &world.refuse {
+            Some(e) => Err(e.clone()),
+            None => Ok(Refreshed { orgs: world.orgs.clone(), index: Index { threads: vec![] }, waiting: vec![] }),
+        }
+    }
+    fn act(&self, step: &Step, mut ask: Ask) -> Result<(), String> {
+        if let Step::Devices(DeviceStep::Init(_)) = step {
+            let back = ask(Secret::Save(Zeroizing::new("NEW KIT".into())))?;
+            if *back != "NEW KIT" {
+                return Err("The kit differs. Nothing changed.".into());
+            }
+        }
+        self.world.lock().unwrap().steps.push(step.clone());
         Ok(())
     }
 }
@@ -141,7 +181,9 @@ fn settle(cx: &mut VisualTestContext) {
         let shell = cx.update(|window, _| window.root::<Shell>().flatten()).expect("shell");
         shell.read_with(cx, |s, cx| {
             let relay = s.relay.as_ref().unwrap().read(cx);
-            relay.leaving.is_none() && relay.page.as_ref().is_none_or(|p| !p.read(cx).busy() || p.read(cx).prompter.read(cx).open())
+            s.page.as_ref().is_none_or(|p| p.settled(cx))
+                && relay.leaving.is_none()
+                && relay.page.as_ref().is_none_or(|p| !p.read(cx).busy() || p.read(cx).prompter.read(cx).open())
         })
     });
 }
@@ -447,6 +489,27 @@ fn signing_out_goes_on_after_the_page_is_left_and_says_how_it_ended() {
 }
 
 #[test]
+fn a_session_the_relay_ended_is_not_ended_again_by_a_late_sign_out() {
+    let fake = pinned();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&fake, &mut app);
+    click(cx, "account-row");
+    fill(cx, "field-Account", "ada");
+    fill(cx, "field-Password", PASSWORD);
+    click(cx, "sign-in");
+    click(cx, "account-row");
+    let hold = fake.hold.clone();
+    let held = hold.lock().unwrap();
+    press(cx, "sign-out");
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    relay.update(cx, |r, cx| r.leave(Some("Your session ended.".into()), cx));
+    drop(held);
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    relay.read_with(cx, |r, _| assert_eq!(r.note.as_deref(), Some("Your session ended.")));
+}
+
+#[test]
 fn relays_named_like_the_pickers_own_parts_are_picked_as_themselves() {
     let fake = pinned();
     for name in ["add", "picker"] {
@@ -521,6 +584,15 @@ fn with_no_project_sign_in_stays_through_readings_and_closes_to_the_first_page_a
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("welcome").is_some(), "at once, not at the next reading");
+    // Machines stays through a reading too, and closes to the same page.
+    view.update(cx, |s, cx| {
+        s.open_machines(crate::machines::At::List, cx);
+        s.open_selected(cx);
+        assert!(s.machines.take().is_some());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("welcome").is_some(), "behind Machines");
     // A folder opened from the menu takes the page's place.
     click(cx, "account-row");
     view.update(cx, |s, cx| s.show_project("/dev/null/shop".into(), cx));
@@ -528,7 +600,7 @@ fn with_no_project_sign_in_stays_through_readings_and_closes_to_the_first_page_a
 }
 
 #[test]
-fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and_the_relays_page() {
+fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_machines_and_the_relays_page() {
     let (_home, _one) = crate::sidebar::tests::private_home();
     let mut app = TestAppContext::single();
     let (view, cx) = shell(&pinned(), &mut app);
@@ -537,10 +609,11 @@ fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and
     let open = |s: &mut Shell, place: &str, cx: &mut Context<Shell>| match place {
         "notes" => s.in_notes = true,
         "designs" => s.open_designs(cx),
+        "machines" => s.open_machines(crate::machines::At::List, cx),
         _ => s.open_account(cx),
     };
-    let there = |s: &Shell| s.in_notes || s.in_designs || s.page.is_some();
-    for place in ["notes", "designs", "the relay"] {
+    let there = |s: &Shell| s.in_notes || s.in_designs || s.machines.is_some() || s.page.is_some();
+    for place in ["notes", "designs", "machines", "the relay"] {
         let go = |cx: &mut VisualTestContext| {
             view.update(cx, |s, cx| {
                 let project = |root: &str, threads| crate::Project { root: root.into(), threads };
@@ -568,4 +641,215 @@ fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and
         cx.run_until_parked();
         view.read_with(cx, |s, _| assert_eq!((there(s), s.selected.clone()), (false, Some(thread().key())), "a click from {place}"));
     }
+}
+
+fn device(fingerprint: &str, current: bool) -> OwnDevice {
+    let expires = mallee::session::now() + 300 * 86400;
+    OwnDevice { fingerprint: fingerprint.into(), signing: String::new(), current, expired: false, expires }
+}
+
+/// Signed in as ada, on her account page.
+fn signed_in(world: World, app: &mut TestAppContext) -> (Arc<Fake>, Entity<Shell>, &'static mut VisualTestContext) {
+    let fake = pinned();
+    *fake.world.lock().unwrap() = world;
+    let (view, cx) = shell(&fake, app);
+    let api = fake.sign_in("ada", &Zeroizing::new(PASSWORD.into()), None).ok().unwrap();
+    view.update(cx, |s, cx| {
+        s.relay.clone().unwrap().update(cx, |r, cx| r.enter(Me::new(api), cx));
+        s.open_account(cx);
+    });
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    // The relay's own round, not the local copy before it: it would replace what a test sets up.
+    let orgs = fake.world.lock().unwrap().orgs.len();
+    until(cx, "a first round", |cx| {
+        relay.read_with(cx, |r, _| r.seen.as_ref().is_some_and(|s| s.orgs.len() == orgs) || r.offline.is_some() || r.me.is_none())
+    });
+    settle(cx);
+    (fake, view, cx)
+}
+
+fn steps(fake: &Fake) -> Vec<Step> {
+    std::mem::take(&mut fake.world.lock().unwrap().steps)
+}
+
+#[test]
+fn the_first_device_shows_its_whole_fingerprint_and_its_kit_once() {
+    let mut app = TestAppContext::single();
+    let (fake, _, cx) = signed_in(World::default(), &mut app);
+    click(cx, "device-init");
+    assert!(cx.debug_bounds("fingerprint").is_some());
+    assert!(steps(&fake).is_empty(), "nothing happens before the fingerprint was compared");
+    click(cx, "offer-yes");
+    until(cx, "the kit", |cx| cx.debug_bounds("kit").is_some());
+    cx.simulate_input("ANOTHER KIT");
+    click(cx, "prompt-continue");
+    until(cx, "a refusal", |cx| cx.debug_bounds("steps-note").is_some());
+    assert!(cx.debug_bounds("kit").is_none() && steps(&fake).is_empty());
+    click(cx, "device-init");
+    click(cx, "offer-yes");
+    until(cx, "a kit", |cx| cx.debug_bounds("kit").is_some());
+    cx.simulate_input("NEW KIT");
+    click(cx, "prompt-continue");
+    until(cx, "it is set up", |cx| cx.debug_bounds("steps-note").is_some());
+    assert!(cx.debug_bounds("kit").is_none());
+    assert_eq!(steps(&fake), [Step::Devices(DeviceStep::Init(OWN.into()))]);
+}
+
+#[test]
+fn another_device_is_added_by_its_whole_fingerprint_and_removed_only_after_a_yes() {
+    let mut app = TestAppContext::single();
+    let world = World { devices: vec![device(OWN, true), device(OTHER, false)], ..Default::default() };
+    let (fake, _, cx) = signed_in(world, &mut app);
+    let field = "field-The other device's fingerprint";
+    fill(cx, field, "9999 2222");
+    click(cx, "device-approve");
+    assert!(cx.debug_bounds("offer").is_none(), "part of a fingerprint is not enough");
+    fill(cx, field, " 3333444455556666777788881111222233334444555566667777 8888");
+    click(cx, "device-approve");
+    assert!(cx.debug_bounds("fingerprint").is_some() && steps(&fake).is_empty());
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [Step::Devices(DeviceStep::Approve(OTHER.into()))]);
+    click(cx, format!("retire-{OTHER}").leak());
+    click(cx, "offer-no");
+    assert!(steps(&fake).is_empty());
+    click(cx, format!("retire-{OTHER}").leak());
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [Step::Devices(DeviceStep::Retire(OTHER.into()))]);
+}
+
+fn lab(role: Rank) -> World {
+    let waiting = |name: &str, fingerprint: Option<&str>| OrgDevice {
+        name: name.into(),
+        signing: format!("key-of-{name}"),
+        fingerprint: fingerprint.map(Into::into),
+        approved: false,
+        requires_owner: false,
+    };
+    let member = |name: &str, role| Member { name: name.into(), role };
+    World {
+        devices: vec![device(OWN, true)],
+        orgs: vec![OrgRow { org: "lab".into(), role: Some(role), approved: true }, OrgRow { org: "den".into(), role: None, approved: false }],
+        org: Some(Org {
+            org: "lab".into(),
+            role,
+            members: vec![member("ada", role), member("bo", Rank::Member), member("cam", Rank::Admin)],
+            devices: vec![waiting("bo", Some(OTHER)), waiting("cam", None)],
+            groups: vec![Group { name: "core".into(), members: vec!["ada".into()] }],
+            threads: vec![],
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_owner_approves_a_device_by_fingerprint_and_changes_roles_and_groups() {
+    let mut app = TestAppContext::single();
+    let (fake, _, cx) = signed_in(lab(Rank::Owner), &mut app);
+    click(cx, "accept-den");
+    assert_eq!(steps(&fake), [Step::Org("den".into(), OrgAction::Accept {})]);
+    click(cx, "org-row");
+    assert!(cx.debug_bounds("approve-cam").is_none(), "without a fingerprint there is nothing to compare");
+    click(cx, "approve-bo");
+    assert!(cx.debug_bounds("fingerprint").is_some() && steps(&fake).is_empty());
+    click(cx, "offer-yes");
+    click(cx, "role-of-bo");
+    click(cx, "role-admin");
+    assert!(cx.debug_bounds("org-menu").is_none() && cx.debug_bounds("devices-bo").is_none(), "a menu does not open the row");
+    click(cx, "offer-yes");
+    click(cx, "edit-core");
+    click(cx, "toggle-core-bo");
+    let done = [
+        OrgAction::Approve { account: "bo".into(), device: "key-of-bo".into() },
+        OrgAction::Role { account: "bo".into(), role: Rank::Admin },
+        OrgAction::GroupAdd { group: "core".into(), account: "bo".into() },
+    ];
+    assert_eq!(steps(&fake), done.map(|a| Step::Org("lab".into(), a)));
+    assert!(cx.debug_bounds("invite").is_none(), "its field opens on asking");
+    click(cx, "invite-open");
+    fill(cx, "field-Invite someone", "dee");
+    click(cx, "invite");
+    click(cx, "more-bo");
+    click(cx, "remove-bo");
+    assert_eq!(steps(&fake), [Step::Org("lab".into(), OrgAction::Invite { account: "dee".into() })]);
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [Step::Org("lab".into(), OrgAction::Remove { account: "bo".into() })]);
+}
+
+#[test]
+fn members_and_admins_are_offered_only_what_the_relay_lets_them_do() {
+    for (role, invites, removes_admin) in [(Rank::Member, false, false), (Rank::Admin, true, false), (Rank::Owner, true, true)] {
+        let mut app = TestAppContext::single();
+        let mut world = lab(role);
+        if role == Rank::Member {
+            // As the relay answers a member: nobody else, and only their own devices.
+            let org = world.org.as_mut().unwrap();
+            org.members.clear();
+            org.devices.clear();
+        }
+        let (_, _, cx) = signed_in(world, &mut app);
+        click(cx, "org-row");
+        assert!(cx.debug_bounds("member-ada").is_some());
+        for id in ["invite-open", "group-open", "approve-bo", "org-log-toggle", "edit-core"] {
+            assert_eq!(cx.debug_bounds(id).is_some(), invites, "{id} for {role:?}");
+        }
+        assert_eq!(cx.debug_bounds("role-of-cam").is_some(), role == Rank::Owner);
+        assert_eq!(cx.debug_bounds("more-cam").is_some(), removes_admin, "{role:?}");
+        assert!(cx.debug_bounds("more-ada").is_none() && cx.debug_bounds("remove-bo").is_none());
+    }
+}
+
+#[test]
+fn a_member_with_two_devices_has_each_compared_and_approved_on_its_own() {
+    let mut app = TestAppContext::single();
+    let mut world = lab(Rank::Owner);
+    let devices = &mut world.org.as_mut().unwrap().devices;
+    devices[0].signing = "aaaaaaaa11".into();
+    let phone = OrgDevice { signing: "bbbbbbbb22".into(), fingerprint: Some("c".repeat(64)), ..devices[0].clone() };
+    let laptop = OrgDevice { signing: "cccccccc33".into(), fingerprint: Some("d".repeat(64)), approved: true, ..phone.clone() };
+    devices.extend([phone, laptop]);
+    let (fake, view, cx) = signed_in(world, &mut app);
+    click(cx, "org-row");
+    assert!(cx.debug_bounds("devices-bo").is_none());
+    click(cx, "approve-bo");
+    assert!(cx.debug_bounds("approve-bo").is_none(), "each device has its own now");
+    assert!(cx.debug_bounds("offer").is_none(), "which of the two is not guessed");
+    let ids = ["approve-bo-aaaaaaaa11", "approve-bo-bbbbbbbb22", "withdraw-bo-cccccccc33"];
+    let places: Vec<_> = ids.into_iter().map(|id| cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).origin.y).collect();
+    assert!(places[0] < places[1] && places[1] < places[2]);
+    click(cx, ids[1]);
+    let page = view.read_with(cx, |s, _| if let Some(Page::Org(p)) = &s.page { p.clone() } else { panic!() });
+    let shown = page.read_with(cx, |p, cx| p.steps.read(cx).offer.as_ref().unwrap().fingerprint.clone());
+    assert_eq!(shown, Some("c".repeat(64)));
+    click(cx, "offer-yes");
+    let device = "bbbbbbbb22".to_owned();
+    assert_eq!(steps(&fake), [Step::Org("lab".into(), OrgAction::Approve { account: "bo".into(), device })]);
+}
+
+#[test]
+fn the_audit_log_is_a_page_of_its_own() {
+    let mut app = TestAppContext::single();
+    let (_, _, cx) = signed_in(lab(Rank::Admin), &mut app);
+    click(cx, "org-row");
+    assert!(cx.debug_bounds("org-log").is_none());
+    click(cx, "org-log-toggle");
+    assert!(cx.debug_bounds("org-log").is_some() && cx.debug_bounds("member-bo").is_none());
+    click(cx, "org-log-toggle");
+    assert!(cx.debug_bounds("org-log").is_none() && cx.debug_bounds("member-bo").is_some());
+}
+
+#[test]
+fn an_ended_session_takes_the_account_off_the_screen() {
+    let mut app = TestAppContext::single();
+    let (fake, view, cx) = signed_in(lab(Rank::Owner), &mut app);
+    let relay = view.read_with(cx, |s, _| s.relay.clone().unwrap());
+    fake.world.lock().unwrap().refuse = Some("relay at koalas does not answer".into());
+    relay.update(cx, |r, cx| r.refresh(cx));
+    until(cx, "offline", |cx| relay.read_with(cx, |r, _| r.offline.is_some()));
+    assert!(cx.debug_bounds("org-row").is_some(), "offline is not signed out");
+    fake.world.lock().unwrap().refuse = Some("relay session refused or expired; run mallee relay login".into());
+    relay.update(cx, |r, cx| r.refresh(cx));
+    until(cx, "signed out", |cx| relay.read_with(cx, |r, _| r.me.is_none()));
+    assert!(cx.debug_bounds("org-row").is_none() && cx.debug_bounds("account-page").is_none());
+    click(cx, "account-row");
+    assert_eq!(note(&view, cx), "Your session ended. Sign in again.");
 }

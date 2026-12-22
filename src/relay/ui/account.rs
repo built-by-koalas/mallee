@@ -158,6 +158,11 @@ pub fn recover_account(
     })
 }
 
+/// `error` means the relay no longer accepts this session: it is over here too.
+pub fn session_over(error: &str) -> bool {
+    error == client::DENIED
+}
+
 /// The signed-in account and this device.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct AccountInfo {
@@ -236,6 +241,50 @@ pub struct Org {
     pub devices: Vec<OrgDevice>,
     pub groups: Vec<Group>,
     pub threads: Vec<OrgThread>,
+}
+
+/// One entry of an organization's audit log: who changed what, never what a thread says.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct AuditRow {
+    pub seq: i64,
+    /// Unix time by the relay's clock.
+    pub at: i64,
+    pub actor: String,
+    /// The public signing key it was done with.
+    pub device: String,
+    pub what: String,
+}
+
+fn told(change: &Action) -> String {
+    let kind = |k: &Target| if *k == Target::Group { "#" } else { "" };
+    let said = match change {
+        Action::Create {} => "created the organization".into(),
+        Action::Invite { account } => format!("invited {account}"),
+        Action::Accept {} => "joined".into(),
+        Action::Remove { account } => format!("removed {account}"),
+        Action::Role { account, role } => format!("changed {account}'s role to {}", role.name()),
+        Action::RequestDevice {} => "asked to approve a device".into(),
+        Action::Approve { account, .. } => format!("approved a device of {account}"),
+        Action::Unapprove { account, .. } => format!("withdrew a device of {account}"),
+        Action::Revoke { account } => format!("ended {account}'s sessions"),
+        Action::Retired { account, .. } => format!("retired a device of {account}"),
+        Action::GroupCreate { group } => format!("created #{group}"),
+        Action::GroupAdd { group, account } => format!("added {account} to #{group}"),
+        Action::GroupRemove { group, account } => format!("took {account} out of #{group}"),
+        Action::ThreadCreate { thread } => format!("started {thread}"),
+        Action::ThreadShare { thread, kind: k, target } => format!("shared {thread} with {}{target}", kind(k)),
+        Action::ThreadUnshare { thread, kind: k, target } => format!("stopped sharing {thread} with {}{target}", kind(k)),
+        Action::MembershipInit { thread, .. } => format!("set up the keys of {thread}"),
+        Action::MembershipInvite { thread, account, .. } => format!("invited a device of {account} into {thread}"),
+        Action::MembershipAccept { thread, .. } => format!("accepted an invitation into {thread}"),
+        Action::MembershipRotate { thread, members, .. } => format!("changed the key of {thread}, {members} devices"),
+        Action::MembershipSevered { thread, account, .. } => format!("lost a device of {account} from {thread}"),
+        // Reads, which are never logged.
+        Action::List {} | Action::Members {} | Action::Devices {} | Action::Audit {} | Action::GroupList {} | Action::ThreadList {} => {
+            "read a list".into()
+        }
+    };
+    one_line(&said)
 }
 
 /// A device in a thread's signed membership, or one invited to it.
@@ -504,6 +553,31 @@ impl Session {
             }
             view.threads = org_threads(org, input, out)?;
             Ok(view)
+        })
+    }
+
+    /// The organization's audit log, newest first, for its owners and admins.
+    // ponytail: reads it whole, a page at a time. Ask from a sequence number if logs grow past some thousands.
+    pub fn org_audit(&self, root: &Path, org: &str) -> Result<Vec<AuditRow>, String> {
+        self.org_audit_over(root, org, &self.route(root)?)
+    }
+
+    #[doc(hidden)]
+    pub fn org_audit_over(&self, root: &Path, org: &str, route: &Route) -> Result<Vec<AuditRow>, String> {
+        self.once(root, route, |input, out| {
+            self.resume(input, out)?;
+            let items = ask(Some(org), Action::Audit {}, input, out)?;
+            let mut rows: Vec<_> = items
+                .into_iter()
+                .filter_map(|i| match i {
+                    org::Item::Audit { seq, at, actor, device, change } => {
+                        Some(AuditRow { seq, at, actor: one_line(&actor), device: one_line(&device), what: told(&change) })
+                    }
+                    _ => None,
+                })
+                .collect();
+            rows.reverse();
+            Ok(rows)
         })
     }
 

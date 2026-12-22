@@ -415,7 +415,7 @@ pub fn connect(dir: &str) -> Result<(), String> {
     use std::io::Write;
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-        // the tmux control client kept for its many asks let go of first: one lost crashes tmux 3.7b
+        // the tmux control client kept for its many asks let go of first: one lost crashes tmux 3.4 to 3.7b
         mallee_mux::tmux::let_go();
         std::process::exit(0)
     });

@@ -108,7 +108,7 @@ fn a_machine_says_how_it_stands_and_a_worktree_what_it_holds() {
 #[test]
 fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks() {
     if std::env::var_os("FAKE").is_none() {
-        let top = std::env::temp_dir().join(format!("mallee-machines-{}", std::process::id()));
+        let top = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-machines-{}", std::process::id()));
         let (home, fake, bin) = (top.join("home"), top.join("fake"), top.join("bin"));
         let here = home.join("src/mallee");
         for dir in [&here, &bin, &home.join("config/mallee"), &fake.join("lab"), &fake.join("box/.local/bin")] {
@@ -129,6 +129,9 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
             fs::write(&path, text).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // A Mac's tmux is Homebrew's.
+        let tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|p| p.join("tmux")).find(|p| p.exists()).unwrap();
+        std::os::unix::fs::symlink(tmux, bin.join("tmux")).unwrap();
         let ran = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
             .env("FAKE", &fake)
@@ -193,6 +196,18 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "box");
     assert!(cx.debug_bounds("run-Start the phone app").is_some() && cx.debug_bounds("worktree-phone-app").is_some());
     assert!(cx.debug_bounds("run-Make saving atomic").is_none());
+    // By the name you gave it, as in the sidebar.
+    let named = |id: &str, name: &str, cx: &mut VisualTestContext| {
+        view.update(cx, |s, cx| {
+            s.data.as_mut().unwrap().projects[0].threads[1].head.id = id.into();
+            s.marks.names = vec![("t-2".into(), name.into())];
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    named("t-2", "Phone", cx);
+    assert!(cx.debug_bounds("run-Phone").is_some() && cx.debug_bounds("run-Start the phone app").is_none());
+    named("", "", cx);
 
     // Read again while an earlier reading hangs, which then says its own: too late to be shown.
     let there = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.machines.as_ref().unwrap().machines[0].worktrees.len());
@@ -349,9 +364,12 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
         // One place at a time; ⌘W leaves the one shown.
         s.open_notes(cx);
         assert!(s.in_notes && s.machines.is_none());
+        s.open_machines(At::New, cx);
+        s.open_designs(cx);
+        assert!(s.in_designs && s.machines.is_none());
         s.tree = Some(Worktree { path: format!("{root}.fix-login"), branch: "fix-login".into(), ..Default::default() });
         s.open_machines(At::New, cx);
-        assert!(!s.in_notes && s.machines.is_some());
+        assert!(!s.in_notes && !s.in_designs && s.machines.is_some());
         s.create_worktree(cx);
         let said = s.machines.as_ref().unwrap().new.as_ref().unwrap().said.clone();
         assert!(said.unwrap().unwrap_err().starts_with("Still reading"));

@@ -854,10 +854,10 @@ impl Shell {
         let Some(data) = &self.data else { return };
         let koala = self.selected == Some(data.koala.key());
         if !self.in_designs && self.document.is_none() && (koala || self.selected.is_none()) {
-            // Behind the Machines or the relay's page, when that is open: a reading of the sidebar must not close it.
-            let over = (self.machines.take(), self.page.take());
+            // Behind Machines or the relay's page, when one is open: a reading of the sidebar must not close it.
+            let (machines, page) = (self.machines.take(), self.page.take());
             self.open_new_thread(koala, "", cx);
-            (self.machines, self.page) = over;
+            (self.machines, self.page) = (machines, page);
             if let Some(page) = &self.new_thread {
                 page.update(cx, |v, _| v.offered = true);
             }
@@ -870,8 +870,8 @@ impl Shell {
     pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.new_thread.clone() else { return false };
         let Some(data) = &self.data else { return true };
-        // Its thread may turn up while Notes, Machines or the relay's page is open: it is selected behind it, not
-        // shown over it.
+        // Its thread may turn up while Notes, Machines or the relay's page is open: it is selected behind it,
+        // not shown over it.
         let (in_notes, over) = (self.in_notes, self.page.clone());
         if let Some(pane) = page.read(cx).pane.clone() {
             // Its row goes by its transcript once it has one.
@@ -924,8 +924,7 @@ impl Shell {
     }
 
     pub(crate) fn new_thread_view(&self) -> Option<&Entity<NewThread>> {
-        let over = self.in_notes || self.machines.is_some() || self.page.is_some();
-        self.new_thread.as_ref().filter(|_| !over)
+        self.new_thread.as_ref().filter(|_| !self.in_notes && self.machines.is_none() && self.page.is_none())
     }
 }
 

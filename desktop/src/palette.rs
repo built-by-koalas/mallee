@@ -635,7 +635,7 @@ impl Shell {
                 Command::Shell | Command::NewShell => place.clone(),
                 Command::Stack => format!("{project} · {}", branch.as_deref().unwrap_or_default()),
                 Command::Worktree => project.clone(),
-                _ => String::new(),
+                Command::Sidebar | Command::Panel | Command::ShowPlan | Command::Designs | Command::OpenFolder | Command::Settings => String::new(),
             };
             let mut row = Row::new(Group::Commands, title.into(), meta, "", Go::Do(command));
             row.icon = icon;

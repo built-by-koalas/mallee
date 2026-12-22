@@ -44,12 +44,14 @@ cat "$root/linux/preview-licenses.txt" >> "$usr/share/doc/mallee-desktop/NOTES-L
 
 cd "$tmp"
 # The libraries it links, plus the ones gpui opens at run time: Wayland, and EGL for OpenGL when
-# there is no Vulkan. Vulkan and a driver for it are recommended: gpui draws with them when present.
+# there is no Vulkan. The app brings no font, and gpui panics when the system has none it knows, so
+# DejaVu Sans is required, with its Mono for terminals. Vulkan and a driver for it are recommended:
+# gpui draws with them when present.
 # mallee-preview is left out on purpose: it needs WebKitGTK, which is only recommended. Without it the
 # helper doesn't start and the app opens the browser.
 mkdir debian && touch debian/control
 linked=$(dpkg-shlibdeps -O root/usr/bin/mallee-desktop 2>/dev/null | sed 's/^shlibs:Depends=//')
-runtime="libwayland-client0, libegl1"
+runtime="libwayland-client0, libegl1, fonts-dejavu-core"
 mkdir -p root/DEBIAN
 cat >root/DEBIAN/control <<DEB
 Package: mallee-desktop
@@ -60,7 +62,7 @@ Homepage: https://github.com/built-by-koalas/mallee
 Section: devel
 Priority: optional
 Depends: mallee (= $version), $linked, $runtime
-Recommends: libvulkan1, mesa-vulkan-drivers | vulkan-icd, fonts-dejavu-core, hicolor-icon-theme, libwebkit2gtk-4.1-0
+Recommends: libvulkan1, mesa-vulkan-drivers | vulkan-icd, hicolor-icon-theme, libwebkit2gtk-4.1-0
 Description: Mallee desktop, a window for your coding agents' threads
 DEB
 name=mallee-desktop-linux-$arch
@@ -74,8 +76,8 @@ Release: 1
 Summary: Desktop window for coding agents' threads
 License: MIT
 URL: https://github.com/built-by-koalas/mallee
-Requires: mallee = $version, libwayland-client, mesa-libEGL
-Recommends: vulkan-loader, mesa-vulkan-drivers, dejavu-sans-mono-fonts, hicolor-icon-theme, webkit2gtk4.1
+Requires: mallee = $version, libwayland-client, mesa-libEGL, dejavu-sans-fonts, dejavu-sans-mono-fonts
+Recommends: vulkan-loader, mesa-vulkan-drivers, hicolor-icon-theme, webkit2gtk4.1
 %description
 Mallee desktop, a window for your coding agents' threads.
 %install

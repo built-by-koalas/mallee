@@ -10,7 +10,7 @@ use gpui::{
 };
 use mallee::kept::{self, ListOptions, Place, Sort};
 
-mod menu;
+pub(crate) mod menu;
 pub(crate) mod worktrees;
 pub(crate) use menu::{Menu, OptionsMenu, Prompt};
 pub(crate) use worktrees::Worktrees;
@@ -740,6 +740,7 @@ impl Shell {
             .border_r_1()
             .border_color(t.line)
             .child(self.sidebar_top(cx))
+            .children(self.org_row(row().h(px(37.)), cx))
             .child(
                 div().when(bare, |head| head.child(row().h(px(37.)).text_color(t.t2).child(label("Local")))),
             )
