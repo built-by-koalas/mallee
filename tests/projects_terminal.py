@@ -89,16 +89,18 @@ def sidebar_actions(root: Path):
     t.expect("No remote machines configured")
     t.keys("Escape")
     t.expect(READY)
-    for name, path, moves in (("Notes", "/", ["k", "k"]), ("Design", "/design", ["k"])):
-        t.keys("C-q", "e", "G", *moves, "Enter")
-        t.expect("Mallee " + name)
-        for _ in range(60):
-            if (home / "page").exists(): break
-            time.sleep(.05)
-        assert (home / "page").read_text().strip().endswith(path)
-        (home / "page").unlink()
-        t.keys("C-c")
-        t.expect("PROJECTS")
+    t.keys("C-q", "e", "G", "k", "k", "Enter")
+    t.expect("No notes yet")
+    t.keys("Escape")
+    t.expect(READY, absent="No notes yet")
+    t.keys("C-q", "e", "G", "k", "Enter")
+    t.expect("Mallee Design")
+    for _ in range(60):
+        if (home / "page").exists(): break
+        time.sleep(.05)
+    assert (home / "page").read_text().strip().endswith("/design")
+    t.keys("C-c")
+    t.expect("PROJECTS")
     t.keys("C-q", "e", "Tab", "one", "C-q", "e", "C-l", "two")
     t.expect("onetwo")
     t.keys("C-u")
