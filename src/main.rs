@@ -677,6 +677,7 @@ const ON_ITS_WAY: &str = "The answer before is still on its way.";
 /// Enter in a thread come to with its question up already.
 const CHOOSE_ONE: &str = "Nothing was sent. Choose an answer first.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
+pub(crate) const LOOK_AGAIN: &str = "It may have arrived. Look, then choose it again.";
 
 /// Question input never borrows the follow-up draft.
 #[derive(Default)]
@@ -715,6 +716,8 @@ struct Question {
     stale: bool,
     /// an answer to the question before is still on its way: refused, it leaves this one stale
     pending: bool,
+    /// its answer came back: a key may have gone all the same, and be read late. None goes till something is chosen, or written, anew
+    refused: bool,
     /// its thread was come to, and nothing was chosen there yet: the enter that opened it, pressed again, is no yes
     met: bool,
     typing: bool,
@@ -760,6 +763,7 @@ impl Question {
         self.error = None;
         if let Some(c) = self.digit.take() { field.insert(&c.to_string()); }
         field.insert(text);
+        self.refused = false;
     }
 }
 
@@ -2477,6 +2481,8 @@ impl App {
                 && asked.as_ref().is_some_and(|q| asks::same(q, expected) || (result.is_err() && asks::same_content(q, expected))) {
                 self.question.sending = false;
                 self.question.error = result.as_ref().err().cloned();
+                // (one chosen since in the question that took its place stays)
+                if result.is_err() && !self.question.pending { (self.question.refused, self.question.stale, self.question.pick) = (true, true, None); }
             }
             if let Msg::Answered(e, _, result) = &msg && *e == self.session.target().epoch && std::mem::take(&mut self.question.pending) {
                 self.question.stale |= result.is_err();
@@ -2677,9 +2683,9 @@ impl App {
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     // the choice went: the next question has none yet, and is no changed one (one chosen in it meanwhile stays)
-                    // (sent as well where the same words stand there again: the card doesn't say that nothing went)
-                    let went = result.as_ref().map_or_else(|e| e.contains("asks it again"), |_| true);
-                    if went && let Some(asked) = self.sub_changed.get(&key) && self.sub_answer.get(&key).is_some_and(|(chosen, _)| chosen == asked) {
+                    // (or it came back: its key may have gone all the same, and an Enter still held would send a second. Where the
+                    // question changed the choice stays, for the card to say so: its key fits no other)
+                    if !result.as_ref().is_err_and(|e| e.contains("question changed")) && let Some(asked) = self.sub_changed.get(&key) && self.sub_answer.get(&key).is_some_and(|(chosen, _)| chosen == asked) {
                         self.sub_answer.remove(&key);
                     }
                     if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed.remove(&key); }
@@ -3289,6 +3295,8 @@ impl App {
     fn submit_question(&mut self) {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
+        // (an Enter held, or pressed twice: what it would send again, the agent could take for its next question)
+        if self.question.refused && self.question.pick.is_none() { return self.question.error = Some(LOOK_AGAIN.into()); }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
         if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_AGAIN.into());
@@ -3431,12 +3439,17 @@ impl App {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         self.question.error = None;
         if let Some(field) = &mut self.question.words {
+            let was = field.text.clone();
             match key {
                 KeyCode::Esc => self.question.back(),
                 KeyCode::Enter => self.submit_question(),
                 KeyCode::Up | KeyCode::Down => { field.vertical(key == KeyCode::Up); }
                 KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(key == KeyCode::PageUp),
-                _ => field.field_key(key),
+                _ => {
+                    field.field_key(key);
+                    // (other words are another answer)
+                    self.question.refused &= field.text == was;
+                }
             }
             return;
         }
@@ -6949,6 +6962,7 @@ impl App {
                 _ if boxed => {}
                 KeyCode::Char('c') => return self.question.back(),
                 KeyCode::Char('u' | 'a' | 'e' | 'k' | 'w') if self.question.words.is_some() => {
+                    self.question.refused &= matches!(key.code, KeyCode::Char('a' | 'e'));
                     if let Some(field) = &mut self.question.words {
                         match key.code {
                             KeyCode::Char('u') => field.clear(),

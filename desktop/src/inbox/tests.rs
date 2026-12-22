@@ -364,8 +364,9 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     cx.simulate_keystrokes("2");
     assert!(received("parent").is_empty(), "a choice stays staged until Send");
     cx.simulate_keystrokes("enter");
-    expect("parent", b"2\r");
-    until(cx, &view, |i| i.sending.is_none() && i.sent.is_some());
+    expect("parent", b"2");
+    // Taken: it closes with nothing to say, and its question is gone with it.
+    until(cx, &view, |i| i.sending.is_none() && i.open.is_none() && i.note.is_none() && matches!(i.asked.get(&parent.id), Some(None)));
     assert!(received("tests").is_empty());
     // The sub's question closes while a choice is staged: nothing is typed into what comes next.
     cx.simulate_keystrokes("up enter");
@@ -383,8 +384,8 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     seen(cx);
     click(cx, "inbox-answer-1");
     click(cx, "inbox-send");
-    expect("tests", b"1\r");
-    assert_eq!(received("parent"), b"2\r");
+    expect("tests", b"1");
+    assert_eq!(received("parent"), b"2");
     // An agent that ended keeps its question on its screen: the list, read before that, does not answer it.
     show(repo, &parent, "busy");
     view.update(cx, |s, cx| s.sync_inbox(cx));
@@ -533,6 +534,8 @@ fn the_inbox_answers_only_the_command_it_showed() {
     cx.simulate_keystrokes("enter");
     told(cx, "changed or closed");
     assert!(received().is_empty());
+    // Refused, it is chosen again before another Enter counts.
+    assert_ne!(picked(cx), Some(Some(1)));
     // Read, the choice is gone with its question; keys meant for the first open the second to be read, no more.
     read(cx, "$ rm -rf build");
     assert_ne!(picked(cx), Some(Some(1)));
