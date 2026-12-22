@@ -1,0 +1,356 @@
+"""Run with python3 tests/approvals_terminal.py target/debug/mallee.
+Real keys and clicks on approvals. The stand-in agent writes every byte it is sent to a file: that file is the proof,
+the screen only says when to go on. Its tmux, home and settings are its own.
+It is a script: how the real claude or codex words or draws its approvals is not proven here."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from itertools import cycle, islice
+from pathlib import Path
+from typing import Callable
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare
+
+# ask-1, ask-2 … are drawn as they are put into its folder, each under a permission of its own as its hook gives one.
+# It is never done by itself: its tmux server ends it.
+AGENT = r'''#!/usr/bin/env python3
+import os, select, subprocess, sys, tty
+from pathlib import Path
+box = Path(os.environ.get("ASKS") or Path.home() / "asks/thread")
+if "ASKS" not in os.environ:
+    print("› " if Path(sys.argv[0]).name == "codex" else "? for shortcuts\n❯ ", flush=True)
+    input()
+tty.setraw(0)
+def label(**labels):
+    args = [w for k, v in labels.items() for w in ("set-option", "-p", "-t", os.environ["TMUX_PANE"], "@mallee_" + k, v, ";")]
+    subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], *args[:-1]], check=True)
+def draw(text): os.write(1, ("\033[2J\033[H" + text.replace("\n", "\r\n")).encode())
+asked = 0
+while True:
+    following = box / f"ask-{asked + 1}"
+    if following.exists():
+        asked += 1
+        label(permission=f"{box.name}-{asked}", state="asks")
+        draw(following.read_text())
+        (box / "shown").write_text(str(asked))
+    if select.select([0], [], [], .05)[0]:
+        key = os.read(0, 64)
+        if not key: break
+        with (box / "keys").open("ab") as f: f.write(key)
+        label(state="done")
+        draw("› " if Path(sys.argv[0]).name == "codex" else "? for shortcuts\n❯ ")
+'''
+
+
+def approval(command: str, esc: str = "cancel") -> str:
+    lines = "\n   ".join(command.splitlines())
+    return (f"{'─' * 80}\n Bash command\n\n   {lines}\n\n"
+            f" Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to {esc}")
+
+
+def codex_approval(command: str, esc: str = "cancel") -> str:
+    lines = "\n  ".join(command.splitlines())
+    return (f"  Would you like to run the following command?\n\n  $ {lines}\n\n› 1. Yes, proceed (y)\n"
+            f"  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to {esc}\n")
+
+
+def long(name: str) -> str:
+    return "\n".join(f"echo {name} {n:02}" for n in range(1, 41))
+
+
+def until(what: str, test: Callable[[], object]) -> None:
+    end = time.monotonic() + 16
+    while not test():
+        if time.monotonic() > end: raise AssertionError(what)
+        time.sleep(.05)
+
+
+class Agent:
+    """What a stand-in is told to ask, and what it was sent."""
+
+    def __init__(self, home: Path, name: str, draw: Callable[[str, str], str] = approval):
+        self.name, self.box, self.asked, self.draw = name, home / "asks" / name, 0, draw
+        self.box.mkdir(parents=True)
+
+    def put(self, command: str, esc: str = "cancel") -> None:
+        self.asked += 1
+        whole = self.box / "next"
+        whole.write_text(self.draw(command, esc))
+        whole.rename(self.box / f"ask-{self.asked}")
+
+    def ask(self, command: str, esc: str = "cancel") -> None:
+        self.put(command, esc)
+        shown = self.box / "shown"
+        until(f"{self.name} never asked", lambda: shown.exists() and shown.read_text() == str(self.asked))
+
+    def got(self) -> bytes:
+        keys = self.box / "keys"
+        return keys.read_bytes() if keys.exists() else b""
+
+    def gets(self, want: bytes) -> None:
+        # it only grows: a key too many shows here, or at the next answer
+        until(f"{self.name} has not {want!r}", lambda: len(self.got()) >= len(want))
+        assert self.got() == want, (self.name, self.got(), want)
+
+
+def sees(t: Terminal, what: str, test: Callable[[str], object]) -> str:
+    screen = ""
+    def now() -> object:
+        nonlocal screen
+        screen = t.tmux("capture-pane", "-pt", t.target)
+        return test(screen)
+    try:
+        until(what, now)
+    except AssertionError as e:
+        raise AssertionError(f"{e}\n{screen}") from None
+    return screen
+
+
+def click(t: Terminal, words: str) -> None:
+    """On the last row that has them: the card stands under the conversation, the Inbox beside the sidebar."""
+    screen = t.tmux("capture-pane", "-pt", t.target)
+    found = [(m, y) for y, row in enumerate(screen.splitlines(), 1) if (m := re.search(words, row))]
+    assert found, f"nothing to click: {words}\n{screen}"
+    m, y = found[-1]
+    data = f"\033[<0;{m.start() + 3};{y}M\033[<0;{m.start() + 3};{y}m"
+    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in data.encode()))
+
+
+def two_rows(screen: str) -> bool:
+    rows = screen.splitlines()
+    return any(re.search(r"\becho\b", a) and "rm" not in a and "rm -rf ~" in b for a, b in zip(rows, rows[1:]))
+
+
+def left(screen: str) -> int:
+    m = re.search(r"(\d+) more line", screen)
+    return int(m[1]) if m else 0
+
+
+REFUSED = "shows the rest"
+
+
+def card(root: Path) -> None:
+    home, repo, _, program = prepare(root, "claude")
+    program.write_text(AGENT)
+    program.chmod(0o700)
+    agent, sent = Agent(home, "thread"), b""
+    agent.put("echo\nrm -rf ~")
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("/agent claude", "Enter", "ask me", "Enter")
+    t.expect("1  Yes")
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "24")
+    sees(t, "'echo' and 'rm -rf ~' are not on two rows", lambda s: len(s.splitlines()) <= 24 and "1  Yes" in s and two_rows(s))
+    t.keys("2")
+    sent += b"2"
+    agent.gets(sent)
+    print("PASS  two lines of a command stand on two rows of the card")
+
+    ways: dict[str, Callable[[], None]] = {"digit": lambda: t.keys("1"), "click": lambda: click(t, "1  Yes"), "enter": lambda: t.keys("Enter")}
+
+    def cut(name: str) -> int:
+        return left(sees(t, f"the 40 lines of {name} are not cut", lambda s: f"echo {name} 01" in s and "1  Yes" in s and left(s)))
+
+    def refuses(way: Callable[[], None]) -> None:
+        way()
+        t.expect(REFUSED)
+        assert agent.got() == sent, (agent.got(), sent)
+
+    def read(name: str, turn: list[Callable[[], None]]) -> None:
+        """To the last line, a yes tried on every page before it."""
+        more, tries = cut(name), cycle(turn)
+        while more:
+            refuses(next(tries))
+            t.keys("PageDown")
+            screen = sees(t, "PageDown shows no more", lambda s: REFUSED not in s and (0 < left(s) < more or "lines shown" in s))
+            assert ("Do you want to proceed?" in screen) == (left(screen) == 0), screen
+            if left(screen) == 0:
+                assert f"echo {name} 40" in screen, screen
+            more = left(screen)
+        assert agent.got() == sent, (agent.got(), sent)
+
+    for i, (name, take) in enumerate(ways.items()):
+        agent.ask(long(name))
+        # begun with another way each time, so that each meets the last page too
+        read(name, list(islice(cycle(ways.values()), i, i + 3)))
+        take()
+        sent += b"1"
+        agent.gets(sent)
+    print("PASS  a digit, a click on Yes and Enter send nothing until the last of 40 lines was shown, then one key")
+
+    agent.ask(long("again"))
+    read("again", list(ways.values()))
+    agent.ask(long("again"))
+    cut("again")
+    refuses(ways["digit"])
+    print("PASS  the same words asked again are to be read again")
+    t.keys("2")
+    sent += b"2"
+    agent.gets(sent)
+    # mallee presses Escape for an agent only where its box says "esc to close"
+    agent.ask(long("closed"), esc="close")
+    cut("closed")
+    # refused while the No before it is still being delivered: nothing was sent then, and it is pressed again
+    for _ in range(20):
+        t.keys("Escape")
+        time.sleep(.5)
+        if agent.got() != sent: break
+        assert "Another input is being delivered" in t.tmux("capture-pane", "-pt", t.target)
+    sent += b"\x1b"
+    agent.gets(sent)
+    # what came after the Esc, if anything did, stands before this
+    agent.ask("echo last")
+    t.expect("echo last")
+    t.keys("2")
+    agent.gets(sent + b"2")
+    print("PASS  No and Esc go at once, with the lines unread")
+
+
+def codex_refused(root: Path) -> None:
+    """Every codex approval is sent to codex's own Terminal; a digit, a click and Enter send nothing."""
+    home, repo, _, program = prepare(root, "codex")
+    program.write_text(AGENT)
+    program.chmod(0o700)
+    agent = Agent(home, "thread", codex_approval)
+    agent.put("echo refused-by-card")
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("/agent codex", "Enter", "ask me", "Enter")
+    t.expect("Yes, proceed")
+    for way in (lambda: t.keys("1"), lambda: click(t, "Yes, proceed"), lambda: t.keys("Enter")):
+        way()
+        t.expect("in Terminal to answer")
+        assert agent.got() == b"", agent.got()
+    print("PASS  a codex approval sends nothing on a digit, a click on Yes, or Enter")
+
+
+def open_inbox(root: Path, settings: str = "") -> tuple[Terminal, Agent, Agent]:
+    """Two agents that ask, the Inbox open: the one whose question is drawn, and the other."""
+    home, repo, config, _ = prepare(root, "claude")
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], env=environment(home), check=True)
+    if settings:
+        (config / "tui.toml").write_text(settings)
+        (config / "keys.toml").write_text("[questions]\nsubmit = 'f4'\n")
+    program = home / "stand-in"
+    program.write_text(AGENT)
+    program.chmod(0o700)
+    tmux = ["tmux", "-S", home / "private.sock", "-f", "/dev/null"]
+    agents = Agent(home, "web"), Agent(home, "api")
+    for agent, place in zip(agents, (("new-session", "-s", "checks", "-n", "claude", "-x", "200", "-y", "50"), ("split-window", "-t", "checks"))):
+        pane = subprocess.check_output([*tmux, *place, "-d", "-P", "-F", "#{pane_id}", "-c", repo, "env", f"ASKS={agent.box}", program],
+                                       env=environment(home), text=True).strip()
+        for key, value in (("agent", "claude"), ("worktree", repo), ("task", f"{agent.name} work")):
+            subprocess.run([*tmux, "set-option", "-p", "-t", pane, f"@mallee_{key}", value], env=environment(home), check=True)
+        agent.ask(f"echo {agent.name}-1\nrm -rf ~")
+    # under a shell: tmux wakes a program of its own as soon as it is stopped
+    t = Terminal(home, cwd=repo, binary="/bin/sh", args=("-c", '"$0"; exit', BIN))
+    t.expect(READY)
+    t.keys("C-l")
+    t.expect("2 things wait on you")
+    screen = t.expect("1  Yes")
+    assert two_rows(screen), screen
+    return t, *(agents if "echo web-1" in screen else agents[::-1])
+
+
+@contextmanager
+def frozen(t: Terminal):
+    """mallee stands still: what changes meanwhile isn't drawn when the keys come, and all of them come at once.
+    It takes what was typed as soon as it runs, long before its reader has looked at the agents again."""
+    shell = t.tmux("display-message", "-pt", t.target, "#{pane_pid}").strip()
+    listed = subprocess.check_output(["ps", "-A", "-o", "pid=,ppid="], text=True)
+    [pid] = [int(p) for p, parent in map(str.split, listed.splitlines()) if parent == shell]
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        yield
+    finally:
+        os.kill(pid, signal.SIGCONT)
+
+
+def inbox(root: Path) -> None:
+    t, first, other = open_inbox(root)
+    print("PASS  two lines of a command stand on two rows of the Inbox")
+
+    def nothing() -> None:
+        t.expect("changed")
+        assert (first.got(), other.got()) == (b"", b""), (first.got(), other.got())
+
+    digit, yes = (lambda: t.keys("1")), (lambda: click(t, "1  Yes"))
+    # another question in the row that is drawn; the first one in the same words
+    for n, way in ((1, digit), (2, digit), (3, yes)):
+        with frozen(t):
+            first.ask(f"echo {first.name}-{n}\nrm -rf ~")
+            way()
+        nothing()
+        t.expect(f"echo {first.name}-{n}")
+        # to the first row, which it is on: clears what was said
+        t.keys("g")
+        t.expect("1  Yes", absent="changed")
+    print("PASS  a digit or click for a question that changed, or was asked again in the same words, sends nothing")
+
+    # In 0.4.0 (77b76269, src/main.rs), moving rows in the Inbox breaks out of the event batch to draw
+    # the new row before reading the next queued key, so frozen Down+1 / click+yes are not tested here.
+    t.keys("Down")
+    t.expect(f"echo {other.name}-1")
+
+    digit()
+    other.gets(b"1")
+    t.expect(f"echo {first.name}-3")
+    yes()
+    first.gets(b"1")
+    t.expect("Nothing waits on you")
+    assert (first.got(), other.got()) == (b"1", b"1"), (first.got(), other.got())
+    print("PASS  the question that is drawn takes one key, by digit and by click")
+
+
+def confirm(root: Path) -> None:
+    t, first, other = open_inbox(root, "[questions]\nconfirm = true\n")
+
+    def nothing() -> None:
+        t.expect("changed")
+        assert (first.got(), other.got()) == (b"", b""), (first.got(), other.got())
+
+    def chosen() -> None:
+        # the digit itself clears what was said
+        t.keys("1")
+        t.expect("F4 Confirm choice 1", absent="changed")
+
+    # other words, then the same ones again: the new question is drawn, and the old choice confirmed
+    for n in (2, 2):
+        chosen()
+        first.ask(f"echo {first.name}-{n}\nrm -rf ~")
+        t.expect(f"echo {first.name}-{n}", absent="Confirm choice")
+        t.keys("F4")
+        nothing()
+    print("PASS  Confirm by key sends nothing once other words are asked, or the same ones again")
+
+    chosen()
+    with frozen(t):
+        first.ask(f"echo {first.name}-3\nrm -rf ~")
+        click(t, "Confirm choice 1")
+    nothing()
+    t.expect(f"echo {first.name}-3", absent="Confirm choice")
+    print("PASS  a click on Confirm sends nothing once the question changed")
+
+    chosen()
+    t.keys("F4")
+    first.gets(b"1")
+    t.expect(f"echo {other.name}-1", absent="Confirm choice")
+    t.keys("2")
+    t.expect("F4 Confirm choice 2")
+    click(t, "Confirm choice 2")
+    other.gets(b"2")
+    t.expect("Nothing waits on you")
+    assert (first.got(), other.got()) == (b"1", b"2"), (first.got(), other.got())
+    print("PASS  what is drawn and confirmed takes one key, by key and by click")
+
+
+if __name__ == "__main__":
+    # stopped from outside, it still ends its servers
+    for sig in (signal.SIGHUP, signal.SIGTERM): signal.signal(sig, lambda n, _: sys.exit(128 + n))
+    for scene in (card, codex_refused, inbox, confirm):
+        isolated(scene)
