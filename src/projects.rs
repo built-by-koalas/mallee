@@ -369,7 +369,7 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
         let mut came = false;
         while let Ok((f, hs)) = heads_rx.try_recv() { heads.insert(f, hs); came = true; }
         if crate::hosted::over() && !(editing && !input.text.trim().is_empty()) { return Ok(None); }
-        if !event::poll(std::time::Duration::from_millis(if came { 0 } else { 150 })).map_err(|e| e.to_string())? { continue; }
+        if !event::poll(if came { crate::NOW } else { std::time::Duration::from_millis(150) }).map_err(|e| e.to_string())? { continue; }
         let key = match event::read().map_err(|e| e.to_string())? {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 let Some(k) = keys.map(k) else { continue };
