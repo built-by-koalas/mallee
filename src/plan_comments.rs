@@ -295,6 +295,23 @@ fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
 }
 
 #[test]
+fn esc_pressed_while_an_answer_is_on_its_way_closes_the_menu_that_stays_up() {
+    alone("esc_pressed_while_an_answer_is_on_its_way_closes_the_menu_that_stays_up", || {
+        // (no agent runs here: that it is tried is told by its refusal)
+        for (esc, next, tried) in [(true, approval(), true), (false, approval(), false), (true, runs("npm test"), false)] {
+            let (mut app, tx) = app();
+            drawn(&mut app, approval());
+            app.question.sending = true;
+            if esc { app.key(KeyCode::Esc.into()); }
+            hear(&mut app, &tx, answered(Ok(Some(1))));
+            assert!(app.session.state.asks.is_none() && app.question.error.is_none());
+            hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(next), ..Default::default() }));
+            assert_eq!((app.question.error.is_some(), app.question.closes.is_some()), (tried, false), "{esc} {:?}", app.question.error);
+        }
+    });
+}
+
+#[test]
 fn enter_after_a_question_that_is_gone_sends_no_draft() {
     alone("enter_after_a_question_that_is_gone_sends_no_draft", || {
         let come = |given: bool| {

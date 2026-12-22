@@ -713,6 +713,8 @@ struct Question {
     sending: bool,
     /// Esc pressed while an answer was on its way: for this question, if it is still up once that lands
     closing: Option<KeyCode>,
+    /// that answer landed: the question it was for, closed if the agent's screen still shows it
+    closes: Option<(types::Asks, Instant)>,
     error: Option<String>,
 }
 
@@ -2481,6 +2483,8 @@ impl App {
                 let old = std::mem::take(&mut self.question);
                 self.question.given = old.given;
                 self.question.pending = old.sending || old.pending;
+                // (an answer that landed takes its question away till the next look at the screen)
+                if old.sent && old.closing.is_some() && self.session.state.asks.is_none() { self.question.closes = asked.clone().map(|a| (a, Instant::now())); }
                 self.question.met = old.met && !old.sent && !old.sending;
                 // (another tab of the same questions is where you went yourself)
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
@@ -2507,6 +2511,11 @@ impl App {
             // a menu that stays up after a choice: the Esc pressed meanwhile closes it
             if !self.question.sending && let Some(key) = self.question.closing.take() && self.question.error.is_none() {
                 self.question_key(key);
+            }
+            // (it looks at the screen once more itself, and closes only this very question)
+            if let Some(a) = &self.session.state.asks && let Some((was, at)) = self.question.closes.take()
+                && at.elapsed() < Duration::from_secs(1) && asks::same(a, &was) {
+                self.question.error = self.session.target().close_menu(a).err();
             }
             self.went_down(sent);
             // a handoff's agent runs (its pane is the one followed now): it waves
