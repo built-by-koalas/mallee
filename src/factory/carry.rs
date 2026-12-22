@@ -700,7 +700,7 @@ impl Carrier {
         let watch = &mut self.watch.as_mut().expect("just set").1;
         let outcome = watch.step(run.worktree.as_deref().unwrap_or(&run.root), p, &s.name);
         // From its hooks, else the transcript the watch just matched. Saved now: its pane may be gone at the next look.
-        let id = Some(p.conversation().to_owned()).filter(|c| !c.is_empty()).unwrap_or_else(|| mux::tagged(&p.id, "conv"));
+        let id = Some(p.conversation().to_owned()).filter(|c| !c.is_empty()).unwrap_or_else(|| mux::last_conv(&p.id, &p.agent));
         // One that its hooks do not say, and that has not answered yet: its process may.
         let id = if id.is_empty() && s.conversation.is_none() { crate::session::said_session(p.pid, &p.agent).unwrap_or_default() } else { id };
         if !id.is_empty() && s.conversation.as_ref() != Some(&id) {

@@ -215,10 +215,23 @@ fn an_opencode_is_in_the_thread_its_window_says_and_in_no_other() {
     let say = |to: &mut Option<Arc<Pane>>| delivery::deliver(&head, to, &mut None, delivery::Action::Say("Now the pears".into()));
     assert!(say(&mut shown).unwrap_err().contains("Nothing was sent"));
 
-    // Taken up again in a window of its own; one that never says what it shows is not kept for the next message.
+    // Nor is a second one started while that window says nothing: it may show this thread after all.
+    let running = || mux::all_panes().into_iter().filter(|p| p.agent == "opencode" && p.alive != Some(false)).map(|p| p.id).collect::<Vec<_>>();
     let mut again = None;
+    let refused = |r: Result<bool, String>| assert!(r.unwrap_err().contains("doesn't say which conversation"));
+    refused(say(&mut again));
+    assert_eq!(running(), [pane.clone()]);
+
+    // Once it says another, the thread is taken up again in a window of its own. One that never says what it shows is
+    // not kept for the next message, which starts no third.
+    mux::tag(&pane, "session", "ses_2");
     let _ = say(&mut again);
     assert!(again.is_none(), "{again:?}");
+    let both = running();
+    assert_eq!(both.len(), 2);
+    refused(say(&mut again));
+    assert_eq!(running(), both);
+    mux::close(both.iter().find(|id| **id != pane).unwrap());
     fs::write(home.join("plugin"), "").unwrap();
     let _ = say(&mut again);
     let again = again.expect("a window of its own");

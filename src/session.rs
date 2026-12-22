@@ -1393,6 +1393,15 @@ impl Session {
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
         // said before the thread on screen is cleared for it
         if !runs && let Err(e) = mux::folder(&h.cwd) { return self.note = e; }
+        if !runs {
+            // The one started here ahead of any message shows no conversation, and is closed for this one.
+            let warm = if let Some(Warm::Ready(.., pane)) = &self.warm { pane.as_str() } else { "" };
+            let free = mux::try_all_panes().and_then(|mut now| {
+                now.retain(|p| p.id != warm);
+                mux::can_resume(&h.agent, &h.conv.id, &h.conv.cwd, &now)
+            });
+            if let Err(e) = free { return self.note = e; }
+        }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
