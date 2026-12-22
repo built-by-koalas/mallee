@@ -300,32 +300,43 @@ fn a_thread_whose_agent_ended_has_one_row_when_it_goes_on() {
 fn a_home_keeps_its_agent_when_another_tab_is_closed() {
     let mut lab = Lab::new();
     lab.grace = 600;
-    lab.program("agy", "#!/bin/sh\nprintf '? for shortcuts\\n'\nwhile read -r said; do printf '%s\\n' \"$said\" >> \"$HOME/agy-was-told\"; done\n");
+    // all six are here, so agy is the fifth in the menu
+    for agent in ["pi", "opencode", "grok"] { lab.program(agent, "#!/bin/sh\nexit 1\n"); }
+    for agent in ["codex", "agy"] {
+        lab.program(agent, &format!("#!/bin/sh\nprintf '? for shortcuts\\n› '\nwhile read -r said; do printf '%s\\n' \"$said\" >> \"$HOME/{agent}-was-told\"; done\n"));
+    }
+    std::fs::write(lab.root.join("home/config/mallee/last"), "codex\n\n").unwrap();
     let host = lab.open("--here");
-    lab.sees("What should claude work on?");
-    let mallee = env!("CARGO_BIN_EXE_mallee");
-    let tab = |args: &str| lab.tmux(&host, &["new-window", "-c", lab.root.join("shop").to_str().unwrap(), &format!("{mallee} {args}")]);
-    // as the New tab menu opens it
-    tab("agy --new");
+    lab.sees("What should codex work on?");
+    lab.keys(&["C-q", "C"]);
+    lab.sees("New thread with");
+    lab.keys(&["5"]);
     lab.sees("What should agy work on?");
     let agents = lab.root.join("agents");
     let prepared = || lab.tmux(&agents, &["list-panes", "-a", "-F", "#{@mallee_agent} #{@mallee_starting} #{pane_dead}"]).lines().any(|l| l == "agy  0");
     until("the agent it prepares", || prepared().then_some(()));
-    // as the × closes it
-    lab.tmux(&host, &["kill-window"]);
-    lab.sees("What should claude work on?");
-    // that one was joined within a second or so, up to 20 after the start
+    // the × on its tab, then y
+    let (row, column) = until("the ×", || lab.screen().lines().enumerate().filter(|(_, l)| l.contains("+ New tab"))
+        .find_map(|(i, l)| Some((i + 1, l.split_once('×')?.0.chars().count() + 1))));
+    for end in ["M", "m"] { lab.keys(&["-l", &format!("\x1b[<0;{column};{row}{end}")]); }
+    lab.sees("Close this tab?");
+    lab.keys(&["y"]);
+    lab.sees("What should codex work on?");
+    // the first tab became agy's within a second or so
     std::thread::sleep(Duration::from_secs(4));
     assert!(prepared(), "it ended with its tab: this shows nothing");
-    lab.sees("What should claude work on?");
-    tab("--here");
-    lab.sees("What should claude work on?");
+    lab.sees("What should codex work on?");
+    // nor does a new one's home begin with it
+    lab.tmux(&host, &["new-window", "-c", lab.root.join("shop").to_str().unwrap(), &format!("{} --here", env!("CARGO_BIN_EXE_mallee"))]);
+    until("a second tab", || (lab.tmux(&host, &["list-windows"]).lines().count() == 2).then_some(()));
+    lab.settles("");
+    lab.sees("What should codex work on?");
     lab.tmux(&host, &["kill-window"]);
     lab.settles("");
     lab.keys(&["meant for the first tab", "Enter"]);
-    lab.sees("All done here.");
-    assert!(lab.thread().contains("meant for the first tab"));
-    assert!(!lab.root.join("home/agy-was-told").exists(), "another tab's agent was told");
+    let told = |agent: &str| std::fs::read_to_string(lab.root.join(format!("home/{agent}-was-told"))).unwrap_or_default();
+    until("the line at codex", || { LAST.set(lab.screen()); (told("codex") == "meant for the first tab\n").then_some(()) });
+    assert_eq!(told("agy"), "", "another tab's agent was told");
 }
 
 const TAKE_UP: &str = "claude --here --thread a1b2c3d4-0000-4000-8000-000000000001";
