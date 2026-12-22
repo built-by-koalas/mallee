@@ -5,15 +5,11 @@ import {
   agentMeta,
   canUseFolder,
   footerLabel,
-  formatMissingNote,
   formatReadyHeading,
   installChoices,
   joinList,
   lastNameOf,
-  makeStartKey,
-  modelLabel,
   resolveOs,
-  startErrorText,
   summarizeStart,
   targetFolderId,
   targetFolderName,
@@ -50,7 +46,6 @@ test("summarizeStart picks loading, noagent, signin, and ready accurately", () =
   ]);
   assert.equal(out.kind, "signin");
   assert.equal(out.signInAgent?.name, "claude");
-  assert.equal(out.missingAgents.length, 1);
 
   // Unknown sign-in stays usable so we do not falsely block someone.
   const unknown = summarizeStart([agent("claude")]);
@@ -61,11 +56,9 @@ test("summarizeStart picks loading, noagent, signin, and ready accurately", () =
     agent("claude", { signed_in: true }),
     agent("codex", { signed_in: false }),
     agent("agy", { installed: false }),
-    agent("grok", { installed: false }),
   ]);
   assert.equal(mixed.kind, "ready");
   assert.deepEqual(mixed.readyAgents.map((a) => a.name), ["claude"]);
-  assert.equal(formatMissingNote(mixed.missingAgents), "agy and grok work too, once they’re on this computer.");
 });
 
 test("installChoices falls back to known defaults when server sends none", () => {
@@ -77,8 +70,6 @@ test("installChoices falls back to known defaults when server sends none", () =>
 test("agentMeta only returns safe https links for known agents", () => {
   assert.equal(agentMeta("claude").site, "https://claude.com/claude-code");
   assert.equal(agentMeta("unknown-agent").site, undefined);
-  assert.equal(modelLabel(agent("claude")), "Model A");
-  assert.equal(modelLabel(agent("claude"), "custom"), "custom");
 });
 
 test("terminalSteps tailors instructions to macOS vs Linux", () => {
@@ -105,25 +96,4 @@ test("folder helpers use opaque IDs and respect closed/refusal states", () => {
   assert.equal(canUseFolder("f-home", okEntry, "refused", false), false);
   assert.equal(canUseFolder("f-home", okEntry, undefined, true), false);
   assert.equal(canUseFolder(undefined, undefined, undefined, false), false);
-});
-
-test("startErrorText marks maybe as uncertain and keeps words on failure", () => {
-  const maybe = startErrorText("claude", "timeout", "maybe");
-  assert.equal(maybe.uncertain, true);
-  assert.match(maybe.text, /may or may not/);
-
-  const offline = startErrorText("claude", "down", "stream");
-  assert.equal(offline.uncertain, false);
-  assert.match(offline.text, /Not connected/);
-
-  const failed = startErrorText("claude", "missing folder");
-  assert.equal(failed.uncertain, false);
-  assert.match(failed.text, /did not start\. Your words are kept\./);
-});
-
-test("makeStartKey matches server idempotency key rules", () => {
-  const k1 = makeStartKey();
-  const k2 = makeStartKey();
-  assert.notEqual(k1, k2);
-  assert.match(k1, /^[A-Za-z0-9-]{8,64}$/);
 });

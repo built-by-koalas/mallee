@@ -14,10 +14,11 @@ export interface FolderDialogProps {
 }
 
 /** Modal folder chooser backed by `folders` and `add` in wire.ts. Uses only opaque server folder IDs. */
-export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogProps): JSX.Element | null {
+export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogProps): JSX.Element | undefined {
   const dlgRef = useRef<HTMLDialogElement>(null);
   const firstRowRef = useRef<HTMLButtonElement>(null);
   const reqRef = useRef(0);
+  const loadedRef = useRef(false);
 
   const [currentId, setCurrentId] = useState<FolderId | undefined>(undefined);
   const [path, setPath] = useState("");
@@ -41,6 +42,7 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       setError(told.error);
       return;
     }
+    loadedRef.current = true;
     setCurrentId(folderId);
     setPath(told.result.path);
     setParentId(told.result.up);
@@ -52,16 +54,26 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
     const dlg = dlgRef.current;
     if (!open || !dlg) return;
     if (!dlg.open) dlg.showModal();
+    loadedRef.current = false;
     setLoadedCount(0);
-    if (up) {
-      void loadFolder(undefined);
-    } else {
-      setError("Not connected. Try again once mallee is back.");
-    }
+    setCurrentId(undefined);
+    setPath("");
+    setParentId(undefined);
+    setFolders([]);
+    setSelected(undefined);
+    setError(undefined);
     return () => {
       reqRef.current++;
       if (dlg.open) dlg.close();
     };
+  }, [open]);
+
+  // Load home on open (and once connection returns if it opened offline) without losing current folder on reconnect.
+  useEffect(() => {
+    if (!open) return;
+    if (up && !loadedRef.current && !loading) {
+      void loadFolder(undefined);
+    }
   }, [open, up]);
 
   useEffect(() => {
@@ -70,9 +82,10 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
     }
   }, [open, loadedCount, loading, selected]);
 
-  if (!open) return null;
+  if (!open) return undefined;
 
-  const shownError = selected?.closed ?? error;
+  const offlineError = !up ? "Not connected. Try again once mallee is back." : undefined;
+  const shownError = selected?.closed ?? offlineError ?? error;
   const targetId = targetFolderId(currentId, selected);
   const targetName = targetFolderName(path, selected);
   const usable = canUseFolder(currentId, selected, error, !up || loading || adding);
@@ -154,7 +167,9 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       ) : (
         <ul aria-label="Folders">
           {folders.length === 0 ? (
-            <li class="ws-empty-row">No folders in here. You can use this one.</li>
+            <li class="ws-empty-row">
+              {up ? "No folders in here. You can use this one." : "Not connected yet."}
+            </li>
           ) : (
             folders.map((entry, i) => {
               const isSelected = selected?.id === entry.id;

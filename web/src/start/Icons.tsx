@@ -1,4 +1,4 @@
-// Icons used in the first-start and new-thread pages, matching desktop/icons.
+// Icons used in the first-start page and folder chooser, matching desktop/icons.
 import type { JSX } from "preact";
 
 const STROKE = {
@@ -34,25 +34,6 @@ export function ChevIcon({ small = false, flip = false }: { small?: boolean; fli
   );
 }
 
-export function BranchIcon(): JSX.Element {
-  return (
-    <svg class="ws-ic" viewBox="0 0 24 24" aria-hidden="true" {...STROKE}>
-      <circle cx="6.5" cy="5.5" r="2" />
-      <circle cx="6.5" cy="18.5" r="2" />
-      <circle cx="17.5" cy="7.5" r="2" />
-      <path d="M6.5 7.5v9M17.5 9.5c0 4-4 4.5-9 6.5" />
-    </svg>
-  );
-}
-
-export function UpDownIcon(): JSX.Element {
-  return (
-    <svg class="ws-ic s" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4" />
-    </svg>
-  );
-}
-
-export function KoalaLarge({ thinks = false }: { thinks?: boolean }): JSX.Element {
-  return <span class={thinks ? "ws-koala thinks" : "ws-koala"} aria-hidden="true" />;
+export function KoalaLarge(): JSX.Element {
+  return <span class="ws-koala" aria-hidden="true" />;
 }

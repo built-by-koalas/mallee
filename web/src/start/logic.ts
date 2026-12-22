@@ -1,5 +1,5 @@
-// Pure helpers for the first-start and new-thread pages.
-import type { Agent, AgentName, Code, Folder, FolderId } from "../wire.ts";
+// Pure helpers for the first-start page and folder chooser.
+import type { Agent, AgentName, Folder, FolderId } from "../wire.ts";
 
 export interface AgentMeta {
   by: string;
@@ -33,7 +33,6 @@ export function joinList(items: readonly string[]): string {
 export interface StartSummary {
   kind: "loading" | "noagent" | "signin" | "ready";
   readyAgents: Agent[];
-  missingAgents: Agent[];
   /** When `kind === "signin"`, the installed agent to help sign into first. */
   signInAgent?: Agent;
 }
@@ -41,12 +40,11 @@ export interface StartSummary {
 /** Decides which step-1 state the first-start page should show. */
 export function summarizeStart(agents: readonly Agent[] | undefined): StartSummary {
   if (agents === undefined) {
-    return { kind: "loading", readyAgents: [], missingAgents: [] };
+    return { kind: "loading", readyAgents: [] };
   }
   const installed = agents.filter((a) => a.installed);
-  const missing = agents.filter((a) => !a.installed);
   if (installed.length === 0) {
-    return { kind: "noagent", readyAgents: [], missingAgents: missing };
+    return { kind: "noagent", readyAgents: [] };
   }
   // Unknown sign-in stays usable so we never block someone needlessly.
   const ready = installed.filter((a) => a.signed_in !== false);
@@ -55,11 +53,10 @@ export function summarizeStart(agents: readonly Agent[] | undefined): StartSumma
     return {
       kind: "signin",
       readyAgents: [],
-      missingAgents: missing,
       ...(signInAgent !== undefined && { signInAgent }),
     };
   }
-  return { kind: "ready", readyAgents: ready, missingAgents: missing };
+  return { kind: "ready", readyAgents: ready };
 }
 
 export function formatReadyHeading(ready: readonly Agent[]): string {
@@ -68,31 +65,11 @@ export function formatReadyHeading(ready: readonly Agent[]): string {
   return `${names} ${ready.length === 1 ? "is" : "are"} ready`;
 }
 
-export function formatMissingNote(missing: readonly Agent[]): string {
-  if (missing.length === 0) return "";
-  return `${joinList(missing.map((a) => a.name))} work too, once they’re on this computer.`;
-}
-
 /** Agents to list when none are installed. */
 export function installChoices(agents: readonly Agent[] | undefined): AgentName[] {
   const fromServer = (agents ?? []).map((a) => a.name);
   if (fromServer.length > 0) return fromServer;
   return [...DEFAULT_AGENT_NAMES];
-}
-
-export function modelLabel(agent: Agent, modelId?: string): string {
-  const id = modelId || agent.model;
-  if (!id) return "";
-  const match = agent.models.find((m) => m.id === id);
-  return match?.label || id;
-}
-
-export function defaultModel(agent: Agent): string {
-  return agent.model || agent.models[0]?.id || "";
-}
-
-export function defaultEffort(agent: Agent): string {
-  return agent.efforts[0] ?? "";
 }
 
 /** Host OS from the server when given; otherwise a gentle browser fallback. */
@@ -146,39 +123,3 @@ export function canUseFolder(
   if (selected?.closed !== undefined) return false;
   return targetFolderId(currentId, selected) !== undefined;
 }
-
-/** Plain error line for a thread that failed to start; never hides an uncertain `maybe`. */
-export function startErrorText(agent: AgentName, error: string, code?: Code): { text: string; uncertain: boolean } {
-  if (code === "maybe") {
-    return {
-      text: `${agent} may or may not have started. Check the list before you try again.`,
-      uncertain: true,
-    };
-  }
-  if (code === "stream") {
-    return {
-      text: "Not connected. Your words are kept.",
-      uncertain: false,
-    };
-  }
-  return {
-    text: error ? `${agent} did not start. Your words are kept. (${error})` : `${agent} did not start. Your words are kept.`,
-    uncertain: false,
-  };
-}
-
-/** Makes a short opaque idempotency key (8..64 letters, digits or "-"). */
-export function makeStartKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `st-${crypto.randomUUID()}`;
-  }
-  const time = Date.now().toString(36);
-  const rand = Math.random().toString(36).slice(2, 12);
-  return `st-${time}-${rand}`;
-}
-
-export const STARTER_IDEAS: readonly string[] = [
-  "Explain to me what is in this folder",
-  "Find something that doesn’t work, and tell me before you change it",
-  "Start it, so I can look at it",
-];

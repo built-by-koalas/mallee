@@ -73,14 +73,14 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
       <div class="ws-doc" tabIndex={-1}>
         <div class="ws-col">
           <KoalaLarge />
-          <h1>{heading}</h1>
+          <h2>{heading}</h2>
           <p class="ws-lead">
             mallee lets coding agents work on your projects, on this computer. You don’t need an account with mallee.
           </p>
 
           <ol class="ws-do">
             {summary.kind === "loading" && (
-              <li role="status" aria-label="Checking agents on this computer">
+              <li class="ws-late" role="status" aria-label="Checking agents on this computer">
                 <span class="ws-no" aria-hidden="true">1</span>
                 <div class="ws-grow">
                   <span class="ws-sk w2" aria-hidden="true" />
@@ -92,7 +92,7 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
               <li>
                 <span class="ws-no ok" aria-hidden="true">✓</span>
                 <div class="ws-grow">
-                  <h2>{formatReadyHeading(summary.readyAgents)}</h2>
+                  <h3>{formatReadyHeading(summary.readyAgents)}</h3>
                   <p>These are the agents on this computer. They do the work, you say what you want.</p>
                 </div>
               </li>
@@ -103,7 +103,7 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
                 <li>
                   <span class="ws-no" aria-hidden="true">1</span>
                   <div class="ws-grow">
-                    <h2>Get an agent</h2>
+                    <h3>Get an agent</h3>
                     <p>
                       An agent is the program that does the work. None is on this computer yet. Any one of these will do, and this page notices when it’s there.
                     </p>
@@ -137,7 +137,7 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
                 <li>
                   <span class="ws-no" aria-hidden="true">1</span>
                   <div class="ws-grow">
-                    <h2>Sign in to {signInName}</h2>
+                    <h3>Sign in to {signInName}</h3>
                     <p>
                       {signInName} is on this computer, but not signed in. That happens once, in {signInName}’s own window, not here.
                     </p>
@@ -171,7 +171,7 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
             <li class={isWaiting ? "ws-later" : undefined}>
               <span class="ws-no" aria-hidden="true">2</span>
               <div class="ws-grow">
-                <h2>Choose a folder</h2>
+                <h3>Choose a folder</h3>
                 <p>The folder your project is in. That’s where the agents read and change files.</p>
               </div>
               <div class="ws-acts">
@@ -194,7 +194,7 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
             <li class="ws-later">
               <span class="ws-no" aria-hidden="true">3</span>
               <div class="ws-grow">
-                <h2>Say what you want</h2>
+                <h3>Say what you want</h3>
                 <p>In your own words. You see each step, and you can stop it at any time.</p>
               </div>
             </li>
