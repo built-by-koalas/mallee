@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useState } from "preact/hooks";
+import { useCallback, useEffect, useState } from "preact/hooks";
 import type { Turn } from "../wire.ts";
 import { tokens, type Token } from "./code.ts";
 import { patchRows, totals } from "./patch.ts";
@@ -57,11 +57,33 @@ function TermIcon(): JSX.Element {
   );
 }
 
+/** Makes a scroll box a Tab stop only when its lines actually overflow horizontally. */
+export function useScrollable(): { ref: (node: HTMLDivElement | null) => void; scrollable: boolean } {
+  const [el, setEl] = useState<HTMLDivElement | undefined>(undefined);
+  const [scrollable, setScrollable] = useState(false);
+  const ref = useCallback((node: HTMLDivElement | null): void => {
+    setEl(node ?? undefined);
+  }, []);
+  useEffect(() => {
+    if (!el) {
+      setScrollable(false);
+      return;
+    }
+    const check = (): void => setScrollable(el.scrollWidth > el.clientWidth);
+    check();
+    const watch = new ResizeObserver(check);
+    watch.observe(el);
+    const inner = el.firstElementChild;
+    if (inner) watch.observe(inner);
+    return () => watch.disconnect();
+  }, [el]);
+  return { ref, scrollable };
+}
+
 export function CodeLine(props: { text: string; lang: string }): JSX.Element {
-  const expanded = props.text.replaceAll("\t", "    ");
   return (
     <>
-      {tokens(expanded, props.lang).map((part, i) => (
+      {tokens(props.text, props.lang).map((part, i) => (
         <span key={i} class={tokenClass(part.token)}>
           {part.text}
         </span>
@@ -78,6 +100,7 @@ export function DiffLine(props: {
 }): JSX.Element {
   const addedRow = props.sign === "+";
   const removedRow = props.sign === "-";
+  const marker = props.n === undefined && props.sign === "" && props.text.startsWith("\\ ");
   const rowClass = addedRow ? "mc-row mc-add" : removedRow ? "mc-row mc-del" : "mc-row";
   const signClass = addedRow ? "mc-sign mc-addt" : removedRow ? "mc-sign mc-delt" : "mc-sign";
   return (
@@ -91,7 +114,7 @@ export function DiffLine(props: {
       {addedRow && <span class="mc-sr">Added: </span>}
       {removedRow && <span class="mc-sr">Removed: </span>}
       <span class="mc-code">
-        <CodeLine text={props.text} lang={props.lang} />
+        {marker ? <span class="mc-cmt">{props.text}</span> : <CodeLine text={props.text} lang={props.lang} />}
       </span>
     </div>
   );
@@ -108,6 +131,7 @@ export function DiffGap(props: { text?: string }): JSX.Element {
 
 export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefined {
   const [open, setOpen] = useState(false);
+  const { ref: scrollRef, scrollable } = useScrollable();
   const rows = patchRows(props.turn);
   if (rows.length === 0) return undefined;
 
@@ -117,7 +141,7 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
   let lang = extOf(props.file);
 
   return (
-    <section class="mc-card" aria-label={`Changes in ${props.file}`}>
+    <div class="mc-card" role="group" aria-label={`Changes in ${props.file}`}>
       <header class="mc-head">
         <FileIcon />
         <span class="mc-title">{props.file}</span>
@@ -128,7 +152,13 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
         </span>
       </header>
       <div class="mc-body">
-        <div class="mc-scroll" tabIndex={0}>
+        <div
+          class="mc-scroll"
+          ref={scrollRef}
+          tabIndex={scrollable ? 0 : undefined}
+          role={scrollable ? "group" : undefined}
+          aria-label={scrollable ? `Lines in ${props.file}` : undefined}
+        >
           <div class="mc-rows">
             {shown.map((row, i) => {
               if (row.kind === "file") {
@@ -157,7 +187,7 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
           </button>
         )}
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -176,6 +206,7 @@ function statusOf(turn: Turn, running: boolean): { text: string; failed: boolean
 
 export function Terminal(props: { turn: Turn; command: string; running: boolean }): JSX.Element {
   const [showCommand, setShowCommand] = useState(false);
+  const { ref: scrollRef, scrollable } = useScrollable();
   const cmdLines = splitLines(props.command.trimStart());
   const firstLine = cmdLines[0] ?? "";
   const title = firstLine !== "" ? firstLine : props.turn.name || "Terminal";
@@ -187,7 +218,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
   const displayedCmd = showCommand ? cmdLines : cmdLines.slice(0, 1);
 
   return (
-    <section class="mc-card" aria-label={`Command ${title}`}>
+    <div class="mc-card" role="group" aria-label={`Command ${title}`}>
       <header class="mc-head">
         <TermIcon />
         <span class="mc-title">{title}</span>
@@ -195,7 +226,13 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
           <span class={status.failed ? "mc-fail" : "mc-muted"}>{status.text}</span>
         )}
       </header>
-      <div class="mc-body mc-term-body" tabIndex={0}>
+      <div
+        class="mc-body mc-term-body"
+        ref={scrollRef}
+        tabIndex={scrollable ? 0 : undefined}
+        role={scrollable ? "group" : undefined}
+        aria-label={scrollable ? `Output of ${title}` : undefined}
+      >
         <div class="mc-rows">
           {displayedCmd.length > 0 ? (
             <div class="mc-cmd">
@@ -204,7 +241,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
                   <span class="mc-prompt" aria-hidden="true">
                     {i === 0 ? "$ " : "  "}
                   </span>
-                  <span>{line.replaceAll("\t", "    ")}</span>
+                  <span>{line}</span>
                 </div>
               ))}
             </div>
@@ -227,7 +264,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
             const passed = line.endsWith("... ok") || line.startsWith("PASS ");
             return (
               <div key={i} class={passed ? "mc-term-line mc-addt" : "mc-term-line"}>
-                {line.replaceAll("\t", "    ")}
+                {line}
               </div>
             );
           })}
@@ -238,6 +275,6 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
           )}
         </div>
       </div>
-    </section>
+    </div>
   );
 }

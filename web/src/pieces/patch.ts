@@ -44,6 +44,9 @@ export function patchRows(turn: Turn): PatchRow[] {
       const oldStart = hunkStart(fields[0], "-");
       const newStart = hunkStart(fields[1], "+");
       offsets = oldStart !== undefined && newStart !== undefined ? { old: oldStart, next: newStart } : undefined;
+    } else if (line.startsWith("\\")) {
+      hunk = true;
+      rows.push({ kind: "line", sign: "", text: line });
     } else {
       hunk = true;
       let sign: "" | " " | "-" | "+" = "";

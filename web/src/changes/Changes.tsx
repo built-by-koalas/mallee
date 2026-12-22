@@ -2,7 +2,7 @@ import type { JSX } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { Go } from "../Go.tsx";
 import type { Link } from "../link.ts";
-import { DiffGap, DiffLine } from "../pieces/Cards.tsx";
+import { DiffGap, DiffLine, useScrollable } from "../pieces/Cards.tsx";
 import { Empty, Rows } from "../pieces/Empty.tsx";
 import { Top } from "../Top.tsx";
 import type { ThreadId } from "../wire.ts";
@@ -64,11 +64,12 @@ function Counts(props: { added: number; removed: number }): JSX.Element {
 
 function FileCard(props: { entry: FileEntry }): JSX.Element {
   const { entry } = props;
+  const { ref: scrollRef, scrollable } = useScrollable();
   const lang = extOfPath(entry.path);
   const hasNote = entry.title !== "" && entry.title !== entry.path;
 
   return (
-    <section class="ch-card" id={entry.id} aria-label={entry.path}>
+    <div class="ch-card" id={entry.id} role="group" aria-label={entry.path}>
       <header class="ch-card-head">
         <FileIcon />
         <h2 class="ch-card-title" tabIndex={-1}>{entry.path}</h2>
@@ -80,7 +81,13 @@ function FileCard(props: { entry: FileEntry }): JSX.Element {
           {entry.why !== "" && ` \u2014 ${entry.why}`}
         </p>
       )}
-      <div class="ch-scroll" tabIndex={0} role="group" aria-label={`Lines in ${entry.path}`}>
+      <div
+        class="ch-scroll"
+        ref={scrollRef}
+        tabIndex={scrollable ? 0 : undefined}
+        role={scrollable ? "group" : undefined}
+        aria-label={scrollable ? `Lines in ${entry.path}` : undefined}
+      >
         <div class="ch-rows">
           {entry.rows.map((row, i) => {
             if (row.kind === "skip") {
@@ -99,7 +106,7 @@ function FileCard(props: { entry: FileEntry }): JSX.Element {
           })}
         </div>
       </div>
-    </section>
+    </div>
   );
 }
 

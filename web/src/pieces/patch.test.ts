@@ -68,6 +68,20 @@ test("wrote alone makes unnumbered additions and totals fall back to text counts
   assert.deepEqual(totals(withCounts), { added: 4, removed: 2 });
 });
 
+test("a no-newline marker is unnumbered and does not advance line numbers", () => {
+  const edit = turn({
+    file: "src/till.ts",
+    patch: "@@ -1,2 +1,2 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n",
+  });
+  assert.deepEqual(patchRows(edit), [
+    { kind: "line", n: 1, sign: "-", text: "old" },
+    { kind: "line", sign: "", text: "\\ No newline at end of file" },
+    { kind: "line", n: 1, sign: "+", text: "new" },
+    { kind: "line", sign: "", text: "\\ No newline at end of file" },
+  ]);
+  assert.deepEqual(totals(edit), { added: 1, removed: 1 });
+});
+
 test("a rejected or unconfirmed edit shows no rows", () => {
   const patch = "@@ -1 +1 @@\n+x";
   assert.deepEqual(patchRows(turn({ status: "rejected", patch })), []);
