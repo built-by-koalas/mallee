@@ -148,6 +148,8 @@ impl Render for Account {
 pub(crate) enum Page {
     SignIn(Entity<SignIn>),
     Account(Entity<Account>),
+    /// A project's workflows: not the relay's, and there with nobody signed in.
+    Factory(Entity<crate::factory::setup::Setup>),
 }
 
 impl Page {
@@ -155,13 +157,15 @@ impl Page {
         match self {
             Self::SignIn(v) => v.clone().into_any_element(),
             Self::Account(v) => v.clone().into_any_element(),
+            Self::Factory(v) => v.clone().into_any_element(),
         }
     }
 
-    pub fn title(&self) -> &'static str {
+    pub fn title(&self, cx: &gpui::App) -> String {
         match self {
-            Self::SignIn(_) => "Sign in",
-            Self::Account(_) => "Account",
+            Self::SignIn(_) => "Sign in".into(),
+            Self::Account(_) => "Account".into(),
+            Self::Factory(v) => v.read(cx).title(),
         }
     }
 }
@@ -194,7 +198,7 @@ impl Shell {
         let relay = cx.new(|cx| Relay::new(door, cx));
         cx.observe(&relay, |shell, relay, cx| {
             // Signed out, here or by the relay: its pages have nothing to show.
-            if relay.read(cx).me.is_none() && !matches!(shell.page, None | Some(Page::SignIn(_))) {
+            if relay.read(cx).me.is_none() && matches!(shell.page, Some(Page::Account(_))) {
                 shell.page = None;
             }
             cx.notify();

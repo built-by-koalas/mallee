@@ -55,6 +55,11 @@ impl Line {
         self.input.buf.text.trim()
     }
 
+    pub fn set(&mut self, text: &str) {
+        self.input = Input::default();
+        self.input.replace(None, text);
+    }
+
     /// The secret typed, which leaves the field.
     pub fn take(&mut self, cx: &mut Context<Self>) -> Zeroizing<String> {
         cx.notify();

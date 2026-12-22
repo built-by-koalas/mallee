@@ -63,6 +63,7 @@ enum Command {
     Shell,
     NewShell,
     ShowPlan,
+    Factory,
 }
 
 /// What Enter on a row does.
@@ -594,9 +595,13 @@ impl Shell {
         if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
             commands.push(("Show the plan", svg!("note"), Command::ShowPlan));
         }
+        if self.project().is_some() {
+            commands.push(("Factory", svg!("stack"), Command::Factory));
+        }
         for (title, icon, command) in commands {
             let shell = matches!(command, Command::Shell | Command::NewShell);
-            let meta = if shell { place.clone() } else { String::new() };
+            let project = self.project().filter(|_| command == Command::Factory).map(|p| p.name().to_owned());
+            let meta = if shell { place.clone() } else { project.unwrap_or_default() };
             let mut row = Row::new(Group::Commands, title.into(), meta, "", Go::Do(command));
             row.icon = icon;
             rows.push(row);
@@ -729,6 +734,7 @@ impl Shell {
                 let shell = self.current_tabs().map_or(Tab::Shell(1), |t| t.next_shell());
                 self.open_tab(shell, cx);
             }
+            Go::Do(Command::Factory) => self.open_factory(self.project, cx),
             Go::Do(Command::ShowPlan) => {
                 self.activate_tab(0, cx);
                 if let Some(doc) = &self.document {

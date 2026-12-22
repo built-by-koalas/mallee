@@ -217,3 +217,131 @@ fn a_choice_is_sent_only_for_the_question_it_was_made_on() {
     assert_eq!(note(cx), "Plan changed to v3. Your answer was not sent.");
     assert_eq!(page.read_with(cx, |v, _| v.chosen()), None);
 }
+
+/// A project with one commit, and a small `./check`.
+struct Garden(std::path::PathBuf);
+
+impl Garden {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("mallee-desktop-factory-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let garden = Self(dir.canonicalize().unwrap());
+        std::fs::write(garden.0.join("check"), "#!/bin/sh\n").unwrap();
+        garden.git(&["init", "-q", "-b", "main"]);
+        garden.commit();
+        garden
+    }
+
+    fn git(&self, args: &[&str]) {
+        let set = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"];
+        let out = std::process::Command::new("git").current_dir(&self.0).args(set).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+    }
+
+    fn commit(&self) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", "change"]);
+    }
+
+    fn file(&self) -> Option<String> {
+        std::fs::read_to_string(self.0.join(factory::FILE)).ok()
+    }
+}
+
+impl Drop for Garden {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn garden_shell<'a>(app: &'a mut TestAppContext, garden: &Garden) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (view, cx) = shell(app, &waiting());
+    cx.executor().allow_parking();
+    view.update(cx, |s, _| {
+        let mut one = listed("%1", "Make saving atomic", State::Idle);
+        one.head.cwd = garden.0.to_string_lossy().into();
+        s.data.as_mut().unwrap().projects = vec![Project { root: garden.0.to_string_lossy().into(), threads: vec![one], other_checkouts: vec![] }];
+    });
+    (view, cx)
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+}
+
+#[test]
+fn setup_changes_nothing_until_save_writes_the_file_that_was_shown() {
+    let garden = Garden::new("setup");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    view.update(cx, |s, cx| s.open_factory(0, cx));
+    cx.run_until_parked();
+    let Some(crate::relay::Page::Factory(setup)) = view.read_with(cx, |s, _| s.page.clone()) else { panic!("no Factory") };
+    // The template's checks have no commands: they are written here, one per check.
+    click(cx, "factory-step-test");
+    for name in ["factory-check-regression", "factory-check-suite"] {
+        click(cx, name);
+        cx.simulate_input("sh check");
+        click(cx, "factory-keep");
+    }
+    click(cx, "factory-returns");
+    click(cx, "pick-1 automatic return, then ask");
+    click(cx, "factory-preview");
+    assert!(cx.debug_bounds("factory-file").is_some() || cx.debug_bounds("factory-save").is_some());
+    assert_eq!(setup.read_with(cx, |v, _| v.title()), format!("{} › Factory › Preview", garden.0.file_name().unwrap().to_string_lossy()));
+    assert_eq!(garden.file(), None, "a preview writes nothing");
+    // Someone else's file since is not written over.
+    std::fs::create_dir_all(garden.0.join(".mallee")).unwrap();
+    std::fs::write(garden.0.join(factory::FILE), "schema = 1\n").unwrap();
+    click(cx, "factory-save");
+    assert!(setup.read_with(cx, |v, _| v.note_words().contains("changed since you opened it")));
+    assert_eq!(garden.file().as_deref(), Some("schema = 1\n"));
+    std::fs::remove_file(garden.0.join(factory::FILE)).unwrap();
+    click(cx, "factory-save");
+    let text = garden.file().expect("saved");
+    assert!(text.contains(r#"argv = ["sh", "check"]"#) && text.contains("automatic_returns = 1"), "{text}");
+    assert!(text.contains("# A role with no agent"), "the template's words stay");
+    setup.read_with(cx, |v, _| assert!(v.note_words().starts_with("Saved .mallee/factory.toml. Commit it"), "{}", v.note_words()));
+}
+
+#[test]
+fn a_new_thread_shows_a_workflow_before_it_starts_and_says_what_is_missing() {
+    let garden = Garden::new("pick");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    view.update(cx, |s, cx| s.open_new_thread(false, "Keep my draft when I switch", cx));
+    cx.run_until_parked();
+    // Off until picked: nothing of it shows.
+    assert!(cx.debug_bounds("new-workflow").is_none());
+    click(cx, "chip-workflow");
+    click(cx, "option-Bug fix · template");
+    settle(cx);
+    settle(cx);
+    assert!(cx.debug_bounds("workflow-step-accept").is_some());
+    // The template is no file of this project's yet, so Start starts nothing and says so.
+    click(cx, "new-send");
+    let page = view.read_with(cx, |s, _| s.new_thread.clone()).unwrap();
+    assert_eq!(page.read_with(cx, |v, _| v.said()), "Before it can start: Save this as .mallee/factory.toml.");
+    // Landed with its commands chosen, it has nothing missing, on a branch named from the words.
+    std::fs::create_dir_all(garden.0.join(".mallee")).unwrap();
+    std::fs::write(garden.0.join(factory::FILE), factory::BUG_FIX.replace("argv = []", r#"argv = ["sh", "check"]"#)).unwrap();
+    garden.commit();
+    page.update(cx, |v, cx| v.pick_workflow(Some((factory::Origin::Reviewed, "bug_fix".into())), cx));
+    settle(cx);
+    settle(cx);
+    let shown = page.read_with(cx, |v, _| v.shown_run()).expect("a preview");
+    assert_eq!(shown.branch.as_deref(), Some("keep-my-draft-when"));
+    let left: Vec<_> = shown.gaps.iter().map(|g| g.what.as_str()).filter(|w| !w.starts_with("Install") && !w.contains("agent")).collect();
+    assert_eq!(left, [""; 0], "only an agent this computer may lack");
+    // Words not previewed yet are not started.
+    page.update_in(cx, |v, window, cx| {
+        use crate::compose::input::Field;
+        v.input_mut().replace(None, " now");
+        v.edited(window, cx);
+        v.send(cx);
+    });
+    assert_eq!(page.read_with(cx, |v, _| v.said()), "Reading what it would do. Start it once its steps show.");
+    assert!(factory::runs(&garden.0).unwrap().is_empty());
+}

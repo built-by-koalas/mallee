@@ -4,9 +4,10 @@
 use crate::{
     Shell,
     catalog::{Catalog, Day, State, Thread, ThreadKey},
+    new_thread::{self, NewThread},
     tabs::Tab,
 };
-use gpui::{Context, Entity, Task, prelude::*};
+use gpui::{Context, Entity, Role, Task, div, prelude::*, px};
 use mallee::{
     factory::{self, AttemptState, Run, RunState, Sub},
     readers::Conversation,
@@ -15,6 +16,7 @@ use mallee::{
 use std::{collections::HashMap, path::Path, time::Duration};
 
 pub(crate) mod run;
+pub(crate) mod setup;
 
 /// What a run's thread is called where others have a pane.
 const THREAD: &str = "factory:";
@@ -240,6 +242,68 @@ impl Shell {
         .detach();
         self.factory.pages.insert(id, page.clone());
         Some(page)
+    }
+}
+
+impl Shell {
+    /// A project's workflows, in the thread's place.
+    pub(crate) fn open_factory(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(project) = self.data.as_ref().and_then(|d| d.projects.get(i)) else { return };
+        let (root, name, agents) = (project.root.clone(), project.name().to_owned(), self.agents.clone());
+        let page = cx.new(|cx| setup::Setup::new(&root, &name, agents, cx));
+        cx.subscribe(&page, move |shell, _, setup::Event::Try(id), cx| {
+            // The project's place may have moved in a reading since.
+            let Some(i) = shell.data.as_ref().and_then(|d| d.projects.iter().position(|p| p.root == root)) else { return };
+            (shell.project, shell.selected) = (i, None);
+            shell.open_new_thread(false, "", cx);
+            if let Some(page) = &shell.new_thread {
+                page.update(cx, |v, cx| v.pick_workflow(Some((factory::Origin::BuiltIn, id.clone())), cx));
+            }
+        })
+        .detach();
+        self.leave_new_thread(cx);
+        (self.in_notes, self.page) = (false, Some(crate::relay::Page::Factory(page)));
+        cx.notify();
+    }
+
+    pub(crate) fn run_started(&mut self, page: &Entity<NewThread>, event: &new_thread::factory::Event, cx: &mut Context<Self>) {
+        let shown = self.new_thread.as_ref() == Some(page) && self.page.is_none() && !self.in_notes;
+        match event {
+            new_thread::factory::Event::SetUp => self.open_factory(self.project, cx),
+            new_thread::factory::Event::Started(run) => {
+                self.took_run((**run).clone(), cx);
+                self.kept_new.retain(|kept| kept != page);
+                if shown {
+                    self.select(key(run), cx);
+                }
+            }
+        }
+    }
+
+    /// Shown on a project's row under the pointer.
+    // ponytail: straight to Factory; the frames' ··· menu when the project has a second thing to open.
+    pub(crate) fn factory_button(&self, i: usize, cx: &Context<Self>) -> impl IntoElement {
+        let t = cx.global::<crate::Theme>();
+        let hover = t.line2;
+        div()
+            .id("project-factory")
+            .debug_selector(move || format!("project-factory-{i}"))
+            .role(Role::Button)
+            .aria_label("Factory")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(20.))
+            .rounded(px(5.))
+            .opacity(0.)
+            .group_hover("project", |s| s.opacity(1.))
+            .hover(move |s| s.bg(hover))
+            .child(icon!("stack", t.t2).size(px(13.)))
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                cx.stop_propagation();
+                shell.open_factory(i, cx);
+            }))
     }
 }
 

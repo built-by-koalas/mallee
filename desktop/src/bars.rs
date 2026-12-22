@@ -426,8 +426,9 @@ impl Shell {
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
             tabs.resize(window.viewport_size().width, self.hidden);
         }
-        let page = self.page.as_ref().map(crate::relay::Page::title);
-        let tabs = self.current_tabs().filter(|tabs| page.is_none() && !tabs.other.is_empty());
+        let page = self.page.as_ref().map(|p| p.title(cx));
+        let paged = page.is_some();
+        let tabs = self.current_tabs().filter(|tabs| !paged && !tabs.other.is_empty());
         top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 8. }))
             .pr(px(14.))
@@ -443,7 +444,10 @@ impl Shell {
                     .h_full()
                     .items_center()
                     .map(|bar| match page {
-                        Some(title) => bar.child(self.tab(0, title.into(), cx).child(title)),
+                        Some(title) => {
+                            let (above, last) = title.rsplit_once(" › ").map_or((None, title.as_str()), |(a, l)| (Some(format!("{a} ›")), l));
+                            bar.child(self.tab(0, title.clone(), cx).children(above.map(|a| div().text_color(t.t3).child(a))).child(last.to_owned()))
+                        }
                         None => bar.child(self.thread_tab(cx)),
                     })
                     .when_some(tabs, |bar, tabs| {
@@ -465,11 +469,11 @@ impl Shell {
                                 ),
                         )
                     })
-                    .when(page.is_none() && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
+                    .when(!paged && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
                     .child(drag()),
             )
             // Nothing to share on the relay's own pages.
-            .children(page.is_none().then(|| {
+            .children((!paged).then(|| {
                 div()
                     .debug_selector(|| "share".into())
                     .flex_none()
