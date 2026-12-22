@@ -110,6 +110,8 @@ exec sh -c "exec $*"
     follow.send(all.clone()).unwrap();
     let asked = Instant::now();
     assert!(heard.recv_timeout(Duration::from_secs(10)).is_err(), "said before the machine gave a sign");
+    // then it is away, before the new one speaks
+    assert_eq!(heard.recv_timeout(Duration::from_secs(20)).expect("never away").answers, Some(false));
     while pid() == stands {
         assert!(asked.elapsed() < Duration::from_secs(40), "the dead connection was kept");
     }

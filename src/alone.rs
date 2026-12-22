@@ -444,14 +444,16 @@ pub fn connect(dir: &str) -> Result<(), String> {
     });
     let beats = std::env::var_os("MALLEE_BEATS").is_some();
     let said = if say(&serde_json::json!({ "connect": CONNECT, "beats": beats }).to_string()) {
-        // of its own: reading a slow checkout is not silence
+        // of its own: reading a slow checkout is not silence, but one that takes over two minutes is
+        static BEATS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        use std::sync::atomic::Ordering::Relaxed;
         if beats {
             std::thread::spawn(|| loop {
                 std::thread::sleep(std::time::Duration::from_secs(5));
-                if !say("") { break; }
+                if BEATS.fetch_add(1, Relaxed) < 24 && !say("") { break; }
             });
         }
-        snapshots(dir, say, |d| { std::thread::sleep(d); true })
+        snapshots(dir, say, |d| { std::thread::sleep(d); BEATS.store(0, Relaxed); true })
     } else { Ok(()) };
     mallee_mux::tmux::let_go();
     said
@@ -547,14 +549,11 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
                 if !up && m.answers != Some(true) && seen.is_some() { m.answers = Some(false); }
             }) { return; }
             let asked = SystemTime::now();
-            match woken.recv_timeout(Duration::from_secs(6)) {
-                Err(RecvTimeoutError::Disconnected) => return,
-                Ok(()) => older = false,
-                Err(RecvTimeoutError::Timeout) if since(asked) > QUIET => {
-                    if !tell(&|m| m.answers = m.last_seen.map(|_| false)) { return; }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-            }
+            let woke = woken.recv_timeout(Duration::from_secs(6));
+            if woke == Err(RecvTimeoutError::Disconnected) { return; }
+            // slept through, woken or not: away until it has said it anew
+            if since(asked) > QUIET && !tell(&|m| m.answers = m.last_seen.map(|_| false)) { return; }
+            older = woke.is_err();
             continue;
         }
         // the project checked each time (its history may have begun since)
@@ -801,9 +800,9 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                     let (at, line) = match line {
                         Ok(line) => line,
                         Err(RecvTimeoutError::Timeout) => {
-                            again = sign.is_some_and(|asked| asked.elapsed() > SIGN);
-                            // the next one would share the dead connection under it: asking the machine lets go of that
-                            if again { let _ = hosts::ask_now(&m.name, &m.ssh); break; }
+                            // no sign: dead as well, so away until the next one speaks
+                            silent = sign.is_some_and(|asked| asked.elapsed() > SIGN);
+                            if silent { break; }
                             continue;
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
@@ -843,7 +842,8 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
             if !tell(root, before, now) || !say(root, before) { return; }
         }
         owed.clear();
-        // (the connection it was on ended: the machine asked whether it is still there, not told by that)
+        // (the connection it was on ended: the machine asked whether it is still there, not told by that; asking lets go
+        // of a dead one, which the next would share)
         if code == Some(255) { let _ = hosts::ask_now(&m.name, &m.ssh); }
         let _ = woken.try_recv();
         if late || roots.lock().unwrap().0 != said { continue; }
