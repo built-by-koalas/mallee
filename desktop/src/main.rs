@@ -6,6 +6,7 @@
 //! (Files, Changes, Review or Notes) opens the right sidebar on that section. `MALLEE_DESKTOP_PALETTE`
 //! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`);
 //! `=notes` walks the project's notes (see `proof_notes`).
+//! `MALLEE_DESKTOP_FACTORY` walks the factory's pages (see `proof_factory`).
 //! `MALLEE_DESKTOP_RELAY` walks the relay's pages (see `proof_relay`).
 //! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
 //! `MALLEE_DESKTOP_SIDEBAR` (sections, options, ungrouped or record) opens the sidebar's menus (see `proof_sidebar`).
@@ -431,7 +432,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) {
+            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_factory(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.

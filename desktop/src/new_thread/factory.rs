@@ -280,6 +280,13 @@ impl NewThread {
                     .child(div().flex_1().min_w_0().truncate().pl(px(8.)).text_color(t.t3).child(s.skipped.as_ref().map_or(how, |why| format!("— skipped: {why}"))))
                     .child(if missing.is_empty() { div().flex_none().text_size(px(12.5)).text_color(t.t2).child(gate) } else { gap(missing).flex_none().text_size(px(12.5)) }),
             );
+            // What its agent does before asking, or without: known before it starts.
+            if let By::Agent { asks: Some(asks), .. } = &s.by
+                && !skipped
+            {
+                let id = s.step.id.clone();
+                body = body.child(small(asks.clone(), t).debug_selector(move || format!("workflow-asks-{id}")).pl(px(106.)).pb(px(4.)));
+            }
         }
         if let Some(rule) = &p.workflow.start {
             let on = self.factory.provided;
@@ -301,6 +308,14 @@ impl NewThread {
         };
         let place = if p.host.ssh.is_none() { "all steps run here, with no SSH jobs or Relay posts" } else { "all steps run there" };
         Some(body.child(small(format!("One step at a time · {returns} · {place}. Nothing starts until you press Start."), t).pt(px(16.))))
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "proof"))]
+impl NewThread {
+    pub fn proof_provided(&mut self, cx: &mut Context<Self>) {
+        self.factory.provided = true;
+        self.read_run(cx);
     }
 }
 

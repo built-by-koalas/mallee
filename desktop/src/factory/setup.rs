@@ -348,6 +348,7 @@ impl Setup {
         let Some(now) = self.now().cloned() else { return };
         let (root, was) = (self.root.clone(), self.file().unwrap_or_default().to_owned());
         let (kept, changed) = (self.kept(), self.changed);
+        let first = self.agents.iter().find(|a| a.installed).map(|a| a.name.clone());
         let done = move || {
             let edited = match now.origin {
                 // The template's own comments say how to fill it in.
@@ -363,7 +364,8 @@ impl Setup {
                     .and_then(|all| all.into_iter().find(|w| w.id == now.id).ok_or_else(|| vec!["The file has no such workflow".into()])),
             };
             // Not a start: a goal and branch stand in, so only what the workflow itself lacks is a gap.
-            let choice = mallee::session::last_chosen().map(|(agent, model)| Choice { agent, model: Some(model).filter(|m| !m.is_empty()), effort: None });
+            let last = mallee::session::last_chosen().or_else(|| Some((first?, String::new())));
+            let choice = last.map(|(agent, model)| Choice { agent, model: Some(model).filter(|m| !m.is_empty()), effort: None });
             let input = Input { goal: "What you ask".into(), branch: Some("factory-preview".into()), choice, ..Default::default() };
             let shown = found.and_then(|w| factory::preview(&root, &w, &input).map_err(|e| vec![e]));
             Draft { text: edited.text, comments_lost: edited.comments_lost, shown }
@@ -731,6 +733,26 @@ impl Setup {
         div().size_full().flex().child(left).child(right)
     }
 
+    /// A step opened, and a check's command set, as clicks do.
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    pub fn proof_step(&mut self, id: &str, check: Option<(&str, &str)>, cx: &mut Context<Self>) {
+        self.open = Some(id.to_owned());
+        if let Some((name, command)) = check {
+            let argv = words(command).expect("a command");
+            self.edit(|w| {
+                if let Some(c) = w.checks.get_mut(name) {
+                    c.argv.clone_from(&argv);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    pub fn proof_save(&mut self, cx: &mut Context<Self>) {
+        self.save(cx);
+    }
+
     #[cfg(test)]
     pub fn note_words(&self) -> &str {
         self.note.as_deref().unwrap_or_default()
@@ -793,14 +815,21 @@ fn rows(p: &Preview) -> Vec<(&'static str, Vec<(Kind, String)>)> {
         (Kind::Main, format!("1 active step · {} active min · {}", p.workflow.limits.active_minutes, returns(p.workflow.limits.automatic_returns))),
         (Kind::Small, "Waiting on you does not count. Stop halts what runs and keeps the worktree.".into()),
     ]));
-    for by in p.steps.iter().map(|s| &s.by) {
-        let By::Agent { role, choice: Some(c), asks: Some(asks), .. } = by else { continue };
-        let line = (Kind::Small, format!("{role} · {}: {asks}", c.agent));
-        match out.iter_mut().find(|(n, _)| *n == "Agents") {
-            Some((_, all)) if all.iter().any(|(_, w)| *w == line.1) => {}
-            Some((_, all)) => all.push(line),
-            None => out.push(("Agents", vec![line])),
+    let mut agents: Vec<(&str, Vec<&str>)> = vec![];
+    for s in &p.steps {
+        let By::Agent { asks: Some(asks), .. } = &s.by else { continue };
+        match agents.iter_mut().find(|(said, _)| said == asks) {
+            Some((_, steps)) => steps.push(&s.step.title),
+            None => agents.push((asks, vec![&s.step.title])),
         }
+    }
+    if !agents.is_empty() {
+        let mut lines: Vec<_> = agents.iter().flat_map(|(asks, steps)| [(Kind::Main, steps.join(" · ")), (Kind::Small, (*asks).to_owned())]).collect();
+        let open = p.steps.iter().any(|s| p.workflow.roles.get(&s.step.owner).is_some_and(|r| r.choice.is_none()));
+        if let Some(c) = p.input.choice.as_ref().filter(|_| open) {
+            lines.push((Kind::Small, format!("A role with no agent of its own takes the one you choose at Start. Shown here with {}.", c.agent)));
+        }
+        out.push(("Agents", lines));
     }
     if !p.gaps.is_empty() {
         let gaps = p.gaps.iter().flat_map(|g| {

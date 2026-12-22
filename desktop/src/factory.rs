@@ -57,13 +57,18 @@ fn plays(sub: &Sub, thread: &Thread) -> bool {
     }
 }
 
+/// A terminal the run started, from before the run's own file says which it is.
+fn marked(run: &Run, thread: &Thread) -> bool {
+    thread.pane.as_ref().is_some_and(|p| p.factory == run.id)
+}
+
 fn subs(run: &Run) -> impl Iterator<Item = &Sub> {
     run.steps.iter().flat_map(|s| &s.attempts).filter_map(|a| a.sub.as_ref())
 }
 
 /// The run as a thread of project `i`, over the threads of its subs.
 fn thread(run: &Run, i: usize, mut own: Vec<Thread>, now: &jiff::Zoned) -> Thread {
-    own.sort_by_key(|t| subs(run).position(|s| plays(s, t)));
+    own.sort_by_key(|t| subs(run).position(|s| plays(s, t)).unwrap_or(usize::MAX));
     let last = run.attempt().and_then(|a| a.sub.as_ref()).or_else(|| subs(run).last());
     let agent = last.map(|s| &s.choice).or(run.setup.input.choice.as_ref()).map(|c| c.agent.clone());
     Thread {
@@ -101,7 +106,7 @@ fn place(data: &mut Catalog, runs: &HashMap<String, Vec<Run>>) {
         let (was, mut loose): (Vec<_>, Vec<_>) = std::mem::take(&mut project.threads).into_iter().partition(|t| t.head.pane.starts_with(THREAD));
         loose.extend(was.into_iter().flat_map(|t| t.subs));
         for run in runs.get(&project.root).into_iter().flatten() {
-            let (own, rest) = loose.into_iter().partition(|t| subs(run).any(|s| plays(s, t)));
+            let (own, rest) = loose.into_iter().partition(|t| marked(run, t) || subs(run).any(|s| plays(s, t)));
             loose = rest;
             loose.push(thread(run, i, own, &now));
         }
@@ -318,5 +323,7 @@ fn attempt_state(state: AttemptState) -> State {
     }
 }
 
+#[cfg(all(debug_assertions, feature = "proof"))]
+mod proof;
 #[cfg(test)]
 mod tests;

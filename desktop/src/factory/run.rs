@@ -70,6 +70,31 @@ fn moved(was: &Ask, now: Option<&Ask>) -> String {
     }
 }
 
+fn clock(at: i64) -> Option<String> {
+    let at = jiff::Timestamp::from_second(at).ok()?;
+    Some(at.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string())
+}
+
+/// An approval given and asked for again: what it was of has changed since, so it no longer counts. What is said of
+/// it, and the approval as it was.
+fn lapsed(run: &Run) -> Option<(String, String)> {
+    let ask = run.ask.as_ref()?;
+    // A step can ask more than one kind of question; the title tells them apart.
+    let last = run.answered.iter().rev().find(|a| a.key.step == ask.key.step && a.title == ask.title)?;
+    (last.pick == factory::Pick::Approve && last.key != ask.key).then(|| {
+        // The run keeps the approved version only in the step's line. With no version there, or the same one, it was
+        // something else that changed: the checks, the evidence, the worktree.
+        let line = run.steps.iter().find(|s| s.id == ask.key.step).and_then(|s| s.attempts.last()).map_or("", |a| &a.line);
+        let was = line.split_once("What rested on v").and_then(|(_, v)| v.split(' ').next()?.parse::<i64>().ok());
+        let now = ask.bound.first().and_then(|b| b.rsplit_once(" v")).and_then(|(what, v)| Some((what, v.parse::<i64>().ok()?)));
+        let said = match (was, now) {
+            (Some(was), Some((what, now))) if was != now => format!("{what} changed to v{now}"),
+            _ => "What you approved has changed since".into(),
+        };
+        (format!("{said}. Your approval no longer counts."), format!("Approved {}", clock(last.at).unwrap_or_default()))
+    })
+}
+
 impl RunView {
     pub fn new(run: Run, cx: &mut Context<Self>) -> Self {
         let reason = Line::new("Reason", "", "Say why", cx);
@@ -247,9 +272,10 @@ impl RunView {
             Some(Evidence::Review { findings: 1, .. }) => "1 finding".into(),
             Some(Evidence::Review { findings, .. }) => format!("{findings} findings"),
             Some(Evidence::Note { version, .. }) => {
-                let at = self.run.answered.iter().rev().find(|x| x.key.step == step).map(|x| x.at);
-                let clock = at.and_then(|at| jiff::Timestamp::from_second(at).ok());
-                clock.map_or(format!("v{version}"), |at| at.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string())
+                // When it was approved, unless it is asked again: then the version that is asked about.
+                let asked = self.run.ask.as_ref().is_some_and(|a| a.key.step == step);
+                let at = self.run.answered.iter().rev().find(|x| x.key.step == step && !asked).map(|x| x.at);
+                at.and_then(clock).unwrap_or_else(|| format!("v{version}"))
             }
             Some(Evidence::File { path }) => Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned()),
             _ if tries > 1 => format!("attempt {}", a.number),
@@ -577,12 +603,24 @@ impl RunView {
 
     fn noted(&self, t: &Theme) -> Option<AnyElement> {
         let note = div().debug_selector(|| "run-note".into()).mt(px(12.)).text_color(t.t2);
-        Some(match self.note.as_ref()? {
-            Note::Said(words) => note.child(words.clone()),
-            Note::Stale(moved, label) => note
-                .child(div().text_size(px(16.)).line_height(px(23.)).font_weight(FontWeight::SEMIBOLD).text_color(t.t1).child(format!("{moved}. Your answer was not sent.")))
-                .child(div().mt(px(4.)).flex().justify_between().opacity(0.5).child(label.clone()).child("stale")),
-        }.into_any_element())
+        let (said, was) = match &self.note {
+            Some(Note::Said(words)) => return Some(note.child(words.clone()).into_any_element()),
+            Some(Note::Stale(moved, label)) => (format!("{moved}. Your answer was not sent."), label.clone()),
+            None => lapsed(&self.run)?,
+        };
+        Some(
+            note.child(div().text_size(px(16.)).line_height(px(23.)).font_weight(FontWeight::SEMIBOLD).text_color(t.t1).child(said))
+                .child(div().mt(px(4.)).flex().justify_between().opacity(0.5).child(was).child("stale"))
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "proof"))]
+impl RunView {
+    pub fn proof_reason(&mut self, words: &str, cx: &mut Context<Self>) {
+        self.reason.update(cx, |r, _| r.set(words));
+        cx.notify();
     }
 }
 
@@ -592,7 +630,7 @@ impl RunView {
         match &self.note {
             Some(Note::Said(words)) => words.clone(),
             Some(Note::Stale(moved, _)) => format!("{moved}. Your answer was not sent."),
-            None => String::new(),
+            None => lapsed(&self.run).map_or_else(String::new, |(said, _)| said),
         }
     }
 

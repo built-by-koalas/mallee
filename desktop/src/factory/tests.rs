@@ -167,6 +167,13 @@ fn the_inbox_lists_a_runs_question_once_and_opens_the_run() {
         assert_eq!(lines(s), [asked], "its finished subs are not news of their own");
         assert!(s.data.as_ref().unwrap().waiting);
     });
+    // Nor is one seen to finish just now.
+    run.revision += 1;
+    view.update(cx, |s, cx| {
+        s.finished.insert(ThreadKey::Pane("%2".into()));
+        s.took_runs(vec![(ROOT.into(), vec![run.clone()])], cx);
+        assert_eq!(lines(s).len(), 1);
+    });
     click(cx, "sidebar-inbox");
     click(cx, "inbox-row-0");
     view.read_with(cx, |s, _| assert!(s.inbox.is_none() && s.run().is_some()));
@@ -332,6 +339,8 @@ fn a_new_thread_shows_a_workflow_before_it_starts_and_says_what_is_missing() {
     settle(cx);
     settle(cx);
     let shown = page.read_with(cx, |v, _| v.shown_run()).expect("a preview");
+    assert!(cx.debug_bounds("workflow-asks-fix").is_some(), "what its agent asks is beside the step");
+    assert!(cx.debug_bounds("workflow-asks-accept").is_none(), "the person's own step has none");
     assert_eq!(shown.branch.as_deref(), Some("keep-my-draft-when"));
     let left: Vec<_> = shown.gaps.iter().map(|g| g.what.as_str()).filter(|w| !w.starts_with("Install") && !w.contains("agent")).collect();
     assert_eq!(left, [""; 0], "only an agent this computer may lack");
@@ -344,4 +353,51 @@ fn a_new_thread_shows_a_workflow_before_it_starts_and_says_what_is_missing() {
     });
     assert_eq!(page.read_with(cx, |v, _| v.said()), "Reading what it would do. Start it once its steps show.");
     assert!(factory::runs(&garden.0).unwrap().is_empty());
+}
+
+#[test]
+fn an_agent_the_run_only_now_started_is_under_it() {
+    let run = waiting();
+    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![listed("%1", "Make saving atomic", State::Working)], other_checkouts: vec![] }], koala: listed("%9", "koala", State::Idle), waiting: false, unread: Default::default() };
+    let mut new = listed("%7", "draft-fix", State::Working);
+    new.pane = Some(std::sync::Arc::new(mallee::mux::Pane { id: "%7".into(), factory: run.id.clone(), ..Default::default() }));
+    data.projects[0].threads.push(new);
+    place(&mut data, &HashMap::from([(ROOT.to_owned(), vec![run])]));
+    let [other, run] = &data.projects[0].threads[..] else { panic!("the new agent is listed beside its run") };
+    assert_eq!((other.head.pane.as_str(), run.subs.len(), run.subs[0].head.pane.as_str()), ("%1", 1, "%7"));
+}
+
+#[test]
+fn an_approval_asked_for_again_is_shown_as_stale() {
+    let mut app = TestAppContext::single();
+    let mut run = waiting();
+    let answer = |pick, title: &str| factory::Answered { key: asks("Plan v1").key, title: title.into(), pick, reason: String::new(), at: 0 };
+    // Another question of the same step, allowed: not an approval of the plan.
+    run.answered = vec![answer(Pick::Approve, "The change edits what checks it")];
+    let (view, cx) = shell(&mut app, &run);
+    click(cx, "Keep my draft");
+    let page = page(&view, cx);
+    assert!(cx.debug_bounds("run-note").is_none());
+    let mut now = |answered, line: &str, bound: &[&str], cx: &mut VisualTestContext| {
+        (run.revision, run.answered) = (run.revision + 1, answered);
+        run.steps[2].attempts[0].line = line.into();
+        run.ask.as_mut().unwrap().bound = bound.iter().map(|b| (*b).to_owned()).collect();
+        view.update(cx, |s, cx| s.took_runs(vec![(ROOT.into(), vec![run.clone()])], cx));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("run-note").is_some(), page.read_with(cx, |v, _| !v.note_words().is_empty()));
+        page.read_with(cx, |v, _| v.note_words())
+    };
+    let approved = || vec![answer(Pick::Approve, "Plan asks you")];
+    let same = "What you approved has changed since. Your approval no longer counts.";
+    // As the library words it. The plan can move once more while it is asked about.
+    let moved = "The plan changed to v2. What rested on v1 no longer counts";
+    assert_eq!(now(approved(), moved, &["Plan v2"], cx), "Plan changed to v2. Your approval no longer counts.");
+    assert_eq!(now(approved(), moved, &["Plan v3"], cx), "Plan changed to v3. Your approval no longer counts.");
+    // The checks, the evidence or the worktree changed under the same plan, or there is no plan, as in Review only.
+    assert_eq!(now(approved(), "A check changed. What rested on v2 no longer counts", &["Plan v2"], cx), same);
+    assert_eq!(now(approved(), "The evidence changed", &["Plan v2"], cx), same);
+    assert_eq!(now(approved(), "The worktree changed", &[], cx), same);
+    // Sent back since, it is asked again because the person said so.
+    let sent_back = vec![answer(Pick::Approve, "Plan asks you"), answer(Pick::SendBack, "Plan asks you")];
+    assert_eq!(now(sent_back, moved, &["Plan v2"], cx), "");
 }

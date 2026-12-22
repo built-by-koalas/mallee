@@ -462,7 +462,7 @@ impl Render for NewThread {
         }
         let t = cx.global::<Theme>().clone();
         let initial = std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string();
-        let who = if self.koala { "koala".to_owned() } else { self.agent.clone() };
+        let who = if self.koala { "koala".to_owned() } else if self.factory.picked.is_some() { "the run".into() } else { self.agent.clone() };
         let hint = format!("@ attaches a note, design frame or PR · ⏎ starts {who}");
         let person = div()
             .absolute()
