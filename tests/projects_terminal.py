@@ -2416,6 +2416,8 @@ def places(root: Path):
     cart = next(w for w in json.loads(run(BIN, "worktrees", "--json")) if w["name"] == "sydney")
     assert cart["label"] == "Bag UI" and cart["branch"] == "team/cart"
     t = Terminal(home, cwd=repo)
+    # (before it reads the keys the terminal takes ⌃Q for itself, and e and w are words)
+    t.expect(READY)
     def place(name):
         t.keys("C-q", "e", "w")
         screen = t.expect(name)
