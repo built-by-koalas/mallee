@@ -441,6 +441,18 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
 }
 
+/// Stops the turn of an agent at the question shown, for one that can't be answered where it is shown. No agent takes
+/// its stop key for a yes.
+pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
+    let _input = mux::queued_input(&p.id)?;
+    let panes = mux::all_panes();
+    let live = p.current(&panes)?;
+    let now = observe(live).1.filter(|q| !shown.verified() || shown.same(q));
+    now.ok_or("The question changed or closed. Nothing was stopped.")?;
+    if !live.stream.is_empty() { return interrupt(live); }
+    mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
+}
+
 /// The subs an agent started, and those they started: no other agent's.
 pub fn under<'a>(panes: &'a [mux::Pane], agent: &str) -> Vec<&'a mux::Pane> {
     // (a pane named its own parent is no sub of itself)

@@ -1075,7 +1075,7 @@ fn a_thread_answers_only_the_command_it_showed() {
     told(cx, "Nothing was sent");
     assert_eq!(received(), b"1");
 
-    // One whose heading is off the screen says so, and gets nothing.
+    // One whose heading is off the screen offers no answer and says where it is given; its turn can still be stopped.
     show(repo, &pane, "cut");
     for _ in 0..100 {
         tick(cx);
@@ -1084,10 +1084,42 @@ fn a_thread_answers_only_the_command_it_showed() {
         }
     }
     seen(cx);
-    click(cx, "answer-1");
-    click(cx, "send-answer");
-    told(cx, "The whole command isn't on the screen. Open this conversation in Terminal to answer.");
+    assert!(cx.debug_bounds("refused").is_some());
+    assert!(cx.debug_bounds("answer-1").is_none() && cx.debug_bounds("send-answer").is_none());
+    cx.simulate_keystrokes("1 enter");
+    doc.update_in(cx, |v, window, cx| {
+        v.stage(1, window, cx);
+        assert_eq!(v.compose.stage.pick, None);
+        v.submit(cx);
+        assert!(!v.compose.sending);
+    });
+    told(cx, "choose Answer in Terminal");
+    click(cx, "copy-command");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.starts_with("cd '") && copied.ends_with("' && mallee"), "{copied}");
     assert_eq!(received(), b"1");
+    doc.update(cx, |v, _| v.compose.queue.push("later".into()));
+    click(cx, "stop-asking");
+    assert_eq!(written(&repo.join("parent"), |b| b.len() > 1), b"1\x1b");
+    for _ in 0..300 {
+        cx.run_until_parked();
+        if doc.read_with(cx, |v, _| !v.compose.sending) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Stopped, the queue waits for the person.
+    show(repo, &pane, "done");
+    for _ in 0..100 {
+        tick(cx);
+        if doc.read_with(cx, |v, _| !v.compose.asking()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    tick(cx);
+    doc.read_with(cx, |v, _| assert!(!v.compose.asking() && v.compose.queue == ["later"] && v.compose.held().is_some()));
+    assert_eq!(received(), b"1\x1b");
 }
 
 /// Markdown would leave out the backticks of a command and where a link goes.

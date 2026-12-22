@@ -3,14 +3,16 @@ pub(crate) mod attach;
 pub(crate) mod delivery;
 pub(crate) mod input;
 mod quotes;
+pub(crate) mod refused;
 pub(crate) mod sight;
 pub(crate) mod stage;
 
-use crate::{Theme, Thread, ThreadView};
+use crate::{Theme, Thread, ThreadView, relay::form::{self, Look}};
 use attach::{Attach, Attaching};
 use delivery::{Action, Live, Open};
 use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
 use input::Input;
+use refused::{Refused, refused};
 use mallee::{asks::visible, drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
 use sight::Sight;
 use stage::Stage;
@@ -642,7 +644,7 @@ impl ThreadView {
     fn stage(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let c = &mut self.compose;
         let Some(q) = &c.open else { return };
-        if c.replaced || c.sending || c.awaiting_advance.is_some() || !q.question.verified() {
+        if c.replaced || c.sending || c.awaiting_advance.is_some() || refused(&q.pane, &q.question).is_some() {
             return;
         }
         if let Err(why) = c.stage.sight.read(cx) {
@@ -684,6 +686,13 @@ impl ThreadView {
         }
     }
 
+    /// Stops the turn of the agent whose question can't be answered here.
+    fn stop_asking(&mut self, cx: &mut Context<Self>) {
+        if let Some(q) = self.compose.open.clone().filter(|q| refused(&q.pane, &q.question).is_some()) {
+            self.dispatch(Action::StopAsking(Box::new(q)), None, cx);
+        }
+    }
+
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
         let c = &self.compose;
         if c.sending || c.awaiting_advance.is_some() || (c.editable() && c.input().marked.is_some()) {
@@ -699,8 +708,8 @@ impl ThreadView {
             self.plan.picked = None;
             Action::Plan(Box::new(plan), reply)
         } else if let Some(q) = &c.open {
-            if !q.question.verified() {
-                return self.notice("Cannot verify this question. Answer it in Terminal.".into(), cx);
+            if let Some(r) = refused(&q.pane, &q.question) {
+                return self.notice(r.says, cx);
             }
             if let Err(why) = c.stage.sight.read(cx) {
                 return self.refuse(why, cx);
@@ -764,7 +773,9 @@ impl ThreadView {
         // Words about the plan, through the agent's own approval.
         let planning = matches!(action, Action::Plan(..));
         let approving = planning && self.compose.asking();
-        let stopping = matches!(action, Action::Stop);
+        let stopping = matches!(action, Action::Stop | Action::StopAsking(_));
+        // What is queued for this agent waits for the person, as after any stop.
+        let holds = matches!(&action, Action::StopAsking(q) if pane.as_ref().is_some_and(|p| p.id == q.pane.id));
         let mut sent = None;
         let mut commented = None;
         let said = match &action {
@@ -815,6 +826,9 @@ impl ThreadView {
                 }
                 match result {
                     Ok(typed) => {
+                        if holds {
+                            c.hold = Hold::Turn;
+                        }
                         if !stopping {
                             c.hold = Hold::Until(cx.background_executor().now() + TURN_GRACE);
                         }
@@ -1077,11 +1091,22 @@ impl ThreadView {
         // As it is, not as Markdown, which leaves out backticks and where a link goes: it can be a command to approve.
         let text = div().debug_selector(|| "asks-text".into()).child(visible(&a.text));
         let mut body = self.question_heading(text, format!("{name} asks"), "◆", t.wait, &status, t);
-        if !q.question.verified() {
-            for option in &a.options {
-                body = body.child(div().text_color(t.t2).child(visible(option)));
-            }
-            return body.child(div().text_color(t.t3).child("Cannot verify this question. Answer it in Terminal."));
+        if let Some(Refused { says, command }) = refused(&q.pane, &q.question) {
+            return body.child(div().debug_selector(|| "refused".into()).text_color(t.t2).child(says)).child(
+                div()
+                    .mt(px(12.))
+                    .flex()
+                    .gap(px(8.))
+                    .child(form::button("copy-command", "Copy command", Look::Plain, true, t).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
+                        this.notice(format!("Copied: {command}"), cx);
+                    })))
+                    .child(form::button("stop-asking", "Stop turn", Look::Plain, !c.sending, t).on_click(cx.listener(move |this, _, _, cx| {
+                        if this.compose.revision == rev {
+                            this.stop_asking(cx);
+                        }
+                    }))),
+            );
         }
         let rows = c.stage.own.unwrap_or(0).max(a.options.len());
         for n in 1..=rows {
