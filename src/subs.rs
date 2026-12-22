@@ -583,6 +583,11 @@ mod tests {
             let hit = row(&app, "pick|");
             crate::plan_comments::click(&mut app, hit);
             assert!(app.session.note == crate::CARD_MOVED && app.sub_answer.get("%docs").is_none_or(|(of, _)| *of != question("two").key()));
+            // enter after it is the card's, and sends nothing
+            app.input.set("my draft");
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text == "my draft" && app.session.pending.is_none() && app.sending_choice.is_empty(), "{}", app.session.note);
+            app.input.clear();
             app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
             // drawn again where it stands: not moved, however many rows a choice has
             draw(&mut app, "two");
@@ -661,6 +666,9 @@ mod tests {
             app.input.set("my draft");
             for _ in 0..5 { app.key(KeyCode::Enter.into()); }
             assert!(app.input.text == "my draft" && app.session.pending.is_none() && app.session.note == crate::CARD_GONE);
+            app.key(KeyCode::Tab.into());
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text == "my draft" && app.session.pending.is_none());
             app.key(KeyCode::Esc.into());
             assert!(app.sub_card.is_none() && app.input.text == "my draft" && app.session.note.is_empty());
             app.input.clear();
@@ -688,6 +696,25 @@ mod tests {
             draw(&mut app, "three");
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "n" && app.sending_choice.contains("%docs"), "{}", app.session.note);
+            // its thread can't be opened (a message waits here): Enter again is still not the draft's
+            app.sending_choice.clear();
+            draw(&mut app, "three");
+            app.open_row(&format!("pick|%docs|{}|2", question("three").key()));
+            draw(&mut app, "three");
+            app.sub_sends.borrow_mut().clear();
+            app.session.queue.push("waits".to_string().into());
+            for _ in 0..2 { app.key(KeyCode::Enter.into()); }
+            assert!(app.input.text == "n" && app.session.pending.is_none() && app.sub_card.is_some() && app.sending_choice.is_empty(), "{}", app.session.note);
+            app.session.queue.clear();
+            // nor after reading on, nor after a Send clicked with nothing chosen
+            app.key(KeyCode::PageUp.into());
+            assert!(app.sub_card.is_some());
+            app.scroll = 0;
+            (app.sub_card, app.vim) = (None, true);
+            app.sub_answer.clear();
+            app.open_row(&format!("send|%docs|{}|2", question("three").key()));
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text == "n" && app.session.pending.is_none() && app.sending_choice.is_empty(), "{}", app.session.note);
             // nor does a command begun in the box take that Enter for its menu
             app.sending_choice.clear();
             app.input.set("/comp");

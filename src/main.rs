@@ -4641,14 +4641,22 @@ impl App {
         cards.dedup();
         let i = self.sub_card.as_ref().and_then(|on| cards.iter().position(|c| c.0 == on.0)).map_or(0, |i| i + 1);
         let (next, any) = (cards.get(i).cloned(), !cards.is_empty());
-        if next.is_some() {
+        // (its question gone, the card keeps them as its words say: till Esc)
+        if !any { return self.sub_card.is_some(); }
+        self.sub_card = None;
+        if let Some((pane, asked)) = next {
             self.scroll = 0;
-            // (vim's keys would take what the card says it takes, and Enter send the draft)
-            if self.vim { self.vim = false; self.vim_ed.reset(); }
+            self.to_card(&pane, asked);
         }
-        self.sub_card = next;
         self.session.dirty = true;
         any
+    }
+
+    /// The keys to a sub's card, for this question, by Tab or a click. Vim's keys would take what the card says it takes, and Enter
+    /// send the draft.
+    fn to_card(&mut self, pane: &str, asked: u64) {
+        self.sub_card = Some((pane.into(), asked));
+        if self.vim { self.vim = false; self.vim_ed.reset(); }
     }
 
     /// A key while a sub's card has them: arrows and numbers choose, Enter sends what was chosen in this very question and
@@ -4670,7 +4678,7 @@ impl App {
                 return true;
             }
             let mine = matches!(key, KeyCode::Enter | KeyCode::Char('0'..='9')) || matches!(action, Some(KeyCode::Enter | KeyCode::Up | KeyCode::Down));
-            if mine { self.session.note = CARD_GONE.into(); } else { self.sub_card = None; }
+            if mine { self.session.note = CARD_GONE.into(); } else if !matches!(key, KeyCode::PageUp | KeyCode::PageDown) { self.sub_card = None; }
             return mine;
         };
         // pressed for the question before, maybe in the same words: this one is looked at first
@@ -4700,9 +4708,8 @@ impl App {
                         return true;
                     }
                     let key = self.drawn_key(key);
+                    // (sent, or its thread not opened, the card keeps the keys: a second Enter isn't the draft's)
                     self.open_row(&key);
-                    // (sent, the card keeps the keys: a second Enter isn't the draft's)
-                    if key.starts_with("tab|") { self.sub_card = None; }
                 }
                 return true;
             }
@@ -4713,6 +4720,8 @@ impl App {
                 return true;
             }
             KeyCode::Char(c) if let Some(n) = c.to_digit(10).map(u64::from).filter(|n| (1..=last).contains(n)) => n,
+            // read on, the keys stay
+            KeyCode::PageUp | KeyCode::PageDown => return false,
             _ => { self.sub_card = None; return false; }
         };
         self.session.note.clear();
@@ -4749,9 +4758,7 @@ impl App {
             Some(("pick", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
                 && let Some((pane, asked)) = pane.rsplit_once('|') && let Ok(asked) = asked.parse() {
                 self.sub_answer.insert(pane.into(), (asked, n));
-                self.sub_card = Some((pane.into(), asked));
-                // (vim's keys would take what the card says it takes, and Enter send the draft)
-                if self.vim { self.vim = false; self.vim_ed.reset(); }
+                self.to_card(pane, asked);
                 if CARD_REFUSED.contains(&self.session.note.as_str()) { self.session.note.clear(); }
                 self.sub_changed.remove(pane);
             },
@@ -4760,6 +4767,8 @@ impl App {
                 // only what was chosen in it goes, never the sub's own mark: a click that was meant for a choice can land
                 // here, as the card goes up and down with its agent's turns, or on a Send still drawn for the choice before
                 if self.sub_answer.get(pane) != Some(&(asked, n)) {
+                    // (an Enter after it is meant for the card as well)
+                    self.to_card(pane, asked);
                     return self.session.note = CLICK_FIRST.into();
                 }
                 self.answer_sub(pane, asked, n)
@@ -6321,6 +6330,11 @@ impl App {
             }
             Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| self.drawn_key(k)) {
                 Some(key) if self.card_moved(&key) => {
+                    // an Enter after it is meant for the card, and never for the choice before the one clicked
+                    if let [kind, pane, asked, _] = key.split('|').collect::<Vec<_>>()[..] && let Ok(asked) = asked.parse() {
+                        if kind == "pick" { self.sub_answer.remove(pane); }
+                        self.to_card(pane, asked);
+                    }
                     self.session.note = CARD_MOVED.into();
                     self.session.dirty = true;
                 }
@@ -6806,7 +6820,7 @@ impl App {
         // (a draft that begins a command has its menu open: with the keys on the card, they are the card's all the same)
         if key.modifiers.is_empty() && (menu.is_empty() || self.sub_card.is_some()) && self.session.state.asks.is_none() && !self.dash {
             if key.code == KeyCode::Tab && self.next_card() || key.code != KeyCode::Tab && self.card_key(key.code) { return; }
-        } else { self.sub_card = None; }
+        } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('j')) || self.session.state.asks.is_some() { self.sub_card = None; }
         match key.code {
             // ↑ on an empty card goes up into the thread, line by line as Delta's; on the home, the conversations here
             KeyCode::Down | KeyCode::Up if self.is_koala() && self.input.text.is_empty() && menu.is_empty()
