@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -476,9 +477,22 @@ def end_servers(root: Path):
         subprocess.run(["tmux", "-S", str(socket), "kill-server"], capture_output=True, check=False)
 
 
+def cut_screen(root: Path):
+    """Its pane made smaller and back faster than mallee looks: the same size again, but what it drew is cut."""
+    home, repo, _, _ = prepare(root)
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("a draft")
+    t.expect("a draft")
+    pid = t.tmux("display-message", "-p", "-t", t.target, "#{pane_pid}").strip()
+    t.tmux("send-keys", "-R", "-t", t.target)
+    assert READY not in t.tmux("capture-pane", "-pt", t.target)
+    os.kill(int(pid), signal.SIGWINCH)
+    assert "a draft" in t.expect(READY)
+
+
 def ends_cleanly():
     """A stopped run still cleans up: without this, SIGTERM and SIGHUP skip every finally."""
-    import signal
 
     def interrupted(signum, _):
         raise SystemExit(128 + signum)
@@ -503,3 +517,4 @@ if __name__ == "__main__":
     isolated(codex_note)
     isolated(buttons_flow)
     isolated(drag_flow)
+    isolated(cut_screen)
