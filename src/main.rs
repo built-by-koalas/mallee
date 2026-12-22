@@ -5900,14 +5900,13 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
         let socket = PathBuf::from(tmp).join(format!("tmux-{uid}")).join(&name);
         match std::os::unix::net::UnixStream::connect(&socket) {
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
-            // it stays for as long as it was told how to come back: not when the terminal is what went
-            Ok(_) => {
-                let tell = |set: &[&str]| { let _ = Command::new("tmux").arg("-S").arg(&socket).arg("set").args(set).status(); };
-                tell(&["-g", hosted::TOLD, "1"]);
-                if std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_err() {
-                    tell(&["-gu", hosted::TOLD]);
-                }
-            }
+            // it stays for as long as it was told how to come back: not when the terminal is what went. Marked
+            // only after the words, as a mark left by one that died before them would keep the host for good
+            Ok(_) => if std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_ok()
+                && std::io::IsTerminal::is_terminal(&std::io::stdin())
+            {
+                let _ = Command::new("tmux").arg("-S").arg(&socket).args(["set", "-g", hosted::TOLD, "1"]).status();
+            },
             _ => {}
         }
     }

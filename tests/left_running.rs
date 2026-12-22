@@ -139,7 +139,11 @@ impl Lab {
 
     fn ends(&self, host: &Path) {
         until("the host's end", || {
-            LAST.set(self.tmux(host, &["capture-pane", "-p"]));
+            let ps = self.run("ps", &["-A", "-ww", "-o", "pid=,ppid=,stat=,etime=,args="]);
+            let name = host.file_name().unwrap().to_str().unwrap();
+            let there: Vec<_> = String::from_utf8_lossy(&ps.stdout).lines().filter(|l| l.contains(name)).map(String::from).collect();
+            LAST.set(format!("{}\nclients: {}\npanes: {}\n{}", self.tmux(host, &["capture-pane", "-p"]), self.tmux(host, &["list-clients"]),
+                self.tmux(host, &["list-panes", "-a", "-F", "#{pane_pid} ready #{@mallee_ready} told #{@mallee_resume}"]), there.iter().map(|l| l.chars().take(170).collect::<String>()).collect::<Vec<_>>().join("\n")));
             self.tmux(host, &["list-panes", "-a"]).is_empty().then_some(())
         });
     }
@@ -428,6 +432,7 @@ fn a_host_told_how_to_be_come_back_to_stays_while_its_folder_does() {
     lab.sees("shop");
     lab.tmux(&host, &["detach-client"]);
     lab.sees("Resume with tmux -L mallee-ui-");
+    until("the host marked", || (!lab.tmux(&host, &["show", "-gqv", "@mallee_resume"]).is_empty()).then_some(()));
     lab.close();
     lab.stays(&host);
     let name = host.file_name().unwrap().to_str().unwrap();
