@@ -3456,9 +3456,11 @@ pub fn next_queued(queue: &mut Vec<String>, busy: bool, asking: bool) -> Option<
 
 /// The agent and model last chosen, kept as two lines, for mallee started with none named.
 pub fn remember(agent: &str, model: &str) {
-    let f = config_file("last");
-    let _ = f.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(&f, format!("{agent}\n{model}\n"));
+    let _ = choose(agent, model);
+}
+/// The same, picked in Settings: said when it could not be kept.
+pub fn choose(agent: &str, model: &str) -> Result<(), String> {
+    crate::files::write(&config_file("last"), &format!("{agent}\n{model}\n"))
 }
 pub fn last_chosen() -> Option<(String, String)> {
     let t = std::fs::read_to_string(config_file("last")).ok()?;
