@@ -2,8 +2,9 @@
 //! through mallee-mux; mallee adds claude's own question as its transcript has it, found by the session
 //! its hooks label the pane with.
 
-pub use mallee_driver::asks::{on, own_key};
+pub use mallee_driver::asks::{own_key, unread, visible};
 mod codex;
+pub(crate) mod leave;
 pub use codex::takes_note;
 use mallee_driver::Asks;
 use serde_json::{Value, json};
@@ -27,11 +28,8 @@ pub enum Reply {
 
 impl Reply {
     pub fn read(params: &Value, current: &Value) -> Result<Self, String> {
-        if let Some(asked) = params.get("question") {
-            // A moving cursor or different ticks don't change the question itself.
-            if ["request", "prompt", "text", "options", "notes", "multi", "tab", "tabs"].iter().any(|&k| asked[k] != current[k]) {
-                return Err("The question changed. Check the new choices before answering.".into());
-            }
+        if let Some(asked) = params.get("question") && !unchanged(asked, current) {
+            return Err("The question changed. Check the new choices before answering.".into());
         }
         match (params.get("n"), params.get("text")) {
             (Some(n), None) => Ok(Self::Choices(serde_json::from_value(n.clone()).map_err(|_| "Invalid choice numbers")?)),
@@ -54,6 +52,13 @@ impl Reply {
     }
 }
 
+/// Whether the question a client echoes is the one asked now. A moving cursor or different ticks don't change it.
+pub(crate) fn unchanged(asked: &Value, current: &Value) -> bool {
+    ["request", "prompt", "text", "options", "notes", "multi", "tab", "tabs"].iter().all(|&k| asked[k] == current[k])
+        // approved by the command it was shown with (an older phone was shown none)
+        && (asked["whole"] != true || ["command", "cwd"].iter().all(|&k| asked.get(k).is_none_or(|was| *was == current[k])))
+}
+
 /// The UI sends the final selection. The pane takes toggles, including unchecking defaults.
 pub(crate) fn changes(a: &Asks, ns: &[u64]) -> Result<Vec<u64>, String> {
     if ns.is_empty() || (a.ticked.is_empty() && ns.len() != 1)
@@ -69,9 +74,34 @@ pub fn same(a: &Asks, b: &Asks) -> bool {
     a.prompt == b.prompt && same_content(a, b)
 }
 
+/// Whether two texts off a screen are one, a line broken elsewhere in another width: at a space or inside a word.
+/// Any other space counts: `rm -rf / tmp` is not `rm -rf /tmp`.
+// ponytail: a screen shows no difference between a line that was wrapped and one the command broke itself
+fn rewrapped(a: &str, b: &str) -> bool {
+    let whole = |s: &str| s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    let (a, b) = (whole(a), whole(b));
+    let (mut a, mut b) = (a.as_str(), b.as_str());
+    loop {
+        match (a.chars().next(), b.chars().next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if x == y => (a, b) = (&a[x.len_utf8()..], &b[y.len_utf8()..]),
+            (Some('\n'), _) => (a, b) = (&a[1..], b.trim_start_matches(' ')),
+            (_, Some('\n')) => (a, b) = (a.trim_start_matches(' '), &b[1..]),
+            _ => return false,
+        }
+    }
+}
+
+/// An option and what stands under it: where one is too long for its line, the rest of its words.
+fn offered(a: &Asks, i: usize) -> String {
+    let at = |list: &[String]| list.get(i).cloned().unwrap_or_default();
+    format!("{}\n{}", at(&a.options), at(&a.notes))
+}
+
 /// For displaying delivery errors across a redraw only. Input always requires the prompt identity.
 pub fn same_content(a: &Asks, b: &Asks) -> bool {
-    a.text == b.text && a.options == b.options && a.notes == b.notes
+    rewrapped(&a.text, &b.text) && rewrapped(&a.drawn, &b.drawn)
+        && a.options.len() == b.options.len() && (0..a.options.len().max(a.notes.len()).max(b.notes.len())).all(|i| rewrapped(&offered(a, i), &offered(b, i)))
         && a.numbered == b.numbered && a.keys == b.keys && a.own == b.own && a.across == b.across
         && a.tab == b.tab && a.ambiguous_tab == b.ambiguous_tab && a.ticked.is_empty() == b.ticked.is_empty()
         && a.tabs.iter().map(|t| &t.0).eq(b.tabs.iter().map(|t| &t.0))
@@ -92,11 +122,18 @@ pub(crate) fn permission(pane: &str) -> Option<String> {
     None
 }
 
+/// Whether the agent itself says which question `a` is, by its hook or the call in its transcript, not only its screen.
+pub(crate) fn named(pane: &str, agent: &str, a: &Asks) -> bool {
+    permission(pane).is_some() || appearance(pane, agent, a).is_some_and(|now| now.called)
+}
+
 /// The hook survives cursor redraws. Without one, only the next expected redraw can advance the counter.
 #[derive(Debug, PartialEq)]
 struct Appearance {
     owner: String,
     generation: Option<u64>,
+    /// the owner has the call its transcript waits on in it: enough without a counter
+    called: bool,
 }
 
 impl Appearance {
@@ -110,8 +147,14 @@ impl Appearance {
     }
 }
 
-fn appearance(pane: &str, a: &Asks) -> Option<Appearance> {
-    Some(steady(redraws(pane)?, a))
+/// agy draws its box anew every 2 seconds: while all of it is known to be about one call, that call is what it is.
+fn appearance(pane: &str, agent: &str, a: &Asks) -> Option<Appearance> {
+    let now = steady(redraws(pane)?, a);
+    let call = (agent == "agy" && crate::sub::permission(a)).then(|| leave::called(pane, a)).flatten();
+    Some(match call {
+        Some(call) => Appearance { owner: format!("{}:{call}", now.owner), generation: None, called: true },
+        None => now,
+    })
 }
 
 /// Whether grok's review has its prompt in hand, where a letter is a letter: no other question, nor its keys.
@@ -130,7 +173,7 @@ fn redraws(pane: &str) -> Option<Appearance> {
     if mux::under() != mallee_mux::Mux::Tmux {
         let request = mux::tagged(pane, "permission");
         return (!request.is_empty() && mux::tagged(pane, "state") == "asks")
-            .then(|| Appearance { owner: format!("{pane}:{request}"), generation: None });
+            .then(|| Appearance { owner: format!("{pane}:{request}"), generation: None, called: false });
     }
     let stamp = crate::tmux::run(&["display", "-p", "-t", pane, concat!(
         "#{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{@mallee_agent}:#{@mallee_session}:",
@@ -140,11 +183,11 @@ fn redraws(pane: &str) -> Option<Appearance> {
     let mut fields = stamp.trim_end_matches(['\r', '\n']).rsplitn(4, '\t');
     let (generation, request, state, owner) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
     if state == "asks" && !request.is_empty() {
-        Some(Appearance { owner: format!("{owner}:{request}"), generation: None })
+        Some(Appearance { owner: format!("{owner}:{request}"), generation: None, called: false })
     } else {
         // A tmux without pane_output_generation (Ubuntu's 3.4) leaves only the pane and its agent:
         // enough to answer here, where the person sees the screen, as before. pane_prompt refuses it.
-        Some(Appearance { owner: owner.into(), generation: generation.parse().ok() })
+        Some(Appearance { owner: owner.into(), generation: generation.parse().ok(), called: false })
     }
 }
 
@@ -152,6 +195,7 @@ const CHANGED: &str = "The question or agent changed. Check Terminal before answ
 
 struct Prompt<'a> {
     pane: &'a str,
+    agent: String,
     asks: Asks,
     stamp: std::cell::RefCell<Appearance>,
 }
@@ -159,13 +203,13 @@ struct Prompt<'a> {
 impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
-        let stamp = appearance(pane, expected).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
-        Ok(Self { pane, asks: expected.clone(), stamp: std::cell::RefCell::new(stamp) })
+        let stamp = appearance(pane, agent, expected).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
+        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp) })
     }
 
     fn check(&self, redraw: bool) -> Result<(), String> {
         let mut stamp = self.stamp.borrow_mut();
-        *stamp = appearance(self.pane, &self.asks).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
+        *stamp = appearance(self.pane, &self.agent, &self.asks).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
         Ok(())
     }
 
@@ -182,20 +226,48 @@ impl<'a> Prompt<'a> {
 
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
 pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane, a)?.generation.is_none() { return None; }
+    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane, agent, a).is_none_or(|now| now.generation.is_none() && !now.called) { return None; }
     identity(pane, agent, a)
+}
+
+/// The pane's screen and what it asks, while that is `a`. An agent clears its screen before it draws the same box
+/// again: a look that finds another question, or none, is taken again before it counts.
+fn look(pane: &str, agent: &str, a: &Asks) -> Option<(String, Asks)> {
+    let same = |screen: &str| parse(pane, agent, screen).filter(|now| same_content(a, now));
+    let screen = crate::session::settled(|| crate::mux::capture(pane), |screen| same(screen).is_some());
+    same(&screen).map(|now| (screen, now))
 }
 
 /// The person can still answer an ambiguous tab locally, where the screen is in front of them.
 fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    let nonce = appearance(pane, a)?;
-    parse(pane, agent, &crate::mux::capture(pane)).filter(|now| same_content(a, now))?;
-    (appearance(pane, a)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
+    let nonce = appearance(pane, agent, a)?;
+    look(pane, agent, a)?;
+    (appearance(pane, agent, a)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
+}
+
+pub(crate) fn squeezed(s: &str) -> String { s.split_whitespace().collect() }
+
+/// What a caller that answers later passes back, to say which question it saw.
+pub(crate) fn shown_id(pane: &str, agent: &str, a: &Asks, request: Option<&str>) -> String {
+    let nonce = request.map(String::from).or_else(|| permission(pane)).unwrap_or_default();
+    exact_id(&prompt_id(a, agent, &format!("{pane} {nonce}")), a)[..8].into()
+}
+
+/// The id of a question for a caller that has only the id to go by: a space in the command counts.
+// A box wrapped at another space gets a new one: that answer is refused, and the question told again.
+pub(crate) fn exact_id(prompt: &str, a: &Asks) -> String {
+    use sha2::{Digest, Sha256};
+    let lines = |s: &str| s.lines().map(str::trim).collect::<String>();
+    crate::hex(&Sha256::digest(json!([prompt, lines(&a.text), lines(&a.drawn)]).to_string()))
 }
 
 fn prompt_id(a: &Asks, agent: &str, nonce: &str) -> String {
     use sha2::{Digest, Sha256};
-    let prompt = json!([nonce, agent, a.text, a.options, a.notes, a.numbered, a.keys, a.own, a.across,
+    // a box drawn at another width is the same question
+    // two commands that differ in a space share it: whoever has only an id gets exact_id
+    let (text, drawn) = (squeezed(&a.text), squeezed(&a.drawn));
+    let options: Vec<_> = (0..a.options.len().max(a.notes.len())).map(|i| squeezed(&offered(a, i))).collect();
+    let prompt = json!([nonce, agent, text, drawn, options, a.numbered, a.keys, a.own, a.across,
         a.tab, a.ticked.is_empty(), a.tabs]);
     crate::hex(&Sha256::digest(prompt.to_string()))
 }
@@ -209,27 +281,41 @@ pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, 
 
 /// Re-read the pane just before sending. Never type a stale choice into the agent's next prompt.
 pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
+    reply_for(pane, agent, expected, reply, None)
+}
+
+/// Whether the box still asks for the very command that was shown, by its transcript as well: looked at before each key.
+pub(crate) type Asked<'a> = Option<&'a dyn Fn() -> bool>;
+
+pub(crate) fn reply_for(pane: &str, agent: &str, expected: &Asks, reply: &Reply, asked: Asked) -> Result<(), String> {
     // The next tab can appear while the last answer still waits for its redraw.
     let before = permission(pane);
     let _input = crate::mux::queued_input(pane)?;
     if permission(pane) != before { return Err("The question changed. Review it again.".into()); }
-    reply_locked(pane, agent, expected, reply, None)
+    reply_locked(pane, agent, expected, reply, None, asked)
 }
 
-pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>) -> Result<(), String> {
+pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>, asked: Asked) -> Result<(), String> {
     if request.is_some() && permission(pane).is_none() && (!expected.ticked.is_empty() || !matches!(reply, Reply::Choices(_))) {
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
+    // claude's box can show less than its command: enough where the transcript says the rest, as it takes the number alone
+    let asks_it = || if asked.is_none_or(|is| is()) { Ok(()) } else { Err(CHANGED.to_string()) };
+    asks_it()?;
+    let told = asked.is_some() && agent == "claude";
+    if !told && mallee_driver::asks::cut(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
+    if !told && mallee_driver::asks::unread(agent, expected) { return Err(format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")); }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
-    let mut a = current()?;
+    let mut a = look(pane, agent, expected).ok_or(CHANGED)?.1;
     if agent == "codex" && takes_note(expected) { return codex::reply(&prompt, expected, reply); }
     let (ns, custom) = match reply {
         Reply::Note(..) => return Err("This question does not take notes".into()),
         Reply::Words(text) if a.ticked.is_empty() => {
             let key = own_key(&a, agent).ok_or("This question only takes one of the listed options")?;
+            if key.len() > 1 { return Err(mallee_driver::asks::PAST_NINE.into()); }
             if agent != "claude" && request.is_none() {
                 prompt.keys(&[&key], false)?;
                 std::thread::sleep(Duration::from_millis(400));
@@ -279,22 +365,38 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
         let previous = std::cell::Cell::new(a.selected);
-        return mallee_driver::asks::answer(n, || mux.capture(pane), |keys| {
+        let hooked = permission(pane).is_some();
+        return mallee_driver::asks::answer(agent, n, || mux.capture(pane), |keys| {
             // Line-oriented pickers echo the chosen number on its own input line.
             if keys == ["Enter"] && a.numbered
                 && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')
                 && echo == n.to_string() && parse(pane, agent, body).is_some_and(|q| same_content(&q, expected)) {
                 return prompt.keys(keys, true);
             }
+            // the number was enough: its hook says it goes on, its box is drawn a moment longer
+            if keys == ["Enter"] && hooked && permission(pane).is_none() { return Ok(()); }
             let live = current()?;
+            asks_it()?;
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
             if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" {
                 return Err("The menu moved. Check the selected option.".into());
             }
             let changed = previous.replace(live.selected) != live.selected;
-            prompt.keys(keys, changed && (keys == ["Enter"] || !live.numbered))
+            let redraw = changed && (keys == ["Enter"] || !live.numbered);
+            // claude takes the number as the answer. With no hook to name each question, one standing there now may
+            // be another in the same words that nobody has seen, its cursor on this number as if moved there
+            if keys == ["Enter"] && a.numbered && agent == "claude" && !hooked {
+                prompt.check(redraw)?;
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if current().is_err() { return Ok(()); }
+                }
+                return Err("claude still asks this, or asks it again. Look before you answer.".into());
+            }
+            prompt.keys(keys, redraw)
         });
     }
+    if keys.iter().any(|&n| n > 9) { return Err(mallee_driver::asks::PAST_NINE.into()); }
     // A tick is a toggle. Wait for the redraw, never send it twice on a slow pane.
     for n in keys {
         if current()?.ticked != a.ticked { return Err("The selection changed. Review the choices.".into()); }
@@ -343,7 +445,7 @@ fn written(before: &Asks, after: &Asks, n: u64, text: &str) -> bool {
 
 #[test]
 fn only_an_expected_redraw_can_advance_a_pane_counter() {
-    let stamp = |s: &str, n| Appearance { owner: s.into(), generation: n };
+    let stamp = |s: &str, n| Appearance { owner: s.into(), generation: n, called: false };
     let old = stamp("pane", Some(12));
     assert!(old.accepts(&old, false));
     assert!(old.accepts(&stamp("pane", Some(13)), true));
@@ -354,8 +456,16 @@ fn only_an_expected_redraw_can_advance_a_pane_counter() {
 }
 
 #[test]
+fn a_yes_is_to_the_command_and_folder_it_was_shown_with() {
+    let shown = |command: &str, cwd: &str| json!({"request": "one-hook", "text": "Run it?", "options": ["Yes", "No"], "whole": true, "command": command, "cwd": cwd});
+    let first = shown("ls build", "~/shop");
+    assert!(unchanged(&first, &first));
+    assert!(!unchanged(&first, &shown("rm -rf build", "~/shop")) && !unchanged(&first, &shown("ls build", "~")));
+}
+
+#[test]
 fn groks_review_is_the_same_question_however_often_it_is_drawn() {
-    let at = |n| Appearance { owner: "p:grok".into(), generation: Some(n) };
+    let at = |n| Appearance { owner: "p:grok".into(), generation: Some(n), called: false };
     let review = Asks { text: mallee_driver::asks::GROK_PLAN.into(), ..Default::default() };
     let other = Asks { text: "Allow this?".into(), ..Default::default() };
     assert_eq!(steady(at(1), &review), steady(at(9), &review));
@@ -364,6 +474,33 @@ fn groks_review_is_the_same_question_however_often_it_is_drawn() {
     assert!(takes_words(Some(&review)));
     assert!(!takes_words(Some(&Asks { own: "s".into(), ..review })), "a would approve");
     assert!(!takes_words(Some(&other)) && !takes_words(None));
+}
+
+#[test]
+fn an_approval_is_for_the_command_its_box_draws() {
+    let screen = |command: &str| format!("  Would you like to run the following command?\n\n  $ {command}\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for this command (a)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n");
+    let codex = |command: &str| on_screen("codex", &screen(command)).unwrap();
+    let id = |a: &Asks| prompt_id(a, "codex", "one hook");
+    let (a, b) = (codex("ls build"), codex("rm -rf build"));
+    assert!(a.text.lines().next() == b.text.lines().next() && a.options == b.options);
+    assert!(!same_content(&a, &b) && id(&a) != id(&b), "a late answer to the first is none to the second");
+    // wrapped at another width it is the same question
+    let wrapped = on_screen("codex", &screen("ls\n    build").replace("again for", "again\n     for")).unwrap();
+    assert!(id(&a) == id(&wrapped) && same_content(&a, &wrapped) && same_content(&wrapped, &a));
+    for (one, other) in [("rm -rf /tmp/a", "rm -rf / tmp/a"), ("cat a |\n  sh", "cat a\n  sh")] { assert!(!same_content(&codex(one), &codex(other)), "{one}"); }
+    // with only the id, a space counts too, and so does whose question it is
+    let shown = |pane: &str, command: &str| shown_id(pane, "codex", &codex(command), Some("one hook"));
+    assert_eq!(shown("%1", "rm -rf /tmp"), shown("%1", "rm -rf /t\nmp"), "broken inside a word");
+    assert!(shown("%1", "rm -rf /tmp") != shown("%1", "rm -rf / tmp") && shown("%1", "ls") != shown("%2", "ls"));
+    assert!(a.text.ends_with("\n$ ls build"), "told with the question: {}", a.text);
+    let hidden = codex("ls \u{202e}build");
+    assert!(hidden.text.ends_with("\n$ ls \\u{202e}build") && !same_content(&a, &hidden), "{}", hidden.text);
+    let grok = on_screen("grok", "   ›  Tidy up\n   │ ls \u{202e}build\n   2 (●) Yes, proceed\n   3 (○) No, reject\n   2/3:select  │  Tab:next option\n").unwrap();
+    assert!(grok.text.starts_with("grok asks to: Tidy up") && grok.text.contains("ls \\u{202e}build"), "{}", grok.text);
+    let own = on_screen("claude", " Which emoji do you allow?\n\n ❯ 1. 👩\u{200d}💻\n   2. None\n   3. Type something.\n\n Enter to select · ↑/↓ to navigate · Esc to cancel\n").unwrap();
+    assert_eq!(own.options[0], "👩\u{200d}💻", "claude's own question stays as its transcript has it");
+    let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
+    assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::cut("codex", &a) && mallee_driver::asks::unread("codex", &a));
 }
 
 #[test]
@@ -455,6 +592,8 @@ fn replies_follow_the_question_and_the_final_selection() {
 /// One click from the CLI toggles a checkbox rather than submitting the whole checklist.
 pub fn answer(pane: &str, agent: &str, n: u64) -> Result<(), String> {
     let a = on_pane(pane, agent, &crate::mux::capture(pane)).ok_or("The agent is no longer asking")?;
+    // nothing here says which question was seen
+    if crate::sub::leave(&a) { return Err("Nothing was sent: this may be an approval, and this command can't tell which one you read. Open the worktree's conversation in mallee and answer it there.".into()); }
     pick(pane, agent, &a, n)
 }
 
@@ -469,6 +608,7 @@ pub(crate) fn pick(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), Stri
 fn toggle(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
     if n == 0 || n > a.ticked.len() as u64 { return Err("Missing checkbox".into()); }
     if current(pane, agent, a)?.ticked != a.ticked { return Err("The selection changed. Review the choices.".into()); }
+    if n > 9 { return Err(mallee_driver::asks::PAST_NINE.into()); }
     let keys = mallee_driver::asks::keys(a, n);
     Prompt::new(pane, agent, a)?.keys(&[&keys[0]], false)
 }
@@ -479,9 +619,12 @@ pub fn auto_notice(a: &Asks) -> bool {
     a.text.starts_with(AUTO_NOTICE) && a.keys == ["Enter", "Escape"] && a.options.len() == 2
 }
 
+/// The notice, which changes what is allowed from then on, or the approval that follows it.
+pub fn unchecked(a: &Asks) -> bool { a.text.contains(AUTO_NOTICE) }
+
 /// The approval that follows the notice also explicitly requires the person to check the action.
 pub fn manual_only(a: &Asks) -> bool {
-    a.ambiguous_tab || a.text.contains(AUTO_NOTICE)
+    a.ambiguous_tab || unchecked(a)
 }
 
 /// The unnumbered notice precedes the command approval. Leave permission changes in Terminal.
@@ -502,7 +645,19 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
             });
         }
     }
-    on(screen)
+    let mut a = mallee_driver::asks::by(agent, screen)?;
+    // asking leave, it is shown to the letter wherever it is drawn: with what a screen would hide. By its words alone
+    // one of claude's own questions can look so, and that is compared with its transcript
+    if mallee_driver::asks::approval(agent, &a) || agent != "claude" && crate::sub::permission(&a) {
+        for said in std::iter::once(&mut a.text).chain(&mut a.options).chain(&mut a.notes) { *said = visible(said); }
+    }
+    Some(a)
+}
+
+/// Before anything is typed on a screen with no draft on it: whether it may be asking, where on_screen says only
+/// what surely is. A question drawn beside the message box counts. agy's lists do not: its chooser has its own keys.
+pub(crate) fn may_ask(agent: &str, screen: &str) -> bool {
+    on_screen(agent, screen).is_some() || (agent != "agy" && mallee_driver::asks::on(screen).is_some())
 }
 
 #[test]
@@ -527,6 +682,8 @@ fn parse(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
     let mut a = on_screen(agent, screen)?;
     if auto_notice(&a) { return Some(a); }
     if agent == "claude" {
+        // a line of its command can look like the bar over several questions, and none of these was asked
+        if mallee_driver::asks::approval(agent, &a) { return Some(a); }
         a.tabs = mallee_driver::asks::tabs(screen);
         if a.options.first().is_some_and(|o| o == "Submit answers") {
             a.tab = a.tabs.len();
@@ -539,10 +696,24 @@ fn parse(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
 }
 
 #[test]
+fn a_codex_question_in_an_approvals_words_can_be_answered() {
+    let card = "  Question 1/1 (1 unanswered)\n  Do you want to keep the old API?\n\n  › 1. Yes (Recommended)  Nothing breaks.\n    2. No                 Less to keep.\n\n  tab to add notes | enter to submit answer | esc to interrupt\n";
+    let a = on_screen("codex", card).unwrap();
+    assert!(a.own == "Tab" && !mallee_driver::asks::unread("codex", &a), "{a:?}");
+    // the same card asking leave for a tool: whether it shows all the tool is given, nobody has seen
+    let card = "  Question 1/1 (1 unanswered)\n  Allow shop to run tool \"refund\"?\n\n  › 1. Allow                   Run the tool and continue.\n    2. Allow for this session  Run the tool and remember this choice for this session.\n    3. Cancel                  Cancel this tool call.\n\n  tab to add notes | enter to submit answer | esc to interrupt\n";
+    // whole, and in a window so low that its list has scrolled
+    for card in [card.to_string(), card.replace("    3. Cancel                  Cancel this tool call.\n", "")] {
+        let tool = on_screen("codex", &card).unwrap();
+        assert!(tool.own == "Tab" && mallee_driver::asks::unread("codex", &tool), "{tool:?}");
+    }
+}
+
+#[test]
 fn a_list_agy_wrote_is_never_offered_as_choices() {
     let rule = "─".repeat(40);
     let rest = format!("{rule}\n> Review it.\n\n  Sent 2 items:\n  1. Fix the id.\n  2. Order the sections.\n  Press enter to open them.\n{rule}\n>\n{rule}\n? for shortcuts          auto · Gemini Neon · high\n");
-    assert!(on(&rest).is_some() && on_screen("agy", &rest).is_none());
+    assert!(mallee_driver::asks::on(&rest).is_some() && on_screen("agy", &rest).is_none());
     let asks = "Allow access to this file?\n\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel          auto · Gemini Neon · high\n";
     assert_eq!(on_screen("agy", asks).unwrap().options.len(), 2);
 }

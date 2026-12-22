@@ -391,6 +391,73 @@ fn an_open_review_follows_what_an_agent_writes() {
     view.read_with(cx, |v, _| assert_eq!(v.state().unwrap().path.len(), 2));
 }
 
+/// The line of the fixture's finding changed by a later commit, and the review opened again: its id.
+pub(crate) fn outdate(f: &Fixture) -> String {
+    let file = f.repo.join("src/plan.rs");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("self.session.plan()?", "self.plan_now()")).unwrap();
+    let args = ["-c", "user.email=test@example.invalid", "commit", "-qam", "another plan"];
+    assert!(Command::new("git").args(args).current_dir(&f.repo).status().unwrap().success());
+    let state = Reviews::at(&f.repo).open(&Open::Range("main..HEAD".into())).unwrap();
+    let t = &state.threads[0];
+    assert_eq!((state.slug.as_str(), t.state.as_str(), t.standing.as_str()), (f.slug.as_str(), "detached", "open"));
+    t.id.clone()
+}
+
+#[test]
+fn a_finding_whose_line_changed_stays_open_with_its_line_as_it_was() {
+    let f = fixture("outdated");
+    let id = outdate(&f);
+    let (resolve, was) = (selector(format!("resolve-{id}")), selector(format!("was-{id}")));
+    // A stop next to it, whose own line is still there.
+    let stop = NewStop { file: "src/plan.rs".into(), line: 5, why: "Read what follows".into(), ..Default::default() };
+    Reviews::at(&f.repo).on(&f.slug).set_path(&[stop]).unwrap();
+    let mut app = TestAppContext::single();
+    let (shell, view, cx) = open(&f, &mut app);
+    for split in [false, true] {
+        view.update(cx, |v, cx| {
+            v.split = split;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(resolve).is_some() && cx.debug_bounds(was).is_some(), "where its line was, split {split}");
+    }
+    // The row it shows under answers it, and the one after does not; above every row it shows under the first.
+    view.update(cx, |v, _| {
+        let f = v.state().unwrap().threads[0].clone();
+        let rows = v.rows["src/plan.rs"].as_ref().unwrap();
+        let (at, first) = (was_at(rows, &f), was_at(rows, &Finding { line: 0, ..f }));
+        assert_eq!(first, 0);
+        (v.line, v.quoting) = (Some(at), true);
+        assert_eq!(v.answered().map(|f| &f.id), Some(&id));
+        v.line = Some(at + 1);
+        assert!(v.answered().is_none());
+        v.line = None;
+    });
+    shell.update(cx, |s, cx| s.open_review(Some(Step::Finding(id.clone())), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(resolve).is_some() && cx.debug_bounds(was).is_some() && cx.debug_bounds("review-no-line").is_some());
+    // A reply takes the line as it was along: the file has it no more.
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.quote(), Some(("src/plan.rs:4 as it was".into(), "let active = self.session.plan()?;".into())));
+        assert_eq!(v.answered().unwrap().id, id);
+    });
+    // Its file out of the change altogether, it still shows.
+    view.update(cx, |v, cx| {
+        v.rows.insert("src/plan.rs".into(), Err("not in this change".into()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(resolve).is_some());
+    // Resolved, it is settled, though its line is still gone.
+    click(cx, resolve);
+    view.read_with(cx, |v, _| {
+        let (t, open) = (&v.state().unwrap().threads[0], v.state().unwrap().verdict.open);
+        assert_eq!((t.state.as_str(), t.standing.as_str(), open), ("detached", "resolved", 0));
+    });
+    assert!(cx.debug_bounds(resolve).is_none());
+}
+
 #[test]
 fn a_quoted_line_is_followed_as_its_file_changes() {
     let f = fixture("follow-line");

@@ -84,7 +84,6 @@ struct NewKoalaPicker: View {
     @State private var name = ""
     @State private var model = ""
     @State private var effort = ""
-    @State private var query = ""
 
     private var choice: NewKoala { NewKoala(agent: name, model: model, effort: effort) }
     private var agent: Agent? { chat.agents.first { $0.name == name && $0.installed } }
@@ -117,7 +116,7 @@ struct NewKoalaPicker: View {
                     if let agent {
                         Section {
                             NavigationLink {
-                                modelList(agent)
+                                ModelList(agent: agent, model: $model)
                             } label: {
                                 LabeledContent("Model", value: agent.label(model))
                             }
@@ -158,8 +157,14 @@ struct NewKoalaPicker: View {
             }
         }
     }
+}
 
-    private func modelList(_ agent: Agent) -> some View {
+struct ModelList: View {
+    let agent: Agent
+    @Binding var model: String
+    @State private var query = ""
+
+    var body: some View {
         List {
             let all = [Agent.Model(id: "", label: "Default")] + agent.models
             ForEach(all.enumerated(), id: \.offset) { _, option in
@@ -170,7 +175,6 @@ struct NewKoalaPicker: View {
         }
         .searchable(text: $query, prompt: "Find a model")
         .navigationTitle("Model").navigationBarTitleDisplayMode(.inline)
-        .onDisappear { query = "" }
     }
 }
 

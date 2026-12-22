@@ -303,6 +303,10 @@ pub fn begun(c: &Conversation) -> i64 {
         && let Some(at) = crate::grok::begun(c) {
             return at;
         }
+    if c.agent == "opencode"
+        && let Some(at) = crate::opencode::begun(&c.id) {
+            return at;
+        }
     std::fs::metadata(&c.file)
         .and_then(|m| m.created())
         .ok()

@@ -293,16 +293,37 @@ pub enum Said<'a> {
     Asked(&'a str),
 }
 
+const LINE: &str = "On the line ";
+
+/// The JSON string `text` begins with, and the words after its ": ".
+fn quoted(text: &str) -> Option<(String, &str)> {
+    let mut read = serde_json::Deserializer::from_str(text).into_iter::<String>();
+    let line = read.next()?.ok()?;
+    Some((line, text[read.byte_offset()..].strip_prefix(": ").filter(|w| !w.is_empty())?))
+}
+
 pub fn said(text: &str) -> Option<Said<'_>> {
     let text = bare(text);
     if let Some(words) = text.strip_suffix(ASKED_END).and_then(|t| t.rsplit_once(ASKED)) { return Some(Said::Asked(words.0)); }
     if let Some(rest) = text.strip_prefix(START).and_then(|t| t.strip_prefix("\n\nThe plan is ")) {
         return (rest == "the last one you gave here." || rest.starts_with("in ") && rest.ends_with(". Read it again first, since the user may have edited it.")).then_some(Said::Start);
     }
+    // as claude and grok are told it, at their own approval
+    if let Some((line, words)) = text.strip_prefix(LINE).and_then(quoted) { return Some(Said::Comment { line, words }); }
     let (words, tail) = text.strip_prefix(ON)?.split_once("\n\nA message that begins \"On the plan: \" comments on this line of ")?;
     let tail = tail.strip_suffix(" only where the comment calls for it, and reply in one short sentence. Don't start the plan unless they say to.")?;
     let (_, quoted) = tail.rsplit_once('\n')?.0.rsplit_once(", quoted as data: ")?;
     Some(Said::Comment { line: serde_json::from_str(quoted).ok()?, words })
+}
+
+/// What a person said as they are shown it: a word about a plan without what mallee told the agent with it.
+pub fn shown(text: &str) -> std::borrow::Cow<'_, str> {
+    match said(text) {
+        Some(Said::Start) => START.into(),
+        Some(Said::Comment { line, words }) => format!("On the plan, “{line}”:\n{words}").into(),
+        Some(Said::Asked(words)) => words.into(),
+        None => text.into(),
+    }
 }
 
 /// The line of the plan's markdown a row of it as drawn is part of (a long line is drawn on several),
@@ -317,7 +338,39 @@ pub fn quote(plan: &str, row: &str) -> String {
         .unwrap_or(row)
 }
 
+/// A line of the plan's markdown as a comment quotes it: that line, not an earlier one like it.
+pub fn quote_line(line: &str) -> String {
+    quote(line, line.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']))
+}
+
+/// Its steps, each line as it stands and as it is shown: the numbered headings, where it has none the numbered
+/// items at the edge, else the bullets there.
+pub fn steps(plan: &str) -> Vec<(&str, String)> {
+    let mut code = false;
+    let lines: Vec<&str> = plan.lines().filter(|l| {
+        let fence = l.starts_with("```") || l.starts_with("~~~");
+        code ^= fence;
+        !fence && !code
+    }).collect();
+    let numbered = |l: &str| -> Option<String> {
+        let l = l.trim_start_matches(['*', '_']);
+        let step = l.strip_prefix("Step ");
+        let rest = step.unwrap_or(l).trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() == step.unwrap_or(l).len() { return None; }
+        let words = rest.trim_start_matches(['.', ')', ':', '*', '_']);
+        // "2.5 times" is no second step
+        (words.starts_with(' ') && (step.is_some() || rest.starts_with(['.', ')', ':']))).then(|| words.trim_start_matches([' ', '—', '–', '-', ':']).into())
+    };
+    let heading = |l: &str| l.strip_prefix('#').and_then(|l| numbered(l.trim_start_matches('#').trim_start()));
+    let bullet = |l: &str| ["- ", "* ", "+ "].iter().find_map(|m| l.strip_prefix(m)).map(|l| ["[ ] ", "[x] "].iter().find_map(|m| l.strip_prefix(m)).unwrap_or(l).to_string());
+    let of = |is: &dyn Fn(&str) -> Option<String>| lines.iter().filter_map(|l| Some((*l, is(l)?.replace("**", "").replace('`', "").trim().to_string()))).filter(|(_, t)| !t.is_empty()).collect::<Vec<_>>();
+    [of(&heading), of(&numbered), of(&bullet)].into_iter().find(|s| !s.is_empty()).unwrap_or_default()
+}
+
 // ---- said to the agent ----
+
+/// What a reply gets for a plan that is no longer the one shown.
+pub const CHANGED: &str = "The plan changed. Look at it again first. Nothing was sent.";
 
 /// What a reply is to what an agent's screen asks.
 #[derive(Debug, PartialEq)]
@@ -333,7 +386,7 @@ enum Through {
 fn prompt(agent: &str, a: &Asks, reply: &Reply) -> Option<Through> {
     let option = |is: &dyn Fn(&str) -> bool| a.options.iter().position(|o| is(o)).map(|i| i as u64 + 1);
     let choose = |n: u64| asks::Reply::Choices(vec![n]);
-    let said = |line: &str, words: &str| asks::Reply::Words(format!("On the line {}: {words}", serde_json::to_string(line).unwrap_or_default()));
+    let said = |line: &str, words: &str| asks::Reply::Words(format!("{LINE}{}: {words}", serde_json::to_string(line).unwrap_or_default()));
     if !a.ticked.is_empty() { return None; }
     match (agent, reply) {
         // the least it can be given: each edit is still asked
@@ -363,7 +416,7 @@ pub fn approval(agent: &str, a: &Asks) -> bool {
 /// it is open, otherwise as words, by `say`. Err, nothing sent, while it asks anything else, or when the
 /// plan changed since it was shown.
 pub fn deliver(pane: &mux::Pane, plan: &Plan, reply: &Reply, say: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
-    if plan.started || !plan.current() { return Err("The plan changed. Look at it again first. Nothing was sent.".into()); }
+    if plan.started || !plan.current() { return Err(CHANGED.into()); }
     let words = plan.words(reply);
     if !pane.stream.is_empty() {
         return match crate::sub::observe(pane).1 {

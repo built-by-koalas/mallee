@@ -34,6 +34,11 @@ fn stays(waiting: usize) -> String {
 }
 
 impl Menu {
+    #[cfg(test)]
+    pub(super) fn of_no_pane() -> Menu {
+        Menu { pane: Default::default(), name: "codex".into(), subs: vec![], changed: false, refused: None, waiting: 0, acts: vec![Act::Agent, Act::Thread], pick: 0 }
+    }
+
     fn label(&self, act: Act) -> String {
         match (act, self.subs.len()) {
             (Act::Turn, _) => "Stop this turn".into(),
@@ -150,15 +155,9 @@ impl App {
 
     /// The draft and the queue saved with their thread, before the thread ends; or why it can't end yet.
     pub(super) fn keep_draft(&mut self) -> Result<(), String> {
-        let s = &self.session;
-        if !self.queued.is_empty() || s.pending.is_some() || s.first.is_some() || s.starting.is_some() {
-            return Err("a message is on its way. Let it go first".into());
-        }
-        if !self.keep_queue() { return Err("its queue is not saved".into()); }
-        self.keep_answer()?;
-        if self.input.text.trim_start().starts_with('/') { return Err("finish or clear the command first".into()); }
-        let scope = self.draft_path();
-        crate::drafts::checkpoint(&mut self.draft, &scope, &self.input).map_err(|e| format!("the draft is not saved: {e}"))
+        // the next Mallee here says them, not koala's, which opens now
+        if !self.queued.is_empty() { return Err("a message for another agent waits. Send it or take it back first".into()); }
+        self.keep_yours()
     }
 }
 
@@ -231,6 +230,15 @@ mod tests {
         assert_eq!(m.label(Act::Thread), "End the thread: it goes to the archive, 1 message stays waiting");
         (m.subs, m.changed) = (vec![], true);
         assert_eq!(m.names().as_deref(), Some("Changed since: no subs now"));
+    }
+
+    #[test]
+    fn its_row_in_the_palette_does_what_its_key_does() {
+        crate::plan_comments::alone("stop::tests::its_row_in_the_palette_does_what_its_key_does", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.go(crate::Go::Do("Stop the turn, the agent or the thread", "ctrl-x"));
+            assert_eq!(app.session.note, "No agent is running here");
+        });
     }
 
     #[test]

@@ -384,6 +384,11 @@ fn summary(turns: &[Turn]) -> Option<super::Head> {
     Some((asked, said, n, model))
 }
 
+/// When a session was begun, as last listed: it has no file of its own to tell.
+pub(crate) fn begun(id: &str) -> Option<i64> {
+    ASKED.lock().unwrap().as_ref()?.all.iter().find(|s| s.id == id).map(|s| s.times[0] / 1000).filter(|at| *at > 0)
+}
+
 pub fn list(cwds: &[String]) -> Vec<Conversation> {
     // a subagent's session is its parent's, not a conversation of its own
     let mine: Vec<Session> = sessions().into_iter().filter(|s| s.parent.is_empty() && cwds.contains(&s.cwd)).collect();

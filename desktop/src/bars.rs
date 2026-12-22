@@ -675,7 +675,7 @@ impl Shell {
             })
             .when_some(self.active_document(), |bar, doc| {
                 let compose = &doc.read(cx).compose;
-                let stop = compose.working();
+                let stop = compose.working() || compose.waits();
                 if compose.replaced || (compose.asking() && !stop) {
                     return bar;
                 }
@@ -696,13 +696,14 @@ impl Shell {
                             b.child(div().size(px(9.)).rounded(px(2.)).bg(t.t1))
                         })
                         .when(!stop, |b| b.child(icon!("send", t.t1)))
-                        .on_click(cx.listener(move |shell, _, _, cx| {
+                        .on_click(cx.listener(move |shell, click: &gpui::ClickEvent, _, cx| {
                             if let Some(doc) = shell
                                 .active_document()
                                 .filter(|doc| doc.entity_id() == target)
                             {
                                 doc.update(cx, |v, cx| {
-                                    if stop && v.compose.working() {
+                                    // The second click of two on Send is not a Stop.
+                                    if stop && (v.compose.working() || v.compose.waits() && click.click_count() < 2) {
                                         v.stop(cx);
                                     } else if !stop && !v.compose.working() && !v.compose.asking() {
                                         v.submit(cx);

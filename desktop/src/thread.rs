@@ -14,7 +14,7 @@ use gpui::{
 use mallee::{
     handoff,
     readers::{self, Conversation, Follower, Turn},
-    transcript::{self, PatchLine, SubStanding},
+    transcript::{self, PatchLine, SubStanding, diff_totals},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -395,6 +395,8 @@ pub struct ThreadView {
     pub(crate) initial: SharedString,
     pub(crate) loaded: bool,
     follow: Option<Task<()>>,
+    /// Told as its window goes behind another.
+    front: Option<gpui::Subscription>,
     _quit: gpui::Subscription,
 }
 
@@ -412,6 +414,13 @@ impl ThreadView {
             && (&old.id, &old.agent, &old.machine) == (&now.id, &now.agent, &now.machine)
         {
             return self.file.as_os_str().is_empty() || thread.conversation().is_none_or(|conv| self.follows(conv));
+        }
+        // One on another machine is started again in the terminal it had.
+        if let (Some(old), Some(now)) = (&c.pane, &thread.pane)
+            && !now.machine.is_empty()
+            && c.state == mallee::sub::State::Failed
+        {
+            return (&old.id, &old.agent, &old.machine, old.since) == (&now.id, &now.agent, &now.machine, now.since);
         }
         match (&c.pane, &thread.running_pane()) {
             (Some(old), Some(now)) if !old.same_recipient(now) => false,
@@ -490,15 +499,19 @@ impl ThreadView {
                     .background_spawn(async move {
                         let doc = feed.as_mut().and_then(|feed| feed.poll(near_top, || owner.is_upgradable()));
                         let plan = feed.as_mut().and_then(Feed::poll_plan);
-                        let live = pane.as_deref().map(delivery::observe);
+                        let live = pane.as_deref().map(|p| (delivery::observe(p), p.watch_machine().err().map(String::from)));
                         (feed, doc, plan, pane.zip(live))
                     })
                     .await;
                 feed = next;
                 let Ok(top) = this.update(cx, |view, cx| {
-                    if let Some((pane, live)) = live
+                    if let Some((pane, (live, offline))) = live
                         && view.compose.pane.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pane))
                     {
+                        if view.compose.offline != offline {
+                            view.compose.offline = offline;
+                            view.update_tail(false, cx);
+                        }
                         view.refresh_live(live, cx);
                     }
                     let plan_changed = plan.is_some_and(|next| view.plan.set(next));
@@ -557,7 +570,9 @@ impl ThreadView {
             initial,
             loaded: false,
             follow: Some(task),
+            front: None,
             _quit: cx.on_app_quit(|v, cx| {
+                v.compose.leave();
                 v.keep(cx);
                 async {}
             }),
@@ -867,19 +882,6 @@ fn diff_rows(t: &Turn) -> Vec<PatchLine<'_>> {
         rows.retain(|r| !matches!(r, PatchLine::File(_)));
     }
     rows
-}
-
-fn diff_totals(t: &Turn) -> (u64, u64) {
-    if let Some(totals) = &t.truncated_patch_totals {
-        return **totals;
-    }
-    if !t.patch.is_empty() {
-        return t.patch.lines().fold((0, 0), |(add, del), line| {
-            (add + u64::from(line.starts_with('+')), del + u64::from(line.starts_with('-')))
-        });
-    }
-    let counts = transcript::tool_counts(&[t]);
-    if counts.add == 0 && counts.del == 0 { (t.wrote.len() as u64, 0) } else { (counts.add, counts.del) }
 }
 
 fn running(t: &Turn, after: &[Arc<Entry>]) -> bool {
@@ -1294,7 +1296,7 @@ impl ThreadView {
 
     pub(crate) fn question_heading(
         &self,
-        text: &str,
+        text: impl IntoElement,
         label: String,
         mark: &'static str,
         color: gpui::Hsla,
@@ -1325,7 +1327,7 @@ impl ThreadView {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .mb(px(10.))
-                    .child(rich(text, theme, self.mono)),
+                    .child(text),
             )
     }
 
@@ -1345,7 +1347,7 @@ impl ThreadView {
             ("○", theme.t3, "no answer recorded".to_owned())
         };
         let verb = if !answered && waiting { "asks" } else { "asked" };
-        let mut body = self.question_heading(&t.text, format!("{agent} {verb}"), mark, color, &status, theme);
+        let mut body = self.question_heading(rich(&t.text, theme, self.mono), format!("{agent} {verb}"), mark, color, &status, theme);
         let mut matched = false;
         for (i, option) in t.options.iter().enumerate() {
             let selected = chosen(t, option);
@@ -1498,6 +1500,9 @@ impl ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.front.is_none() {
+            self.front = Some(cx.observe_window_activation(window, |v, window, cx| v.compose.stage.sight.window(window, cx)));
+        }
         let theme = cx.global::<Theme>().clone();
         let page = div()
             .size_full()
@@ -1510,19 +1515,30 @@ impl Render for ThreadView {
             return page.flex().justify_center().pt(px(36.)).text_color(theme.t3).child("Reading thread…");
         }
         let theme_ref = cx.global::<Theme>();
+        let (chip, notice) = (self.plan_reopen_chip(theme_ref, cx), self.floating_notice(theme_ref));
+        // Over a question they would hide what is to be read: there they have a row of their own.
+        let (row, over) = if self.compose.asking() && (chip.is_some() || notice.is_some()) {
+            let placed = [chip, notice].into_iter().flatten().map(|d| d.relative().top_0().right_0());
+            (Some(div().flex().flex_none().justify_end().gap(px(12.)).px(px(16.)).pt(px(14.)).children(placed)), [None, None])
+        } else {
+            (None, [chip, notice])
+        };
         let doc_pane = div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
+            .flex()
+            .flex_col()
+            .children(row)
             .child(
                 list(self.list.clone(), cx.processor(move |this, i, _, cx| this.row(i, &theme, cx).into_any()))
                     .size_full()
+                    .min_h_0()
                     .pt(px(30.))
                     .pb(px(23.)),
             )
-            .children(self.plan_reopen_chip(theme_ref, cx))
-            .children(self.floating_notice(theme_ref));
+            .children(over.into_iter().flatten());
         let plan_pane = self.plan.shown().map(|p| self.plan_panel(p, theme_ref, cx));
         self.bind_input(page.flex().min_w_0(), window, cx)
             .child(doc_pane)

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from run_all import run_all
 from tui_terminal import BIN, READY, Terminal, end_servers, ends_cleanly, environment
 
 
@@ -914,7 +915,10 @@ def split_inbox(root: Path, confirm=False):
         t.keys("Up")
         t.expect(f"{first} quick")
         assert not (repo / second).exists()
-        t.keys("Down", "2")
+        t.keys("Down")
+        # a digit counts only for the question that is drawn
+        t.expect(f"{second} full")
+        t.keys("2")
         t.expect("F4 Confirm choice 2")
         t.keys("F4")
     t.expect(f"{first} quick")
@@ -1866,7 +1870,7 @@ def hook_health(root: Path):
     assert json.loads(codex.read_text())["private"] == "SECRET" and plugin.read_text() == "hand written\n"
     assert not json.loads(hooks("--json"))["auto_install"]
     t.keys("Enter")
-    t.expect("Auto-install off · 0/5 files current")
+    t.expect("Auto-install off · 0/6 files current")
     t.keys("Escape")
     t.expect("stay here", absent="Agent hooks")
     print("PASS  hook status, filter, refresh, disabled marker and independent provider recovery")
@@ -1927,6 +1931,11 @@ exec sleep 60"""
     t.tmux("send-keys", "-t", t.target, "-H", "1c")
     t.expect(f"{first.name} full")
     t.keys("2")
+    # it could begin words of your own: marked, and sent by Enter
+    t.expect("Confirm choice 2")
+    time.sleep(.5)
+    assert not (first / "selected").exists()
+    t.keys("Enter")
     t.expect(f"{other.name} quick")
     assert (first / "selected").read_text() == "2" and not (other / "selected").exists()
     t.click(f"{other.name} quick")
@@ -3239,7 +3248,8 @@ while True:
     t.keys("later words", "M-Enter")
     t.expect("later words")
     t.keys("C-x")
-    t.expect("End the thread: it goes to the archive, 1 message stays waiting")
+    # (beside the agents' column there is no room for all of it: "… 1 message stays waiting")
+    t.expect("End the thread: it goes to the archive, 1 message")
     t.keys("x")
     t.expect("later words", absent="End the thread")
     assert {main, docs} <= alive()
@@ -3280,18 +3290,36 @@ while True:
     print("PASS  the stop menu ends the agent it names and only the subs it named, and its tab says so")
 
 
-ends_cleanly()
-for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
-              lambda r: agent_menu(r, "codex", "keymap", "›"),
-              lambda r: agent_menu(r, "agy", "artifact", ">"),
-              lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
-              shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, one_worktree, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
-              live_layout_request, right_sidebar, review_layout, review_pass, review_outdated, review_split, document_tabs, thread_tabs, action_keys, long_question, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
-    with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
-        root = Path(directory).resolve()
-        path = os.environ["PATH"]
-        try:
-            check(root)
-        finally:
-            os.environ["PATH"] = path
-            end_servers(root)
+if __name__ == "__main__":
+    ends_cleanly()
+
+    def run_check(check, name=None):
+        def part():
+            with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
+                root = Path(directory).resolve()
+                path = os.environ["PATH"]
+                try:
+                    check(root)
+                finally:
+                    os.environ["PATH"] = path
+                    end_servers(root)
+        part.__name__ = name or check.__name__
+        return part
+
+    checks = (
+        run_check(lambda r: agent_menu(r, "claude", "chrome", "❯"), "agent_menu claude"),
+        run_check(lambda r: agent_menu(r, "codex", "keymap", "›"), "agent_menu codex"),
+        run_check(lambda r: agent_menu(r, "agy", "artifact", ">"), "agent_menu agy"),
+        run_check(lambda r: servers(r, "claude"), "servers claude"),
+        run_check(lambda r: servers(r, "codex"), "servers codex"),
+        *(run_check(check) for check in (
+            shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, one_worktree, palette, canvas, menus, stats, recovery, spacing, split_inbox,
+        )),
+        run_check(lambda r: split_inbox(r, True), "split_inbox True"),
+        *(run_check(check) for check in (
+            remote_inbox, layout, thread_config,
+            live_layout_request, right_sidebar, review_layout, review_pass, review_outdated, review_split, document_tabs, thread_tabs, action_keys, long_question, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox,
+        )),
+    )
+    if not run_all(checks):
+        sys.exit(1)

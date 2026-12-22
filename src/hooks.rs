@@ -59,7 +59,7 @@ answer what it asks. Drive subs from your shell:
 mallee sub start <agent> [--name <name>] [--model m] [--effort e] [--new] [--worktree <branch>] "<task>"   # prints its name, e.g. save-tests
 mallee sub wait [<name>…] [--timeout s]    # blocks until each replies, or one asks (back at once); prints what it said
 mallee sub ask <name> "<more>"              # its next turn; it remembers the conversation
-mallee sub answer <name> <n | words>        # answer what it asks (an option's number, or words; 1 3 ticks several)
+mallee sub answer <name> --ask <id> <n | words>   # answer what it asks (an option's number, or words; 1 3 ticks several); the id comes with the question
 mallee sub start claude,codex --name save "<task>"   # compare save-claude and save-codex
 mallee sub rename <name> <new-name>
 mallee sub pass <from> <to> "<note>"      # one sub's last reply to another as its next turn
@@ -82,7 +82,7 @@ that if you must) from the first call.
   to a sub; it is told the task and to run `mallee sub board done <n> "<one line>"` when it ends. Given a
   board task yourself, as a sub, do mark it done that way. The person sees the board beside the chat.
 - **When a sub asks.** mallee says whether it is about its task or a permission. About its task: answer it
-  yourself (`mallee sub answer`) when what the person asked settles it, and say so; else ask them. A
+  yourself (`mallee sub answer <name> --ask <id> …`, the id printed with the question) when what the person asked settles it, and say so; else ask them. A
   permission (run a command, trust a folder, an edit): the person's to give, unless they said to allow it.
 - **Threads are the memory of this repository:** every agent's past conversations here. Before redoing
   work or asking the person what was decided, `mallee thread search <words>` and `mallee thread show <id>
@@ -105,7 +105,7 @@ that if you must) from the first call.
   may stop sooner, so pass `--timeout`). Long work: start it and end your turn: mallee tells you what
   each sub came to, in a message starting `[mallee]`, once you are at rest.
 - **Questions.** When `wait` says a sub asks (a permission, a folder to trust, a choice), answer it
-  with `mallee sub answer` if it is yours to answer; if it is the person's call, say so and end your turn.
+  with `mallee sub answer <name> --ask <id> …` if it is yours to answer; if it is the person's call, say so and end your turn.
 - **Check what comes back** before you rely on it: a sub can be wrong. Say which sub did what.
 "#;
 
@@ -137,8 +137,11 @@ const say = (state) => {
 };
 // the session it is in, so mallee knows the pane's conversation for certain
 const session = (id) => {
-  if (!pane || !id) return;
-  try { execFile("tmux", ["set-option", "-p", "-t", pane, "@mallee_session", id], { timeout: 3000 }, () => {}); } catch {}
+  if (!id) return;
+  try {
+    if (hc) execFile("hc", ["label", hc, "mallee_session=" + id], { timeout: 3000 }, () => {});
+    else if (pane) execFile("tmux", ["set-option", "-p", "-t", pane, "@mallee_session", id], { timeout: 3000 }, () => {});
+  } catch {}
 };
 
 export const MalleeStatePlugin = async ({ directory } = {}) => {
@@ -201,6 +204,49 @@ export default {
       }
     });
     return async () => { try { await hooked?.dispose?.(); } catch {} };
+  },
+};
+"#;
+
+/// opencode 2 loads a plugin folder's tui.js in each window, where its pane and what it shows are known: the server
+/// its windows share knows neither. opencode 1 reads only the files beside it, and says its session by itself.
+const OPENCODE_WINDOW: &str = r#"// mallee-state: written by `mallee hooks on`; `mallee hooks off` takes it out.
+// Says on this opencode window's tmux pane which session it shows, as @mallee_session, and takes it off on its
+// start page (/new): all mallee knows of the pane's conversation. A subagent's session looked at is its root's
+// still. One this window has not read yet is not known: a wrong one is worse than none.
+import { execFile } from "node:child_process";
+
+const pane = process.env.TMUX_PANE;
+const hc = process.env.MALLEE_MUX === "hc" ? process.env.HC_TERMINAL_ID : undefined;
+const say = (id) => new Promise((done, fail) => {
+  const [cmd, ...args] = hc ? ["hc", "label", hc, "mallee_session=" + id]
+    : id ? ["tmux", "set-option", "-p", "-t", pane, "@mallee_session", id] : ["tmux", "set-option", "-p", "-u", "-t", pane, "@mallee_session"];
+  execFile(cmd, args, { timeout: 3000 }, (e) => e ? fail(e) : done());
+});
+
+export default {
+  id: "mallee-window",
+  setup: async (ctx) => {
+    if ((!pane && !hc) || typeof ctx?.ui?.router?.current !== "function") return;
+    let said, saying = false;
+    const look = async () => {
+      if (saying) return;
+      saying = true;
+      try {
+        const at = ctx.ui.router.current();
+        if (at?.type !== "session" && at?.type !== "home") return;
+        const get = (id) => ctx.data?.session?.get?.(id);
+        let shown = at.type === "session" ? get(at.sessionID) : undefined;
+        while (shown?.parentID) shown = get(shown.parentID);
+        const id = shown?.id ?? "";
+        // said once tmux has it: one that failed is said again at the next look
+        if (id !== said) { await say(id); said = id; }
+      } catch {} finally { saying = false; }
+    };
+    look();
+    const every = setInterval(look, 250);
+    every.unref?.();
+    return () => clearInterval(every);
   },
 };
 "#;
@@ -387,6 +433,7 @@ fn places() -> Vec<(&'static str, Place)> {
     }
     if opencode.is_dir() {
         out.push(("opencode", Place::File(opencode.join("plugins/mallee-state.js"), OPENCODE)));
+        out.push(("opencode windows", Place::File(opencode.join("plugins/mallee-window/tui.js"), OPENCODE_WINDOW)));
     }
     if pi.is_dir() {
         out.push(("pi", Place::File(pi.join("extensions/mallee-state.ts"), PI)));
@@ -470,7 +517,7 @@ impl Place {
             Self::File(_, expected) => on.then(|| expected.to_string()),
         };
         replace(path, old.as_deref(), new.as_deref())?;
-        if new.is_none() && path.ends_with("mallee-sub/SKILL.md") {
+        if new.is_none() && (path.ends_with("mallee-sub/SKILL.md") || path.ends_with("mallee-window/tui.js")) {
             let _ = path.parent().map(fs::remove_dir);
         }
         Ok(true)
@@ -711,7 +758,7 @@ mod tests {
         assert_eq!(said("busy", &[("HC_TERMINAL_ID", "t5f")]), "");
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(current(&apply(json!({}), CLAUDE, true), CLAUDE) && !current(&json!({}), CLAUDE));
-        assert!(OPENCODE.starts_with(FILE_MARK) && PI.starts_with(FILE_MARK));
+        assert!(OPENCODE.starts_with(FILE_MARK) && OPENCODE_WINDOW.starts_with(FILE_MARK) && PI.starts_with(FILE_MARK));
         // the skill opens with its frontmatter, and says mallee wrote it, so mallee hooks off takes it out
         assert!(SKILL.starts_with("---\nname: mallee-sub\n") && SKILL.contains("written by `mallee hooks on`"));
     }

@@ -338,6 +338,11 @@ pub(super) fn width(cols: u16) -> u16 {
     if cols < DOCKED { cols } else { (cols / 3).max(SIDEBAR) }
 }
 
+/// Whether the right sidebar lies over the thread, as last drawn.
+pub(super) fn over(app: &App) -> bool {
+    !app.on_agent && app.right.as_ref().is_some_and(|p| !p.docked.get())
+}
+
 pub(super) fn main_width(app: &App, cols: u16) -> u16 {
     if app.right.is_some() {
         if cols < DOCKED { cols } else { cols - width(cols) }
@@ -893,7 +898,7 @@ mod tests {
         let rows: Vec<_> = review::tree(&files, &HashSet::new(), "", false).into_iter().map(Row::File).collect();
         let mut panel = Sidebar {
             root: PathBuf::new(), section: Section::Files, visible: (0..rows.len()).collect(), rows, at: 2,
-            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(),
+            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(), lent: false,
         };
         assert_eq!(panel.selected().map(Row::name), Some("src/sub/deep/a.rs"));
         panel.fold_or_parent();
@@ -977,7 +982,7 @@ mod tests {
     fn paste_only_claims_text_while_filtering() {
         let mut panel = Sidebar {
             root: PathBuf::new(), section: Section::Files, rows: vec![], visible: vec![], at: 0,
-            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(),
+            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(), lent: false,
         };
         assert!(!panel.paste("hello"));
         assert!(!panel.paste(""));
@@ -1005,7 +1010,7 @@ mod tests {
     fn a_click_on_a_review_row_under_the_sidebars_tabs_lands_on_that_row() {
         let panel = Sidebar {
             root: PathBuf::new(), section: Section::Review, rows: vec![], visible: vec![], at: 0,
-            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(),
+            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(), lent: false,
         };
         let top = review_top(Some(&panel));
         assert_eq!(top, REVIEW_TOP);

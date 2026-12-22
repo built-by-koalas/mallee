@@ -1,12 +1,15 @@
 """Run with python3 tests/standalone_terminal.py /path/to/mallee. No user tmux server or live agents."""
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
+from run_all import run_all
 from tui_terminal import BIN, Terminal, ends_cleanly, environment, isolated, prepare
 
 
@@ -142,7 +145,8 @@ sleep 60
     print("PASS  live rename in the sidebar, 46-column header, question and drawer")
     t.keys("Escape")
     t.expect("Which cases?", absent="agents  2")
-    sub("answer", name, "1")
+    ask = re.search(r"--ask (\w+)", sub("read", name))[1]
+    sub("answer", name, "--ask", ask, "1")
     t.expect(name, absent="Which cases?")
     old, = json.loads(sub("list", "--json"))
     sub("board", "add", "Review findings", cwd=repo)
@@ -228,7 +232,7 @@ def gone_folder(root):
         servers = [p for p in root.rglob("*") if p.is_socket()]
         return sorted(line for s in servers for line in subprocess.run(
             ["tmux", "-S", str(s), "list-panes", "-a", "-F", "#{pane_id} #{session_name}"],
-            env=environment(home), text=True, capture_output=True).stdout.splitlines() if "_watch" not in line)
+            env=environment(home), text=True, capture_output=True).stdout.splitlines() if "mallee-watch" not in line)
 
     before = panes()
     for name, keys in [("/terminal", ["/terminal", "Enter"]), ("/popup", ["/popup type", "Enter"]),
@@ -575,10 +579,12 @@ def exercise(root):
             subprocess.run(["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True)
 
 
-ends_cleanly()
-isolated(named_subs)
-isolated(named_tabs)
-isolated(failed_sub)
-isolated(gone_folder)
-with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-    exercise(Path(tmp).resolve())
+def run_exercise():
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        exercise(Path(tmp).resolve())
+
+
+if __name__ == "__main__":
+    ends_cleanly()
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, gone_folder)), run_exercise]):
+        sys.exit(1)

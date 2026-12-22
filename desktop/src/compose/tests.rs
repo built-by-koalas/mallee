@@ -14,6 +14,14 @@ fn tick(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// The question is on the screen, and stays there long enough to be read.
+fn seen(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.executor().advance_clock(sight::READ);
+    cx.run_until_parked();
+}
+
 /// What a fake agent has been sent, once `done` says it is all there; after 10 s, whatever there is.
 /// Its file is only there once the agent has started, and grows a byte at a time.
 fn written(file: &Path, done: impl Fn(&[u8]) -> bool) -> Vec<u8> {
@@ -94,12 +102,25 @@ fn keyboard_to_private_agent() {
     // A stale offline row cannot take a follower from this process or another live client.
     for owner in [child.pid.to_string(), std::process::id().to_string()] {
         mux::tag(&parent.id, "follower", &owner);
-        let result = delivery::deliver(&thread.head, &mut None, &mut None, Action::Say("wrong".into()));
+        let result = delivery::deliver(&thread.head, &mut None, &mut None, Action::Say("wrong".into()), &Default::default());
         assert!(result.unwrap_err().contains("already has a chat"));
         assert_eq!(mux::tagged(&parent.id, "follower"), owner);
         assert!(received("parent").is_empty());
     }
     mux::untag(&parent.id, "follower");
+    // opencode draws several lines folded: they go all the same, once
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/opencode_box.py");
+    let id = mallee::tmux::run(&["new-window", "-dP", "-F", "#{pane_id}", "-c", &repo.to_string_lossy(), "python3", fake, "folded"]).unwrap();
+    for _ in 0..500 {
+        if mux::capture(id.trim()).contains("Build") { break; }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for (k, v) in [("agent", "opencode"), ("started", "1"), ("session", "folded")] { mux::tag(id.trim(), k, v); }
+    let folded = mux::all_panes().into_iter().find(|p| p.id == id.trim()).unwrap();
+    let head = session::head(Conversation { id: "folded".into(), agent: "opencode", ..thread.head.conv.clone() }, std::slice::from_ref(&folded));
+    delivery::deliver(&head, &mut Some(Arc::new(folded)), &mut None, Action::Say("Which?\n\nThe red\nor the blue".into()), &Default::default()).unwrap();
+    expect("folded", b"\"Which?\\n\\nThe red\\nor the blue\"\n");
+    mux::close(id.trim());
     // A copy resumed in another worktree keeps the session id, and its sub can sit in this
     // checkout's tmux session. Sending to the offline local copy starts it here instead.
     mux::tag(&child.id, "session", "copied");
@@ -107,7 +128,7 @@ fn keyboard_to_private_agent() {
     let copied = Conversation { id: "copied".into(), file: repo.join("copied.jsonl"), ..thread.head.conv.clone() };
     fs::write(&copied.file, user("Start")).unwrap();
     let mut resumed = None;
-    delivery::deliver(&session::head(copied, &[]), &mut resumed, &mut None, Action::Say("local only".into())).unwrap();
+    delivery::deliver(&session::head(copied, &[]), &mut resumed, &mut None, Action::Say("local only".into()), &Default::default()).unwrap();
     expect("copied", b"local only\r");
     assert!(received("tests").is_empty());
     mux::tag(&child.id, "session", "tests");
@@ -171,6 +192,7 @@ fn keyboard_to_private_agent() {
     tick(cx);
     cx.simulate_keystrokes("2 enter");
     doc.read_with(cx, |v, _| assert!(!v.compose.stage.selected(2)));
+    seen(cx);
     click(cx, "answer-3");
     cx.simulate_input("child words");
     cx.simulate_keystrokes("escape");
@@ -187,6 +209,7 @@ fn keyboard_to_private_agent() {
 
     show(parent, "asks");
     tick(cx);
+    seen(cx);
     cx.simulate_keystrokes("2");
     doc.read_with(cx, |v, _| assert!(v.compose.stage.selected(2)));
     assert_eq!(received("parent"), b"hi\rab\rreview\r");
@@ -205,6 +228,7 @@ fn keyboard_to_private_agent() {
     show(parent, "done");
     show(child, "asks");
     tick(cx);
+    seen(cx);
     click(cx, "answer-2");
     assert!(received("tests").is_empty());
     click(cx, "send-answer");
@@ -226,12 +250,14 @@ fn keyboard_to_private_agent() {
     show(child, "done");
     show(parent, "asks");
     tick(cx);
+    seen(cx);
     click(cx, "answer-1");
     mux::tag(&parent.id, "permission", "another");
     click(cx, "send-answer");
     doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("changed")));
     assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
     tick(cx);
+    seen(cx);
     click(cx, "answer-3");
     cx.simulate_keystrokes("y e s");
     assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
@@ -293,6 +319,7 @@ fn keyboard_to_private_agent() {
 
     show(child, "asks");
     tick(cx);
+    seen(cx);
     cx.simulate_keystrokes("1");
     fs::write(repo.join("tests.tmp"), "9").unwrap();
     fs::rename(repo.join("tests.tmp"), repo.join("tests.screen")).unwrap();
@@ -352,7 +379,8 @@ fn keyboard_to_private_agent() {
     tick(cx);
     doc.read_with(cx, |v, _| {
         assert!(v.compose.pending.is_empty() && !v.compose.unfinished());
-        assert_eq!(v.compose.sent.as_deref(), Some("two"));
+        assert_eq!(v.compose.said, ["two"]);
+        assert_eq!(v.unread_says(), format!("May not have been read by {}", v.compose.head.agent));
     });
 
     // Keep the checkout for grouping, but resume in the original conversation directory.
@@ -365,7 +393,7 @@ fn keyboard_to_private_agent() {
     fs::copy(&conv.file, &nested.file).unwrap();
     let mut head = session::head(nested, &[]);
     head.cwd = repo.to_string_lossy().into_owned();
-    delivery::deliver(&head, &mut None, &mut None, Action::Say("local".into())).unwrap();
+    delivery::deliver(&head, &mut None, &mut None, Action::Say("local".into()), &Default::default()).unwrap();
     expect("feature/nested", b"local\r");
     assert!(!repo.join("nested").exists());
 
@@ -382,12 +410,14 @@ fn keyboard_to_private_agent() {
         assert!(v.compose.asking());
         assert_eq!(v.compose.draft.buf.text, "run");
     });
-    cx.simulate_keystrokes("tab 2");
+    cx.simulate_keystrokes("tab");
+    seen(cx);
+    cx.simulate_keystrokes("2");
     click(cx, "send-answer");
-    expect("guard", b"2\r");
+    expect("guard", b"2");
     tick(cx);
     cx.simulate_keystrokes("enter");
-    expect("guard", b"2\rrun\r");
+    expect("guard", b"2run\r");
 
     // The agent replaces the chat field with a question as soon as it sees the paste.
     let error = mux::say(&parent.id, "claude", "yes!").unwrap_err();
@@ -957,4 +987,290 @@ fn a_comment_at_the_agents_own_approval_is_never_another_answer_and_is_not_lost(
         v.plan.set(Some(plan(3)));
         assert!(!v.plan.is_starting());
     });
+}
+
+/// As the Inbox's test of it: codex asks for one command after another in the same words, under one hook.
+#[test]
+fn a_thread_answers_only_the_command_it_showed() {
+    use crate::inbox::tests::show;
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    let id = mux::all_panes().into_iter().find(|p| p.name == "parent").unwrap().id;
+    mux::tag(&id, "agent", "codex");
+    let pane = Arc::new(mux::all_panes().into_iter().find(|p| p.id == id).unwrap());
+    let thread = Thread {
+        head: ConversationHead {
+            agent: "codex".into(),
+            pane: id.clone(),
+            id: "parent".into(),
+            cwd: repo.to_string_lossy().into(),
+            ..Default::default()
+        },
+        pane: Some(pane.clone()),
+        state: State::Idle,
+        project: None,
+        remote: None,
+        subs: vec![],
+        day: crate::catalog::Day::Today,
+        started: 0,
+    };
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| {
+        let mut v = ThreadView::new(Conversation::default(), cx);
+        v.bind(&thread, cx);
+        v
+    });
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    let received = || fs::read(repo.join("parent")).unwrap();
+    let asks = |cx: &mut VisualTestContext, command: &str| {
+        for _ in 0..100 {
+            tick(cx);
+            if doc.read_with(cx, |v, _| v.compose.open.as_ref().is_some_and(|o| o.question.asks.text.ends_with(command))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never asks: {command}");
+    };
+    let picked = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.stage.pick);
+    let told = |cx: &mut VisualTestContext, why: &str| {
+        for _ in 0..300 {
+            cx.run_until_parked();
+            if doc.read_with(cx, |v, _| !v.compose.sending && v.compose.notice.as_ref().is_some_and(|(note, _)| note.contains(why))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never said: {why}");
+    };
+
+    // The command is in view, above what approves it.
+    show(repo, &pane, "ls");
+    asks(cx, "$ ls build");
+    let (command, yes) = (cx.debug_bounds("asks-text").unwrap(), cx.debug_bounds("answer-1").unwrap());
+    assert!(command.top() >= px(0.) && command.bottom() <= yes.top() && yes.bottom() <= px(800.));
+
+    // A message that is a number, queued or on its way as the command came, is never the answer to it.
+    let head = &thread.head;
+    let said = delivery::deliver(head, &mut Some(pane.clone()), &mut None, Action::Say("1".into()), &Default::default()).unwrap_err();
+    assert!(said.contains("waiting for an answer") && received().is_empty(), "{said}");
+    // It comes back to the message box, which the question has the place of, and shows there that it is kept.
+    assert!(cx.debug_bounds("kept-words").is_none());
+    doc.update(cx, |v, cx| {
+        v.compose.keep_words("1".into());
+        v.update_tail(false, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("kept-words").is_some());
+    doc.update(cx, |v, cx| {
+        assert_eq!(v.compose.draft.buf.text, "1");
+        v.compose.draft = Input::default();
+        v.update_tail(false, cx);
+    });
+    cx.run_until_parked();
+
+    // Another command comes with the first one's choice staged, before the page has looked.
+    seen(cx);
+    click(cx, "answer-1");
+    assert_eq!(picked(cx), Some(1));
+    show(repo, &pane, "rm");
+    click(cx, "send-answer");
+    told(cx, "changed or closed");
+    assert!(received().is_empty());
+    // Seen, the choice is gone with its question, and keys meant for the first choose and send nothing.
+    asks(cx, "$ rm -rf build");
+    assert_eq!(picked(cx), None);
+    cx.simulate_keystrokes("1 enter");
+    assert_eq!(picked(cx), None);
+    assert!(received().is_empty());
+
+    // Answered, the next box is there at once: it gets neither the first one's Enter nor its choice.
+    show(repo, &pane, "ls");
+    asks(cx, "$ ls build");
+    seen(cx);
+    click(cx, "answer-1");
+    click(cx, "send-answer");
+    asks(cx, "$ rm -rf build");
+    assert_eq!(picked(cx), None);
+    cx.simulate_keystrokes("1 enter");
+    assert_eq!(picked(cx), None);
+    told(cx, "Nothing was sent");
+    assert_eq!(received(), b"1");
+
+    // One whose heading is off the screen offers no answer and says where it is given; its turn can still be stopped.
+    show(repo, &pane, "cut");
+    for _ in 0..100 {
+        tick(cx);
+        if doc.read_with(cx, |v, _| v.compose.open.as_ref().is_some_and(|o| !o.question.asks.text.contains("rm -rf"))) {
+            break;
+        }
+    }
+    seen(cx);
+    assert!(cx.debug_bounds("refused").is_some());
+    assert!(cx.debug_bounds("answer-1").is_none() && cx.debug_bounds("send-answer").is_none());
+    cx.simulate_keystrokes("1 enter");
+    doc.update_in(cx, |v, window, cx| {
+        v.stage(1, window, cx);
+        assert_eq!(v.compose.stage.pick, None);
+        v.submit(cx);
+        assert!(!v.compose.sending);
+    });
+    told(cx, "choose Answer in Terminal");
+    click(cx, "copy-command");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.starts_with("cd '") && copied.ends_with("' && mallee"), "{copied}");
+    assert_eq!(received(), b"1");
+    // Drawn before the click: the queued row moves the button down.
+    doc.update(cx, |v, cx| {
+        v.compose.queue.push("later".into());
+        v.update_tail(false, cx);
+    });
+    cx.run_until_parked();
+    // The stop waits for the agent on the test's own thread, so the agent goes on from another.
+    let agent = std::thread::spawn({
+        let (repo, id) = (repo.to_path_buf(), id.clone());
+        move || {
+            let draws = |n: &str| {
+                let screen = repo.join("parent.screen");
+                fs::write(screen.with_extension("tmp"), n).unwrap();
+                fs::rename(screen.with_extension("tmp"), &screen).unwrap();
+            };
+            assert_eq!(written(&repo.join("parent"), |b| b.len() > 1), b"1\x1b");
+            // While it winds down it isn't stopped.
+            mux::tag(&id, "state", "busy");
+            std::thread::sleep(Duration::from_millis(500));
+            // Nor while something on its screen moves, whatever that is.
+            draws("10");
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!(mux::tagged(&id, "state"), "busy");
+            draws("0");
+            Instant::now()
+        }
+    });
+    click(cx, "stop-asking");
+    let rests = agent.join().unwrap();
+    assert!(rests.elapsed() > Duration::from_millis(1500), "stopped before it rested");
+    // At rest, though its hook never says so, it is: the queue waits for the person, who can write again.
+    for _ in 0..500 {
+        tick(cx);
+        if doc.read_with(cx, |v, _| !v.compose.sending && !v.compose.asking() && v.compose.state == State::Done) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    tick(cx);
+    assert_eq!(mux::tagged(&id, "state"), "done");
+    doc.read_with(cx, |v, _| {
+        assert!(!v.compose.sending && v.compose.state == State::Done);
+        assert!(v.compose.queue == ["later"] && v.compose.held().is_some());
+    });
+    assert_eq!(received(), b"1\x1b");
+}
+
+/// Markdown would leave out the backticks of a command and where a link goes.
+#[test]
+fn a_command_to_approve_is_shown_as_it_is() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
+    let mut height = |text: &str| {
+        let asks = mallee::types::Asks { text: text.into(), options: vec!["Yes".into(), "No".into()], ..Default::default() };
+        let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
+        doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: Some(open) }, cx));
+        cx.run_until_parked();
+        cx.debug_bounds("asks-text").unwrap().size.height
+    };
+    let line = height("$ echo done");
+    assert_eq!(height("$ echo [done](\nrm -rf build\n)"), line * 3.);
+    assert_eq!(height("Allow it? Ran echo\nrm -rf ~"), line * 2.);
+}
+
+/// A command taller than the page is read from its top before it takes an answer, by a click or a key.
+#[test]
+fn a_thread_answers_once_all_of_the_question_was_on_the_screen() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    cx.update(|window, _| window.activate_window());
+    let ask = |cx: &mut VisualTestContext, text: String| {
+        let asks = mallee::types::Asks { text, options: vec!["Yes".into(), "No".into()], prompt: Some("a".into()), ..Default::default() };
+        let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
+        doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: Some(open) }, cx));
+        cx.run_until_parked();
+    };
+    let picked = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.stage.pick);
+    let said = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.notice.as_ref().map(|(why, _)| why.clone()).unwrap_or_default());
+
+    ask(cx, "$ ls build".into());
+    click(cx, "answer-1");
+    assert_eq!(picked(cx), None);
+    assert!(said(cx).contains("is new"), "{}", said(cx));
+    seen(cx);
+    click(cx, "answer-1");
+    assert_eq!(picked(cx), Some(1));
+
+    let lines = (0..80).map(|n| format!("echo {n}")).collect::<Vec<_>>().join("\n");
+    ask(cx, format!("Run this?\n{lines}"));
+    seen(cx);
+    assert_eq!(picked(cx), None);
+    click(cx, "answer-1");
+    assert_eq!(picked(cx), None);
+    assert!(said(cx).contains("whole question"), "{}", said(cx));
+    let page = doc.read_with(cx, |v, _| v.list.viewport_bounds());
+    assert!(cx.debug_bounds("thread-notice").unwrap().bottom() <= page.top(), "the notice hides nothing of it");
+    let choose = |cx: &mut VisualTestContext| doc.update_in(cx, |v, window, cx| v.stage(1, window, cx));
+    for _ in 0..20 {
+        seen(cx);
+        choose(cx);
+        if picked(cx).is_some() {
+            break;
+        }
+    }
+    assert_eq!(picked(cx), Some(1));
+    // Something was over it: it is read again first.
+    doc.update(cx, |v, cx| {
+        v.compose.read_again();
+        v.submit(cx);
+        assert!(!v.compose.sending);
+    });
+}
+
+/// Under ⌘K or the Inbox a question that came is not read, however long it is there.
+#[test]
+fn a_question_under_the_palette_or_the_inbox_is_not_read() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (shell, cx) = app.add_window_view(|_, cx| crate::Shell {
+        document: Some(cx.new(|cx| ThreadView::new(Conversation::default(), cx))),
+        hidden: true,
+        ..Default::default()
+    });
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
+    let read = |cx: &mut VisualTestContext| doc.read_with(cx, |v, cx| v.compose.stage.sight.read(cx).is_ok());
+    for (n, toggle) in [crate::Shell::toggle_palette, crate::Shell::toggle_inbox].into_iter().enumerate() {
+        shell.update_in(cx, toggle);
+        let asks = mallee::types::Asks { text: format!("$ ls {n}"), options: vec!["Yes".into(), "No".into()], prompt: Some(n.to_string()), ..Default::default() };
+        let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
+        doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: Some(open) }, cx));
+        seen(cx);
+        seen(cx);
+        assert!(cx.debug_bounds("answer-1").is_some() && !read(cx), "{n}: drawn, and covered");
+        shell.update_in(cx, toggle);
+        cx.run_until_parked();
+        assert!(!read(cx), "{n}: just uncovered");
+        seen(cx);
+        assert!(read(cx), "{n}: read");
+    }
 }

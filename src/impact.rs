@@ -1,7 +1,7 @@
 //! The removal preview the CLI shows before it changes Git.
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Preview {
     pub name: String,
     pub path: String,

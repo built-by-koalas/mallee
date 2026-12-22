@@ -25,6 +25,11 @@ pub(super) fn alone(name: &str, test: impl FnOnce()) {
     assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// A tmux of the test's own, by the folder `alone` gives it.
+fn tmux(args: &[&str]) -> String {
+    String::from_utf8(std::process::Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string()
+}
+
 /// codex with a plan of two lines waiting, and the sender its news comes by.
 pub(super) fn app() -> (App, mpsc::Sender<Msg>) {
     let (tx, rx) = mpsc::channel();
@@ -69,7 +74,7 @@ fn closes(app: &mut App, tx: &mpsc::Sender<Msg>) {
     assert!(app.session.state.asks.is_none());
 }
 
-fn click(app: &mut App, hit: Hit) {
+pub(super) fn click(app: &mut App, hit: Hit) {
     *app.hits.borrow_mut() = vec![(Rect::new(5, 5, 1, 1), hit)];
     app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 5, row: 5, modifiers: KeyModifiers::NONE });
 }
@@ -236,6 +241,7 @@ fn types(app: &mut App, keys: &str) {
 /// A question on the screen, its card with the keys.
 fn drawn(app: &mut App, asks: Asks) {
     app.question.given = true;
+    app.question.whole.set(true);
     *app.question.shown.borrow_mut() = Some((app.session.pane(), asks.clone(), 0));
     app.session.state.asks = Some(asks);
 }
@@ -325,7 +331,7 @@ fn an_answer_of_your_own_that_failed_or_was_left_is_in_the_message_box_once() {
         // gone meanwhile
         let (mut app, tx) = answering();
         closes(&mut app, &tx);
-        assert!(!app.leave_thread() && !app.can_end(), "it is still on its way");
+        assert!(!app.leave_thread() && !app.can_end() && app.lets_go().is_none(), "it is still on its way");
         hear(&mut app, &tx, says(Err("no".into())));
         hear(&mut app, &tx, says(Err("no".into())));
         assert_eq!(app.input.text, "only the beds");
@@ -349,6 +355,262 @@ fn an_answer_of_your_own_that_failed_or_was_left_is_in_the_message_box_once() {
     });
 }
 
+/// An opencode that doesn't say its conversation may be in the thread picked: none is started beside it, what was
+/// being written stays, and ⌃\ opens its terminal while the note says so.
+#[test]
+fn an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started() {
+    alone("an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started", || {
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "-c", &here, "sleep 60"]);
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "opencode"]);
+        let conv = mallee::readers::Conversation { agent: "opencode", id: "ses_old".into(), cwd: here.clone(), ..Default::default() };
+        let (mut app, _tx) = app();
+        app.session.root = here.into();
+        app.session.heads = vec![mallee::session::head(conv, &[])];
+        let picks = |app: &mut App| { app.input.set("not sent yet"); app.take_up("ses_old", false); };
+        picks(&mut app);
+        let said = app.session.note.clone();
+        app.own_screen();
+        let opened = app.foreground.take().map(|c| format!("{c:?}"));
+        // gone with its note
+        picks(&mut app);
+        app.session.note = "something else".into();
+        let after = app.takes_offer();
+        // the one this mallee is starting ahead is closed for it, another mallee's is not
+        let conv = app.session.heads[0].conv.clone();
+        app.session.warm = Some(Warm::Starting("opencode".into(), String::new(), String::new()));
+        let refused = [std::process::id(), 1].map(|pid| {
+            tmux(&["set-option", "-p", "-t", &pane, "@mallee_follower", &pid.to_string()]);
+            app.offers_terminal(&conv)
+        });
+        app.session.warm = None;
+        // one that says another conversation is no reason
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_session", "ses_other"]);
+        let free = !app.offers_terminal(&conv);
+        // (mallee's own tmux client sits in a session of its own)
+        let panes = tmux(&["list-panes", "-a", "-F", "#{session_name}"]).lines().filter(|s| *s != mallee_mux::tmux::WATCH).count();
+        tmux(&["kill-server"]);
+        assert!(said.starts_with("⌃\\ opens the terminal of the opencode that runs here"), "{said}");
+        assert_eq!((app.input.text.as_str(), app.session.starting.is_some(), panes), ("not sent yet", false, 1));
+        assert!(opened.as_ref().is_some_and(|c| c.contains("mallee-native-")), "{opened:?}");
+        assert_eq!((after, free, refused), (None, true, [false, true]));
+    });
+}
+
+/// Of those that take up one conversation at once, one starts it.
+#[test]
+fn a_conversation_is_resumed_once_by_four_at_once() {
+    alone("a_conversation_is_resumed_once_by_four_at_once", || {
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "own", "-c", &here, "sleep 60"]);
+        for agent in ["opencode", "claude"] {
+            let resumes = || {
+                let _turn = mallee::mux::resuming(agent, "old", &here, |_| false)?;
+                // slow to open: the others look meanwhile
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let pane = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "-c", &here, "sleep 60"]);
+                tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", agent, ";", "set-option", "-p", "-t", &pane, "@mallee_conv", "old"]);
+                Ok::<_, String>(())
+            };
+            let all: Vec<_> = std::thread::scope(|s| [(); 4].map(|()| s.spawn(resumes)).into_iter().map(|t| t.join().unwrap()).collect());
+            assert_eq!(all.iter().filter(|r| r.is_ok()).count(), 1, "{agent}: {all:?}");
+        }
+        tmux(&["kill-server"]);
+    });
+}
+
+/// An agent another mallee has just started, which drops what is typed for 2 s, then writes each line down in `got`:
+/// its pane, and what that mallee hears once it is up.
+fn starts_slowly() -> (String, mpsc::Receiver<Msg>) {
+    let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+    std::fs::write("agent.sh", r#"stty -echo
+i=0; while [ $i -lt 20 ]; do i=$((i+1)); echo "loading $i"; sleep 0.1; done
+stty -icanon min 0 time 0; cat > /dev/null; stty icanon echo
+echo ready
+while IFS= read -r line; do printf '%s\n' "$line" >> got; done
+"#).unwrap();
+    tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "own", "sleep 60"]);
+    let (tx, starts) = mpsc::channel();
+    mallee::session::launch_as(here, "fake".into(), vec!["sh".into(), "agent.sh".into()], tx, Msg::Started);
+    let pane = (0..1000).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        mallee::mux::all_panes().into_iter().find(|p| p.agent == "fake" && !p.follower.is_empty())
+    }).expect("its pane").id;
+    (pane, starts)
+}
+
+#[test]
+fn words_for_an_agent_still_starting_arrive_once() {
+    alone("words_for_an_agent_still_starting_arrive_once", || {
+        let here = std::env::current_dir().unwrap();
+        let (pane, starts) = starts_slowly();
+        let (tx, said) = mpsc::channel();
+        let target = Arc::new(Mutex::new(Target { pane: pane.clone(), agent: "fake".into(), ..Default::default() }));
+        let mut s = mallee::Session::new(here, "fake".into(), target, tx, mpsc::channel().1);
+        s.say("fix it");
+        let wait = std::time::Duration::from_secs(20);
+        let went = loop {
+            match said.recv_timeout(wait) {
+                Ok(Msg::Delivered(_)) => break Ok(()),
+                Ok(Msg::SendFailed(_, why)) => break Err(why),
+                Ok(_) => {}
+                Err(e) => break Err(e.to_string()),
+            }
+        };
+        let up = matches!(starts.recv_timeout(wait), Ok(Msg::Started(Ok(_))));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let label = tmux(&["show-options", "-pqv", "-t", &pane, "@mallee_starting"]);
+        tmux(&["kill-server"]);
+        assert_eq!((went, up, label.as_str()), (Ok(()), true, ""));
+        assert_eq!(std::fs::read_to_string("got").unwrap_or_default(), "fix it\n");
+    });
+}
+
+/// Words that wait for their agent to start, stopped or taken back: never typed, in the field again, and sent again
+/// they arrive once.
+fn called_off(by: fn(&mut App)) {
+    let (pane, starts) = starts_slowly();
+    let (mut app, tx) = app();
+    app.session.tx = tx;
+    app.session.agent = "fake".into();
+    {
+        let mut t = app.session.target.lock().unwrap();
+        (t.pane, t.agent) = (pane, "fake".into());
+    }
+    app.input.set("fix it");
+    app.submit();
+    let gone = app.input.text.is_empty();
+    by(&mut app);
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        app.drain();
+        if !app.input.text.is_empty() { break; }
+    }
+    let back = (app.input.text.clone(), app.session.note.clone(), app.session.pending.is_none(), app.outgoing.is_none());
+    let up = matches!(starts.recv_timeout(std::time::Duration::from_secs(20)), Ok(Msg::Started(Ok(_))));
+    let settle = || std::thread::sleep(std::time::Duration::from_secs(2));
+    settle();
+    let typed = std::fs::read_to_string("got").unwrap_or_default();
+    app.submit();
+    settle();
+    tmux(&["kill-server"]);
+    assert!(gone && up);
+    assert_eq!(back, ("fix it".into(), mallee::session::CALLED_OFF.into(), true, true));
+    assert_eq!((typed.as_str(), std::fs::read_to_string("got").unwrap_or_default().as_str()), ("", "fix it\n"));
+}
+
+#[test]
+fn words_stopped_before_their_agent_is_up_are_never_typed() {
+    alone("words_stopped_before_their_agent_is_up_are_never_typed", || called_off(|app| app.session.interrupt()));
+}
+
+#[test]
+fn words_taken_back_before_their_agent_is_up_go_once_when_sent_again() {
+    alone("words_taken_back_before_their_agent_is_up_go_once_when_sent_again", || called_off(|app| app.recover_draft()));
+}
+
+/// What is sent to opencode before its models are there opens its list of providers, however long its screen stands still.
+#[test]
+fn opencode_is_not_up_before_its_models_are_there() {
+    alone("opencode_is_not_up_before_its_models_are_there", || {
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", r"echo No provider selected; sleep 4; printf '\033[2J\033[Hready\n'; exec sleep 60"]);
+        let began = std::time::Instant::now();
+        let up = mallee::session::ready(&pane, "opencode");
+        let took = began.elapsed().as_secs_f32();
+        tmux(&["kill-server"]);
+        assert!(up.is_ok() && took > 3.0 && took < 20.0, "{up:?} {took}");
+    });
+}
+
+/// What a mallee that was killed left on the pane it was starting holds words back only while an agent may still start.
+#[test]
+fn an_agent_that_never_said_it_was_up_is_waited_for_no_longer_than_it_has() {
+    alone("an_agent_that_never_said_it_was_up_is_waited_for_no_longer_than_it_has", || {
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "echo ready; exec cat"]);
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "fake"]);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let says = |ago: i64, words: &str| {
+            tmux(&["set-option", "-p", "-t", &pane, "@mallee_starting", &(mallee::session::now() - ago).to_string()]);
+            let began = std::time::Instant::now();
+            (mallee::mux::say(&pane, "fake", words), began.elapsed().as_secs())
+        };
+        let (early, waited) = says(27, "too early");
+        let (late, at_once) = says(60, "in time");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let shown = tmux(&["capture-pane", "-p", "-t", &pane]);
+        tmux(&["kill-server"]);
+        assert!(early.as_ref().is_err_and(|e| e.contains("still starting")) && (1..15).contains(&waited), "{early:?} {waited}");
+        assert!(late.is_ok() && at_once < 15, "{late:?} {at_once}");
+        assert!(shown.contains("in time") && !shown.contains("too early"), "{shown}");
+    });
+}
+
+/// A mallee that hangs as it starts an agent doesn't hold up the others for good.
+#[test]
+fn the_turn_to_start_an_agent_is_not_waited_for_for_ever() {
+    alone("the_turn_to_start_an_agent_is_not_waited_for_for_ever", || {
+        let held = mallee::files::turn(&mallee::session::config_file("locks/start")).unwrap();
+        let began = std::time::Instant::now();
+        let why = mallee::mux::resuming("claude", "old", "/x", |_| false).unwrap_err();
+        assert_eq!(why, "Another Mallee is starting an agent · try again");
+        assert!((3..10).contains(&began.elapsed().as_secs()), "{:?}", began.elapsed());
+        drop(held);
+    });
+}
+
+#[test]
+fn words_for_another_agent_come_back_where_the_thread_cannot_be_written_out_for_it() {
+    alone("words_for_another_agent_come_back_where_the_thread_cannot_be_written_out_for_it", || {
+        // a file where the folder goes
+        let folder = mallee::session::config_file("handoffs");
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        let (mut app, tx) = app();
+        app.session.tx = tx;
+        let turns = vec![Turn { n: 1, kind: "asked".into(), text: "fix it".into(), ..Default::default() }];
+        app.session.agent = "claude".into();
+        app.session.hand_next = Some(mallee::session::Hand { from: "codex".into(), id: "c1".into(), turns, was: Default::default(), fork: false });
+        app.input.set("go on");
+        app.submit();
+        assert_eq!(app.input.text, "");
+        app.drain();
+        assert_eq!((app.input.text.as_str(), app.session.agent.as_str()), ("go on", "claude"));
+        assert!(app.session.hand_next.as_ref().is_some_and(|h| h.id == "c1") && app.session.starting.is_none());
+        assert!(app.session.note.contains("handoffs"), "{}", app.session.note);
+    });
+}
+
+/// Another mallee's agent in a pane here, asked for twice: words typed after the first time still hold the change back.
+/// And a sub that could not be gone to is not kept from the others, but for one this mallee had.
+#[test]
+fn a_thread_not_gone_to_takes_no_words_and_is_not_kept() {
+    alone("a_thread_not_gone_to_takes_no_words_and_is_not_kept", || {
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]);
+        let owner = || tmux(&["show-options", "-pqv", "-t", &pane, "@mallee_follower"]);
+        let (mut app, _tx) = app();
+        let me = std::process::id().to_string();
+        app.session.queue = vec!["it waits".to_string().into()];
+        app.session.tabs = vec![mallee::sub::Tab { pane: pane.clone(), agent: "codex".into(), name: "docs".into(), ..Default::default() }];
+        app.to_tab(0);
+        let free = owner();
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_follower", &me]);
+        app.to_tab(0);
+        let had = owner();
+        let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_follower", &other.id().to_string()]);
+        app.asking = Some(super::Asking { thread: "c2".into(), from: app.session.pane(), typed: true });
+        let asks = app.asks_for(&pane, std::path::Path::new("/x"), "c2");
+        let typed = app.asking.as_ref().is_some_and(|a| a.typed);
+        app.freed("/x".into(), "c2".into(), Ok(()));
+        let _ = other.kill();
+        let _ = other.wait();
+        tmux(&["kill-server"]);
+        assert_eq!((free.as_str(), had == me), ("", true));
+        assert!(asks && typed);
+        assert_eq!((app.session.note.as_str(), app.switch_to.is_none()), ("That thread is free now, open it again", true));
+    });
+}
+
 #[test]
 fn a_mallee_with_something_on_its_way_does_not_end() {
     alone("a_mallee_with_something_on_its_way_does_not_end", || {
@@ -356,7 +618,7 @@ fn a_mallee_with_something_on_its_way_does_not_end() {
         assert!(ends(|_| {}));
         assert!(!ends(|a| a.question.sending = true), "an answer");
         assert!(!ends(|a| { a.sending_choice.insert("shop".into()); }), "an answer from the Inbox");
-        assert!(!ends(|a| a.queued.push(super::Queued { target: "shop".into(), words: "hi".into(), telling: super::Telling::Look })), "a message queued for another worktree");
+        assert!(!ends(|a| a.queued.push(super::Queued::new("shop", "hi".into(), super::Telling::Look))), "a message queued for another worktree");
         assert!(!ends(|a| a.later = Some(Box::new(|_: &mut App| {}))), "what comes after this frame");
         assert!(!ends(|a| a.new_wt.busy = true), "a worktree being made");
         assert!(!ends(|a| a.auto.push("shop".into())), "answers given for you");
@@ -395,5 +657,379 @@ fn words_for_an_agent_whose_folder_is_gone_stay_in_the_composer() {
         app.take_up("old", false);
         assert_eq!((app.input.text.as_str(), &app.session.note, app.session.live.len()), ("not sent yet", &why, 1));
         assert!(app.session.starting.is_none());
+    });
+}
+
+/// The screen as 80x24 shows it, each row its words.
+fn screen(app: &mut App) -> Vec<String> {
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    t.draw(|f| view::draw(app, f)).unwrap();
+    let b = t.backend().buffer();
+    (0..24).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect::<String>()).collect()
+}
+
+#[test]
+fn a_long_question_stays_under_the_tabs() {
+    alone("a_long_question_stays_under_the_tabs", || {
+        for h in [12, 16, 24, 30, 48] {
+            let (mut app, _tx) = app();
+            app.session.state.asks = Some(long_approval());
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
+            t.draw(|f| view::draw(&mut app, f)).unwrap();
+            let b = t.backend().buffer();
+            let rows: Vec<String> = (0..h).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect()).collect();
+            assert!(rows[1].chars().all(|c| matches!(c, '─' | '━')) && (h < 16 || rows[2].trim().is_empty()), "{h}: {rows:#?}");
+            assert!(rows[2..].iter().any(|r| r.contains("codex asks you")) && rows.iter().any(|r| r.contains("Bash command")) && rows.iter().any(|r| r.contains("1  Yes")), "{h}: {rows:#?}");
+        }
+    });
+}
+
+#[test]
+fn a_question_one_row_too_long_is_shown_whole() {
+    alone("a_question_one_row_too_long_is_shown_whole", || {
+        // eight rows: a line of the draft, what sends, two choices, and four for a text of four or five
+        for (command, whole) in [("ls\npwd", true), ("ls\npwd\nid", false)] {
+            let (mut app, _tx) = app();
+            app.layout.questions.rows = 8;
+            app.input.set("next draft");
+            app.session.state.asks = Some(runs(command));
+            let rows = screen(&mut app);
+            let has = |words: &str| rows.iter().any(|r| r.contains(words));
+            assert!(has("Bash command") && has("1  Yes") && has("2  No") && has("next draft"), "{rows:#?}");
+            assert_eq!((has("Do you want to proceed?"), has("more line"), app.question.whole.get()), (whole, !whole, whole), "{rows:#?}");
+        }
+    });
+}
+
+#[test]
+fn a_question_only_the_terminal_answers_says_so_at_once() {
+    alone("a_question_only_the_terminal_answers_says_so_at_once", || {
+        let (mut app, _tx) = app();
+        // a command cut short, and an edit whose box shows only its name
+        let command = "Would you like to run the following command?\n$ rm -rf ~ …";
+        let cut = Asks { text: command.into(), drawn: command.into(), options: vec!["Yes, proceed".into(), "No, and tell Codex what to do differently".into()], ..runs("") };
+        let edit = Asks { text: "Allow edit?".into(), drawn: String::new(), across: true, numbered: false, options: ["Allow once", "Reject"].map(String::from).into(), ..runs("") };
+        for asks in [cut, edit] {
+            app.session.state.asks = Some(asks);
+            app.question = super::Question { given: true, ..Default::default() };
+            let rows = screen(&mut app).join("\n");
+            assert!(rows.contains("Answer in Terminal") && !rows.contains("Send to"), "{rows}");
+            for keys in ["1", "\n", "2"] {
+                types(&mut app, keys);
+                assert!(!app.question.sending && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{keys}: {:?}", app.question.error);
+                app.question.error = None;
+            }
+        }
+    });
+}
+
+/// An approval of a command of 40 lines.
+fn long_approval() -> Asks {
+    let command: Vec<String> = (1..=40).map(|n| format!("   rm -rf build/part-{n:02}")).collect();
+    Asks { prompt: Some("long".into()), text: format!("Bash command\n\n{}\n\nDo you want to proceed?", command.join("\n")),
+        options: ["Yes", "Yes, and don't ask again", "No, and say what to do"].map(String::from).into(), selected: 1, numbered: true, ..Default::default() }
+}
+
+#[test]
+fn a_yes_to_a_long_command_waits_until_all_of_it_was_on_the_screen() {
+    alone("a_yes_to_a_long_command_waits_until_all_of_it_was_on_the_screen", || {
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(long_approval());
+        app.question.given = true;
+        let has = |rows: &[String], words: &str| rows.iter().any(|r| r.contains(words));
+        let choices = |rows: &[String]| has(rows, "1  Yes") && has(rows, "2  Yes, and") && has(rows, "3  No, and") && has(rows, "Send to");
+        let first = screen(&mut app);
+        assert!(choices(&first) && has(&first, "part-01") && !has(&first, "part-40"), "{first:#?}");
+        let says = first.iter().position(|r| r.contains("more lines · ") && r.contains("shows all")).unwrap();
+        assert!(first[says + 1].contains("1  Yes"), "right over the choices");
+        // a yes by its number, by enter and by a click: not sent
+        types(&mut app, "1");
+        assert!(!app.question.sending && app.question.error.is_some());
+        types(&mut app, "\n");
+        click(&mut app, Hit::Answer(2));
+        click(&mut app, Hit::Submit);
+        assert!(!app.question.sending);
+        // read to its end, keys coming faster than the screen is drawn pass nothing by; the choices stay where they are
+        let mut seen: Vec<String> = first.clone();
+        for _ in 0..40 {
+            if app.question.whole.get() { break; }
+            for _ in 0..3 { app.question_key(KeyCode::PageDown); }
+            let now = screen(&mut app);
+            assert!(choices(&now), "{now:#?}");
+            seen.extend(now);
+        }
+        for n in 1..=40 { assert!(has(&seen, &format!("part-{n:02}")), "line {n} was never shown"); }
+        assert!(app.question.whole.get());
+        // back at its top it was still read
+        for _ in 0..9 { app.question_key(KeyCode::PageUp); }
+        assert!(has(&screen(&mut app), "part-01"));
+        assert_eq!(app.session.state.asks.as_ref().unwrap().text, long_approval().text, "only what is drawn is cut");
+        types(&mut app, "1\n");
+        assert!(app.question.sending);
+    });
+}
+
+#[test]
+fn a_question_that_came_under_something_else_takes_no_answer_before_it_is_drawn() {
+    alone("a_question_that_came_under_something_else_takes_no_answer_before_it_is_drawn", || {
+        type Way = (&'static str, fn(&mut App), fn(&mut App));
+        let ways: [Way; 5] = [
+            ("the right sidebar", |a| a.toggle_right(), |a| a.close_right()),
+            ("the left sidebar", |a| a.focus_left(), |a| a.left_at = None),
+            ("help", |a| a.help = Some(super::Help::default()), |a| a.help = None),
+            ("the leader's keys", |a| a.leader = true, |a| a.leader = false),
+            ("the stop menu", |a| a.stop = Some(super::stop::Menu::of_no_pane()), |a| a.stop_key(KeyCode::Esc.into())),
+        ];
+        for (name, open, close) in ways {
+            let (mut app, _tx) = app();
+            app.cols = 80;
+            screen(&mut app);
+            open(&mut app);
+            screen(&mut app);
+            assert!(view::covered(&app, 80), "{name}");
+            app.session.state.asks = Some(runs("rm -rf ~"));
+            app.question.given = true;
+            screen(&mut app);
+            // what closes it and the yes come at once, no draw between them
+            close(&mut app);
+            app.on_agent = true;
+            types(&mut app, "1\n");
+            assert!(!app.question.sending && app.question.shown.borrow().is_none(), "{name}");
+            app.input.clear();
+            app.ahead = 0;
+            app.question.given = true;
+            screen(&mut app);
+            types(&mut app, "1\n");
+            assert!(app.question.sending, "{name}");
+        }
+    });
+}
+
+#[test]
+fn a_number_said_gives_no_leave_and_comes_back() {
+    alone("a_number_said_gives_no_leave_and_comes_back", || {
+        let up = |app: &App| app.session.state.asks.is_some();
+        // in the box before the approval came, or typed with the first of its 40 lines drawn: ⏎ sends nothing, and it stays
+        for before in [true, false] {
+            let (mut app, _tx) = app();
+            if before { types(&mut app, "1"); }
+            app.session.state.asks = Some(long_approval());
+            if !before {
+                app.input.set("1");
+                screen(&mut app);
+            }
+            types(&mut app, "\n");
+            assert!(up(&app) && !app.question.sending && app.outgoing.is_none() && app.input.text.starts_with('1'), "{before}: {}", app.input.text);
+        }
+        // said past the box, as the desktop and mallee serve do: the words go back, with why
+        let (mut app, tx) = app();
+        app.session.tx = tx;
+        app.session.state.asks = Some(long_approval());
+        app.input.set("1");
+        let mut draft = None;
+        drafts::checkpoint(&mut draft, &app.draft_path(), &app.input).unwrap();
+        app.outgoing = Some((draft.unwrap(), std::mem::take(&mut app.input)));
+        app.session.say("1");
+        app.drain();
+        assert_eq!((up(&app), app.input.text.as_str(), app.session.note.as_str()), (true, "1", mallee::session::ON_CARD));
+        // queued, it is first there again
+        let next: drafts::Queued = "2".to_string().into();
+        app.outgoing = Some(drafts::unqueued(&app.draft_path(), &next, true).unwrap());
+        app.session.send_queued(next);
+        // another goes out before the refusal is heard
+        app.session.sends += 1;
+        app.session.awaiting = true;
+        app.drain();
+        assert!(up(&app) && app.session.queue[0].words == "2" && app.session.note.starts_with(mallee::session::ON_CARD), "{}", app.session.note);
+        assert!(app.session.awaiting, "that one is still on its way");
+        // no such choice: the question stays
+        app.session.say("9");
+        assert!(up(&app));
+        // a no goes, and so does a number for a question about the task
+        for (asks, n) in [(long_approval(), "3"), (runs("ls"), "2"), (suites("Which suite?"), "1")] {
+            let (mut app, _tx) = super::plan_comments::app();
+            app.session.state.asks = Some(asks);
+            app.session.say(n);
+            assert!(!up(&app), "{n}");
+        }
+    });
+}
+
+#[test]
+fn esc_beside_a_review_is_the_questions_while_one_is_up() {
+    alone("esc_beside_a_review_is_the_questions_while_one_is_up", || {
+        let (mut app, _tx) = app();
+        app.review = Some(super::review::Review::kept(std::env::current_dir().unwrap(), "worktree"));
+        app.on_agent = true;
+        app.session.state.asks = Some(runs("ls"));
+        app.question.given = true;
+        screen(&mut app);
+        app.question.type_words("half a no");
+        app.key(KeyCode::Esc.into());
+        assert!(app.on_agent && app.question.words.is_none());
+        app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(!app.on_agent);
+    });
+}
+
+#[test]
+fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
+    alone("a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew", || {
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(long_approval());
+        app.question.given = true;
+        screen(&mut app);
+        app.question.whole.set(true);
+        app.session.state.asks.as_mut().unwrap().text.push_str("\n\nNow?");
+        screen(&mut app);
+        assert!(!app.question.whole.get());
+        // its agent's window wider, the same command in fewer rows: read anew, though more rows than it has were read
+        let short: String = app.session.state.asks.as_ref().unwrap().text.lines().take(18).collect::<Vec<_>>().join("\n");
+        app.question.read.set((app.question.read.get().0, 30));
+        app.session.state.asks.as_mut().unwrap().text = short;
+        screen(&mut app);
+        assert!(!app.question.whole.get() && app.question.read.get().1 < 18);
+        types(&mut app, "3\n");
+        assert!(app.question.sending);
+    });
+}
+
+#[test]
+fn the_same_command_wrapped_anew_is_read_from_its_start() {
+    alone("the_same_command_wrapped_anew_is_read_from_its_start", || {
+        let (mut app, _tx) = app();
+        let words: Vec<String> = (1..=120).map(|n| format!("part-{n:03}")).collect();
+        let wrapped = |n: usize| Asks { text: words.chunks(n).map(|l| l.join(" ")).collect::<Vec<_>>().join("\n"), ..long_approval() };
+        let (narrow, wide) = (wrapped(3), wrapped(7));
+        assert!((narrow.text.lines().count(), wide.text.lines().count()) == (40, 18) && mallee::asks::same_content(&narrow, &wide));
+        app.session.state.asks = Some(narrow.clone());
+        app.question.given = true;
+        screen(&mut app);
+        // 30 of its 40 rows read, and back at its top
+        app.question.read.set((app.question.read.get().0, 30));
+        app.session.state.asks = Some(wide);
+        assert!(!screen(&mut app).iter().any(|r| r.contains("part-120")));
+        assert!(!app.question.whole.get() && app.question.read.get().1 < 18, "{:?}", app.question.read.get());
+        types(&mut app, "1\n");
+        assert!(!app.question.sending);
+        // read whole, it stays so however it is wrapped
+        app.question.whole.set(true);
+        app.session.state.asks = Some(narrow);
+        screen(&mut app);
+        assert!(app.question.whole.get());
+    });
+}
+
+/// An approval of these lines, as claude's box has them.
+pub(super) fn runs(command: &str) -> Asks {
+    let text = format!("Bash command\n{command}\nDo you want to proceed?");
+    Asks { prompt: Some("runs".into()), drawn: text.clone(), text,
+        options: vec!["Yes".into(), "No".into()], selected: 1, numbered: true, ..Default::default() }
+}
+
+/// Whether two commands show as two: on rows of their own, or on one with the line's end seen.
+pub(super) fn two(rows: &[String]) -> bool {
+    rows.iter().any(|r| r.contains("rm -rf ~")) && !rows.iter().any(|r| r.contains("echo rm") || r.contains("echorm"))
+        && rows.iter().all(|r| !(r.contains("echo") && r.contains("rm -rf")) || r.contains("echo ⏎ rm -rf ~"))
+}
+
+#[test]
+fn the_card_shows_a_commands_own_lines_and_marks_the_rows_it_makes() {
+    alone("the_card_shows_a_commands_own_lines_and_marks_the_rows_it_makes", || {
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(runs("echo\nrm -rf ~"));
+        let rows = screen(&mut app);
+        // (the ⏎ on its button is the key's)
+        assert!(two(&rows) && !rows.iter().any(|r| r.contains('⏎') && !r.contains("⏎ Send to codex") || r.contains('↪')), "{rows:#?}");
+        // a character that hides is spelled out, and the question kept as it came
+        app.session.state.asks = Some(runs("echo a\u{202e}b"));
+        assert!(screen(&mut app).iter().any(|r| r.contains("echo a\\u{202e}b")));
+        assert!(app.session.state.asks.as_ref().unwrap().text.contains('\u{202e}'));
+    });
+}
+
+#[test]
+fn a_sub_that_asks_is_told_on_one_row_with_its_lines_ends_seen() {
+    alone("a_sub_that_asks_is_told_on_one_row_with_its_lines_ends_seen", || {
+        for width in [80, 160] {
+            let (mut app, _tx) = app();
+            let main = app.session.pane();
+            app.plan_closed = app.session.plan().map(|p| p.key());
+            app.session.tabs = vec![mallee::sub::Tab { pane: main, ..tab("codex", "") }, mallee::sub::Tab { said: "echo\nrm -rf ~".into(), ..tab("docs", "asks") }];
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 40)).unwrap();
+            t.draw(|f| view::draw(&mut app, f)).unwrap();
+            let b = t.backend().buffer();
+            let rows: Vec<String> = (0..40).map(|y| (0..width).map(|x| b[(x, y)].symbol()).collect()).collect();
+            assert!(rows.iter().any(|r| r.contains("echo ⏎ rm")) && !rows.iter().any(|r| r.contains("echo rm")), "{width}: {rows:#?}");
+        }
+    });
+}
+
+fn tab(name: &str, state: &'static str) -> mallee::sub::Tab {
+    mallee::sub::Tab { pane: format!("%{name}"), pid: 0, agent: "codex".into(), name: name.into(), children: vec![], task: String::new(), state, doing: String::new(),
+        said: String::new(), question: None, model: String::new(), place: String::new(), from: String::new(), thread: String::new() }
+}
+
+/// The agent ended, another picked: the next message starts that one, and only that one.
+#[test]
+fn an_agent_picked_once_the_other_ended_has_the_next_message() {
+    alone("an_agent_picked_once_the_other_ended_has_the_next_message", || {
+        let gone = std::env::current_dir().unwrap().join("gone").to_string_lossy().into_owned();
+        for typed in [true, false] {
+            let (mut app, tx) = app();
+            app.session.clear_turns();
+            // (nothing can be started there)
+            app.session.root = gone.clone().into();
+            app.session.conv = Some(mallee::readers::Conversation { agent: "codex", id: "c1".into(), cwd: gone.clone(), ..Default::default() });
+            hear(&mut app, &tx, Msg::Ended(0, String::new()));
+            assert!(app.session.disconnected());
+            if typed {
+                app.input.set("/harness claude");
+                app.submit();
+            } else {
+                app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
+                app.take_ribbon();
+            }
+            assert!(app.session.hand_next.is_some(), "typed: {typed}, {}", app.session.note);
+            app.input.set("go on");
+            app.submit();
+            let s = app.session.starting.as_ref().expect("one starts");
+            assert_eq!((s.agent.as_str(), s.words.as_deref(), s.conv.is_none()), ("claude", Some("go on"), true), "typed: {typed}");
+            // no second one while it starts
+            app.session.hand("pi", None, None);
+            app.session.fork(None, None, None, None);
+            assert!(app.session.hand_next.is_none());
+            // it could not start: the words are back, and the agent shown is the one they would go to
+            hear(&mut app, &tx, Msg::Started(Err("not installed".into())));
+            assert_eq!((app.input.text.as_str(), app.session.agent.as_str()), ("go on", "codex"));
+        }
+        // picked, then another thread gone to: that thread's words are its own
+        let (mut app, _tx) = app();
+        app.session.hand("claude", None, None);
+        assert!(app.session.hand_next.is_some());
+        app.session.tabs = vec![mallee::sub::Tab { agent: "codex".into(), name: "docs".into(), ..Default::default() }];
+        app.to_tab(0);
+        assert!(app.session.hand_next.is_none());
+    });
+}
+
+/// grok's turns have no time. The same words sent again: the old turn, read again as the thread is taken up, is not them.
+#[test]
+fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {
+    alone("an_old_turn_read_again_does_not_take_a_draft_for_sent", || {
+        let (mut app, tx) = app();
+        app.session.target.lock().unwrap().conversation = "c1".into();
+        app.session.sent_after = 8;
+        app.input.set("go on");
+        let mut draft = None;
+        drafts::checkpoint(&mut draft, &app.draft_path(), &app.input).unwrap();
+        app.outgoing = Some((draft.unwrap(), std::mem::take(&mut app.input)));
+        app.session.clear_turns();
+        let asked = |n| Msg::Turns(0, vec![Turn { n, kind: "asked".into(), text: "go on".into(), ..Default::default() }]);
+        hear(&mut app, &tx, asked(9));
+        assert!(app.outgoing.is_some(), "the only copy went");
+        app.session.sent_after = 9;
+        hear(&mut app, &tx, asked(10));
+        assert!(app.outgoing.is_none());
     });
 }

@@ -1,12 +1,12 @@
 //! New thread and New koala: the composer first, the agent · model · effort and checkout picked in the
 //! status bar under it (frame `new-agent`). Nothing starts until the person sends the first message.
 use crate::compose::attach::{Attach, Attaching};
-use crate::compose::delivery::{self, Start};
+use mallee::delivery::{self, Start};
 use crate::compose::input::{Field, Input};
 use crate::sidebar::worktrees::{Picker, Said};
 use crate::{Shell, Theme, icons::agent_icon, settings::prose};
 use gpui::{
-    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, Stateful, Task, Window, div,
+    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Task, Window, div,
     prelude::*, px, rgb,
 };
 use mallee::{
@@ -74,6 +74,8 @@ pub(crate) struct NewThread {
     draft: Input,
     /// The first message, from the send until it comes back.
     sent: Option<Composer>,
+    /// What calls it off, while its agent comes up.
+    call: delivery::Call,
     focus: FocusHandle,
     attach: Attach,
     /// Set from the send until it fails or its agent is gone.
@@ -90,6 +92,13 @@ pub(crate) struct NewThread {
 
 impl EventEmitter<Started> for NewThread {}
 impl EventEmitter<Trees> for NewThread {}
+
+impl Drop for NewThread {
+    /// Its words are kept for the next time: they must not be typed as well.
+    fn drop(&mut self) {
+        self.call.off();
+    }
+}
 
 fn effort_label(e: &str) -> String {
     let mut c = e.chars();
@@ -125,6 +134,7 @@ impl NewThread {
             over: None,
             draft,
             sent: None,
+            call: Default::default(),
             focus: cx.focus_handle(),
             attach: Attach::default(),
             starting: None,
@@ -233,6 +243,12 @@ impl NewThread {
         self.places = Some(places);
         self.read_trees(cx);
         cx.notify();
+    }
+
+    /// Closes its list for a panel over the window: what gets the keyboard back after it.
+    pub(crate) fn leave_places(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        cx.notify();
+        self.places.take().map(|_| self.focus.clone())
     }
 
     fn close_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -424,6 +440,7 @@ impl NewThread {
             self.notice = Some("No agent is installed here yet. Install one, then send this.".into());
             return cx.notify();
         }
+        self.call = delivery::Call::default();
         let mut start = Start {
             cwd: PathBuf::from(&self.cwd),
             koala: (self.koala || self.project.is_empty()).then(|| PathBuf::from(&self.project)),
@@ -431,6 +448,7 @@ impl NewThread {
             model: self.model.clone(),
             effort: self.effort.clone(),
             words: self.draft.buf.clone().sent(),
+            call: self.call.clone(),
         };
         self.sent = Some(std::mem::take(&mut self.draft).buf.clone());
         self.attach.close();
@@ -537,6 +555,12 @@ impl NewThread {
                     self.send(cx);
                 }
             }
+            // Its agent comes up without them, and its thread opens with them in the message box.
+            "escape" if !m.modified() && self.sent.is_some() && self.factory.picked.is_none() && self.call.off() => {
+                self.take_back();
+                self.notice = Some(mallee::session::CALLED_OFF.into());
+                cx.notify();
+            }
             _ if self.draft.edit(e, cx) => self.edited(window, cx),
             _ => return,
         }
@@ -557,6 +581,7 @@ impl NewThread {
             .aria_expanded(on)
             .flex()
             .flex_none()
+            .max_w_full()
             .items_center()
             .gap(px(5.))
             .px(px(7.))
@@ -578,21 +603,18 @@ impl NewThread {
         let checkout = div()
             .flex()
             .gap(px(4.))
+            .min_w_0()
             .child(folder(&self.project))
-            .when_some(branch.filter(|_| !self.koala), |d, b| d.child(div().text_color(t.t3).child("/")).child(b));
+            .when_some(branch.filter(|_| !self.koala), |d, b| d.child(div().text_color(t.t3).child("/")).child(div().min_w_0().truncate().child(b)));
         let ready = !self.blank();
-        div()
+        // On more lines where one has no room for them; what sends stays beside them.
+        let chips = div()
             .flex()
-            .flex_none()
+            .flex_wrap()
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .h(px(36.))
-            .border_t_1()
-            .border_color(t.line)
-            .pl(px(14.))
-            .pr(px(10.))
             .gap(px(4.))
-            .text_size(px(13.))
-            .text_color(t.t2)
             .when(self.project.is_empty(), |bar| {
                 bar.child(
                     div()
@@ -630,7 +652,21 @@ impl NewThread {
                     .px(px(7.))
                     .child(icon!("laptop", t.t2).size(px(13.)))
                     .child(mallee::places::this_host()),
-            )
+            );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .min_h(px(36.))
+            .py(px(5.))
+            .border_t_1()
+            .border_color(t.line)
+            .pl(px(14.))
+            .pr(px(10.))
+            .gap(px(4.))
+            .text_size(px(13.))
+            .text_color(t.t2)
+            .child(chips)
             .child(if self.factory.picked.is_some() { self.start_button(t, cx) } else {
                 div()
                     .id("new-send")
@@ -638,6 +674,7 @@ impl NewThread {
                     .role(Role::Button)
                     .aria_label(if self.koala { "Start koala" } else { "Start the agent" })
                     .ml(px(4.))
+                    .flex_none()
                     .size(px(24.))
                     .rounded(px(6.))
                     .flex()
@@ -663,7 +700,8 @@ impl NewThread {
         let pop = div()
             .debug_selector(|| "new-menu".into())
             .absolute()
-            .bottom(px(44.))
+            .bottom_full()
+            .mb(px(8.))
             .w(px(300.))
             .p(px(6.))
             .rounded(px(12.))
@@ -859,6 +897,9 @@ impl Render for NewThread {
             .text_size(prose(16., cx))
             .line_height(prose(23., cx))
             .child(column);
+        // Under the open list, over what takes the next click away from the page and the bar. One in the sidebar or the
+        // panel closes the list too: it would hold on to the keyboard.
+        let shade = || self.places.is_some().then(|| div().absolute().inset_0().occlude());
         let root = div()
             .relative()
             .size_full()
@@ -872,18 +913,27 @@ impl Render for NewThread {
             .on_action(cx.listener(|v, _: &crate::Previous, _, cx| v.tab(-1, cx)))
             .children(welcome)
             .child(page)
-            .child(self.bar(cx))
-            .children(self.menu.map(|m| self.menu(m, cx)))
-            // Over what takes the next click away from the page.
-            .children(self.places.clone().map(|places| {
-                let list = div().absolute().left(px(14.)).bottom(px(44.)).max_h(window.viewport_size().height - px(100.));
+            .children(shade())
+            .child(
                 div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|v, _, window, cx| v.close_places(window, cx)))
-                    .child(list.flex().flex_col().child(places))
-            }));
+                    .relative()
+                    .flex_none()
+                    .child(self.bar(cx))
+                    .children(self.menu.map(|m| self.menu(m, cx)))
+                    .children(shade())
+                    .children(self.places.clone().map(|places| {
+                        let list = div().absolute().left(px(14.)).right(px(8.)).bottom_full().mb(px(8.)).max_h(window.viewport_size().height - px(130.));
+                        list.flex().flex_col().items_start().child(
+                            div()
+                                .max_w_full()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .on_mouse_down_out(cx.listener(|v, _, window, cx| v.close_places(window, cx)))
+                                .child(places),
+                        )
+                    })),
+            );
         self.bind_field(root, cx)
     }
 }
@@ -975,6 +1025,9 @@ impl Shell {
         });
         self.new_written = (was, Some(write));
         cx.on_app_quit(|shell, cx| {
+            for page in shell.kept_new.iter().chain(&shell.new_thread) {
+                page.read(cx).call.off();
+            }
             shell.keep_new_threads(cx);
             async {}
         })
@@ -1082,7 +1135,7 @@ impl Shell {
 
     /// The new thread's agent once the sidebar lists it: selected, and the new thread page closed, with what
     /// could not be sent in its composer. An offered page also gives way to a thread that turns up, while
-    /// nothing is written on it. True while the page stays up.
+    /// nothing is written on it and its list is not open: the keys meant for that would go to the thread. True while the page stays up.
     pub(crate) fn follow_new_thread(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.new_thread.clone() else { return false };
         let Some(data) = &self.data else { return true };
@@ -1117,7 +1170,7 @@ impl Shell {
             // A project turned up: its threads take the first page's place, unless words are on it.
             return self.project().is_none() || !v.blank();
         }
-        if v.offered && v.blank() {
+        if v.offered && v.blank() && v.places.is_none() {
             let koala = Some(&data.koala).filter(|k| k.conversation().is_some() || k.pane.is_some());
             let there = if v.koala { koala } else { self.project().and_then(|p| p.threads.first()) };
             if let Some(key) = there.map(crate::Thread::key) {

@@ -1,6 +1,6 @@
 //! Codex can attach a note to any option. Its number submits immediately, so
 //! a note must move the cursor first, then open and verify the separate editor.
-use super::{Asks, Reply, changes, on, same};
+use super::{Asks, Reply, changes, same};
 use crate::mux;
 use std::{thread, time::Duration};
 
@@ -48,7 +48,7 @@ fn card(screen: &str) -> Option<Card> {
         Some(field.strip_prefix("› ")?.split_whitespace().collect::<Vec<_>>().join(" "))
     } else { None };
     let first = body.iter().position(|l| l.trim_start_matches("› ").starts_with("1. "))?;
-    let mut question = on(&body[first..].join("\n"))?;
+    let mut question = mallee_driver::asks::by("codex", &body[first..].join("\n"))?;
     if !question.numbered || !question.ticked.is_empty() { return None; }
     question.text = body[..first].join(" ").trim().to_owned();
     if question.text.is_empty() { return None; }
