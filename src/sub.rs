@@ -349,6 +349,31 @@ pub fn place_sessions_with(subs: &mut [mux::Pane], threads: &[readers::Conversat
     }
 }
 
+/// What opencode's terminal title says of the conversation on its screen: None where it is not one of opencode's titles
+/// (it can be turned off), Some(None) at its start page, after /new, or where not exactly one of `threads` has that
+/// name, its end cut or not. A wrong conversation is worse than none.
+pub(crate) fn opencode_shows<'a>(title: &str, threads: impl Iterator<Item = &'a readers::Conversation>) -> Option<Option<&'a readers::Conversation>> {
+    if title == "OpenCode" { return Some(None); }
+    let name = title.strip_prefix("OC | ")?;
+    let cut = name.strip_suffix('…').or_else(|| name.strip_suffix("..."));
+    let mut fit = threads.filter(|c| c.agent == "opencode" && (c.asked == name || cut.is_some_and(|start| c.asked.starts_with(start))));
+    Some(fit.next().filter(|_| fit.next().is_none()))
+}
+
+/// The conversation of each opencode here without mallee's plugin, by its title. What was on its label can be one it
+/// has left since, but for the moment one starts in, before it shows the conversation it was given.
+pub fn place_opencode(panes: &mut [mux::Pane], threads: &[readers::Conversation]) {
+    let said: Vec<String> = panes.iter().map(|p| p.agent_session.clone()).filter(|s| !s.is_empty()).collect();
+    for p in panes.iter_mut().filter(|p| p.agent == "opencode" && p.agent_session.is_empty() && p.machine.is_empty() && p.stream.is_empty()) {
+        let Some(shown) = opencode_shows(&p.title, threads.iter().filter(|c| p.in_directory(&c.cwd))) else { continue };
+        match shown.filter(|c| !said.contains(&c.id)) {
+            Some(c) => p.agent_session.clone_from(&c.id),
+            None if p.title == "OpenCode" && p.since.is_some_and(|at| crate::now().saturating_sub_unsigned(at) < 10) => {}
+            None => p.conv.clear(),
+        }
+    }
+}
+
 /// `mallee sub board …`: the tasks an agent and its subs share (see board.rs).
 fn board(root: &str, rest: &[String]) -> Result<(), String> {
     use crate::board;
@@ -1475,6 +1500,28 @@ mod tests {
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
+    }
+
+    #[test]
+    fn an_opencode_has_the_one_thread_its_title_names() {
+        let pane = |title: &str, conv: &str| mux::Pane { agent: "opencode".into(), title: title.into(), conv: conv.into(), cwd: "/app".into(), since: Some(1), ..Default::default() };
+        let thread = |id: &str, name: &str, cwd: &str| readers::Conversation { agent: "opencode", id: id.into(), asked: name.into(), cwd: cwd.into(), ..Default::default() };
+        let threads = [thread("cart", "Tidy the cart", "/app"), thread("twin-1", "Stock", "/app"), thread("twin-2", "Stock", "/app"), thread("long", "A long title that goes on well past forty", "/app"), thread("web", "Pages", "/web")];
+        let has = |p: mux::Pane| {
+            let mut panes = [p];
+            place_opencode(&mut panes, &threads);
+            panes[0].conversation().to_owned()
+        };
+        assert_eq!(has(pane("OC | Tidy the cart", "")), "cart");
+        assert_eq!(has(pane("OC | A long title that goes on well past f…", "cart")), "long", "gone to another");
+        assert_eq!(has(pane("OC | Stock", "twin-1")), "", "two have the name");
+        assert_eq!(has(pane("OC | Pages", "")), "", "another folder's");
+        assert_eq!(has(pane("OpenCode", "cart")), "", "left with /new");
+        assert_eq!(has(mux::Pane { since: Some(crate::now().unsigned_abs()), ..pane("OpenCode", "cart") }), "cart", "not up yet");
+        assert_eq!(has(pane("koala: ~/app", "cart")), "cart", "titles turned off");
+        let mut two = [mux::Pane { agent_session: "cart".into(), ..pane("OpenCode", "") }, pane("OC | Tidy the cart", "")];
+        place_opencode(&mut two, &threads);
+        assert_eq!(two[1].conversation(), "", "another says it has it");
     }
 
     #[test]

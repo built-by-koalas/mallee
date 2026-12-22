@@ -162,6 +162,46 @@ impl<'a> Life<'a> {
     }
 }
 
+/// opencode 2 without mallee's plugin says its session only by its title: two rows before, one of them with no
+/// conversation to read or write in. After /new its page is not the old conversation's.
+#[test]
+fn an_opencode_without_a_plugin_has_the_thread_its_title_names_until_new() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = fixture() else { return };
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let data = env::var_os("XDG_DATA_HOME").map_or(home.join(".local/share"), PathBuf::from).join("opencode");
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo.clone(), &mut app);
+    let at = repo.to_string_lossy().into_owned();
+    let shows = |title: &str| format!("printf '\\033]2;{title}\\007'");
+    let run = format!("{}; read -r _; {}; sleep 100", shows("OC | Pick the plums"), shows("OpenCode"));
+    let pane = mux::open(&at, &at, "opencode", &["sh".into(), "-c".into(), run]).unwrap();
+    mux::tag(&pane, "since", &(mallee::now() - 60).to_string());
+    let ms = i64::try_from(mallee::now()).unwrap() * 1000;
+    let info = serde_json::json!({ "id": "ses_1", "title": "Pick the plums", "location": { "directory": at }, "time": { "created": ms, "updated": ms, "busy": ms, "idle": ms } });
+    let list = serde_json::json!({ "data": [info], "cursor": {} });
+    let whole = serde_json::json!({ "info": info, "messages": [{ "type": "user", "text": "Pick the plums", "time": { "created": ms } }] });
+    let program = home.join("bin/opencode");
+    fs::write(&program, format!("#!/bin/sh\ncase $1 in api) echo '{list}';; session) echo '{whole}';; esac\n")).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("opencode.db"), "").unwrap();
+    let rows = |l: &mut Life, title: &str| {
+        for _ in 0..100 {
+            if mux::state_and_title(&pane).is_some_and(|(_, t)| t == title) { break; }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        l.read();
+        l.view.read_with(l.cx, |s, _| {
+            let threads = &s.data.as_ref().unwrap().projects[0].threads;
+            threads.iter().map(|t| (t.head.conv.id.clone(), t.head.pane == pane)).collect::<std::collections::BTreeSet<_>>()
+        })
+    };
+    assert_eq!(rows(&mut l, "OC | Pick the plums"), [("ses_1".to_owned(), true)].into());
+    mux::keys(&pane, &["Enter"]).unwrap();
+    assert_eq!(rows(&mut l, "OpenCode"), [("ses_1".to_owned(), false), (String::new(), true)].into());
+}
+
 // 1. The page kept the dead pane while something was unsent, and refused every message for good.
 #[test]
 fn words_go_to_the_living_agent_of_a_thread_whose_first_one_died() {
