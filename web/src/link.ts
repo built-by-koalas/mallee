@@ -131,6 +131,8 @@ export function connect(keys: string[], good: (key: string) => void): Connect {
           return await post();
         } catch {
           if (once === undefined) return { error: "The connection was lost.", code: "stream" };
+          // Asked again later, it would stop whatever runs by then.
+          if (method === "interrupt") return { error: "The connection was lost on the way.", code: "maybe" };
         }
         // Whether it arrived isn't known. Under the same key it is done once: asked again, mallee gives the answer there was.
         for (let i = 0; i < AGAIN && (stream === undefined || i === 0); i++) await new Promise((done) => setTimeout(done, 500));

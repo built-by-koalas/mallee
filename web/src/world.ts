@@ -16,7 +16,7 @@ export interface Open {
   /** Asked for. Until the server says it is open, what comes is still of the thread before it: also after a refusal. */
   asked: boolean;
   /** Why it can't be shown, or no longer is followed. */
-  refused?: { error: string; code?: Code };
+  refused?: { error: string; code?: Code; /** Taken from the other windows already: it is a phone, or an app, that has it. */ taken?: true };
   state?: OpenState;
   /** Missing until its conversation has come once. */
   entries?: Entry[];

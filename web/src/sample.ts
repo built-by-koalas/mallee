@@ -1,9 +1,9 @@
 // A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
 import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
-import type { Calls, Method, OpenState, Question, Row, Told, Turn } from "./wire.ts";
+import type { Calls, Method, OpenState, Places, Question, Row, Told, Turn, Waiting } from "./wire.ts";
 
-export const KINDS = ["shop", "empty", "many", "long", "slow", "lost", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "empty", "many", "long", "slow", "lost", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -78,6 +78,17 @@ const words = (id: string): Turn[] => [
   turn(3, "said", "There is no folder of that name here. Nothing was changed."),
 ];
 
+const agent = (name: string, installed: boolean, models: string[], efforts: string[]): Places["machines"][number]["agents"][number] => ({
+  name, installed, model: models[0] ?? "", models: models.map((id) => ({ id, label: id })), efforts, ...(!installed && { missing: `${name} is not on macbook.` }),
+});
+const PLACES: Places = {
+  machines: [{
+    name: "macbook", state: "ok",
+    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }] }],
+    agents: [agent("claude", true, ["opus", "sonnet"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
+  }],
+};
+
 function long(): Turn[] {
   return Array.from({ length: 5000 }, (_, i) => {
     const k = i % 5;
@@ -103,6 +114,9 @@ class Host {
   private asked = new Map<string, Question>();
   private timers: ReturnType<typeof setTimeout>[] = [];
   private up = false;
+  private kept = new Map<string, { draft: string; queue: Waiting[] }>();
+  private said = new Map<string, Turn[]>();
+  private stopped = false;
   private readonly kind: Kind;
   private readonly hears: Hears;
 
@@ -176,9 +190,10 @@ class Host {
     const asked = this.asked.get(r.thread);
     const state: OpenState = {
       event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
-      agent: r.agent, model: r.model, effort: r.effort, mode: "", busy: r.state === "working", stopping: false, interrupted: false, starting: false,
+      agent: r.agent, model: r.model, effort: r.effort, mode: r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
       sign_in: false, background: 0, writing: "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
+      ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),
       ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }] }),
       ...(this.kind === "cards" && { target: { pane: "%1", pid: 7, agent: "claude", conv: r.thread, machine: "macbook" } }),
       ...(asked && { asks: asked }),
@@ -192,7 +207,90 @@ class Host {
     this.hears.line(state);
   }
 
-  async ask<M extends Method>(method: M, params: Calls[M]["params"]): Promise<Told<M>> {
+  /** An agent that reads what is said, works for a while and says that it did. */
+  private take(thread: string, text: string): { through: number } {
+    const turns = this.turns(thread);
+    const through = turns.at(-1)?.n ?? 0;
+    if (this.kind === "deaf") {
+      this.after(700, () => this.hears.line({ event: "send_failed", thread, error: "The agent did not start.", disconnected: false }));
+      return { through };
+    }
+    const add = (t: Turn): void => {
+      this.said.set(thread, [...(this.said.get(thread) ?? []), t]);
+      if (this.open === thread) this.hears.line({ event: "turn", turn: t });
+    };
+    const be = (more: Partial<Row>): void => {
+      this.rows = this.rows.map((r) => (r.thread === thread ? { ...r, active: now(), ...more } : r));
+      this.home();
+      if (this.open === thread) this.state();
+    };
+    this.stopped = false;
+    const n = through + 1 + (Date.now() % 1000);
+    this.after(600, () => {
+      add(turn(n, "asked", text));
+      be({ state: "working", since: now(), live: true, doing: "Reading" });
+    });
+    this.after(3000, () => {
+      if (this.stopped) return;
+      add(turn(n + 1, "said", `Done: ${text}`));
+      be({ state: "idle", doing: "" });
+    });
+    return { through };
+  }
+
+  private turns(thread: string): Turn[] {
+    const first = this.kind === "long" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
+    return [...first, ...(this.said.get(thread) ?? [])];
+  }
+
+  /** What `mallee web` itself does, and what it passes on. */
+  private does(ask: { [M in Method]: { method: M; params: Calls[M]["params"] } }[Method], key: string): unknown {
+    const id = "thread" in ask.params ? ask.params.thread : "";
+    const kept = this.kept.get(id) ?? { draft: "", queue: [] };
+    switch (ask.method) {
+      case "places":
+        return PLACES;
+      case "kept":
+        return kept;
+      case "draft":
+        this.kept.set(id, { ...kept, draft: ask.params.text });
+        return true;
+      case "queue":
+        this.kept.set(id, { ...kept, queue: [...kept.queue, { id: key, text: ask.params.text }] });
+        return { id: key };
+      case "unqueue": {
+        const { id: one } = ask.params;
+        this.kept.set(id, { ...kept, queue: kept.queue.filter((w) => w.id !== one) });
+        return true;
+      }
+      case "say": {
+        if (this.kind === "unsure") return undefined;
+        if ("text" in ask.params) return this.take(id, ask.params.text);
+        const [first, ...queue] = kept.queue;
+        this.kept.set(id, { ...kept, queue });
+        return this.take(id, first?.text ?? "");
+      }
+      case "interrupt":
+        this.stopped = true;
+        this.rows = this.rows.map((r) => (r.thread === id ? { ...r, state: "idle", doing: "" } : r));
+        this.after(500, () => {
+          this.home();
+          this.state();
+        });
+        return true;
+      case "start": {
+        const thread = `new${this.rows.length}`;
+        this.rows = [row(thread, ask.params.text.slice(0, 60), { agent: ask.params.agent, active: now(), live: true }), ...this.rows];
+        this.home();
+        this.take(thread, ask.params.text);
+        return { thread };
+      }
+      default:
+        return true;
+    }
+  }
+
+  async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
     if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
     const thread = "thread" in params ? params.thread : undefined;
     if (method === "read") {
@@ -205,7 +303,9 @@ class Host {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
       this.after(this.kind === "slow" ? 2500 : 60, () => this.tell(thread));
     }
-    return { result: true } as Told<M>;
+    await new Promise((done) => setTimeout(done, method === "start" ? 1200 : 40));
+    const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);
+    return (result === undefined ? { error: "The connection was lost on the way.", code: "maybe" } : { result }) as Told<M>;
   }
 
   /** Each answer that came, for a test in the page: `window.answers`. */
@@ -219,7 +319,7 @@ class Host {
       return { result: true };
     }
     if (card?.told) return card.told;
-    if (!card?.deaf) this.after(400, () => this.turns(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
+    if (!card?.deaf) this.after(400, () => this.asks(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
     return { result: true };
   }
 
@@ -232,10 +332,10 @@ class Host {
     this.open = thread;
     this.home();
     this.state();
-    this.after(1500, () => this.turns(thread, undefined));
+    this.after(1500, () => this.asks(thread, undefined));
   }
 
-  private turns(thread: string, asks: Question | undefined): void {
+  private asks(thread: string, asks: Question | undefined): void {
     if (asks) this.asked.set(thread, asks);
     else this.asked.delete(thread);
     if (this.open === thread) this.state();
@@ -250,11 +350,11 @@ class Host {
       this.hears.line({ event: "reset", count: turns.length });
       for (const turn of turns) this.hears.line({ event: "turn", turn });
       this.state();
-      if (card.then?.ms !== undefined) this.after(card.then.ms, () => this.turns(thread, card.then?.asks));
+      if (card.then?.ms !== undefined) this.after(card.then.ms, () => this.asks(thread, card.then?.asks));
       return;
     }
     this.hears.line({ event: "opened", thread });
-    const turns = this.kind === "long" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" ? [] : words(thread);
+    const turns = this.turns(thread);
     if (turns.length > 0) this.hears.line({ event: "reset", count: turns.length });
     for (const t of turns) this.hears.line({ event: "turn", turn: t });
     this.state();
