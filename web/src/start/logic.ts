@@ -1,5 +1,6 @@
-// Pure helpers and folder-chooser / new-thread state for the first-start pages.
-import type { Agent, AgentName, Code, Folder, FolderId, ThreadId } from "../wire.ts";
+// Pure helpers and state for the first-start page, folder chooser, and new-thread page.
+import type { Agent, AgentName, Code, Folder, FolderId, Places } from "../wire.ts";
+import type { Start } from "../desk.ts";
 
 export interface AgentMeta {
   by: string;
@@ -46,7 +47,7 @@ export function summarizeStart(agents: readonly Agent[] | undefined): StartSumma
   if (installed.length === 0) {
     return { kind: "noagent", readyAgents: [] };
   }
-  // Unknown sign-in stays usable so we never block someone needlessly.
+  // Unknown sign-in stays usable so we never block someone needlessly (e.g. claude on Mac).
   const ready = installed.filter((a) => a.signed_in !== false);
   if (ready.length === 0) {
     const signInAgent = installed.find((a) => a.name === "claude") ?? installed[0];
@@ -79,17 +80,6 @@ export function installChoices(agents: readonly Agent[] | undefined): AgentName[
   const fromServer = (agents ?? []).map((a) => a.name);
   if (fromServer.length > 0) return fromServer;
   return [...DEFAULT_AGENT_NAMES];
-}
-
-/** B1: prefer an agent known to be signed in, then unknown (e.g. claude on Mac), then any installed. */
-export function pickDefaultAgent(agents: readonly Agent[]): Agent | undefined {
-  const installed = agents.filter((a) => a.installed);
-  return (
-    installed.find((a) => a.signed_in === true) ??
-    installed.find((a) => a.signed_in !== false) ??
-    installed[0] ??
-    agents[0]
-  );
 }
 
 /** Display-only label for an agent's current model. Never sent as an override when starting. */
@@ -143,24 +133,18 @@ export function addErrorText(error: string, code?: Code): string {
 }
 
 export interface FolderState {
-  /** Whether at least one folder listing has succeeded for this dialog session. */
   loaded: boolean;
-  /** Which folder id is shown (`undefined` = home). */
   currentId?: FolderId;
-  /** Which folder id we are trying to load right now, if retrying. */
   requestedId?: FolderId;
   path: string;
   parentId?: FolderId;
   folders: Folder[];
   selected?: Folder;
   loading: boolean;
-  /** Error from `ask("folders", …)`. Disables `Use` because the listing isn't trusted. */
   listError?: string;
-  /** Error from `ask("add", …)`. Keeps `Try again` enabled unless the folder itself is closed. */
   addError?: string;
   addUncertain: boolean;
   adding: boolean;
-  /** Increments on each successful load so focus can move cleanly. */
   loads: number;
 }
 
@@ -266,123 +250,99 @@ export function folderUseLabel(state: FolderState): string {
   return name ? `Use “${name}”` : "Use this folder";
 }
 
-/* New thread helpers (A1-A4, B1, B2) */
+/* New thread helpers (aligned with desk.ts + READ-3 A4, A6, B1, B2, B7, C2) */
 
-export type WorkPlace = "own" | "in";
-
-export interface StartRequest {
-  machine: string;
-  project?: string;
-  where: WorkPlace;
-  agent: AgentName;
-  /** "" lets the agent's own settings decide (A4). */
+export interface NewChoice {
+  project: string;
+  agent: string;
   model: string;
-  /** "" lets the agent's own settings decide (A4). */
   effort: string;
-  text: string;
-  /** Fresh idempotency key per new request; reused verbatim on retry/check (A1, A2). */
-  key: string;
+  /** True: own copy (worktree omitted). False: in the folder itself (worktree: ""). */
+  own: boolean;
 }
 
-export type StartResult =
-  | { ok: true; thread: ThreadId }
-  | { ok: false; error: string; code?: Code };
+export type Machine = Places["machines"][number];
+export type PlaceProject = Machine["projects"][number];
 
-export interface PendingStart {
-  req: StartRequest;
-  inFlight: boolean;
-  error?: string;
-  uncertain: boolean;
-  code?: Code;
-}
-
-/** A1: stable map key per destination so leaving `/new` and coming back preserves the pending start. */
-export function startPlaceKey(machine: string, projectId: string | undefined, project: string): string {
-  return JSON.stringify([machine, projectId ?? project]);
-}
-
-/** A4: build a new StartRequest leaving model and effort empty so the agent's own settings decide. */
-export function buildStartRequest(args: {
+export interface ResolvedPlace {
   machine: string;
-  projectId?: string;
-  where: WorkPlace;
-  agent: AgentName;
-  text: string;
-  key: string;
-}): StartRequest {
+  projects: PlaceProject[];
+  agents: Agent[];
+  missingAgents: Agent[];
+  project?: PlaceProject;
+  agent?: Agent;
+  /** "" means the agent's own default model (A4). */
+  model: string;
+  /** "" means the agent's own default effort (A4). */
+  effort: string;
+  /** Missing: own copy. "": in the folder itself. */
+  worktree?: "";
+}
+
+/** B7: preserve the exact Start choices after `maybe`. */
+export function choiceFromStart(s: Start): NewChoice {
   return {
-    machine: args.machine,
-    ...(args.projectId !== undefined && { project: args.projectId }),
-    where: args.where,
-    agent: args.agent,
-    model: "",
-    effort: "",
-    text: args.text,
-    key: args.key,
+    project: s.project ?? "",
+    agent: s.agent,
+    model: s.model,
+    effort: s.effort,
+    own: s.worktree === undefined,
   };
 }
 
-/** A1 & A2: choose which request to send — always reuse the stored request verbatim for the same text/choice. */
-export function requestForSubmit(
-  pending: PendingStart | undefined,
-  draft: string,
-  agent: AgentName,
-  where: WorkPlace,
-  machine: string,
-  projectId: string | undefined,
-  newKey: () => string,
-): StartRequest {
-  const trimmed = draft.trim();
-  if (pending !== undefined && pending.req.text === trimmed && pending.req.agent === agent && pending.req.where === where) {
-    return pending.req;
-  }
-  return buildStartRequest({
-    machine,
-    ...(projectId !== undefined && { project: projectId }),
-    where,
-    agent,
-    text: trimmed,
-    key: newKey(),
-  });
-}
+/** Resolves machine, project, agent, model, effort and worktree from `places`.
+ *  - A6: when `requestedProject` is named and isn't in `places`, leaves `project` undefined (never picks another folder).
+ *  - B1: prefers signed-in agents, then unknown sign-in (e.g. claude on Mac), then the project's last-used agent, then first installed.
+ *  - A4: leaves `model` and `effort` as "" unless explicitly chosen so the agent's own settings decide. */
+export function resolvePlace(
+  told: Places,
+  host: string | undefined,
+  requestedProject: string | undefined,
+  rows: readonly { project: string; parent?: string; koala: boolean; agent: string; active: number }[],
+  picked: Partial<NewChoice>,
+): ResolvedPlace {
+  const here = told.machines.find((m) => m.name === host) ?? told.machines[0];
+  const projects = here?.projects ?? [];
+  const allAgents = here?.agents ?? [];
+  const agents = allAgents.filter((a) => a.installed);
+  const missingAgents = allAgents.filter((a) => !a.installed);
 
-/** A3: only clear the draft when it still holds the exact words that were started. */
-export function shouldClearDraft(currentDraft: string, sentText: string): boolean {
-  return currentDraft.trim() === sentText;
-}
+  const project =
+    projects.find((p) => p.id === picked.project) ??
+    (requestedProject !== undefined ? projects.find((p) => p.name === requestedProject) : projects[0]);
 
-/** B2: never combine "did not start" with "may have started" in one line. */
-export function isUncertainStart(error: string, code?: Code): boolean {
-  return code === "maybe" || /may have started/i.test(error);
-}
+  const last = rows
+    .filter((r) => r.project === project?.name && r.parent === undefined && !r.koala)
+    .toSorted((a, b) => b.active - a.active)[0];
+  const lastAgent = last !== undefined ? agents.find((a) => a.name === last.agent) : undefined;
+  const usable = agents.filter((a) => a.signed_in !== false);
 
-export function startErrorText(agent: AgentName, error: string, code?: Code): { text: string; uncertain: boolean } {
-  if (isUncertainStart(error, code)) {
-    return {
-      text: `${agent} may or may not have started. Check the list before you try again.`,
-      uncertain: true,
-    };
-  }
-  if (code === "stream") {
-    return {
-      text: "Not connected. Your words are kept.",
-      uncertain: false,
-    };
-  }
+  const agent =
+    agents.find((a) => a.name === picked.agent) ??
+    (lastAgent !== undefined && lastAgent.signed_in !== false ? lastAgent : undefined) ??
+    usable.find((a) => a.signed_in === true) ??
+    usable[0] ??
+    agents[0];
+
   return {
-    text: error ? `${agent} did not start. Your words are kept. (${error})` : `${agent} did not start. Your words are kept.`,
-    uncertain: false,
+    machine: here?.name ?? "",
+    projects,
+    agents,
+    missingAgents,
+    ...(project !== undefined && { project }),
+    ...(agent !== undefined && { agent }),
+    model: agent?.models.some((m) => m.id === picked.model) ? (picked.model ?? "") : "",
+    effort: agent?.efforts.includes(picked.effort ?? "") ? (picked.effort ?? "") : "",
+    ...(picked.own === false && { worktree: "" as const }),
   };
 }
 
-/** Makes a short opaque idempotency key (8..64 letters, digits or "-"). */
-export function makeStartKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `st-${crypto.randomUUID()}`;
+/** B2: plain message for a failed or uncertain start; never mixes "did not start" with "may have started". */
+export function beginErrorText(begin: { at: "failed" | "maybe"; error: string }): string {
+  if (begin.at === "maybe" || /may have started/i.test(begin.error)) {
+    return "Nobody knows yet whether it began. Press Start again: mallee begins the same one only once.";
   }
-  const time = Date.now().toString(36);
-  const rand = Math.random().toString(36).slice(2, 12);
-  return `st-${time}-${rand}`;
+  return begin.error ? `It did not start. Your words are kept. (${begin.error})` : "It did not start. Your words are kept.";
 }
 
 export const STARTER_IDEAS: readonly string[] = [

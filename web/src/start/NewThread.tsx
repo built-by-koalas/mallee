@@ -1,28 +1,41 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { NEW, type Start } from "../desk.ts";
+import type { Link } from "../link.ts";
 import { Icon, Logo } from "../Marks.tsx";
 import { Top } from "../Top.tsx";
-import type { Agent, AgentName, ThreadId } from "../wire.ts";
+import type { Places, Row } from "../wire.ts";
 import {
   agentMeta,
+  beginErrorText,
+  choiceFromStart,
   formatMissingNote,
-  makeStartKey,
   modelLabel,
-  pickDefaultAgent,
-  requestForSubmit,
-  shouldClearDraft,
+  resolvePlace,
   STARTER_IDEAS,
-  startErrorText,
-  startPlaceKey,
-  type PendingStart,
-  type StartRequest,
-  type StartResult,
-  type WorkPlace,
+  type NewChoice,
 } from "./logic.ts";
 import "./start.css";
 
-/** Module-level store so leaving `/new` and coming back keeps the exact key, request and warning (A1, A2). */
-const pendingByPlace = new Map<string, PendingStart>();
+/** Structural subset of `Desk` so NewThread works cleanly with both web-all and b-factory's updated Desk. */
+export type BeginState = { at: "idle" | "starting" } | { at: "failed" | "maybe"; error: string };
+
+export interface NewDesk {
+  readonly begin: BeginState;
+  readonly undecided: Start | undefined;
+  box(thread: string): { readonly text: string };
+  type(thread: string, text: string): void;
+}
+
+export interface NewThreadProps {
+  project: string | undefined;
+  rows: readonly Row[];
+  host: string | undefined;
+  ask: Link["ask"];
+  up: boolean;
+  desk: NewDesk;
+  onStart: (params: Start) => void;
+}
 
 function BranchIcon(): JSX.Element {
   return (
@@ -43,93 +56,44 @@ function UpDownIcon(): JSX.Element {
   );
 }
 
-export interface NewThreadProps {
-  machine: string;
-  project: string;
-  projectId?: string;
-  agents: readonly Agent[];
-  connected: boolean;
-  /** Draft kept by the parent/server so switching pages doesn't lose words. */
-  draft: string;
-  onDraft(text: string): void;
-  onStart(req: StartRequest): Promise<StartResult>;
-  onStarted(thread: ThreadId): void;
-}
+type MenuKind = "project" | "agents" | "where" | undefined;
 
-type MenuKind = "agents" | "where" | undefined;
-
-/** First-words screen (`start-write`, `start-agents`, `start-where`, `start-starting`, `start-failed`). */
-export function NewThread({
-  machine,
-  project,
-  projectId,
-  agents,
-  connected,
-  draft,
-  onDraft,
-  onStart,
-  onStarted,
-}: NewThreadProps): JSX.Element {
-  const place = startPlaceKey(machine, projectId, project);
-  const installed = agents.filter((a) => a.installed);
-  const missing = agents.filter((a) => !a.installed);
-
-  const [pending, setPending] = useState<PendingStart | undefined>(() => pendingByPlace.get(place));
-  const [pickedAgent, setPickedAgent] = useState<AgentName>(() => {
-    const saved = pendingByPlace.get(place);
-    return saved?.req.agent ?? pickDefaultAgent(agents)?.name ?? "claude";
-  });
-  const [where, setWhere] = useState<WorkPlace>(() => pendingByPlace.get(place)?.req.where ?? "own");
+/** First-words screen (`start-write`, `start-agents`, `start-where`, `start-starting`, `start-failed`).
+ *  Uses `desk` for draft, start status, and idempotency key (`desk.undecided` / `onStart` -> `desk.starts`). */
+export function NewThread(props: NewThreadProps): JSX.Element {
+  const { ask, up, desk, host } = props;
+  const [told, setTold] = useState<Places | string | undefined>(undefined);
+  const [chosen, setChosen] = useState<Partial<NewChoice>>(() =>
+    desk.undecided !== undefined ? choiceFromStart(desk.undecided) : {},
+  );
+  const [looks, setLooks] = useState(0);
   const [menu, setMenu] = useState<MenuKind>(undefined);
 
-  const wordsRef = useRef<HTMLTextAreaElement>(null);
   const pickersRef = useRef<HTMLDivElement>(null);
+  const projectBtnRef = useRef<HTMLButtonElement>(null);
   const agentBtnRef = useRef<HTMLButtonElement>(null);
   const whereBtnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const aliveRef = useRef(true);
-  const placeRef = useRef(place);
-  const draftRef = useRef(draft);
-
-  placeRef.current = place;
-  draftRef.current = draft;
+  const wordsRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    aliveRef.current = true;
+    let active = true;
+    if (up) {
+      void ask("places", {}).then((res) => {
+        if (active) setTold("error" in res ? res.error : res.result);
+      });
+    }
     return () => {
-      aliveRef.current = false;
+      active = false;
     };
-  }, []);
-
-  // Sync state when switching between projects without unmounting.
-  useEffect(() => {
-    const saved = pendingByPlace.get(place);
-    setPending(saved);
-    if (saved !== undefined) {
-      setPickedAgent(saved.req.agent);
-      setWhere(saved.req.where);
-    } else {
-      const def = pickDefaultAgent(agents);
-      if (def !== undefined) setPickedAgent(def.name);
-      setWhere("own");
-    }
-  }, [place]);
-
-  // If the chosen agent disappears (and nothing is pending), fall back to the best available one (B1).
-  useEffect(() => {
-    if (pending !== undefined || installed.length === 0) return;
-    if (!installed.some((a) => a.name === pickedAgent)) {
-      const def = pickDefaultAgent(agents);
-      if (def !== undefined) setPickedAgent(def.name);
-    }
-  }, [installed, pickedAgent, pending, agents]);
+  }, [up, looks]);
 
   useEffect(() => {
     if (!menu) return;
-    const target =
+    const focusTarget =
       menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]') ??
       menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]');
-    target?.focus();
+    focusTarget?.focus();
     const onPointerDown = (e: MouseEvent): void => {
       if (pickersRef.current && !pickersRef.current.contains(e.target as Node)) {
         setMenu(undefined);
@@ -138,9 +102,9 @@ export function NewThread({
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === "Escape") {
         e.preventDefault();
-        const was = menu;
+        const ref = menu === "project" ? projectBtnRef : menu === "agents" ? agentBtnRef : whereBtnRef;
         setMenu(undefined);
-        (was === "agents" ? agentBtnRef : whereBtnRef).current?.focus();
+        ref.current?.focus();
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -151,55 +115,29 @@ export function NewThread({
     };
   }, [menu]);
 
-  const activeAgent = installed.find((a) => a.name === pickedAgent) ?? pickDefaultAgent(agents);
-  const agentName = activeAgent?.name ?? pickedAgent;
-  const label = activeAgent ? modelLabel(activeAgent) : "";
-  const trimmed = draft.trim();
-  const starting = pending?.inFlight === true;
-  const showError = pending?.error !== undefined && !starting;
-  const canStart = trimmed !== "" && !starting && connected && activeAgent !== undefined && activeAgent.installed;
-
-  const updatePending = (key: string, next: PendingStart | undefined): void => {
-    if (next === undefined) pendingByPlace.delete(key);
-    else pendingByPlace.set(key, next);
-    if (aliveRef.current && placeRef.current === key) setPending(next);
-  };
-
-  const runRequest = async (req: StartRequest, reqPlace: string): Promise<void> => {
-    setMenu(undefined);
-    updatePending(reqPlace, { req, inFlight: true, uncertain: false });
-
-    const res = await onStart(req);
-    if (res.ok) {
-      updatePending(reqPlace, undefined);
-      // A3: only clear the draft if it still holds the exact words that were started.
-      if (aliveRef.current && placeRef.current === reqPlace) {
-        if (shouldClearDraft(draftRef.current, req.text)) onDraft("");
-        onStarted(res.thread);
-      }
-      return;
-    }
-
-    const formatted = startErrorText(req.agent, res.error, res.code);
-    updatePending(reqPlace, {
-      req,
-      inFlight: false,
-      error: formatted.text,
-      uncertain: formatted.uncertain,
-      ...(res.code !== undefined && { code: res.code }),
-    });
-  };
+  const box = desk.box(NEW);
+  const { begin } = desk;
+  const starting = begin.at === "starting";
+  const at = typeof told === "object" ? resolvePlace(told, host, props.project, props.rows, chosen) : undefined;
+  const ready = up && !starting && box.text.trim() !== "" && at?.project !== undefined && at.agent !== undefined;
 
   const submit = (): void => {
-    if (!canStart) return;
-    const req = requestForSubmit(pending, draft, agentName, where, machine, projectId, makeStartKey);
-    void runRequest(req, place);
-  };
-
-  // A2: retrying/checking sends the exact stored StartRequest verbatim, never rebuilt from changed agent defaults.
-  const retryExact = (): void => {
-    if (pending === undefined || starting || !connected) return;
-    void runRequest(pending.req, place);
+    // Read straight from desk at press time so a quick Enter before the next render still sends.
+    const { text } = desk.box(NEW);
+    if (!up || desk.begin.at === "starting" || text.trim() === "" || !at?.project || !at.agent) return;
+    const params: Start = {
+      machine: at.machine,
+      project: at.project.id,
+      ...(at.worktree !== undefined && { worktree: at.worktree }),
+      agent: at.agent.name,
+      model: at.model,
+      effort: at.effort,
+      text,
+    };
+    // Lock exact choices so a repeat after "maybe" sends the same request and key (B7).
+    setChosen(choiceFromStart(params));
+    setMenu(undefined);
+    props.onStart(params);
   };
 
   const handleMenuKey = (e: KeyboardEvent): void => {
@@ -214,41 +152,64 @@ export function NewThread({
     items[next]?.focus();
   };
 
-  const chooseAgent = (name: AgentName): void => {
-    setPickedAgent(name);
+  const pickProject = (id: string): void => {
+    setChosen({ ...chosen, project: id });
     setMenu(undefined);
-    if (pending !== undefined && !pending.uncertain) updatePending(place, undefined);
+    projectBtnRef.current?.focus();
+  };
+
+  const pickAgent = (name: string): void => {
+    setChosen({
+      ...(chosen.project !== undefined && { project: chosen.project }),
+      ...(chosen.own !== undefined && { own: chosen.own }),
+      agent: name,
+    });
+    setMenu(undefined);
     agentBtnRef.current?.focus();
   };
 
-  const chooseWhere = (next: WorkPlace): void => {
-    setWhere(next);
+  const pickWhere = (own: boolean): void => {
+    setChosen({ ...chosen, own });
     setMenu(undefined);
-    if (pending !== undefined && !pending.uncertain) updatePending(place, undefined);
     whereBtnRef.current?.focus();
   };
 
   const pickIdea = (idea: string): void => {
-    onDraft(idea);
-    if (pending !== undefined && !pending.uncertain) updatePending(place, undefined);
+    desk.type(NEW, idea);
     wordsRef.current?.focus();
   };
 
-  const hint = !connected
+  const name = at?.project?.name ?? props.project;
+  const none =
+    typeof told === "string"
+      ? told
+      : at !== undefined && at.projects.length === 0
+        ? "There is no project on this computer yet."
+        : at !== undefined && at.agents.length === 0
+          ? "There is no agent on this computer yet."
+          : at !== undefined && at.project === undefined
+            ? `${props.project ?? "This project"} is not in mallee’s list of projects.`
+            : undefined;
+
+  const missingNote = at !== undefined ? formatMissingNote(at.missingAgents) : "";
+  const agentLabel = at?.agent !== undefined ? modelLabel(at.agent) : "";
+  const hint = !up
     ? "Not connected. Your words are kept."
-    : trimmed !== "" && !starting
+    : box.text.trim() !== "" && !starting
       ? "Enter sends, Shift+Enter starts a new line"
       : "";
 
-  const missingNote = formatMissingNote(missing);
-
   return (
     <>
-      <Top title="New thread" who={project} back={{ at: "list", project }} />
+      <Top
+        title="New thread"
+        {...(name !== undefined && { who: name })}
+        back={{ at: "list", ...(props.project !== undefined && { project: props.project }) }}
+      />
       <div class="ws-doc" tabIndex={-1}>
         <div class="ws-col">
           <span class={starting ? "ws-koala thinks" : "ws-koala"} aria-hidden="true" />
-          <h2>What should we do in {project}?</h2>
+          <h2>{name ? `What should we do in ${name}?` : "What should we do?"}</h2>
           <p class="ws-lead">
             Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.
           </p>
@@ -260,12 +221,9 @@ export function NewThread({
               rows={2}
               aria-label="What should be done"
               placeholder="For example: show how many are left on each product"
-              value={draft}
+              value={box.text}
               readOnly={starting}
-              onInput={(e) => {
-                onDraft((e.currentTarget as HTMLTextAreaElement).value);
-                if (pending !== undefined && !pending.uncertain) updatePending(place, undefined);
-              }}
+              onInput={(e) => desk.type(NEW, (e.currentTarget as HTMLTextAreaElement).value)}
               onKeyDown={(e) => {
                 if (e.isComposing) return;
                 if (e.key === "Enter" && !e.shiftKey) {
@@ -275,11 +233,11 @@ export function NewThread({
               }}
             />
             <div class="ws-un">
-              <span class={!connected ? "ws-hint must" : "ws-hint"}>{hint}</span>
+              <span class={!up ? "ws-hint must" : "ws-hint"}>{hint}</span>
               <button
                 type="button"
                 class="ws-b pri"
-                aria-disabled={canStart ? undefined : "true"}
+                aria-disabled={ready ? undefined : "true"}
                 onClick={submit}
               >
                 {starting ? "Starting…" : "Start"}
@@ -287,53 +245,108 @@ export function NewThread({
             </div>
           </div>
 
-          {showError && pending !== undefined && (
+          {(begin.at === "failed" || begin.at === "maybe") && (
             <p class="ws-st bad" role="alert">
-              <span>{pending.error}</span>
-              {connected && (
-                <button type="button" onClick={retryExact}>
-                  {pending.uncertain ? "Check again" : "Try again"}
-                </button>
-              )}
-              {pending.uncertain && (
-                <button type="button" onClick={() => updatePending(place, undefined)}>
-                  Dismiss
+              <span>{beginErrorText(begin)}</span>
+              {begin.at === "failed" && ready && (
+                <button type="button" onClick={submit}>
+                  Try again
                 </button>
               )}
             </p>
           )}
 
-          <div class="ws-pickers" ref={pickersRef}>
-            <button
-              ref={agentBtnRef}
-              type="button"
-              class="ws-sel"
-              aria-haspopup="menu"
-              aria-expanded={menu === "agents"}
-              onClick={() => setMenu(menu === "agents" ? undefined : "agents")}
-            >
-              <Logo agent={agentName} />
-              <span>{label ? `${agentName} · ${label}` : agentName}</span>
-              <UpDownIcon />
-            </button>
+          {none !== undefined && (
+            <p class="ws-st bad" role="alert">
+              <span>{none}</span>
+              {typeof told === "object" && (
+                <button type="button" onClick={() => setLooks(looks + 1)}>
+                  Look again
+                </button>
+              )}
+            </p>
+          )}
 
-            <button
-              ref={whereBtnRef}
-              type="button"
-              class="ws-sel"
-              aria-haspopup="menu"
-              aria-expanded={menu === "where"}
-              onClick={() => setMenu(menu === "where" ? undefined : "where")}
-            >
-              {where === "own" ? <BranchIcon /> : <Icon of="folder" />}
-              <span>{where === "own" ? "In its own copy" : "In the folder itself"}</span>
-              <UpDownIcon />
-            </button>
+          <div class="ws-pickers" ref={pickersRef} aria-busy={at === undefined}>
+            {at !== undefined && (at.projects.length > 1 || at.project === undefined) && (
+              <button
+                ref={projectBtnRef}
+                type="button"
+                class="ws-sel"
+                aria-haspopup="menu"
+                aria-expanded={menu === "project"}
+                aria-disabled={starting ? "true" : undefined}
+                onClick={() => {
+                  if (!starting) setMenu(menu === "project" ? undefined : "project");
+                }}
+              >
+                <Icon of="folder" />
+                <span>{at.project?.name ?? "Choose a project"}</span>
+                <UpDownIcon />
+              </button>
+            )}
 
-            {menu === "agents" && (
+            {at?.agent !== undefined && (
+              <button
+                ref={agentBtnRef}
+                type="button"
+                class="ws-sel"
+                aria-haspopup="menu"
+                aria-expanded={menu === "agents"}
+                aria-disabled={starting ? "true" : undefined}
+                onClick={() => {
+                  if (!starting) setMenu(menu === "agents" ? undefined : "agents");
+                }}
+              >
+                <Logo agent={at.agent.name} />
+                <span>{agentLabel ? `${at.agent.name} · ${agentLabel}` : at.agent.name}</span>
+                <UpDownIcon />
+              </button>
+            )}
+
+            {at !== undefined && (
+              <button
+                ref={whereBtnRef}
+                type="button"
+                class="ws-sel"
+                aria-haspopup="menu"
+                aria-expanded={menu === "where"}
+                aria-disabled={starting ? "true" : undefined}
+                onClick={() => {
+                  if (!starting) setMenu(menu === "where" ? undefined : "where");
+                }}
+              >
+                {at.worktree === undefined ? <BranchIcon /> : <Icon of="folder" />}
+                <span>{at.worktree === undefined ? "In its own copy" : "In the folder itself"}</span>
+                <UpDownIcon />
+              </button>
+            )}
+
+            {menu === "project" && at !== undefined && (
+              <div ref={menuRef} class="ws-menu" role="menu" aria-label="Choose a project" onKeyDown={handleMenuKey}>
+                {at.projects.map((p) => {
+                  const selected = p.id === at.project?.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      onClick={() => pickProject(p.id)}
+                    >
+                      <Icon of="folder" />
+                      <span>{p.name}</span>
+                      {selected && <span class="ws-ck" aria-hidden="true">✓</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {menu === "agents" && at !== undefined && (
               <div ref={menuRef} class="ws-menu" role="menu" aria-label="Choose an agent" onKeyDown={handleMenuKey}>
-                {installed.map((agent) => {
-                  const selected = agent.name === agentName;
+                {at.agents.map((agent) => {
+                  const selected = agent.name === at.agent?.name;
                   const meta = agentMeta(agent.name);
                   const sub = modelLabel(agent);
                   return (
@@ -342,7 +355,7 @@ export function NewThread({
                       type="button"
                       role="menuitemradio"
                       aria-checked={selected}
-                      onClick={() => chooseAgent(agent.name)}
+                      onClick={() => pickAgent(agent.name)}
                     >
                       <Logo agent={agent.name} />
                       <span>
@@ -362,39 +375,39 @@ export function NewThread({
               </div>
             )}
 
-            {menu === "where" && (
+            {menu === "where" && at !== undefined && (
               <div ref={menuRef} class="ws-menu" role="menu" aria-label="Where it works" onKeyDown={handleMenuKey}>
                 <button
                   type="button"
                   role="menuitemradio"
-                  aria-checked={where === "own"}
-                  onClick={() => chooseWhere("own")}
+                  aria-checked={at.worktree === undefined}
+                  onClick={() => pickWhere(true)}
                 >
                   <BranchIcon />
                   <span>
                     In its own copy
                     <small>Your files stay as they are until you take the changes over. Several threads can work at once.</small>
                   </span>
-                  {where === "own" && <span class="ws-ck" aria-hidden="true">✓</span>}
+                  {at.worktree === undefined && <span class="ws-ck" aria-hidden="true">✓</span>}
                 </button>
                 <button
                   type="button"
                   role="menuitemradio"
-                  aria-checked={where === "in"}
-                  onClick={() => chooseWhere("in")}
+                  aria-checked={at.worktree !== undefined}
+                  onClick={() => pickWhere(false)}
                 >
                   <Icon of="folder" />
                   <span>
                     In the folder itself
-                    <small>Changes show up in {project} right away.</small>
+                    <small>{name ? `Changes show up in ${name} right away.` : "Changes show up in this folder right away."}</small>
                   </span>
-                  {where === "in" && <span class="ws-ck" aria-hidden="true">✓</span>}
+                  {at.worktree !== undefined && <span class="ws-ck" aria-hidden="true">✓</span>}
                 </button>
               </div>
             )}
           </div>
 
-          {trimmed === "" && !starting && (
+          {box.text === "" && !starting && (
             <div class="ws-starts">
               <p>Not sure how to begin?</p>
               {STARTER_IDEAS.map((idea) => (

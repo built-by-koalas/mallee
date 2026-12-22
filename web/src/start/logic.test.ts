@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Agent, Folder } from "../wire.ts";
+import type { Agent, Folder, Places } from "../wire.ts";
 import {
   agentMeta,
+  beginErrorText,
   canUseFolder,
+  choiceFromStart,
   folderUseLabel,
   footerLabel,
   formatMissingNote,
@@ -12,20 +14,14 @@ import {
   installChoices,
   joinList,
   lastNameOf,
-  makeStartKey,
   modelLabel,
-  pickDefaultAgent,
   reduceFolder,
-  requestForSubmit,
   resolveOs,
-  shouldClearDraft,
-  startErrorText,
-  startPlaceKey,
+  resolvePlace,
   summarizeStart,
   targetFolderId,
   targetFolderName,
   terminalSteps,
-  type PendingStart,
 } from "./logic.ts";
 
 const agent = (name: string, more: Partial<Agent> = {}): Agent => ({
@@ -39,6 +35,10 @@ const agent = (name: string, more: Partial<Agent> = {}): Agent => ({
 
 const SHOP: Folder = { id: "f-shop", name: "shop", git: true, project: false };
 const PICS: Folder = { id: "f-pics", name: "Pictures", git: false, project: false, closed: "Not allowed" };
+
+const makePlaces = (agents: Agent[], projects = [{ id: "p-shop", name: "shop", worktrees: [] }]): Places => ({
+  machines: [{ name: "macbook", state: "ok", projects, agents }],
+});
 
 test("joinList formats one, two, and more names in plain English", () => {
   assert.equal(joinList([]), "");
@@ -171,83 +171,57 @@ test("B5: after add fails once, Use stays enabled as Try again until another fol
   assert.equal(reduceFolder(s, { type: "pick", folder: PICS }).addError, undefined);
 });
 
-test("A1/A2/A4: NewThread reuses the exact stored request and key, with empty model/effort", () => {
-  let keys = 0;
-  const nextKey = () => `key-test-${++keys}`;
-
-  const first = requestForSubmit(undefined, "  Say hello  ", "claude", "own", "macbook", "p1", nextKey);
-  assert.equal(first.text, "Say hello");
-  assert.equal(first.model, "");
-  assert.equal(first.effort, "");
-  assert.equal(first.key, "key-test-1");
-
-  const pending: PendingStart = { req: first, inFlight: false, uncertain: true, error: "maybe" };
-  // Same text, agent and place reuses exact stored object and key even on repeat.
-  const retry = requestForSubmit(pending, "Say hello", "claude", "own", "macbook", "p1", nextKey);
-  assert.equal(retry, first);
-  assert.equal(retry.key, "key-test-1");
-
-  // Changed text creates a fresh request with a new key.
-  const edited = requestForSubmit(pending, "Different words", "claude", "own", "macbook", "p1", nextKey);
-  assert.equal(edited.key, "key-test-2");
-  assert.equal(edited.model, "");
-  assert.equal(edited.effort, "");
-
-  assert.notEqual(startPlaceKey("macbook", "p1", "shop"), startPlaceKey("macbook", "p2", "garden"));
+test("A6: missing named project resolves to undefined instead of another folder", () => {
+  const told = makePlaces([agent("claude")]);
+  const missing = resolvePlace(told, "macbook", "garden", [], {});
+  assert.equal(missing.project, undefined);
+  assert.equal(resolvePlace(told, "macbook", "shop", [], {}).project?.id, "p-shop");
+  assert.equal(resolvePlace(told, "macbook", undefined, [], {}).project?.id, "p-shop");
 });
 
-test("A3: only clear the draft when it still holds the sent words", () => {
-  assert.equal(shouldClearDraft("  Say hello\n", "Say hello"), true);
-  assert.equal(shouldClearDraft("Brand new words", "Say hello"), false);
+test("A4/B1: resolvePlace keeps model/effort empty by default and prefers signed-in agents", () => {
+  const told = makePlaces([
+    agent("codex", { signed_in: false }),
+    agent("claude", { signed_in: true }),
+    agent("agy", { installed: false }),
+  ]);
+  const at = resolvePlace(told, "macbook", "shop", [], {});
+  assert.equal(at.agent?.name, "claude");
+  assert.equal(at.model, "");
+  assert.equal(at.effort, "");
+  assert.equal(at.worktree, undefined);
+  assert.deepEqual(at.missingAgents.map((a) => a.name), ["agy"]);
 });
 
-test("B1: pickDefaultAgent prefers signed in, then unknown, then signed out", () => {
-  assert.equal(
-    pickDefaultAgent([
-      agent("codex", { signed_in: false }),
-      agent("claude", { signed_in: true }),
-    ])?.name,
-    "claude",
-  );
-  assert.equal(
-    pickDefaultAgent([
-      agent("codex", { signed_in: false }),
-      agent("claude"),
-    ])?.name,
-    "claude",
-  );
-  assert.equal(
-    pickDefaultAgent([
-      agent("codex", { signed_in: false }),
-      agent("agy", { installed: false }),
-    ])?.name,
-    "codex",
-  );
+test("B7: choiceFromStart preserves exact choices after maybe", () => {
+  const saved = choiceFromStart({
+    machine: "macbook",
+    project: "p-shop",
+    worktree: "",
+    agent: "codex",
+    model: "model-a",
+    effort: "high",
+    text: "Say hello",
+  });
+  assert.deepEqual(saved, { project: "p-shop", agent: "codex", model: "model-a", effort: "high", own: false });
+
+  const told = makePlaces([agent("claude", { signed_in: true }), agent("codex", { signed_in: false })]);
+  const at = resolvePlace(told, "macbook", "shop", [], saved);
+  assert.equal(at.agent?.name, "codex");
+  assert.equal(at.model, "model-a");
+  assert.equal(at.effort, "high");
+  assert.equal(at.worktree, "");
 });
 
-test("B2: uncertain start error never says both did not start and may have started", () => {
-  const byCode = startErrorText("claude", "timeout", "maybe");
-  assert.equal(byCode.uncertain, true);
-  assert.match(byCode.text, /may or may not/);
-  assert.doesNotMatch(byCode.text, /did not start/);
+test("B2: beginErrorText never mixes did not start with may have started", () => {
+  const maybe = beginErrorText({ at: "maybe", error: "lost" });
+  assert.match(maybe, /Nobody knows yet/);
+  assert.doesNotMatch(maybe, /did not start/i);
 
-  const byText = startErrorText("claude", "This may have started already.");
-  assert.equal(byText.uncertain, true);
-  assert.match(byText.text, /may or may not/);
-  assert.doesNotMatch(byText.text, /did not start/);
+  const byText = beginErrorText({ at: "failed", error: "This may have started already." });
+  assert.match(byText, /Nobody knows yet/);
+  assert.doesNotMatch(byText, /did not start/i);
 
-  const offline = startErrorText("claude", "down", "stream");
-  assert.equal(offline.uncertain, false);
-  assert.match(offline.text, /Not connected/);
-
-  const failed = startErrorText("claude", "missing folder");
-  assert.equal(failed.uncertain, false);
-  assert.match(failed.text, /did not start\. Your words are kept\./);
-});
-
-test("makeStartKey matches server idempotency key rules", () => {
-  const k1 = makeStartKey();
-  const k2 = makeStartKey();
-  assert.notEqual(k1, k2);
-  assert.match(k1, /^[A-Za-z0-9-]{8,64}$/);
+  const failed = beginErrorText({ at: "failed", error: "missing folder" });
+  assert.match(failed, /It did not start\. Your words are kept\./);
 });
