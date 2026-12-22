@@ -770,8 +770,6 @@ struct App {
     pub pinned: Vec<String>,
     /// the thread another mallee is asked for
     asking: Option<String>,
-    /// this one ends as another asked for its thread
-    let_go: bool,
     /// the thread in hand and its tabs, as last written (in_hand.rs)
     kept_in_hand: Option<in_hand::Thread>,
     pub archived: Vec<String>,
@@ -988,7 +986,6 @@ impl App {
             heads_read: false,
             pinned: mallee::kept::ids("pinned"),
             asking: None,
-            let_go: false,
             kept_in_hand: None,
             archived: mallee::kept::ids("archived"),
             show_archived: false,
@@ -3120,12 +3117,11 @@ impl App {
         !self.unsaved() && !Self::commenting(&self.review) && !Self::commenting(&self.parked) && self.save_draft().is_ok()
     }
 
-    /// The draft written down as it is now.
+    /// The draft written down as it is now, in a mallee that may stay as it is.
     fn save_draft(&mut self) -> std::io::Result<()> {
-        // a picker's filter stands in the draft's place
-        if self.picker_draft.is_some() { self.close_filter(); }
         let scope = self.draft_path();
-        drafts::checkpoint(&mut self.draft, &scope, &self.input)
+        // a picker's filter stands in the draft's place
+        drafts::checkpoint(&mut self.draft, &scope, self.picker_draft.as_ref().unwrap_or(&self.input))
     }
 
     /// Another mallee asks for this one's agent, and no terminal shows this one: whether to end for it, with what
@@ -3154,14 +3150,10 @@ impl App {
         if pane == self.session.pane() {
             match self.lets_go() {
                 Some(Ok(())) => {
-                    if let Some(Warm::Ready(.., warm)) = self.session.warm.take() { mux::close(&warm); }
                     let Some(socket) = self.host_socket.clone() else { return };
-                    self.save_place();
-                    // no shell is closed from here on: they are the next one's
-                    self.let_go = true;
-                    hosted::leave(&socket);
-                    self.let_go = false;
-                    hosted::answer(pane, Some(&hosted::reached(Some(&socket)).unwrap_or_else(|| "Another Mallee still has this thread · try again in a moment".into())));
+                    self.goes(&socket, false, None);
+                    // it stays: someone came, or it is asked again a second from now
+                    hosted::answer(pane, hosted::reached(Some(&socket)).as_deref());
                 }
                 Some(Err(why)) => hosted::answer(pane, Some(&why)),
                 None => {}
@@ -3170,9 +3162,26 @@ impl App {
         } else if !self.queued.is_empty() || Self::commenting(&self.parked) {
             let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
             hosted::answer(pane, Some(&format!("{back}half-written words are there")));
-        } else if self.session.gives_up(pane) {
-            hosted::answer(pane, None);
+        } else {
+            let given = self.session.gives_up(pane);
+            hosted::answer(pane, (!given).then_some("Another Mallee still has this thread · try again in a moment"));
         }
+    }
+
+    /// Ends by the one way out (`hosted::leave`). Returns where this mallee stays, all in it as it was.
+    fn goes(&mut self, socket: &str, gone: bool, since: Option<u64>) {
+        self.save_place();
+        // the agent ready for a first message has none: ended before, as nothing runs here after, and started again
+        let warm = if let Some(Warm::Ready(.., pane)) = &self.session.warm { mux::close(pane); true } else { false };
+        if warm { self.session.warm = None; }
+        hosted::leave(socket, gone, since);
+        if warm { self.session.warm_up(); }
+    }
+
+    /// Ends this mallee where no one is left to see it, or another asks for its agent. Returns where it stays.
+    fn gives_way(&mut self) {
+        self.ends();
+        for pane in hosted::asked() { self.asked_for(&pane); }
     }
 
     /// Whether another mallee has this thread's agent: that one is asked for it, off the screen's thread, before
@@ -3199,8 +3208,11 @@ impl App {
     }
 
     /// It ends itself now.
-    fn ends(&mut self) -> bool {
-        hosted::over() && self.can_end() && self.host_socket.as_ref().is_some_and(|s| hosted::ends(s, &self.session.root))
+    fn ends(&mut self) {
+        if !hosted::over() || !self.can_end() { return; }
+        let Some(socket) = self.host_socket.clone() else { return };
+        let Some(since) = hosted::ready(&socket, &self.session.root) else { return };
+        self.goes(&socket, hosted::gone(&self.session.root), Some(since));
     }
 
     /// The terminal's word on whether anyone looks here.
@@ -6514,6 +6526,7 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
                ";", "set", "-g", "mouse", "on",
                ";", "set", "-gwq", "allow-passthrough", "on",
                ";", "set", "-s", "escape-time", "10",
+               ";", "set", "-g", hosted::OPENER, &std::process::id().to_string(),
                // a mallee behind asks for less (attention.rs)
                ";", "set", "-s", "focus-events", "on",
                ";", "set", "-s", "extended-keys", "on",
@@ -6545,11 +6558,14 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
         match std::os::unix::net::UnixStream::connect(&socket) {
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
             // it stays for as long as it was told how to come back: not when the terminal is what went. Marked
-            // only after the words, as a mark left by one that died before them would keep the host for good
-            Ok(_) => if std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_ok()
-                && std::io::IsTerminal::is_terminal(&std::io::stdin())
-            {
-                let _ = Command::new("tmux").arg("-S").arg(&socket).args(["set", "-g", hosted::TOLD, "1"]).status();
+            // before the words, so none reads them of a host that may end; taken off where they weren't said
+            Ok(_) => if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                let mark = |args: &[&str]| Command::new("tmux").arg("-S").arg(&socket).args(args).status().is_ok_and(|s| s.success());
+                if mark(&["set", "-g", hosted::TOLD, "1"])
+                    && std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_err()
+                {
+                    mark(&["set", "-gu", hosted::TOLD]);
+                }
             },
             _ => {}
         }
@@ -6942,7 +6958,7 @@ fn run() -> Result<(), String> {
         mallee_mux::tmux::let_go();
         std::process::exit(129);
     }
-    if !app.let_go { app.close_shells(); }
+    app.close_shells();
     // tmux's client let go of as a client asks (one lost as mallee ends crashes the server of tmux 3.4 to 3.7b)
     mallee_mux::tmux::let_go();
     for l in &app.session.said_at_end {
@@ -6980,24 +6996,24 @@ fn list_files(files: Arc<Mutex<Vec<String>>>, root: PathBuf) {
 }
 
 /// Lend this terminal to an editor, shell or Git client until it exits.
-fn foreground(terminal: &mut DefaultTerminal, root: &Path, host: Option<&str>, mut command: Command) -> Result<(), String> {
+fn foreground(terminal: &mut DefaultTerminal, app: &mut App, mut command: Command) -> Result<(), String> {
     use ratatui::crossterm::{event, execute};
     print!("\x1b[>4;0m");
     let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableBracketedPaste, event::DisableFocusChange, event::PopKeyboardEnhancementFlags);
     ratatui::restore();
-    if command.get_current_dir().is_none() { command.current_dir(root); }
+    if command.get_current_dir().is_none() { command.current_dir(&app.session.root); }
     mallee::attention::looked(false); // the focus is told to it, not here
-    // a view of an agent's terminal, not a program of yours: it goes when no one can come back to it
+    // a view of an agent's terminal, not a program of yours: it goes with mallee when no one can come back to
+    // it, as both lose their pane, and is never closed by itself
     let view = command.get_program() == "tmux";
     let result = command.spawn().and_then(|mut child| {
         while view && child.try_wait()?.is_none() {
-            // told to detach: the agent it shows runs on
-            if (hosted::over() || !hosted::asked().is_empty()) && host.is_some_and(hosted::deserted) { let _ = Command::new("kill").arg(child.id().to_string()).status(); break; }
+            app.gives_way();
             thread::sleep(Duration::from_millis(50));
         }
         child.wait()
     });
-    if !hosted::over() && hosted::asked().is_empty() { mallee::attention::looked(true); }
+    if !hosted::over() { mallee::attention::looked(true); }
     *terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableBracketedPaste, event::EnableFocusChange, event::PushKeyboardEnhancementFlags(event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
@@ -7070,8 +7086,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let in_herdr = mux::through_hc();
     let mut looks = mallee::attention::looks();
     while !app.quit {
-        if app.ends() { break; }
-        for pane in hosted::asked() { app.asked_for(&pane); }
+        app.gives_way();
         app.pace();
         // someone looks again: what waited is read now
         if looks != mallee::attention::looks() {
@@ -7080,7 +7095,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             let _ = app.refresh_projects.send(());
         }
         if let Some(start) = app.pending_projects.take() {
-            match projects::browse(terminal, app.checkout(), start, &app.keys, app.host_socket.is_none().then(|| view::background(app.layout.background)).flatten()) {
+            let (here, keys, fill) = (app.checkout().to_path_buf(), app.keys.clone(), app.host_socket.is_none().then(|| view::background(app.layout.background)).flatten());
+            match projects::browse(terminal, &here, start, &keys, fill, &mut || app.gives_way()) {
                 Ok(Some((path, thread))) => {
                     // pinned and archived may have changed on the page
                     app.pinned = mallee::kept::ids("pinned");
@@ -7108,8 +7124,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.foreground = Some(command);
         }
         if let Some(command) = app.foreground.take() {
-            if let Err(e) = foreground(terminal, &app.session.root, app.host_socket.as_deref(), command) { app.session.note = e; }
-            if app.ends() { break; }
+            if let Err(e) = foreground(terminal, app, command) { app.session.note = e; }
             if app.dash { app.refresh_inbox(); }
             if let Some(r) = app.review.as_mut() {
                 r.refresh();

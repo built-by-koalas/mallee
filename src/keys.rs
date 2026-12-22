@@ -382,6 +382,7 @@ impl Chords {
     }
 }
 
+#[derive(Clone)]
 pub struct Keys {
     map: HashMap<Binding, Option<Binding>>,
     prefix: Option<Binding>,
