@@ -530,6 +530,8 @@ def comment(root: Path):
     g.t.keys("-l", "and the peas")
     g.t.expect("and the peas")
     g.t.keys("Escape")
+    # (read together, Esc and a letter are Alt with it)
+    time.sleep(.5)
     g.t.keys("j")
     g.t.expect("Unsent comment on seeds.txt:")
     g.again()
