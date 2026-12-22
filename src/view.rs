@@ -2404,9 +2404,21 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
         }
     };
     let g = GUTTER as u16;
+    let covered = covered(app, frame.area().width);
+    if !covered { app.sub_sends.borrow_mut().clear(); }
     for (i, line) in lines.iter().enumerate().rev() {
         // the gutter drawn on its own, the words wrapped beside it: a long line's next rows keep its column
-        let line = live(line);
+        let mut line = live(line);
+        // a sub's question sends its answer, but for a no, only with its card in view from its first row: else its
+        // button opens the sub's thread, where all of it is read
+        if skip == 0 && let Some(key) = app.fold_at(i).filter(|k| k.starts_with("send|")) {
+            let over = lines[..i].iter().enumerate().rev().take_while(|(_, l)| crate::subs::asked(l)).map(|(j, _)| app.height(j, w) as usize).sum::<usize>();
+            match app.sends(key) {
+                Some((name, no)) if !no && over + 1 > (y - area.y) as usize => line = std::borrow::Cow::Owned(crate::subs::opens(&line, &name)),
+                Some(_) if !covered => { app.sub_sends.borrow_mut().insert(key.into()); }
+                _ => {}
+            }
+        }
         let (mark, words) = gutter_split(&line);
         // Move the gutter and the selectable text together, without adding spaces to copied text.
         let offset = if line.alignment == Some(ratatui::layout::Alignment::Right) { w.saturating_sub(line.width().min(w as usize) as u16) } else { 0 };

@@ -761,6 +761,8 @@ struct App {
     pub sub_answer: Option<(String, u64, u64)>,
     /// a sub's question last answered, kept where another had taken its place: its pane, which
     pub sub_changed: Option<(String, u64)>,
+    /// the Send buttons of subs' questions last drawn as such, by their keys: the others open the sub's thread
+    pub sub_sends: std::cell::RefCell<std::collections::HashSet<String>>,
     /// the pane followed, and since when (seconds)
     pub followed: (String, i64),
     pub folds: Vec<(usize, String)>,
@@ -1098,6 +1100,7 @@ impl App {
             stop: None,
             composer_at: Default::default(),
             sub_changed: None,
+            sub_sends: Default::default(),
             followed: Default::default(),
             opened_folds: Default::default(),
             sub_open: None,
@@ -4177,6 +4180,23 @@ impl App {
         self.folds.binary_search_by_key(&line, |(row, _)| *row).ok().map(|i| self.folds[i].1.as_str())
     }
 
+    /// The sub a Send button is for, and whether it sends a plain no.
+    pub fn sends(&self, key: &str) -> Option<(String, bool)> {
+        let (rest, n) = key.strip_prefix("send|")?.rsplit_once('|')?;
+        let (pane, asked) = rest.rsplit_once('|')?;
+        let (p, tab) = self.running_subs().into_iter().find(|(p, _)| p.id == pane)?;
+        let no = tab.and_then(|t| t.question).is_some_and(|q| q.key().to_string() == asked && n.parse::<u64>().is_ok_and(|n| !sub::grants(&q.asks, n)));
+        Some((p.name, no))
+    }
+
+    /// A line's key as the line was drawn: a Send button drawn as one that opens the sub's thread does that.
+    fn drawn_key(&self, key: &str) -> String {
+        match key.strip_prefix("send|").and_then(|rest| rest.rsplitn(3, '|').nth(2)) {
+            Some(pane) if !self.sub_sends.borrow().contains(key) => format!("tab|{pane}"),
+            _ => key.into(),
+        }
+    }
+
     /// What a line of the thread does, by its key: a fold opens or closes; a sub's line goes into it,
     /// answers it, or puts words about it in the message box.
     fn open_row(&mut self, key: &str) {
@@ -4230,7 +4250,7 @@ impl App {
         let Some(mut n) = self.nav.take() else { return };
         n.at = n.at.min(lines.len().saturating_sub(1));
         // ↵ or o on a fold (thinking, tool calls): opens it in place, or closes it again
-        let fold = self.fold_at(n.at).map(String::from);
+        let fold = self.fold_at(n.at).map(|k| self.drawn_key(k));
         if n.anchor.is_none() && matches!(key.code, KeyCode::Enter | KeyCode::Char('o')) && let Some(f) = fold {
             // a subagent's card: its thread, in place of this one
             if f.starts_with("sub|") {
@@ -5736,7 +5756,7 @@ impl App {
                 self.mode_pick = i;
                 self.overlay_key(enter);
             }
-            Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| k.clone()) {
+            Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| self.drawn_key(k)) {
                 Some(key) => self.open_row(&key),
                 None => self.session.note = "That line changed. Nothing was done.".into(),
             },

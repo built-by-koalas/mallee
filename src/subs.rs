@@ -202,9 +202,32 @@ fn nested(app: &App, s: &Sub, depth: usize, width: usize, page: &mut Page<'_>) {
     }
 }
 
+/// The bar at the left of a sub's question.
+fn bar() -> Span<'static> { Span::styled("▌ ", Style::new().fg(Color::Yellow).bg(ASKS)) }
+
+/// Whether the line is one of a sub's question.
+pub fn asked(line: &Line) -> bool { line.spans.first().is_some_and(|s| *s == bar()) }
+
+fn framed(line: Line<'static>, inner: usize) -> Line<'static> {
+    let mut spans = vec![bar()];
+    spans.extend(view::filled(line, inner + 2, ASKS).spans);
+    Line::from(spans)
+}
+
+fn button(label: &str, inner: usize) -> Line<'static> {
+    Line::from(Span::styled(view::cut(label, inner), Style::new().fg(Color::Black).bg(view::accent()).bold()))
+}
+
+fn opens_label(name: &str) -> String { format!(" Open {name} to answer ") }
+
+/// A Send button's line as one that opens the sub's thread.
+pub fn opens(line: &Line, name: &str) -> Line<'static> {
+    let inner = line.width().saturating_sub(4);
+    framed(button(&opens_label(name), inner), inner)
+}
+
 /// A sub's question where the sub is: whose it is, its choices, and where the answer goes.
 fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
-    let bar = Style::new().fg(Color::Yellow).bg(ASKS);
     let (pane, question) = match &s.live { Some((p, Some(t))) => (Some(p), t.question.as_ref()), Some((p, None)) => (Some(p), None), None => (None, None) };
     let host = pane.map_or(String::new(), |p| format!(" on {}", host_label(&p.machine)));
     // its ground reaches the column's right edge, its words stop two before that
@@ -225,7 +248,8 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     // the text cut, never the question it is known by; once opened it stays so
     let long = view::question_text(&body);
     let whole = format!("ask|{}|{}", s.key, question.map_or(0, |q| q.key()));
-    let cut = long > ASKED + 1 && !app.opened_folds.contains(&whole);
+    let fits = long <= ASKED + 1;
+    let cut = !fits && !app.opened_folds.contains(&whole);
     if cut {
         if form.air.replace(0) > 0 { body = lay(); }
         body.drain(ASKED..=long);
@@ -241,27 +265,22 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         if app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && question.is_some_and(|q| q.key() != *asked)) {
             rows.push((view::one_row(vec![Span::styled(CHANGED, Style::new().fg(Color::Yellow))], inner), None));
         }
-        let button = Style::new().fg(Color::Black).bg(view::accent()).bold();
         let own = question.is_some_and(|q| q.asks.options.get(pick - 1).is_some() && crate::asks::own_key(&q.asks, &p.agent) == Some(pick.to_string()));
         let (label, key) = if app.sending_choice.contains(&p.id) { ("Sending…".to_string(), None) }
-            else if quick.is_some() && !own && cut && sub::grants(&asked, pick as u64) {
-                // a yes only to what was shown whole
-                (" Show all of it first ".to_string(), Some(whole.clone()))
-            } else if let Some(q) = quick.filter(|_| !own) {
+            // anything but a no to a text cut here is said in its own thread, which knows what of it was shown
+            else if let Some(q) = quick.filter(|_| !own && (fits || !sub::grants(&asked, pick as u64))) {
                 // no enter's mark: enter is the message box's
                 let whole = format!(" Send to {}{host} ", s.name);
                 // where it goes gives way before whom it goes to
                 (if Span::raw(&whole).width() > inner { format!(" Send to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
-            } else { (format!(" Open {} to answer ", s.name), Some(format!("tab|{}", p.id))) };
-        rows.push((Line::from(Span::styled(view::cut(&label, inner), button)), key));
+            } else { (opens_label(&s.name), Some(format!("tab|{}", p.id))) };
+        rows.push((button(&label, inner), key));
     }
     rows.insert(0, (Line::default(), None));
     rows.push((Line::default(), None));
     for (line, key) in rows {
-        let line = view::filled(line, inner + 2, ASKS);
-        let mut spans = vec![Span::styled("▌ ", bar)];
-        spans.extend(line.spans);
-        match key { Some(key) => page.action(Line::from(spans), key), None => page.out.push(Line::from(spans)) }
+        let line = framed(line, inner);
+        match key { Some(key) => page.action(line, key), None => page.out.push(line) }
     }
 }
 
@@ -495,7 +514,7 @@ mod tests {
             assert!(rows.len() <= 14, "{rows:#?}");
             let more = rows.iter().position(|r| r.contains("37 more lines · Show all")).unwrap();
             assert!(rows[more + 1].contains("1  Yes"));
-            assert!(rows.iter().any(|r| r.contains("Show all of it first")) && !keys.iter().any(|k| k.starts_with("send|")));
+            assert!(rows.iter().any(|r| r.contains("Open docs to answer")) && !keys.iter().any(|k| k.starts_with("send|")));
             // the no can be sent as it is
             app.sub_answer = Some(("%docs".into(), question.key(), 2));
             assert!(draw(&app).1.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")));
@@ -503,7 +522,38 @@ mod tests {
             app.open_row(keys.iter().find(|k| k.starts_with("ask|")).unwrap());
             let (rows, keys) = draw(&app);
             assert!(rows.iter().any(|r| r.contains("part-40")) && !rows.iter().any(|r| r.contains("more lines")));
-            assert!(keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|1")));
+            // opened it is for reading: its last rows alone may be in view
+            assert!(keys.iter().any(|k| k == "tab|%docs") && !keys.iter().any(|k| k.starts_with("send|")));
+        });
+    }
+
+    #[test]
+    fn a_subs_yes_goes_from_the_thread_only_with_its_question_in_view() {
+        crate::plan_comments::alone("subs::tests::a_subs_yes_goes_from_the_thread_only_with_its_question_in_view", || {
+            // the button as drawn at 80 columns and this height, with its key
+            let drawn = |command: &str, n: u64, h: u16| {
+                let (mut app, _tx) = crate::plan_comments::app();
+                let question = sub::Question { asks: crate::plan_comments::runs(command), request: None, custom: false };
+                let (mut pane, tab) = running("docs", "asks", "");
+                pane.parent = app.session.pane();
+                app.sidebar.panes = vec![pane];
+                app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
+                app.sub_answer = Some(("%docs".into(), question.key(), n));
+                (app.cols, app.reading) = (80, 74);
+                app.layout_thread();
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
+                t.draw(|f| view::draw(&mut app, f)).unwrap();
+                let rows: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+                // its own line may go into it too: the button is the last
+                let key = app.folds.iter().map(|(_, k)| k).rfind(|k| k.starts_with("send|") || k.starts_with("tab|%docs")).map(|k| app.drawn_key(k)).unwrap_or_default();
+                (rows, key.split('|').next().unwrap_or_default().to_owned())
+            };
+            let long = (1..=40).map(|n| format!("rm -rf build/part-{n:02}")).collect::<Vec<_>>().join("\n");
+            for (command, n, h, says, does) in [("rm -rf ~", 1, 60, "Send to docs", "send"), ("rm -rf ~", 1, 16, "Open docs to answer", "tab"),
+                ("rm -rf ~", 2, 16, "Send to docs", "send"), (&long, 1, 24, "Open docs to answer", "tab"), (&long, 1, 60, "Open docs to answer", "tab"), (&long, 2, 24, "Send to docs", "send")] {
+                let (rows, key) = drawn(command, n, h);
+                assert!(rows.contains(says) && key == does, "{n} at {h}: {key} {rows}");
+            }
         });
     }
 
