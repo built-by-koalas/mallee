@@ -124,7 +124,7 @@ impl Words {
         let text = || p["text"].as_str().map(str::to_owned).ok_or(json!({"error": "There are no words."}));
         Some(match method {
             "kept" => {
-                // (one that can't be read is set aside here, and nowhere else. The keys that were used are lost with it)
+                // (one that can't be read is set aside here and in `moved`, and nowhere else. The keys that were used are lost with it)
                 if let Err(e) = self.sets_aside(thread) { return Some(Err(super::refused(&format!("Your words could not be read: {e}"), "unsaved"))); }
                 self.change(thread, |k| {
                     for w in k.queue.iter_mut().filter(|w| w.run != self.run) { w.held.get_or_insert_with(|| AN_EARLIER_START.into()); }
@@ -283,7 +283,12 @@ impl Words {
         let (from, to) = (self.file(was), self.file(now));
         if was == now { return Ok(()); }
         let mut names = self.names.lock().unwrap();
-        if from.exists() { self.join(&from, &to)?; }
+        // (one that can't be read would leave the two apart, and the new name knowing of no loss)
+        if from.exists() {
+            self.aside(&from)?;
+            self.aside(&to)?;
+            self.join(&from, &to)?;
+        }
         names.remove(now);
         // (told again by each window: it moved when the first one said so)
         if names.get(was).is_none_or(|n| n.0 != now) { names.insert(was.into(), (now.into(), Instant::now())); }
@@ -364,14 +369,18 @@ impl Words {
     /// Whether a message waits there, by the name it has now. One can, where that can't be read.
     pub fn waits(&self, thread: &str) -> bool { read(&self.file(thread)).map_or(true, |k| !k.queue.is_empty()) }
 
-    /// Begun anew where it can't be read, and written down in the same step that it was: also the next window is told so.
     fn sets_aside(&self, thread: &str) -> Result<(), String> {
         if thread.is_empty() { return Ok(()); }
         let names = self.names.lock().unwrap();
-        let file = self.file(&named(&names, thread));
-        let _turn = files::turn(&file)?;
-        if read(&file).is_ok() { return Ok(()); }
-        drafts::keep(&file, &Kept { lost: true, ..drafts::kept(&file) }).map_err(|e| e.to_string())
+        self.aside(&self.file(&named(&names, thread)))
+    }
+
+    /// Begun anew where it can't be read, and written down in the same step that it was: also the next window is told so.
+    /// Whoever calls it holds the names.
+    fn aside(&self, file: &Path) -> Result<(), String> {
+        let _turn = files::turn(file)?;
+        if read(file).is_ok() { return Ok(()); }
+        drafts::keep(file, &Kept { lost: true, ..drafts::kept(file) }).map_err(|e| e.to_string())
     }
 
     fn file(&self, thread: &str) -> PathBuf { self.dir.join(crate::hex(&Sha256::digest(thread))) }
@@ -947,6 +956,20 @@ mod tests {
         assert_eq!(mine(&page, "press-two"), (Value::Null, Value::Null));
         page.words.moved("claude:c1", "claude:c2").unwrap();
         assert_eq!(mine(&page, "press-old"), (json!(["press-old"]), Value::Null));
+        // lost before the thread got its name, or under that one: the two are one all the same, with what can be read of either
+        for (broken, other, draft) in [("pane:7:%1", "claude:c1", "Under c1"), ("claude:c1", "pane:7:%1", "Under pane")] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut page = self::page(&dir);
+            page.thread = broken;
+            page.ask("a", "say", "press-one", json!({"text": "Fix the cart", "draft": ""})).unwrap();
+            std::fs::write(page.words.file(broken), "{\"draft\": \"Fix").unwrap();
+            page.thread = other;
+            page.ask("a", "draft", "", json!({"text": draft})).unwrap();
+            page.words.moved("pane:7:%1", "claude:c1").unwrap();
+            page.thread = "claude:c1";
+            assert_eq!((mine(&page, "press-one"), page.kept("draft")), ((json!(["press-one"]), Value::Null), json!(draft)), "{broken}");
+            assert_eq!(page.words.now("pane:7:%1"), "claude:c1");
+        }
     }
 
     #[test]
