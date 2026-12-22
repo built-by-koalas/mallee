@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { list, wants } from "./list.ts";
+import type { Row } from "./wire.ts";
+
+const NOW = new Date(2026, 11, 22, 9);
+const hours = (n: number): number => NOW.getTime() / 1000 - n * 3600;
+const row = (thread: string, more: Partial<Row> = {}): Row => ({
+  thread, name: "", machine: "macbook", project: "shop", worktree: "", branch: "", agent: "claude", model: "", effort: "", title: thread,
+  state: "idle", doing: "", active: hours(1), koala: false, current: false, live: false, helpers: 0, ...more,
+});
+const names = (rows: Row[]): object => Object.fromEntries(list(rows, "shop", NOW).days.map((d) => [d.name, d.threads.map((n) => n.row.thread)]));
+
+test("threads stand under their day, and what wants something under today", () => {
+  const rows = [row("old", { active: hours(80) }), row("asks", { active: hours(90), state: "asks" }), row("late", { active: hours(12) }), row("new"), row("newest", { active: hours(0) }), row("away", { project: "garden" })];
+  assert.deepEqual(names(rows), { Today: ["newest", "new", "asks"], Yesterday: ["late"], Earlier: ["old"] });
+});
+
+test("two that work don't change places as they are written to", () => {
+  const order = (a: number, b: number): object =>
+    names([row("a", { state: "working", since: hours(2), active: a }), row("b", { state: "working", since: hours(3), active: b })]);
+  assert.deepEqual(order(hours(0), hours(0.1)), order(hours(0.1), hours(0)));
+});
+
+test("helpers stand under who started them, and what they want shows above", () => {
+  const got = list([row("k", { koala: true }), row("now", { koala: true, current: true, active: hours(9) }), row("h", { parent: "now", state: "asks" }), row("lost", { parent: "gone" }), row("self", { parent: "self" })], "shop", NOW);
+  assert.equal(got.koala?.row.thread, "now");
+  assert.ok(got.koala && wants(got.koala) === "asks");
+  assert.deepEqual(got.projects, [{ name: "shop", threads: 2, state: "idle" }]);
+});

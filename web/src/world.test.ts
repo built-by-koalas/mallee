@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { read } from "./wire.ts";
-import { apply, ask, find, refuse, type Line, type World } from "./world.ts";
+import { read, type FromServer } from "./wire.ts";
+import { apply, ask, find, refuse, type World } from "./world.ts";
 
-const after = (world: World, ...lines: object[]): World => lines.reduce<World>((w, line) => apply(w, read<Line>(JSON.stringify(line))), world);
+const after = (world: World, ...lines: object[]): World => lines.reduce<World>((w, line) => apply(w, read<FromServer>(JSON.stringify(line))), world);
 const turn = (n: number, text: string, before = false): object => ({ event: "turn", turn: { n, kind: "said", text }, ...(before && { before }) });
 const home = (threads: object[], more: object = {}): object => ({ event: "home", host: "macbook", threads, ...more });
 const state = { event: "state", agent: "claude", asks: null };
@@ -32,6 +32,8 @@ test("until a thread is open, what comes is of the one before it", () => {
   assert.deepEqual([texts(w), w.open?.state?.agent, "asks" in (w.open?.state ?? {})], [["second"], "claude", false]);
   assert.deepEqual(texts(ask(w, "b")), ["second"], "after a lost connection it stays");
   assert.equal(after(w, { event: "taken", thread: "b" }).open?.refused?.code, "occupied");
+  assert.equal(after(w, { ...state, thread: "named", was: "b" }).open?.thread, "named");
+  assert.equal(after(w, { ...state, thread: "named", was: "c" }).open?.thread, "b");
 });
 
 test("a refusal is only the thread's that was asked for last", () => {
@@ -45,4 +47,12 @@ test("the list changes by the thread, and an unknown line changes nothing", () =
   assert.deepEqual(w.threads?.map((t) => [t.thread, t.title]), [["a", "2"], ["c", undefined]]);
   assert.equal(find(w.threads, "%4")?.thread, "c");
   assert.equal(after(w, { event: "recap" }), w);
+});
+
+test("left and come back to at once, nothing of the other thread shows", () => {
+  let w = ask(ask(ask({}, "a"), "b"), "a");
+  w = after(w, { event: "opened", thread: "a" }, { event: "opened", thread: "b" }, { event: "reset", count: 1 }, turn(1, "of b"), { event: "opened" });
+  assert.equal(w.open?.entries, undefined);
+  w = after(w, { event: "opened", thread: "a" }, { event: "reset", count: 1 }, turn(1, "of a"));
+  assert.equal(w.open?.entries?.[0]?.turn.text, "of a");
 });

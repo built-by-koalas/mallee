@@ -30,10 +30,7 @@ export interface World {
   open?: Open;
 }
 
-/** The stream's line, and the one that says from where on it tells of the thread asked for. */
-export type Line = FromServer | { event: "opened"; thread: ThreadId };
-
-export function apply(world: World, line: Line): World {
+export function apply(world: World, line: FromServer): World {
   switch (line.event) {
     case "home":
       return { ...world, host: line.host, threads: listed(world.threads, line) };
@@ -51,14 +48,15 @@ export function apply(world: World, line: Line): World {
   }
 }
 
-function listed(was: Row[] | undefined, line: Extract<Line, { event: "home" }>): Row[] {
+function listed(was: Row[] | undefined, line: Extract<FromServer, { event: "home" }>): Row[] {
   if (!line.changes) return line.threads;
   const replaced = new Set([...line.threads.map((t) => t.thread), ...(line.gone ?? [])]);
   return [...(was ?? []).filter((t) => !replaced.has(t.thread)), ...line.threads];
 }
 
-function told(open: Open, line: Extract<Line, { event: "opened" | "taken" | "reset" | "turn" | "state" | "note" }>): Open {
-  if (line.event === "opened") return open.asked && line.thread === open.thread ? { ...open, asked: false } : open;
+function told(open: Open, line: Extract<FromServer, { event: "opened" | "taken" | "reset" | "turn" | "state" | "note" }>): Open {
+  // Another one's: this thread was left and come back to, and its own word is still on its way.
+  if (line.event === "opened") return { ...open, asked: line.thread !== open.thread };
   if (open.asked) return open;
   switch (line.event) {
     case "taken":
@@ -66,7 +64,8 @@ function told(open: Open, line: Extract<Line, { event: "opened" | "taken" | "res
     case "note":
       return { ...open, note: line.text };
     case "state":
-      return { ...open, state: line };
+      // Its agent named the conversation: it has another id from now on.
+      return { ...open, thread: line.thread && line.was === open.thread ? line.thread : open.thread, state: line };
     case "reset": {
       const { coming: _, ...rest } = open;
       return line.count === 0 ? { ...rest, entries: [] } : { ...rest, coming: { left: line.count, entries: [] } };

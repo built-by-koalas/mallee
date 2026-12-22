@@ -1,0 +1,140 @@
+// The connection to `mallee web` on this computer: one stream of lines from it, requests by POST to it.
+import { read, type Ask, type Calls, type FromServer, type Method, type Told } from "./wire.ts";
+
+export type Status =
+  | { at: "connecting" }
+  | { at: "up" }
+  /** Since when nothing new can come, in ms. It tries again by itself. */
+  | { at: "lost"; since: number; why?: string }
+  /** As many windows as mallee follows are open: this one waits until it is asked to try. */
+  | { at: "full"; why: string }
+  /** mallee was started again, or never gave this window its key: only a new address helps. */
+  | { at: "key" };
+
+export interface Link {
+  ask<M extends Method>(method: M, params: Calls[M]["params"], key?: string): Promise<Told<M>>;
+  /** Tries to connect at once, not when the wait is over. */
+  retry(): void;
+}
+
+export interface Hears {
+  line(line: FromServer): void;
+  status(status: Status): void;
+}
+
+export type Connect = (hears: Hears) => Link;
+
+/** Without a line for so long, the connection is lost: the server says `still` every 5 s. */
+const SILENT = 12_000;
+const WAITS = [300, 1000, 2000, 5000];
+
+export function connect(key: string): Connect {
+  return (hears) => {
+    let stream: string | undefined;
+    let since: number | undefined;
+    let tries = 0;
+    let wake = (): void => {};
+    let full = false;
+
+    const lost = (why?: string): void => {
+      stream = undefined;
+      since ??= Date.now();
+      hears.status(full ? { at: "full", why: why ?? "" } : { at: "lost", since, ...(why && { why }) });
+    };
+
+    /** One connection, from its first line to its last. True where a new key is needed. */
+    async function follow(): Promise<boolean> {
+      const stop = new AbortController();
+      let silent = setTimeout(() => stop.abort(), SILENT);
+      let why: string | undefined;
+      full = false;
+      try {
+        const got = await fetch("/api/stream", { headers: { "x-mallee-key": key }, signal: stop.signal, cache: "no-store" });
+        if (got.status === 401 || got.status === 403) return true;
+        if (!got.ok || !got.body) return false;
+        for await (const text of lines(got.body)) {
+          clearTimeout(silent);
+          silent = setTimeout(() => stop.abort(), SILENT);
+          const line = readable(text);
+          if (!line) continue;
+          if (line.event === "hello") {
+            stream = line.stream;
+            since = undefined;
+            tries = 0;
+            hears.status({ at: "up" });
+          }
+          if (line.event === "over") {
+            why = line.error;
+            full = line.code === "windows";
+          }
+          hears.line(line);
+        }
+      } catch {
+        // It went away, or nothing came for too long: the same to the person, and tried again.
+      } finally {
+        clearTimeout(silent);
+        stop.abort();
+        lost(why);
+      }
+      return false;
+    }
+
+    async function run(): Promise<void> {
+      hears.status({ at: "connecting" });
+      while (!(await follow())) {
+        const wait = WAITS[Math.min(tries++, WAITS.length - 1)];
+        await new Promise<void>((done) => {
+          wake = done;
+          if (!full) setTimeout(done, wait);
+        });
+      }
+      hears.status({ at: "key" });
+    }
+
+    // A computer that wakes, or a window looked at again, need not wait.
+    addEventListener("online", () => full || wake());
+    document.addEventListener("visibilitychange", () => document.hidden || full || wake());
+    void run();
+
+    return {
+      retry: () => wake(),
+      async ask<M extends Method>(method: M, params: Calls[M]["params"], once?: string): Promise<Told<M>> {
+        if (stream === undefined) return { error: "Not connected. Nothing was sent.", code: "stream" };
+        const body: Ask<M> = { stream, method, params, ...(once && { key: once }) };
+        try {
+          const got = await fetch("/api/do", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-mallee-key": key },
+            body: JSON.stringify(body),
+          });
+          return read<Told<M>>(await got.text());
+        } catch {
+          return { error: "The connection was lost before mallee answered.", code: "maybe" };
+        }
+      },
+    };
+  };
+}
+
+function readable(text: string): FromServer | undefined {
+  if (text.trim() === "") return undefined;
+  try {
+    return read<FromServer>(text);
+  } catch {
+    return undefined; // one line that can't be read must not end the others
+  }
+}
+
+/** The text of a stream by its lines, however it was cut on its way. */
+export async function* lines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const reader = body.getReader();
+  const words = new TextDecoder();
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const parts = (rest + words.decode(value, { stream: true })).split("\n");
+    rest = parts.pop() ?? "";
+    yield* parts;
+  }
+}
