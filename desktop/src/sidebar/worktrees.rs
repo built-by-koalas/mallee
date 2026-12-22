@@ -331,7 +331,7 @@ impl Shell {
         at.filter = entry.map(|e| Filter { key: e.key, name: e.name, branch: e.branch, focus: cx.focus_handle() });
         let narrowed = at.filter.is_some();
         self.project_folded = false;
-        self.hidden_open = false;
+        (self.hidden_open, self.archived_open) = (false, false);
         // One with only older threads would look empty under a folded Earlier.
         let recent = |s: &Self| {
             let g = s.marks.groups(s.project().map(|p| s.in_worktree(p)).unwrap_or_default());
@@ -1063,7 +1063,7 @@ impl Picker {
                 picker.update(cx, |p, cx| p.act(*act, cx)).ok();
             }
         };
-        let panel = menu::rows(menu::panel("worktree-menu", 150., t), items, false, None, t, go);
+        let panel = menu::rows(menu::panel("worktree-menu", 150., t), items, false, None, None, t, go);
         // A click beside it closes it and does nothing else.
         let panel = panel.on_mouse_down_out(cx.listener(|p, _, _, cx| {
             p.menu = None;

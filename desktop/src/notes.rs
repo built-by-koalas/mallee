@@ -64,6 +64,9 @@ impl Page {
     }
 }
 
+/// Versions listed until Earlier is asked for.
+const SHOWN: usize = 5;
+
 /// What was read: the notes, their open comments, and on the Versions page that note's versions.
 #[derive(Default)]
 struct Shelf {
@@ -211,6 +214,8 @@ pub(crate) struct NotesView {
     drag: Option<Picked>,
     /// The note's page, for its keys.
     focus: FocusHandle,
+    /// The page takes the keyboard when next drawn.
+    focus_page: bool,
     all_versions: bool,
     menu: Option<Menu>,
     /// A write is under way.
@@ -390,6 +395,7 @@ impl NotesView {
             selected: None,
             drag: None,
             focus: cx.focus_handle(),
+            focus_page: false,
             all_versions: false,
             menu: None,
             busy: false,
@@ -494,9 +500,6 @@ impl NotesView {
         if std::mem::discriminant(&self.page) != std::mem::discriminant(&page) {
             self.scroll = ScrollHandle::new();
         }
-        if page == Page::List {
-            self.search.update(cx, |s, _| s.focus_on_open = true);
-        }
         if let Some(Ok(shelf)) = &mut self.shelf {
             // Another note's versions are not this one's.
             if !matches!((&self.page, &page), (Page::Versions(a, _), Page::Versions(b, _)) if a == b) {
@@ -505,9 +508,31 @@ impl NotesView {
             shelf.old = None;
         }
         (self.page, self.problem, self.menu) = (page, None, None);
+        self.take_keyboard(cx);
         self.turn += 1;
         self.watch(cx);
         cx.notify();
+    }
+
+    /// Up and down go over the list, or the versions, from when it is next drawn.
+    fn take_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.focus_page = matches!(self.page, Page::Versions(..));
+        if self.page == Page::List {
+            self.search.update(cx, |s, _| s.focus_on_open = true);
+        }
+    }
+
+    /// The next older version listed beside the note, or newer: what it says now has nothing to compare.
+    fn step_version(&mut self, by: isize, cx: &mut Context<Self>) {
+        let (Some(note), Some(Ok(shelf))) = (self.note(), &self.shelf) else { return };
+        let shown = if self.all_versions { usize::MAX } else { SHOWN };
+        let old: Vec<i64> = shelf.history.iter().take(shown).map(|h| h.0).filter(|v| *v != note.version).collect();
+        let at = shelf.old.as_ref().and_then(|(v, _)| old.iter().position(|o| o == v));
+        let to = at.and_then(|at| old.get(at.checked_add_signed(by)?)).copied();
+        let slug = note.slug.clone();
+        if let Some(version) = to {
+            self.go(Page::Versions(slug, Some(version)), cx);
+        }
     }
 
     /// Shows another place's notes. False when an edit keeps this one.
@@ -1282,7 +1307,7 @@ impl NotesView {
         let info = |text: String| div().mb(px(28.)).text_size(px(13.)).line_height(px(20.)).text_color(t.t2).child(text);
         let picked = shelf.old.as_ref().map(|(v, _)| *v);
         let now = Zoned::now();
-        let shown = if self.all_versions { usize::MAX } else { 5 };
+        let shown = if self.all_versions { usize::MAX } else { SHOWN };
         let rail = div()
             .text_size(px(13.5))
             .line_height(px(20.))
@@ -1451,6 +1476,18 @@ impl NotesView {
                     cx.notify();
                 }))
         });
+        let page = page.when(matches!(self.page, Page::Versions(..)), |page| {
+            page.track_focus(&self.focus).on_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, _, cx| {
+                let by = match e.keystroke.key.as_str() {
+                    _ if e.keystroke.modifiers.modified() => return,
+                    "up" => -1,
+                    "down" => 1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                view.step_version(by, cx);
+            }))
+        });
         let body = match (&self.shelf, &self.page) {
             (_, Page::List) => self.library(&t, cx),
             (None, _) => message("Reading the note…", &t),
@@ -1466,13 +1503,16 @@ impl NotesView {
 }
 
 impl Render for NotesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A version is read when it is on screen: a page kept behind another one, or an edit, does not read it.
         if let (None, Some(Ok(shelf)), Some(dir)) = (&self.draft, &mut self.shelf, &self.dir)
             && let Some((slug, version)) = shelf.unseen.take_if(|(slug, _)| self.page.slug() == Some(slug))
         {
             let dir = dir.clone();
             cx.background_spawn(async move { Notes::open(&dir)?.seen(&slug, version) }).detach();
+        }
+        if std::mem::take(&mut self.focus_page) {
+            window.focus(&self.focus.clone(), cx);
         }
         let content = self.content(cx);
         let t = cx.global::<Theme>();
@@ -1573,6 +1613,8 @@ impl Shell {
                 }
             } else if here {
                 v.go(Page::List, cx);
+            } else {
+                v.take_keyboard(cx);
             }
         });
         cx.notify();

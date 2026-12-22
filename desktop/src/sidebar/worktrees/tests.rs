@@ -377,7 +377,10 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     assert!(picker(cx).is_none() && view.read_with(cx, |s, _| s.inbox.is_some()));
     press(cx, "escape");
     assert!(view.read_with(cx, |s, _| s.inbox.is_none()));
-    click(cx, "worktrees");
+    click(cx, "list-options");
+    press(cx, "up up");
+    press(cx, "enter");
+    assert!(view.read_with(cx, |s, _| s.list_options.is_none()) && picker(cx).is_some(), "Show one worktree… by keys");
     until(cx, "arusha again", |cx| shows(cx, "worktree-arusha"));
 
     // Enter picks arusha: its threads with their subs, and subs that run there under a parent that does not.

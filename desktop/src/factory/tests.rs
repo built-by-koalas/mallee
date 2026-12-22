@@ -491,6 +491,18 @@ fn factory_is_one_place_at_a_time_with_designs_notes_and_new_thread() {
         let there = [place == "designs", place == "notes", place == "factory", place == "new thread"];
         assert_eq!(<[bool; 4]>::from(at(cx)), there, "{place} over Machines");
     }
+    // In a narrow window the right sidebar has the left one's place beside Factory, and none in Machines.
+    cx.simulate_resize(size(px(760.), px(600.)));
+    let left = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("list-options").is_some()
+    };
+    view.update(cx, |s, cx| s.open_factory(0, cx));
+    assert!(left(cx));
+    view.update(cx, |s, cx| s.toggle_panel(cx));
+    assert!(!left(cx) && cx.debug_bounds("checkout-panel").is_some());
+    view.update(cx, |s, cx| s.open_machines(crate::machines::At::List, cx));
+    assert!(left(cx) && cx.debug_bounds("checkout-panel").is_none());
 }
 
 fn took(view: &Entity<Shell>, run: &mut Run, cx: &mut VisualTestContext) {
@@ -964,6 +976,19 @@ fn a_list_narrowed_to_a_worktree_hides_no_question_and_no_run_just_started() {
     view.update(cx, |s, cx| s.narrow(&side, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("Keep my draft").is_none(), "another worktree's is not listed");
+    // A thread there that was hidden for good is folded away in its own row, not gone.
+    view.update(cx, |s, cx| {
+        let mut old = listed("%7", "Try the old diff view", State::Idle);
+        (old.head.id, old.head.cwd) = ("old-1".into(), side.clone());
+        s.data.as_mut().unwrap().projects[0].threads.push(old);
+        s.marks.archived = vec!["old-1".into()];
+        s.place_agents(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Try the old diff view").is_none());
+    click(cx, "Archived");
+    assert!(cx.debug_bounds("Try the old diff view").is_some());
     // The run's question, and that of an agent of it.
     let asks: Vec<_> = view.read_with(cx, |s, _| s.inbox_items().into_iter().filter(|i| i.state == State::Waiting).map(|i| i.key).collect());
     assert!(asks.contains(&key(&run)) && asks.contains(&ThreadKey::Pane("%2".into())), "{asks:?}");

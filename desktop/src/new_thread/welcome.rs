@@ -74,7 +74,8 @@ impl Shell {
         self.with_opened(&mut data);
         self.project = data.projects.iter().position(|p| p.root == root).unwrap_or(0);
         self.data = Some(data);
-        (self.project_folded, self.in_notes, self.earlier, self.hidden_open) = (false, false, false, false);
+        (self.project_folded, self.in_notes) = (false, false);
+        (self.earlier, self.hidden_open, self.archived_open) = (false, false, false);
         (self.machines, self.page) = (None, None);
         self.leave_designs(cx);
         self.selected = None;

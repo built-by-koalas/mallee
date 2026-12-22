@@ -230,7 +230,16 @@ fn a_comment_is_a_thread_on_its_element_read_answered_and_resolved() {
     // Clicked elsewhere, the words go along.
     click_in(cx, &view, "notes", 30., 120.);
     assert_eq!(view.read_with(cx, |v, _| v.input.buf.text.clone()), "Too loud");
+    // Sent, its pin is at its element before the picture is drawn again with its mark, and after.
+    let height = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.pins()[0].1[1]);
+    view.update(cx, |v, _| v.draw = |_, _, _, _, _| Err("Not now.".into()));
     keys(cx, "enter");
+    let before = height(cx);
+    view.update(cx, |v, _| v.draw = drawn);
+    view.update(cx, |v, cx| v.draw_again(cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.shots["notes"].elements.iter().any(|e| e.mark.is_some())));
+    assert_eq!(before, height(cx));
     let store = Designs::open(&f.dir).unwrap();
     let said =
         |store: &Designs| store.comments(Some("phone")).unwrap().into_iter().map(|c| (c.by, c.text, c.frame, c.mark)).collect::<Vec<_>>();

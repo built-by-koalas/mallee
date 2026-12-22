@@ -1252,6 +1252,8 @@ fn leaving_asks_first_then_the_row_goes() {
     cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
     cx.run_until_parked();
     assert!(cx.debug_bounds("team-menu").is_some());
+    cx.simulate_keystrokes("down");
+    view.read_with(cx, |s, _| assert!(s.menu.as_ref().unwrap().picked.is_some(), "it has the keys too"));
     click(cx, "menu-Leave…");
     settle(cx);
     assert!(cx.debug_bounds("offer").is_some() && steps(&fake).is_empty());
@@ -1566,4 +1568,16 @@ fn the_next_account_never_gets_the_threads_the_one_before_asked_for() {
     pause(cx);
     relay.read_with(cx, |r, _| assert!(r.threads(&[]).is_empty(), "ada's"));
     drop(second);
+}
+
+#[test]
+fn escape_leaves_the_sign_in_page_as_skip_for_now_does() {
+    let fake = pinned();
+    let mut app = TestAppContext::single();
+    let (_, cx) = shell(&fake, &mut app);
+    click(cx, "account-row");
+    assert!(cx.debug_bounds("sign-in-page").is_some());
+    cx.simulate_keystrokes("a escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sign-in-page").is_none());
 }

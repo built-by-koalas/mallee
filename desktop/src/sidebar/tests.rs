@@ -1,4 +1,6 @@
 use super::*;
+use super::menu::{Act, Opt, Sub};
+use mallee::kept::Place;
 use crate::{Catalog, catalog::Day};
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 use mallee::types::ConversationHead;
@@ -123,8 +125,9 @@ fn every_root_has_one_home_and_a_hidden_one_returns_when_it_replies_or_asks() {
     assert_eq!(sections, [("Phone", vec!["g-phone".to_owned()]), ("Release 0.3", vec!["g-release".into(), "g-release-2".into()])]);
     assert_eq!(ids(&g.today), ["g-today"]);
     assert_eq!(ids(&g.yesterday), ["g-yesterday"]);
-    // For good lives under Earlier, not Hidden.
-    assert_eq!(ids(&g.earlier), ["g-archived"]);
+    // For good is Archived's, today's thread too, not Earlier or Hidden.
+    assert!(g.earlier.is_empty());
+    assert_eq!(ids(&g.archived), ["g-archived"]);
     assert_eq!(ids(&g.hidden), ["g-hidden"]);
     // A reply brings it back to its day; so does a question.
     threads[7].head.conv.active = 51;
@@ -474,6 +477,30 @@ fn ungrouped_a_thread_of_another_project_opens_its_subs_line_up_and_sections_mov
 }
 
 #[test]
+fn hide_for_good_puts_todays_thread_in_a_folded_archived_row_last_before_new_thread() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    kept::hide("a-3", 0, false).unwrap();
+    let threads = [("a-1", "Try the old diff view", Day::Today), ("a-2", "Old plan", Day::Earlier), ("a-3", "Ship the notes", Day::Today)];
+    let (_, cx) = shell(&mut app, threads.map(|(id, title, day)| thread(id, title, State::Idle, day)).into(), vec![]);
+    right_click(cx, "Try the old diff view");
+    hover(cx, "menu-Hide");
+    click(cx, "menu-For good");
+    assert!(cx.debug_bounds("Try the old diff view").is_none() && cx.debug_bounds("label-Today").is_none());
+    click(cx, "Earlier");
+    click(cx, "Hidden");
+    assert!(cx.debug_bounds("Try the old diff view").is_none());
+    let archived = bounds(cx, "Archived");
+    assert!(bounds(cx, "Earlier").bottom() <= bounds(cx, "Hidden").top());
+    assert!(bounds(cx, "Ship the notes").bottom() <= archived.top());
+    click(cx, "Archived");
+    let row = bounds(cx, "Try the old diff view");
+    assert!(archived.bottom() <= row.top() && row.bottom() <= bounds(cx, "New thread").top());
+    kept::set("archived", "a-1", false).unwrap();
+    kept::set_value("hidden", "a-3", None).unwrap();
+}
+
+#[test]
 fn a_hidden_or_archived_thread_can_be_unhidden_and_pinning_brings_it_back() {
     let _home = private_home();
     let mut app = TestAppContext::single();
@@ -485,14 +512,14 @@ fn a_hidden_or_archived_thread_can_be_unhidden_and_pinning_brings_it_back() {
         vec![],
     );
     view.update(cx, |s, cx| {
-        (s.earlier, s.hidden_open) = (true, true);
+        (s.archived_open, s.hidden_open) = (true, true);
         cx.notify();
     });
     right_click(cx, "Rotate relay keys");
     assert!(cx.debug_bounds("menu-Hide").is_none());
     click(cx, "menu-Unhide");
     assert!(kept::ids("archived").is_empty());
-    assert!(cx.debug_bounds("Earlier").is_none() && cx.debug_bounds("label-Today").is_some());
+    assert!(cx.debug_bounds("Archived").is_none() && cx.debug_bounds("label-Today").is_some());
     right_click(cx, "Ship the notes");
     click(cx, "menu-Pin");
     assert!(kept::values("hidden").is_empty());
@@ -541,4 +568,39 @@ fn menu_keys_leave_shortcuts_and_threads_without_an_id_alone_and_esc_closes_the_
     assert!(cx.debug_bounds("options-menu").is_some());
     cx.simulate_keystrokes("escape");
     assert!(cx.debug_bounds("options-menu").is_none());
+}
+
+#[test]
+fn a_menu_and_its_submenu_are_used_by_arrow_keys() {
+    let _home = private_home();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, vec![thread("k-1", "Rotate relay keys", State::Idle, Day::Today)], vec![]);
+    let at = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.menu.as_ref().map(|m| (m.open, m.picked.clone())));
+    right_click(cx, "label-Today");
+    assert!(at(cx).is_none(), "a day has no menu");
+    right_click(cx, "Rotate relay keys");
+    // Up from none is the last row, down from it the first.
+    cx.simulate_keystrokes("up");
+    assert_eq!(at(cx), Some((None, Some(Act::Delete))));
+    cx.simulate_keystrokes("down down down right");
+    assert_eq!(at(cx), Some((Some(Sub::Section), Some(Act::NewSection))));
+    // Left and Esc go back to the row, and Esc there closes the menu.
+    cx.simulate_keystrokes("left");
+    assert_eq!(at(cx), Some((None, Some(Act::Open(Sub::Section)))));
+    cx.simulate_keystrokes("enter escape");
+    assert_eq!(at(cx), Some((None, Some(Act::Open(Sub::Section)))));
+    cx.simulate_keystrokes("down down enter down down up");
+    assert_eq!(at(cx), Some((Some(Sub::Hide), Some(Act::ForGood))), "two rows, round and back");
+    cx.simulate_keystrokes("enter");
+    assert!(at(cx).is_none());
+    assert_eq!(kept::ids("archived"), ["k-1"]);
+
+    click(cx, "list-options");
+    cx.simulate_keystrokes("down down down");
+    let option = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.list_options.as_ref().map(|m| (m.place_open, m.picked.clone())));
+    assert_eq!(option(cx), Some((false, Some(Opt::ByProject(true)))), "Manual is passed over");
+    cx.simulate_keystrokes("down down down right down");
+    assert_eq!(option(cx), Some((true, Some(Opt::Place(Place::Every)))));
+    cx.simulate_keystrokes("enter");
+    assert!(option(cx).is_none() && view.read_with(cx, |s, _| s.marks.options.place == Place::Every));
 }

@@ -32,6 +32,8 @@ pub(crate) struct Menu {
     pub target: Target,
     at: Point<Pixels>,
     pub open: Option<Sub>,
+    /// The row the keys are on, in the menu or its open submenu.
+    pub picked: Option<Act>,
     /// Why the last choice was refused.
     pub note: Option<String>,
     focus: FocusHandle,
@@ -47,6 +49,7 @@ impl Menu {
 pub(crate) struct OptionsMenu {
     y: Pixels,
     pub place_open: bool,
+    pub picked: Option<Opt>,
     note: Option<String>,
     focus: FocusHandle,
 }
@@ -107,6 +110,47 @@ pub(super) fn item<A>(label: impl Into<String>, hint: &'static str, act: A) -> O
     Some(Item { label: label.into(), hint, act, check: false, more: false, enabled: true, value: "" })
 }
 
+type Items<A> = Vec<Option<Item<A>>>;
+
+/// A submenu: the row it opens beside, its rows, and whether they have room for a check.
+struct Beside<A> {
+    of: A,
+    items: Items<A>,
+    checks: bool,
+}
+
+/// What a key does in a menu.
+#[derive(Debug, PartialEq, Eq)]
+enum Step<A> {
+    Pick(A),
+    /// Opens the row's submenu.
+    Open(A),
+    /// Leaves the submenu for the row it is beside.
+    Back(A),
+    Go(A),
+}
+
+/// Up and down move over the rows that can be chosen, Enter chooses, right opens a submenu, left and Esc leave it.
+fn step<A: Clone + PartialEq>(key: &str, main: &Items<A>, beside: Option<&Beside<A>>, picked: Option<&A>) -> Option<Step<A>> {
+    let has = |items: &Items<A>| items.iter().flatten().any(|i| Some(&i.act) == picked);
+    let inside = beside.filter(|b| has(&b.items));
+    let rows: Vec<&Item<A>> = inside.map_or(main, |b| &b.items).iter().flatten().filter(|i| i.enabled).collect();
+    let at = rows.iter().position(|i| Some(&i.act) == picked);
+    let to = |i: usize| rows.get(i).map(|i| Step::Pick(i.act.clone()));
+    match key {
+        "down" => to(at.map_or(0, |i| (i + 1) % rows.len())),
+        "up" => to(at.unwrap_or(0).checked_sub(1).unwrap_or(rows.len().saturating_sub(1))),
+        "right" | "enter" if rows.get(at?)?.more => Some(Step::Open(picked?.clone())),
+        "enter" => Some(Step::Go(rows.get(at?)?.act.clone())),
+        "left" | "escape" => inside.map(|b| Step::Back(b.of.clone())),
+        _ => None,
+    }
+}
+
+fn first<A: Clone>(items: &Items<A>) -> Option<A> {
+    items.iter().flatten().find(|i| i.enabled).map(|i| i.act.clone())
+}
+
 const ITEM: f32 = 22.;
 const RULE: f32 = 9.;
 const PAD: f32 = 5.;
@@ -152,6 +196,7 @@ pub(super) fn rows<A: Clone + PartialEq + 'static>(
     items: Vec<Option<Item<A>>>,
     checks: bool,
     beside: Option<(A, f32, Stateful<Div>)>,
+    picked: Option<&A>,
     t: &Theme,
     go: impl Fn(&A, bool, &mut Window, &mut gpui::App) + Clone + 'static,
 ) -> Stateful<Div> {
@@ -165,6 +210,7 @@ pub(super) fn rows<A: Clone + PartialEq + 'static>(
         };
         let (hover, sel) = (t.sel, t.sel);
         let open = beside.as_ref().is_some_and(|(a, _, _)| *a == it.act);
+        let on = picked == Some(&it.act);
         let label = it.label.clone();
         let (click, over) = (go.clone(), go.clone());
         let (act, act2) = (it.act.clone(), it.act.clone());
@@ -175,6 +221,7 @@ pub(super) fn rows<A: Clone + PartialEq + 'static>(
                 .debug_selector(move || format!("menu-{label}"))
                 .role(Role::MenuItem)
                 .aria_label(it.label.clone())
+                .aria_selected(on)
                 .flex()
                 .flex_none()
                 .items_center()
@@ -193,7 +240,7 @@ pub(super) fn rows<A: Clone + PartialEq + 'static>(
                             }
                         })
                 })
-                .when(open, |r| r.bg(sel))
+                .when(open || on, |r| r.bg(sel))
                 .when(checks, |r| {
                     r.pl(px(6.)).child(
                         div().flex_none().w(px(14.)).text_size(px(12.)).child(if it.check { "✓" } else { "" }),
@@ -380,21 +427,21 @@ impl Shell {
         self.close_menus(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.menu = Some(Menu { target: Target::Thread(key, sub), at, open: None, note: None, focus });
+        self.menu = Some(Menu { target: Target::Thread(key, sub), at, open: None, picked: None, note: None, focus });
     }
 
     pub(crate) fn open_section_menu(&mut self, name: String, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.menu = Some(Menu { target: Target::Section(name), at, open: None, note: None, focus });
+        self.menu = Some(Menu { target: Target::Section(name), at, open: None, picked: None, note: None, focus });
     }
 
     pub(crate) fn open_team_menu(&mut self, log: String, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.menu = Some(Menu { target: Target::Team(log), at, open: None, note: None, focus });
+        self.menu = Some(Menu { target: Target::Team(log), at, open: None, picked: None, note: None, focus });
     }
 
     pub(crate) fn toggle_list_options(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
@@ -403,7 +450,7 @@ impl Shell {
         if open {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            self.list_options = Some(OptionsMenu { y, place_open: false, note: None, focus });
+            self.list_options = Some(OptionsMenu { y, place_open: false, picked: None, note: None, focus });
         }
     }
 
@@ -611,7 +658,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn set_option(&mut self, opt: Opt, cx: &mut Context<Self>) {
+    fn set_option(&mut self, opt: Opt, window: &mut Window, cx: &mut Context<Self>) {
         let mut o = self.marks.options;
         match opt {
             Opt::PlaceMenu => {
@@ -621,8 +668,10 @@ impl Shell {
                 return cx.notify();
             }
             Opt::MarkAllRead => return self.mark_all_read(cx),
-            // Opened where the click is handled, with the window to focus it in.
-            Opt::Worktrees => return,
+            Opt::Worktrees => {
+                let Some(y) = self.list_options.as_ref().map(|m| m.y) else { return };
+                return self.toggle_worktrees(y, window, cx);
+            }
             Opt::Sort(sort) => o.sort = sort,
             Opt::ByProject(on) => o.by_project = on,
             Opt::Logo => o.logo = !o.logo,
@@ -656,8 +705,14 @@ impl Shell {
         self.close_menus(cx);
     }
 
-    fn thread_menu(&self, menu: &Menu, key: &ThreadKey, sub: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let t = cx.global::<Theme>();
+    /// The open menu's rows, and its open submenu's.
+    fn menu_items(&self) -> Option<(Items<Act>, Option<Beside<Act>>)> {
+        let menu = self.menu.as_ref()?;
+        let (key, sub) = match &menu.target {
+            Target::Thread(key, sub) => (key, *sub),
+            Target::Section(name) => return Some((self.section_items(name)?, None)),
+            Target::Team(_) => return Some((vec![item("Leave…", "", Act::Leave)], None)),
+        };
         let (path, project) = self.locate(key)?;
         let thread = *path.last()?;
         let marked = !thread.head.id.is_empty();
@@ -700,7 +755,7 @@ impl Shell {
             ]
         };
         let beside = menu.open.map(|open| {
-            let (items, checks, width) = match open {
+            let (items, checks) = match open {
                 Sub::Section => {
                     let current = self.marks.section(thread);
                     let mut items: Vec<_> = self
@@ -715,9 +770,9 @@ impl Shell {
                         items.push(None);
                     }
                     items.push(item("New section…", "", Act::NewSection));
-                    (items, true, 160.)
+                    (items, true)
                 }
-                Sub::Hide => (vec![item("Until it replies", "", Act::Until), item("For good", "", Act::ForGood)], false, 160.),
+                Sub::Hide => (vec![item("Until it replies", "", Act::Until), item("For good", "", Act::ForGood)], false),
                 Sub::Copy => {
                     let resumable = thread.conversation().is_some();
                     let items = vec![
@@ -726,19 +781,27 @@ impl Shell {
                         item("Checkout path", "", Act::Copy(Copied::Path)),
                         disabled(item("Resume command", "", Act::Copy(Copied::Resume)), resumable),
                     ];
-                    (items, false, 170.)
+                    (items, false)
                 }
             };
-            let id = match open {
-                Sub::Section => "submenu-section",
-                Sub::Hide => "submenu-hide",
-                Sub::Copy => "submenu-copy",
-            };
-            let go = self.goer(cx);
-            (Act::Open(open), 187., rows(panel(id, width, t), items, checks, None, t, go))
+            Beside { of: Act::Open(open), items, checks }
         });
-        let go = self.goer(cx);
-        let mut menu_box = rows(panel("thread-menu", 187., t), items, false, beside, t, go);
+        Some((items, beside))
+    }
+
+    fn thread_menu(&self, menu: &Menu, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let t = cx.global::<Theme>();
+        let (items, beside) = self.menu_items()?;
+        let picked = menu.picked.as_ref();
+        let beside = beside.zip(menu.open).map(|(b, open)| {
+            let (id, width) = match open {
+                Sub::Section => ("submenu-section", 160.),
+                Sub::Hide => ("submenu-hide", 160.),
+                Sub::Copy => ("submenu-copy", 170.),
+            };
+            (b.of, 187., rows(panel(id, width, t), b.items, b.checks, None, picked, t, self.goer(cx)))
+        });
+        let mut menu_box = rows(panel("thread-menu", 187., t), items, false, beside, picked, t, self.goer(cx));
         if let Some(note) = &menu.note {
             menu_box = menu_box.child(
                 div().flex_none().w_full().px(px(10.)).py(px(4.)).text_size(px(12.)).text_color(t.wait).child(note.clone()),
@@ -753,24 +816,23 @@ impl Shell {
         move |act: &Act, over: bool, window: &mut Window, cx: &mut gpui::App| {
             let act = act.clone();
             shell
-                .update(cx, |s, cx| match (&act, over) {
-                    (Act::Open(sub), true) => {
-                        if let Some(m) = &mut s.menu
-                            && m.open != Some(*sub)
-                        {
-                            m.open = Some(*sub);
-                            cx.notify();
-                        }
+                .update(cx, |s, cx| {
+                    if !over {
+                        return s.act(act, window, cx);
                     }
-                    (_, true) => {}
-                    _ => s.act(act, window, cx),
+                    let Some(m) = &mut s.menu else { return };
+                    if let Act::Open(sub) = act {
+                        m.open = Some(sub);
+                    }
+                    // The mouse has the row now, not the keys: Esc closes it all.
+                    m.picked = None;
+                    cx.notify();
                 })
                 .ok();
         }
     }
 
-    fn section_menu(&self, name: &str, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let t = cx.global::<Theme>();
+    fn section_items(&self, name: &str) -> Option<Items<Act>> {
         let order: Vec<String> = self.marks.groups(self.listed()).sections.into_iter().map(|(n, _)| n).collect();
         let at = order.iter().position(|n| n == name)?;
         let (before, after) = (at.checked_sub(1).map(|i| &order[i]), order.get(at + 1));
@@ -783,34 +845,23 @@ impl Shell {
         if let Some(i) = &mut down {
             i.enabled = after.is_some();
         }
-        let go = self.goer(cx);
-        Some(rows(panel("section-menu", 150., t), vec![up, down], false, None, t, go))
+        Some(vec![up, down])
     }
 
-    fn options_menu(&self, m: &OptionsMenu, cx: &Context<Self>) -> Stateful<Div> {
+    fn short_menu(&self, id: &'static str, menu: &Menu, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let t = cx.global::<Theme>();
+        let (items, _) = self.menu_items()?;
+        Some(rows(panel(id, 150., t), items, false, None, menu.picked.as_ref(), t, self.goer(cx)))
+    }
+
+    /// The list options: Sort, Group, Show and what is below them; then Show's open submenu.
+    fn option_items(&self, m: &OptionsMenu) -> ([Items<Opt>; 4], Option<Beside<Opt>>) {
         let o = self.marks.options;
         let check = |label: &str, on: bool, opt: Opt| Some(Item { check: on, ..item(label.to_owned(), "", opt).unwrap() });
         let place = match o.place {
             Place::Selected => "Selected row only",
             Place::Every => "Every row",
             Place::Never => "Never",
-        };
-        let shell = cx.entity().downgrade();
-        let y = m.y;
-        let go = move |opt: &Opt, over: bool, window: &mut Window, cx: &mut gpui::App| {
-            let opt = opt.clone();
-            shell
-                .update(cx, |s, cx| match (&opt, over) {
-                    (Opt::Worktrees, false) => s.toggle_worktrees(y, window, cx),
-                    (Opt::PlaceMenu, true) => s.set_option(Opt::PlaceMenu, cx),
-                    (_, true) => {}
-                    _ => s.set_option(opt, cx),
-                })
-                .ok();
-        };
-        let section = |menu: Stateful<Div>, title: &'static str, items: Vec<Option<Item<Opt>>>, beside| {
-            rows(menu.child(caption(title, t)), items, true, beside, t, go.clone())
         };
         let sort = vec![
             check("Last activity", o.sort == Sort::Activity, Opt::Sort(Sort::Activity)),
@@ -828,21 +879,48 @@ impl Shell {
             check("Time of last activity", o.time, Opt::Time),
             check("Sub count when folded", o.sub_count, Opt::Subs),
         ];
-        let places = m.place_open.then(|| {
-            let items = vec![
+        let places = m.place_open.then(|| Beside {
+            of: Opt::PlaceMenu,
+            items: vec![
                 check("Selected row only", o.place == Place::Selected, Opt::Place(Place::Selected)),
                 check("Every row", o.place == Place::Every, Opt::Place(Place::Every)),
                 check("Never", o.place == Place::Never, Opt::Place(Place::Never)),
-            ];
-            (Opt::PlaceMenu, 326., rows(panel("submenu-place", 170., t), items, true, None, t, go.clone()))
+            ],
+            checks: true,
         });
+        ([sort, group, show, vec![item("Show one worktree…", "", Opt::Worktrees), item("Mark all read", "", Opt::MarkAllRead)]], places)
+    }
+
+    fn options_menu(&self, m: &OptionsMenu, cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.global::<Theme>();
+        let picked = m.picked.as_ref();
+        let shell = cx.entity().downgrade();
+        let go = move |opt: &Opt, over: bool, window: &mut Window, cx: &mut gpui::App| {
+            let opt = opt.clone();
+            shell
+                .update(cx, |s, cx| {
+                    if !over {
+                        return s.set_option(opt, window, cx);
+                    }
+                    let Some(m) = &mut s.list_options else { return };
+                    m.place_open |= opt == Opt::PlaceMenu;
+                    m.picked = None;
+                    cx.notify();
+                })
+                .ok();
+        };
+        let ([sort, group, show, rest], places) = self.option_items(m);
+        let section = |menu: Stateful<Div>, title: &'static str, items: Items<Opt>| {
+            rows(menu.child(caption(title, t)), items, true, None, picked, t, go.clone())
+        };
+        let places = places.map(|b| (b.of, 326., rows(panel("submenu-place", 170., t), b.items, b.checks, None, picked, t, go.clone())));
         let mut menu = panel("options-menu", 326., t);
-        menu = section(menu, "Sort", sort, None).child(rule(t));
-        menu = section(menu, "Group", group, None).child(rule(t));
+        menu = section(menu, "Sort", sort).child(rule(t));
+        menu = section(menu, "Group", group).child(rule(t));
         // The submenu sits beside its row: rows() counts from the top of the rows it lays out.
-        let show_menu = rows(panel("show", 316., t).p_0().border_0().shadow_none().rounded_none(), show, true, places, t, go.clone());
+        let show_menu = rows(panel("show", 316., t).p_0().border_0().shadow_none().rounded_none(), show, true, places, picked, t, go.clone());
         menu = menu.child(caption("Show", t)).child(show_menu);
-        menu = rows(menu.child(rule(t)), vec![item("Show one worktree…", "", Opt::Worktrees), item("Mark all read", "", Opt::MarkAllRead)], true, None, t, go);
+        menu = rows(menu.child(rule(t)), rest, true, None, picked, t, go);
         if let Some(note) = &m.note {
             menu = menu.child(div().px(px(10.)).text_size(px(12.)).text_color(t.delt).child(note.clone()));
         }
@@ -902,6 +980,9 @@ impl Shell {
         if e.keystroke.modifiers.modified() {
             return;
         }
+        if self.menu_step(&e.keystroke.key, window, cx) {
+            return cx.stop_propagation();
+        }
         if e.keystroke.key == "escape" {
             cx.stop_propagation();
             return self.close_menus(cx);
@@ -926,7 +1007,62 @@ impl Shell {
             _ => return,
         };
         cx.stop_propagation();
+        if let Act::Open(_) = act {
+            return self.open_beside(act, window, cx);
+        }
         self.act(act, window, cx);
+    }
+
+    /// A submenu opened by a key has its first row picked.
+    fn open_beside(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(act.clone(), window, cx);
+        let picked = self.menu_items().and_then(|(_, beside)| first(&beside?.items));
+        if let Some(m) = self.menu.as_mut().filter(|m| m.open.is_some()) {
+            m.picked = picked.or(Some(act));
+        }
+    }
+
+    /// A key that moves in the open menu or chooses its picked row; false when it is not one.
+    fn menu_step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(m) = &self.list_options {
+            let (sections, beside) = self.option_items(m);
+            let main: Items<Opt> = sections.into_iter().flatten().collect();
+            let Some(step) = step(key, &main, beside.as_ref(), m.picked.as_ref()) else { return false };
+            if let Step::Go(opt) = step {
+                self.set_option(opt, window, cx);
+                return true;
+            }
+            let Some(m) = &mut self.list_options else { return false };
+            match step {
+                Step::Pick(opt) => {
+                    m.place_open &= matches!(opt, Opt::Place(_));
+                    m.picked = Some(opt);
+                }
+                Step::Back(opt) => (m.place_open, m.picked) = (false, Some(opt)),
+                Step::Open(_) => (m.place_open, m.picked) = (true, Some(Opt::Place(Place::Selected))),
+                Step::Go(_) => {}
+            }
+            cx.notify();
+            return true;
+        }
+        let Some((main, beside)) = self.menu_items() else { return false };
+        let picked = self.menu.as_ref().and_then(|m| m.picked.as_ref());
+        let Some(step) = step(key, &main, beside.as_ref(), picked) else { return false };
+        let inside = |act: &Act| beside.as_ref().is_some_and(|b| b.items.iter().flatten().any(|i| i.act == *act));
+        let Some(m) = &mut self.menu else { return false };
+        match step {
+            Step::Pick(act) => {
+                if !inside(&act) {
+                    m.open = None;
+                }
+                m.picked = Some(act);
+            }
+            Step::Back(act) => (m.open, m.picked) = (None, Some(act)),
+            Step::Open(act) => self.open_beside(act, window, cx),
+            Step::Go(act) => self.act(act, window, cx),
+        }
+        cx.notify();
+        true
     }
 
     fn menu_thread(&self) -> Option<&Thread> {
@@ -938,12 +1074,9 @@ impl Shell {
     pub(crate) fn sidebar_menus(&self, cx: &Context<Self>) -> Option<Div> {
         let (at, content, focus) = if let Some(m) = &self.menu {
             let content = match &m.target {
-                Target::Thread(key, sub) => self.thread_menu(m, key, *sub, cx),
-                Target::Section(name) => self.section_menu(name, cx),
-                Target::Team(_) => {
-                    let t = cx.global::<Theme>();
-                    Some(rows(panel("team-menu", 150., t), vec![item("Leave…", "", Act::Leave)], false, None, t, self.goer(cx)))
-                }
+                Target::Thread(..) => self.thread_menu(m, cx),
+                Target::Section(_) => self.short_menu("section-menu", m, cx),
+                Target::Team(_) => self.short_menu("team-menu", m, cx),
             }?;
             (m.at, content, Some(m.focus.clone()))
         } else if let Some(m) = &self.list_options {
@@ -1043,7 +1176,7 @@ impl Shell {
             let options = |cx: &mut gpui::AsyncApp, opt: Option<Opt>| {
                 window.update(cx, |_, w, cx| {
                     this.update(cx, |s, cx| match opt {
-                        Some(opt) => s.set_option(opt, cx),
+                        Some(opt) => s.set_option(opt, w, cx),
                         None => {
                             let y = s.proof_spots.borrow().get("list-options").map_or(px(195.), |b| b.top());
                             s.toggle_list_options(y, w, cx);

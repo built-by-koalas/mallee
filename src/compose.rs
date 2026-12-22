@@ -47,6 +47,23 @@ impl Attachment {
     }
 }
 
+/// A thread's title without the lines its attachments added after your words; with no words, what the first one names.
+pub fn title(asked: &str) -> &str {
+    let lines = asked.match_indices("Attached ").filter(|(at, _)| asked[..*at].chars().next_back().is_none_or(char::is_whitespace));
+    for (at, _) in lines {
+        let line = &asked[at..];
+        let Some((named, rest)) = line.split_once(": ") else { continue };
+        let ours = ["Attached note ", "Attached design frame ", "Attached pull request #"].iter().any(|start| named.starts_with(start))
+            && ["read it with `mallee notes read ", "see it with `mallee design shot ", "read it with `gh pr view "].iter().any(|how| rest.starts_with(how))
+            && !named[1..].contains("Attached ");
+        if ours {
+            let words = asked[..at].trim_end();
+            return if words.is_empty() { named } else { words };
+        }
+    }
+    asked
+}
+
 /// Every note, design frame and open pull request a checkout can attach, in that order.
 /// Pull requests ask the forge (gh): read this off the main thread. A name goes into a command the agent
 /// runs, and a design's file can name a frame anything: only plain names, none that reads as a flag.
@@ -366,7 +383,13 @@ mod tests {
              Attached pull request #68: read it with `gh pr view 68`."
         );
         let alone = Composer { attached: vec![Attachment::Pr { number: 68, title: String::new() }], ..Default::default() };
-        assert_eq!(alone.sent(), "Attached pull request #68: read it with `gh pr view 68`.");
+        let alone = alone.sent();
+        assert_eq!(alone, "Attached pull request #68: read it with `gh pr view 68`.");
+        // Their lines are not the thread's title, on one line or several.
+        assert_eq!(title(&alone), "Attached pull request #68");
+        assert_eq!(title("Read Attached note plan/relay: read it with `mallee notes read plan/relay`. Attached pull…"), "Read");
+        assert_eq!(title("Attached note to self. Attached note a: read it with `mallee notes read a`."), "Attached note to self.");
+        assert_eq!(title("Attached note taking: is it any good?"), "Attached note taking: is it any good?");
         let odd = Attachment::Frame { design: "site".into(), frame: "a;$(id)".into() };
         assert!(odd.line().ends_with("`mallee design shot site 'a;$(id)'`."), "{}", odd.line());
     }
