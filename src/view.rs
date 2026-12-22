@@ -2465,6 +2465,7 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
         let (top, wide) = (y.saturating_sub(h).max(area.y), line.width().min(w as usize) as u16);
         // a sub's line, or an action under it, does its own thing: its key says which
         if let Some(key) = app.fold_at(i).filter(|k| k.starts_with(char::is_alphabetic)) {
+            app.card_drawn(key, top);
             hit(app, area.x, top, wide, y - top, Hit::Row(row_id(key)));
         } else if is_fold(&line) && line.spans.iter().rev().nth(1).is_some_and(|s| s.content == FOLD) || first.is_some_and(is_step) {
             hit(app, area.x, top, wide, y - top, Hit::Fold);
