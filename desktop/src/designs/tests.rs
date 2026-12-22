@@ -359,6 +359,17 @@ fn a_text_is_edited_in_place_and_never_over_a_newer_version() {
     assert!(notice(cx, &view).starts_with("It says “Two” now") && html(&f).contains("<h1>Two</h1>"));
     keys(cx, "enter");
     assert!(html(&f).contains("<h1>One more?!</h1>"));
+    // Another element is in its place by then: still the design's newer version, and the words are kept.
+    click_in(cx, &view, "note", 30., 30.);
+    write_text(cx, " So");
+    let before = html(&f);
+    std::fs::write(f.dir.join("phone.mled"), before.replace("<h1>One more?!</h1>", "<h2>One more?!</h2>")).unwrap();
+    keys(cx, "enter");
+    assert_eq!(words(cx).1.as_deref(), Some("One more?! So"));
+    assert!(view.read_with(cx, |v, _| v.kept.as_ref().is_some_and(|k| k.why.starts_with("The design changed meanwhile"))));
+    std::fs::write(f.dir.join("phone.mled"), before).unwrap();
+    keys(cx, "escape");
+    look(cx);
     // Its text taken out of the design while typed: the words are kept to copy.
     click_in(cx, &view, "note", 30., 30.);
     write_text(cx, " Yes");
@@ -429,6 +440,57 @@ fn no_more_frames_are_drawn_at_once_however_fast_designs_are_switched() {
     Designs::open(&f.dir).unwrap().write("phone", html, "claude", None).unwrap();
     look(cx);
     assert_eq!(view.read_with(cx, |v, _| v.shots.keys().cloned().collect::<Vec<_>>()), ["notes"]);
+}
+
+#[test]
+fn a_chrome_that_always_fails_is_tried_once_a_pause_for_each_frame() {
+    static TRIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tried = || TRIED.load(std::sync::atomic::Ordering::Relaxed);
+    let f = fixture("failing", false);
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    // Forty frames, all in view.
+    let html = |n: usize| {
+        let (rows, sections): (Vec<_>, Vec<_>) = (0..40)
+            .map(|k| {
+                (format!("f{k} 40x40 at {},{}", k % 8 * 60, k / 8 * 60), format!("<section data-frame=\"f{k}\"><h1>{n}</h1></section>"))
+            })
+            .unzip();
+        format!("<!--\n{}\n-->\n{}", rows.join("\n"), sections.concat())
+    };
+    let mut store = Designs::open(&f.dir).unwrap();
+    store.write("many", html(0), "claude", None).unwrap();
+    view.update(cx, |v, cx| {
+        v.draw = |_, _, _, _, _| {
+            // Were it tried without end, this ends the test.
+            assert!(TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 400, "tried again and again");
+            Err("Chrome made no picture".into())
+        };
+        v.show(v.place.clone(), Some("many".into()), cx);
+    });
+    let mut most = 0;
+    while cx.executor().tick() {
+        most = most.max(view.read_with(cx, |v, _| v.drawing));
+    }
+    assert_eq!(most, DRAWING);
+    assert_eq!(tried(), 40);
+    // An agent writes on and on: they are left alone.
+    for n in 1..4 {
+        store.write("many", html(n), "claude", None).unwrap();
+        look(cx);
+    }
+    assert_eq!(tried(), 40);
+    cx.executor().advance_clock(PAUSE);
+    cx.run_until_parked();
+    assert_eq!(tried(), 80);
+    // The same version is not tried again; Draw again is a person's word.
+    cx.executor().advance_clock(PAUSE * 3);
+    cx.run_until_parked();
+    assert_eq!(tried(), 80);
+    view.update(cx, |v, cx| v.draw_again(cx));
+    cx.run_until_parked();
+    assert_eq!(tried(), 120);
+    assert_eq!(view.read_with(cx, |v, _| v.drawing), 0);
 }
 
 #[test]

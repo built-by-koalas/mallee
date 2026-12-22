@@ -26,8 +26,10 @@ use std::{
 const RECHECK: Duration = Duration::from_secs(2);
 const EDITORS: Duration = Duration::from_secs(5);
 
-/// Frames drawn at once: each is a Chrome of its own.
-const DRAWING: usize = 3;
+/// Frames drawn at once: each is a Chrome of its own, and the core starts no more.
+const DRAWING: usize = design::DRAWING;
+/// How long a frame that could not be drawn is left alone, though newer versions of it come.
+const PAUSE: Duration = Duration::from_secs(10);
 
 /// Opens the thread with this short id.
 pub(crate) struct OpenThread(pub String);
@@ -153,6 +155,8 @@ struct Shot {
     again: bool,
     /// The version and scheme that could not be drawn, and why.
     failed: Option<((i64, bool), String)>,
+    /// It failed just now: not tried again yet, but by Draw again.
+    resting: bool,
 }
 
 /// The smallest picture that is sharp at `scale` screen pixels to one of the frame's, or the largest a graphics card
@@ -356,7 +360,7 @@ impl DesignsView {
         if let Some(Ok(shelf)) = &self.shelf {
             // Chrome was installed: the frames it was missing for are drawn.
             if shelf.draws && !drew {
-                self.shots.values_mut().for_each(|s| s.failed = None);
+                self.shots.values_mut().for_each(|s| (s.failed, s.resting) = (None, false));
             }
             for (_, gone) in self.shots.extract_if(|name, _| !shelf.frames.iter().any(|f| f.name == *name)) {
                 if let Some(image) = gone.image {
@@ -603,7 +607,7 @@ impl DesignsView {
             if shot.busy || self.drawing >= DRAWING {
                 continue;
             }
-            let failed = shot.failed.as_ref().is_some_and(|(of, _)| *of == want);
+            let failed = shot.failed.as_ref().is_some_and(|(of, _)| *of == want || shot.resting);
             let redraw = shot.again || shot.of != want && !failed;
             if !redraw && (failed || shot.image.is_some() && shot.level == sharp) {
                 continue;
@@ -625,6 +629,7 @@ impl DesignsView {
             });
             cx.spawn(async move |this, cx| {
                 let done: Result<_, String> = done.await;
+                let failed = done.is_err();
                 this.update(cx, |view, cx| {
                     view.drawing -= 1;
                     // The next waiting is drawn, whatever became of this one.
@@ -644,7 +649,7 @@ impl DesignsView {
                                 }
                             }
                         }
-                        Err(why) => shot.failed = Some((want, why)),
+                        Err(why) => (shot.failed, shot.resting) = (Some((want, why)), true),
                     }
                     // The frame edited, not one drawn beside it.
                     if let Some(Writing::Text(spot, _)) = &view.writing
@@ -659,6 +664,16 @@ impl DesignsView {
                     }
                 })
                 .ok();
+                if failed {
+                    cx.background_executor().timer(PAUSE).await;
+                    this.update(cx, |view, cx| {
+                        if let Some(shot) = view.shots.get_mut(&name).filter(|_| view.turn == turn) {
+                            shot.resting = false;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
             })
             .detach();
         }
