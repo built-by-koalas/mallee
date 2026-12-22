@@ -45,12 +45,12 @@ enum ConnectionError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .verify: "Verify the SSH host key."
-        case .hostChanged: "SSH host key changed. Check the machine before forgetting the saved connection."
+        case .hostChanged: "This machine shows another identity than before, so mallee stopped. If you reinstalled it or changed its keys, forget the connection and connect again. If not, find out why first."
         case .keychain(errSecUserCanceled): "Authentication cancelled. Unlock the SSH key to connect."
         case .keychain(errSecAuthFailed): "Set a device passcode and authenticate to use the SSH key."
         case .keychain(let status): "Can’t access the SSH key (\(status))."
-        case .unauthorized: "SSH refused this key. Copy the public key from the menu and add it to ~/.ssh/authorized_keys on the machine."
-        case .incompatible: "Update Mallee on the machine to a version with connect --koala --sessions."
+        case .unauthorized: "The machine does not know this phone’s key. Paste the phone’s line in Terminal there, signed in as the same user, then connect again."
+        case .incompatible: "Mallee on the machine is too old for this app. Update it there, then connect again."
         case .tooLong: "Mallee sent a line too large to read."
         case .closed: "Connection closed. Check the machine and reconnect."
         case .unreadable: "The machine sent something this app can’t read. Update the app or Mallee."

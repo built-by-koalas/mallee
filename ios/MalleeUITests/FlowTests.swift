@@ -379,6 +379,22 @@ final class FlowTests: XCTestCase {
         shot("home-empty")
     }
 
+    func testShotsOfTheFirstLaunch() {
+        looks("first", sample: "first") { see(app.buttons["Connect your Mac"]) }
+        looks("first-key", sample: "first") {
+            see(app.buttons["Connect your Mac"])
+            app.buttons["Connect your Mac"].tap()
+            see(app.buttons["I pasted it"])
+        }
+        looks("first-host", sample: "first") {
+            see(app.buttons["Connect your Mac"])
+            app.buttons["Connect your Mac"].tap()
+            see(app.buttons["I pasted it"])
+            app.buttons["I pasted it"].tap()
+            see(app.buttons["Connect"])
+        }
+    }
+
     func testAThreadKeptElsewhereSaysWhereToOpenIt() {
         looks("elsewhere") {
             for _ in 0..<8 where !button("Rotate relay keys").isHittable { app.swipeUp() }

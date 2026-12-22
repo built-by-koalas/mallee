@@ -4,10 +4,7 @@ enum ThreadPage { case plan, review }
 
 struct ChatView: View {
     @Bindable var chat: Chat
-    @State private var newAfterSetup = false
     @State private var settingUp = false
-    @State private var editing = Machine()
-    @State private var port = "22"
     @State private var forgetting = false
     @State private var copied = false
     @State private var page: ThreadPage?
@@ -20,7 +17,9 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if starting {
+            if chat.machine == nil || settingUp {
+                ConnectView(chat: chat, cancel: chat.machine == nil ? nil : { settingUp = false })
+            } else if starting {
                 NewThreadView(chat: chat, draft: $newThread) { starting = false }
             } else if let page, let thread = chat.thread {
                 switch page {
@@ -36,6 +35,7 @@ struct ChatView: View {
         .onChange(of: chat.thread) { old, _ in
             if old == nil || chat.session?.was != old { page = nil } // A thread that only got its lasting id stays put.
         }
+        .onChange(of: chat.connected) { if chat.connected { settingUp = false } }
         .onChange(of: chat.session?.asks, initial: true) { _, question in
             // A question that changes under an open sheet is told there, not swapped under the finger.
             guard chat.hasHome, let question, asking == nil else { return }
@@ -47,20 +47,6 @@ struct ChatView: View {
             if let next = chat.session?.asks, next.id != seen { answer(next) }
         } content: { AskSheet(chat: chat, question: $0, seen: $seen) }
         .sheet(isPresented: $chat.choosing) { NewKoalaPicker(chat: chat) }
-        .alert("Connect over SSH", isPresented: $settingUp) {
-            TextField("Host or Tailscale address", text: $editing.host).keyboardType(.URL).textInputAutocapitalization(.never)
-            TextField("User", text: $editing.user).textInputAutocapitalization(.never)
-            TextField("Port", text: $port).keyboardType(.numberPad)
-            TextField("Project (~/src/project)", text: $editing.project).textInputAutocapitalization(.never)
-            Button("Connect") {
-                editing.port = Int(port) ?? 0
-                if editing.valid { chat.connect(to: editing, newKoala: newAfterSetup) }
-                else { chat.notice = "Enter a host, user and valid SSH port." }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Add this phone’s public key to ~/.ssh/authorized_keys on your machine. Copy it from the menu.")
-        }
         .alert("Verify \(chat.verification?.host ?? "host")", isPresented: Binding(
             get: { chat.verification != nil }, set: { _ in }
         )) {
@@ -68,7 +54,7 @@ struct ChatView: View {
             Button("Cancel", role: .cancel) { chat.suspend() }
         } message: {
             let key = chat.verification?.fingerprint ?? ""
-            Text("Check the SSH host fingerprint on the machine before trusting it.\n\n\(key.prefix(25))\n\(key.dropFirst(25))")
+            Text("Trust it only if the machine shows the same. In Terminal there, run:\nls /etc/ssh/ssh_host_*_key.pub | xargs -n1 ssh-keygen -E sha256 -lf\n\n\(key.prefix(25))\n\(key.dropFirst(25))")
         }
         .alert("Forget this connection?", isPresented: $forgetting) {
             Button("Forget", role: .destructive) { chat.forget() }
@@ -79,7 +65,7 @@ struct ChatView: View {
         .alert("SSH public key copied", isPresented: $copied) {
             Button("OK") {}
         } message: {
-            Text("Add the entire line, including restrict, to ~/.ssh/authorized_keys on the machine, then choose Connect over SSH.")
+            Text("Add the entire line, including restrict, to ~/.ssh/authorized_keys on the machine, then connect.")
         }
     }
 
@@ -96,7 +82,7 @@ struct ChatView: View {
             } else if chat.onHome {
                 KoalaList(chat: chat, newKoala: newChat)
             } else if chat.empty && chat.session?.conv.isEmpty != false && chat.session?.transcript != false {
-                Welcome(chat: chat, suggestion: suggest, connect: configure)
+                Welcome(suggestion: suggest)
             } else {
                 ConversationView(chat: chat) { page = $0 }
             }
@@ -135,7 +121,7 @@ struct ChatView: View {
                 WideButton(planWaits ? "Read the plan" : question.kind == "permission" ? "Needs your OK" : "Needs your answer", main: true) { answer(question) }
                     .padding(.horizontal, 14).padding(.top, 6)
             } else if !showsHome && !chat.onHome && !chat.opening && !chat.loadingList && !chat.connecting {
-                Composer(chat: chat, typing: $typing, configure: configure)
+                Composer(chat: chat, typing: $typing)
             }
         }
     }
@@ -217,7 +203,7 @@ struct ChatView: View {
                 Text(chat.connected ? "Connected to \(host)" : host)
                 Button("Reconnect", systemImage: "arrow.clockwise") { chat.connect() }
             }
-            Button("Connect over SSH", systemImage: "network", action: configure)
+            Button("Change machine", systemImage: "network") { typing = false; settingUp = true }
             Button("Copy SSH public key", systemImage: "key") {
                 Task {
                     do {
@@ -251,18 +237,7 @@ struct ChatView: View {
         typing = false
         if chat.hasHome { starting = true }
         else if chat.connected { chat.choosing = true }
-        else if chat.machine == nil {
-            configure()
-            newAfterSetup = true
-        } else { chat.connect(newKoala: true) }
-    }
-
-    private func configure() {
-        newAfterSetup = false
-        typing = false
-        editing = chat.machine ?? Machine()
-        port = String(editing.port)
-        settingUp = true
+        else { chat.connect(newKoala: true) }
     }
 
     private func suggest(_ text: String) {
@@ -272,9 +247,7 @@ struct ChatView: View {
 }
 
 private struct Welcome: View {
-    let chat: Chat
     let suggestion: (String) -> Void
-    let connect: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -283,19 +256,13 @@ private struct Welcome: View {
                 VStack(spacing: 0) {
                     Grove(size: 80, animated: true).frame(width: 96, height: 96)
                     Text(greeting).font(.title2.weight(.semibold)).padding(.top, 12)
-                    if chat.machine == nil && !chat.connecting {
-                        Button(action: connect) {
-                            Text("Connect to a machine").font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
-                        }
-                    } else {
-                        Text(summary).font(.subheadline).foregroundStyle(.secondary).padding(.top, 4)
-                    }
+                    Text("What should koala work on?").font(.subheadline).foregroundStyle(.secondary).padding(.top, 4)
                     let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
                     layout {
                         pill("Where are we?", "scope")
                         pill("Start an agent", "play.fill")
                     }
-                    .padding(.top, chat.machine == nil ? 0 : 12)
+                    .padding(.top, 12)
                     pill("Review PRs", "arrow.triangle.pull")
                 }
                 .multilineTextAlignment(.center)
@@ -330,11 +297,5 @@ private struct Welcome: View {
         case 12..<18: "Good afternoon"
         default: "Good evening"
         }
-    }
-
-    private var summary: String {
-        if let target = chat.connectingTo { return "Connecting to \(target.host)…" }
-        if !chat.connected { return "Not connected" }
-        return "What should koala work on?"
     }
 }

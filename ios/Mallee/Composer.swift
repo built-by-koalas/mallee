@@ -3,7 +3,6 @@ import SwiftUI
 struct Composer: View {
     @Bindable var chat: Chat
     var typing: FocusState<Bool>.Binding
-    let configure: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var height
 
@@ -11,14 +10,12 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            suggestions
             let question = chat.session?.asks
             let canWrite = question == nil || (question?.custom == true && question?.request != nil)
             let prompt = question != nil ? (canWrite ? "Type an answer" : "Choose an answer above") : chat.working ? "Steer or ask" : "Ask"
             HStack(alignment: .bottom, spacing: 4) {
                 Menu {
-                    Button("Where are we?", systemImage: "scope") { command("/status") }
-                    if !chat.hasHome { Button("Connect over SSH", systemImage: "network", action: configure) }
+                    Button("Where are we?", systemImage: "scope") { chat.draft = "Where are we?"; typing.wrappedValue = true }
                 } label: {
                     Image(systemName: "plus").font(.system(size: 19, weight: .medium)).frame(width: 44, height: 44).contentShape(Rectangle())
                 }.accessibilityLabel("Add").disabled(question != nil)
@@ -61,43 +58,12 @@ struct Composer: View {
         }
     }
 
-    private var commands: [String] { ["/status", "/connect"] }
-
-    @ViewBuilder private var suggestions: some View {
-        let token = chat.draft.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
-        let matches = commands.filter { $0.lowercased().hasPrefix(token.lowercased()) }
-        if typing.wrappedValue && !token.isEmpty && token == chat.draft && !matches.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack {
-                    ForEach(matches, id: \.self) { item in
-                        Button { command(item) } label: {
-                            Text(item).font(.subheadline).padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(Color.soft, in: Capsule()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }.padding(.horizontal, 16)
-            }
-        }
-    }
-
     private func submit() {
-        if chat.session?.asks == nil && commands.contains(trimmed) { command(trimmed); return }
         guard chat.connected else {
-            if chat.machine == nil { configure() } else { chat.connect() }
+            chat.connect()
             return
         }
         typing.wrappedValue = false
         chat.send()
-    }
-
-    private func command(_ name: String) {
-        if chat.draft.hasPrefix("/") { chat.draft = "" }
-        switch name {
-        case "/connect": configure()
-        default:
-            chat.draft = "Where are we?"
-            typing.wrappedValue = true
-        }
     }
 }
