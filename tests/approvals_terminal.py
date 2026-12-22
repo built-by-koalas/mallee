@@ -292,13 +292,13 @@ def frozen(t: Terminal):
 
 
 def turn_to(t: Terminal, words: str) -> None:
-    """The question went while something was chosen in it: no digit and no Enter is for the new one until an arrow says so."""
+    """The question went while something was chosen in it: no digit, arrow or Enter is for the new one until ⌃L says so."""
     t.expect("is gone, ")
     t.expect(words)
-    t.keys("1", "Enter")
+    t.keys("Down", "Down", "Enter", "1", "Enter")
     time.sleep(.5)
     t.expect("is gone, ", absent="Send answer")
-    t.keys("Down")
+    t.keys("C-l")
     screen = t.expect("1  Yes", absent="is gone, ")
     assert "changed" not in screen and "Send answer" not in screen, screen
 
@@ -342,7 +342,8 @@ def inbox(root: Path) -> None:
     other.gets(b"1")
     assert first.got() == b"", first.got()
     print("PASS  a digit pressed together with ⌃L never answers the question left")
-    # and nothing is chosen in the one that comes next
+    # and nothing is chosen in the one that comes next (nor sent there, before it is known that this one went)
+    t.expect("Sent to claude")
     t.expect(f"echo {first.name}-3", absent="Send answer")
     click(t, "1  Yes")
     t.expect("Send answer")
@@ -389,6 +390,7 @@ def confirm(root: Path) -> None:
     chosen()
     t.keys("F4")
     first.gets(b"1")
+    t.expect("Sent to claude")
     t.expect(f"echo {other.name}-1", absent="Send answer")
     t.keys("2")
     t.expect("F4 Send answer")

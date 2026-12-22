@@ -1003,7 +1003,10 @@ exec /bin/sh -c "$*"
     t.expect("question changed")
     assert not (remote / "api").exists() and not (remote / "web").exists()
     (home / "replace").unlink()
-    t.expect("updated full")
+    # the first click only turns to the question that took its place
+    t.expect("is gone, ")
+    t.click("updated full")
+    assert "Send “" not in t.expect("updated full", absent="is gone, ")
     t.click("updated full")
     t.expect("Send “updated full”")
     t.keys("Enter")
