@@ -1,6 +1,6 @@
 // An agent's words as tokens. Never HTML: Markdown.tsx draws each token as an element, and its text as text.
 
-export type Inline = { kind: "text" | "code"; text: string; bold: boolean } | { kind: "link"; text: string; to: string; bold: boolean };
+export type Inline = { kind: "text" | "code"; text: string; bold: boolean } | { kind: "link"; text: string; to: string; host?: string; bold: boolean };
 
 export type Piece =
   | { kind: "text"; of: Inline[]; level: number }
@@ -11,22 +11,27 @@ export type Piece =
   | { kind: "table"; head: Inline[][]; rows: Inline[][][] }
   | { kind: "gap" };
 
-/** Where a link may lead: a web page, and nowhere else. */
+/** Longer lines are drawn as they are: no one reads one, and to take it apart would hold the window still. */
+const LONG = 4000;
+
+/** Where a link may lead: a web page, and nowhere else. One with a name before its host looks like that name's page. */
 export function webAddress(to: string): string | undefined {
   if (!URL.canParse(to)) return undefined;
   const url = new URL(to);
-  return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
+  return (url.protocol === "https:" || url.protocol === "http:") && url.username === "" && url.password === "" ? url.href : undefined;
 }
 
 export function inline(line: string): Inline[] {
+  if (line.length > LONG) return [{ kind: "text", text: line, bold: false }];
   const out: Inline[] = [];
   let bold = false;
   const text = (words: string): void => void (words && out.push({ kind: "text", text: words, bold }));
   const link = (words: string, to: string): void => {
     const url = webAddress(to);
-    // Words that look like an address but aren't this one would hide where it leads.
-    if (url) out.push({ kind: "link", text: /^\w+:\/\//.test(words) && words !== to ? to : words, to: url, bold });
-    else text(words);
+    // Words can say another place than the one it leads to: its real host stands beside them.
+    if (url === undefined) text(words);
+    else if (words === to) out.push({ kind: "link", text: url, to: url, bold });
+    else out.push({ kind: "link", text: words, to: url, host: new URL(url).host, bold });
   };
   line.split("`").forEach((part, i, all) => {
     if (i % 2 === 1 && i < all.length - 1) return void out.push({ kind: "code", text: part, bold });
@@ -72,7 +77,8 @@ export function pieces(words: string): Piece[] {
       out.push({ kind: "gap" });
       continue;
     }
-    if (t.includes("|") && /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1] ?? "") && lines[i + 1]?.includes("|")) {
+    const under = lines[i + 1] ?? "";
+    if (t.includes("|") && under.includes("|") && Math.max(t.length, under.length) < LONG && /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(under)) {
       const head = cells(t);
       const rows: Inline[][][] = [];
       for (i += 2; (lines[i] ?? "").includes("|"); i++) rows.push(cells(lines[i] ?? ""));

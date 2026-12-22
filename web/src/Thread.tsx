@@ -61,20 +61,35 @@ function Log({ all, draw, children }: { all: Block[]; draw: (block: Block) => Co
   const box = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
   const follows = useRef(true);
+  const was = useRef(0);
   /** How far the end was before more was drawn above. */
   const fromEnd = useRef<number | undefined>(undefined);
   const [away, setAway] = useState(false);
   const [first, setFirst] = useState(() => Math.max(0, all.length - PAGE));
 
+  // A conversation told anew can be shorter than it was.
+  const from = Math.min(first, Math.max(0, all.length - PAGE));
+
   const earlier = (): void => {
-    if (!box.current || first === 0) return;
+    if (!box.current || from === 0) return;
     fromEnd.current = box.current.scrollHeight - box.current.scrollTop;
-    setFirst(Math.max(0, first - PAGE));
+    setFirst(Math.max(0, from - PAGE));
   };
   const toEnd = (): void => {
     follows.current = true;
     setAway(false);
     box.current?.scrollTo({ top: box.current.scrollHeight });
+  };
+
+  const gap = (): number => (box.current ? box.current.scrollHeight - box.current.scrollTop - box.current.clientHeight : 0);
+  /** Something was pressed: it stays where it is, and what it opens is below it. */
+  const pressed = (e: MouseEvent): void => {
+    if (!(e.target instanceof Element) || !e.target.closest("button")) return;
+    follows.current = false;
+    requestAnimationFrame(() => {
+      follows.current ||= gap() < 1;
+      setAway(!follows.current);
+    });
   };
 
   useLayoutEffect(() => {
@@ -102,15 +117,17 @@ function Log({ all, draw, children }: { all: Block[]; draw: (block: Block) => Co
         role="region"
         aria-label="Conversation"
         onScroll={(e) => {
-          const { scrollHeight, scrollTop, clientHeight } = e.currentTarget;
-          follows.current = scrollHeight - scrollTop - clientHeight < 40;
+          const { scrollTop, clientHeight } = e.currentTarget;
+          // Up is always somebody's wish, however little; down to near the end is one to follow it again.
+          follows.current = gap() < 1 || (gap() < 40 && scrollTop > was.current);
+          was.current = scrollTop;
           setAway(!follows.current);
           if (scrollTop < clientHeight) earlier();
         }}
       >
-        <div class="column" ref={column}>
-          {first > 0 && <button class="more" onClick={earlier}>Show earlier messages</button>}
-          {all.slice(Math.min(first, Math.max(0, all.length - 1))).map(draw)}
+        <div class="column" ref={column} onClick={pressed}>
+          {from > 0 && <button class="more" onClick={earlier}>Show earlier messages</button>}
+          {all.slice(from).map(draw)}
           {children}
         </div>
       </div>

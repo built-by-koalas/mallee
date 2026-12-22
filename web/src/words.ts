@@ -85,7 +85,11 @@ export const label = (t: Turn): string => (WRAPPED.has(t.text) ? "Ran a command"
 
 /** The file a turn is about, inside the folder it works in where it is there. */
 export function fileOf(t: Turn, folder: string): string {
-  if (t.file) return folder !== "" && t.file.startsWith(`${folder}/`) ? t.file.slice(folder.length + 1) : t.file;
+  if (t.file) {
+    // The folder comes with "~", a file mostly from the root.
+    const file = folder.startsWith("~") ? t.file.replace(/^\/(?:(?:home|Users)\/[^/]+|root)(?=\/)/, "~") : t.file;
+    return folder !== "" && file.startsWith(`${folder}/`) ? file.slice(folder.length + 1) : t.file;
+  }
   const rest = t.text.slice(t.text.indexOf(" ") + 1);
   return rest.split(" +")[0] ?? rest;
 }
