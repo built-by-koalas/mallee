@@ -313,6 +313,13 @@ pub(super) fn review_code(log: &str, membership_head: &str, plaintext: &[u8]) ->
     crate::hex(&hash.finalize()[..8])
 }
 
+/// Devices that came into a thread's audience and devices that left it.
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+pub struct Since {
+    pub added: Vec<Recipient>,
+    pub removed: Vec<Recipient>,
+}
+
 /// What publishing a text would do: who can decrypt it, and the code that approves exactly that.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Review {
@@ -320,6 +327,8 @@ pub struct Review {
     pub epoch: u32,
     pub recipients: Vec<Recipient>,
     pub text: Text,
+    /// What is different from the audience of this device's last post here, sent or queued. None before the first.
+    pub since: Option<Since>,
     /// Give this to [`Session::publish_reviewed`] once the person approves.
     pub code: String,
 }
@@ -699,12 +708,43 @@ impl Session {
         Ok((db, history, me))
     }
 
+    /// The audience now beside that of this device's last post, from the signed history of this machine's copy.
+    // ponytail: looks back post by post until one is this device's. Keep its epoch in the store if long threads make reviews slow.
+    fn since_last_post(
+        &self,
+        db: &Connection,
+        log: &str,
+        history: &membership::ThreadHistory,
+        me: &roster::Device,
+    ) -> Result<Option<Since>, String> {
+        let (org, thread) = parts(log)?;
+        let queued: Option<u32> =
+            db.query_row("SELECT max(epoch) FROM thread_outbox WHERE log=?1", [log], |r| r.get(0)).map_err(sql)?;
+        let mut stmt =
+            db.prepare("SELECT id, body FROM thread_events WHERE log=?1 ORDER BY seq DESC").map_err(sql)?;
+        let mut rows = stmt.query([log]).map_err(sql)?;
+        let mut last = queued;
+        while let (None, Some(row)) = (last, rows.next().map_err(sql)?) {
+            let (id, body): (String, Vec<u8>) = (row.get(0).map_err(sql)?, row.get(1).map_err(sql)?);
+            let mine = Some((me.account.as_str(), me.signing.as_str()));
+            last = envelope::verify_outer(&body, &self.origin, org, thread, &id, None, mine).ok().map(|e| e.header.epoch);
+        }
+        let entry = last.and_then(|e| history.entries.get(e.checked_sub(1)? as usize));
+        Ok(entry.map(|entry| {
+            let before = &entry.change.members;
+            Since {
+                added: recipients(history.members.values().filter(|d| !before.contains(d)), me),
+                removed: recipients(before.iter().filter(|d| !history.members.values().any(|now| now == *d)), me),
+            }
+        }))
+    }
+
     /// What publishing `plaintext` now would do. Nothing is queued.
     pub fn review(&self, root: &Path, log: &str, plaintext: &[u8]) -> Result<Review, String> {
         if plaintext.len() > envelope::MAX_PLAINTEXT {
             return Err(format!("relay post exceeds {} bytes", envelope::MAX_PLAINTEXT));
         }
-        let (_, history, me) = self.verified_history(root, log)?;
+        let (db, history, me) = self.verified_history(root, log)?;
         if !history.members.contains_key(&(me.account.clone(), me.signing.clone())) {
             return Err(format!("this device is not in the current audience of {log}; it cannot post"));
         }
@@ -713,6 +753,7 @@ impl Session {
             epoch: history.epoch(),
             recipients: recipients(history.members.values(), &me),
             text: Text::new(plaintext, PREVIEW_CHARS, PREVIEW_LINES),
+            since: self.since_last_post(&db, log, &history, &me)?,
             code: review_code(log, history.head(), plaintext),
         })
     }
@@ -1008,7 +1049,7 @@ mod tests {
         let views: [&dyn Render; 5] = [
             &Index { threads: vec![row] },
             &Reader { log: log(), epoch: 1, seq: 0, quarantined: false, frozen: false, posts: vec![] },
-            &Review { log: log(), epoch: 1, recipients: vec![], text: text(), code: "c".into() },
+            &Review { log: log(), epoch: 1, recipients: vec![], text: text(), since: None, code: "c".into() },
             &Drafts { log: log(), epoch: 2, recipients: vec![], drafts: vec![draft] },
             &Handoff {
                 log: log(),
