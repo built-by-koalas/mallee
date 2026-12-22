@@ -18,16 +18,23 @@ fn a_connection_says_all_again_when_asked_is_replaced_when_dead_and_ends_with_it
     git(&["init", "-q", "-b", "main", "here"], &dir);
     git(&["commit", "-q", "--allow-empty", "-m", "first"], &here);
     git(&["clone", "-q", "here", "there"], &dir);
-    // the line that says the projects keeps its pid, to stop and end it by; `away` is no machine at all
+    // the line that says the projects keeps its pid, to stop and end it by; `away` is no machine at all; with `dead`
+    // the connection all share is there and leads nowhere, until it is told to stop
     let ssh = dir.join("ssh");
     std::fs::write(&ssh, r#"#!/bin/sh
 at="$(dirname "$0")"
 [ -e "$at/away" ] && exit 255
-while [ "$1" = "-o" ]; do shift 2; done
+own=
+while [ "$1" = "-o" ]; do [ "$2" = ControlPath=none ] && own=1; shift 2; done
 [ "$1" = fixture ] || exit 255
 shift
+case "$*" in
+  "-O check") [ -e "$at/dead" ]; exit ;;
+  "-O stop") rm -f "$at/dead"; exit ;;
+esac
 if [ "$1" = -- ]; then shift; fi
 case "$*" in *worktrees*) echo $$ > "$at/pid" ;; esac
+[ -e "$at/dead" ] && [ -z "$own" ] && exec sleep 100
 exec sh -c "exec $*"
 "#).unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -83,13 +90,16 @@ exec sh -c "exec $*"
     let why = mallee::alone::ask("fix@2@lab", &all[0], "read", &[]).unwrap_err();
     assert!(!why.contains("2@lab"), "{why}");
 
-    // Dead without a word: once asked it is replaced, well before it counts as silent.
+    // Dead without a word: once asked it is replaced, well before it counts as silent, and not by one that shares
+    // what it was on.
+    std::fs::write(dir.join("dead"), "").unwrap();
     signal("-STOP", &stands);
     follow.send(all.clone()).unwrap();
     let asked = Instant::now();
     while pid() == stands {
         assert!(asked.elapsed() < Duration::from_secs(40), "the dead connection was kept");
     }
+    assert!(!dir.join("dead").exists(), "the new one shares the dead connection");
 
     // The project can't be told from another here any more: what was said of it is not said to hold, but why.
     std::fs::rename(here.join(".git"), dir.join("kept.git")).unwrap();
