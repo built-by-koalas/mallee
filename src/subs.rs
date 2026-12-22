@@ -646,7 +646,7 @@ mod tests {
     fn a_subs_card_takes_keys_after_tab_and_sends_only_what_was_chosen_in_it() {
         crate::plan_comments::alone("subs::tests::a_subs_card_takes_keys_after_tab_and_sends_only_what_was_chosen_in_it", || {
             use ratatui::crossterm::event::KeyCode;
-            let (mut app, _tx) = crate::plan_comments::app();
+            let (mut app, tx) = crate::plan_comments::app();
             let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), ..crate::plan_comments::runs("npm test") }, request: None, custom: false };
             let (mut pane, tab) = running("docs", "asks", "");
             pane.parent = app.session.pane();
@@ -701,8 +701,7 @@ mod tests {
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "half written" && app.session.pending.is_none());
             // it came back, whatever it says: enter alone sends it no second time
-            app.session.tx.send(mallee::session::Msg::InboxAnswered("%docs".into(), Err("The menu moved. Check the selected option.".into()))).unwrap();
-            app.drain();
+            crate::plan_comments::hear(&mut app, &tx, mallee::session::Msg::InboxAnswered("%docs".into(), Err("The menu moved. Check the selected option.".into())));
             for _ in 0..3 {
                 draw(&mut app, "two");
                 app.key(KeyCode::Enter.into());
