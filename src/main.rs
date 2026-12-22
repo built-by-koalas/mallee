@@ -720,6 +720,8 @@ struct Question {
     pending: bool,
     /// its answer came back: a key may have gone all the same, and be read late. None goes till something is chosen, or written, anew
     refused: bool,
+    /// so it was because the answer before it holds it: nothing went (asks::ANSWERED)
+    held: bool,
     /// its thread was come to, and nothing was chosen there yet: the enter that opened it, pressed again, is no yes
     met: bool,
     typing: bool,
@@ -2487,7 +2489,10 @@ impl App {
                 self.question.sending = false;
                 self.question.error = result.as_ref().err().cloned();
                 // (one chosen since in the question that took its place stays)
-                if result.is_err() && !self.question.pending { (self.question.refused, self.question.stale, self.question.pick) = (true, true, None); }
+                if let Err(why) = result && !self.question.pending {
+                    (self.question.refused, self.question.stale, self.question.pick) = (true, true, None);
+                    self.question.held = why == asks::ANSWERED;
+                }
             }
             if let Msg::Answered(e, _, result) = &msg && *e == self.session.target().epoch && std::mem::take(&mut self.question.pending) {
                 self.question.stale |= result.is_err();
@@ -3334,7 +3339,7 @@ impl App {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
         // (an Enter held, or pressed twice: what it would send again, the agent could take for its next question)
-        if self.question.refused && self.question.pick.is_none() { return self.question.error = Some(LOOK_AGAIN.into()); }
+        if self.question.refused && self.question.pick.is_none() { return self.question.error = Some(if self.question.held { asks::ANSWERED } else { LOOK_AGAIN }.into()); }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
         if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_AGAIN.into());

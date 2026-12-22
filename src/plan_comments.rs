@@ -1265,8 +1265,20 @@ fn an_answer_that_came_back_is_not_sent_again_by_enter_alone() {
             if way == 3 { types(&mut app, "1"); } else { chosen(&mut app); }
             assert!(app.question.sending, "{way}: chosen again, it goes: {:?}", app.question.error);
         }
-        // words of your own stay in their field, and go again once they are touched
+        // held by the answer before it, nothing went: enter says the way out again
         let (mut app, tx) = app();
+        app.session.state.asks = Some(runs("npm test"));
+        app.question.given = true;
+        screen(&mut app);
+        types(&mut app, "1");
+        hear(&mut app, &tx, Msg::Answered(0, Box::new(runs("npm test")), Err(crate::asks::ANSWERED.into())));
+        for _ in 0..2 {
+            screen(&mut app);
+            types(&mut app, "\n");
+            assert!(!app.question.sending && app.question.error.as_deref() == Some(crate::asks::ANSWERED), "{:?}", app.question.error);
+        }
+        // words of your own stay in their field, and go again once they are touched
+        let (mut app, tx) = self::app();
         drawn(&mut app, suites("Which suite?"));
         types(&mut app, "only the beds\n");
         assert!(app.question.sending);

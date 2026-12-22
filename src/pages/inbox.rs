@@ -455,7 +455,9 @@ impl Inbox {
         }
         // (an Enter held, or pressed twice: what it would send again, the agent could take for its next question)
         if self.refused {
-            app.session.note = crate::LOOK_AGAIN.into();
+            // (held by the answer before it, nothing went)
+            let held = self.failed.as_ref().is_some_and(|why| why.ends_with(crate::asks::ANSWERED));
+            app.session.note = if held { crate::asks::ANSWERED } else { crate::LOOK_AGAIN }.into();
             return Did::Kept;
         }
         let Some(pick) = self.pick else {
@@ -1318,8 +1320,9 @@ mod tests {
                 assert_eq!(p.sending.is_some(), went);
             }
 
-            // the same one still stands there: its key may be read yet, so Enter alone, held or pressed again, sends no second
-            {
+            // the same one still stands there: its key may be read yet, so Enter alone, held or pressed again, sends no second.
+            // Where the answer before holds it nothing went, and the way out is said again
+            for (why, again) in [("claude still asks this", crate::LOOK_AGAIN), (crate::asks::ANSWERED, crate::asks::ANSWERED)] {
                 let (mut app, _tx) = app();
                 let q = asked("a", "Do you want to proceed?", &["Yes", "No"]);
                 let mut p = page(q.clone());
@@ -1328,12 +1331,12 @@ mod tests {
                 let (tx, rx) = mpsc::channel();
                 p.sending = Some(("%9".into(), q, rx));
                 types(&mut p, &mut app, "\n\n");
-                tx.send(Err("claude still asks this".into())).unwrap();
+                tx.send(Err(why.into())).unwrap();
                 p.follow(&mut app);
-                assert_eq!(app.session.note, "claude still asks this");
+                assert_eq!(app.session.note, why);
                 for _ in 0..3 {
                     types(&mut p, &mut app, "\n");
-                    assert!(p.sending.is_none() && !draw(&mut p, &mut app, 80, 24).contains("Send “") && app.session.note == crate::LOOK_AGAIN, "{}", app.session.note);
+                    assert!(p.sending.is_none() && !draw(&mut p, &mut app, 80, 24).contains("Send “") && app.session.note == again, "{}", app.session.note);
                 }
                 types(&mut p, &mut app, "1\n");
                 assert!(p.sending.is_some(), "chosen again, it goes");
