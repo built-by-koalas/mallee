@@ -378,6 +378,26 @@ def queued(root: Path):
     print("PASS  queued messages wait again after quitting and after a kill, and each goes once")
 
 
+def ends(root: Path):
+    g = Garden(root)
+    g.works("work on the pond")
+    g.say("then the reeds", key="M-Enter")
+    g.t.expect("waits")
+    g.t.keys("C-x")
+    g.t.expect("1 message stays waiting")
+    g.t.keys("Up", "Enter")
+    queues = g.home / "config/mallee/terminal-queues"
+    until(lambda: all(l.split(" ")[0] == "1" for l in g.agent("list-panes", "-a", "-F", "#{pane_dead} #{@mallee_agent}").splitlines() if l.endswith("claude")), "the agent's end")
+    time.sleep(1)
+    assert any("then the reeds" in f.read_text() for f in queues.iterdir()), "the queue went with its thread"
+    # opened again, though the Mallee it was ended in is still there
+    sid = json.loads((g.home / "told").read_text().splitlines()[0])[0]
+    t = Terminal(g.home, "later", cwd=g.repo, args=("claude", "--thread", sid))
+    assert "then the reeds" in t.expect("waits")
+    g.tells("Plant the peas", "work on the pond")
+    print("PASS  a thread ended with a message queued keeps it waiting")
+
+
 def killed(root: Path):
     g = Garden(root)
     finish = g.home / "finish"
@@ -595,7 +615,7 @@ def number(root: Path):
     print("PASS  a number answers in the thread as in the Inbox, and stays out of your own words")
 
 
-CHECKS = [steered, esc, shell, inbox, unsent, queued, killed, ended, comment, search, panel, new_file, number]
+CHECKS = [steered, esc, shell, inbox, unsent, queued, ends, killed, ended, comment, search, panel, new_file, number]
 
 if __name__ == "__main__":
     ends_cleanly()

@@ -3489,6 +3489,13 @@ impl App {
         }
     }
 
+    /// The queue let go of here, as last written down: it waits with its thread.
+    fn leave_queue(&mut self) {
+        self.session.queue.clear();
+        self.queue_took.clear();
+        (self.queue_draft, self.queue_kept) = (None, Default::default());
+    }
+
     /// A comment half written in a review, kept as a message's draft is, and offered when that review opens again.
     fn keep_comment(&mut self) {
         let open = self.review.as_mut().filter(|r| !r.browse && !r.slug.is_empty());

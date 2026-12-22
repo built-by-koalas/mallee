@@ -3232,25 +3232,23 @@ while True:
     t.keys("Escape")
     t.expect("First message", absent="With docs")
     print("PASS  a sub's question and the stop menu live through any window")
-    # a queued message would be lost with its thread: it isn't ended
+    # a queued message stays with its thread, and the menu says so before it is ended
     t.expect("Noted.")
     private("set-option", "-p", "-t", main, "@mallee_state", "busy")
     t.expect("Esc stop")
     t.keys("later words", "M-Enter")
     t.expect("later words")
     t.keys("C-x")
-    t.expect("End the thread")
-    t.keys("Up", "Enter")
-    t.expect("Not stopped: a message is queued")
+    t.expect("End the thread: it goes to the archive, 1 message stays waiting")
     t.keys("x")
-    t.expect("later words", absent="Not stopped")
+    t.expect("later words", absent="End the thread")
     assert {main, docs} <= alive()
     private("set-option", "-p", "-t", main, "@mallee_state", "done")
     for _ in range(100):
         if "later words" in (history / "First.jsonl").read_text(): break
         time.sleep(.05)
     else: raise AssertionError(t.tmux("capture-pane", "-pt", t.target))
-    print("PASS  a thread with a queued message is not ended")
+    print("PASS  the stop menu says a queued message stays with its thread")
     # another sub since the menu opened: named, and nothing stopped until that is confirmed
     other = sub("", "bystander", "codex", "busy")
     t.keys("C-x")

@@ -70,6 +70,21 @@ fn places(app: &App, words: &str) -> (usize, usize) {
 }
 
 #[test]
+fn what_waits_stays_with_a_thread_that_is_ended() {
+    alone("killed::what_waits_stays_with_a_thread_that_is_ended", || {
+        let mut app = open("c1", PANE);
+        app.session.queue = vec!["one".into(), "two".into()];
+        app.keep_draft().unwrap();
+        app.leave_queue();
+        // the loop goes on till it has gone elsewhere
+        assert!(app.keep_queue() && app.session.queue.is_empty());
+        let mut again = open("c1", PANE);
+        again.put_words_back();
+        assert_eq!(again.session.queue, ["one", "two"]);
+    });
+}
+
+#[test]
 fn a_waiting_message_is_sent_once_at_most() {
     alone("killed::a_waiting_message_is_sent_once_at_most", || {
         for arrived in [false, true] {
