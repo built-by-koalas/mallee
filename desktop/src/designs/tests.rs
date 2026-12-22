@@ -41,7 +41,7 @@ fn drawn(html: &str, dir: &Path, frame: &str, dark: bool, _: bool) -> Result<(Pa
         let mark = tag.and_then(|(_, r)| r.split_once('>')?.0.split('"').nth(1)).map(str::to_owned);
         let words = tag.and_then(|(_, r)| Some(r.split_once('>')?.1.split_once("</")?.0)).filter(|w| !w.contains('<'));
         let look = |words: &str| design::Text {
-            words: words.into(),
+            words: words.split_whitespace().collect::<Vec<_>>().join(" "),
             at,
             size: 20.,
             line: 24.,
@@ -98,7 +98,7 @@ fn open<'a>(f: &Fixture, app: &'a mut TestAppContext) -> (Entity<Shell>, Entity<
     cx.simulate_resize(size(px(1440.), px(900.)));
     shell.update(cx, |s, cx| {
         s.open_designs(cx);
-        s.designs.as_ref().unwrap().update(cx, |v, _| v.draw = drawn);
+        s.designs.as_ref().unwrap().update(cx, |v, _| (v.draw, v.can_draw) = (drawn, || true));
     });
     cx.run_until_parked();
     let view = shell.read_with(cx, |s, _| s.designs.clone().unwrap());
@@ -130,6 +130,12 @@ fn keys(cx: &mut VisualTestContext, keys: &str) {
 
 fn write_text(cx: &mut VisualTestContext, text: &str) {
     cx.simulate_input(text);
+    cx.run_until_parked();
+}
+
+/// The next look at the designs.
+fn look(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(RECHECK);
     cx.run_until_parked();
 }
 
@@ -207,6 +213,11 @@ fn frames_are_shown_fitted_picked_copied_and_moved_about() {
         s.open_designs(cx);
         s.offer_new_thread(cx);
         assert!(s.in_designs && s.new_thread.is_none());
+        // Notes and Designs are one place: each takes the other's.
+        s.open_notes(cx);
+        assert!(s.in_notes && !s.in_designs);
+        s.open_designs(cx);
+        assert!(s.in_designs && !s.in_notes);
     });
 }
 
@@ -233,6 +244,16 @@ fn a_comment_is_a_thread_on_its_element_read_answered_and_resolved() {
     assert!(
         pin.left() >= frame.right() && pin.top() > frame.top() + px(90.) && cx.debug_bounds("designs-thread").unwrap().left() > pin.right()
     );
+    // The pin closes and opens it, beside a text being edited too; a frame's name picks the frame.
+    click(cx, "designs-pin-1");
+    assert!(cx.debug_bounds("designs-thread").is_none());
+    click(cx, "designs-name-notes");
+    assert_eq!(view.read_with(cx, |v, _| v.picked_words()).as_deref(), Some("notes  ›  Frame"));
+    keys(cx, "t");
+    click_in(cx, &view, "notes", 30., 30.);
+    click(cx, "designs-pin-1");
+    assert!(cx.debug_bounds("designs-thread").is_some() && cx.debug_bounds("designs-text").is_some());
+    keys(cx, "escape v");
     // An agent answers: seen on the next look. Then a reply, which a stray click does not lose.
     let mut store = store;
     store.reply("phone", 1, "Quieter now", "claude").unwrap();
@@ -251,6 +272,20 @@ fn a_comment_is_a_thread_on_its_element_read_answered_and_resolved() {
     cx.executor().advance_clock(RECHECK);
     cx.run_until_parked();
     assert!(view.read_with(cx, |v, _| v.pins()[0].0[0].detached) && cx.debug_bounds("designs-pin-1").is_some());
+    // Resolved by an agent under a reply being written: its words are kept.
+    let id = store.comment("phone", "note", &[0], "Too small", "claude", store.read("phone").unwrap().unwrap().version).unwrap();
+    look(cx);
+    view.update(cx, |v, cx| {
+        (v.open, v.writing) = (Some(id), Some(Writing::Reply(id)));
+        v.input.replace(None, "It is");
+        cx.notify();
+    });
+    store.resolve(id).unwrap();
+    look(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.kept.as_ref().map(|k| k.words.clone())).as_deref(), Some("It is"));
+    assert!(cx.debug_bounds("designs-kept").is_some());
+    keys(cx, "escape");
+    click(cx, "designs-pin-1");
     click(cx, "designs-resolve");
     assert!(said(&store).is_empty() && cx.debug_bounds("designs-pin-1").is_none() && cx.debug_bounds("designs-thread").is_none());
 }
@@ -295,9 +330,151 @@ fn a_text_is_edited_in_place_and_never_over_a_newer_version() {
     write_text(cx, "?");
     std::fs::write(f.dir.join("phone.mled"), html(&f).replace("quiet", "loud")).unwrap();
     keys(cx, "enter");
-    assert!(notice(cx, &view).starts_with("The design changed meanwhile"));
-    assert_eq!(view.read_with(cx, |v, _| v.input.buf.text.clone()), "One more?");
+    assert!(view.read_with(cx, |v, _| v.kept.as_ref().is_some_and(|k| k.why.starts_with("The design changed meanwhile"))));
+    assert!(cx.debug_bounds("designs-kept").is_some());
     assert!(html(&f).contains("<h1>One more</h1>") && html(&f).contains("loud"));
+    let words =
+        |cx: &mut VisualTestContext| view.read_with(cx, |v, _| (v.input.buf.text.clone(), v.kept.as_ref().map(|k| k.words.clone())));
+    assert_eq!(words(cx), (String::new(), Some("One more?".into())));
+    // Another design would lose sight of them.
+    view.update(cx, |v, cx| v.show(v.place.clone(), Some("systems/relay".into()), cx));
+    assert_eq!(view.read_with(cx, |v, _| v.slug.clone()).as_deref(), Some("phone"));
+    look(cx);
+    // The text clicked again has them back, saved by Enter alone.
+    click_in(cx, &view, "note", 30., 30.);
+    assert_eq!(words(cx), ("One more?".into(), None));
+    click_in(cx, &view, "note", 300., 250.);
+    assert!(html(&f).contains("<h1>One more</h1>") && words(cx).0 == "One more?");
+    keys(cx, "enter");
+    assert!(html(&f).contains("<h1>One more?</h1>") && html(&f).contains("loud"));
+    // Written while typed, and seen before it is sent: the same. What the text says now is not written over unasked.
+    click_in(cx, &view, "note", 30., 30.);
+    write_text(cx, "!");
+    std::fs::write(f.dir.join("phone.mled"), html(&f).replace("One more?", "Two")).unwrap();
+    look(cx);
+    keys(cx, "enter");
+    assert_eq!(words(cx).1.as_deref(), Some("One more?!"));
+    look(cx);
+    click_in(cx, &view, "note", 30., 30.);
+    assert!(notice(cx, &view).starts_with("It says “Two” now") && html(&f).contains("<h1>Two</h1>"));
+    keys(cx, "enter");
+    assert!(html(&f).contains("<h1>One more?!</h1>"));
+    // Its text taken out of the design while typed: the words are kept to copy.
+    click_in(cx, &view, "note", 30., 30.);
+    write_text(cx, " Yes");
+    std::fs::write(f.dir.join("phone.mled"), html(&f).replace("<h1>One more?!</h1>", "")).unwrap();
+    look(cx);
+    click(cx, "designs-copy-kept");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("One more?! Yes"));
+    assert_eq!(words(cx), (String::new(), None));
+}
+
+#[test]
+fn spaces_alone_changed_leave_no_field_waiting() {
+    let f = fixture("spaces", false);
+    Designs::open(&f.dir).unwrap().write("phone", PHONE.replace("<h1>One", "<h1>One  two"), "claude", None).unwrap();
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    keys(cx, "t");
+    click_in(cx, &view, "note", 30., 30.);
+    assert_eq!(view.read_with(cx, |v, _| v.input.buf.text.clone()), "One two");
+    keys(cx, "backspace backspace backspace");
+    write_text(cx, " two");
+    keys(cx, "enter");
+    assert!(view.read_with(cx, |v, _| v.writing.is_none() && v.saved.is_none() && v.notice.is_none()));
+}
+
+#[test]
+fn words_for_a_design_left_are_sent_before_another_project_is_shown() {
+    let (f, other) = (fixture("draft", false), fixture("draft-other", false));
+    let mut app = TestAppContext::single();
+    let (shell, view, cx) = open(&f, &mut app);
+    keys(cx, "c");
+    click_in(cx, &view, "notes", 30., 30.);
+    write_text(cx, "Too loud");
+    shell.update(cx, |s, cx| {
+        s.leave_designs(cx);
+        let root = other.top.to_str().unwrap().into();
+        s.data.as_mut().unwrap().projects.push(crate::Project { root, threads: vec![], other_checkouts: vec![] });
+        s.project = 1;
+        s.open_designs(cx);
+    });
+    cx.run_until_parked();
+    let root = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.place.1.clone());
+    assert!(root(cx) == f.top && notice(cx, &view).starts_with("Send or cancel"));
+    keys(cx, "enter");
+    assert_eq!(Designs::open(&f.dir).unwrap().comments(None).unwrap()[0].text, "Too loud");
+    assert_eq!(root(cx), other.top);
+    assert!(view.read_with(cx, |v, _| v.shelf().is_some_and(|s| s.dir == other.dir)));
+}
+
+#[test]
+fn no_more_frames_are_drawn_at_once_however_fast_designs_are_switched() {
+    let f = fixture("switched", false);
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    let mut most = 0;
+    for n in 0..40 {
+        let slug = if n % 2 == 0 { "systems/relay" } else { "phone" };
+        view.update(cx, |v, cx| v.show(v.place.clone(), Some(slug.into()), cx));
+        // On to the next as soon as this one's frames are being drawn.
+        while !view.read_with(cx, |v, _| v.shots.values().any(|s| s.busy)) && cx.executor().tick() {}
+        most = most.max(view.read_with(cx, |v, _| v.drawing));
+    }
+    assert!((1..=DRAWING).contains(&most), "{most}");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.drawing == 0 && v.shots.len() == 2 && v.shots.values().all(|s| s.image.is_some())));
+    // A frame taken out of the design takes its picture along.
+    let html = PHONE.replace("note 400x300 at 500,0\n", "");
+    Designs::open(&f.dir).unwrap().write("phone", html, "claude", None).unwrap();
+    look(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.shots.keys().cloned().collect::<Vec<_>>()), ["notes"]);
+}
+
+#[test]
+fn without_chrome_it_is_said_once_and_the_rest_works() {
+    let f = fixture("chromeless", false);
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    view.update(cx, |v, cx| {
+        v.draw = |_, _, _, _, _| Err("no Chrome".into());
+        v.can_draw = || false;
+        v.show(v.place.clone(), Some("systems/relay".into()), cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |v, cx| v.show(v.place.clone(), Some("phone".into()), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("designs-no-chrome").is_some() && cx.debug_bounds("designs-frame-note").is_some());
+    // A frame is picked by its name, commented on and its thread read.
+    click(cx, "designs-name-note");
+    assert_eq!(view.read_with(cx, |v, _| v.picked_words()).as_deref(), Some("note  ›  Frame"));
+    keys(cx, "c");
+    click_in(cx, &view, "note", 200., 200.);
+    write_text(cx, "Empty?");
+    keys(cx, "enter");
+    assert_eq!(Designs::open(&f.dir).unwrap().comments(None).unwrap()[0].frame, "note");
+    assert!(cx.debug_bounds("designs-pin-1").is_some() && cx.debug_bounds("designs-thread").is_some());
+    click(cx, "designs-in-browser");
+    let url = cx.opened_url().unwrap();
+    assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("&design=phone"), "{url}");
+    // Installed since: seen on the next look.
+    view.update(cx, |v, _| (v.draw, v.can_draw) = (drawn, || true));
+    look(cx);
+    assert!(cx.debug_bounds("designs-no-chrome").is_none());
+    assert!(view.read_with(cx, |v, _| v.shots.values().all(|s| s.image.is_some())));
+}
+
+#[test]
+fn the_canvas_keeps_its_keys_after_a_click_in_the_title_bar() {
+    let f = fixture("keys", false);
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    click(cx, "designs-more");
+    assert!(cx.debug_bounds("designs-menu-Draw again").is_some());
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("designs-menu-Draw again").is_none());
+    keys(cx, "h");
+    assert_eq!(view.read_with(cx, |v, _| v.tool), Tool::Pan);
 }
 
 #[test]
@@ -378,7 +555,9 @@ fn a_project_without_designs_says_so_and_is_given_no_folder() {
 
 #[test]
 fn a_picture_is_no_larger_than_the_screen_needs() {
-    assert_eq!([0.1, 0.3, 0.8, 1.6, 5.].map(level), [0.25, 0.5, 1., 2., 2.]);
+    assert_eq!([0.1, 0.3, 0.8, 1.6, 5.].map(|s| level(s, 844)), [0.25, 0.5, 1., 2., 2.]);
+    // Nor than a graphics card takes.
+    assert_eq!([4096, 8192, 16_000].map(|side| level(5., side)), [2., 1., 0.5]);
     let png = std::env::temp_dir().join(format!("mallee-designs-level-{}.png", std::process::id()));
     image::RgbaImage::from_pixel(80, 40, image::Rgba([10, 20, 30, 255])).save(&png).unwrap();
     let small = load(&png, 0.5).unwrap();

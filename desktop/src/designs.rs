@@ -61,6 +61,26 @@ struct Spot {
     frame: String,
     path: Vec<usize>,
     base: i64,
+    /// Each step's element on the way there, as Chrome named it.
+    way: Vec<Option<String>>,
+}
+
+/// Words that could not be saved, shown until they are put back, copied or dismissed.
+struct Kept {
+    why: String,
+    words: String,
+    /// The text they were typed over, and what it said.
+    text: Option<(Spot, String)>,
+}
+
+impl Spot {
+    /// Whether the design has there what Chrome showed; a newer version is refused by the write itself.
+    fn check(&self, designs: &Designs, slug: &str) -> Result<(), String> {
+        match designs.read(slug)?.filter(|d| d.version == self.base) {
+            Some(d) => design::same_way(&d.html, &self.frame, &self.path, &self.way),
+            None => Ok(()),
+        }
+    }
 }
 
 /// What the text field is for.
@@ -82,12 +102,16 @@ struct Shelf {
     design: Option<Design>,
     frames: Vec<Frame>,
     comments: Vec<Comment>,
+    /// The Mermaid or SQL a diagram carries.
+    source: Option<(&'static str, String)>,
+    /// Whether Chrome is here to draw frames.
+    draws: bool,
 }
 
 impl Shelf {
     /// The designs of the project at `root` with `slug` open, or the last written; none when nothing changed since
     /// the read that said `seen`. A project without designs is given no folder for them.
-    fn read(root: &Path, slug: Option<&str>, seen: &str) -> Result<Option<(String, Self)>, String> {
+    fn read(root: &Path, slug: Option<&str>, seen: &str, draws: bool) -> Result<Option<(String, Self)>, String> {
         let dir = design::repo_dir_in(root).ok_or("Not a git repository, so it keeps no designs.")?;
         if !dir.is_dir() {
             return Ok((seen != "none").then(|| ("none".into(), Self { dir, ..Self::default() })));
@@ -99,7 +123,7 @@ impl Shelf {
         let design = open.map(|i| all.swap_remove(i));
         let comments = design.as_ref().map_or(Ok(vec![]), |d| designs.comments(Some(&d.slug)))?;
         let stamp = format!(
-            "{listed:?} {:?} {:?}",
+            "{draws} {listed:?} {:?} {:?}",
             design.as_ref().map(|d| (&d.slug, d.version)),
             comments.iter().map(|c| (c.id, c.detached)).collect::<Vec<_>>()
         );
@@ -110,7 +134,8 @@ impl Shelf {
         // A name the header gives twice is drawn once.
         let mut names = std::collections::HashSet::new();
         frames.retain(|f| names.insert(f.name.clone()));
-        Ok(Some((stamp, Self { dir, listed, design, frames, comments })))
+        let source = design.as_ref().filter(|d| design::kind(&d.slug).0 != Kind::Canvas).and_then(|d| design::source(&d.html));
+        Ok(Some((stamp, Self { dir, listed, design, frames, comments, source, draws })))
     }
 }
 
@@ -130,9 +155,11 @@ struct Shot {
     failed: Option<((i64, bool), String)>,
 }
 
-/// The smallest picture that is sharp at `scale` screen pixels to one of the frame's.
-fn level(scale: f32) -> f32 {
-    [0.25, 0.5, 1.].into_iter().find(|l| *l >= scale).unwrap_or(design::DRAWN as f32)
+/// The smallest picture that is sharp at `scale` screen pixels to one of the frame's, or the largest a graphics card
+/// surely takes of a frame with this longest side.
+fn level(scale: f32, side: u32) -> f32 {
+    let sharp = [0.25, 0.5, 1.].into_iter().find(|l| *l >= scale).unwrap_or(design::DRAWN as f32);
+    [2., 1., 0.5].into_iter().find(|l| *l <= sharp && side as f32 * l <= 8192.).unwrap_or(0.25)
 }
 
 /// A drawn frame's picture as gpui takes it, `level` pixels to one of the frame's.
@@ -180,9 +207,12 @@ pub(crate) struct DesignsView {
     slug: Option<String>,
     shelf: Option<Result<Shelf, String>>,
     shots: HashMap<String, Shot>,
+    /// Frames being drawn, of designs left meanwhile too.
+    drawing: usize,
     /// Changes with the design shown, so a picture of the one before is not taken for its.
     turn: u64,
     draw: Draw,
+    can_draw: fn() -> bool,
     editors: Vec<Editor>,
     /// A point (x, y) of the design is at `at + (x, y) · zoom` on the canvas.
     at: Point<f32>,
@@ -198,6 +228,11 @@ pub(crate) struct DesignsView {
     open: Option<i64>,
     writing: Option<Writing>,
     input: Input,
+    /// Kept words were put back: Enter alone saves them.
+    back: bool,
+    kept: Option<Kept>,
+    /// The project to show once what is being written here is sent or cancelled.
+    next: Option<Place>,
     /// The version an edit was saved as: its words stay up until that is drawn.
     saved: Option<i64>,
     focus: FocusHandle,
@@ -222,8 +257,10 @@ impl DesignsView {
             slug: None,
             shelf: None,
             shots: HashMap::new(),
+            drawing: 0,
             turn: 0,
             draw: design::drawn,
+            can_draw: design::can_draw,
             editors: vec![],
             at: point(0., 0.),
             zoom: 1.,
@@ -236,6 +273,9 @@ impl DesignsView {
             open: None,
             writing: None,
             input: Input::default(),
+            back: false,
+            kept: None,
+            next: None,
             saved: None,
             focus: cx.focus_handle(),
             typing: cx.focus_handle(),
@@ -264,9 +304,9 @@ impl DesignsView {
         let root = self.place.1.clone();
         let read = cx.spawn(async move |this, cx| {
             let mut seen = String::new();
-            while let Ok(slug) = this.read_with(cx, |v, _| v.slug.clone()) {
+            while let Ok((slug, can_draw)) = this.read_with(cx, |v, _| (v.slug.clone(), v.can_draw)) {
                 let (root, last) = (root.clone(), seen.clone());
-                let shelf = match cx.background_spawn(async move { Shelf::read(&root, slug.as_deref(), &last) }).await {
+                let shelf = match cx.background_spawn(async move { Shelf::read(&root, slug.as_deref(), &last, can_draw()) }).await {
                     Ok(Some((stamp, shelf))) => {
                         seen = stamp;
                         Some(Ok(shelf))
@@ -290,11 +330,7 @@ impl DesignsView {
             while let Ok(open) = this.read_with(cx, |v, _| v.design().map(|d| (d.slug.clone(), d.html.clone()))) {
                 if let Some((slug, html)) = open {
                     let (at, of) = (root.clone(), slug.clone());
-                    let read = cx.background_spawn(async move {
-                        let root = at.to_string_lossy();
-                        let trees: Vec<String> = mallee::alone::worktrees(&root).into_iter().map(|w| w.path).collect();
-                        design::editing(&of, &html, &mallee::readers::thread::under(&root, &trees))
-                    });
+                    let read = cx.background_spawn(async move { design::editing_in(&at, &of, &html) });
                     let editors = read.await;
                     let shown = this.update(cx, |v, cx| {
                         if v.design().is_some_and(|d| d.slug == slug) && v.editors != editors {
@@ -315,7 +351,25 @@ impl DesignsView {
     }
 
     fn take(&mut self, shelf: Result<Shelf, String>, cx: &mut Context<Self>) {
+        let drew = self.shelf().is_some_and(|s| s.draws);
         self.shelf = Some(shelf);
+        if let Some(Ok(shelf)) = &self.shelf {
+            // Chrome was installed: the frames it was missing for are drawn.
+            if shelf.draws && !drew {
+                self.shots.values_mut().for_each(|s| s.failed = None);
+            }
+            for (_, gone) in self.shots.extract_if(|name, _| !shelf.frames.iter().any(|f| f.name == *name)) {
+                if let Some(image) = gone.image {
+                    cx.drop_image(image, None);
+                }
+            }
+        }
+        if let Some(Writing::Text(spot, _)) = &self.writing
+            && self.design().is_some()
+            && self.frame(&spot.frame).is_none()
+        {
+            self.set_aside("The frame you were editing is gone.");
+        }
         let design = self.design().map(|d| (d.slug.clone(), d.version));
         if let Some((slug, version)) = design {
             // The last written, once shown, stays the one shown.
@@ -328,8 +382,7 @@ impl DesignsView {
             && !self.busy
         {
             if matches!(self.writing, Some(Writing::Reply(_))) {
-                self.notice = Some("That thread was resolved meanwhile.".into());
-                self.writing = None;
+                self.set_aside("That thread was resolved meanwhile.");
             }
             self.open = None;
         }
@@ -356,11 +409,19 @@ impl DesignsView {
                 match done {
                     Ok(done) if view.turn == turn => then(view, done),
                     Ok(_) => {}
-                    // The words typed stay in the field: the element is clicked again.
-                    Err(error) if error.contains(" now, not ") => {
-                        view.notice = Some("The design changed meanwhile: click there again, your text comes with you.".into());
+                    // The words typed stay: the element, as it is now, is clicked again.
+                    Err(error) => {
+                        let error = match &view.writing {
+                            _ if !error.contains(" now, not ") => error,
+                            Some(Writing::Frame(_)) => "The design changed meanwhile: press Enter again.".into(),
+                            _ => "The design changed meanwhile: click there again, your text comes with you.".into(),
+                        };
+                        if matches!(view.writing, Some(Writing::Text(..))) {
+                            view.set_aside(&error);
+                        } else {
+                            view.notice = Some(error);
+                        }
                     }
-                    Err(error) => view.notice = Some(error),
                 }
                 if view.watching.is_some() {
                     view.watch(cx);
@@ -385,27 +446,47 @@ impl DesignsView {
         true
     }
 
+    /// Closes the field, its words kept in sight unless they change nothing.
+    fn set_aside(&mut self, why: &str) {
+        let words = std::mem::take(&mut self.input.buf.text);
+        let text = match self.writing.take() {
+            Some(Writing::Text(spot, was)) => Some((spot, was)),
+            _ => None,
+        };
+        let new = self.saved.is_none() && !words.trim().is_empty() && text.as_ref().is_none_or(|(_, was)| *was != words);
+        self.stop_writing();
+        if new {
+            // An older word would hide them.
+            self.notice = None;
+        }
+        match &mut self.kept {
+            _ if !new => {}
+            Some(kept) => kept.words = format!("{}\n{words}", kept.words),
+            None => self.kept = Some(Kept { why: why.into(), words, text }),
+        }
+    }
+
     fn stop_writing(&mut self) {
-        (self.writing, self.saved, self.refocus) = (None, None, true);
+        (self.writing, self.saved, self.back, self.refocus) = (None, None, false, true);
         self.input = Input::default();
     }
 
     fn write(&mut self, writing: Writing, words: &str) {
         self.input = Input::default();
         self.input.replace(None, words);
-        (self.writing, self.saved, self.refocus) = (Some(writing), None, true);
+        (self.writing, self.saved, self.back, self.refocus) = (Some(writing), None, false, true);
     }
 
     fn show(&mut self, place: Place, slug: Option<String>, cx: &mut Context<Self>) {
         self.menu = None;
-        if self.settled() && (place != self.place || slug != self.slug) {
+        if self.kept.is_none() && self.settled() && (place != self.place || slug != self.slug) {
             (self.place, self.slug, self.shelf) = (place, slug, None);
             self.turn += 1;
             for image in self.shots.drain().filter_map(|(_, s)| s.image) {
                 cx.drop_image(image, None);
             }
             (self.editors, self.open, self.picked, self.hover, self.notice) = (vec![], None, None, None, None);
-            self.fitted = false;
+            (self.fitted, self.next) = (false, None);
             self.watch(cx);
         }
         cx.notify();
@@ -467,20 +548,23 @@ impl DesignsView {
     fn hit(&self, p: Point<f32>) -> Option<Spot> {
         let inside = |[x, y, w, h]: [f32; 4]| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
         let f = self.shelf()?.frames.iter().rev().find(|f| inside(self.placed(f, [0., 0., f.width as f32, f.height as f32])))?;
-        let shot = self.shots.get(&f.name).filter(|s| s.of.0 > 0)?;
+        let Some(shot) = self.shots.get(&f.name).filter(|s| s.of.0 > 0) else { return self.whole(&f.name) };
         let e = shot.elements.iter().rev().find(|e| inside(self.placed(f, e.at)))?;
-        Some(Spot { frame: f.name.clone(), path: e.path.clone(), base: shot.of.0 })
+        let name = |k| shot.elements.iter().find(|s| s.path == e.path[..k]).map(|s| s.name.clone());
+        Some(Spot { frame: f.name.clone(), path: e.path.clone(), base: shot.of.0, way: (1..=e.path.len()).map(name).collect() })
+    }
+
+    /// A frame itself; where nothing draws it, as the design has it.
+    fn whole(&self, frame: &str) -> Option<Spot> {
+        let drawn = self.shots.get(frame).map(|s| s.of.0).filter(|v| *v > 0);
+        let undrawn = || self.shelf().filter(|s| !s.draws)?.design.as_ref().map(|d| d.version);
+        let base = drawn.or_else(undrawn)?;
+        Some(Spot { frame: frame.into(), path: vec![], base, way: vec![] })
     }
 
     /// The element a spot is on, while the version it was seen in is the one drawn.
     fn element(&self, spot: &Spot) -> Option<&Element> {
         self.shots.get(&spot.frame).filter(|s| s.of.0 == spot.base)?.elements.iter().find(|e| e.path == spot.path)
-    }
-
-    /// Each step's element on the way to a spot, as Chrome named it.
-    fn way(&self, spot: &Spot) -> Vec<Option<String>> {
-        let name = |k| self.element(&Spot { path: spot.path[..k].to_vec(), ..spot.clone() }).map(|e| e.name.clone());
-        (1..=spot.path.len()).map(name).collect()
     }
 
     fn threads(&self) -> Vec<Vec<&Comment>> {
@@ -498,19 +582,17 @@ impl DesignsView {
         let Some(Ok(shelf)) = &self.shelf else { return };
         let Some(design) = &shelf.design else { return };
         let want = (design.version, dark && self.kind() != Kind::Canvas);
-        let sharp = level(self.zoom * scale);
         let area = self.area.get().size;
         let (w, h) = (f32::from(area.width), f32::from(area.height));
-        let mut busy = self.shots.values().filter(|s| s.busy).count();
         let mut work = vec![];
         for f in &shelf.frames {
             let [x, y, fw, fh] = self.placed(f, [0., 0., f.width as f32, f.height as f32]);
             // Within half a canvas of it, so moving a little finds them drawn.
             let near = x < w * 1.5 && x + fw > -w / 2. && y < h * 1.5 && y + fh > -h / 2.;
-            work.push((f.name.clone(), near));
+            work.push((f.name.clone(), near, level(self.zoom * scale, f.width.max(f.height))));
         }
-        let (html, dir) = (design.html.clone(), self.folder(design, shelf));
-        for (name, near) in work {
+        let dir = self.folder(design, shelf);
+        for (name, near, sharp) in work {
             let shot = self.shots.entry(name.clone()).or_default();
             if !near {
                 if let Some(image) = shot.image.take() {
@@ -518,7 +600,7 @@ impl DesignsView {
                 }
                 continue;
             }
-            if shot.busy || busy >= DRAWING {
+            if shot.busy || self.drawing >= DRAWING {
                 continue;
             }
             let failed = shot.failed.as_ref().is_some_and(|(of, _)| *of == want);
@@ -526,11 +608,12 @@ impl DesignsView {
             if !redraw && (failed || shot.image.is_some() && shot.level == sharp) {
                 continue;
             }
-            (shot.busy, busy) = (true, busy + 1);
+            shot.busy = true;
+            self.drawing += 1;
             let again = std::mem::take(&mut shot.again);
             let had = (shot.png.clone(), shot.image.is_some() && shot.level == sharp);
             let elements = (!redraw).then(|| shot.elements.as_ref().clone());
-            let (html, dir, draw, turn, frame) = (html.clone(), dir.clone(), self.draw, self.turn, name.clone());
+            let (html, dir, draw, turn, frame) = (design.html.clone(), dir.clone(), self.draw, self.turn, name.clone());
             let done = cx.background_spawn(async move {
                 let (png, elements) = match elements {
                     Some(elements) => (had.0.clone(), elements),
@@ -543,6 +626,9 @@ impl DesignsView {
             cx.spawn(async move |this, cx| {
                 let done: Result<_, String> = done.await;
                 this.update(cx, |view, cx| {
+                    view.drawing -= 1;
+                    // The next waiting is drawn, whatever became of this one.
+                    cx.notify();
                     if view.turn != turn {
                         return;
                     }
@@ -561,11 +647,16 @@ impl DesignsView {
                         Err(why) => shot.failed = Some((want, why)),
                     }
                     // The frame edited, not one drawn beside it.
-                    let edited = matches!(&view.writing, Some(Writing::Text(s, _)) if s.frame == name);
-                    if edited && view.saved.is_some_and(|v| v <= want.0) {
-                        view.stop_writing();
+                    if let Some(Writing::Text(spot, _)) = &view.writing
+                        && spot.frame == name
+                    {
+                        let there = shot.elements.iter().any(|e| e.path == spot.path && e.text.is_some());
+                        if view.saved.is_some_and(|v| v <= want.0) {
+                            view.stop_writing();
+                        } else if view.saved.is_none() && !there {
+                            view.set_aside("The text you were editing is gone from the design.");
+                        }
                     }
-                    cx.notify();
                 })
                 .ok();
             })
@@ -597,7 +688,14 @@ impl DesignsView {
         (self.menu, self.notice) = (None, None);
         cx.notify();
         // A click elsewhere keeps an edited text; the next click edits another.
-        if self.saved.is_none() && matches!(self.writing, Some(Writing::Text(..))) {
+        if self.saved.is_none()
+            && let Some(Writing::Text(..)) = &self.writing
+        {
+            // Words put back were typed over another version: a click elsewhere is no yes to them.
+            if self.back {
+                self.settled();
+                return;
+            }
             return self.send(cx);
         }
         let spot = self.hit(self.on_canvas(p));
@@ -639,8 +737,20 @@ impl DesignsView {
         let Some(spot) = spot else { return };
         match self.element(&spot).and_then(|e| e.text.as_ref()).map(|t| t.words.clone()) {
             Some(words) => {
+                let same = |spot: &Spot, k: &Kept| {
+                    k.text.as_ref().is_some_and(|(s, was)| s.frame == spot.frame && (s.path == spot.path || *was == words))
+                };
+                let back = self.kept.take_if(|k| same(&spot, k));
+                // What is kept is put back, copied or dismissed first.
+                if self.kept.is_some() {
+                    return;
+                }
                 self.picked = Some(spot.clone());
-                self.write(Writing::Text(spot, words.clone()), &words);
+                self.write(Writing::Text(spot, words.clone()), back.as_ref().map_or(&words, |k| &k.words));
+                self.back = back.is_some();
+                if back.and_then(|k| k.text).is_some_and(|(_, was)| was != words) {
+                    self.notice = Some(format!("It says “{words}” now: Enter puts yours in its place, Esc leaves it."));
+                }
             }
             None => self.notice = Some("Only an element holding text alone is edited here: click the text itself.".into()),
         }
@@ -667,11 +777,10 @@ impl DesignsView {
                 self.act(move |d| d.reply(&slug, id, &words, "you"), |v, _| v.stop_writing(), cx);
             }
             Writing::Comment(spot) => {
-                let (spot, way) = (spot.clone(), self.way(spot));
-                let html = design.html.clone();
+                let spot = spot.clone();
                 self.act(
                     move |d| {
-                        design::same_way(&html, &spot.frame, &spot.path, &way)?;
+                        spot.check(d, &slug)?;
                         d.comment(&slug, &spot.frame, &spot.path, &words, "you", spot.base)
                     },
                     |v, id| {
@@ -682,14 +791,20 @@ impl DesignsView {
                 );
             }
             Writing::Text(spot, was) => {
-                let (spot, was, way) = (spot.clone(), was.clone(), self.way(spot));
-                let html = design.html.clone();
+                let (spot, was, base) = (spot.clone(), was.clone(), spot.base);
                 self.act(
                     move |d| {
-                        design::same_way(&html, &spot.frame, &spot.path, &way)?;
+                        spot.check(d, &slug)?;
                         d.set_text(&slug, &spot.frame, &spot.path, &was, &words, "you", spot.base)
                     },
-                    |v, design| v.saved = Some(design.version),
+                    move |v, design| {
+                        // It said that already, but for its spaces: nothing new will be drawn.
+                        if design.version == base {
+                            v.stop_writing();
+                        } else {
+                            v.saved = Some(design.version);
+                        }
+                    },
                     cx,
                 );
             }
@@ -727,12 +842,38 @@ impl DesignsView {
 
     /// What the title bar's Copy takes: a diagram's own source, else the picked element as HTML.
     fn copied(&self) -> (&'static str, Option<String>) {
-        let Some(design) = self.design() else { return ("HTML", None) };
-        if let Some((what, text)) = design::source(&design.html).filter(|_| self.kind() != Kind::Canvas) {
+        if let Some((what, text)) = self.shelf().and_then(|s| s.source.clone()) {
             return (what, Some(text));
         }
-        let html = self.picked.as_ref().and_then(|p| design::element_html(&design.html, &p.frame, &p.path));
-        ("HTML", html)
+        let picked = self.picked.as_ref().zip(self.design());
+        ("HTML", picked.and_then(|(p, d)| design::element_html(&d.html, &p.frame, &p.path)))
+    }
+
+    fn copy_kept(&mut self, cx: &mut Context<Self>) {
+        if let Some(kept) = self.kept.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(kept.words));
+            self.notice = Some("Copied your text".into());
+        }
+        cx.notify();
+    }
+
+    /// The canvas in the browser, which needs no Chrome of ours to draw it.
+    fn in_browser(&mut self, cx: &mut Context<Self>) {
+        let Some(slug) = self.design().map(|d| d.slug.clone()) else { return };
+        let root = self.place.1.clone();
+        let url = cx.background_spawn(async move { design::in_browser(&root, &slug) });
+        cx.spawn(async move |this, cx| {
+            let url = url.await;
+            this.update(cx, |v, cx| {
+                match url {
+                    Ok(url) => cx.open_url(&url),
+                    Err(why) => v.notice = Some(why),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -756,12 +897,12 @@ impl DesignsView {
             if !self.busy {
                 self.stop_writing();
             }
-        } else if self.open.take().is_none() {
+        } else if self.kept.take().is_none() && self.open.take().is_none() {
             self.picked = None;
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let typing = self.writing.is_some() && self.typing.is_focused(window);
         if typing && self.input.marked.is_some() {
@@ -835,9 +976,15 @@ impl Shell {
             (self.in_designs, self.in_notes) = (true, false);
             view.update(cx, |v, cx| {
                 let slug = v.slug.clone().filter(|_| v.place == place);
-                v.show(place, slug, cx);
+                v.next = None;
+                v.show(place.clone(), slug, cx);
+                if v.place != place {
+                    v.next = Some(place);
+                }
                 v.refocus = true;
-                v.watch(cx);
+                if v.watching.is_none() {
+                    v.watch(cx);
+                }
             });
         }
         cx.notify();

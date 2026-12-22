@@ -73,6 +73,12 @@ fn colour([r, g, b, a]: [u8; 4]) -> Hsla {
     gpui::Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: a as f32 / 255. }.into()
 }
 
+/// Something said over the canvas.
+fn said_over(name: &'static str, t: &Theme) -> Div {
+    let said = div().debug_selector(|| name.into()).block_mouse_except_scroll().flex().items_center().gap(px(12.)).max_w(px(560.));
+    said.px(px(12.)).py(px(6.)).rounded(px(8.)).bg(t.pop).border_1().border_color(t.line2).shadow_lg()
+}
+
 /// A box laid out at a place of the canvas.
 fn at([x, y, w, h]: [f32; 4]) -> Div {
     div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
@@ -203,7 +209,7 @@ impl DesignsView {
     /// The title bar's right.
     pub(crate) fn actions(&self, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let (what, text) = self.copied();
+        let source = self.shelf().and_then(|s| s.source.as_ref()).map(|(what, _)| *what);
         let more = div().px(px(5.)).child(icon!("more", t.t2));
         div().flex().flex_none().items_center().gap(px(6.)).text_size(px(13.)).text_color(t.t2).when(self.design().is_some(), |d| {
             d.child(
@@ -211,8 +217,8 @@ impl DesignsView {
                     .px(px(8.))
                     .h(px(24.))
                     // Nothing to copy until an element is picked.
-                    .when(text.is_none(), |b| b.text_color(t.t3))
-                    .child(format!("Copy as {what}"))
+                    .when(source.is_none() && self.picked.is_none(), |b| b.text_color(t.t3))
+                    .child(format!("Copy as {}", source.unwrap_or("HTML")))
                     .on_click(cx.listener(|v, _, _, cx| v.copy(cx))),
             )
             .child(self.opens(Menu::More, "more", more, false, t, cx))
@@ -227,10 +233,12 @@ impl DesignsView {
         let name = f.name.clone();
         let pick = button(gpui::SharedString::from(format!("name-{name}")), &format!("name-{name}"), t)
             .min_w_0()
+            // The canvas under it takes no click of its own.
+            .block_mouse_except_scroll()
             .child(div().truncate().child(name.clone()))
             .on_click(cx.listener(move |v, _, _, cx| {
-                if let Some(base) = v.shots.get(&name).map(|s| s.of.0).filter(|_| v.settled()) {
-                    (v.picked, v.open) = (Some(super::Spot { frame: name.clone(), path: vec![], base }), None);
+                if let Some(whole) = v.whole(&name).filter(|_| v.settled()) {
+                    (v.picked, v.open) = (Some(whole), None);
                 }
                 cx.notify();
             }));
@@ -249,6 +257,7 @@ impl DesignsView {
                 let id = e.thread.clone();
                 let title = self.titles.get(&e.thread).cloned().unwrap_or_else(|| e.agent.clone());
                 let open = button(gpui::SharedString::from(format!("editor-{}", f.name)), &format!("editor-{}", f.name), t)
+                    .block_mouse_except_scroll()
                     .child("Last edit ·")
                     .child(agent_icon(&e.agent, 14., t))
                     .child(div().max_w(px(180.)).truncate().child(title))
@@ -275,7 +284,9 @@ impl DesignsView {
                 BoxShadow { color: t.line2, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(0.5), inset: false };
             d.shadow(vec![soft, edge])
         });
-        let failed = shot.and_then(|s| s.failed.as_ref()).map(|(_, why)| why.clone());
+        // Without Chrome it is said once, above them all.
+        let draws = self.shelf().is_some_and(|s| s.draws);
+        let failed = shot.and_then(|s| s.failed.as_ref()).filter(|_| draws).map(|(_, why)| why.clone());
         match shot.and_then(|s| s.image.clone()) {
             // On white, as in a browser. A diagram is drawn straight on the canvas.
             Some(image) => whole.when(paper, |d| d.bg(rgb(0xffffff))).child(img(image).size_full()),
@@ -287,12 +298,17 @@ impl DesignsView {
                 .overflow_hidden()
                 .text_color(t.t3)
                 .when(paper, |d| d.bg(t.side))
-                .child(failed.clone().unwrap_or_else(|| "Drawing…".into())),
+                .when(draws, |d| d.child(failed.clone().unwrap_or_else(|| "Drawing…".into()))),
         }
         // An old picture stays when the new one could not be drawn, and says so.
         .when(failed.is_some() && shot.is_some_and(|s| s.image.is_some()), |d| {
             d.child(div().absolute().bottom_0().left_0().right_0().p(px(8.)).bg(t.pop).text_color(t.fail).child(failed.unwrap_or_default()))
         })
+    }
+
+    /// Whether a frame is not seen for want of Chrome.
+    fn missing(&self) -> bool {
+        self.shelf().is_some_and(|s| !s.draws) && self.shots.values().any(|s| s.failed.is_some())
     }
 
     /// Where each thread's pin is, its middle on the canvas: past the frame's right edge at its element's height
@@ -323,6 +339,7 @@ impl DesignsView {
         let id = thread[0].id;
         let gone = thread[0].detached;
         pressable(("pin", id as u64), &format!("pin-{id}"), t)
+            .block_mouse_except_scroll()
             .absolute()
             .left(px(x - 10.))
             .top(px(y - 10.))
@@ -571,10 +588,12 @@ impl DesignsView {
     /// "notes › Heading": what is picked. On a diagram, what the element says.
     pub(super) fn picked_words(&self) -> Option<String> {
         let spot = self.picked.as_ref()?;
+        if spot.path.is_empty() && self.kind() == Kind::Canvas {
+            return Some(format!("{}  ›  Frame", spot.frame));
+        }
         let e = self.element(spot)?;
         if self.kind() == Kind::Canvas {
             let what = match (called(&e.name), &e.text) {
-                _ if spot.path.is_empty() => "Frame",
                 // Many designs set their headings in plain divs.
                 ("Group" | "Text", Some(t)) => {
                     if t.size >= 24. {
@@ -683,6 +702,13 @@ impl Render for DesignsView {
             let focus = if self.writing.is_some() { &self.typing } else { &self.focus };
             window.focus(focus, cx);
         }
+        if self.kept.is_none()
+            && self.writing.is_none()
+            && !self.busy
+            && let Some(place) = self.next.take()
+        {
+            self.show(place, None, cx);
+        }
         self.draw_next(t.bg.l < 0.5, window.scale_factor(), window, cx);
         let (t, area, view) = (&t, self.area.clone(), cx.entity());
         // The canvas's size is known once it is laid out: then what is shown is fitted to it, and drawn.
@@ -737,8 +763,10 @@ impl Render for DesignsView {
             }
         }
         let outline = |spot: &super::Spot| {
-            let (f, e) = (self.frame(&spot.frame)?, self.element(spot)?);
-            Some(at(self.placed(f, e.at)).rounded(px(e.radius * self.zoom)).border_1().border_color(t.tint))
+            let f = self.frame(&spot.frame)?;
+            let whole = ([0., 0., f.width as f32, f.height as f32], 0.);
+            let (place, radius) = self.element(spot).map(|e| (e.at, e.radius)).or(spot.path.is_empty().then_some(whole))?;
+            Some(at(self.placed(f, place)).rounded(px(radius * self.zoom)).border_1().border_color(t.tint))
         };
         let editing = matches!(self.writing, Some(Writing::Text(..)));
         board = board
@@ -751,21 +779,31 @@ impl Render for DesignsView {
             .children(self.text_editor(t, cx))
             .children(self.new_frame(t, cx))
             .children(empty.map(|words| div().absolute().size_full().flex().items_center().justify_center().text_color(t.t3).child(words)))
-            .children(self.notice.clone().map(|words| {
-                div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(
-                    div()
-                        .debug_selector(|| "designs-notice".into())
-                        .max_w(px(560.))
-                        .px(px(12.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .bg(t.pop)
-                        .border_1()
-                        .border_color(t.line2)
-                        .shadow_lg()
-                        .child(words),
-                )
-            }));
+            .children(
+                self.missing()
+                    .then(|| {
+                        let open = button("in-browser", "in-browser", t).text_color(t.tint_t).child("Open in browser");
+                        said_over("designs-no-chrome", t)
+                            .child("Install Chrome or Chromium to see frames")
+                            .child(open.on_click(cx.listener(|v, _, _, cx| v.in_browser(cx))))
+                    })
+                    .map(|said| div().absolute().top(px(14.)).left_0().right_0().flex().justify_center().child(said)),
+            )
+            .children(
+                self.notice
+                    .clone()
+                    .map(|words| said_over("designs-notice", t).child(words))
+                    .or_else(|| {
+                        let kept = self.kept.as_ref()?;
+                        let copy = button("copy-kept", "copy-kept", t).text_color(t.tint_t).child("Copy it");
+                        Some(
+                            said_over("designs-kept", t)
+                                .child(div().min_w_0().child(format!("{} Not saved: “{}”", kept.why, kept.words)))
+                                .child(copy.on_click(cx.listener(|v, _, _, cx| v.copy_kept(cx)))),
+                        )
+                    })
+                    .map(|said| div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(said)),
+            );
         let board = board
             .on_mouse_down(
                 MouseButton::Left,
