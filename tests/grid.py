@@ -180,13 +180,12 @@ def check(shot: Shot) -> None:
     elif name.startswith("thread-"):
         end = rules[-1] if rules else cols
         shot.main(left, end)
-        rows = [bool(shot.words(y, left, end).strip()) for y in range(shot.rows)]
-        if name in ("thread-subs", "thread-subs-up", "thread-subs-folded", "thread-compare", "thread-stopped"): shot.foot(left, end)
-        else:
-            shot.want(rows[-1] and not rows[-2] and shot.first(shot.rows - 1, left, end) == left + MARGIN, "the keys not at the margin, one blank row over them", shot.rows - 1)
-        # one blank row between blocks; more only where the thread leaves the room over the message box empty
-        runs = [m.span() for m in re.finditer("0{2,}", "".join("1" if r else "0" for r in rows[RULE + 2:]))]
-        shot.want(len(runs) <= 1, f"two blank rows in the thread, over rows {[RULE + 2 + b for _, b in runs]}", RULE + 2)
+        last = shot.rows - 1
+        shot.want(shot.first(last, left, end) == left + MARGIN and not shot.words(last - 1, left, end).strip(), "the status line not at the margin, one blank row over it", last)
+        # from the first words to the last over the message box (or the menu over it), one blank row between blocks
+        box = next((y for y in range(last, RULE, -1) if re.match(r"  (  )?[❯❮]", shot.words(y, left, end))), last)
+        rows = [y for y in range(RULE + 2, box - 2) if shot.words(y, left, end).strip()]
+        for a, b in zip(rows, rows[1:]): shot.want(b - a <= 2, "two blank rows between blocks", b)
     elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
     else: shot.main(left, rules[-1]); shot.foot(left, rules[-1])     # the agents beside the thread
 

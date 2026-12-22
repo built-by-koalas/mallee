@@ -29,7 +29,7 @@ fn app(view: &str) -> App {
     let turn = |n, kind: &str, text: &str| (n, Box::new(Turn { n, kind: kind.into(), text: text.into(), ..Default::default() }));
     session.live.extend([turn(1, "asked", "make an empty search return nothing, and test it"),
         turn(2, "said", "Done. 空の検索 now:\n\n- trims `query`\n\n```js\nif (!q) return [];\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |")]);
-    let tab = |pane: &str, name: &str, state| mallee::sub::Tab { pane: pane.into(), name: name.into(), agent: "codex".into(), state, task: "Look".into(), place: "@fedora".into(), pid: 0, children: vec![], doing: String::new(), said: String::new(), model: String::new(), from: String::new(), thread: String::new() };
+    let tab = |pane: &str, name: &str, state| mallee::sub::Tab { pane: pane.into(), name: name.into(), agent: "codex".into(), state, question: None, task: "Look".into(), place: "@fedora".into(), pid: 0, children: vec![], doing: String::new(), said: String::new(), model: String::new(), from: String::new(), thread: String::new() };
     if view == "agents" || view == "subs" { session.tabs = vec![tab("%1", "codex", ""), tab("%2", "見直し-review-🐨", "working"), tab("%3", "docs", "asks")]; }
     let mut app = App::new(session, Default::default(), Default::default(), Default::default(), mpsc::sync_channel(1).0, mpsc::channel().0);
     app.sidebar.nested(&["%1", "%2", "%3", "%4", "%5"]);

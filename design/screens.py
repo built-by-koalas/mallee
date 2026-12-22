@@ -696,21 +696,22 @@ def thread_subs():
     folder = HOME / "config/mallee/agent"
     started = lambda name, who: f"{name} {who} started on its task; mallee sub wait {name} for its reply"
     threats = "1. Replay of signed post frames across org groups without audience re-binding.\n2. Malformed sequence gaps stalling the per-thread cursor on reconnect.\n3. Unauthenticated audit log truncation if the append-only flag is left out.\n" + "\n".join(f"{n}. A lower risk, with its test beside it." for n in range(4, 20))
-    t = Thread(folder, "d3456789-relay", "Relay security pass")
+    t = Thread(folder, "d3456789-relay", "Relay security pass"); t.t = int(time.time()) - 160
     t.you("Run a relay security pass across box and this machine: threat model first, pass threats into tests, update docs, check the log.")
     for name, who in (("threat-model", "claude"), ("relay-tests", "codex"), ("relay-docs", "agy"), ("audit-review", "claude")):
         t.tool("Bash", {"command": f"mallee sub start {who} --name {name} 'its part of the pass'", "description": name}, started(name, who))
-    t.says("I split the pass four ways. I'll write it up once relay-tests is done and relay-docs has your answer.")
-    t.you(f"[mallee] what your subs came to, while you were at rest:\n\n[s2] threat-model claude replied:\n{threats}\n\n[s5] audit-review claude ended: lost connection to mini").says("The threats are in and relay-tests is turning them into tests.").took(41000).write()
+    t.says("I split the pass four ways. I'll write it up once relay-tests is done and relay-docs has your answer.").write()
     Thread(folder, "f5678901-threats", "Threat model").you("Model the threats").says(threats).write()
-    s = Screen(folder, "claude", "--thread", "d3456789-relay"); s.wait("turning them")
+    s = Screen(folder, "claude", "--thread", "d3456789-relay"); s.wait("four ways")
     host, main = pane_of("d3456789")
-    since = str(int(time.time()) - 130)
-    agent(host, main, "threat-model", "claude", "done", since=since, conv="f5678901-threats", session="f5678901-threats", reported=":replied", branch="relay-threats", worktree=str(HOME / "code/sydney"))
+    since = str(t.t)
+    threat = agent(host, main, "threat-model", "claude", "done", since=since, conv="f5678901-threats", session="f5678901-threats", reported=":replied:f5678901-threats@1", branch="relay-threats", worktree=str(HOME / "code/sydney"))
     tests = agent(host, main, "relay-tests", "codex", "busy", since=since, machine="box", branch="relay-tests", worktree="/w/relay-tests", **{"from": "s0", "from_name": "threat-model"})
     agent(host, tests, "fuzz-parser", "codex", "busy", since=since, machine="box")
     agent(host, main, "relay-docs", "agy", "asks", since=since, reported=":asks:Document the audit log as strictly append-only?", shows="Document the audit log as strictly append-only?\n> Yes, strictly append-only\n  Allow signed retention checkpoints\n  ↑/↓ Navigate · enter Confirm\n")
-    s.wait("relay-docs", secs=30); time.sleep(5)
+    # the news of them, under the ids they run by
+    t.you(f"[mallee] what your subs came to, while you were at rest:\n\n[s{threat[1:]}] threat-model claude replied:\n{threats}\n\n[s99] audit-review claude ended: lost connection to mini").says("The threats are in and relay-tests is turning them into tests.").took(41000).write()
+    s.wait("turning them", secs=30); time.sleep(5)
     if COLS > 100: s.keys("C-s")
     s.shot("thread-subs")
     s.keys("PageUp"); s.shot("thread-subs-up"); s.keys("PageDown", "PageDown", "PageDown", "PageDown")
@@ -721,17 +722,24 @@ def thread_subs():
 @scene
 def thread_compare():
     folder = HOME / "code/sydney"
-    t = Thread(folder, "e4567890-flaky", "Fix the flaky save test")
+    t = Thread(folder, "e4567890-flaky", "Fix the flaky save test"); t.t = int(time.time()) - 90
     t.you("Compare claude and codex on fixing the flaky concurrent save test.")
     t.tool("Bash", {"command": "mallee sub start claude,codex --name save 'Fix the flaky save test'", "description": "Compare two fixes"},
            "save-claude claude started on its task; mallee sub wait save-claude for its reply\nsave-codex codex started on its task; mallee sub wait save-codex for its reply")
-    t.you("[mallee] what your subs came to, while you were at rest:\n\n[s2] save-claude claude replied:\nReplaced the sleep with a barrier inside `TestClock`, so writer A pauses after creating the temporary file and before the rename.\n\n- tests/store_atomic.rs\n- src/store.rs\n\nTrade-off: it adds a test-only hook inside `save_note()`.\n\n[s3] save-codex codex replied:\nKept src/store.rs as it was. The test now races readers across 50 parallel atomic writes.\n\n- tests/store_atomic.rs")
-    t.says("Both are in: codex's leaves the code alone.").took(9000).write()
-    s = Screen(folder, "claude", "--thread", "e4567890-flaky"); s.wait("Both are in")
+    t.write()
+    s = Screen(folder, "claude", "--thread", "e4567890-flaky"); s.wait("concurrent save")
     host, main = pane_of("e4567890")
-    for name, who in (("save-claude", "claude"), ("save-codex", "codex")):
-        agent(host, main, name, who, "done", reported=":replied", task="Fix the flaky save test", branch=name, worktree=str(HOME / "code" / name))
-    time.sleep(5)
+    replies = {"claude": "Replaced the sleep with a barrier inside `TestClock`, so writer A pauses after creating the temporary file and before the rename.\n\n- tests/store_atomic.rs\n- src/store.rs\n\nTrade-off: it adds a test-only hook inside `save_note()`.",
+               "codex": "Kept src/store.rs as it was. The test now races readers across 50 parallel atomic writes.\n\n- tests/store_atomic.rs"}
+    news = "[mallee] what your subs came to, while you were at rest:"
+    for who, words in replies.items():
+        name = f"save-{who}"
+        Thread(HOME / "code" / name, f"{name}-thread", name).you("Fix the flaky save test").says(words).write()
+        tags = dict(conv=f"{name}-thread", session=f"{name}-thread", reported=f":replied:{name}-thread@1") if who == "claude" else dict(reported=":replied:")
+        pane = agent(host, main, name, who, "done", since=str(t.t), task="Fix the flaky save test", branch=name, worktree=str(HOME / "code" / name), **tags)
+        news += f"\n\n[s{pane[1:]}] {name} {who} replied:\n{words}"
+    t.you(news).says("Both are in: codex's leaves the code alone.").took(9000).write()
+    s.wait("Both are in", secs=30); time.sleep(5)
     if COLS > 100: s.keys("C-s")
     s.shot("thread-compare")
     return s
