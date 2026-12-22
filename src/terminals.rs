@@ -204,17 +204,15 @@ impl App {
             Tab::Terminal(n)
         };
         match c {
-            'C' => { let tab = shell(); self.show_tab(tab); }
+            'C' => { let tab = shell(); self.show_tab(tab); self.term_act(Act::Attach); }
             'T' => {
                 let front = &row.open[row.active];
                 let in_front = matches!(front, Tab::Terminal(_) | Tab::Job(_));
                 if !in_front && self.split_terminal() { self.tabs.strip.split = None; return self.session.dirty = true; }
-                // nothing put beside the thread without a word: the side taken, or too narrow a window
+                // no room beside the thread: a tab instead, in front already or opened now
                 let cols = ratatui::crossterm::terminal::size().map_or(self.cols, |(w, _)| w);
-                if self.right.is_some() { return self.session.note = "Close the right sidebar to have a terminal beside the thread".into(); }
-                if cols < view::SPLIT_MIN {
-                    return self.session.note = format!("A terminal beside the thread needs {} columns · {} opens one as a tab", view::SPLIT_MIN, self.keys.shown("prefix C"));
-                }
+                let none = if self.right.is_some() { Some("The right sidebar is open · the terminal is a tab".to_string()) }
+                    else { (cols < view::SPLIT_MIN).then(|| format!("Beside the thread needs {} columns · the terminal is a tab", view::SPLIT_MIN)) };
                 let tab = if in_front { front.clone() }
                     else if let Some(t) = row.open.iter().rev().find(|t| matches!(t, Tab::Terminal(_) | Tab::Job(_))) { t.clone() }
                     else {
@@ -223,9 +221,17 @@ impl App {
                         self.tabs.strip.open(tab.clone());
                         tab
                     };
-                self.tabs.strip.split = Some(tab);
-                self.session.note.clear();
-                self.show_tab(Tab::Thread);
+                let shell = matches!(tab, Tab::Terminal(_));
+                if none.is_some() { self.show_tab(tab); } else {
+                    self.tabs.strip.split = Some(tab);
+                    self.show_tab(Tab::Thread);
+                }
+                self.session.note = none.clone().unwrap_or_default();
+                // what is typed next is for the shell, not for the agent
+                if shell {
+                    self.term_act(Act::Attach);
+                    if let (Some(command), Some(why)) = (&mut self.foreground, none) { command.args([";", "display-message", "-d", "4000", &why]); }
+                }
             }
             _ => {}
         }

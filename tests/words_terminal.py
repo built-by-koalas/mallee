@@ -99,6 +99,7 @@ class Garden:
         self.home, self.repo, _, agent = prepare(root)
         agent.write_text(CLAUDE)
         agent.chmod(0o700)
+        (self.home / ".zshrc").touch() # else zsh asks to make one
         self.git("init", "-q", "-b", "main")
         (self.repo / "seeds.txt").write_text("peas\nbeans\n")
         self.git("add", ".")
@@ -231,7 +232,34 @@ def esc(root: Path):
     print("PASS  what is typed after Esc is sent whole, and vim's keys are a setting that shows in the box")
 
 
-CHECKS = [steered, esc]
+def shell(root: Path):
+    g = Garden(root)
+    def typed(name, *keys):
+        g.t.keys(*keys)
+        g.t.expect("Back to Mallee")
+        g.t.keys("-l", f"touch {name}")
+        g.t.keys("Enter")
+        until((g.repo / name).exists, name)
+    g.t.keys("-l", "unsent words")
+    g.t.expect("unsent words")
+    typed("beside", "C-q", "T")
+    g.t.keys("F12")
+    screen = g.t.expect("shell · ")
+    assert "unsent words" in screen, screen
+    # The one beside the thread put away, then no room for one.
+    g.t.keys("C-q", "T")
+    g.t.expect("unsent words", absent="shell · ")
+    g.t.tmux("resize-window", "-t", g.t.target, "-x", "80", "-y", "24")
+    time.sleep(.5)
+    typed("narrow", "C-q", "T")
+    g.t.keys("F12")
+    g.t.expect("the terminal is a tab")
+    typed("tab", "C-q", "C")
+    assert g.told() == ["Plant the peas"], g.told()
+    print("PASS  a terminal that opens has the keys, beside the thread, with no room there, and as a tab")
+
+
+CHECKS = [steered, esc, shell]
 
 if __name__ == "__main__":
     for check in CHECKS:

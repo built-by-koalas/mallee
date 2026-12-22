@@ -4293,7 +4293,11 @@ impl App {
             Go::Fact(_, from) => self.take_up(&from, false),
             Go::File(path) => self.show_tab(tabs::Tab::File(path)),
             Go::Note(_, file) => self.open_note(file),
-            Go::Document(_, tab) => self.show_tab(tab),
+            Go::Document(_, tab) => {
+                let shell = matches!(tab, tabs::Tab::Terminal(_));
+                self.show_tab(tab);
+                if shell { self.term_act(terminals::Act::Attach); }
+            }
             Go::Do(name, _) => match name {
                 "Conversations here" => self.open_filter(Overlay::Timeline),
                 "Popups" => self.popup(""),
@@ -6693,7 +6697,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         let scroll_before = app.scroll;
         let places_open = app.overlay == Overlay::Places;
         let mut taken = 0;
-        while waiting && taken < 256 && app.switch_to.is_none() && app.pending_projects.is_none() {
+        // (a program about to take the window takes the keys after the one that opened it)
+        while waiting && taken < 256 && app.switch_to.is_none() && app.pending_projects.is_none() && app.foreground.is_none() {
             taken += 1;
             let mut ev = event::read().map_err(|e| e.to_string())?;
             if let Term::Paste(text) = &mut ev && text.contains('\r') {

@@ -1564,6 +1564,8 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
+    t.expect("Back to Mallee")
+    t.keys("F12")
     t.expect("shell ×")
     t.expect("shell · ")
     def shells():
@@ -1578,6 +1580,8 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
+    t.expect("Back to Mallee")
+    t.keys("F12")
     t.expect("shell · ")
     both = shells()
     assert len(both) == 2 and first < both, both
@@ -1604,7 +1608,7 @@ def thread_tabs(root: Path):
     t.keys("Enter")
     t.expect(" · job · ")
     t.keys("C-q", "T")
-    t.expect("needs 96 columns")
+    t.expect("needs 96 columns · the terminal is a tab")
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
     t.expect("⌃Z W trees")
     t.keys("C-q", "T")
