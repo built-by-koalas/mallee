@@ -237,8 +237,8 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         Span::styled(format!("  ·  sub of {}", app.agent_name()), view::grey())];
     rows.push((view::one_row(head, inner), None));
     let picked = pane.zip(question).and_then(|(p, q)| app.sub_answer.as_ref().filter(|(id, asked, _)| *id == p.id && *asked == q.key()).map(|(_, _, n)| *n as usize));
-    // what a stream asks is answered in it, and what is asked on another machine is known there
-    let terminal = |q: &sub::Question| q.request.is_none() && pane.is_none_or(|p| matches!(p.machine.as_str(), "" | "local")) && crate::asks::unread(&s.agent, &q.asks);
+    // what a stream asks is answered in it; a sub on another machine has its pane here
+    let terminal = |q: &sub::Question| q.request.is_none() && crate::asks::unread(&s.agent, &q.asks);
     // ticks, several questions together and words of your own are answered in its own thread
     let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty() && !terminal(q));
     let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
@@ -526,6 +526,28 @@ mod tests {
             assert!(rows.iter().any(|r| r.contains("part-40")) && !rows.iter().any(|r| r.contains("more lines")));
             // opened it is for reading: its last rows alone may be in view
             assert!(keys.iter().any(|k| k == "tab|%docs") && !keys.iter().any(|k| k.starts_with("send|")));
+        });
+    }
+
+    #[test]
+    fn what_only_a_subs_terminal_answers_opens_it_also_on_another_machine() {
+        crate::plan_comments::alone("subs::tests::what_only_a_subs_terminal_answers_opens_it_also_on_another_machine", || {
+            let (app, _tx) = crate::plan_comments::app();
+            // an edit whose box shows only its name
+            let asked = crate::types::Asks { drawn: String::new(), across: true, ..crate::plan_comments::runs("ls") };
+            for machine in ["", "box"] {
+                for (request, does) in [(None, "tab|%docs"), (Some("r1".to_string()), "send|%docs")] {
+                    let question = sub::Question { asks: asked.clone(), request, custom: false };
+                    let (mut pane, tab) = running("docs", "asks", "");
+                    (pane.parent, pane.machine) = (app.session.pane(), machine.into());
+                    let mut s = Sub::running(&pane, None);
+                    s.live = Some((pane, Some(sub::Tab { question: Some(question.clone()), ..tab.unwrap() })));
+                    let (mut out, mut keys) = (Vec::new(), Vec::new());
+                    asks(&app, &s, &asked.text, 60, &mut Page { out: &mut out, keys: &mut keys });
+                    let button = keys.iter().rfind(|k| k.starts_with("tab|") || k.starts_with("send|")).unwrap();
+                    assert!(button.starts_with(does), "{machine}: {button}");
+                }
+            }
         });
     }
 
