@@ -365,7 +365,8 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     assert!(received("parent").is_empty(), "a choice stays staged until Send");
     cx.simulate_keystrokes("enter");
     expect("parent", b"2");
-    until(cx, &view, |i| i.sending.is_none() && i.sent.is_some());
+    // Taken: it closes with nothing to say, and its question is gone with it.
+    until(cx, &view, |i| i.sending.is_none() && i.open.is_none() && i.note.is_none() && matches!(i.asked.get(&parent.id), Some(None)));
     assert!(received("tests").is_empty());
     // The sub's question closes while a choice is staged: nothing is typed into what comes next.
     cx.simulate_keystrokes("up enter");
