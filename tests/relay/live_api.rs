@@ -26,7 +26,7 @@ const SERVE: &str = "exec \"$1\" relay serve --stdio";
 pub(super) fn route(s: &Server) -> Route {
     scripted(s, SERVE)
 }
-fn scripted(s: &Server, text: &str) -> Route {
+pub(super) fn scripted(s: &Server, text: &str) -> Route {
     let (dir, pids, text) = (s.path().to_owned(), pids(s), text.to_owned());
     Route::custom(move || script(&dir, &pids, &text))
 }

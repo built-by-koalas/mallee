@@ -280,7 +280,8 @@ fn told(change: &Action) -> String {
         Action::MembershipRotate { thread, members, .. } => format!("changed the key of {thread}, {members} devices"),
         Action::MembershipSevered { thread, account, .. } => format!("lost a device of {account} from {thread}"),
         // Reads, which are never logged.
-        Action::List {} | Action::Members {} | Action::Devices {} | Action::Audit {} | Action::GroupList {} | Action::ThreadList {} => {
+        Action::List {} | Action::Members {} | Action::Devices {} | Action::Audit {} | Action::GroupList {} | Action::ThreadList {}
+        | Action::ThreadNames { .. } => {
             "read a list".into()
         }
     };
@@ -337,6 +338,7 @@ pub struct Refreshed {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Names {
     devices: BTreeMap<String, String>,
+    accounts: BTreeMap<String, String>,
     me: Option<(String, String)>,
 }
 
@@ -347,7 +349,13 @@ impl Names {
             devices.insert(d.signing.clone(), d.name.clone());
             devices.extend(d.fingerprint.clone().map(|f| (f, d.name.clone())));
         }
-        Self { devices, me: me.map(|a| (a.account.clone(), a.name.clone())) }
+        Self { devices, accounts: BTreeMap::new(), me: me.map(|a| (a.account.clone(), a.name.clone())) }
+    }
+
+    /// With what [`Session::thread_names`] read, which an ordinary member can too.
+    pub fn with(mut self, accounts: BTreeMap<String, String>) -> Self {
+        self.accounts = accounts;
+        self
     }
 
     /// The name for `account` by its `device` (a fingerprint or a signing key), or its short account ID.
@@ -357,6 +365,7 @@ impl Names {
             _ => self
                 .devices
                 .get(device)
+                .or_else(|| self.accounts.get(account))
                 .cloned()
                 .unwrap_or_else(|| format!("account {}…", account.chars().take(4).collect::<String>())),
         }
@@ -593,6 +602,28 @@ impl Session {
         self.once(root, route, |input, out| {
             self.resume(input, out)?;
             ask(Some(org), change, input, out).map(drop)
+        })
+    }
+
+    /// The relay's names for the accounts in a thread, by account ID, for anyone who may read it.
+    pub fn thread_names(&self, root: &Path, log: &str) -> Result<BTreeMap<String, String>, String> {
+        self.thread_names_over(root, log, &self.route(root)?)
+    }
+
+    #[doc(hidden)]
+    pub fn thread_names_over(&self, root: &Path, log: &str, route: &Route) -> Result<BTreeMap<String, String>, String> {
+        let (org, thread) = parts(log)?;
+        self.once(root, route, |input, out| {
+            self.resume(input, out)?;
+            let items = ask(Some(org), Action::ThreadNames { thread: thread.into() }, input, out)?;
+            // Anything but a plain name could pass for words of the app beside it.
+            Ok(items
+                .into_iter()
+                .filter_map(|i| match i {
+                    org::Item::Name { account, name } if auth::name_ok(&name) => Some((account, name)),
+                    _ => None,
+                })
+                .collect())
         })
     }
 

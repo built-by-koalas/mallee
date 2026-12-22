@@ -1,5 +1,6 @@
 //! Accounts, organizations, devices and thread membership as the apps' screens use them.
-use super::live_api::route;
+use super::live_api::{route, scripted};
+use super::ui::{ATTACK, controls};
 use super::*;
 use mallee::relay::ui::{
     AccountInfo, Names, OrgAction, Role, ShareWith, has_local_relay, pin_remote, probe_remote, probe_remote_over,
@@ -73,9 +74,78 @@ fn a_member_sees_their_own_devices_and_an_admin_sees_everyones_with_groups_gathe
     let (ada_id, bo_id) = (me(&s.ada).account, me(&bo).account);
     let names = Names::new(Some(&me(&s.ada)), &[all]);
     assert_eq!(names.who(&bo_id, &bo.fingerprint()), "bo");
-    let names = Names::new(Some(&me(&bo)), &[own]);
+    let names = Names::new(Some(&me(&bo)), std::slice::from_ref(&own));
     assert_eq!(names.who(&bo_id, "any device"), "bo");
     assert_eq!(names.who(&ada_id, &s.ada.fingerprint()), format!("account {}…", &ada_id[..4]));
+    let names = names.with(bo.session.thread_names_over(bo.root(), "lab/l", &route(&s)).unwrap());
+    assert_eq!(names.who(&ada_id, &s.ada.fingerprint()), "ada");
+}
+
+#[test]
+fn nothing_a_hostile_relay_says_reaches_a_screen_raw() {
+    let s = Server::new();
+    s.register("bo");
+    change(&s.ada, &s, OrgAction::GroupCreate { group: "core".into() }).unwrap();
+    change(&s.ada, &s, OrgAction::GroupAdd { group: "core".into(), account: "bo".into() }).unwrap();
+    let cy = person(&s, "cy");
+    change(&s.ada, &s, OrgAction::Invite { account: "cy".into() }).unwrap();
+    change(&cy, &s, OrgAction::Accept {}).unwrap();
+    let device = cy.session.device().unwrap();
+    change(&s.ada, &s, OrgAction::Approve { account: "cy".into(), device }).unwrap();
+    change(&s.ada, &s, share("cy")).unwrap();
+    let invite = Membership::Invite { org: "lab", thread: "l", account: "cy", fingerprint: &cy.fingerprint() };
+    s.ada.membership(s.path(), invite).unwrap();
+    // Whoever runs the relay writes what they like.
+    let bad = |name: &str| format!("{name}{ATTACK}");
+    for name in ["bo", "cy"] {
+        s.db().execute("UPDATE accounts SET name=?1 WHERE name=?2", [&bad(name), name]).unwrap();
+    }
+    let (ada, root) = (&s.ada.session, s.ada.root());
+    let org = ada.org_over(root, "lab", &route(&s)).unwrap();
+    let people = ada.thread_people_over(root, "lab/l", &route(&s)).unwrap();
+    let audit = ada.org_audit_over(root, "lab", &route(&s)).unwrap();
+    assert!(org.members.iter().any(|m| m.name.starts_with("bo")) && people.invited[0].device.account.starts_with("cy"));
+    let names = org.members.iter().map(|m| &m.name).chain(org.devices.iter().map(|d| &d.name));
+    let names = names.chain(org.groups.iter().flat_map(|g| &g.members)).chain([&people.invited[0].device.account]);
+    for said in names.chain(audit.iter().map(|a| &a.actor)) {
+        assert!(!controls(said) && !said.contains('\n'), "{said:?}");
+    }
+    // Beside the app's own words only a plain name will do.
+    let known = ada.thread_names_over(root, "lab/l", &route(&s)).unwrap();
+    assert_eq!(known.into_values().collect::<Vec<_>>(), ["ada"]);
+    // An answer that makes no sense is told in our words, not in its own.
+    let answers = format!("exec 3<&0; \"$1\" relay serve --stdio </dev/null | head -n 1; cat <<'END'\n{}\nEND\ncat <&3 >/dev/null", {
+        json!({ "op": ATTACK, "error": ATTACK })
+    });
+    let error = ada.org_over(root, "lab", &scripted(&s, &answers)).unwrap_err();
+    assert_eq!(error, "invalid relay response");
+}
+
+#[test]
+fn a_member_learns_names_only_for_the_people_in_a_thread_they_may_read() {
+    let s = Server::new();
+    let (bo, cy) = (s.register("bo"), s.register("cy"));
+    let names = |c: &Client, log: &str| c.session.thread_names_over(c.root(), log, &route(&s));
+    let known = |c: &Client| {
+        let mut known: Vec<_> = names(c, "lab/l").unwrap().into_values().collect();
+        known.sort();
+        known
+    };
+    assert_eq!(known(&bo), ["ada", "bo", "cy"]);
+    // Access alone puts nobody in the signed membership, so nobody is told of it.
+    let dee = person(&s, "dee");
+    change(&s.ada, &s, OrgAction::Invite { account: "dee".into() }).unwrap();
+    change(&dee, &s, OrgAction::Accept {}).unwrap();
+    change(&s.ada, &s, share("dee")).unwrap();
+    assert_eq!(known(&bo), ["ada", "bo", "cy"]);
+    // Out of the thread: no names for them, and their old posts keep one for the rest.
+    let unshare = OrgAction::ThreadUnshare { thread: "l".into(), kind: ShareWith::Account, target: "cy".into() };
+    change(&s.ada, &s, unshare).unwrap();
+    assert!(names(&cy, "lab/l").is_err());
+    assert_eq!(known(&bo), ["ada", "bo", "cy"]);
+    // An owner's role is not enough either.
+    change(&bo, &s, OrgAction::ThreadCreate { thread: "own".into() }).unwrap();
+    assert!(names(&s.ada, "lab/own").is_err() && names(&bo, "lab/own").unwrap().is_empty());
 }
 
 #[test]
