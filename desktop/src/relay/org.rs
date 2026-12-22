@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{Theme, sidebar::menu::panel};
 use gpui::{Context, Div, Entity, FontWeight, Stateful, Task, Window, deferred, div, prelude::*, px};
-use mallee::relay::ui::{AuditRow, Group, Member, Org, OrgAction, OrgDevice, Role, valid_name};
+use mallee::relay::ui::{AccountInfo, AuditRow, Group, Member, Org, OrgAction, OrgDevice, Role, valid_name};
 
 pub(crate) struct OrgPage {
     pub org: String,
@@ -45,6 +45,48 @@ enum Menu {
 enum Adding {
     Member,
     Group,
+}
+
+/// What the relay lets this device do to one member (`change` in mallee's `relay/org.rs`). It refuses the rest without
+/// saying why, so the rest is not offered.
+struct May {
+    /// The roles they can have, their own among them. Empty when it is not this person's to change.
+    roles: Vec<Role>,
+    remove: bool,
+    withdraw: bool,
+    approve: bool,
+}
+
+impl May {
+    fn of(view: &Org, m: &Member, me: &AccountInfo) -> Self {
+        let own = m.name == me.name;
+        let sound = |d: &OrgDevice| d.approved && d.fingerprint.is_some() && !d.requires_owner;
+        // An owner back on a new device changes no roles and approves nothing until another owner approved it.
+        let held = view.devices.iter().any(|d| d.requires_owner && d.name == me.name && d.fingerprint == me.fingerprint);
+        let manages = match view.role {
+            Role::Owner => !(held && m.role == Role::Owner),
+            Role::Admin => m.role == Role::Member,
+            Role::Member => false,
+        };
+        // Nobody takes an owner's role from them, and the last owner keeps it.
+        let another = || {
+            let mut owners = view.members.iter().filter(|o| o.role == Role::Owner && o.name != me.name);
+            owners.any(|o| view.devices.iter().any(|d| d.name == o.name && sound(d)))
+        };
+        let changes = view.role == Role::Owner && !held && (m.role != Role::Owner || own && another());
+        // Only one with an approved device can become more than a member.
+        let approved = view.devices.iter().any(|d| d.name == m.name && d.approved);
+        let mut roles = vec![Role::Member, Role::Admin, Role::Owner];
+        roles.retain(|r| changes && (*r == Role::Member || *r == m.role || approved));
+        if roles == [m.role] {
+            roles.clear();
+        }
+        Self { roles, remove: manages && !own && m.role != Role::Owner, withdraw: manages, approve: manages && !held }
+    }
+
+    fn approves(&self, d: &OrgDevice, me: &AccountInfo) -> bool {
+        self.approve && d.fingerprint.is_some() && !(d.requires_owner && d.name == me.name)
+    }
 }
 
 fn plural(n: usize, one: &str) -> String {
@@ -217,9 +259,7 @@ impl OrgPage {
     fn member(&self, view: &Org, m: &Member, mono: &'static str, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let groups: Vec<_> = view.groups.iter().filter(|g| g.members.contains(&m.name)).map(|g| format!("#{}", g.name)).collect();
-        // Only an owner changes roles, and an administrator's membership.
-        let owner = view.role == Role::Owner;
-        let removable = m.name != self.me.info.name && (owner || view.role == Role::Admin && m.role == Role::Member);
+        let may = May::of(view, m, &self.me.info);
         let devices: Vec<&OrgDevice> = view.devices.iter().filter(|d| d.name == m.name).collect();
         let waiting: Vec<&OrgDevice> = devices.iter().copied().filter(|d| !d.approved).collect();
         let approved = devices.len() - waiting.len();
@@ -255,10 +295,12 @@ impl OrgPage {
             .rounded(px(6.))
             .child(super::initial(&m.name, 20.))
             .child(div().w(px(140.)).flex_none().truncate().font_weight(FontWeight::MEDIUM).child(m.name.to_string()))
-            .child(div().w(px(90.)).flex_none().map(|d| if owner { d.child(self.role(m, cx)) } else { d.child(small(m.role.name(), t)) }))
+            .child(div().w(px(90.)).flex_none().map(|d| {
+                if may.roles.is_empty() { d.child(small(m.role.name(), t)) } else { d.child(self.role(m, &may.roles, cx)) }
+            }))
             .child(div().flex_1().min_w_0().truncate().child(small(groups.join(" "), t)))
             .child(small(state, t).when(!waiting.is_empty(), |d| d.text_color(t.wait)))
-            .when(!open && view.role != Role::Member && waiting.iter().any(|d| d.fingerprint.is_some()), |r| {
+            .when(!open && waiting.iter().any(|d| may.approves(d, &self.me.info)), |r| {
                 let (name, one) = (m.name.to_string(), if let [d] = waiting[..] { Some(d.clone()) } else { None });
                 r.child(button(format!("approve-{}", m.name), "Approve…", Look::Main, true, t).on_click(cx.listener(move |v, _, _, cx| {
                     cx.stop_propagation();
@@ -270,7 +312,7 @@ impl OrgPage {
                     cx.notify();
                 })))
             })
-            .when(removable, |r| r.child(self.more(m, cx)));
+            .when(may.remove, |r| r.child(self.more(m, cx)));
         #[cfg(all(debug_assertions, feature = "proof"))]
         let row = row.relative().child(super::proof::spot(&format!("member-{}", m.name)));
         div().child(row).when(open, |d| {
@@ -284,7 +326,7 @@ impl OrgPage {
                     .flex_col()
                     .gap(px(10.))
                     .when(devices.is_empty(), |d| d.child(small("They have not joined with a device yet.", t)))
-                    .children(devices.iter().map(|d| self.device(d, view.role != Role::Member, mono, cx))),
+                    .children(devices.iter().map(|d| self.device(d, &may, mono, cx))),
             )
         })
     }
@@ -314,9 +356,9 @@ impl OrgPage {
             })
     }
 
-    fn role(&self, m: &Member, cx: &Context<Self>) -> Div {
+    fn role(&self, m: &Member, roles: &[Role], cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let items = [Role::Member, Role::Admin, Role::Owner].map(|role| {
+        let items = roles.iter().map(|&role| {
             let (account, now, was, is_self) = (m.name.to_string(), role == m.role, m.role, m.name == self.me.info.name);
             let words = if now { format!("{} ✓", role.name()) } else { role.name().to_owned() };
             button(format!("role-{}", role.name()), words, Look::Link, true, t).on_click(cx.listener(move |v, _, _, cx| {
@@ -329,14 +371,14 @@ impl OrgPage {
                 let next = if role == Role::Member { "a member".into() } else { format!("an {}", role.name()) };
                 let self_step_down = is_self && was == Role::Owner;
                 let ask = if self_step_down {
-                    format!("Step down from owner of {} to {next}?", v.org)
+                    format!("Give up ownership of {} and become {next}?", v.org)
                 } else {
                     format!("Make {account} {next}?")
                 };
                 let about = if self_step_down {
                     match role {
-                        Role::Admin => "You stop being an owner. Only another owner can make you one again. An administrator invites people, approves devices and shares threads.",
-                        _ => "You stop being an owner. Only another owner can make you one again. You keep your groups and threads.",
+                        Role::Admin => "Only another owner can make you one again, and one has to be signed in now. An administrator invites people, approves devices and shares threads.",
+                        _ => "Only another owner can make you one again, and one has to be signed in now. You keep your groups and threads.",
                     }
                 } else {
                     match role {
@@ -346,12 +388,13 @@ impl OrgPage {
                     }
                 };
                 let step = Step::Org(v.org.clone(), OrgAction::Role { account: account.clone(), role });
-                let offer = Offer { step, ask: ask.into(), about: about.into(), fingerprint: None, yes: "Change role", danger: false };
+                let yes = if self_step_down { "Give up ownership" } else { "Change role" };
+                let offer = Offer { step, ask: ask.into(), about: about.into(), fingerprint: None, yes, danger: self_step_down };
                 v.steps.update(cx, |s, cx| s.offer(offer, cx));
             }))
         });
         let label = format!("Role of {}: {}", m.name, m.role.name());
-        self.menu_button(format!("role-of-{}", m.name), m.role.name(), label, Menu::Role(m.name.to_string()), items.into(), cx)
+        self.menu_button(format!("role-of-{}", m.name), m.role.name(), label, Menu::Role(m.name.to_string()), items.collect(), cx)
     }
 
     fn more(&self, m: &Member, cx: &Context<Self>) -> Div {
@@ -379,7 +422,7 @@ impl OrgPage {
         self.offer(OrgAction::Approve { account, device }, ask, about, d.fingerprint.clone(), "It matches: approve", cx);
     }
 
-    fn device(&self, d: &OrgDevice, admin: bool, mono: &'static str, cx: &Context<Self>) -> Div {
+    fn device(&self, d: &OrgDevice, may: &May, mono: &'static str, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let state = match (d.approved, d.requires_owner) {
             (true, _) => "Approved",
@@ -398,7 +441,7 @@ impl OrgPage {
                 None => c.child(small("Not set up by its owner yet, so there is no fingerprint to compare.", t)),
             }))
             .child(div().flex_1().child(small(state, t)))
-            .when(admin && d.fingerprint.is_some(), |r| {
+            .when(if d.approved { may.withdraw && d.fingerprint.is_some() } else { may.approves(d, &self.me.info) }, |r| {
                 r.child(if d.approved {
                     button(format!("withdraw-{id}"), "Withdraw…", Look::Plain, true, t).on_click(cx.listener(move |v, _, _, cx| {
                         let (account, key) = (device.name.to_string(), device.signing.clone());
