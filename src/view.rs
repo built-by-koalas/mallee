@@ -293,6 +293,7 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
 fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a: &crate::types::Asks) {
     if n == 0 || w == 0 { return; }
     let q = &app.question;
+    q.seen.set(true);
     let bottom = y + n;
     hit(app, x, y, w, n, Hit::QuestionBody);
     let notes = crate::asks::takes_note(a);

@@ -586,9 +586,11 @@ def number(root: Path):
     time.sleep(.5)
     assert unsent()
     g.t.keys("Enter")
+    # At once, while the answer is still on its way: it waits in the message box.
+    g.say("ask again", key="End")
     g.t.expect("Chosen 2", absent="Type something")
-    g.t.expect("Message claude")
-    g.say("ask again")
+    g.t.expect("ask again")
+    g.t.keys("Enter")
     g.t.expect("Type something")
     g.t.keys("-l", "10 minutes")
     g.t.expect("10 minutes")
