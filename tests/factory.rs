@@ -216,6 +216,10 @@ impl Lab {
         let panes = String::from_utf8(panes.stdout).unwrap();
         let pid = panes.lines().find_map(|l| l.split_once(&format!("factory-{id} "))).unwrap().1;
         assert!(Command::new("kill").args(["-9", pid]).status().unwrap().success());
+        // told to die is not dead: until then the run is still its own
+        let lock = std::fs::File::open(self.repo.join(".git/mallee/factory").join(id).join("owner.lock")).unwrap();
+        for _ in 0..500 { if lock.try_lock().is_ok() { return; } std::thread::sleep(Duration::from_millis(20)); }
+        panic!("the killed process still has the run");
     }
 
     /// Changes the saved state. Only while the run waits or its process is dead: nothing else writes it then.
@@ -340,29 +344,37 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let altered = lab.asked(&id, "accept", "approve");
     assert_ne!(shown(&run), shown(&altered));
     assert_eq!(run["ask"]["title"], altered["ask"]["title"], "the same question again");
-    // two of its agents are at work as the run ends, and one asks something
-    let [first, second, third] = ["reproduce", "plan", "fix"].map(|s| last(&run, s)["sub"]["pane"].as_str().unwrap().to_owned());
-    for p in [&first, &third] { lab.tag(p, "@mallee_state", "busy"); }
+    // as the run ends one of its agents is at work, one asks, one's question is not on its screen yet, one has
+    // words waiting, and one waits for a sign-in though its hooks say it is done
+    let [first, second, third, fourth, fifth] = ["reproduce", "plan", "fix", "test", "review"].map(|s| last(&run, s)["sub"]["pane"].as_str().unwrap().to_owned());
+    for (p, tag, value) in [(&first, "state", "busy"), (&third, "state", "asks"), (&fourth, "pending", "more"), (&fifth, "state", "done")] { lab.tag(p, &format!("@mallee_{tag}"), value); }
+    let tty = Command::new("tmux").arg("-S").arg(lab.dir.join("mux")).args(["display-message", "-pt", &fifth, "#{pane_tty}"]).output().unwrap();
+    let tty = String::from_utf8(tty.stdout).unwrap().trim().to_owned();
+    std::fs::write(&tty, "\x1b[2J\x1b[HSign in with your account\r\n").unwrap();
     let press = |keys: &[&str]| assert!(Command::new("tmux").arg("-S").arg(lab.dir.join("mux")).args(["send-keys", "-t", &second]).args(keys).status().unwrap().success());
     lab.play("plan-asks", "");
     press(&["You do one step, Plan", "Enter"]);
     lab.until(&id, "a question on its screen", |_| lab.terminals().contains("Run rm?"));
     lab.answer(&altered, "approve", "");
     let run = lab.until(&id, "end", |r| r["state"]["kind"] == "finished");
-    lab.until(&id, "its agents at rest closed", |_| lab.alive(&id).len() == 3);
+    lab.until(&id, "its agents at rest closed", |_| lab.alive(&id).len() == 5);
     assert!(lab.refused(&["factory", "stop", &id]).ends_with("already over\n"));
     std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(lab.alive(&id).len(), 3, "those at work or asking stay");
+    assert_eq!(lab.alive(&id).len(), 5, "those at work, asking or waiting stay");
     lab.tag(&first, "@mallee_state", "idle");
-    lab.until(&id, "it closed once at rest, with nobody pressing Stop", |_| lab.alive(&id).len() == 2);
+    lab.until(&id, "it closed once at rest, with nobody pressing Stop", |_| lab.alive(&id).len() == 4);
     // with its process dead, opening it or stopping it again does that
     lab.kill(&id);
     press(&["1"]);
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(lab.alive(&id).len(), 2);
-    assert_eq!(lab.json(&["factory", "open", &id])["state"]["kind"], "finished");
-    assert_eq!(lab.alive(&id).len(), 1);
     lab.tag(&third, "@mallee_state", "idle");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(lab.alive(&id).len(), 4);
+    assert_eq!(lab.json(&["factory", "open", &id])["state"]["kind"], "finished");
+    assert_eq!(lab.alive(&id).len(), 2);
+    lab.tag(&fourth, "@mallee_pending", "");
+    assert!(lab.refused(&["factory", "stop", &id]).contains("already over. Closed 1 agent it had left open"));
+    std::fs::write(&tty, "\x1b[2J\x1b[H? for shortcuts\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
     assert!(lab.refused(&["factory", "stop", &id]).contains("already over. Closed 1 agent it had left open"));
     assert_eq!(lab.alive(&id), [""; 0]);
     assert_eq!(run["state"]["ends"], "Ready for PR");
@@ -735,6 +747,23 @@ fn a_step_that_only_reads_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_step_that_only_reads_leaves_the_approved_plan_alone() {
+    let lab = Lab::new("");
+    std::fs::write(lab.repo.join("value"), "other\n").unwrap();
+    let id = lab.start_with(&["look", "--goal", "Look at it", "--agent", "claude"]);
+    let plan = lab.asked(&id, "plan", "approve");
+    lab.play("review", &format!("echo 'Look at none of it.' | {} notes write factory/{id}-plan >/dev/null\n{PASS}", env!("CARGO_BIN_EXE_mallee")));
+    lab.answer(&plan, "approve", "");
+    let run = lab.asked(&id, "review", "paused");
+    let question = run["ask"]["question"].as_str().unwrap();
+    assert!(question.contains("may only read") && question.contains("v1 is now v2"), "{question}");
+    // gone on with, it is the plan that is asked about again
+    lab.play("review", PASS);
+    lab.answer(&run, "again", "");
+    assert_eq!(lab.asked(&id, "plan", "approve")["ask"]["bound"], serde_json::json!(["Plan v2"]));
+}
+
+#[test]
 fn a_workflow_that_edits_nothing_asks_again_when_what_it_rests_on_changes() {
     let lab = Lab::new("");
     std::fs::write(lab.repo.join("value"), "other\n").unwrap();
@@ -788,6 +817,20 @@ fn tests_pass_only_on_the_commit_they_ran_on() {
     let attempts = step(&run, "test")["attempts"].as_array().unwrap();
     assert_eq!((attempts[0]["state"].as_str(), attempts.len()), (Some("inconclusive"), 2), "what passed on another commit is not a pass");
     assert_eq!(attempts[1]["evidence"][2]["commit"], head.as_str());
+    // one of its results is not there, or is of another commit
+    for (gone, said) in [(true, "regression was not seen to fail before the fix"), (false, "regression has not passed at")] {
+        cut();
+        lab.edit(&id, |r| {
+            let test = r["steps"].as_array_mut().unwrap().iter_mut().find(|s| s["id"] == "test").unwrap();
+            let evidence = test["attempts"].as_array_mut().unwrap().last_mut().unwrap()["evidence"].as_array_mut().unwrap();
+            if gone { evidence.remove(0); } else { evidence[1]["commit"] = evidence[0]["commit"].clone(); }
+        });
+        lab.json(&["factory", "open", &id]);
+        let run = lab.asked(&id, "test", "paused");
+        assert!(run["ask"]["question"].as_str().unwrap().contains(said), "{:#}", run["ask"]);
+        lab.answer(&run, "again", "");
+        lab.asked(&id, "accept", "approve");
+    }
     cut();
     std::fs::write(wt.join("stray"), "x").unwrap();
     lab.json(&["factory", "open", &id]);

@@ -182,12 +182,15 @@ fn end(run: &mut Run, state: AttemptState, line: &str) {
     }
 }
 
-/// The check that has not passed on the very commit the run is about, up to step `i`.
+/// The check that has not passed on the very commit the run is about, up to step `i`, or the regression that was
+/// not seen to fail before it.
 fn unproven(run: &Run, i: usize) -> Option<String> {
     run.setup.workflow.steps.iter().zip(&run.steps).take(i + 1).filter(|(_, r)| r.skipped.is_none()).find_map(|(s, r)| {
         let Some(Gate::Tests { regression, checks }) = &s.gate else { return None };
-        let held = |name: &str| r.attempts.last().is_some_and(|a| a.evidence.iter().any(|e| matches!(e, Evidence::Command { name: n, commit, exit: Some(0), expected: true, .. } if n == name && Some(commit) == run.head.as_ref())));
-        regression.iter().chain(checks).find(|name| !held(name)).map(|name| format!("{name} has not passed at {}", short(run.head.as_deref().unwrap_or_default())))
+        let ran = |name: &str, passed: bool| r.attempts.last().is_some_and(|a| a.evidence.iter().any(|e| matches!(e, Evidence::Command { name: n, commit, exit: Some(code), expected: true, .. }
+            if n == name && (*code == 0) == passed && (Some(commit) == run.head.as_ref()) == passed)));
+        regression.iter().chain(checks).find(|name| !ran(name, true)).map(|name| format!("{name} has not passed at {}", short(run.head.as_deref().unwrap_or_default())))
+            .or_else(|| regression.iter().find(|name| !ran(name, false)).map(|name| format!("{name} was not seen to fail before the fix")))
     })
 }
 
@@ -759,10 +762,15 @@ impl Carrier {
         let mut stat = (0, 0);
         // Whoever changed it, a step that only reads was not on what it began with.
         let left = match run.attempt().and_then(|a| a.before.as_ref()) { Some(was) => changed(was, &checkout(wt)?), None => None };
+        // Nor on the plan that was approved.
+        let note = run.steps[..i].iter().filter(|s| s.passed).filter_map(|s| plan_of(s.attempts.last()?))
+            .find_map(|(slug, was)| live.notes.iter().find(|(s, is)| s == slug && *is != was).map(|(_, is)| (was, *is)));
         let wrong = if editing && live.dirty { Some(format!("{who} left changes that are not committed")) }
             else if editing && live.head == from { Some(format!("{who} made no commit")) }
             else if !editing && live.head != run.head { Some(format!("{who} committed to the branch, which is not its to change")) }
-            else { left.map(|what| format!("{who} may only read, and the worktree changed during its step: {what}")) };
+            else if let Some(what) = left { Some(format!("{who} may only read, and the worktree changed during its step: {what}")) }
+            else if !editing && let Some((was, is)) = note { Some(format!("{who} may only read, and the plan you approved changed during its step: v{was} {}", if is == 0 { "was deleted".into() } else { format!("is now v{is}") })) }
+            else { None };
         if editing && let (Some(a), Some(b)) = (&from, &live.head) { stat = mallee_branches::lines_changed(Path::new(wt), a, b)?; }
         if wrong.is_none() && step.gate == Some(Gate::Person) && report.said == Some(Said::Pass) {
             if report.body.is_empty() { return self.update(|r| pause(r, &format!("{who} wrote nothing to approve"))).map(|_| ()); }
