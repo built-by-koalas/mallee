@@ -896,6 +896,30 @@ mod tests {
     }
 
     #[test]
+    fn a_window_and_its_child_agree_whether_it_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, heard) = (server(dir.path()), dir.path().join("heard"));
+        // in the child's place, one that writes down what it is told
+        let mut child = Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::fs::File::create(&heard).unwrap()).spawn().unwrap();
+        let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
+            renamed: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
+        server.streams.lock().unwrap().insert("one".into(), window.clone());
+        // hidden and seen at the same moment, over and over
+        let seen: Vec<bool> = (0..100).map(|_| {
+            std::thread::scope(|s| for visible in [false, true] {
+                let server = &server;
+                s.spawn(move || assert_eq!(server.act(&Ask { stream: "one".into(), method: "visible".into(), params: json!({"visible": visible}), key: None }, "")["result"], true));
+            });
+            window.away.lock().unwrap().is_none()
+        }).collect();
+        drop(window.stdin.lock().unwrap().take());
+        child.wait().unwrap();
+        let told: Vec<bool> = std::fs::read_to_string(&heard).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["params"]["visible"] == true).collect();
+        // (the second of each two is what the child goes by)
+        assert_eq!(told.chunks(2).map(|two| two[1]).collect::<Vec<_>>(), seen);
+    }
+
+    #[test]
     fn a_stop_waits_for_what_is_on_its_way_and_takes_nothing_more() {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
