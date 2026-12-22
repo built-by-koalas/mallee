@@ -3832,7 +3832,11 @@ impl App {
             }
             self.pane_run.take();
         }
+        let was = std::mem::take(&mut self.session.note);
         self.queue_back();
+        // (a message that didn't go: said beside what follows, never under it)
+        let said = self.session.note.clone();
+        if said.is_empty() { self.session.note = was; }
         let mut paths = self.kept().unwrap_or_default();
         paths.retain(|path| drafts::kind(path) != drafts::Kept::Cleared);
         let unconfirmed = paths.iter().any(|p| drafts::kind(p) == drafts::Kept::Sent);
@@ -3846,6 +3850,7 @@ impl App {
             let hint = self.keys.hint("ctrl-z d", "recover private draft");
             self.session.note = if unconfirmed { format!("Delivery unconfirmed · {hint}") } else { hint };
         }
+        if !said.is_empty() && self.session.note != said { self.session.note = format!("{said} · {}", self.session.note); }
     }
 
     /// What waited when Mallee ended waits again. It goes by itself once the agent was at work and rests, or by ⏎.
@@ -3853,7 +3858,11 @@ impl App {
         let mut files: Vec<(drafts::Draft, _)> = Vec::new();
         for scope in std::iter::once(self.here("terminal-queues")).chain(self.left("terminal-queues")) {
             // each window's own file, held while it is open: no two send the same message
-            for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
+            let paths = drafts::available(&scope).unwrap_or_else(|e| {
+                self.session.note = format!("What waited here can't be read, and was not sent · {}: {e}", scope.display());
+                vec![]
+            });
+            for path in paths.iter().rev() {
                 match drafts::read(&scope, path) {
                     Ok((file, kept)) => files.push((file, drafts::queued(kept))),
                     // (another window took it just now)

@@ -797,7 +797,20 @@ fn a_queue_that_cannot_be_read_is_said_and_stays() {
         std::fs::write(&broken, "[\"half").unwrap();
         app.queue_back();
         assert!(app.session.note.contains("can't be read") && app.session.note.contains("0123456789abcdef"), "{}", app.session.note);
-        assert_eq!(std::fs::read_to_string(broken).unwrap(), "[\"half");
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "[\"half");
+        // beside what is said of a draft kept there too, and where none of its files can be looked at
+        let scope = app.draft_path();
+        drop(drafts::unqueued(&scope, &"one".to_string().into(), true).unwrap());
+        let folder = broken.parent().unwrap();
+        for whole in [false, true] {
+            if whole {
+                std::fs::remove_dir_all(folder).unwrap();
+                std::fs::write(folder, "").unwrap();
+            }
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert!(app.session.note.starts_with("What waited here can't be read") && app.session.note.contains("Delivery unconfirmed"), "{whole}: {}", app.session.note);
+        }
     });
 }
 
