@@ -5046,6 +5046,7 @@ impl App {
         let at = ratatui::layout::Position { x: m.column, y: m.row };
         let target = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(at)).copied();
         let hit = target.map(|(_, h)| h);
+        if matches!(m.kind, MouseEventKind::Down(_)) && hit != Some(Hit::Term(terminals::Act::Attach)) { self.tabs.typing = None; }
         // a rule held: what it parts as wide as where it is let go
         if let Some(edge) = self.drag {
             match m.kind {
@@ -6905,7 +6906,13 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         let due = input || relaid || framed.elapsed() >= Duration::from_millis(40);
         if due { framed = Instant::now(); }
         if due { terminal.draw(|f| {
+            if let Some(t) = &mut app.tabs.typing { t.cursor = None; }
             view::draw(app, f);
+            // a shell no longer on the screen has the keys no more
+            match app.tabs.typing.as_ref().map(|t| t.cursor) {
+                Some(Some(at)) if app.help.is_none() && app.layout_edit.is_none() => f.set_cursor_position(at),
+                _ => app.tabs.typing = None,
+            }
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
             if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(app, f); }
             if let Some(help) = &mut app.help { view::help(help, &app.keys, f); }
@@ -6999,7 +7006,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // wakes it at once, and what changes meanwhile shows within a quarter second
         // Keep the home logo moving at 10 fps only while it is on screen and may move.
         let rest = if !app.logo_visible.get() && touched.elapsed() > Duration::from_secs(2) { 250 } else { 100 };
-        let mut waiting = event::poll(Duration::from_millis(if quick { 12 } else { rest })).map_err(|e| e.to_string())?;
+        let mut waiting = event::poll(Duration::from_millis(if quick { 12 } else if app.shell_busy() { 30 } else { rest })).map_err(|e| e.to_string())?;
         if waiting {
             touched = Instant::now();
         }
@@ -7023,6 +7030,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if matches!(ev, Term::Paste(_) | Term::FocusLost) { app.home_pick = None; }
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
+                Term::Key(key) if key.kind == KeyEventKind::Press && app.shell_key(key) => {}
+                Term::Paste(text) if app.shell_paste(&text) => {}
                 Term::Key(key) if key.kind == KeyEventKind::Press => {
                     if app.selection.take().is_some() && key.code == KeyCode::Esc { break; }
                     if app.prefix || app.leader {

@@ -234,27 +234,41 @@ def esc(root: Path):
 
 def shell(root: Path):
     g = Garden(root)
-    def typed(name, *keys):
+    def typed(name, back, *keys):
         g.t.keys(*keys)
-        g.t.expect("Back to Mallee")
-        g.t.keys("-l", f"touch {name}")
-        g.t.keys("Enter")
+        g.t.expect(back)
+        g.t.keys("-l", f"touch {name}; echo -n 'it is; '")
+        g.t.keys("Left", "Right", "Enter")
         until((g.repo / name).exists, name)
     g.t.keys("-l", "unsent words")
     g.t.expect("unsent words")
-    typed("beside", "C-q", "T")
+    typed("beside", "‹ Back  F12", "C-q", "T")
+    screen = g.t.expect("unsent words")
+    assert "touch beside" in screen and "Plant the peas" in screen, screen
+    # F12, or a click on the thread, and the keys are the thread's; a click on the shell, and they are its own.
     g.t.keys("F12")
-    screen = g.t.expect("shell · ")
-    assert "unsent words" in screen, screen
+    g.t.expect("shell · ", absent="‹ Back")
+    g.t.keys("-l", " and more")
+    g.t.expect("unsent words and more")
+    g.t.click("touch beside")
+    typed("clicked", "‹ Back  F12")
+    g.t.click("Done: Plant the peas")
+    g.t.expect("shell · ", absent="‹ Back")
+    g.t.keys("-l", " still")
+    g.t.expect("unsent words and more still")
     # The one beside the thread put away, then no room for one.
     g.t.keys("C-q", "T")
     g.t.expect("unsent words", absent="shell · ")
     g.t.tmux("resize-window", "-t", g.t.target, "-x", "80", "-y", "24")
     time.sleep(.5)
-    typed("narrow", "C-q", "T")
+    typed("narrow", "Back to Mallee", "C-q", "T")
     g.t.keys("F12")
     g.t.expect("the terminal is a tab")
-    typed("tab", "C-q", "C")
+    g.t.tmux("resize-window", "-t", g.t.target, "-x", "112", "-y", "32")
+    time.sleep(.5)
+    typed("tab", "‹ Back  F12", "C-q", "C")
+    g.t.keys("F12")
+    g.t.expect("unsent words and more still", absent="‹ Back")
     assert g.told() == ["Plant the peas"], g.told()
     print("PASS  a terminal that opens has the keys, beside the thread, with no room there, and as a tab")
 

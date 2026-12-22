@@ -109,6 +109,7 @@ pub struct Tabs {
     /// where the tab line was drawn, for the list under its end
     pub(super) line: Cell<Rect>,
     pub(super) term: crate::terminals::Screen,
+    pub(super) typing: Option<crate::terminals::Typing>,
     // shell sessions this mallee started, ended as it quits
     pub(super) shells: Vec<String>,
 }

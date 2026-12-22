@@ -494,9 +494,9 @@ def terminals():
         s.keys("C-q", "T")
     else:
         # the fallback: too narrow to have it beside the thread, the tab says so and stays a tab
-        s.keys("C-q", "T"); s.wait("needs 96 columns"); s.shot("terminal-split-fallback")
-    s.keys("C-q", "C"); s.wait("Back to Mallee"); s.keys("F12"); s.wait("shell · "); time.sleep(1); s.shot("terminal-tab")
-    s.keys("Escape"); s.wait("Both tests pass")
+        s.keys("C-q", "T"); s.wait("needs 96 columns"); s.shot("terminal-split-fallback"); s.keys("F12")
+    s.keys("C-q", "C"); s.wait("‹ Back  F12" if COLS >= 96 else "Back to Mallee"); time.sleep(1); s.shot("terminal-tab")
+    s.keys("F12"); s.wait("Both tests pass")
     s.keys("C-z", "j"); s.wait("Forwarded ports"); s.shot("statusbar-jobs")
     return s
 
