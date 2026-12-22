@@ -797,7 +797,11 @@ fn main() {
                 |window, cx| {
                     appearance(window, cx);
                     window.observe_window_appearance(appearance).detach();
-                    cx.new(Shell::new)
+                    cx.new(|cx| {
+                        // From its start: a question can come long after.
+                        cx.observe_window_activation(window, |_, window, cx| compose::sight::told(window, cx)).detach();
+                        Shell::new(cx)
+                    })
                 },
             )
             .detach_and_log_err(cx);

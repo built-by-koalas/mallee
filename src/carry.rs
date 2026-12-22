@@ -59,7 +59,7 @@ pub fn carry(spots: &[Spot], name: &str, c: &Conversation, from: &str, to: Optio
         return Err("it is there already".into());
     }
     let on = |w: &&Spot| remote::split(&w.path).0 == to;
-    let root = spots.iter().filter(on).find(|w| w.main).map(|w| w.path.clone()).ok_or(format!("{} has no copy of {}", to.unwrap_or("this mac"), name))?;
+    let root = spots.iter().filter(on).find(|w| w.main).map(|w| w.path.clone()).ok_or(format!("{} has no copy of {}", to.unwrap_or(crate::places::this_host()), name))?;
     // Discovery also includes inferred paths. Check both repositories before transferring any data.
     let base = run(from, "git", &["rev-list", "--first-parent", "--max-parents=0", "HEAD"], None)?;
     let base = std::str::from_utf8(&base).map_err(|e| e.to_string())?.trim();
@@ -97,7 +97,7 @@ pub fn carry(spots: &[Spot], name: &str, c: &Conversation, from: &str, to: Optio
     let there = match existing {
         Some(w) => {
             run(&w.path, "git", &["merge-base", "--is-ancestor", "HEAD", &carried], None)
-                .and_then(|_| run(&w.path, "git", &["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", &carried], None)).map_err(|_| format!("{branch} on {} has moved on from it: carry it by hand", to.unwrap_or("this mac")))?;
+                .and_then(|_| run(&w.path, "git", &["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", &carried], None)).map_err(|_| format!("{branch} on {} has moved on from it: carry it by hand", to.unwrap_or(crate::places::this_host())))?;
             w.path.clone()
         }
         None => {

@@ -303,7 +303,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "line-Task");
     cx.simulate_input("Add the login screen");
     // While it is made, no other form takes its place, and what comes of it is said on its own.
-    click(cx, if cfg!(target_os = "macos") { "This Mac" } else { "This computer" });
+    click(cx, "This computer");
     fs::write(fake.join("box/hold"), "").unwrap();
     tap(cx, "Create");
     tap(cx, "new-worktree-");
@@ -314,7 +314,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click_cancel(cx);
     fs::remove_file(fake.join("box/hold")).unwrap();
     settle(cx);
-    click(cx, if cfg!(target_os = "macos") { "This Mac" } else { "This computer" });
+    click(cx, "This computer");
     let asked = fs::read_to_string(format!("{}/box/asked", std::env::var("FAKE").unwrap())).unwrap();
     assert_eq!(asked, "worktree new ~/src/mallee phone-login --with codex --say Add the login screen\n");
 
@@ -324,7 +324,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     enter(cx);
     view.read_with(cx, |s, _| {
         let Test::Failed(why) = &s.machines.as_ref().unwrap().test else { panic!("gone answered") };
-        assert!(why.contains("gone cannot be reached"), "{why}");
+        assert!(why.contains("gone cannot be reached") && why.matches("ssh:").count() == 1, "{why}");
     });
     cx.simulate_keystrokes("backspace backspace backspace backspace");
     cx.simulate_input("lab");
@@ -355,7 +355,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     };
     let (main, api) = ("main".to_owned(), "api".to_owned());
     click(cx, "box");
-    click(cx, if cfg!(target_os = "macos") { "This Mac" } else { "This computer" });
+    click(cx, "This computer");
     assert!(cx.debug_bounds("run-Make saving atomic").is_some());
     click(cx, "worktree-main");
     assert_eq!(layers(cx), [(main.clone(), true)]);
@@ -522,4 +522,20 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
         assert!(s.machines.is_none());
         assert_eq!(s.thread().unwrap().title(), "Start the phone app");
     });
+}
+
+#[test]
+fn a_worktree_read_again_takes_its_new_branch() {
+    let mut there = There::default();
+    there.projects.insert("/a".into(), there::Followed::default());
+    let machine = |branch: &str| Machine {
+        name: "box".into(),
+        answers: Some(true),
+        worktrees: vec![Worktree { path: "/h/mallee".into(), branch: branch.into(), ..Default::default() }],
+        ..Default::default()
+    };
+    assert!(there.hear("/a", machine("main")));
+    assert!(!there.hear("/a", machine("main")));
+    assert!(there.hear("/a", machine("other")));
+    assert_eq!(there.projects["/a"].machines[0].worktrees[0].branch, "other");
 }

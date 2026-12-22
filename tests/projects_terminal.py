@@ -1330,9 +1330,8 @@ def right_sidebar(root: Path):
     t.click(READY)
     t.expect("draft stays", absent=header)
     t.keys("C-z", "i")
-    host = "this Mac" if sys.platform == "darwin" else "this computer"
     screen = t.expect("Uncommitted · 2 files · +2 −1")
-    assert header in screen and f"Changes  garden · {host}" in screen, screen
+    assert header in screen and "Changes  garden · this computer" in screen, screen
     assert re.search(r"A basket\.rs src +\+1", screen) and re.search(r"M fruit +\+1 −1", screen), screen
     assert not (repo / ".git/mallee-review/current").exists()
     # Docked beside the thread: a click in the thread types to the agent; ⌃L gives the keys back.

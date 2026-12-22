@@ -102,6 +102,7 @@ pub fn diagnose(machine: &Machine, err: &Error) -> Reach {
                 Reach::not(ReachState::NeedsLogin, format!("{name} would not let ssh in: {first}"),
                     Some(format!("ssh {target} once in a terminal, to sign in and accept its key")))
             } else {
+                let first = first.strip_prefix("ssh: ").unwrap_or(first);
                 Reach::not(ReachState::Unreachable, format!("{name} cannot be reached over ssh: {first}"),
                     Some(format!("turn {name} on, or check its address with ssh {target}")))
             }
@@ -284,7 +285,11 @@ mod tests {
         assert_eq!((login.state, login.detail.as_deref()), (ReachState::NeedsLogin, Some("box would not let ssh in: Permission denied (publickey).")));
         let off = diagnose(&m, &ssh_failed("ssh: connect to host box port 22: Operation timed out", 255));
         assert_eq!(off.state, ReachState::Unreachable);
+        assert_eq!(off.detail.as_deref(), Some("box cannot be reached over ssh: connect to host box port 22: Operation timed out"));
         assert_eq!(off.fix.as_deref(), Some("turn box on, or check its address with ssh box"));
+        let prefixed = diagnose(&m, &ssh_failed("box: ssh: connect to host box port 22: Connection refused", 255));
+        assert_eq!(prefixed.detail.as_deref(), Some("box cannot be reached over ssh: connect to host box port 22: Connection refused"));
+        assert_eq!(prefixed.detail.unwrap().matches("ssh:").count(), 1);
         assert_eq!(diagnose(&m, &ssh_failed("permission denied", 1)).state, ReachState::Failed);
         let late = diagnose(&m, &Error::TooLong(Duration::from_secs(1)));
         assert_eq!((late.state, late.detail.as_deref()), (ReachState::Unreachable, Some("box did not answer in time over ssh")));

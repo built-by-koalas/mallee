@@ -7,14 +7,18 @@ use std::process::{Command, Stdio};
 /// starts it for every pane after, so no tmux started from here is handed these.
 pub const PLUGIN_CALL: [&str; 6] = ["MALLEE_PLUGIN", "MALLEE_PLUGIN_PROTOCOL", "MALLEE_PLUGIN_DATA", "MALLEE_PLUGIN_CONFIG", "MALLEE_REPO", "MALLEE_WORKTREE"];
 
+/// What says where one mallee's own screen is, or starts. A server started from it would tell every shell after,
+/// and a mallee in one of those would take itself for that one.
+pub const OWN_SCREEN: [&str; 2] = ["MALLEE_UI_HOST", "MALLEE_START"];
+
 /// The tmux server's socket when one is named ($MALLEE_MUX_TMUX_SOCKET, tmux's -S): a server of its
 /// own, as a test's; else tmux's own ($TMUX_TMPDIR's default).
 fn named_socket() -> Option<String> {
     std::env::var("MALLEE_MUX_TMUX_SOCKET").ok().filter(|s| !s.is_empty())
 }
 
-/// tmux, on the socket named, without what mallee hands a plugin; always -u: with no UTF-8 locale
-/// (launchd's, ssh's, a bare env) tmux would read and write a screen's text as ASCII, `_` for
+/// tmux, on the socket named, without what mallee hands a plugin or says of its own screen; always
+/// -u: with no UTF-8 locale (launchd's, ssh's, a bare env) tmux would read and write a screen's text as ASCII, `_` for
 /// each character it cannot say.
 fn tmux() -> Command {
     let mut c = Command::new("tmux");
@@ -22,7 +26,7 @@ fn tmux() -> Command {
     if let Some(s) = named_socket() {
         c.args(["-S", &s]);
     }
-    for k in PLUGIN_CALL {
+    for k in PLUGIN_CALL.iter().chain(&OWN_SCREEN) {
         c.env_remove(k);
     }
     c
@@ -776,8 +780,8 @@ fn up() {
         return;
     }
     let Some(path) = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("tmux")).find(|t| t.is_file())) else { return };
-    // its environment the caller's, as a server started here would have had (launchd's is bare), less what mallee hands a plugin
-    let env: Vec<String> = std::env::vars().filter(|(k, _)| !PLUGIN_CALL.contains(&k.as_str())).map(|(k, v)| format!("{k}={v}")).collect();
+    // its environment the caller's, as a server started here would have had (launchd's is bare), less what `tmux` leaves out
+    let env: Vec<String> = std::env::vars().filter(|(k, _)| !PLUGIN_CALL.iter().chain(&OWN_SCREEN).any(|own| own == k)).map(|(k, v)| format!("{k}={v}")).collect();
     let label = format!("dev.mallee.tmux.{}", std::process::id());
     let socket: Vec<String> = named_socket().map(|s| vec!["-S".into(), s]).unwrap_or_default();
     let ok = Command::new("/bin/launchctl").args(["submit", "-l", &label, "--", "/usr/bin/env", "-i"]).args(&env).arg(&path).args(&socket).args(["-u", "new-session", "-d", "-s", "_mallee-up", "sleep 10"]).status().is_ok_and(|s| s.success());

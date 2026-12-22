@@ -656,7 +656,7 @@ impl App {
         row.unread = false;
         row.glyph = Some(self.thread_state().unwrap_or(sub::State::Done));
         if pane.is_none_or(|p| p.parent.is_empty()) && let Some(title) = view::conversation_title(self) {
-            row.label = title.into();
+            row.label = title;
         }
         let wt = self.world.as_ref().and_then(|m| m.here(path));
         let name = pane.map(|p| p.branch.as_str()).filter(|s| !s.is_empty())
@@ -1646,7 +1646,7 @@ mod tests {
     }
 
     fn only(path: &str) -> Option<Only> {
-        Some(Only { key: Key { path: path.into(), ..Default::default() }, name: "arusha".into(), place: "factory-core · this Mac".into() })
+        Some(Only { key: Key { path: path.into(), ..Default::default() }, name: "arusha".into(), place: "factory-core · this computer".into() })
     }
 
     #[test]
@@ -1670,7 +1670,7 @@ mod tests {
         // Its threads, ended ones too; a sub there of a thread elsewhere, under its name. Two live agents are left out.
         assert_eq!(&labels(&tree)[4..14], ["mallee", "arusha", "Build the core", "types", "Ship it › review", "Ended there",
             "New thread in arusha", "", "2 in other worktrees", "Notes"]);
-        assert_eq!(tree[5].subtitle.as_deref(), Some("factory-core · this Mac"));
+        assert_eq!(tree[5].subtitle.as_deref(), Some("factory-core · this computer"));
         assert_eq!((tree[8].depth, tree[8].sub), (1, false));
         // docs waits elsewhere: the Inbox says so, and so does the project once folded.
         assert_eq!(tree[1].glyph, Some(sub::State::Waiting));

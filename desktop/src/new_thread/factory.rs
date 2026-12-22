@@ -6,7 +6,7 @@ use crate::{
     relay::form::{Entered, Line, Look, button, small},
 };
 use gpui::{App, Context, Div, Entity, EventEmitter, FontWeight, Role, Stateful, Task, div, prelude::*, px};
-use mallee::factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Run, Workflow};
+use mallee::factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Run, Workflow, said::place};
 use std::{path::PathBuf, time::Duration};
 
 pub(crate) enum Event {
@@ -250,7 +250,7 @@ impl NewThread {
         let title = |id: &str| p.workflow.steps.iter().find(|s| s.id == id).map_or(id.to_owned(), |s| s.title.clone());
         let stops: Vec<_> = p.stops.iter().filter(|s| s.always).map(|s| title(&s.step)).collect();
         let asks = if stops.is_empty() { "asks you only if something is missing".into() } else { format!("asks you at {}", stops.join(" and ")) };
-        let whole = format!("· {} · {} · {} min · {asks}", short(&p.base.commit), p.host.label, p.workflow.limits.active_minutes);
+        let whole = format!("· {} · {} · {} min · {asks}", short(&p.base.commit), place(&p.host), p.workflow.limits.active_minutes);
         let folded = self.factory.folded;
         let head = div()
             .flex()
@@ -302,13 +302,13 @@ impl NewThread {
             };
             let back = s.step.on_fail.as_deref().map_or(String::new(), |to| format!(", or back to {}", title(to)));
             let gate = match &s.step.gate {
-                Some(Gate::Person) => "asks you".to_owned(),
+                Some(Gate::Person) => "you approve".to_owned(),
                 Some(Gate::Review) => format!("no blockers{back}"),
                 Some(Gate::Judgment { .. }) => format!("meets the plan{back}"),
                 Some(Gate::Tests { .. }) => p.commands.iter().filter(|c| c.step.as_ref() == Some(&s.step.id) && !c.argv.is_empty()).map(|c| factory::shown_line(&c.argv)).collect::<Vec<_>>().join(" · "),
                 None => String::new(),
             };
-            let missing = p.gaps.iter().filter(|g| g.step.as_ref() == Some(&s.step.id)).map(|g| g.what.clone()).collect::<Vec<_>>().join(" · ");
+            let missing = p.gaps.iter().filter(|g| g.step.as_ref() == Some(&s.step.id)).map(|g| g.what.as_str()).collect::<Vec<_>>().join(" · ");
             let (id, skipped) = (s.step.id.clone(), s.skipped.is_some());
             body = body.child(
                 div()
