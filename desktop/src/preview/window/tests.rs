@@ -1,4 +1,4 @@
-use super::Helper;
+use super::{Helper, OPENS_WITHIN};
 use crate::{Shell, Theme, ThreadKey, preview::PreviewView, tabs::Tab};
 use gpui::{Entity, TestAppContext, VisualTestContext, size, px};
 use std::{fs, path::PathBuf, process::Command, time::Duration};
@@ -21,13 +21,21 @@ impl Fake {
     }
 }
 
+impl Fake {
+    /// Whether the last helper started still runs, or is dead and not cleaned up.
+    fn runs(&self) -> bool {
+        let pids = fs::read_to_string(self.0.join("log.pid")).unwrap();
+        PathBuf::from("/proc").join(pids.lines().last().unwrap()).exists()
+    }
+}
+
 impl Drop for Fake {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-const WINDOW: &str = r#"echo "start $*" >> $log; while read ask; do [ "$ask" = close ] && exit; echo "$ask" >> $log; done; echo end >> $log"#;
+const WINDOW: &str = r#"echo up; echo $$ >> $log.pid; echo "start $*" >> $log; while read ask; do [ "$ask" = close ] && exit; echo "$ask" >> $log; done"#;
 
 fn wait(cx: &mut VisualTestContext, what: &str, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
     for _ in 0..500 {
@@ -84,12 +92,12 @@ fn a_port_has_one_window_that_comes_forward_and_goes_with_its_last_tab() {
     view.update(cx, |s, cx| s.close_tab(cx));
     cx.run_until_parked();
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(fake.log().len(), 5, "the first thread's tab still holds it");
+    assert!(fake.runs() && fake.log().len() == 5, "the first thread's tab still holds it");
     view.update(cx, |s, cx| {
         s.selected = Some(ThreadKey::Pane("%1".into()));
         s.close_tab(cx);
     });
-    wait(cx, "ended", |_| fake.log()[5..] == ["end"]);
+    wait(cx, "ended", |_| !fake.runs());
     assert_eq!(cx.opened_url(), None);
 }
 
@@ -112,16 +120,62 @@ fn the_windows_end_with_the_app() {
     let mut app = TestAppContext::single();
     let (_, cx) = shell(&mut app, fake.0.join("helper"));
     wait(cx, "started", |_| fake.log().len() == 1);
-    // Whatever ends the app, a crash included, the system closes its end of the pipe. Quitting drops the windows.
+    // Quitting drops the windows. After a crash the closed pipe ends the real helper (tests/preview.rs).
     cx.update(|window, _| window.remove_window());
     app.run_until_parked();
-    for _ in 0..500 {
-        if fake.log().last().is_some_and(|l| l == "end") {
-            return;
+    assert!(!fake.runs(), "the helper outlived its app");
+}
+
+#[test]
+fn a_helper_that_hangs_is_ended_and_the_page_opens_in_the_browser() {
+    let hangs = "echo $$ >> $log.pid; exec sleep 100";
+    let fake = Fake::new("hang", hangs);
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, fake.0.join("helper"));
+    wait(cx, "started", |_| fake.0.join("log.pid").exists());
+    cx.executor().advance_clock(OPENS_WITHIN - Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(fake.runs() && cx.opened_url().is_none(), "it may take its time");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("http://localhost:5173/"));
+    assert_eq!(failed(&view, cx).unwrap(), "The preview window did not open in 15 seconds.");
+    assert!(!fake.runs());
+}
+
+#[test]
+fn a_hung_helper_goes_with_its_tab() {
+    let hangs = "echo $$ >> $log.pid; echo up; exec sleep 100";
+    let fake = Fake::new("hung", hangs);
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, fake.0.join("helper"));
+    wait(cx, "started", |_| fake.0.join("log.pid").exists());
+    view.update(cx, |s, cx| s.close_tab(cx));
+    cx.run_until_parked();
+    assert!(!fake.runs());
+}
+
+#[test]
+fn a_start_that_fails_is_not_overwritten_by_the_end_of_the_run_before() {
+    let fake = Fake::new("stale", WINDOW);
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, fake.0.join("helper"));
+    wait(cx, "started", |_| fake.log().len() == 1);
+    let window = preview(&view, cx).read_with(cx, |p, _| p.window.clone()).unwrap();
+    // It dies, and before the app has heard, the helper is gone and the person asks for the page again.
+    window.update(cx, |w, cx| {
+        w.running.as_mut().unwrap().0.kill().unwrap();
+        while w.ask("light") {
+            std::thread::sleep(Duration::from_millis(1));
         }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("the helper outlived its app: {:?}", fake.log());
+        fs::remove_file(fake.0.join("helper")).unwrap();
+        w.show(cx);
+        assert!(!w.is_open());
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    let why = failed(&view, cx).unwrap();
+    assert!(why.starts_with("The preview window did not start"), "{why}");
 }
 
 #[test]

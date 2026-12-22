@@ -105,7 +105,10 @@ fn switching_away_keeps_the_page_unshown_and_closing_drops_it() {
 #[test]
 fn without_a_web_view_the_page_opens_in_the_browser_and_the_tab_says_so() {
     let mut app = TestAppContext::single();
-    // The test window has no native handle, so the system web view can't be made in it.
+    // The test window has no native handle, so the system web view can't be made in it. Elsewhere a window of its own is
+    // tried, and there is no helper.
+    #[cfg(not(target_os = "macos"))]
+    app.set_global(window::Helper("/nowhere/mallee-preview".into()));
     let (view, cx) = shell(&mut app, false);
     assert_eq!(cx.opened_url().as_deref(), Some("http://localhost:5173/"));
     let page = preview(&view, cx).unwrap();

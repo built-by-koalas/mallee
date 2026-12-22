@@ -2,8 +2,17 @@
 //! Where the helper is missing, can't load WebKitGTK or stops, the page opens in the browser and the tab says why.
 
 use crate::Theme;
-use gpui::{App, Context, Entity, Global, Task, WeakEntity, prelude::*};
-use std::{collections::HashMap, io::Write, path::PathBuf, process::{ChildStdin, Command, ExitStatus, Stdio}};
+use gpui::{App, Context, Entity, FutureExt, Global, Task, WeakEntity, prelude::*};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write, copy, sink},
+    path::PathBuf,
+    process::{Child, Command, ExitStatus, Stdio},
+    time::Duration,
+};
+
+/// How long the helper may take to have WebKit load a page. A slow server doesn't count: WebKit says so before it answers.
+const OPENS_WITHIN: Duration = Duration::from_secs(15);
 
 /// The open windows by port: one each, however many threads show it. The tabs hold them.
 #[derive(Default)]
@@ -14,11 +23,20 @@ impl Global for Windows {}
 pub(super) struct Helper(pub PathBuf);
 impl Global for Helper {}
 
+/// The helper while it runs. It ends with the last tab on the port, stuck or not. It also ends when its stdin closes,
+/// so with the app, however the app ends.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 pub(super) struct PageWindow {
     port: u16,
-    /// The helper's stdin while it runs. The helper ends when this closes: with the last tab on the port, or with the
-    /// app, however the app ends.
-    asks: Option<ChildStdin>,
+    running: Option<Running>,
     /// Why the page went to the browser instead.
     pub failed: Option<String>,
     ended: Option<Task<()>>,
@@ -32,7 +50,7 @@ pub(super) fn open(port: u16, cx: &mut App) -> Entity<PageWindow> {
                 w.ask(scheme(cx));
             })
             .detach();
-            PageWindow { port, asks: None, failed: None, ended: None }
+            PageWindow { port, running: None, failed: None, ended: None }
         });
         cx.default_global::<Windows>().0.insert(port, window.downgrade());
         window
@@ -47,7 +65,7 @@ fn scheme(cx: &App) -> &'static str {
 
 impl PageWindow {
     pub fn is_open(&self) -> bool {
-        self.asks.is_some()
+        self.running.is_some()
     }
 
     /// Brings the window forward, or opens it if it was closed or never opened.
@@ -59,26 +77,49 @@ impl PageWindow {
     }
 
     fn ask(&mut self, what: &str) -> bool {
-        self.asks.as_mut().is_some_and(|asks| asks.write_all(format!("{what}\n").as_bytes()).is_ok())
+        let asks = self.running.as_mut().and_then(|r| r.0.stdin.as_mut());
+        asks.is_some_and(|asks| asks.write_all(format!("{what}\n").as_bytes()).is_ok())
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        self.failed = None;
-        let beside = || std::env::current_exe().unwrap_or_default().with_file_name("mallee-preview");
-        let helper = cx.try_global::<Helper>().map_or_else(beside, |h| h.0.clone());
-        let started = Command::new(helper).arg(format!("http://localhost:{}/", self.port)).arg(scheme(cx)).stdin(Stdio::piped()).spawn();
+        // What an earlier run left, and news of its end, are over.
+        (self.failed, self.running, self.ended) = (None, None, None);
+        let helper = match cx.try_global::<Helper>() {
+            Some(helper) => Ok(helper.0.clone()),
+            None => std::env::current_exe().map(|app| app.with_file_name("mallee-preview")),
+        };
+        let started = helper.and_then(|helper| {
+            let url = format!("http://localhost:{}/", self.port);
+            Command::new(helper).arg(url).arg(scheme(cx)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
+        });
         let mut child = match started {
             Ok(child) => child,
             Err(e) => return self.open_browser(format!("The preview window did not start: {e}."), cx),
         };
-        self.asks = child.stdin.take();
-        let (send, ended) = async_channel::bounded(1);
-        std::thread::spawn(move || send.send_blocking(child.wait()));
+        // The helper writes a line once it is up, and only its end closes the pipe, so waiting for it then is short.
+        let (send, up) = async_channel::bounded(1);
+        if let Some(out) = child.stdout.take() {
+            std::thread::spawn(move || {
+                let mut out = BufReader::new(out);
+                if out.read_line(&mut String::new()).is_ok_and(|read| read > 0) {
+                    let _ = send.send_blocking(());
+                }
+                let _ = copy(&mut out, &mut sink());
+            });
+        }
+        self.running = Some(Running(child));
         self.ended = Some(cx.spawn(async move |this, cx| {
-            let Ok(ended) = ended.recv().await else { return };
+            let in_time = up.recv().with_timeout(OPENS_WITHIN, cx.background_executor()).await;
+            if let Ok(Ok(())) = in_time {
+                let _ = up.recv().await;
+            }
             this.update(cx, |w, cx| {
-                w.asks = None;
-                if let Some(why) = ended.map_or_else(|e| Some(e.to_string()), why) {
+                let Some(mut running) = w.running.take() else { return };
+                let why = match in_time {
+                    Err(_) => Some(format!("The preview window did not open in {} seconds.", OPENS_WITHIN.as_secs())),
+                    Ok(_) => running.0.wait().map_or_else(|e| Some(e.to_string()), why),
+                };
+                if let Some(why) = why {
                     w.open_browser(why, cx);
                 }
                 cx.notify();

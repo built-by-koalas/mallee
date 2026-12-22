@@ -33,4 +33,5 @@ wry = { version = "0.57", default-features = false }
 # Only src/bin/mallee-preview uses these: mallee-desktop itself must run without WebKitGTK (tests/preview.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
-webkit2gtk = { version = "2", features = ["v2_40"] }
+libc = "0.2"
+webkit2gtk = { version = "2", features = ["v2_24"] }
