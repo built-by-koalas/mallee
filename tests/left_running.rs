@@ -229,6 +229,26 @@ fn an_agent_whose_own_screen_is_open_outlives_its_host() {
 }
 
 #[test]
+fn a_terminal_gone_without_a_hang_up_ends_mallee_as_a_hang_up_does() {
+    let lab = Lab::new();
+    let left = lab.root.join("left");
+    lab.tmux(&lab.terminal(), &["new-session", "-d", "-x", "120", "-y", "34", "/bin/sh"]);
+    // a shell that runs only this: dash at a prompt ends with its terminal, before it says how mallee ended
+    lab.keys(&[&format!("exec /bin/sh -c 'trap \"\" HUP; MALLEE_START=here {} claude --here --say \"fix it\"; echo $? > {}'", env!("CARGO_BIN_EXE_mallee"), left.display()), "Enter"]);
+    lab.sees("All done here.");
+    lab.keys(&["half a thought"]);
+    until("the draft", || lab.kept().concat().contains("half a thought").then_some(()));
+    let agents = lab.agents();
+    assert_eq!(agents.len(), 1);
+    lab.close();
+    let code = until("its end", || std::fs::read_to_string(&left).ok().filter(|s| s.ends_with('\n')));
+    assert_eq!(code.trim(), "129", "ended, not aborted");
+    assert_eq!(lab.agents(), agents, "its agent went with it");
+    assert!(lab.kept().concat().contains("half a thought"));
+    until("its client let go", || lab.tmux(&lab.root.join("agents"), &["list-clients"]).is_empty().then_some(()));
+}
+
+#[test]
 fn a_mallee_come_back_to_wakes_at_once() {
     // its own look for a terminal comes only once a minute
     let mut lab = Lab::new();
