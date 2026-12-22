@@ -74,6 +74,16 @@ done
         t.keys("Escape")
         return t.expect("Resume conversation")
 
+    def page(screen):
+        """The conversation's column under its tabs, without the sidebar beside it, and where that column starts."""
+        rows = screen.splitlines()
+        rule = next(i for i, row in enumerate(rows) if "━" in row)
+        left = rows[rule].index("━") - 1
+        return "\n".join(row[left:] for row in rows[rule + 1:]), left
+
+    def sidebar(screen):
+        return [row.split("│")[0].rstrip() for row in screen.splitlines()[2:]]
+
     def resize(cols, rows):
         t.tmux("resize-window", "-t", t.target, "-x", str(cols), "-y", str(rows))
         for _ in range(100):
@@ -93,7 +103,7 @@ done
 
     def anchored(label):
         rows = t.expect(label).splitlines()
-        header = next(i for i, row in enumerate(rows) if "shop.linked" in row)
+        header = next(i for i, row in enumerate(rows) if "~/shop.linked" in row)
         assert header == 2 and label in rows[header + 1] and "local" in rows[header + 3], rows
         return next(i for i, row in enumerate(rows) if "› shop.linked" in row)
 
@@ -138,17 +148,18 @@ done
         resize(cols, rows)
         screen = t.expect("Switch project")
         assert "shop.linked" in screen and "fix/tabs" in screen, screen
-        assert screen.splitlines()[1] == "" and screen.splitlines()[2].startswith("  ~/shop.linked"), screen
-        assert "\n  ❯" in screen and screen.splitlines()[0].count("×") == 1, screen
-        assert screen.count("haiku 5.5") == 1, screen
-        assert "koala" in next(row for row in screen.splitlines() if "haiku 5.5" in row), screen
+        assert screen.splitlines()[0].count("×") == 1 and "✳" in screen.splitlines()[2], screen
+        whole, (screen, left) = screen, page(screen)
+        assert screen.lstrip("\n").startswith("  ~/shop.linked") and "\n  ❯" in screen, whole
+        # koala's agent under the field, with its model where there is room
+        assert "✳ koala" in screen.splitlines()[-1] and screen.count("haiku 5.5") == (cols > 46), whole
         actions = ["Resume conversation", "New worktree", "Switch project", "Find commands"]
         lines = [next(line for line in screen.splitlines() if a in line) for a in actions]
         assert len(set(lines)) == 4 and len({line.index(a) for a, line in zip(actions, lines)}) == 1, lines
         assert all(line.endswith(key) for line, key in zip(lines, ["Ctrl+Z then L", "Ctrl+Z then N", "Ctrl+Z then P", "Ctrl+K"])), lines
         cursor = t.tmux("display-message", "-p", "-t", t.target, "#{cursor_x} #{cursor_y} #{cursor_flag}")
         cx, cy, visible = map(int, cursor.split())
-        assert visible and cx == 4 and rows - 6 <= cy and screen.splitlines()[cy].startswith("  ❯") and "─" not in screen, screen
+        assert visible and cx == left + 4 and rows - 6 <= cy and whole.splitlines()[cy][left:].startswith("  ❯") and "─" not in screen, whole
         t.keys("Down")
         t.expect("› Resume conversation")
         t.keys("Up")
@@ -190,10 +201,13 @@ done
     t.expect("codex · s…")
     assert info("#{@mallee_tab}") == "codex · shop.linked"
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
-    assert "fix/tabs" in t.expect("Remotes").splitlines()[2]
+    # beside the tabs the branch has the room there is; the machines are named from a wider window on
+    assert "fix/tabs" in t.expect("New conversation").splitlines()[2]
+    resize(100, 24)
+    assert "fix/tabs" in t.expect("3 of 3 responding").splitlines()[2]
     t.keys("keep this draft", "C-q", ":", "layout")
     t.expect("Layout and appearance")
-    t.click("Remotes")
+    t.click("3 of 3 responding")
     anchored("3 of 3 responding")
     t.keys("Escape")
     t.expect("keep this draft")
@@ -262,7 +276,8 @@ done
     t.expect("find a conversation")
     back()
     (checkout / "linked-only.md").write_text("review this")
-    t.click("Review")
+    t.keys("C-y")
+    t.click("Review changes")
     t.expect("working tree")
     t.keys("Enter")
     t.expect("linked-only.md")
@@ -279,11 +294,7 @@ done
     t.expect("offline")
     back()
     t.expect("0 of 3 responding")
-    # a machine seen before and now away: in the sidebar with when it was last seen
-    t.keys("C-z", "b")
-    side = t.expect("OTHER MACHINES")
-    assert any("○ alpha" in row and row.endswith("away · seen just now") for row in side.splitlines()), side
-    t.keys("C-z", "b")
+    # a machine seen before and now away: among the machines with when it was last seen
     t.click("Remote machines")
     t.expect("Away · seen just now · alpha.invalid: Connection refused")
     resize(46, 16)
@@ -329,12 +340,11 @@ done
     t.click("Needs you")
     t.expect("Ship this?")
     back()
-    # the sidebar lists the agents on the other machines, each where it runs
-    t.keys("C-z", "b")
-    side = t.expect("OTHER MACHINES")
-    assert any("? shop@alpha" in row and row.endswith("claude") for row in side.splitlines()), side
-    assert "relay-tests @alpha" in side, side
-    t.keys("C-z", "b")
+    # the sidebar lists the agents on the other machines under their project, each with its machine
+    side = sidebar(t.expect("relay-tests @alpha"))
+    project = side.index(next(row for row in side if "▾ shop" in row))
+    asks = next(i for i, row in enumerate(side) if "shop @alpha" in row)
+    assert project < asks and "◆" in side[asks] and any("relay-tests @alpha" in row for row in side[project:]), side
     print("PASS  real SSH exit codes from a stub, visible issue detail and a conditional inbox action")
 
     t.keys("C-y", "n")
@@ -438,15 +448,17 @@ exec sleep 60
         assert (home / f"{label}.project").read_text() == (str(blank) if tab is other else "")
     direct = here.expect("~/shop")
     assert "~/shop" in direct.splitlines()[2] and "mallee/agent" not in direct.splitlines()[2], direct
+    other.tmux("resize-window", "-t", other.target, "-x", "186", "-y", "30")
+    other.expect("Project ~/plain")
     for layout in ("Chat", "Canvas"):
-        header = other.expect(layout).splitlines()[2]
-        assert "koala in ~/config/mallee/agent" in header and "Project ~/plain" in header, header
         other.keys("C-n")
+        header = other.expect(f"{layout} · ").splitlines()[2]
+        assert "koala in ~/config/mallee/agent" in header and "Project ~/plain" in header, header
     other.tmux("resize-window", "-t", other.target, "-x", "46", "-y", "16")
-    assert "koala in ~/config/mallee/agent" in other.expect("Chat", absent="Project ~/plain").splitlines()[2]
-    other.tmux("resize-window", "-t", other.target, "-x", "32", "-y", "16")
+    assert "koala in ~/config/mallee/agent" in other.expect("koala in", absent="Project ~/plain").splitlines()[2]
+    other.tmux("resize-window", "-t", other.target, "-x", "40", "-y", "16")
     narrow = other.expect("…mallee/agent").splitlines()[2]
-    assert "koala in " in narrow and narrow.endswith("mallee/agent"), narrow
+    assert "koala in …mallee/agent   ◨" in narrow, narrow
     print("PASS  the coordinator identifies its own folder and project, and --here runs in the checkout")
 
     pane = (home / "coordinator.pane").read_text()
