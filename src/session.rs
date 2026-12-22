@@ -213,6 +213,9 @@ pub struct Target {
     pub epoch: u64,
     /// Pin the process and the conversation selected by the phone, even before the first poll.
     pub observing: Option<(u32, String)>,
+    /// Of a thread a phone opened: the folder its conversation is kept in ("" koala's own), and its pane then.
+    pub folder: String,
+    pub opened: Option<Arc<mux::Pane>>,
     /// the agent's tmux pane, "" on the home
     pub pane: String,
     /// A terminal's shell outlives the job we joined. Only that job may receive input.
@@ -282,10 +285,13 @@ impl Target {
 
     pub(crate) fn check_input(&self) -> Result<(), String> {
         if let Some((pid, _)) = &self.observing {
-            if mux::pid(&self.pane) != Some(*pid) || mux::tagged(&self.pane, "agent") != self.agent
-                || mux::tagged(&self.pane, "started") != "1" || !mux::tagged(&self.pane, "parent").is_empty()
-                || !crate::koala::matches(self, *pid) {
-                return Err("This koala changed. Open it again before sending.".into());
+            let (parent, stream) = self.opened.as_ref().map_or(("", ""), |p| (p.parent.as_str(), p.stream.as_str()));
+            // an agent started by hand in a terminal is known by that terminal's job, looked at below
+            let own = self.terminal.is_some() || (mux::tagged(&self.pane, "agent") == self.agent
+                && mux::tagged(&self.pane, "started") == "1" && crate::koala::matches(self, *pid));
+            if mux::pid(&self.pane) != Some(*pid) || !own
+                || mux::tagged(&self.pane, "parent") != parent || mux::tagged(&self.pane, "stream") != stream {
+                return Err(if self.opened.is_some() { "This thread changed. Open it again before sending." } else { "This koala changed. Open it again before sending." }.into());
             }
             tmux::check_unattached(&self.pane)?;
         }
@@ -405,9 +411,10 @@ pub fn children<'a>(ps: &'a str, parent: &str) -> Vec<&'a str> {
 /// mallee began following it and not another pane's; else the one it was tagged with.
 pub fn find(t: &Target, root: &str) -> Option<Conversation> {
     // An observer follows the desktop's exact transcript, never a newer sibling's.
-    if let Some((pid, _)) = &t.observing {
+    if let Some((pid, _)) = &t.observing && t.terminal.is_none() {
         let id = crate::koala::identity(&t.pane, &t.agent, *pid);
         if id.is_empty() { return None; }
+        let root = if t.folder.is_empty() { root } else { &t.folder };
         return readers::find(Some(&t.agent), &[root.to_owned()], &id).or_else(|| {
             // agy can hold the transcript open before recording its workspace.
             if t.agent == "agy" && said_session(*pid, "agy").as_ref() == Some(&id) {
@@ -547,7 +554,12 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             _ => (live::working(&t.agent, &seen), false),
         };
         let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
-        let state = WindowState { working, interrupted, background, asks: asks::on_pane(&t.pane, &t.agent, &seen), live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen) };
+        // a sub with no screen of its own asks in its stream
+        let asks = match t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
+            Some(p) => sub::observe(p).1.map(|q| types::Asks { prompt: q.request, ..q.asks }),
+            None => asks::on_pane(&t.pane, &t.agent, &seen),
+        };
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen) };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
@@ -669,7 +681,7 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         let t = target.lock().unwrap().clone();
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
-        } else if let Some((pid, _)) = &t.observing
+        } else if let Some((pid, _)) = &t.observing && t.terminal.is_none()
             && (mux::pid(&t.pane) != Some(*pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
             let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
@@ -1120,6 +1132,9 @@ pub struct Session {
     /// The checkout on koala's home screen. Its conversation directory is shared across projects.
     pub koala_project: Option<PathBuf>,
     pub(crate) phone_lease: Option<std::fs::File>,
+    /// the thread a phone opened off its list, and where it goes back to after a checkout's: koala's home and project
+    pub(crate) opened: Option<Box<crate::open::Opened>>,
+    koala_home: Option<(PathBuf, PathBuf)>,
     /// panes this session followed and moved on from without releasing them
     left: HashSet<String>,
     pub(crate) sessions: bool,
@@ -1410,8 +1425,22 @@ impl Session {
     }
 
     /// A phone prompt may never double as a choice in a newly appeared permission dialog.
-    pub(crate) fn phone_prompt(&mut self, words: &str) -> Result<(), String> {
+    /// `steer`: said while it works, as Enter in its own screen does.
+    pub(crate) fn phone_prompt(&mut self, words: &str, steer: bool) -> Result<(), String> {
+        const CHECK: &str = "Check the active koala and any pending question before sending.";
         let target = self.target();
+        let helper = target.opened.as_ref().is_some_and(|p| !p.parent.is_empty());
+        if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err(CHECK.into()); }
+        if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
+            // no screen of its own: its stream takes each message as its next turn
+            target.check_input()?;
+            let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
+            if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(CHECK.into()); }
+            crate::headless::say(Path::new(&p.stream), words)?;
+            mux::tag(&p.id, "sent", &now().to_string());
+            self.record_send(words, None, false);
+            return Ok(());
+        }
         let _input = mux::input(&target.pane)?;
         target.check_input()?;
         let ready = |screen: &str| {
@@ -1421,15 +1450,14 @@ impl Session {
                 "claude" => claude_interrupted(screen),
                 _ => false,
             };
-            hook != "asks" && (hook != "busy" || interrupted)
-                && !screen.trim().is_empty() && !detail_of(&self.agent, screen).working
+            hook != "asks" && (steer || hook != "busy" || interrupted)
+                && !screen.trim().is_empty() && (steer || !detail_of(&self.agent, screen).working)
                 && asks::on_pane(&target.pane, &self.agent, screen).is_none()
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
         let screen = mux::capture(&target.pane);
-        if self.busy || self.state.asks.is_some() || self.state.sign_in || self.first.is_some() || !ready(&screen)
-            || words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
-            return Err("Check the active koala and any pending question before sending.".into());
+        if (self.busy && !steer) || self.stopping.is_some() || self.state.asks.is_some() || self.state.sign_in || self.first.is_some() || !ready(&screen) {
+            return Err(CHECK.into());
         }
         tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
         let canonical = tmux::line_input(&target.pane)?;
@@ -1460,6 +1488,7 @@ impl Session {
             if first { mux::untag(&target.pane, "phone_first"); }
             return Err(e);
         }
+        if helper { mux::tag(&target.pane, "sent", &now().to_string()); }
         self.record_send(words, None, false);
         Ok(())
     }
@@ -1555,6 +1584,8 @@ impl Session {
             root,
             koala_project: None,
             phone_lease: None,
+            opened: None,
+            koala_home: None,
             left: HashSet::new(),
             sessions: false,
             preview: true,
@@ -2139,6 +2170,10 @@ impl Session {
                     && asks::on_pane(&t.pane, &t.agent, &screen).is_some_and(|a| !asks::auto_notice(&a)) {
                     mux::keys(&t.pane, &["Escape"])?;
                     return Err(String::new());
+                }
+                if let Some(p) = t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
+                    if mux::tagged(&t.pane, "state") != "busy" { return Err("The turn has ended".into()); }
+                    return crate::headless::interrupt(Path::new(&p.stream), &format!("mallee-{}", now()));
                 }
                 if t.observing.is_some() {
                     let screen = mux::capture(&t.pane);
@@ -3369,13 +3404,14 @@ pub struct Open {
 
 impl Session {
     pub(crate) fn phone(&self) -> bool {
-        !self.preview && self.koala_project.is_some()
+        !self.preview && (self.sessions || self.koala_project.is_some())
     }
 
     /// Keep the SSH connection, model catalog and pollers. Everything else, including a
     /// pending answer and transcript, belongs to the old koala. Discard its late events.
     pub(crate) fn phone_home(&mut self) {
         self.unfollow();
+        if let Some((root, project)) = self.koala_home.take() { (self.root, self.koala_project) = (root, Some(project)); }
         let mut t = self.target.lock().unwrap();
         *t = Target { epoch: t.epoch + 1, ..Default::default() };
         drop(t);
@@ -3386,6 +3422,14 @@ impl Session {
             agents: std::mem::take(&mut self.agents),
             ..Session::new(self.root.clone(), String::new(), self.target.clone(), self.tx.clone(), rx)
         };
+    }
+
+    /// From there to a thread kept in `folder`. One in a checkout is told nothing of koala's home or project.
+    pub(crate) fn phone_open(&mut self, folder: &str) {
+        self.phone_home();
+        if Path::new(folder) == self.root { return; }
+        self.target.lock().unwrap().folder = folder.into();
+        self.koala_home = self.koala_project.take().map(|project| (std::mem::replace(&mut self.root, folder.into()), project));
     }
 
     pub(crate) fn project_panes(root: &str, project: Option<&Path>) -> Vec<mux::Pane> {

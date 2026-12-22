@@ -41,9 +41,10 @@ struct Answer<T> {
 }
 
 #[derive(Debug)]
-enum Refusal {
+pub(crate) enum Refusal {
     Gone,
     Occupied,
+    Unsupported(String),
     Message(String),
 }
 
@@ -52,10 +53,11 @@ impl<T: Into<String>> From<T> for Refusal {
 }
 
 impl Refusal {
-    fn reply(self, id: Value) -> Value {
+    pub(crate) fn reply(self, id: Value) -> Value {
         match self {
             Self::Gone => json!({"id": id, "code": "gone", "error": "The saved agent is no longer available in that pane."}),
             Self::Occupied => json!({"id": id, "code": "occupied", "error": "This chat is open on another connection. Retry after it disconnects."}),
+            Self::Unsupported(error) => json!({"id": id, "code": "unsupported", "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
     }
@@ -232,7 +234,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
                 continue;
             }
             if let Msg::Home(news) = msg {
-                if let Some(home) = &mut home { home.hear(news); }
+                if let Some(home) = &mut home { home.news(s, news); }
                 continue;
             }
             if s.sessions && let Msg::Agents(list) = &msg {
@@ -255,11 +257,18 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
                 say(&mut out, &json!({"event": "recap", "kind": format!("{kind:?}").to_lowercase(), "text": text}))?;
             }
         }
-        if let Some(list) = home.as_mut().and_then(Home::changed) { say(&mut out, &list)?; }
+        if let Some(home) = &mut home {
+            let (lines, afresh) = home.tick(s);
+            for line in lines { say(&mut out, &line)?; }
+            if afresh { said = Said { sent: true, ..Default::default() }; }
+            if let Some(list) = home.changed() { say(&mut out, &list)?; }
+        }
+        // another machine's thread is the open one: this session has nothing to tell
+        let elsewhere = home.as_ref().is_some_and(|h| h.phone.far.is_some());
         let checked = Instant::now();
         if out.deadline.is_some_and(|at| checked >= at) { break; }
         s.settle();
-        if std::mem::take(&mut s.dirty) {
+        if !elsewhere && std::mem::take(&mut s.dirty) {
             if !watching && !s.home() {
                 s.watch(false);
                 watching = true;
@@ -280,14 +289,17 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
                         out.deadline = Some(Instant::now() + timeout);
                         say(&mut out, &Answer { id: r.id, result: true })?;
                     }
-                    Ok(r) if r.method == "turns" => {
+                    Ok(r) if r.method == "turns" && !elsewhere => {
                         let result: Vec<_> = s.before.iter().chain(s.live.values().map(|t| &**t)).collect();
                         say(&mut out, &Answer { id: r.id, result })?;
                     }
                     Ok(r) => {
                         s.dirty = true;
-                        let result = if let Some(home) = &mut home && matches!(r.method.as_str(), "watch" | "read") {
-                            home_request(s, home, &r.method, &r.params)
+                        let result = if let Some(home) = &mut home {
+                            match home.request(s, &r.method, &r.params, &r.id) {
+                                Some(result) => result,
+                                None => continue, // answered in its time, by `tick`
+                            }
                         } else if s.sessions {
                             session_request(s, &r.method, &r.params)
                         } else if matches!(r.method.as_str(), "attach" | "reconnect") && !fresh {
@@ -313,18 +325,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
     Ok(())
 }
 
-/// What a phone with the list of every thread asks, beside today's requests.
-fn home_request(s: &Session, home: &mut Home, method: &str, p: &Value) -> Result<Value, Refusal> {
-    match method {
-        // (`local`: another machine's host asks, and reaches the rest itself)
-        "watch" => home.watch(p["local"] == true, &s.tx),
-        "read" => home.mark_read(p["thread"].as_str().unwrap_or("")).ok_or(Refusal::Gone)??,
-        _ => return Err(format!("no method {method}").into()),
-    }
-    Ok(json!(true))
-}
-
-fn session_request(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
+pub(crate) fn session_request(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     if method == "state" { return Ok(state(s)); }
     if s.starting.is_some() { return Err("Wait for the new koala to start.".into()); }
     let target = || serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone);
@@ -424,7 +425,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                     crate::readers::Follower::new(c).changes().last().map(|turn| turn.n)
                 }).unwrap_or(0)
             } else { 0 };
-            s.phone_prompt(text("text").ok_or("say: no text")?)?;
+            s.phone_prompt(text("text").ok_or("say: no text")?, p["steer"] == true)?;
             if s.sessions { return Ok(json!({"through": through})); }
         }
         "say" => s.say(text("text").ok_or("say: no text")?),
@@ -469,6 +470,13 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         "answer" => {
             let a = s.state.asks.clone().ok_or("The agent is no longer asking")?;
             let (expected, reply) = read_answer(a, &state(s)["asks"], p)?;
+            if s.target().opened.is_some_and(|p| !p.stream.is_empty()) {
+                let pane = mux::all_panes().into_iter().find(|q| q.id == s.pane()).ok_or(Refusal::Gone)?;
+                let request = expected.prompt.clone();
+                let question = crate::sub::Question { asks: Asks { prompt: None, ..expected }, request, custom: false };
+                crate::sub::answer_shown(&pane, &question, question.asks.ticked.clone(), reply)?;
+                return Ok(json!(true));
+            }
             s.reply(&expected, &reply, p["question"]["request"].as_str())?;
         }
         "open" | "reconnect" => {
@@ -506,10 +514,15 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
 }
 
 /// The session as an interface shows it, besides its turns.
-fn state(s: &Session) -> Value {
+pub(crate) fn state(s: &Session) -> Value {
     let asks = s.state.asks.as_ref().filter(|a| !a.options.is_empty()).map(|a| {
         let mut shown = crate::asks::describe(a, &s.agent);
         if s.phone_lease.is_some() {
+            // a sub's stream names each request itself
+            if s.target().opened.is_some_and(|p| !p.stream.is_empty()) {
+                shown["request"] = json!(a.prompt);
+                return shown;
+            }
             let stable = crate::asks::permission(&s.pane()).is_some();
             if !stable || (!a.own.is_empty() && !crate::asks::takes_note(a)) { shown["custom"] = json!(false); }
             if (stable || a.ticked.is_empty()) && matches!(crate::tmux::line_input(&s.pane()), Ok(false)) {
@@ -533,6 +546,7 @@ fn state(s: &Session) -> Value {
         if let Some(t) = &target { value["conv"] = json!(t.conv); }
         value["target"] = json!(target);
     }
+    if let Some(open) = &s.opened { open.tell(s, &mut value); }
     value
 }
 
@@ -665,6 +679,35 @@ mod tests {
         say(&mut out, &home.changed().unwrap()).unwrap();
         assert!(home.changed().is_none());
         say(&mut out, &Answer { id: json!(3), result: true }).unwrap();
+        say(&mut out, &home.sample_change()).unwrap();
+        // a thread opened: the answer first, then all of it
+        say(&mut out, &Answer { id: json!(4), result: true }).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/agent".into(), "claude".into(), Default::default(), tx, rx);
+        (s.sessions, s.busy, s.model, s.effort) = (true, true, "opus".into(), "high".into());
+        *s.target.lock().unwrap() = crate::session::Target {
+            pane: "%2".into(), observing: Some((7, "7d1f".into())), conversation: "7d1f".into(), agent: s.agent.clone(), ..Default::default()
+        };
+        s.conv = Some(crate::readers::Conversation { id: "7d1f".into(), ..Default::default() });
+        let edit = Turn { n: 2, kind: "tool".into(), name: "Edit".into(), text: "Edited factory.rs".into(), status: "ok".into(), file: "src/factory.rs".into(),
+            patch: "@@ -1,2 +1,3 @@\n use std::io;\n-fn run() {}\n+fn run() -> io::Result<()> {\n+}".into(), ..Default::default() };
+        for t in [Turn { n: 1, kind: "asked".into(), text: "Build the factory core".into(), at: "2026-11-30T10:26:40Z".into(), ..Default::default() }, edit] {
+            s.live.insert(t.n, Box::new(t));
+        }
+        home.sample_open(&mut s);
+        let mut said = Said { sent: true, ..Default::default() };
+        said.tell(&s, &mut out).unwrap();
+        // said while it works, then one that could not be typed
+        say(&mut out, &Answer { id: json!(5), result: json!({"through": 2}) }).unwrap();
+        say(&mut out, &json!({"event": "send_failed", "thread": "claude:5a77", "error": "Answer the startup question first. Your message is still in the composer.", "disconnected": false})).unwrap();
+        // at rest it has no target
+        s.phone_home();
+        say(&mut out, &Answer { id: json!(6), result: true }).unwrap();
+        s.agent = "claude".into();
+        home.sample_open(&mut s);
+        Said { sent: true, ..Default::default() }.tell(&s, &mut out).unwrap();
+        say(&mut out, &Refusal::Gone.reply(json!(7))).unwrap();
+        say(&mut out, &Refusal::Unsupported("Mallee on cellar is older. Update it to open its threads.".into()).reply(json!(8))).unwrap();
         let fixture = "ios/MalleeTests/home.jsonl";
         if std::env::var("UPDATE_PHONE_FIXTURE").as_deref() == Ok("1") {
             std::fs::write(fixture, &out).unwrap();

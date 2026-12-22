@@ -13,7 +13,7 @@ use gpui::{
 use mallee::{
     handoff,
     readers::{self, Conversation, Follower, Turn},
-    transcript::{self, PatchLine},
+    transcript::{self, PatchLine, diff_totals},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -855,19 +855,6 @@ fn diff_rows(t: &Turn) -> Vec<PatchLine<'_>> {
         rows.retain(|r| !matches!(r, PatchLine::File(_)));
     }
     rows
-}
-
-fn diff_totals(t: &Turn) -> (u64, u64) {
-    if let Some(totals) = &t.truncated_patch_totals {
-        return **totals;
-    }
-    if !t.patch.is_empty() {
-        return t.patch.lines().fold((0, 0), |(add, del), line| {
-            (add + u64::from(line.starts_with('+')), del + u64::from(line.starts_with('-')))
-        });
-    }
-    let counts = transcript::tool_counts(&[t]);
-    if counts.add == 0 && counts.del == 0 { (t.wrote.len() as u64, 0) } else { (counts.add, counts.del) }
 }
 
 fn running(t: &Turn, after: &[Arc<Entry>]) -> bool {

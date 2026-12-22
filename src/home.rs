@@ -79,6 +79,8 @@ pub enum News {
     Here(Box<Sources>, Vec<Thread>),
     /// another machine's stream, by its name
     There(String, Word),
+    /// a thread at rest that was said something: its agent's pane, if it started, and how saying it went
+    Resumed(String, Option<Arc<mux::Pane>>, Result<(), String>),
 }
 
 pub enum Word {
@@ -98,7 +100,7 @@ pub struct Link {
     pub state: Reach,
     pub said: String,
     /// what it calls itself, in its own rows
-    calls: String,
+    pub(crate) calls: String,
     rows: Vec<Row>,
     /// how many at rest it left out
     more: u64,
@@ -106,14 +108,14 @@ pub struct Link {
 }
 
 impl Link {
-    fn new(name: String) -> Self {
+    pub(crate) fn new(name: String) -> Self {
         Self { name, state: Reach::Connecting, said: String::new(), calls: String::new(), rows: vec![], more: 0, send: None }
     }
 
     /// Its thread ids are its own: here they say whose they are.
-    fn id(&self, thread: &str) -> String { format!("@{}/{thread}", self.name) }
+    pub(crate) fn id(&self, thread: &str) -> String { format!("@{}/{thread}", self.name) }
 
-    fn adopt(&self, mut row: Row) -> Row {
+    pub(crate) fn adopt(&self, mut row: Row) -> Row {
         row.thread = self.id(&row.thread);
         row.parent = row.parent.map(|p| self.id(&p));
         row.was = row.was.map(|w| self.id(&w));
@@ -122,36 +124,41 @@ impl Link {
         row
     }
 
-    fn send(&self, line: &Value) -> Result<(), String> {
+    pub(crate) fn send(&self, line: &Value) -> Result<(), String> {
         let away = || format!("{} is offline. Nothing was sent.", self.name);
         self.send.as_ref().ok_or_else(away)?.send(line.to_string()).map_err(|_| away())
     }
 }
 
 /// Its own requests' id on another machine's stream: their answers are nobody's.
-const HOST: &str = "host";
+pub(crate) const HOST: &str = "host";
 
 pub struct Home {
     pub host: String,
     project: PathBuf,
-    watched: bool,
+    pub(crate) watched: bool,
     /// asked by another machine's host, which reaches the rest itself
     only_here: bool,
     sources: Sources,
-    threads: Vec<Thread>,
-    /// this machine's threads were read at least once
-    read: bool,
-    links: Vec<Link>,
+    pub(crate) threads: Vec<Thread>,
+    /// this machine's threads were read at least once, and how many times
+    pub(crate) read: bool,
+    pub(crate) reads: u64,
+    pub(crate) links: Vec<Link>,
     last: Value,
+    /// told only what changed since the last list
+    changes: bool,
+    pub(crate) phone: crate::open::Phone,
 }
 
 impl Home {
     pub fn new(project: PathBuf) -> Self {
         Self { host: places::host_name().unwrap_or_else(|| "computer".into()), project, watched: false, only_here: false,
-            sources: Sources::default(), threads: vec![], read: false, links: vec![], last: Value::Null }
+            sources: Sources::default(), threads: vec![], read: false, reads: 0, links: vec![], last: Value::Null, changes: false, phone: Default::default() }
     }
 
-    pub fn watch(&mut self, only_here: bool, tx: &Sender<Msg>) {
+    pub fn watch(&mut self, only_here: bool, changes: bool, tx: &Sender<Msg>) {
+        (self.last, self.changes) = (Value::Null, changes);
         if std::mem::replace(&mut self.watched, true) { return; }
         self.only_here = only_here;
         read(self.project.clone(), self.host.clone(), tx.clone());
@@ -168,7 +175,11 @@ impl Home {
     /// Takes the news in. What another machine said besides its list is given back, with its name.
     pub fn hear(&mut self, news: News) -> Option<(String, Value)> {
         match news {
-            News::Here(sources, threads) => (self.sources, self.threads, self.read) = (*sources, threads, true),
+            News::Here(sources, threads) => {
+                (self.sources, self.threads, self.read) = (*sources, threads, true);
+                self.reads += 1;
+            }
+            News::Resumed(..) => {}
             News::There(name, word) => {
                 let link = self.links.iter_mut().find(|l| l.name == name)?;
                 match word {
@@ -193,11 +204,17 @@ impl Home {
         None
     }
 
-    /// The whole list, when it is not as last told.
+    /// The list, when it is not as last told: whole, or what changed of it where that was asked for.
     pub fn changed(&mut self) -> Option<Value> {
         if !self.watched || !self.read { return None; }
         let now = self.list();
-        (now != self.last).then(|| { self.last.clone_from(&now); now })
+        if now == self.last { return None; }
+        let was = std::mem::replace(&mut self.last, now);
+        if !self.changes || was.is_null() { return Some(self.last.clone()); }
+        let mut before: HashMap<&str, &Value> = rows_of(&was).collect();
+        let new: Vec<&Value> = rows_of(&self.last).filter(|(id, row)| before.remove(id) != Some(row)).map(|(_, row)| row).collect();
+        let gone: Vec<&str> = before.into_keys().collect();
+        Some(json!({"event": "home", "changes": true, "host": self.host, "machines": self.last["machines"], "threads": new, "gone": gone}))
     }
 
     fn list(&self) -> Value {
@@ -234,7 +251,7 @@ impl Home {
     }
 
     /// The machine a thread is on, by its id, and the id it has there.
-    fn elsewhere<'a>(&self, thread: &'a str) -> Option<(&Link, &'a str)> {
+    pub(crate) fn elsewhere<'a>(&self, thread: &'a str) -> Option<(&Link, &'a str)> {
         let (name, id) = thread.strip_prefix('@')?.split_once('/')?;
         Some((self.links.iter().find(|l| l.name == name)?, id))
     }
@@ -257,6 +274,11 @@ impl Home {
         if t.row.state == State::Unread { t.row.state = State::Idle; }
         Some(Ok(()))
     }
+}
+
+/// A told list's rows by their ids.
+fn rows_of(list: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    list["threads"].as_array().into_iter().flatten().filter_map(|t| Some((t["thread"].as_str()?, t)))
 }
 
 /// How many threads at rest a machine lists: the whole list goes over a phone's connection at each change.
@@ -525,6 +547,16 @@ fn write(mut stdin: std::process::ChildStdin, lines: &Receiver<String>) {
     }
 }
 
+#[cfg(test)]
+impl Home {
+    /// The sample's first thread a line further, told as a change.
+    pub fn sample_change(&mut self) -> Value {
+        self.changes = true;
+        self.threads[0].row.doing = "310 of 421 tests".into();
+        self.changed().unwrap()
+    }
+}
+
 /// A made-up home, for the lines the phone's own tests read (serve's `phone_v2_fixture`).
 #[cfg(test)]
 pub fn sample() -> Home {
@@ -727,5 +759,43 @@ mod tests {
         assert!(home.changed().unwrap()["machines"][1].get("more").is_none());
         home.hear(News::There("box".into(), Word::Said(json!({"event": "home", "machines": [{"name": "fedora", "more": 12}], "threads": []}))));
         assert_eq!(home.changed().unwrap()["machines"][1]["more"], 12);
+    }
+
+    #[test]
+    fn changes_applied_one_after_another_are_the_whole_list() {
+        fn apply(have: &mut std::collections::BTreeMap<String, Value>, line: &Value) {
+            if line["changes"] != true { have.clear(); }
+            for id in line["gone"].as_array().into_iter().flatten() { assert!(have.remove(id.as_str().unwrap()).is_some(), "{id} was listed"); }
+            for (id, row) in rows_of(line) { have.insert(id.into(), row.clone()); }
+        }
+        let mut home = sample();
+        home.changes = true;
+        let mut have = Default::default();
+        let first = home.changed().unwrap();
+        assert!(first.get("changes").is_none(), "the first is whole");
+        apply(&mut have, &first);
+        let steps: [(&str, fn(&mut Home)); 6] = [
+            ("changed", |h| h.threads[0].row.doing = "310 of 421 tests".into()),
+            ("new", |h| h.threads.push(Thread { row: Row { thread: "pane:9:%8".into(), machine: "MacBook".into(), live: true, ..Default::default() }, ..Default::default() })),
+            ("renamed", |h| (h.threads.last_mut().unwrap().row.thread, h.threads.last_mut().unwrap().row.was) = ("claude:new".into(), Some("pane:9:%8".into()))),
+            ("gone", |h| drop(h.threads.remove(3))),
+            ("a machine away", |h| { h.hear(News::There("box".into(), Word::Down(Reach::Offline, "box: no route".into()))); }),
+            ("a machine too old", |h| { h.hear(News::There("box".into(), Word::Down(Reach::Old, alone::OLDER.into()))); }),
+        ];
+        for (what, step) in steps {
+            step(&mut home);
+            let line = home.changed().unwrap_or_else(|| panic!("{what}"));
+            if what == "changed" { println!("one doing change: {} bytes, bytes before of the whole list: {}", line.to_string().len(), home.list().to_string().len()); }
+            assert_eq!(line["changes"], true, "{what}");
+            apply(&mut have, &line);
+            let whole = home.list();
+            assert_eq!(line["machines"], whole["machines"]);
+            assert_eq!(have, rows_of(&whole).map(|(id, row)| (id.to_owned(), row.clone())).collect(), "{what}");
+            assert!(home.changed().is_none(), "{what}: told once");
+        }
+        // asked again, whole again; without asking for changes, always whole
+        home.changes = false;
+        home.threads[0].row.doing.clear();
+        assert!(home.changed().unwrap().get("changes").is_none());
     }
 }

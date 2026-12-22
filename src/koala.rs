@@ -24,9 +24,12 @@ pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
     if let Some(id) = reported(&t.agent, pid, mux::tagged(&t.pane, "session")) { return id == t.address(); }
     let cached = mux::tagged(&t.pane, "conv");
     if cached != t.address() { return false; }
-    if cached.is_empty() { return true; }
-    let Ok(dir) = crate::config_file("agent").canonicalize() else { return false };
-    let root = dir.to_string_lossy().into_owned();
+    // a sub with no screen has nothing to draw a conversation on: its stream is its own
+    if cached.is_empty() || t.opened.as_ref().is_some_and(|p| !p.stream.is_empty()) { return true; }
+    let root = if t.folder.is_empty() {
+        let Ok(dir) = crate::config_file("agent").canonicalize() else { return false };
+        dir.to_string_lossy().into_owned()
+    } else { t.folder.clone() };
     let threads = readers::list(&t.agent, std::slice::from_ref(&root));
     let Some(current) = threads.iter().find(|c| c.id == cached) else { return false };
     let panes = mux::panes(&root);
