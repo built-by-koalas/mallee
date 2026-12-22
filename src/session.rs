@@ -794,7 +794,7 @@ fn watch_heads(root: &str, tx: &Sender<Msg>) {
 /// What tells that the histories are to be read again before their time: the agents here and their conversations, and of one
 /// whose conversation was not read yet what it does (it is written down as its first turn begins). And whether such a one is
 /// at work now, its file to come any moment.
-fn begun_since(panes: &[mux::Pane], roots: &HashSet<String>, known: &HashSet<String>) -> (Vec<(String, String, String)>, bool) {
+fn begun_since(panes: &[mux::Pane], roots: &HashSet<String>, known: &HashSet<&str>) -> (Vec<(String, String, String)>, bool) {
     let new = |p: &mux::Pane| p.machine.is_empty() && !p.conversation().is_empty() && !known.contains(p.conversation()) && roots.contains(p.folder());
     let is = |p: &mux::Pane| (p.id.clone(), p.conversation().to_owned(), if new(p) { p.state.clone() } else { String::new() });
     (panes.iter().map(is).collect(), panes.iter().any(|p| new(p) && p.state == "busy"))
@@ -811,7 +811,8 @@ pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut pub
         // (before the sources are read: a look meanwhile begins the next round)
         let looks = crate::attention::looks();
         let (roots, snapshot) = sources();
-        let next = Instant::now() + Duration::from_secs(10);
+        let began = Instant::now();
+        let next = began + Duration::from_secs(10);
         for (i, &agent) in readers::AGENTS.iter().enumerate() {
             if !pending.insert(i) { continue; }
             let (send, roots) = (send.clone(), roots.clone());
@@ -840,14 +841,15 @@ pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut pub
                 changed = false;
             }
             // a thread begun or ended, here or in the browser: its folder can be new too, so all of it is asked again
-            if looked.elapsed() >= Duration::from_secs(1) && crate::attention::on() && let Ok(panes) = mux::try_all_panes() {
+            if looked.elapsed() >= Duration::from_millis(200) && crate::attention::on() && let Ok(panes) = mux::try_all_panes() {
                 looked = Instant::now();
-                let known = latest.values().flatten().map(|c| c.id.clone()).collect();
+                let known = latest.values().flatten().map(|c| c.id.as_str()).collect();
                 let (now, comes) = begun_since(&panes, &roots, &known);
-                let others = was.replace(now.clone()).is_some_and(|w| w != now);
-                // (one whose conversation is never listed is not read for ever)
-                tries = if others { 0 } else { tries + 1 };
-                if others || comes && tries <= 10 { break; }
+                let others = was.as_ref().is_some_and(|w| *w != now);
+                was = Some(now);
+                if others { tries = 0; break; }
+                // its file is looked for twice a second, and one that is never listed not for ever
+                if comes && tries < 10 && began.elapsed() >= Duration::from_millis(500) { tries += 1; break; }
             }
         }
     }
@@ -4220,7 +4222,7 @@ mod tests {
     #[test]
     fn a_thread_just_begun_is_read_before_the_next_round() {
         let pane = |id: &str, conv: &str, state: &str| mux::Pane { id: id.into(), conv: conv.into(), state: state.into(), cwd: "/shop".into(), ..Default::default() };
-        let (roots, known) = (HashSet::from(["/shop".to_owned()]), HashSet::from(["old".to_owned()]));
+        let (roots, known) = (HashSet::from(["/shop".to_owned()]), HashSet::from(["old"]));
         let look = |panes: &[mux::Pane]| begun_since(panes, &roots, &known);
         // what a known one does is no news here
         assert_eq!(look(&[pane("%1", "old", "busy")]), look(&[pane("%1", "old", "done")]));
