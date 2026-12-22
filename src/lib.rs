@@ -49,6 +49,7 @@ pub mod design;
 pub mod show;
 pub mod slash;
 pub mod stack;
+pub mod tab;
 pub mod tex;
 pub mod vim;
 pub mod sub;
@@ -69,7 +70,8 @@ pub fn fits(query: &str, text: &str) -> bool {
 /// mallee's release version, shared by every app built on this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub(crate) fn data_dir() -> std::path::PathBuf {
+/// The private root that holds notes and the relay store: `$XDG_DATA_HOME/mallee`, or under `~/.local/share`.
+pub fn data_dir() -> std::path::PathBuf {
     use std::path::PathBuf;
     let data = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
@@ -81,6 +83,16 @@ static CLI: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 /// Only the CLI can put itself on an agent's PATH. Resolve it before an upgrade replaces it.
 /// On Linux a later current_exe() would name an unlaunchable "… (deleted)".
 pub fn init_cli() {
+    // `mallee --version | head -1`: the reader is gone, and println! would panic. End quietly instead, as other
+    // tools do. Not SIGPIPE's default: a child that closes its stdin early must not end mallee. Not on a
+    // terminal, where the screen must be put back first.
+    if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        let panic = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload_as_str().is_some_and(|s| s.starts_with("failed printing to stdout: Broken pipe")) { std::process::exit(141); }
+            panic(info);
+        }));
+    }
     if let Ok(path) = std::env::current_exe() { let _ = CLI.set(path); }
 }
 

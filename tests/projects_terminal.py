@@ -2,9 +2,11 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from tui_terminal import BIN, Terminal, environment
@@ -99,7 +101,7 @@ def sidebar_actions(root: Path):
     t.keys("C-q", "e", "Tab", "one", "C-q", "e", "C-l", "two")
     t.expect("onetwo")
     t.keys("C-u")
-    t.click("New thread")
+    t.click("+ New thread")
     for _ in range(100):
         if len(t.tmux("list-windows", "-t", t.target).splitlines()) == 2: break
         time.sleep(.05)
@@ -1296,6 +1298,83 @@ def review_change(root: Path):
     return home, repo
 
 
+def right_sidebar(root: Path):
+    home, repo = review_change(root)
+    (repo / "src").mkdir()
+    (repo / "src/basket.rs").write_text("fn count_pears() {}\n")
+    subprocess.run([BIN, "notes", "write", "plan/shop", "--title", "The shop"], input="Price per pear",
+                   text=True, cwd=repo, env=environment(home), check=True, capture_output=True)
+    t = Terminal(home, cwd=repo)
+    t.expect("More ▾")
+    t.tmux("resize-window", "-t", t.target, "-x", "160", "-y", "48")
+    t.expect("⌃Z W worktrees")
+    t.keys("draft stays")
+    t.expect("draft stays")
+    t.keys("C-z", "i")
+    header = "Files  Changes  Review  Notes"
+    host = "this Mac" if sys.platform == "darwin" else "this computer"
+    screen = t.expect("Uncommitted · 2 files · +2 −1")
+    assert header in screen and f"Changes  garden · {host}" in screen, screen
+    assert re.search(r"A basket\.rs src +\+1", screen) and re.search(r"M fruit +\+1 −1", screen), screen
+    assert not (repo / ".git/mallee-review/current").exists()
+    # Docked beside the thread: a click in the thread types to the agent; ⌃L gives the keys back.
+    t.click("New conversation")
+    t.keys(" too")
+    screen = t.expect("draft stays too")
+    assert header in screen, screen
+    t.keys("C-l", "Enter")
+    t.expect("apples", absent=header)
+    assert "fruit · uncommitted" in t.expect("pears")
+    assert not (repo / ".git/mallee-review/current").exists(), "a Changes row opens no review"
+    t.keys("q")
+    t.expect("draft stays too", absent="apples")
+    t.keys("C-z", "i")
+    t.expect(header)
+    t.keys("1")
+    t.expect("▾ src")
+    t.keys("Enter")
+    t.expect("▸ src", absent="basket.rs")
+    t.keys("Enter", "Down", "Enter")
+    t.expect("count_pears", absent=header)
+    t.keys("q")
+    t.expect("draft stays too", absent="count_pears")
+    t.tmux("resize-window", "-t", t.target, "-x", "100", "-y", "30")
+    t.expect("⌃Z W trees")
+    t.keys("C-z", "i", "3")
+    t.expect("READ NEXT")
+    t.keys("C-r")
+    t.expect("READ NEXT", absent=header)
+    t.keys("q")
+    t.expect("draft stays", absent="READ NEXT")
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "24")
+    t.expect("⌃Q B sidebar")
+    t.keys("C-z", "i")
+    t.expect(header, absent="draft stays")
+    t.click("Notes")
+    t.expect("plan/shop")
+    t.keys("/")
+    t.paste("shop")
+    t.expect("/ shop")
+    t.keys("Enter", "Enter")
+    t.expect("Price per pear")
+    t.keys("Escape")
+    t.expect("plan/shop", absent="Price per pear")
+    t.keys("C-z", "i")
+    t.expect("draft stays", absent=header)
+    t.keys("C-z", "i")
+    t.expect(header)
+    t.keys("Escape")
+    t.expect("draft stays", absent=header)
+    # Changes always points at the working tree, even with a branch review as the default.
+    for args in [("switch", "-qc", "shop"), ("config", "mallee.review-default", "branch")]:
+        subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
+    t.keys("C-z", "i")
+    t.expect("Uncommitted · 2 files")
+    t.keys("Enter")
+    t.expect("apples", absent=header)
+    print("PASS  right sidebar opens files, review and notes across widths without changing the draft")
+
+
 def review_pass(root: Path):
     home, repo = review_change(root)
     t = Terminal(home, cwd=repo)
@@ -1373,14 +1452,197 @@ def review_layout(root: Path):
     screen = t.expect("verify.md")
     def position(label):
         return next(line.index(label) for line in screen.splitlines() if label in line)
-    assert position("draft for later") < position("PROJECTS") < position("verify.md"), screen
+    assert "draft for later" not in screen and "verify.md · diff ×" in screen.splitlines()[0], screen
+    assert position("check changes") < position("PROJECTS") and position("PROJECTS") > 180, screen
     assert "More ▾" in screen.splitlines()[-1], screen
     t.keys("Escape", "Escape")
     time.sleep(.4)
     screen = t.expect("draft for later")
-    assert "verify.md" not in screen and position("PROJECTS") > 180, screen
-    t.expect("draft for later")
+    assert "verify.md · diff" in screen.splitlines()[0] and "check changes" not in screen and position("PROJECTS") > 180, screen
+    t.click("verify.md · diff")
+    t.expect("check changes")
+    t.click("×")
+    t.expect("draft for later", absent="verify.md")
     print("PASS  right sidebar beside Review, bottom toolbar, restored draft and mouse targets")
+
+
+def document_tabs(root: Path):
+    home, repo = review_change(root)
+    (home / "config/mallee/keys.toml").write_text("prefix='ctrl-b'\n[panes]\nclose-document='x'\n")
+    (repo / ".git/mallee-designs").mkdir()
+    (repo / ".git/mallee-designs/phone.mled").write_text("<p>phone</p>\n")
+    t = Terminal(home, cwd=repo)
+    t.expect("More ▾")
+    t.keys("draft for later")
+    t.click("+")
+    t.keys("fruit")
+    t.expect("File · fruit")
+    t.keys("Enter")
+    t.expect("≡ fruit ×")
+    t.expect("pears", absent="apples")
+    t.keys("C-b", "p")
+    t.expect("draft for later", absent="pears")
+    t.keys("C-r")
+    t.expect("READ NEXT")
+    # Ctrl-R is the review beside the thread; moving in its tree adds no tab, Enter opens one
+    t.keys("Tab", "j", "k")
+    split = t.expect("fruit")
+    assert "· diff" not in split.splitlines()[0] and "draft for later" in split, split
+    t.keys("Enter")
+    t.expect("fruit · diff ×")
+    t.expect("apples")
+    # the keys back to the agent from a tab: the thread whole, never half of a split
+    t.keys("C-h")
+    t.expect("draft for later", absent="apples")
+    t.click("fruit · diff")
+    t.expect("apples")
+    t.click("≡ fruit")
+    t.expect("pears", absent="apples")
+    t.keys("C-b", "n")
+    t.expect("apples")
+    t.click("×")
+    t.expect("≡ fruit ×", absent=" · diff")
+    t.keys("C-b", "p", "C-b", "x")
+    row = t.expect("draft for later").splitlines()[0]
+    assert "×" not in row and "fruit" in row, row
+    hover = f"\033[<35;{row.index('fruit') + 1};1M"
+    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in hover.encode()))
+    t.click("×")
+    t.expect("draft for later", absent="fruit")
+    t.keys("C-b", "g")
+    t.expect("1 in")
+    assert "≡ fruit" not in t.expect("draft for later").splitlines()[0]
+    t.keys("Escape")
+    t.keys("C-b", ":", "terminal tab")
+    t.expect("New terminal tab")
+    t.keys("C-u", "phone")
+    t.expect("Design · phone")
+    t.keys("Enter")
+    t.expect("◫ phone ×")
+    # Ctrl-R over a tab the review is not: the review beside the thread, never hidden behind the tab
+    t.keys("C-r")
+    t.expect("READ NEXT")
+    assert "draft for later" in t.expect("READ NEXT")
+    t.keys("Escape")
+    # the review slid away: the tabs back where a click finds them
+    t.expect("garden ▾", absent="READ NEXT")
+    t.click("phone")
+    t.expect("mallee design open phone")
+    t.paste("do not add this")
+    # Ctrl and Alt keys over a design tab are the screen's, as over the thread
+    t.keys("C-w")
+    t.expect("Esc back")
+    t.keys("Escape")
+    t.expect("mallee design open phone")
+    # prefix Enter lists every tab: Enter goes to the one picked, x closes it
+    t.keys("C-b", "Enter")
+    t.expect("2 tabs")
+    t.expect("x close tab")
+    t.keys("Up", "Enter")
+    t.expect("draft for later", absent="x close tab")
+    t.keys("C-b", "Enter", "Down", "x")
+    t.expect("1 tab ", absent="◫ phone")
+    t.keys("Escape")
+    t.expect("draft for later", absent="do not add this")
+    print("PASS  pinned thread, palette, file, diff and design tabs, the list of tabs, remaps, mouse, hover close and draft")
+
+
+def thread_tabs(root: Path):
+    import re
+    from tui_terminal import prepare
+    home, repo, config, agent = prepare(root)
+    (config / "hooks-off").touch()
+    agent.write_text('#!/bin/sh\ntmux -S "$MALLEE_MUX_TMUX_SOCKET" set -pt "$TMUX_PANE" @mallee_session "$2"\necho "? for shortcuts"\nexec sleep 300\n')
+    agent.chmod(0o700)
+    history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(repo))
+    history.mkdir(parents=True)
+    for name in ("First", "Second"):
+        row = dict(type="user", cwd=str(repo), message=dict(content=f"{name} thread\n{name} message"))
+        (history / f"{name}.jsonl").write_text(json.dumps(row) + "\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / ".git/mallee-designs").mkdir()
+    (repo / ".git/mallee-designs/phone.mled").write_text("<p>phone</p>\n")
+    t = Terminal(home, cwd=repo, args=("claude", "--thread", "First"))
+    t.expect("First message")
+    t.keys("C-q", ":", "terminal tab")
+    t.expect("New terminal tab")
+    t.keys("Enter")
+    t.expect("shell ×")
+    t.expect("shell · ")
+    def shells():
+        out = subprocess.run(["tmux", "-S", str(home / "private.sock"), "list-sessions", "-F", "#{session_name}"],
+                             capture_output=True, text=True, check=False).stdout.split()
+        return {s for s in out if s.startswith("mallee-shell-")}
+    first = shells()
+    assert len(first) == 1, first
+    t.click("Second thread")
+    t.expect("Second message", absent="shell ×")
+    # each thread's first shell is its own
+    t.keys("C-q", ":", "terminal tab")
+    t.expect("New terminal tab")
+    t.keys("Enter")
+    t.expect("shell · ")
+    both = shells()
+    assert len(both) == 2 and first < both, both
+    t.click("First thread")
+    t.expect("shell ×")
+    t.expect("shell · ")
+    assert shells() == both, "a shell shown again is the one it was"
+    t.keys("C-q", "X")
+    t.expect("First message", absent="shell ×")
+    assert shells() == both - first, "closing a shell ends only its own"
+    # jobs: the popup kept inside its border when cut short, and a terminal beside the thread at any size
+    for i in range(6):
+        said = f"Local: http://localhost:{5170 + i}/" if i < 3 else "working"
+        subprocess.run([BIN, "run", f"job{i}", "--", "sh", "-c", f"echo {said}; exec sleep 60"], cwd=repo, env=environment(home), check=True, capture_output=True)
+    t.expect("job5 · running")
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "20")
+    t.keys("C-z")
+    t.expect("Projects & tools")
+    t.keys("j")
+    t.expect(":5172 → localhost:5172")
+    rows = t.expect("Jobs · mallee run").splitlines()
+    bottom = next(row for row in rows if "╰" in row)
+    assert set(bottom[bottom.index("╰") + 1:bottom.index("╯")]) == {"─"}, rows
+    t.keys("Enter")
+    t.expect(" · job · ")
+    t.keys("C-q", "T")
+    t.expect("needs 96 columns")
+    t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
+    t.expect("⌃Z W trees")
+    t.keys("C-q", "T")
+    split = t.expect("Message claude…")
+    assert " · job · " in split and "needs 96 columns" not in split, split
+    # a menu for the draft stays on the thread's side; one for the whole screen has the terminal's room until it closes
+    t.keys("/mod")
+    menu = t.expect("/model")
+    assert " · job · " in menu, menu
+    t.keys("C-u", "BTab")
+    t.expect("its modes", absent=" · job · ")
+    t.keys("Escape")
+    assert "Message claude…" in t.expect(" · job · ")
+    for x, y in (("96", "24"), ("60", "20"), ("11", "3"), ("112", "32")):
+        t.tmux("resize-window", "-t", t.target, "-x", x, "-y", y)
+        time.sleep(.3)
+    assert " · job · " in t.expect("Message claude…")
+    t.keys("C-q", "T")
+    t.expect("Message claude…", absent=" · job · ")
+    # and a job's tab in front of a window too small for it
+    t.keys("C-q", "n")
+    t.expect(" · job · ")
+    for x, y in (("11", "3"), ("30", "4"), ("112", "32")):
+        t.tmux("resize-window", "-t", t.target, "-x", x, "-y", y)
+        time.sleep(.3)
+    t.expect(" · job · ")
+    t.keys("q")
+    t.expect("First message", absent=" · job · ")
+    # shells mallee started end as it quits
+    t.keys("C-d")
+    for _ in range(50):
+        if not shells(): break
+        time.sleep(.1)
+    assert not shells(), shells()
+    print("PASS  each thread keeps its own tabs, selection and shells; jobs popup and terminal beside the thread at every size")
 
 
 def action_keys(root: Path):
@@ -2190,23 +2452,38 @@ mallee run web -- python3 server.py >result 2>&1 && touch started
     t.keys("C-z")
     t.expect("Projects & tools · ⌃Z")
     t.click("Jobs and servers")
+    t.expect("Jobs · mallee run")
+    t.expect("web running")
+    # Open shows the job's tab with its live screen; Enter there puts its terminal in front.
+    if name == "claude":
+        t.click("web running")
+    else:
+        t.keys("Enter")
+    t.expect("web · job · running")
     t.expect("garden listening")
     probe()
     t.expect("GET / HTTP")
-    t.expect("running  web")
-    if name == "claude":
-        t.click("running  web")
-    else:
-        t.keys("Enter")
+    t.keys("Enter")
     t.expect("Back to Mallee")
     t.click("F12")
-    t.expect("More ▾")
+    t.expect("web · job · running")
     probe()
-    t.keys("C-z", "j")
-    t.expect("running  web")
-    subprocess.run([BIN, "jobs", "stop", "web"], cwd=repo, env=environment(home), check=True)
+    # s in the job's tab stops this run of it (its id passed), and a run that replaced it is refused that id
+    run = json.loads(subprocess.run([BIN, "jobs", "--json"], cwd=repo, env=environment(home), check=True, capture_output=True, text=True).stdout)[0]["id"]
+    t.keys("s")
     t.expect("KeyboardInterrupt")
-    t.keys("q", "C-z")
+    subprocess.run([BIN, "run", "web", "--", "sleep", "30"], cwd=repo, env=environment(home), check=True, capture_output=True)
+    replaced = subprocess.run([BIN, "jobs", "--run-id", run, "stop", "web"], cwd=repo, env=environment(home), capture_output=True, text=True)
+    assert replaced.returncode != 0 and "was replaced" in replaced.stderr, replaced
+    t.keys("q")
+    t.expect("More ▾", absent="This job was cleared")
+    t.keys("C-z")
+    t.expect("Projects & tools")
+    t.keys("j")
+    t.expect("web running")
+    t.keys("Escape")
+    t.expect("More ▾", absent="Jobs · mallee run")
+    t.keys("C-z")
     t.click("Review changes")
     t.expect("working tree")
     print(f"PASS  managed server survives {name} and TUI exit, live preview, attach, detach, stop")
@@ -2287,7 +2564,7 @@ for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
               shortcuts, sidebar_actions, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
-              live_layout_request, review_layout, review_pass, review_split, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, toolbar, exercise, create, inbox):
+              live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, toolbar, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         path = os.environ["PATH"]

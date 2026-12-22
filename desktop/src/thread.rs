@@ -407,7 +407,7 @@ pub struct ThreadView {
     pub(crate) file: PathBuf,
     pub(crate) list: ListState,
     doc: Document,
-    cwd: PathBuf,
+    pub(crate) cwd: PathBuf,
     toggled: HashSet<(u64, Detail)>,
     children: BTreeMap<String, Child>,
     pub(crate) mono: &'static str,
@@ -1022,6 +1022,11 @@ impl ThreadView {
 }
 
 pub(crate) fn rich(text: &str, theme: &Theme, mono: &'static str) -> StyledText {
+    marked(text, &[], theme, mono)
+}
+
+/// A line of Markdown, with `marks` (ranges of its words as shown) highlighted.
+pub(crate) fn marked(text: &str, marks: &[Range<usize>], theme: &Theme, mono: &'static str) -> StyledText {
     let mut words = String::new();
     let mut styles = Vec::new();
     let mut fonts = Vec::new();
@@ -1047,6 +1052,13 @@ pub(crate) fn rich(text: &str, theme: &Theme, mono: &'static str) -> StyledText 
             ));
         }
     });
+    let mark = HighlightStyle {
+        background_color: Some(theme.tint_s),
+        underline: Some(gpui::UnderlineStyle { thickness: px(1.), color: Some(theme.tint), wavy: false }),
+        ..Default::default()
+    };
+    let marks = marks.iter().map(|range| (range.clone(), mark));
+    let styles: Vec<_> = gpui::combine_highlights(styles, marks).collect();
     StyledText::new(words).with_highlights(styles).with_font_family_overrides(fonts)
 }
 

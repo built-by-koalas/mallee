@@ -69,10 +69,156 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
 }
 
 /// A slug names a note and its file: words, numbers, - and _, folders by /.
-pub(crate) fn checked(slug: &str) -> Result<&str, String> {
+pub fn checked(slug: &str) -> Result<&str, String> {
     let ok = !slug.is_empty() && !slug.starts_with('/') && !slug.ends_with('/')
         && slug.split('/').all(|p| !p.is_empty() && !p.starts_with('.') && p.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')));
     if ok { Ok(slug) } else { Err(format!("{slug:?} is no note name: words, numbers, - and _, folders by /")) }
+}
+
+/// A valid note slug made from a human title (lowercase words joined by -).
+pub fn slugify(title: &str) -> String {
+    let mut slug = String::new();
+    let mut sep = false;
+    for c in title.chars() {
+        if c.is_alphanumeric() {
+            if sep && !slug.is_empty() {
+                slug.push('-');
+            }
+            // İ lowers to i and a combining dot, which no slug may hold
+            slug.extend(c.to_lowercase().filter(|c| c.is_alphanumeric()));
+            sep = false;
+        } else {
+            sep = true;
+        }
+    }
+    // a file name holds 255 bytes: room for "-2", "-conflict-<machine>" and ".md"
+    slug.truncate(slug.floor_char_boundary(120));
+    slug.truncate(slug.trim_end_matches('-').len());
+    if slug.is_empty() { "note".into() } else { slug }
+}
+
+/// The body without a repeated leading `# <title>` heading.
+pub fn body_without_title<'a>(body: &'a str, title: &str) -> &'a str {
+    if title.is_empty() {
+        return body;
+    }
+    let Some(rest) = body.strip_prefix("# ").and_then(|s| s.strip_prefix(title)) else {
+        return body;
+    };
+    match rest.strip_prefix('\r').unwrap_or(rest) {
+        "" => "",
+        s if s.starts_with('\n') => s.trim_start_matches(['\r', '\n']),
+        _ => body,
+    }
+}
+
+/// Whether a note's Markdown says these words as they are shown: without its marks, any spaces and line breaks alike.
+fn says(body: &str, quote: &str) -> bool {
+    let shown = |text: &str| {
+        let mut out = String::new();
+        for line in text.lines() {
+            crate::transcript::inline(line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '>' | '#')), |part, _, _| out.push_str(part));
+            out.push(' ');
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let body = shown(body);
+    [quote.split_whitespace().collect::<Vec<_>>().join(" "), shown(quote)].iter().any(|q| !q.is_empty() && body.contains(q))
+}
+
+/// One changed passage between two versions of a note, under its section heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassageChange {
+    pub heading: String,
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+fn passages(body: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut heading = String::new();
+    let mut buf = Vec::<&str>::new();
+    let mut fence = String::new();
+    let flush = |buf: &mut Vec<&str>, heading: &str, out: &mut Vec<(String, String)>| {
+        if !buf.is_empty() {
+            let text = buf.join("\n").trim().to_string();
+            if !text.is_empty() {
+                out.push((heading.to_owned(), text));
+            }
+            buf.clear();
+        }
+    };
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        let text = trimmed.trim_start_matches('#');
+        if crate::transcript::fence_info(line, &mut fence).is_some() || !fence.is_empty() {
+            buf.push(line);
+        } else if trimmed.is_empty() {
+            flush(&mut buf, &heading, &mut out);
+        } else if (1..=6).contains(&(trimmed.len() - text.len())) && text.starts_with(' ') {
+            flush(&mut buf, &heading, &mut out);
+            heading = text.trim().to_owned();
+        } else {
+            buf.push(line);
+        }
+    }
+    flush(&mut buf, &heading, &mut out);
+    out
+}
+
+/// The passages that changed between `old` and `new`, grouped by section heading.
+pub fn diff_passages(old: &str, new: &str) -> Vec<PassageChange> {
+    let a = passages(old);
+    let b = passages(new);
+    let (n, m) = (a.len(), b.len());
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if a[i] == b[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut matches = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if a[i] == b[j] {
+            matches.push((i, j));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    matches.push((n, m));
+    let mut changes = Vec::new();
+    let (mut ai, mut bi) = (0, 0);
+    for (ma, mb) in matches {
+        let removed = &a[ai..ma];
+        let added = &b[bi..mb];
+        let mut aj = 0;
+        for (rh, rt) in removed {
+            if let Some(rel) = added[aj..].iter().position(|(ah, _)| ah == rh) {
+                for (ah, at) in &added[aj..aj + rel] {
+                    changes.push(PassageChange { heading: ah.clone(), old: None, new: Some(at.clone()) });
+                }
+                changes.push(PassageChange { heading: rh.clone(), old: Some(rt.clone()), new: Some(added[aj + rel].1.clone()) });
+                aj += rel + 1;
+            } else {
+                changes.push(PassageChange { heading: rh.clone(), old: Some(rt.clone()), new: None });
+            }
+        }
+        for (ah, at) in &added[aj..] {
+            changes.push(PassageChange { heading: ah.clone(), old: None, new: Some(at.clone()) });
+        }
+        ai = ma + 1;
+        bi = mb + 1;
+    }
+    changes
 }
 
 /// The note as its file says it.
@@ -160,7 +306,7 @@ fn folder(dir: &Path, relative: &Path, create: bool) -> io::Result<OwnedFd> {
 }
 
 /// Each `suffix` file under `dir` with a valid slug: its slug and text, None when it can't be read.
-fn files(dir: &Path, suffix: &str) -> Result<Vec<(String, Option<String>)>, String> {
+pub(crate) fn files(dir: &Path, suffix: &str) -> Result<Vec<(String, Option<String>)>, String> {
     let mut found = Vec::new();
     let mut dirs = vec![PathBuf::new()];
     while let Some(relative) = dirs.pop() {
@@ -273,7 +419,8 @@ impl Notes {
     #[allow(clippy::too_many_arguments)]
     pub fn write(&mut self, slug: &str, title: Option<String>, summary: Option<String>, body: String, links: Option<Vec<String>>, by: &str, base: Option<i64>) -> Result<Note, String> {
         checked(slug)?;
-        if base.is_some() { self.take_in()?; }
+        // an edit made in the file since these notes were opened is a version of its own, never written over
+        self.take_in()?;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let was = get(&tx, slug)?;
         let keep = |new: Option<String>, old: fn(&Note) -> &String| new.or_else(|| was.as_ref().map(|n| old(n).clone())).unwrap_or_default();
@@ -312,29 +459,30 @@ impl Notes {
         Ok(rows.flatten().collect())
     }
 
-    /// One version as it was: its title, body, writer and time.
-    pub fn version(&self, slug: &str, version: i64) -> Result<Option<(String, String, String, i64)>, String> {
-        self.db.query_row("SELECT title, body, by, at FROM history WHERE slug = ?1 AND version = ?2", params![slug, version],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().map_err(|e| e.to_string())
+    /// One version as it was: its title, summary, body, writer and time.
+    pub fn version(&self, slug: &str, version: i64) -> Result<Option<(String, String, String, String, i64)>, String> {
+        self.db.query_row("SELECT title, summary, body, by, at FROM history WHERE slug = ?1 AND version = ?2", params![slug, version],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional().map_err(|e| e.to_string())
     }
 
-    /// An older version written again as the newest (a note taken out comes back so too).
-    pub fn revert(&mut self, slug: &str, version: i64, by: &str) -> Result<Note, String> {
+    /// An older version written again as the newest (a note taken out comes back so too); from `base`
+    /// when given, as `write` does.
+    pub fn revert(&mut self, slug: &str, version: i64, by: &str, base: Option<i64>) -> Result<Note, String> {
         let old = self.db.query_row("SELECT title, summary, body, links FROM history WHERE slug = ?1 AND version = ?2", params![slug, version],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))).optional().map_err(|e| e.to_string())?
             .ok_or_else(|| format!("{slug} has no version {version}: mallee notes history {slug}"))?;
-        self.write(slug, Some(old.0), Some(old.1), old.2, Some(split_links(&old.3)), by, None)
+        self.write(slug, Some(old.0), Some(old.1), old.2, Some(split_links(&old.3)), by, base)
     }
 
-    /// A comment on words of a note (they must be in it).
+    /// A comment on words of a note: as its text has them or as they are shown, or those of an open comment it answers.
     pub fn comment(&mut self, slug: &str, quote: &str, text: &str, by: &str) -> Result<i64, String> {
         self.comment_at(slug, quote, 0, text, by)
     }
 
-    pub(crate) fn comment_at(&mut self, slug: &str, quote: &str, occurrence: u32, text: &str, by: &str) -> Result<i64, String> {
+    pub fn comment_at(&mut self, slug: &str, quote: &str, occurrence: u32, text: &str, by: &str) -> Result<i64, String> {
         let n = self.read(slug)?.ok_or_else(|| format!("no note {slug}"))?;
-        // Quill can save nonbreaking spaces but return ordinary spaces for the same selection.
-        if !n.body.contains(quote) && !n.body.replace('\u{a0}', " ").contains(&quote.replace('\u{a0}', " ")) {
+        let answers = || Ok::<_, String>(self.comments(Some(slug))?.iter().any(|c| c.quote == quote && c.occurrence == occurrence));
+        if !n.body.contains(quote) && !says(&n.body, quote) && !answers()? {
             return Err(format!("{slug} does not say {quote:?}"));
         }
         self.db.execute("INSERT INTO comments(slug, quote, occurrence, text, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![slug, quote, occurrence, text, by, now()]).map_err(|e| e.to_string())?;
@@ -504,7 +652,7 @@ pub fn shown(file: &Path) -> Option<(String, String, String)> {
     let head = text.strip_prefix("---\n").and_then(|r| r.split_once("\n---\n")).map_or("", |(h, _)| h);
     let field = |k: &str| head.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).unwrap_or_default();
     // the title is the panel's: a heading at the top saying it again is left out
-    let body = body.strip_prefix(&format!("# {title}")).map_or(body.as_str(), |b| b.trim_start_matches('\n')).to_string();
+    let body = body_without_title(&body, &title).to_string();
     Some((title, format!("v{} by {}", field("version:"), field("updated_by:")), body))
 }
 
@@ -656,7 +804,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         Some("revert") => {
             let (slug, v) = (args.get(1).ok_or(HELP)?, args.get(2).and_then(|v| v.trim_start_matches('v').parse().ok()).ok_or(HELP)?);
-            let n = notes.revert(slug, v, &by)?;
+            let n = notes.revert(slug, v, &by, None)?;
             println!("{} version {} (as version {v} was)", n.slug, n.version);
             Ok(())
         }
@@ -804,7 +952,7 @@ mod tests {
         std::fs::remove_file(d.join("spec/auth.md")).unwrap();
         let mut n = Notes::open(&d).unwrap();
         assert!(n.read("spec/auth").unwrap().is_none() && n.list().unwrap().is_empty());
-        let back = n.revert("spec/auth", 3, "you").unwrap();
+        let back = n.revert("spec/auth", 3, "you", None).unwrap();
         assert_eq!((back.version, back.body.as_str()), (4, "step two, by hand"));
         assert!(d.join("spec/auth.md").exists());
 
@@ -939,6 +1087,41 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_quotes_words_as_shown_and_a_reply_outlives_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut notes = Notes::open(dir.path()).unwrap();
+        notes.write("qa", None, None, "New **members**\nsee `all` posts.\n\n> one\n> two `**`".into(), None, "you", None).unwrap();
+        for quote in ["New members see all", "one two", "**members**", "two **"] {
+            notes.comment("qa", quote, "said", "you").unwrap();
+        }
+        for quote in ["posts. one two three", "``"] {
+            assert!(notes.comment("qa", quote, "not said", "you").is_err(), "{quote}");
+        }
+        // the words edited away: their open comment can still be answered, new ones not started
+        notes.write("qa", None, None, "Gone.".into(), None, "codex", None).unwrap();
+        notes.comment("qa", "one two", "answer", "you").unwrap();
+        assert!(notes.comment_at("qa", "one two", 1, "another place", "you").is_err());
+    }
+
+    #[test]
+    fn restoring_writes_over_nothing_unseen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut notes = Notes::open(dir.path()).unwrap();
+        for body in ["one", "two"] {
+            notes.write("plan", None, None, body.into(), None, "you", None).unwrap();
+        }
+        // an edit made in the file while these notes are open is kept as a version, whether or not a base is given
+        let file = dir.path().join("plan.md");
+        std::fs::write(&file, "by hand").unwrap();
+        assert!(notes.revert("plan", 1, "you", Some(2)).unwrap_err().contains("at version 3 now, not 2"));
+        assert_eq!(notes.revert("plan", 1, "you", Some(3)).unwrap().body, "one");
+        std::fs::write(&file, "by hand again").unwrap();
+        notes.revert("plan", 1, "you", None).unwrap();
+        assert_eq!(notes.version("plan", 3).unwrap().unwrap().2, "by hand");
+        assert_eq!(notes.version("plan", 5).unwrap().unwrap().2, "by hand again");
+    }
+
+    #[test]
     fn a_new_file_dropped_in_is_a_note_and_bad_names_are_refused() {
         let d = dir("new");
         std::fs::create_dir_all(d.join("runbooks")).unwrap();
@@ -995,5 +1178,56 @@ mod tests {
         assert_eq!(b.read("plan-conflict-box").unwrap().unwrap().body, "four here");
         assert!(sync(&mut a, &mut b).is_empty());
         let _ = (std::fs::remove_dir_all(da), std::fs::remove_dir_all(db));
+    }
+
+    #[test]
+    fn slugify_and_body_without_title_produce_clean_names_and_text() {
+        assert_eq!(slugify("Sharing a thread"), "sharing-a-thread");
+        assert_eq!(slugify("  Plan / v2: Notes! "), "plan-v2-notes");
+        assert_eq!(slugify("..."), "note");
+        assert_eq!(slugify("İzmir"), "izmir");
+        // a long title still names a file, cut between characters and not after a -
+        let long = slugify(&format!("{} 計画", "記".repeat(200)));
+        assert_eq!(long, "記".repeat(40));
+        assert_eq!(slugify(&format!("{} b", "a".repeat(119))), "a".repeat(119));
+        assert!(checked(&slugify("Sharing a thread")).is_ok());
+        assert_eq!(body_without_title("# Sharing a thread\n\nMaya has a fix.", "Sharing a thread"), "Maya has a fix.");
+        assert_eq!(body_without_title("# Sharing a thread more\n\nMaya.", "Sharing a thread"), "# Sharing a thread more\n\nMaya.");
+        assert_eq!(body_without_title("Maya has a fix.", "Sharing a thread"), "Maya has a fix.");
+    }
+
+    #[test]
+    fn diff_passages_pairs_changed_sections_and_keeps_additions_and_removals() {
+        let old = "Maya has a fix.\n\n## When someone joins\n\nA new member sees future posts by default.\n\n## Offline drafts\n\nThe reply goes out when the connection returns.";
+        let new = "Maya has a fix.\n\n## When someone joins\n\nNew members see future posts. An owner or admin can share earlier posts separately.\n\n## Offline drafts\n\nDevon writes a reply offline.";
+        let diff = diff_passages(old, new);
+        assert_eq!(diff, vec![
+            PassageChange {
+                heading: "When someone joins".into(),
+                old: Some("A new member sees future posts by default.".into()),
+                new: Some("New members see future posts. An owner or admin can share earlier posts separately.".into()),
+            },
+            PassageChange {
+                heading: "Offline drafts".into(),
+                old: Some("The reply goes out when the connection returns.".into()),
+                new: Some("Devon writes a reply offline.".into()),
+            },
+        ]);
+        // Added section and removed section across headings stay separate.
+        let added_removed = diff_passages(
+            "## Gone\n\nOld text.\n\n## Kept\n\nBefore.",
+            "## Added\n\nFresh text.\n\n## Kept\n\nAfter.",
+        );
+        assert_eq!(added_removed, vec![
+            PassageChange { heading: "Gone".into(), old: Some("Old text.".into()), new: None },
+            PassageChange { heading: "Added".into(), old: None, new: Some("Fresh text.".into()) },
+            PassageChange { heading: "Kept".into(), old: Some("Before.".into()), new: Some("After.".into()) },
+        ]);
+        // A line that opens and closes its own code starts no block, and every depth of heading is one.
+        assert_eq!(diff_passages("```foo``` runs\n\n###### Deep\n\nBefore.", "```foo``` runs\n\n###### Deep\n\nAfter."), vec![
+            PassageChange { heading: "Deep".into(), old: Some("Before.".into()), new: Some("After.".into()) },
+        ]);
+        // Identical bodies have no passage changes.
+        assert!(diff_passages(old, old).is_empty());
     }
 }

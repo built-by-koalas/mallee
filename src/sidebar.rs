@@ -546,6 +546,7 @@ impl App {
     }
 
     pub(super) fn focus_left(&mut self) {
+        self.close_right();
         self.left = true;
         let _ = self.refresh_projects.send(());
         let rows = self.left_rows();
@@ -660,7 +661,9 @@ impl App {
             Item::AllTrees => self.focus_tree(),
             Item::Archived => self.open_archived(),
             Item::Checkout(path) => self.switch_checkout(path.into()),
-            Item::Thread { .. } | Item::Agent(_) if row.selected => {}
+            // the thread whole from a tab; a review already beside it stays
+            Item::Thread { .. } if row.selected => if !self.split_review() { self.show_tab(crate::tabs::Tab::Thread) },
+            Item::Agent(_) if row.selected => {}
             Item::Thread { id, path } if !self.session.heads.iter().any(|h| h.id == id) => {
                 self.open_checkout(path.into(), Some(id));
             }

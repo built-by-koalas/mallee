@@ -53,11 +53,16 @@ fn codex_title(title: &str) -> (&str, &'static str) {
     (bare.rsplit_once(" | ").map_or(bare, |(name, _)| name.trim()), state)
 }
 
+/// A `mallee run` job's session or a shell tab's: mallee's, but never an agent's thread.
+pub fn not_a_thread(session: &str) -> bool {
+    session.starts_with("mallee-job-") || session.starts_with("mallee-shell-")
+}
+
 impl Shell {
     pub fn parse(line: &str) -> Option<Self> {
         let mut f = line.splitn(12, '\t');
         let (name, wt, pane, pid, cmd) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
-        if !name.starts_with("mallee-") || name.starts_with("mallee-job-") { return None; }
+        if !name.starts_with("mallee-") || not_a_thread(name) { return None; }
         let (agent, state, session, adopted, dead, cwd, title) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
         let mut sh = Self { name: name.into(), wt: wt.into(), pane: pane.into(), cmd: cmd.into(), ..Self::default() };
         if dead != "0" { return Some(sh); }
@@ -115,6 +120,14 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_or_shell_tab_is_never_adopted_as_a_thread() {
+        let row = |name: &str| format!("{name}\t/demo\t%1\t1\tclaude\t\t\t\t\t0\t/demo\t");
+        assert!(Shell::parse(&row("mallee-demo-1")).is_some());
+        assert!(Shell::parse(&row("mallee-shell-0a1b2c-42-1-1")).is_none());
+        assert!(Shell::parse(&row("mallee-job-0a1b2c-web")).is_none());
+    }
 
     #[test]
     fn codex_in_two_panes_is_matched_by_id_or_one_unambiguous_name() {

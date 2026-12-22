@@ -24,7 +24,7 @@ const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 pub fn color(agent: &str) -> Color {
     Color::Indexed(mallee::icons::of(agent).ansi)
 }
-fn dim() -> Style {
+pub(super) fn dim() -> Style {
     Style::new().fg(Color::DarkGray)
 }
 fn grey() -> Style {
@@ -760,7 +760,7 @@ pub fn use_accent(hex: &str) {
     ACCENT.set(mallee::look::rgb(hex).map(|(r, g, b)| Color::Rgb(r, g, b)).unwrap_or(Color::Cyan));
 }
 
-fn accent() -> Color { ACCENT.get() }
+pub(super) fn accent() -> Color { ACCENT.get() }
 
 const LINK: Color = Color::Indexed(117);
 
@@ -778,7 +778,7 @@ pub fn background(b: crate::tui::Background) -> Option<Color> {
 pub(super) const HOME_TEXT: Style = Style::new().fg(Color::Indexed(255));
 pub(super) const HOME_META: Style = Style::new().fg(Color::Indexed(250));
 pub(super) const HOME_SELECTED: Color = Color::from_u32(0x204b59);
-const MENU_BG: Color = Color::from_u32(0x232c35);
+pub(super) const MENU_BG: Color = Color::from_u32(0x232c35);
 
 pub(super) fn home_key() -> Style {
     Style::new().fg(if accent() == Color::Cyan { LINK } else { accent() })
@@ -2703,7 +2703,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (vec![Span::styled(label, Style::new().fg(Color::Yellow))], vec![])
     } else if loading(app) && !app.session.note.starts_with("Draft ") {
         // what goes on while it works or starts: here, at the bottom, by the card (the mallee up top keeps its face)
-        let (_, says, c) = mallee(app);
+        let (_, says, c) = mood(app);
         let left = vec![Span::styled(format!("{}  {says}", spin()), Style::new().fg(c))];
         let right = if app.session.working() { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
         (left, right)
@@ -2792,8 +2792,18 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         right.clear();
     }
     let rw = width(&right);
-    let lw = if rw == 0 { w } else { w.saturating_sub(rw + 3) };
+    let jobs = app.jobs_status();
+    let jw = width(&jobs);
+    // the jobs before the key hints, as the Mac app's status bar; a note or question keeps its room
+    let keep = if idle { 0 } else { width(&left).min(30) };
+    let jw = if jw > 0 && keep + rw + jw + 6 <= w { jw + 3 } else { 0 };
+    let lw = if rw == 0 { w - jw } else { w.saturating_sub(rw + 3 + jw) };
     put(frame, x, y, lw, one_row(left, lw as usize));
+    if jw > 0 {
+        let at = x + lw + 3;
+        put(frame, at, y, jw - 3, Line::from(jobs));
+        hit(app, at, y, jw - 3, 1, Hit::Leader('j'));
+    }
     if !right.is_empty() {
         // Esc stop, first on the right while it works, is also where a click stops it
         if matches!(app.overlay, Overlay::Ribbon | Overlay::Palette) {
@@ -3274,7 +3284,7 @@ fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u1
                 lines.push(Line::from(l));
             }
             Go::Machine(label, _, _) | Go::Draft(label, _) | Go::Link(label, _) | Go::Worktree(label, _) | Go::Button(label, _)
-                | Go::Found(label, _, _) | Go::Fact(label, _) | Go::Note(label, _) => {
+                | Go::Found(label, _, _) | Go::Fact(label, _) | Go::Note(label, _) | Go::Document(label, _) => {
                 let label = cut(label, (w as usize).saturating_sub(3));
                 let mut l = vec![lead];
                 l.extend(lit_words(&label, &q, text_style));
@@ -3598,7 +3608,7 @@ fn lit_words(text: &str, q: &str, style: Style) -> Vec<Span<'static>> {
 pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(180);
 
 /// How far the review is in: 0 to 1, eased out (fast, then settling).
-fn slide(app: &App) -> f32 {
+pub(super) fn slide(app: &App) -> f32 {
     let Some((at, opening)) = app.review_slide else { return 1.0 };
     let t = (at.elapsed().as_secs_f32() / SLIDE.as_secs_f32()).min(1.0);
     let e = 1.0 - (1.0 - t).powi(3);
@@ -3639,9 +3649,19 @@ fn workspace(app: &App, width: u16) -> (u16, u16) {
     (left + margin, width.saturating_sub(margin * 2))
 }
 
+/// The rule between the thread and the terminal beside it: halfway, or where it was dragged.
+/// A menu over the whole width has the terminal's room until it closes.
+fn split_rule(app: &App, width: u16) -> Option<u16> {
+    if width < SPLIT_MIN || app.overlay != Overlay::None || !app.split_terminal() || app.koala_welcome() { return None; }
+    let (x, w) = workspace(app, width);
+    let room = 34.min(w / 2);
+    Some(app.review_side.unwrap_or(x + w / 2).clamp(x + room, x + w - room))
+}
+
 pub fn column(app: &App, width: u16) -> (u16, u16) {
     let (x, most) = workspace(app, width);
     if app.koala_welcome() { return (x, most); }
+    let most = split_rule(app, width).map_or(most, |rule| rule.saturating_sub(x + 2));
     // the width said is the whole of it, the card's edges two columns out at each side included
     let w = if app.layout.width == 0 { most } else { app.layout.width.saturating_sub(4).min(most) };
     (x + if app.layout.centered { (most - w) / 2 } else { 0 }, w)
@@ -3656,9 +3676,14 @@ fn sidebar_prefix(app: &App) -> String {
     app.keys.pane_prefix().map(crate::keys::label).unwrap_or_else(|| app.keys.shown("ctrl-z"))
 }
 
+/// The least the thread keeps beside the sidebars: more with a terminal beside it.
+pub(super) fn thread_room(app: &App, width: u16) -> u16 {
+    if app.split_terminal() && width >= SPLIT_MIN { 86 } else { 50 }
+}
+
 /// Whether the left sidebar is open with enough room beside the thread.
 pub fn left_open(app: &App, width: u16) -> bool {
-    app.left && !app.dash && width >= left_width(app, width) + 50 + if side_open(app, width) { side_w(app) } else { 0 }
+    app.left && !app.dash && width >= left_width(app, width) + thread_room(app, width) + if side_open(app, width) { side_w(app) } else { 0 }
 }
 
 fn cell_prefix(span: &Span, mut left: usize) -> String {
@@ -3713,17 +3738,6 @@ pub fn loading_screen(frame: &mut Frame, says: &str) {
         Line::from(Span::styled(format!("{says}{dots}"), Style::new().fg(Color::DarkGray))).centered(),
     ];
     frame.render_widget(Paragraph::new(lines), Rect { y: area.y + top, height: area.height.saturating_sub(top).min(3), ..area });
-}
-
-/// What the mallee is doing, as design Y2 has it: its face, a word or two, their colour.
-/// Its face moves: it blinks at rest, its eyes go to the tool, its mouth while it writes.
-fn mallee(app: &App) -> (String, String, Color) {
-    let (face, says, c) = mood(app);
-    if app.petted.is_some_and(|p| p.elapsed().as_millis() < 1500) {
-        let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        return (["ʕ♥ᴥ♥ʔ♡", "ʕ♥ᴥ♥ʔ ♡"][(ms / 250 % 2) as usize].into(), says, c);
-    }
-    (face, says, c)
 }
 
 /// The hour where you are (from the offset `date +%z` gives, asked once).
@@ -4147,64 +4161,12 @@ fn subs_panel(app: &App, frame: &mut Frame) {
     put(frame, x, h.saturating_sub(1), w, Line::styled(hint, dim()));
 }
 
-/// The title line: the mallee at the left, saying what goes on; how full the
-/// agent's memory is at the right; a rule under it.
+/// Thread and documents over the main pane, with checkout controls in the space left.
 fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
-    let (_, says, c) = mallee(app);
-    // while it works or starts, that is said at the bottom: up top only its face moves
-    let says = if loading(app) && app.session.state.asks.is_none() { String::new() } else { says };
-    // what the mallee says of a recap opens it, or folds it again
-    if app.session.recap.is_some() {
-        hit(app, x, 0, w.saturating_sub(16), 1, Hit::Recap);
-    }
-    let has_tabs = app.host_socket.is_some() && app.layout.tabs != Bar::Hidden;
-    let mut left = Vec::new();
-    if !has_tabs {
-        hit(app, x, 0, 6, 1, Hit::Mallee);
-        left.push(Span::styled("Mallee", HOME_TEXT.bold()));
-    }
-    let mut folders = None;
-    // in a sub's chat: whose sub it is, and which, first (what it says after can run off the edge)
-    let sub = app.current_sub();
-    let mut keep = 0;
-    if let Some(t) = sub {
-        let parent = &app.session.tabs[0].name;
-        let lead = if w as usize >= parent.len() + t.name.len() + 32 { format!(" {parent} › ") } else { "  ".into() };
-        left.push(Span::styled(lead, dim()));
-        let used = left.iter().map(Span::width).sum::<usize>();
-        left.push(Span::styled(middle(&t.name, (w as usize).saturating_sub(used)), Style::new().bold()));
-        keep = (used + t.name.len() + 3) as u16;
-    } else if let Some(checkout) = &app.opened_in {
-        // The coordinator runs in its own folder. The checkout is the target of project actions.
-        if !has_tabs { left.push(Span::raw("  ")); }
-        left.push(Span::styled(format!("{} in ", app.agent_name()), HOME_META));
-        folders = Some((left.len(), checkout));
-    }
-    // When the strip already names the task, identify the agent beside its activity instead.
-    if has_tabs {
-        if left.is_empty() {
-            let text = if app.canvas_on() { middle(&home_path(&app.session.root), (w / 2) as usize) } else { app.agent_name().to_string() };
-            left.push(Span::styled(text, HOME_TEXT.bold()));
-        }
-    } else if sub.is_none() && let Some(t) = conversation_title(app) {
-        let gap = if left.is_empty() { "" } else { " " };
-        // the thread in hand lit as a block (as Agent View's title), cut with … where it runs out
-        left.push(Span::raw(gap));
-        left.push(Span::styled(format!(" {} ", cut(t, (w as usize / 2).max(20))), Style::new().bold().fg(Color::Black).bg(accent())));
-    }
-    // its mood only when it has something to say: a dot in its colour, then the words
-    if sub.is_none() && !matches!(says.as_str(), "" | "at rest" | "hi") {
-        left.push(Span::styled("   ● ", Style::new().fg(c)));
-        left.push(Span::styled(says, Style::new().fg(c)));
-    }
-    // Short checkout names can leave more than half the header for the branch and machines.
     let mut edge = x + w;
-    let mut room = w / 2;
+    let labels = app.labels();
+    let mut room = app.tab_action_space(w, &labels);
     let branch = app.canvas_on() && !app.session.branch.is_empty();
-    if branch && has_tabs {
-        room = room.max(w.saturating_sub(3 + left.iter().map(Span::width).sum::<usize>() as u16));
-    }
-    room = room.min(w.saturating_sub(keep));
     let show_subs = !side_open(app, frame.area().width);
     let mut item = |text: String, style: Style, action: Hit| {
         if room < 6 { return; }
@@ -4246,34 +4208,16 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16, toolbar_y: u16) {
     } else if !app.session.branch.is_empty() {
         item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
     }
-    let space = edge.saturating_sub(x);
-    if let Some(t) = sub {
-        let mut free = (space as usize).saturating_sub(left.iter().map(Span::width).sum());
-        if t.place.starts_with('@') && free > shown(&t.place) {
-            left.push(Span::styled(format!(" {}", t.place), home_key()));
-            free -= shown(&t.place) + 1;
-        }
-        if free >= t.agent.len() + 3 && t.name.rsplit('-').next() != Some(&t.agent) {
-            left.push(Span::styled(format!(" · {}", t.agent), dim()));
-        }
+    let end = app.tab_line(frame, x, edge.saturating_sub(x), labels);
+    // its mood when it has something to say (a recap opens from it), after the tabs where there is room;
+    // while it works or starts that is said at the bottom
+    let (_, says, c) = mood(app);
+    if app.current_sub().is_none() && !(loading(app) && app.session.state.asks.is_none())
+        && !matches!(says.as_str(), "" | "at rest" | "hi") && edge >= end + 10 {
+        let w = edge - end - 2;
+        put(frame, end + 2, 0, w, Line::styled(format!("● {says}"), Style::new().fg(c)));
+        if app.session.recap.is_some() { hit(app, end + 2, 0, w, 1, Hit::Recap); }
     }
-    if let Some((at, checkout)) = folders {
-        // Fit the two paths after reserving the right-hand controls, before optional activity.
-        let activity = left.split_off(at);
-        let mut room = (space as usize).saturating_sub(left.iter().map(Span::width).sum());
-        let folder = Span::styled(middle(&home_path(&app.session.root), room), HOME_TEXT.bold());
-        room = room.saturating_sub(folder.width());
-        left.push(folder);
-        let label = "   Project ";
-        if room >= label.len() + 6 {
-            let path = middle(&home_path(checkout), room - label.len());
-            let project = Span::styled(format!("{label}{path}"), HOME_META);
-            room -= project.width();
-            left.push(project);
-        }
-        if room >= 8 { left.extend(activity); }
-    }
-    put(frame, x, 0, space, one_row(left, space as usize));
     if bar(app, frame.area().height) == Bar::Top {
         toolbar_row(app, frame, x, toolbar_y, w);
     }
@@ -4634,12 +4578,12 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
     let pane_title;
     let (title, width, height) = if app.prefix {
         pane_title = format!(" Tabs and panes · {} ", sidebar_prefix(app));
-        (pane_title.as_str(), 46, 11)
-    } else if let Some(menu) = &app.jobs {
-        (" Jobs · this checkout ", 66, 8 + menu.rows.len().min(6) as u16)
+        (pane_title.as_str(), 46, 13)
+    } else if app.jobs.is_some() {
+        (" Jobs · mallee run ", 72, crate::terminals::popup_height(app))
     } else {
         pane_title = format!(" Projects & tools · {} ", app.keys.shown("ctrl-z"));
-        (pane_title.as_str(), 32, 13)
+        (pane_title.as_str(), 32, 14)
     };
     let (w, h) = (width.min(area.width), height.min(area.height));
     let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
@@ -4658,6 +4602,8 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
             [('l', "Last tab"), ('v', "Agent terminal")],
             [(',', "Rename tab"), ('[', "Read thread")],
             [(':', "Commands"), ('w', "Worktrees")],
+            [('g', "Browse files"), ('X', "Close thread tab")],
+            [('C', "New shell tab"), ('T', "Terminal beside")],
         ];
         for (i, pair) in pairs.iter().take((h - 2) as usize).enumerate() {
             for (j, &(key, label)) in pair.iter().enumerate() {
@@ -4670,34 +4616,12 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
                 hit(app, at, row, col, 1, Hit::Shortcut(key));
             }
         }
-    } else if let Some(menu) = &app.jobs {
-        let count = menu.rows.len().min(h.saturating_sub(6).max(1) as usize);
-        let start = (menu.selected + 1).saturating_sub(count);
-        for (i, job) in menu.rows.iter().enumerate().skip(start).take(count) {
-            let row = y + (i - start) as u16;
-            let label = format!("{}  {}  ·  {}", job.status.label(), job.run.name, job.run.program);
-            let style = if i == menu.selected { Style::new().fg(accent()).bold() } else { grey() };
-            put(frame, x, row, w, Line::styled(cut(&label, w as usize), style));
-            hit(app, x, row, w, 1, Hit::Job(i));
-        }
-        let bottom = rect.bottom() - 2;
-        let lines = menu.preview.trim_end().lines().rev().take(h.saturating_sub(count as u16 + 4) as usize);
-        for (i, text) in lines.enumerate() {
-            put(frame, x, bottom - 1 - i as u16, w, Line::from(text));
-        }
-        let close = app.keys.hint("esc", "close");
-        if menu.rows.is_empty() {
-            put(frame, x, bottom, w, Line::styled(close, grey()));
-        } else {
-            let open = app.keys.hint("enter", "open terminal");
-            let offset = shown(&open) as u16 + 2;
-            actions(app, frame, x, bottom, w, &[(&open, Hit::Job(menu.selected))]);
-            put(frame, x + offset, bottom, w.saturating_sub(offset), Line::styled(format!("{} select   {close}", app.keys.shown("up / down")), grey()));
-        }
+    } else if app.jobs.is_some() {
+        crate::terminals::jobs_popup(app, frame, rect);
     } else {
         for (i, (key, label)) in [('p', "Projects"), ('w', "Switch worktree"), ('n', "New worktree"),
             ('s', "Branch stack"), ('b', if app.left_at.is_some() || left_open(app, app.cols) { "Hide sidebar" } else { "Show sidebar" }),
-            ('e', "Focus sidebar"), ('v', "Review changes"), ('j', "Jobs and servers"), ('o', "Agent terminal"),
+            ('e', "Focus sidebar"), ('i', "Right sidebar"), ('v', "Review changes"), ('j', "Jobs and servers"), ('o', "Agent terminal"),
             (',', "Layout"), ('?', "Keyboard shortcuts")].into_iter().take((h - 2) as usize).enumerate() {
             let row = y + i as u16;
             let suffix = app.keys.workspace.shown(key);
@@ -4811,12 +4735,12 @@ pub fn side_fits(app: &App, width: u16) -> bool {
 
 /// Whether it shows: it can, and ⌃S has not closed it.
 pub fn side_open(app: &App, width: u16) -> bool {
-    side_fits(app, width) && (plan_shown(app).is_some() || app.note_open.is_some() || app.right.unwrap_or(app.session.tabs.len() >= 2))
+    app.right.is_none() && side_fits(app, width) && (plan_shown(app).is_some() || app.note_open.is_some() || app.agents_open.unwrap_or(app.session.tabs.len() >= 2))
 }
 
 /// Claude's plan for review beside the thread, as claude's own sidebar has it: the plan, Start under it.
 /// A note beside the thread, as the plan is: its title, version and writer, its text.
-fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
+pub(super) fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
     let (title, said, body) = mallee::notes::shown(file).unwrap_or_else(|| (String::new(), String::new(), format!("{} is gone", file.display())));
     doc_side(app, frame, &title, &said, &body, None);
 }
@@ -4830,12 +4754,12 @@ fn plan_side(app: &App, frame: &mut Frame, file: &str) {
 /// A document in the right panel: a title, a word after it, its markdown, an action at its foot.
 fn doc_side(app: &App, frame: &mut Frame, title: &str, said: &str, text: &str, act: Option<(&str, Hit, &str)>) {
     let full = frame.area();
-    let side = side_w(app);
+    let side = if app.right.is_some() { crate::right::width(full.width) } else { side_w(app) };
     let x0 = full.width - side;
     let (x, w) = (x0 + 2, side - 4);
     let bottom = full.height.saturating_sub(1);
-    for y in 2..=bottom {
-        put(frame, x0, y, 1, Line::styled("│", branch()));
+    if app.right.is_none() {
+        for y in 2..=bottom { put(frame, x0, y, 1, Line::styled("│", branch())); }
     }
     put(frame, x, 2, w.saturating_sub(2), Line::from(vec![Span::styled(cut(title, (w as usize).saturating_sub(4)), Style::new().bold()), Span::styled(format!("  {said}"), dim())]));
     put(frame, x + w - 1, 2, 1, Line::styled("×", dim()));
@@ -5323,63 +5247,37 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     app.logo_visible.set(false);
     app.hits.borrow_mut().clear();
     app.rows.borrow_mut().clear();
+    app.tabs.clear_body();
     if app.overlay == Overlay::Stack { return stack_page(app, frame); }
     if app.overlay == Overlay::NewWorktree { return new_wt_card(app, frame); }
     if let Some(says) = opening(app) {
         return loading_screen(frame, &says);
     }
-    let Some(r) = &app.review else { return screen(app, frame) };
-    // mallee (the thread and its card) at the left, drawn at its own width and put there; the review at the
-    // right, sliding in from the screen's edge as it opens and out as it closes
-    let full = frame.area();
-    if full.width < SPLIT_MIN {
-        r.x.set(0);
-        if app.on_agent { return screen(app, frame); }
-        return crate::review::draw(r, frame, full, true);
-    }
-    let side = split_side(app, full.width);
-    let rw = full.width - side;
-    let shown = (rw as f32 * slide(app)).round() as u16;
-    let rx = full.width - shown;
-    r.x.set(rx);
-    let mut off = ratatui::Terminal::new(ratatui::backend::TestBackend::new(side, full.height)).expect("a buffer to draw on");
-    let _ = off.draw(|f| screen(app, f));
+    crate::right::draw(app, frame);
+}
+
+/// Something drawn on a screen of its own, `w`×`h`, laid out (and its click targets) from its own
+/// origin: its cells, and its cursor.
+pub(super) fn off_screen(w: u16, h: u16, draw: impl FnOnce(&mut Frame)) -> (ratatui::buffer::Buffer, Option<ratatui::layout::Position>) {
+    let mut off = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).expect("a buffer to draw on");
+    let _ = off.draw(draw);
     let cursor = off.get_cursor_position().ok();
-    let mallee = off.backend().buffer().clone();
-    let Some(r) = &app.review else { return };
-    let mut off = ratatui::Terminal::new(ratatui::backend::TestBackend::new(rw, full.height)).expect("a buffer to draw on");
-    let _ = off.draw(|f| crate::review::draw(r, f, f.area(), !app.on_agent));
-    let review = off.backend().buffer().clone();
-    // the rules: mallee's beside the review (a column either side of it, easier to take), the review's files
-    if shown == rw {
-        hit(app, rx.saturating_sub(1), 0, 2, full.height, Hit::Edge(crate::Edge::Review));
-        if r.rule.get() > 0 { hit(app, rx + r.rule.get(), 0, 1, full.height, Hit::Edge(crate::Edge::Files)); }
-    }
+    (off.backend().buffer().clone(), cursor)
+}
+
+/// What was drawn off screen, put in `area`: as much of it as fits from its top left.
+pub(super) fn paste(frame: &mut Frame, area: Rect, from: &ratatui::buffer::Buffer) {
     let buf = frame.buffer_mut();
-    for y in 0..full.height {
-        for x in 0..side {
-            if let (Some(to), Some(from)) = (buf.cell_mut((x, y)), mallee.cell((x, y))) {
-                *to = from.clone();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if let (Some(to), Some(cell)) = (buf.cell_mut((area.x + x, area.y + y)), from.cell((x, y))) {
+                *to = cell.clone();
             }
         }
-        for x in 0..shown {
-            if let (Some(to), Some(from)) = (buf.cell_mut((rx + x, y)), review.cell((x, y))) {
-                *to = from.clone();
-            }
-        }
-        // a rule at the review's edge
-        if shown > 0
-            && let Some(c) = buf.cell_mut((rx, y))
-        {
-            c.set_symbol("│").set_style(dim());
-        }
-    }
-    if app.on_agent && let Some(p) = cursor {
-        frame.set_cursor_position(p);
     }
 }
 
-fn screen(app: &mut App, frame: &mut Frame) {
+pub(super) fn screen(app: &mut App, frame: &mut Frame) {
     if app.left_at.is_some() && !left_open(app, frame.area().width) {
         return crate::sidebar::draw(app, frame);
     }
@@ -5390,6 +5288,7 @@ fn screen(app: &mut App, frame: &mut Frame) {
         toolbar_row(app, frame, x, area.height - 1, w);
     }
     if let Some(menu) = &app.more { tools_menu(app, frame, menu); }
+    app.tab_list(frame);
     if left_open(app, frame.area().width) {
         crate::sidebar::draw(app, frame);
     }
@@ -5412,7 +5311,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let (gap, margin) = footer_spacing(full.height);
     let footer = full.height.saturating_sub(1 + margin);
     let (x, w) = column(app, full.width);
-    if app.koala_welcome() {
+    if app.koala_welcome() && app.thread_visible() {
         koala_home(app, frame, x, w, footer, gap, &menu);
         if side_open(app, full.width) { sidebar(app, frame); }
         return;
@@ -5421,6 +5320,20 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let side = side_open(app, full.width);
     let toolbar_y = u16::from(position == Bar::Top);
     if full.height >= 8 { title(app, frame, px, pw, toolbar_y); }
+    if app.draw_tab(frame, Rect::new(px, toolbar_y + 1, pw, full.height.saturating_sub(toolbar_y + 1))) {
+        if side { sidebar(app, frame); }
+        return;
+    }
+    // a terminal beside the thread, under the one tab line and over the one status line
+    if footer > toolbar_y + 4 && let Some(rule) = split_rule(app, full.width) && let Some(tab) = app.split_tab().cloned() {
+        let y = toolbar_y + 1;
+        let area = Rect::new(rule + 2, y, (px + pw).saturating_sub(rule + 2), footer.saturating_sub(y + 1));
+        for y in area.y..area.bottom() { put(frame, rule, y, 1, Line::styled("│", branch())); }
+        hit(app, rule.saturating_sub(1), y, 2, area.height, Hit::Edge(crate::Edge::Review));
+        app.draw_terminal(frame, area, &tab);
+    }
+    let (all_x, all_w) = (px, pw);
+    let (px, pw) = if split_rule(app, full.width).is_some() { (x, w) } else { (px, pw) };
     // the recap, opened under the mallee's line
     let opened = recap_panel(app, w);
     for (i, l) in opened.iter().enumerate() {
@@ -5539,7 +5452,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         let edge = if editing && !menu.is_empty() { top.saturating_sub(1) } else { top };
         overlays(app, frame, px, edge, pw, &menu);
     }
-    let (cx, cw) = if editing { (x, w) } else { (px, pw) };
+    let (cx, cw) = if editing && split_rule(app, full.width).is_none() { (x, w) } else { (all_x, all_w) };
     status(app, frame, cx, footer, cw, &menu);
     // last: the card wipes its rows whole
     if side {
@@ -5869,6 +5782,7 @@ fn welcome(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, room: u16) {
 }
 
 fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u16, menu: &[Item]) {
+    if !app.only_thread() { app.tab_line(frame, x, w, app.labels()); }
     let gap = gap.max(u16::from(!app.session.note.is_empty()));
     let quiet = app.overlay == Overlay::None && menu.is_empty();
     let top = if app.canvas_on() {
@@ -5884,7 +5798,7 @@ fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u1
         composer(app, frame, x, footer.saturating_sub(1 + n + gap), w, n)
     };
     if quiet && asking(app).is_none() {
-        let margin = u16::from(app.host_socket.is_none() && footer >= 17);
+        let margin = u16::from(!app.only_thread() || app.host_socket.is_none() && footer >= 17);
         let mut first = home_context(app, frame, x, margin, w);
         if bar(app, frame.area().height) == Bar::Top && !compact_toolbar(app) {
             toolbar_row(app, frame, x, first, w);
@@ -5894,7 +5808,7 @@ fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u1
         let space = space - u16::from(space > 5);
         if space >= 4 { welcome(app, frame, x, first, w, space); }
     } else if bar(app, frame.area().height) == Bar::Top {
-        toolbar_row(app, frame, x, 0, w);
+        toolbar_row(app, frame, x, u16::from(!app.only_thread()), w);
     }
     overlays(app, frame, x, top, w, menu);
     status(app, frame, x, footer, w, menu);
@@ -6050,7 +5964,10 @@ fn overlays(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item])
         Overlay::None if app.session.note.lines().count() > 1 => {
             let lines: Vec<&str> = app.session.note.lines().collect();
             let top = (bottom + 1).saturating_sub(lines.len() as u16);
-            wipe(frame, top.saturating_sub(1), bottom + 1);
+            if split_rule(app, frame.area().width).is_some() {
+                let rows = bottom + 2 - top.saturating_sub(1);
+                frame.render_widget(ratatui::widgets::Clear, Rect::new(x, top.saturating_sub(1), w, rows).intersection(frame.area()));
+            } else { wipe(frame, top.saturating_sub(1), bottom + 1); }
             for (i, l) in lines.iter().enumerate() {
                 put(frame, x, top + i as u16, w, Line::styled(l.to_string(), grey()));
             }

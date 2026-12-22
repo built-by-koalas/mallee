@@ -38,6 +38,12 @@ impl Shell {
                     cx.notify();
                 })
                 .detach();
+                cx.subscribe(&jobs, |s, source, &crate::jobs::OpenPreview(port), cx| {
+                    if s.job_list.as_ref() == Some(&source) {
+                        s.open_tab(Tab::Preview(port), cx);
+                    }
+                })
+                .detach();
                 cx.subscribe(&jobs, |s, source, row: &JobInfo, cx| {
                     if s.job_list.as_ref() == Some(&source) {
                         s.open_tab(Tab::Job(row.job.run.name.clone()), cx);

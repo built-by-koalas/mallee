@@ -148,6 +148,11 @@ const PANES: Defaults = &[
     ("next-tab", "Next tab", &[Char('n')]),
     ("last-tab", "Last tab", &[Char('l')]),
     ("rename-tab", "Rename tab", &[Char(',')]),
+    ("browse-files", "Browse files", &[Char('g')]),
+    ("close-document", "Close thread tab", &[Char('X')]),
+    ("all-documents", "All thread tabs", &[KeyCode::Enter]),
+    ("new-shell", "New shell tab", &[Char('C')]),
+    ("split-terminal", "Terminal beside the thread", &[Char('T')]),
     ("split-right", "Split right", &[Char('|'), Char('%')]),
     ("split-down", "Split down", &[Char('-'), Char('"')]),
     ("left", "Move left", &[Left, Char('h')]),
@@ -177,6 +182,7 @@ const WORKSPACE: Defaults = &[
     ("stack", "Branch stack", &[Char('s')]),
     ("sidebar", "Toggle sidebar", &[Char('b')]),
     ("enter-sidebar", "Focus sidebar", &[Char('e')]),
+    ("right-sidebar", "Toggle right sidebar", &[Char('i')]),
     ("focus-tree", "Focus worktree / show all", &[Char('f')]),
     ("jobs", "Jobs and servers", &[Char('j')]),
     ("review", "Review", &[Char('v')]),
@@ -295,9 +301,9 @@ impl Chords {
                         Some((KeyCode::F(1), _)) if matches!(group, "sidebar" | "questions") => return Err("F1 opens shortcuts".into()),
                         Some((Char('0'..='9'), _)) if group == "questions" => return Err("digits select options".into()),
                         Some((key, KeyModifiers::NONE)) if matches!(group, "sidebar" | "layout" | "worktrees" | "questions") => key,
-                        Some((key @ (Left | Right | Up | Down), KeyModifiers::NONE)) => key,
+                        Some((key @ (Left | Right | Up | Down | KeyCode::Enter), KeyModifiers::NONE)) => key,
                         Some((Char(c), KeyModifiers::NONE)) if c.is_ascii_graphic() && !c.is_ascii_digit() && c != ';' => Char(c),
-                        _ => return Err(format!("{name} needs a letter, symbol, arrow name or \"none\"")),
+                        _ => return Err(format!("{name} needs a letter, symbol, arrow name, enter or \"none\"")),
                     };
                     chosen.push(code);
                 }
@@ -309,6 +315,11 @@ impl Chords {
             if section.contains_key(*name) { continue; }
             let taken: Vec<KeyCode> = next.keys.iter().filter(|(a, _)| **a != codes[0]).flat_map(|(_, k)| k.clone()).collect();
             if let Some(keys) = next.keys.get_mut(&codes[0]) { keys.retain(|k| !taken.contains(k)); }
+        }
+        // Existing workspace bindings could already use i, before the right sidebar.
+        if group == "workspace" && !section.contains_key("right-sidebar")
+            && next.keys.iter().any(|(&action, keys)| action != Char('i') && keys.contains(&Char('i'))) {
+            next.keys.insert(Char('i'), vec![]);
         }
         let mut used = HashMap::new();
         for (name, _, codes) in self.defaults {
@@ -657,6 +668,19 @@ mod tests {
         assert_eq!(keys.sidebar.action(Char('h')), Some(Left));
         assert!(effective(text).is_ok());
         assert_eq!(Keys::default().sidebar.action(Char('l')), Some(Right));
+    }
+
+    #[test]
+    fn right_sidebar_yields_to_an_existing_workspace_binding() {
+        assert_eq!(Keys::default().shown("ctrl-z i"), "⌃Z i");
+        let text = "[workspace]\nlayout='i'";
+        let (keys, errors) = Keys::from(text);
+        assert!(errors.is_empty());
+        assert_eq!(keys.shown("ctrl-z i"), "");
+        assert_eq!(keys.workspace.action(Char('i')), Some(Char(',')));
+        assert_eq!(Keys::from(&effective(text).unwrap()).0.shown("ctrl-z i"), "");
+        assert_eq!(Keys::from("[workspace]\nright-sidebar='g'").0.shown("ctrl-z i"), "⌃Z g");
+        assert!(effective("[workspace]\nlayout='i'\nright-sidebar='i'").is_err());
     }
 
     #[test]

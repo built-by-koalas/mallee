@@ -1,7 +1,7 @@
 use crate::{Shell, Theme, ThreadKey, ThreadView, terminal::TerminalView};
 use gpui::{Context, Div, Entity, EventEmitter, ScrollHandle, div, prelude::*, px};
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 mod source;
 
@@ -20,37 +20,22 @@ pub(crate) enum Tab {
     Note(String),
     /// The checkout's review, read along its path.
     Review,
+    /// A page served on this computer, by its port.
+    Preview(u16),
 }
 
 impl EventEmitter<Tab> for ThreadView {}
 
-/// The path with `.` and `..` resolved by name, so one file opens one tab.
-pub(crate) fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
-                out.pop();
-            }
-            part => out.push(part),
-        }
-    }
-    out
-}
+pub(crate) use mallee::tab::normalize;
 
 impl Tab {
     pub fn label(&self) -> String {
         match self {
-            Self::File(path) | Self::Diff(path) | Self::Uncommitted(path) => path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
-            Self::Shell(1) => "shell".into(),
-            Self::Shell(n) => format!("shell {n}"),
+            Self::File(path) | Self::Diff(path) | Self::Uncommitted(path) => mallee::tab::file_word(path),
+            Self::Shell(n) => mallee::tab::shell_word(*n),
             Self::Job(name) | Self::Note(name) => name.clone(),
             Self::Review => "Review".into(),
+            Self::Preview(port) => format!("localhost:{port}"),
         }
     }
 }
@@ -67,6 +52,10 @@ pub(super) struct Tabs {
     pub review: Option<(String, Entity<crate::review::ReviewView>)>,
     /// Open shells and job screens; a shell lives until its tab closes.
     pub terminals: HashMap<Tab, Entity<TerminalView>>,
+    /// Open previews by port; each holds its web view until its tab closes.
+    pub previews: HashMap<u16, Entity<crate::preview::PreviewView>>,
+    /// Open notes, with any edit in them.
+    pub notes: HashMap<Tab, Entity<crate::notes::NotesView>>,
     /// While `.1`, a terminal, is the active tab, `.0` is shown beside it (None is the thread).
     pub split: Option<(Option<Tab>, Tab)>,
     /// The tab shown before the active one (None is the thread), which a split puts beside it.
@@ -122,6 +111,10 @@ impl Tabs {
             let tab = self.other.remove(i);
             self.sources.remove(&tab);
             self.terminals.remove(&tab);
+            if let Tab::Preview(port) = tab {
+                self.previews.remove(&port);
+            }
+            self.notes.remove(&tab);
             if tab == Tab::Review {
                 self.review = None;
             }
@@ -179,9 +172,10 @@ impl Shell {
                 self.tabs.insert(new, tabs);
             }
         }
+        // An open note may hold an edit not saved.
         // ponytail: a shell whose thread is gone keeps running unseen until the app quits; list them if that piles up.
         let selected = self.selected.as_ref();
-        self.tabs.retain(|key, tabs| listed.contains(key) || Some(key) == selected || !tabs.terminals.is_empty());
+        self.tabs.retain(|key, tabs| listed.contains(key) || Some(key) == selected || !tabs.terminals.is_empty() || !tabs.notes.is_empty());
     }
 
     pub(super) fn current_tabs(&self) -> Option<&Tabs> {
@@ -194,6 +188,7 @@ impl Shell {
     }
 
     pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.in_notes = false;
         if let Some(key) = self.selected.clone() {
             self.tabs.entry(key).or_default().open(tab);
             self.tab_changed(cx);
@@ -208,6 +203,10 @@ impl Shell {
     }
 
     pub(super) fn close_tab(&mut self, cx: &mut Context<Self>) {
+        let note = self.active_tab().and_then(|tab| self.current_tabs()?.notes.get(tab).cloned());
+        if note.is_some_and(|view| !view.update(cx, |v, cx| v.settled(cx))) {
+            return;
+        }
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
             tabs.close();
         }
@@ -228,6 +227,7 @@ impl Shell {
             view.update(cx, |v, cx| v.refresh(cx));
         }
         self.sync_walk(cx);
+        self.focus_preview(cx);
         if self.active_tab().is_none()
             && let Some(doc) = &self.document
         {
@@ -237,6 +237,18 @@ impl Shell {
             });
         }
         cx.notify();
+    }
+
+    /// The page takes the keyboard when its tab, or the thread it is in front of, is shown.
+    pub(super) fn focus_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(&Tab::Preview(port)) = self.active_tab()
+            && let Some(view) = self.current_tabs().and_then(|t| t.previews.get(&port)).cloned()
+        {
+            view.update(cx, |v, cx| {
+                v.focus_on_show = true;
+                cx.notify();
+            });
+        }
     }
 
     /// The active tab, beside the tab shown before it while split.
@@ -301,12 +313,17 @@ impl Shell {
                 Some(view) => pane.flex().child(view),
                 None => message(pane, "No local checkout for this thread.", cx),
             },
-            Tab::Note(_) => pane
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(cx.global::<Theme>().t3)
-                .child(tab.label()),
+            Tab::Preview(port) => {
+                let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) else {
+                    return pane;
+                };
+                let view = tabs.previews.entry(*port).or_insert_with(|| cx.new(|_| crate::preview::PreviewView::new(*port)));
+                pane.flex().child(view.clone())
+            }
+            Tab::Note(slug) => match self.note_view(slug, cx) {
+                Some(view) => pane.child(view),
+                None => message(pane, "No local checkout for this thread.", cx),
+            },
         }
     }
 }
@@ -314,6 +331,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn only_the_tabs_after_the_thread_scroll_and_close() {
