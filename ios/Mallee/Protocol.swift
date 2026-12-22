@@ -97,6 +97,7 @@ struct AgentThread: Decodable, Identifiable, Equatable {
         }
     }
     let thread: String
+    var was: String? // the id it was listed under before its agent named the conversation
     var parent: String?
     let machine: String
     var project: String?

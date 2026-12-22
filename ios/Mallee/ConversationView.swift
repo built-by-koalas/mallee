@@ -4,6 +4,7 @@ struct ConversationView: View {
     @Bindable var chat: Chat
     let show: (ThreadPage) -> Void
     @State private var atEnd = true
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         GeometryReader { area in
@@ -16,12 +17,12 @@ struct ConversationView: View {
                                 .sized(16).foregroundStyle(Color.second).frame(maxWidth: .infinity).padding(.vertical, 40)
                         }
                         ForEach(exchanges) { exchange in
-                            let current = exchange.id == exchanges.last?.id && chat.pending == nil
+                            let current = exchange.id == exchanges.last?.id && (chat.pending == nil || chat.session?.busy == true)
                             VStack(alignment: .leading, spacing: 12) {
                                 if let prompt = exchange.prompt { bubble(prompt, area.size.width) }
                                 if let output = exchange.output { Text(output) }
                                 if !exchange.steps.isEmpty {
-                                    Steps(exchange: exchange, chat: chat, live: current && chat.working)
+                                    Steps(exchange: exchange, chat: chat, now: current ? chat.moment : .past)
                                 }
                                 ForEach(exchange.replies) { reply in
                                     if reply.kind == "answer" { bubble(reply.text, area.size.width) }
@@ -101,7 +102,7 @@ struct ConversationView: View {
                     if !atEnd {
                         Button {
                             atEnd = true
-                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                            withAnimation(still ? nil : .default) { proxy.scrollTo("bottom", anchor: .bottom) }
                         } label: {
                             Image(systemName: "arrow.down").font(.subheadline)
                                 .frame(width: 36, height: 36).glassEffect(.regular.interactive(), in: .circle)
@@ -145,7 +146,7 @@ private struct ThreadCards: View {
                         Text("Read it, comment, start").sized(13).foregroundStyle(Color.second)
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .medium))
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .medium)).accessibilityHidden(true)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityElement(children: .combine).card()
@@ -182,7 +183,7 @@ private struct ThreadCards: View {
                         }
                         if !large { Spacer(minLength: 0) }
                         Changes(files)?.sized(15, .semibold)
-                        if !large { Image(systemName: showsFiles ? "chevron.down" : "chevron.right").font(.system(size: 13, weight: .medium)) }
+                        if !large { Image(systemName: showsFiles ? "chevron.down" : "chevron.right").font(.system(size: 13, weight: .medium)).accessibilityHidden(true) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 44).contentShape(Rectangle())
@@ -193,11 +194,14 @@ private struct ThreadCards: View {
                 if showsFiles {
                     ForEach(files, id: \.self) { file in
                         Rectangle().fill(Color.line).frame(height: 1)
-                        HStack {
+                        let large = type.isAccessibilitySize
+                        let line = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
+                        line {
                             Text(file.path).sized(13, .regular, .monospaced)
-                            Spacer(minLength: 8)
+                            if !large { Spacer(minLength: 8) }
                             Changes([file])?.sized(13, .semibold)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14).padding(.vertical, 9).accessibilityElement(children: .combine)
                     }
                 }

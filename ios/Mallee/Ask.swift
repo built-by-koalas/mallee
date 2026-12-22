@@ -30,6 +30,29 @@ extension Question: Identifiable {
         let shown = numbers.filter { $0 != write_in }
         return shown.isEmpty && !custom ? .elsewhere(deny: nil) : .options(shown)
     }
+
+    // An agent's box says the command among its other words. It is drawn on its own, so here its rows are left out:
+    // the last row that stays is the title, the rest goes under it. Not found whole, the text stays as it is.
+    var heading: (title: String, rest: String) {
+        func rows(_ text: String) -> [String] {
+            text.split(separator: "\n", omittingEmptySubsequences: false).map { String($0).trimming(" ") }
+        }
+        var all = rows(text)
+        let run = rows(command ?? "")
+        guard run.contains(where: { !$0.isEmpty }), all.count > run.count,
+              let at = (0...all.count - run.count).last(where: { Array(all[$0..<$0 + run.count]) == run }) else { return (text, "") }
+        all.removeSubrange(at..<at + run.count)
+        all.removeAll(where: \.isEmpty)
+        guard let title = all.popLast() else { return (text, "") }
+        return (title, all.joined(separator: "\n"))
+    }
+}
+
+private extension String {
+    // Only plain spaces. Anything else at an end is part of what the agent wrote.
+    func trimming(_ space: Character) -> String {
+        String(drop { $0 == space }.reversed().drop { $0 == space }.reversed())
+    }
 }
 
 // Agents' words as they are. Characters that hide, reorder or pass for a plain space are spelled out.
@@ -72,7 +95,7 @@ enum Plain {
         }
     }
 
-    private static func isRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
+    static func isRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x590...0x8FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF: true
         default: false
@@ -86,8 +109,9 @@ struct AskSheet: View {
     @State private var question: Question
     @State private var sent = false
     @State private var ready = false
-    // The question whose command has been on screen to its end, and where that end and the screen's edge are.
-    @State private var read: String?
+    // The very question whose whole command has been on screen to its end, and where that end and the screen's edge are.
+    // The same request can come again with more of its command.
+    @State private var read: Question?
     @State private var commandEnd: CGFloat = 0
     @State private var edge: CGFloat = 0
     @State private var writing = false
@@ -125,8 +149,8 @@ struct AskSheet: View {
             if !Task.isCancelled { ready = true }
         }
         .onChange(of: ready && commandEnd > 0 && edge >= commandEnd) { _, reached in
-            guard reached, read != question.id else { return }
-            read = question.id
+            guard reached, question.whole == true else { return }
+            read = question
         }
         // With the link gone nothing can be answered. A question still open comes back with the thread.
         .onChange(of: chat.connected) { if !chat.connected { dismiss() } }
@@ -151,7 +175,7 @@ struct AskSheet: View {
                 .coordinateSpace(.named("words"))
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
         }
-        .id(question.id)
+        .id(question)
         .scrollBounceBehavior(.basedOnSize)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.containerSize.height - $0.contentInsets.bottom } action: { edge = $1 }
     }
@@ -164,8 +188,12 @@ struct AskSheet: View {
             Text(question.tabs.indices.contains(question.tab) ? question.tabs[question.tab].name : "Review")
                 .sized(13).foregroundStyle(Color.second).padding(.top, 6)
         }
-        Text(Plain.shown(question.text)).sized(21, .bold).fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 8).padding(.bottom, 12).accessibilityAddTraits(.isHeader)
+        let heading = question.heading
+        VStack(alignment: .leading, spacing: 4) {
+            Text(Plain.shown(heading.title)).sized(21, .bold).accessibilityAddTraits(.isHeader)
+            if !heading.rest.isEmpty { Text(Plain.shown(heading.rest)).sized(15).foregroundStyle(Color.second) }
+        }
+        .fixedSize(horizontal: false, vertical: true).padding(.top, 8).padding(.bottom, 12)
         if let command = question.command {
             let lines = command.split(separator: "\n", omittingEmptySubsequences: false).count
             VStack(alignment: .leading, spacing: 8) {
@@ -245,7 +273,7 @@ struct AskSheet: View {
     private var live: Bool { !sent && !changed && chat.canSend }
     private var open: Bool { ready && live }
     // Nothing approves a command whose end has not been on screen.
-    private var finished: Bool { question.command == nil || read == question.id }
+    private var finished: Bool { question.command == nil || read == question }
 
     @ViewBuilder private var foot: some View {
         VStack(spacing: 10) {
@@ -253,7 +281,7 @@ struct AskSheet: View {
                 Text(chat.session?.asks == nil ? "This question is gone. Nothing was sent." : "This question changed. Nothing was sent.")
                     .sized(15, .semibold).foregroundStyle(Color.amber).accessibilityAddTraits(.updatesFrequently)
                 if let next = chat.session?.asks {
-                    WideButton("Show the new question", main: true) { question = next; writing = false }
+                    WideButton("Show the new question", main: true) { show(next) }
                 } else { WideButton("Close") { dismiss() } }
             } else {
                 if let notice = chat.notice { Text(notice).sized(14).foregroundStyle(Color.amber) }
@@ -306,6 +334,16 @@ struct AskSheet: View {
                 }.buttonStyle(.plain)
             }
         }
+    }
+
+    private func show(_ next: Question) {
+        // Nothing measured for the old one counts for this one.
+        ready = false
+        read = nil
+        commandEnd = 0
+        edge = 0
+        writing = false
+        question = next
     }
 
     private func answer(_ choices: [Int]) {

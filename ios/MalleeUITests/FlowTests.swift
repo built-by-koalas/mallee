@@ -183,6 +183,20 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["command"].label, "Command: rm -rf relay")
     }
 
+    // The same request, first cut and read to its end, then whole.
+    func testACutCommandThatWasReadDoesNotCountForTheWholeOne() {
+        launch("growing")
+        see(button("Run the relay tests on box?"))
+        button("Run the relay tests on box?").tap()
+        see(app.staticTexts["Do you want to proceed?"])
+        XCTAssertTrue(app.staticTexts["Bash command\nCount the steps"].exists)
+        XCTAssertFalse(app.buttons["Run once"].exists)
+        shot("approve-box")
+        see(app.staticTexts["This question changed. Nothing was sent."])
+        app.buttons["Show the new question"].tap()
+        readsToTheEndFirst()
+    }
+
     func testShotsOfTheApproveSheet() {
         for (name, title) in [("approve", "Run the relay tests on box?"), ("approve-long", "Run this script?")] {
             looks(name, sample: "asks") {

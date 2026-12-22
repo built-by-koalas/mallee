@@ -43,11 +43,14 @@ final class Chat {
         let writeIn: WriteIn?
         let interrupted: InterruptedSend?
         let sentAfter: UInt64?
+        var notice: String?     // why these words came back, said once the thread is open
     }
     private var edits: [KoalaTarget: Edit] = [:]
     private(set) var sending: String?
     private var sentAfterTurn: UInt64?
-    enum InterruptedSend { case unconfirmed, accepted(String), unassigned(String) }
+    // `started` are the first words of a new thread. The host tells if they could not be typed, so nothing is asked of the
+    // person until the link is lost.
+    enum InterruptedSend { case unconfirmed, accepted(String), unassigned(String), started(String) }
     var interruptedSend: InterruptedSend?
     private var message = ""
     private var writeIn: WriteIn?
@@ -76,6 +79,19 @@ final class Chat {
     private var requestID = 0
     private var requests: [Int: Method] = [:]
     private var waiting: [Int: CheckedContinuation<Outcome, any Error>] = [:]
+    // Sent with a request of the pages, kept until it is known that the agent has them.
+    private var beginnings: [Int: String] = [:]
+    private var comments: [Int: PlanComment] = [:]
+    private var commented: PlanComment?
+    // A comment the agent never got. The Plan page takes the words back.
+    struct Returned: Equatable {
+        let comment: PlanComment
+        let reason: String
+    }
+    var returned: Returned?
+    // Steps the person refused from here.
+    private(set) var refused = Set<String>()
+    private var refusing: String?
     private var writtenAnswer: WriteIn?
     private var answeredQuestion: Question?
     private var greeted = false
@@ -98,6 +114,10 @@ final class Chat {
         return pending != nil || session?.starting == true || session?.busy == true
     }
 
+    var moment: Exchange.Moment {
+        if let asks = session?.asks { return asks.kind == "question" ? .working : .asking }
+        return working ? .working : .past
+    }
     var pending: String? { sending ?? session?.activePrompt }
     var answering: Bool {
         answeredQuestion != nil || requests.values.contains(.answer)
@@ -177,6 +197,14 @@ final class Chat {
                 recoverDraft()
             }
         }
+        if case .started(let text) = interruptedSend { interruptedSend = .accepted(text) }
+        for (key, edit) in edits {
+            guard case .started(let text) = edit.interrupted else { continue }
+            edits[key] = Edit(draft: edit.draft, writeIn: edit.writeIn, interrupted: .accepted(text), sentAfter: edit.sentAfter, notice: edit.notice)
+        }
+        beginnings = [:]
+        comments = [:]
+        refusing = nil
         link = nil
         listener?.cancel()
         listener = nil
@@ -225,6 +253,8 @@ final class Chat {
         transcript = Transcript()
         editor = nil
         edits = [:]
+        commented = nil
+        returned = nil
         notice = nil
     }
 
@@ -245,6 +275,25 @@ final class Chat {
         guard let sending else { return }
         message = message.isEmpty ? sending : sending + "\n" + message
         self.sending = nil
+    }
+
+    // Words that left here and may have reached the agent.
+    private var sent: String? {
+        if let sending { return sending }
+        return interruptedSend?.words
+    }
+
+    // The conversation shows them: nothing is left to restore. A reopened thread's turns come before its state, and only
+    // that brings its words back.
+    private func confirm(_ turn: Turn? = nil) {
+        guard let expected = sent?.split(whereSeparator: \.isWhitespace), !transcript.replaying, !requests.values.contains(.say),
+              turn != nil || sentAfterTurn != nil else { return }
+        let after = sentAfterTurn ?? 0
+        guard (turn.map { [$0] } ?? transcript.turns).contains(where: {
+            !$0.before && $0.kind == "asked" && $0.n > after && $0.text.split(whereSeparator: \.isWhitespace) == expected
+        }) else { return }
+        sending = nil
+        interruptedSend = nil
     }
 
     // Keep unsent text in memory and only offer it again in its original conversation.
@@ -272,6 +321,7 @@ final class Chat {
             writeIn = edit.writeIn
             interruptedSend = edit.interrupted
             sentAfterTurn = edit.sentAfter
+            if let reason = edit.notice { notice = reason }
         } else if let edit = edits.removeValue(forKey: unnamed) {
             // The same process may have resumed another chat. Write-ins also check the prompt ID.
             writeIn = edit.writeIn
@@ -314,6 +364,17 @@ final class Chat {
         if let parent = trail.last, canNavigate { show(parent, trail: trail.dropLast()) }
         else if canNavigate { home() }
         else if !connected && !connecting { leave() } // Nothing to let go of. The last list stays readable.
+    }
+
+    // Words kept under the id a thread had before its agent gave it a lasting one, also when that came with nothing open.
+    private func adopt() {
+        for row in list?.threads ?? [] {
+            guard let was = row.was, was != row.thread, let old = edits.removeValue(forKey: .thread(was)) else { continue }
+            let new = edits[.thread(row.thread)]
+            edits[.thread(row.thread)] = Edit(draft: [old.draft, new?.draft ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"),
+                                              writeIn: new?.writeIn ?? old.writeIn, interrupted: new?.interrupted ?? old.interrupted,
+                                              sentAfter: new?.sentAfter ?? old.sentAfter, notice: new?.notice ?? old.notice)
+        }
     }
 
     // The same thread under its lasting id. Everything kept under the first one moves along.
@@ -383,6 +444,13 @@ final class Chat {
         if case .greeting(let hello) = packet, !greeted {
             greeted = true
             hasHome = hello.home != nil
+            if !hasHome {
+                // An older mallee knows no threads. Its koalas are the way in, and drafts wait for a newer one.
+                moveEditor(to: nil)
+                thread = nil
+                trail = []
+                list = nil
+            }
             if let link {
                 request(.ping, [String: String]())
                 heartbeat = Task { [weak self, pingInterval] in
@@ -413,6 +481,8 @@ final class Chat {
                     list = nil
                     thread = nil
                     trail = []
+                    commented = nil
+                    returned = nil
                     defaults.removeObject(forKey: "conversation")
                 }
                 defaults.set(try JSONEncoder().encode(connectingTo), forKey: "machine")
@@ -425,6 +495,7 @@ final class Chat {
             if hasHome { request(.watch, ["changes": true]) }
         case .threads(let threads):
             list = threads.applied(to: list)
+            adopt()
             markRead()
             heard?()
         case .windows(let list):
@@ -469,7 +540,9 @@ final class Chat {
                     if opening { notice = nil }
                     opening = false
                 }
+                adopt()
                 moveEditor(to: .thread(thread))
+                confirm()
             } else if let target = state.target {
                 guard target.pane == state.pane, target.agent == state.agent, target.conv == state.conv,
                       target.pid > 0, !target.pane.isEmpty else { throw ConnectionError.incompatible }
@@ -520,29 +593,25 @@ final class Chat {
                 return
             }
             guard !transcript.replaying else { return }
-            let expected: String
-            if let sending { expected = sending }
-            else if case .accepted(let text) = interruptedSend { expected = text }
-            else { return }
+            if !replay && turn.kind == "asked" && commented?.thread == thread { commented = nil }
+            guard sent != nil else { return }
             if replay && sentAfterTurn == nil {
                 // The first batch for an existing chat can arrive after the write acknowledgement.
                 sentAfterTurn = transcript.turns.last(where: { !$0.before })?.n ?? 0
                 return
             }
-            func confirms(_ t: Turn) -> Bool {
-                !t.before && t.kind == "asked" && t.n > (sentAfterTurn ?? 0)
-                    && t.text.split(whereSeparator: \.isWhitespace) == expected.split(whereSeparator: \.isWhitespace)
-            }
-            if replay ? transcript.turns.contains(where: confirms) : confirms(turn) {
-                sending = nil
-                interruptedSend = nil
-            }
+            confirm(replay ? nil : turn)
         case .result(let id, let outcome):
+            if case .started(let thread) = outcome, let text = beginnings.removeValue(forKey: id), edits[.thread(thread)] == nil {
+                edits[.thread(thread)] = Edit(draft: "", writeIn: nil, interrupted: .started(text), sentAfter: 0)
+            }
             requests[id] = nil
             waiting.removeValue(forKey: id)?.resume(returning: outcome)
         case .reply(let id, let error, let withdrawn, let code, let through):
             if let caller = waiting.removeValue(forKey: id) {
                 requests[id] = nil
+                beginnings[id] = nil
+                if let comment = comments.removeValue(forKey: id), error == nil { commented = comment }
                 if let error { caller.resume(throwing: Refused(message: error, code: code)) } else { caller.resume(returning: .done) }
                 return
             }
@@ -572,6 +641,7 @@ final class Chat {
                 selected = []
                 answeredQuestion = nil
                 transcript = Transcript()
+                refused = []
                 thread = method == .open ? wanted?.thread : nil
                 trail = method == .open ? wanted?.trail ?? [] : []
                 wanted = nil
@@ -589,26 +659,43 @@ final class Chat {
             } else if method == .answer && writeIn == writtenAnswer {
                 writeIn = nil
             }
-            if method == .answer { writtenAnswer = nil }
+            if method == .answer {
+                writtenAnswer = nil
+                if error == nil, let step = refusing { refused.insert(step) }
+                refusing = nil
+            }
             if method == .say && stopAfterSend {
                 stopAfterSend = false
                 if error == nil { stop() }
             }
-        case .failed(let message, let id):
-            if let id, id != thread, id != session?.was {
+        case .failed(let message, let told):
+            let id = list?.threads.first { $0.was != nil && $0.was == told }?.thread ?? told
+            // A comment's words go back to the plan they were written under.
+            func giveBack(_ id: String?) -> String {
+                guard let comment = commented, comment.thread == id else { return "" }
+                commented = nil
+                returned = Returned(comment: comment, reason: message)
+                return " Your comment waits in the plan."
+            }
+            if let id, id != thread, told != thread, id != session?.was {
                 // It was sent in a thread that is no longer open. The words wait there as its draft.
-                if let edit = edits[.thread(id)], case .accepted(let text) = edit.interrupted {
+                var place = ""
+                if let edit = edits[.thread(id)], let text = edit.interrupted?.words {
                     edits[.thread(id)] = Edit(draft: edit.draft.isEmpty ? text : text + "\n" + edit.draft, writeIn: edit.writeIn,
-                                              interrupted: nil, sentAfter: edit.sentAfter)
-                }
+                                              interrupted: nil, sentAfter: edit.sentAfter, notice: message)
+                } else { place = giveBack(id) }
                 let title = list?.threads.first { $0.thread == id }?.label ?? "another thread"
-                notice = "Not sent in “\(title)”: \(message)"
+                notice = "Not sent in “\(title)”: \(message)\(place)"
                 return
             }
             stopAfterSend = false
             opening = false
-            if sending != nil { recoverDraft() } else if case .accepted = interruptedSend { restoreDraft() }
             notice = message
+            if sending != nil { recoverDraft() }
+            else if let text = interruptedSend?.words {
+                interruptedSend = .accepted(text)
+                restoreDraft()
+            } else { notice = message + giveBack(thread) }
         case .note(let text):
             if text == "Interrupted" && interruptedSend != nil { return }
             if !text.isEmpty && !text.hasPrefix("starting ") {
@@ -635,6 +722,7 @@ final class Chat {
         } else {
             let steering = hasHome && working
             interruptedSend = nil
+            if commented?.thread == thread { commented = nil }
             sentAfterTurn = transcript.turns.lazy.filter { !$0.before }.map(\.n).max()
             if let target, target.conv.isEmpty { sentAfterTurn = 0 }
             sending = text
@@ -646,6 +734,9 @@ final class Chat {
     func answer(_ question: Question, target: KoalaTarget, choices: [Int]) {
         guard canSend, target == session?.target, question.request != nil, session?.asks == question else { return }
         answeredQuestion = question
+        // The host can't always tell a refused command from one that was stopped. This one is known.
+        if question.kind == "permission", let deny = question.deny, choices == [deny],
+           let step = transcript.exchanges.last?.steps.last, step.status.isEmpty { refusing = step.id }
         request(.answer, Answer(target: target, question: question, n: choices, thread: thread))
     }
 
@@ -680,6 +771,8 @@ final class Chat {
         guard hasHome, connected else { throw ConnectionError.closed }
         return try await withCheckedThrowingContinuation { caller in
             guard let id = request(method, params) else { return caller.resume(throwing: ConnectionError.closed) }
+            if let new = params as? NewThread { beginnings[id] = new.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if let comment = params as? PlanComment { comments[id] = comment }
             waiting[id] = caller
         }
     }
@@ -704,5 +797,15 @@ final class Chat {
             }
         }
         return requestID
+    }
+}
+
+private extension Chat.InterruptedSend {
+    // What the agent may have got. Unassigned words were never sent.
+    var words: String? {
+        switch self {
+        case .accepted(let text), .started(let text): text
+        case .unconfirmed, .unassigned: nil
+        }
     }
 }

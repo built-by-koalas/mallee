@@ -15,6 +15,10 @@ struct ThreadPlan: Decodable, Equatable {
 
     enum Part: Equatable { case prose(String), step(Step) }
 
+    func step(_ line: String) -> Step? {
+        parts.lazy.compactMap { if case .step(let step) = $0 { step } else { nil } }.first { $0.line == line }
+    }
+
     // The plan in its own order, with each step where its line stands. Nothing the host sent is dropped.
     // Without steps every line can take a comment.
     var parts: [Part] {
@@ -48,7 +52,7 @@ struct ThreadPlan: Decodable, Equatable {
     }
 }
 
-struct PlanComment: Encodable {
+struct PlanComment: Encodable, Equatable {
     let thread: String
     let version: String
     let line: String
@@ -67,6 +71,7 @@ struct PlanView: View {
     @State private var plan: ThreadPlan?
     @State private var chosen: ThreadPlan.Step?
     @State private var comment = ""
+    @State private var waiting: String? // the line of a comment that came back before the plan was read
     @State private var said: String?
     @State private var changed = false
     @State private var busy = false
@@ -95,6 +100,17 @@ struct PlanView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { if let chosen { commentBar(chosen) } }
         .foregroundStyle(Color.ink)
         .task(id: chat.connected) { if chat.connected && plan == nil { await load() } }
+        // It was taken, and then the agent could not be given it.
+        .onChange(of: chat.returned, initial: true) {
+            guard let returned = chat.returned, returned.comment.thread == thread else { return }
+            let back = returned.comment
+            chat.returned = nil
+            chat.notice = nil
+            comment = comment.isEmpty ? back.text : back.text + "\n" + comment
+            if chosen == nil { chosen = plan?.step(back.line) }
+            waiting = chosen == nil ? back.line : nil
+            said = "Comment not sent. " + returned.reason
+        }
         // The agent asks again once it has worked a comment in.
         .onChange(of: approval) { if approval != nil { Task { await load() } } }
     }
@@ -160,11 +176,11 @@ struct PlanView: View {
         do {
             guard case .plan(let found) = try await chat.call(.plan, ThreadID(thread: thread)) else { throw ConnectionError.unreadable }
             // Words already typed stay, on the same step if the plan still has it.
-            if let old = chosen {
-                chosen = found.parts.lazy.compactMap { if case .step(let step) = $0 { step } else { nil } }.first { $0.line == old.line }
-            }
+            if let line = chosen?.line ?? waiting { chosen = found.step(line) }
+            let back = waiting == nil ? "" : said ?? ""
+            waiting = nil
             let new = plan != nil && plan?.version != found.version
-            let words = [new ? "The plan changed." : "", changed ? "Nothing was sent." : "", new ? "This is the new one." : "",
+            let words = [back, new ? "The plan changed." : "", changed ? "Nothing was sent." : "", new ? "This is the new one." : "",
                          chosen == nil && !comment.isEmpty ? "Choose a line for your comment." : ""].filter { !$0.isEmpty }
             plan = found
             changed = false

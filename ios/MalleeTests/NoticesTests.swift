@@ -2,6 +2,7 @@ import Foundation
 import NIOCore
 import NIOPosix
 import Testing
+import UserNotifications
 @testable import Mallee
 
 private let run = #","asks":{"text":"Run the tests?","options":["Yes","No"],"notes":[],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":true,"write_in":null,"kind":"permission","whole":true,"command":"cargo test","request":"r1","once":1,"deny":2,"asked_by":{"name":"relay-tests","agent":"codex"},"machine":"box","cwd":"~/src/mallee"}"#
@@ -75,12 +76,33 @@ private let run = #","asks":{"text":"Run the tests?","options":["Yes","No"],"not
     }
     let shown = try #require(Notices.approvable(try question()))
     #expect(shown.by == "relay-tests · codex · box" && shown.body == "cargo test\nin ~/src/mallee")
-    for command in [String(repeating: "a", count: 109), #"a\nb"#, #"a\u202eb"#] { #expect(Notices.approvable(try question("cargo test", command)) == nil) }
+    for command in [String(repeating: "a", count: 109), #"a\nb"#, #"a\u202eb"#, "rm שלום", "echo مرحبا"] { #expect(Notices.approvable(try question("cargo test", command)) == nil) }
     // Without a folder, a machine or anyone who asks, or with one that is cut or hides something, the app has to be opened.
-    for (old, new) in [(#","cwd":"~/src/mallee""#, ""), ("~/src/mallee", ""), ("~/src/mallee", #"~/a\u200bb"#), ("~/src/mallee", String(repeating: "d", count: 111)),
+    for (old, new) in [(#","cwd":"~/src/mallee""#, ""), ("~/src/mallee", ""), ("~/src/mallee", #"~/a\u200bb"#), ("~/src/mallee", "~/אב"), ("relay-tests", "אב"), ("~/src/mallee", String(repeating: "d", count: 111)),
                        (#""machine":"box","#, ""), (#""asked_by":{"name":"relay-tests","agent":"codex"},"#, ""), ("relay-tests", String(repeating: "n", count: 40))] {
         #expect(Notices.approvable(try question(old, new)) == nil)
     }
+}
+
+@MainActor @Test func aQuestionRingsOnceAndItsFullNoticeStays() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    var posted: [UNNotificationRequest] = []
+    let notices = Notices { posted.append($0) }
+    func home(_ state: String) -> String {
+        #"{"event":"home","host":"MacBook","machines":[],"threads":[{"thread":"a","machine":"box","agent":"claude","title":"A","state":"\#(state)","asks":"Run it?"}]}"#
+    }
+    phone.chat.open("a")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("a"), home("working"))
+    notices.moved(to: .background, phone.chat)
+    // The list first: the plain one rings, the one that takes its place does not.
+    try phone.receive(home("asks"), phone.state("a", more: run))
+    #expect(posted.map(\.content.categoryIdentifier) == ["", "run"] && posted.map { $0.content.sound != nil } == [true, false])
+    // The thread first: it rings, and the list does not replace it.
+    try phone.receive(phone.state("a"), home("working"))
+    posted = []
+    try phone.receive(phone.state("a", more: run.replacing("r1", with: "r2")), home("asks"))
+    #expect(posted.map(\.content.categoryIdentifier) == ["run"] && posted.first?.content.sound != nil)
 }
 
 @Test func connectionErrorsSayWhatToDo() {

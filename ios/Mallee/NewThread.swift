@@ -2,6 +2,7 @@ import SwiftUI
 
 struct Places: Decodable {
     let machines: [Place]
+    subscript(name: String) -> Place? { machines.first { $0.name == name } }
 
     struct Place: Decodable, Identifiable {
         let name: String
@@ -34,6 +35,27 @@ struct NewThread: Encodable, Equatable {
     var text = ""
     // The host starts one thread for a key, however often it arrives.
     var key = UUID().uuidString
+    // Sent, and no answer came yet. It may have started: until the person changes something it stays the very same request.
+    var unanswered = false
+
+    // Other words or another place are other work. Only the very same request keeps its key.
+    mutating func rekey(from old: Self) {
+        var same = old
+        same.unanswered = unanswered
+        guard key == old.key, self != same else { return }
+        key = UUID().uuidString
+        unanswered = false
+    }
+
+    // Keep only choices this machine really has.
+    mutating func settle(in places: Places) {
+        guard !unanswered else { return }
+        if places[machine]?.state != .ok { machine = places.machines.first { $0.state == .ok }?.name ?? "" }
+        guard let place = places[machine] else { return }
+        if !agent.isEmpty && place.agents?.contains(where: { $0.name == agent && $0.installed }) != true { agent = "" }
+        if agent.isEmpty { project = nil }
+        else if place.projects?.contains(where: { $0.id == project }) != true { project = place.projects?.first?.id }
+    }
 
     private enum CodingKeys: String, CodingKey { case machine, project, worktree, agent, model, effort, text, key }
 
@@ -66,7 +88,7 @@ struct NewThreadView: View {
     @FocusState private var typing: Bool
     @Environment(\.dynamicTypeSize) private var type
 
-    private var place: Places.Place? { places?.machines.first { $0.name == draft.machine } }
+    private var place: Places.Place? { places?[draft.machine] }
     private var project: Places.Project? { place?.projects?.first { $0.id == draft.project } }
     private var agent: Agent? { place?.agents?.first { $0.name == draft.agent } }
     private var ready: Bool {
@@ -94,11 +116,9 @@ struct NewThreadView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { foot }
         .foregroundStyle(Color.ink).background(Color.page)
-        .task(id: chat.connected) { await load() }
-        .onChange(of: draft) { old, new in
-            // Other words or another place are other work. Only the very same request keeps its key.
-            if old.key == new.key { draft.key = UUID().uuidString }
-        }
+        // Read again when a machine comes or goes.
+        .task(id: [chat.connected ? "connected" : ""] + (chat.list?.machines ?? []).map { "\($0.name) \($0.state)" }) { await load() }
+        .onChange(of: draft) { old, _ in draft.rekey(from: old) }
         .sheet(isPresented: $choosingModel) {
             if let agent { NavigationStack { ModelList(agent: agent, model: $draft.model) } }
         }
@@ -150,7 +170,7 @@ struct NewThreadView: View {
                 }
             }
         } label: { chip(draft.machine.isEmpty ? "Machine" : draft.machine, "laptopcomputer") }
-        .accessibilityLabel("Machine: \(draft.machine)")
+        .accessibilityLabel("Machine: \(draft.machine.isEmpty ? "none" : draft.machine)")
         .onChange(of: draft.machine) { settle() }
         if !draft.agent.isEmpty {
             Menu {
@@ -164,7 +184,7 @@ struct NewThreadView: View {
                 Picker("Worktree", selection: $draft.tree) {
                     Text("Main checkout").tag(NewThread.Tree.main)
                     Text("New worktree").tag(NewThread.Tree.new)
-                    ForEach(project?.worktrees ?? []) { Text($0.name).tag(NewThread.Tree.existing($0.name)) }
+                    ForEach((project?.worktrees ?? []).filter { !$0.name.isEmpty }) { Text($0.name).tag(NewThread.Tree.existing($0.name)) }
                 }
             } label: { chip(tree, draft.tree == .main ? "plus" : "arrow.triangle.branch", chevron: false) }
             .accessibilityLabel("Worktree: \(draft.tree == .main ? "main checkout" : tree)")
@@ -236,12 +256,10 @@ struct NewThreadView: View {
         .accessibilityLabel("Model and effort: \(label.isEmpty ? "default" : label)")
     }
 
-    // Keep only choices this machine really has.
+    // After a choice of the person's own.
     private func settle() {
-        guard let place else { return }
-        if !draft.agent.isEmpty && agent?.installed != true { draft.agent = "" }
-        if draft.agent.isEmpty { draft.project = nil }
-        else if project == nil { draft.project = place.projects?.first?.id }
+        draft.unanswered = false
+        if let places { draft.settle(in: places) }
     }
 
     private func load() async {
@@ -249,9 +267,11 @@ struct NewThreadView: View {
         do {
             guard case .places(let found) = try await chat.call(.places, [String: String]()) else { throw ConnectionError.unreadable }
             places = found
-            if place?.state != .ok { draft.machine = found.machines.first { $0.state == .ok }?.name ?? "" }
-            settle()
-            problem = draft.machine.isEmpty ? "No machine is ready to start on." : nil
+            draft.settle(in: found)
+            problem = starting ? nil : draft.machine.isEmpty ? "No machine is ready to start on."
+                : !draft.unanswered ? nil
+                : place?.state == .ok ? "No answer came. Send it again: it won’t start twice."
+                : "No answer came from \(draft.machine), and it is not connected yet. Once it is, send it again: it won’t start twice."
         } catch { problem = error.localizedDescription }
     }
 
@@ -260,15 +280,20 @@ struct NewThreadView: View {
         typing = false
         problem = nil
         starting = true
+        let request = draft
+        draft.unanswered = true
         Task {
             defer { starting = false }
             do {
-                guard case .started(let thread) = try await chat.call(.start, draft) else { throw ConnectionError.unreadable }
+                guard case .started(let thread) = try await chat.call(.start, request) else { throw ConnectionError.unreadable }
                 draft = NewThread(machine: draft.machine)
                 close()
                 chat.open(thread)
             } catch ConnectionError.closed {
                 problem = "The connection closed before the answer. Send it again: it won’t start twice."
+            } catch let refused as Refused {
+                draft.unanswered = false
+                problem = refused.localizedDescription
             } catch { problem = error.localizedDescription }
         }
     }

@@ -23,7 +23,7 @@ extension Identity {
 #if DEBUG
 // Made-up data that follows the wire contract. It answers over the same decoder a real host goes through.
 @MainActor final class SampleHost: ChatTransport {
-    enum Kind: String { case home, trouble, old, asks, changing, first, lively, approval, many }
+    enum Kind: String { case home, trouble, old, asks, changing, first, lively, approval, many, growing }
 
     static func chat(_ kind: Kind) -> Chat {
         let suite = "sample"
@@ -85,7 +85,7 @@ extension Identity {
             done(call)
             open = id
             show(talk)
-            if kind == .changing { change() }
+            if kind == .changing || kind == .growing { change() }
         case "select":
             done(call)
             emit(#"{"event":"reset","count":1}"#)
@@ -136,6 +136,11 @@ extension Identity {
     private func change() {
         Task {
             try? await Task.sleep(for: .seconds(4))
+            if kind == .growing {
+                // The same request, now with all of its command.
+                let command = (1...60).map { "echo step \($0)" }.joined(separator: "\\n")
+                return emit(state("gate2", agent: "claude", title: "Relay security pass", machine: "box", more: Self.grown.replacing("COMMAND", with: command).replacing("WHOLE", with: "true")))
+            }
             emit(state("gate2", agent: "claude", title: "Relay security pass", machine: "box", more: ask(#""text":"Delete the relay folder?","command":"rm -rf relay","request":"r2","once":1,"deny":2"#, options: #""Yes","No""#)))
         }
     }
@@ -143,6 +148,9 @@ extension Identity {
     private func ask(_ fields: String, options: String, kind: String = "permission") -> String {
         #","asks":{"options":[\#(options)],"notes":[],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":true,"write_in":null,"kind":"\#(kind)","whole":true,"machine":"box","asked_by":{"name":"relay-tests","agent":"codex"},"cwd":"~/src/mallee.relay-tests",\#(fields)}"#
     }
+
+    // claude's own box, which says the command among its other words.
+    private static let grown = #","asks":{"options":["Yes","No"],"notes":[],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":true,"write_in":null,"kind":"permission","whole":WHOLE,"machine":"box","asked_by":{"name":"relay-tests","agent":"claude"},"cwd":"~/src/mallee.relay-tests","text":"Bash command\n Count the steps\n\n echo step 1\n\n Do you want to proceed?","command":"COMMAND","request":"r1","once":1,"deny":2}"#
 
     private func relay(_ id: String, _ more: String) -> Talk {
         Talk(turns: [turn(1, "asked", #""Check the relay on box, then update the docs.""#),
@@ -180,6 +188,8 @@ extension Identity {
                 tool(5, "Read", "Read lib.rs"), tool(6, "Write", "Wrote factory.rs"),
                 turn(7, "said", #""I’m writing the types first in `factory.rs`, so the phone, the Mac app and the terminal all read the same thing.\n\nA run now stops and asks you if a change touches its own checks.""#)
             ], state: state(id, agent: "claude", title: "Build the factory core", machine: "MacBook", worktree: "arusha", busy: true, more: #","since":\#(now - 370),"cwd":"~/src/mallee.arusha","files":[{"path":"src/factory.rs","added":142,"removed":0}],"helpers":[{"thread":"types","parent":"core","machine":"MacBook","agent":"codex","name":"factory-types","state":"working","doing":"Writing the step and gate types"},{"thread":"gate","parent":"core","machine":"MacBook","agent":"agy","name":"factory-review","state":"asks","asks":"Should a failed gate stop the run?"}]"#))
+        case "gate2" where kind == .growing:
+            relay(id, Self.grown.replacing("COMMAND", with: "echo step 1").replacing("WHOLE", with: "false"))
         case "gate", "gate2":
             relay(id, ask(#""text":"Run the relay tests on box?","command":"cargo test --locked --test relay","request":"r1","once":1,"deny":3"#,
                           options: #""Yes","Yes, and don’t ask again for cargo test","No""#))
@@ -226,7 +236,7 @@ extension Identity {
 
     private var threads: [String] {
         if kind == .approval { return [row("prose", "claude", "MacBook", "asks", "Keep the notes safe", ago: 60, #","asks":"Would you like to proceed?""#)] }
-        if kind == .changing { return [row("gate2", "claude", "box", "asks", "Relay security pass", ago: 60, #","asks":"Run the relay tests on box?""#), row("atomic", "codex", "box", "idle", "Make saving atomic", ago: 371)] }
+        if kind == .changing || kind == .growing { return [row("gate2", "claude", "box", "asks", "Relay security pass", ago: 60, #","asks":"Run the relay tests on box?""#), row("atomic", "codex", "box", "idle", "Make saving atomic", ago: 371)] }
         if kind == .asks {
             return [("gate", "Run the relay tests on box?"), ("long", "Run this script?"), ("wide", "Check every part?"), ("cut", "Run a long command?"), ("edit", "Edit src/relay.rs?")].map {
                 row($0.0, "claude", "box", "asks", "Relay security pass", ago: 60, #","asks":"\#($0.1)""#)
