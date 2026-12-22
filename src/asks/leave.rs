@@ -272,6 +272,8 @@ fn only<'a>(screen: &str, named: &str, calls: impl Iterator<Item = (&'a str, &'a
     let rows = rows(screen)?;
     let mut found = None;
     for (tool, input) in calls {
+        // claude may ask in these words for a `sed -i` too: whatever it does and to which file, it could be the one that asks
+        if tool == "Bash" && input["command"].as_str().is_none_or(|c| c.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "sed" | "gsed"))) { return None; }
         let Some(path) = input["file_path"].as_str().or(input["notebook_path"].as_str()) else { continue };
         let whole = squeezed(path);
         if whole != named && !whole.strip_suffix(named).is_some_and(|dir| dir.ends_with('/')) { continue; }
@@ -444,6 +446,13 @@ mod tests {
         for asks in [edit("line “40”", "row 40"), edit("line 1", "row 1")] {
             for calls in [[("Edit", &first), ("Edit", &asks)], [("Edit", &asks), ("Edit", &first)]] { assert_eq!(told(body, &calls), None); }
         }
+        // nor beside a command that may edit a file itself, in any order; another command doesn't matter
+        let runs = |command: &str| json!({"command": command});
+        for command in ["sed -i 's/line 40/row 40/' cart.ts", "cd src && /usr/bin/sed -i.bak s/a/b/ *.ts"] {
+            for calls in [[("Edit", &first), ("Bash", &runs(command))], [("Bash", &runs(command)), ("Edit", &first)]] { assert_eq!(told(body, &calls), None, "{command}"); }
+        }
+        assert_eq!(told(body, &[("Edit", &first), ("Bash", &json!({}))]), None);
+        assert_eq!(told(body, &[("Edit", &first), ("Bash", &runs("npm test -- used"))]).unwrap()["id"], got["id"]);
         // a line that wraps, at a space or in a word
         assert!(told(" 40 +row 40\n 41 +\n 42 +ro\n    w 41", &[("Edit", &first)]).is_some());
         // another file of that name's end, and an edit claude would refuse
