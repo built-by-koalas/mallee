@@ -8,6 +8,8 @@ struct ChatView: View {
     @State private var port = "22"
     @State private var forgetting = false
     @State private var copied = false
+    @State private var asking: Question?
+    @State private var seen: String?
     @FocusState private var typing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -59,11 +61,24 @@ struct ChatView: View {
                 .padding(.leading, 16)
                 .foregroundStyle(.secondary)
             }
-            if !showsHome && !chat.onHome && !chat.opening && !chat.loadingList && !chat.connecting {
+            if chat.hasHome, let question = chat.session?.asks, !showsHome, !chat.opening {
+                WideButton(question.kind == "permission" ? "Needs your OK" : "Needs your answer", main: true) { asking = question }
+                    .padding(.horizontal, 14).padding(.top, 6)
+            } else if !showsHome && !chat.onHome && !chat.opening && !chat.loadingList && !chat.connecting {
                 Composer(chat: chat, typing: $typing, configure: configure)
             }
         }
         .background(Color.page)
+        .onChange(of: chat.session?.asks, initial: true) { _, question in
+            // A question that changes under an open sheet is told there, not swapped under the finger.
+            guard chat.hasHome, let question, asking == nil else { return }
+            typing = false
+            asking = question
+        }
+        .sheet(item: $asking) {
+            // The next question can arrive while this one is still closing.
+            if let next = chat.session?.asks, next.id != seen { asking = next }
+        } content: { AskSheet(chat: chat, question: $0, seen: $seen) }
         .sheet(isPresented: $chat.choosing) { NewKoalaPicker(chat: chat) }
         .alert("Connect over SSH", isPresented: $settingUp) {
             TextField("Host or Tailscale address", text: $editing.host).keyboardType(.URL).textInputAutocapitalization(.never)

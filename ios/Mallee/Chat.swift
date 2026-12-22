@@ -600,6 +600,7 @@ final class Chat {
         guard canSend, !text.isEmpty else { return }
         let target = session?.target
         if let question = session?.asks {
+            guard !hasHome else { return write(question) }
             guard let target, question.request != nil, question.custom else {
                 notice = "Choose an answer first."
                 return
@@ -621,7 +622,19 @@ final class Chat {
     func answer(_ question: Question, target: KoalaTarget, choices: [Int]) {
         guard canSend, target == session?.target, question.request != nil, session?.asks == question else { return }
         answeredQuestion = question
-        request(.answer, Answer(target: target, question: question, n: choices))
+        request(.answer, Answer(target: target, question: question, n: choices, thread: thread))
+    }
+
+    // Words instead of a choice, only for the question they were typed under.
+    func write(_ question: Question) {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canSend, !text.isEmpty, question.custom, question.request != nil, session?.asks == question,
+              let target = session?.target else { return }
+        var answer = question.written(text, selected: selected, target: target)
+        answer.thread = thread
+        answeredQuestion = question
+        writtenAnswer = writeIn
+        request(.answer, answer)
     }
 
     var canStop: Bool {
