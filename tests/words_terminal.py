@@ -148,7 +148,11 @@ class Garden:
 
     def heard(self, words):
         drafts = self.home / "config/mallee/terminal-drafts"
-        until(lambda: not any(words in f.read_text() for f in drafts.iterdir()), "its turn")
+        def gone():
+            # (a draft takes another name as it is sent: looked at again then, as it still has the words)
+            try: return not any(words in f.read_text() for f in drafts.iterdir())
+            except FileNotFoundError: return False
+        until(gone, "its turn")
 
     def told(self):
         """What the agents began a turn with, in order."""
@@ -309,7 +313,8 @@ def inbox(root: Path):
     g.t.expect("Which suite")
     g.t.keys("o")
     until(lambda: window() == first, "the first thread's tab")
-    assert "words in another thread" in g.t.tmux("capture-pane", "-pt", f"=run1:{second}"), g.t.tmux("capture-pane", "-pt", f"=run1:{second}")
+    # (tmux turns to the other window before this one is drawn again)
+    until(lambda: "words in another thread" in g.t.tmux("capture-pane", "-pt", f"=run1:{second}"), "the words left in the new thread")
     # New thread is that one again, not an empty one.
     g.t.click("New thread")
     until(lambda: window() == second, "the new thread with words")
