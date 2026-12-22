@@ -61,7 +61,7 @@ fn a_line_is_quoted_without_its_marks_and_as_itself() {
 }
 
 fn plan_of(file: &str, version: u64, text: &str) -> Plan {
-    let of = plan::Plan { agent: "claude".into(), from: plan::From::File(file.into()), version, started: false };
+    let of = plan::Plan { agent: "claude".into(), from: plan::From::File(file.into()), version, started: false, log: Default::default() };
     Plan { of, text: text.into() }
 }
 
