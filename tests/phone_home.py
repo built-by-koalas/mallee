@@ -1024,6 +1024,7 @@ def queued_part(home, repo, phone):
     # as it ships: shown, and answered on its machine, a no too
     other = Phone(home, ships=True)
     try:
+        assert other.ask("watch")["result"] is True
         other.home(lambda h: any(t["thread"] == thread and t["live"] for t in h["threads"]))
         assert other.ask("open", thread=thread).get("result") is True, other.events[-1]
         shown = other.state(lambda r: r.get("thread") == thread and r["target"] and (r.get("asks") or {}).get("command") == "ls build" and r["asks"]["request"])
