@@ -14,7 +14,7 @@ pub struct Only {
 }
 
 /// Its own among all rows' agents, whatever the machine.
-fn id(item: &Item) -> String {
+pub(super) fn id(item: &Item) -> String {
     match item {
         Item::Thread { id, .. } | Item::Agent(id) => id.clone(),
         Item::Remote { target, pane } => format!("{pane} {target}"),
@@ -28,12 +28,15 @@ fn short<'a>(name: &'a str, project: &str) -> &'a str {
     name.strip_prefix(repo).and_then(|n| n.strip_prefix('.')).unwrap_or(name)
 }
 
-fn agents(threads: &[Thread]) -> Vec<Agent> {
+pub(super) fn agents(threads: &[Thread]) -> Vec<Agent> {
     fn add(t: &Thread, parent: Option<&str>, all: &mut Vec<Agent>) {
-        let id = id(&t.row.item);
+        let own = id(&t.row.item);
+        // Empty ids get their pre-order index so siblings don't collide and subs stay under their parent.
+        let id = if own.is_empty() { format!("\0{}", all.len()) } else { own };
         all.push(Agent {
             id: id.clone(), parent: parent.map(Into::into), agent: t.row.agent.clone().unwrap_or_default(),
-            at: t.at.clone(), state: t.row.glyph.unwrap_or(sub::State::Idle), live: t.running,
+            at: (!t.at.path.is_empty()).then(|| t.at.clone()), state: t.row.glyph.unwrap_or(sub::State::Idle), live: t.running,
+            active: t.active, pinned: t.pinned, section: t.section.clone(), hidden: t.hidden, ..Default::default()
         });
         for child in &t.children { add(child, Some(&id), all); }
     }
@@ -114,7 +117,8 @@ impl App {
     /// The project a row belongs to: the one over it, else the one in hand.
     pub(super) fn project_at(&self, rows: &[Row], item: Option<&Item>) -> String {
         match item {
-            Some(Item::Project(path) | Item::Only(path) | Item::NewIn(path) | Item::Elsewhere(path)) => return path.clone(),
+            Some(Item::Project(path) | Item::Only(path) | Item::NewIn(path) | Item::Elsewhere(path)
+                | Item::Worktree { project: path, .. } | Item::MoreWorktrees(path)) => return path.clone(),
             _ => {}
         }
         let at = rows.iter().position(|r| Some(&r.item) == item && r.depth > 0);
@@ -127,7 +131,7 @@ impl App {
     }
 
     /// A project's worktrees, machine by machine, as last read.
-    fn places_of(&self, projects: &[Project], path: &str) -> Vec<Machine> {
+    pub(super) fn places_of(&self, projects: &[Project], path: &str) -> Vec<Machine> {
         let world = self.world.as_ref();
         let here = if path == self.sidebar_root() { world.map(|w| &w.worktrees) } else { self.sidebar.trees.get(path) };
         let mut places = vec![Machine { worktrees: here.cloned().unwrap_or_default(), ..Default::default() }];
@@ -138,8 +142,11 @@ impl App {
         places
     }
 
-    fn tree(places: &[Machine], key: &Key) -> Option<Worktree> {
-        places.iter().find(|m| m.name == key.machine)?.worktrees.iter().find(|w| w.path.trim_end_matches('/') == key.path).cloned()
+    pub(super) fn tree(places: &[Machine], key: &Key) -> Option<Worktree> {
+        fn norm(s: &str) -> &str { if s == mallee_machines::LOCAL { "" } else { s } }
+        fn path(p: &str) -> &str { if p.len() > 1 { p.trim_end_matches('/') } else { p } }
+        places.iter().find(|m| norm(&m.name) == norm(&key.machine))?
+            .worktrees.iter().find(|w| path(&w.path) == path(&key.path)).cloned()
     }
 
     /// What `project` is narrowed to, named as its worktree is now.
@@ -159,10 +166,10 @@ impl App {
         let (_, projects) = self.left_tree();
         let mut found = HashMap::new();
         for p in &projects {
-            if !self.sidebar.only.contains_key(&p.path) && self.sidebar.pick.as_ref().is_none_or(|pick| pick.project != p.path) { continue; }
+            if !self.sidebar.marks.options.grouped_by_worktree() && !self.sidebar.only.contains_key(&p.path) && self.sidebar.pick.as_ref().is_none_or(|pick| pick.project != p.path) { continue; }
             let places = self.places_of(&projects, &p.path);
-            for a in agents(&p.threads) {
-                found.entry(a.at).or_insert_with_key(|at| Key::of(&at.machine, &at.path, &places));
+            for at in agents(&p.threads).into_iter().filter_map(|a| a.at) {
+                found.entry(at).or_insert_with_key(|at| Key::of(&at.machine, &at.path, &places));
             }
         }
         self.sidebar.at = found;
@@ -176,11 +183,11 @@ impl App {
         if let Some(pick) = self.sidebar.pick.as_mut().filter(|pick| pick.project == here) { pick.project = root.clone(); }
         let gone = |key: &Key| key.machine.is_empty() && self.world.as_ref().is_some_and(|w| w.here(&key.path).is_none());
         if self.sidebar.only.get(&root).is_some_and(gone) { self.sidebar.only.remove(&root); }
-        if !self.sidebar.only.is_empty() || self.sidebar.pick.is_some() { self.locate(); }
+        if self.sidebar.marks.options.grouped_by_worktree() || !self.sidebar.only.is_empty() || self.sidebar.pick.is_some() { self.locate(); }
     }
 
     /// Another project's worktrees, read beside the keys.
-    fn read_trees(&mut self, project: &str) {
+    pub(super) fn read_trees(&mut self, project: &str) {
         if project == self.sidebar_root() {
             let _ = self.refresh_projects.send(());
             return;
@@ -230,7 +237,7 @@ impl App {
         let (_, mut projects) = self.left_tree();
         let places = self.places_of(&projects, &project);
         let row = self.left_at.as_ref().map(id).filter(|id| !id.is_empty());
-        let thread = row.and_then(|row| projects.iter_mut().flat_map(|p| agents(&p.threads)).find(|a| a.id == row)).map(|a| a.at);
+        let thread = row.and_then(|row| projects.iter_mut().flat_map(|p| agents(&p.threads)).find(|a| a.id == row)).and_then(|a| a.at);
         let at = thread.unwrap_or_else(|| Key {
             path: self.sidebar_checkout().unwrap_or_else(|| self.checkout().to_string_lossy().into_owned()), ..Default::default()
         });
@@ -378,7 +385,7 @@ impl App {
     }
 
     /// Its display name; none typed gives the folder's back.
-    fn rename_tree(&mut self, project: &str, path: &str, name: &str) {
+    pub(super) fn rename_tree(&mut self, project: &str, path: &str, name: &str) {
         let exe = mallee::executable().unwrap_or_else(|_| "mallee".into());
         let done = Command::new(exe).current_dir(path).args(["worktree", "rename", if name.is_empty() { "--clear" } else { name }]).output();
         self.session.note = match done {

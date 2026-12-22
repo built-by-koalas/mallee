@@ -218,6 +218,9 @@ const SIDEBAR: Defaults = &[
     ("collapse", "Fold", &[Left, Char('h')]),
     ("expand", "Unfold or open", &[Right, Char('l')]),
     ("fold", "Toggle fold", &[Char(' ')]),
+    ("fold-all", "Fold or unfold all worktrees", &[Char('z')]),
+    ("previous-worktree", "Previous worktree", &[Char('[')]),
+    ("next-worktree", "Next worktree", &[Char(']')]),
     ("focus-tree", "Focus worktree / show all", &[Char('f')]),
     ("projects", "Projects", &[Char('p')]),
     ("worktrees", "Show one worktree", &[Char('w')]),
@@ -327,7 +330,7 @@ impl Chords {
             next.keys.insert(codes[0], chosen);
         }
         // These came after files that may already bind their keys: they yield.
-        for (name, _, codes) in self.defaults.iter().filter(|(n, ..)| group == "sidebar" && matches!(*n, "collapse" | "expand" | "menu" | "options" | "move-down" | "move-up")) {
+        for (name, _, codes) in self.defaults.iter().filter(|(n, ..)| group == "sidebar" && matches!(*n, "collapse" | "expand" | "menu" | "options" | "move-down" | "move-up" | "fold-all" | "previous-worktree" | "next-worktree")) {
             if section.contains_key(*name) { continue; }
             let taken: Vec<KeyCode> = next.keys.iter().filter(|(a, _)| **a != codes[0]).flat_map(|(_, k)| k.clone()).collect();
             if let Some(keys) = next.keys.get_mut(&codes[0]) { keys.retain(|k| !taken.contains(k)); }

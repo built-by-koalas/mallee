@@ -1390,8 +1390,8 @@ pub fn on_one_row(text: &str) -> String {
 }
 
 /// Status in increasing order of urgency when a parent represents several agents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum State { Idle, Done, Working, Failed, Waiting }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum State { #[default] Idle, Done, Working, Failed, Waiting }
 
 impl State {
     pub(crate) fn hook(value: &str) -> Self {
