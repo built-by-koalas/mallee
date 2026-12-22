@@ -53,6 +53,9 @@ pub(crate) struct Inbox {
     /// show (a sign-in, a question in parts), which its thread or terminal has.
     asked: HashMap<String, Option<Question>>,
     picked: usize,
+    /// The picked line left the list: the one in its place is not one you picked, and takes no digit or
+    /// Enter until you pick it.
+    lost: bool,
     /// The waiting line opened to answer, by its pane, with the choices staged on it.
     open: Option<(String, Stage)>,
     sending: Option<String>,
@@ -75,6 +78,7 @@ impl Inbox {
             items: vec![],
             asked: HashMap::new(),
             picked: 0,
+            lost: false,
             open: None,
             sending: None,
             sent: None,
@@ -92,7 +96,11 @@ impl Inbox {
     pub(crate) fn set_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
         let picked = self.items.get(self.picked).map(|i| i.key.clone());
         self.items = items;
-        self.picked = picked.and_then(|k| self.items.iter().position(|i| i.key == k)).unwrap_or(0);
+        if let Some(key) = picked {
+            let same = self.items.iter().position(|i| i.key == key);
+            self.lost |= same.is_none();
+            self.picked = same.unwrap_or(self.picked.min(self.items.len().saturating_sub(1)));
+        }
         let live = |id: &str| self.items.iter().any(|i| i.pane_id() == Some(id));
         if self.open.as_ref().is_some_and(|(id, _)| !live(id)) {
             self.open = None;
@@ -142,6 +150,8 @@ impl Inbox {
     fn pick(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.items.len() as isize;
         if n > 0 {
+            // The first press after the picked line left takes the one in its place.
+            let by = if std::mem::take(&mut self.lost) { 0 } else { by };
             self.picked = (self.picked as isize + by).rem_euclid(n) as usize;
             self.scroll.scroll_to_item(self.picked);
             cx.notify();
@@ -162,7 +172,7 @@ impl Inbox {
     /// A waiting line opens to its choices; a finished one, or one the list cannot answer, opens its thread.
     fn activate(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(at) else { return };
-        self.picked = at;
+        (self.picked, self.lost) = (at, false);
         match item.pane_id().filter(|id| self.question(id).is_some()) {
             Some(id) if self.open.as_ref().is_some_and(|(open, _)| open == id) => self.collapse(cx),
             Some(id) => {
@@ -241,10 +251,11 @@ impl Inbox {
             "up" => self.pick(-1, cx),
             "down" => self.pick(1, cx),
             "right" if !self.picked_open() => self.activate(self.picked, cx),
-            "enter" if e.is_held => {}
+            "enter" if e.is_held || self.lost => {}
             "enter" if self.picked_open() => self.send(cx),
             "enter" => self.activate(self.picked, cx),
             _ => match key.parse::<usize>() {
+                Ok(n) if n > 0 && self.lost => {}
                 Ok(n) if n > 0 => {
                     // Only ever a choice on the picked line, never on another one left open.
                     let id = self.items.get(self.picked).and_then(Item::pane_id);
@@ -273,6 +284,8 @@ impl Inbox {
             _ => Some(first_line(&item.said)).filter(|s| !s.is_empty()).unwrap_or(&item.place).to_owned(),
         };
         let hover = t.hov;
+        let picked = at == self.picked && !self.lost;
+        let key = item.key.clone();
         let badge = div()
             .flex()
             .flex_none()
@@ -306,18 +319,21 @@ impl Inbox {
             .debug_selector(move || format!("inbox-row-{at}"))
             .role(Role::ListBoxOption)
             .aria_label(format!("{} · {}", item.place, item.agent))
-            .aria_selected(at == self.picked)
+            .aria_selected(picked)
             .aria_expanded(open)
             .flex_none()
             .rounded(px(7.))
             .cursor_pointer()
             .text_size(px(14.))
             .line_height(px(20.))
-            .when(at == self.picked, |r| r.bg(hover))
-            .when(at != self.picked, |r| r.hover(move |s| s.bg(hover)))
+            .when(picked, |r| r.bg(hover))
+            .when(!picked, |r| r.hover(move |s| s.bg(hover)))
             .child(line.on_mouse_down(MouseButton::Left, cx.listener(move |inbox, _, _, cx| {
                 cx.stop_propagation();
-                inbox.activate(at, cx);
+                // The line clicked, wherever a refresh has put it since it was drawn.
+                if let Some(at) = inbox.items.iter().position(|i| i.key == key) {
+                    inbox.activate(at, cx);
+                }
             })))
             .when_some(q.filter(|_| open), |r, q| r.child(self.answer(item, q, cx)))
             .when_some(id.filter(|_| !open), |r, id| r.children(self.after(id, &item.agent, t)))

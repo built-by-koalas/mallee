@@ -28,7 +28,7 @@ fn agent_label(agent: &str, model: &str) -> String {
         .join(" · ")
 }
 
-fn top_strip(line: Hsla) -> Div {
+pub(crate) fn top_strip(line: Hsla) -> Div {
     div()
         .flex()
         .items_center()
@@ -43,7 +43,7 @@ const LIGHTS: f32 = if cfg!(target_os = "macos") { 82. } else { 10. };
 
 /// Empty title-bar space. Off macOS it moves the window, maximises it on a double click and opens the
 /// window menu on a right click; macOS does all that under its own transparent title bar.
-fn drag() -> Div {
+pub(crate) fn drag() -> Div {
     let space = div().flex_1().h_full();
     if cfg!(target_os = "macos") {
         return space;
@@ -56,7 +56,7 @@ fn drag() -> Div {
 }
 
 /// Minimise, maximise and close, drawn only when the window draws its own frame (GNOME on Wayland).
-fn window_controls(window: &Window, t: &Theme) -> Option<Div> {
+pub(crate) fn window_controls(window: &Window, t: &Theme) -> Option<Div> {
     if !matches!(window.window_decorations(), Decorations::Client { .. }) {
         return None;
     }
@@ -426,6 +426,7 @@ impl Shell {
             tabs.resize(window.viewport_size().width, self.hidden);
         }
         let page = self.page.as_ref().map(crate::relay::Page::title);
+        let first = self.new_thread.is_some() && self.project().is_none();
         let tabs = self.current_tabs().filter(|tabs| page.is_none() && !tabs.other.is_empty());
         top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 8. }))
@@ -467,8 +468,8 @@ impl Shell {
                     .when(page.is_none() && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
                     .child(drag()),
             )
-            // Nothing to share on the relay's own pages.
-            .children(page.is_none().then(|| {
+            // Nothing to share on the relay's own pages, nor on the first page, which has nothing beside it either.
+            .children((page.is_none() && !first).then(|| {
                 div()
                     .debug_selector(|| "share".into())
                     .flex_none()
@@ -482,7 +483,7 @@ impl Shell {
                     .child(icon!("share", t.t2).size(px(14.)))
                     .child("Share")
             }))
-            .child(self.panel_toggle(cx))
+            .when(!first, |bar| bar.child(self.panel_toggle(cx)))
             .children(window_controls(window, t))
     }
 
@@ -564,8 +565,9 @@ impl Shell {
             .gap(px(5.))
             .text_size(px(13.))
             .text_color(t.t2)
-            .child(icon!("folder", t.t2).size(px(13.)))
-            .child(div().min_w_0().truncate().child(folder))
+            .when(!folder.is_empty(), |bar| {
+                bar.child(icon!("folder", t.t2).size(px(13.))).child(div().min_w_0().truncate().child(folder))
+            })
             .when_some(tree.filter(|w| w.added + w.deleted > 0), |bar, w| {
                 bar.child(
                     div()
