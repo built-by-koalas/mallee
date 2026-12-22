@@ -101,7 +101,7 @@ struct Stream {
     agents: Mutex<Value>,
     /// the tab it is of, which keeps its name over a reload
     tab: String,
-    /// since when nobody looks at it. None: someone does
+    /// since when it can't be seen. None: it can, as far as it said
     away: Mutex<Option<Instant>>,
     /// it was let go for another window: what it is told last
     out: OnceLock<Value>,
@@ -499,8 +499,8 @@ impl Server {
         if let Some(told) = self.words.asked(method, p, key).or_else(|| self.folders.asked(method, p)) {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
         }
-        if method == "looked" {
-            if let Some(stream) = self.streams.lock().unwrap().get(&ask.stream) { *stream.away.lock().unwrap() = (p["away"] == true).then(Instant::now); }
+        if method == "visible" {
+            if let Some(stream) = self.streams.lock().unwrap().get(&ask.stream) { *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now); }
             return json!({"result": true});
         }
         let Some(mut params) = passed(method, p) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
@@ -572,21 +572,20 @@ impl Server {
     }
 
     /// Makes room for a window: the one of the same tab goes, which is its own past or that of a tab copied from it. And
-    /// where `opens` says that a person opened this one and there are too many, the one nobody looked at for longest; but
-    /// none that has something on its way.
+    /// where `opens` says that a person opened this one and there are too many, the one that was out of sight for longest; but
+    /// none that has something on its way, or a message that waits for it.
     fn room(&self, streams: &mut HashMap<String, Arc<Stream>>, tab: &str, opens: bool) {
         let same = streams.iter().find(|(_, s)| !tab.is_empty() && s.tab == tab).map(|(name, _)| name.clone());
         if let Some(name) = same { self.out(streams, &name); }
         if !opens || streams.len() < WINDOWS { return; }
-        let now = Instant::now();
-        let longest = streams.iter().filter(|(_, s)| !s.asked.lock().unwrap().values().any(|a| a.acts))
-            .min_by_key(|(_, s)| s.away.lock().unwrap().unwrap_or(now)).map(|(name, _)| name.clone());
+        let busy = |s: &Stream| s.asked.lock().unwrap().values().any(|a| a.acts) || s.thread.lock().unwrap().as_deref().is_some_and(|t| self.words.waits(t));
+        let longest = streams.iter().filter_map(|(name, s)| Some(((*s.away.lock().unwrap())?, name, s))).filter(|(.., s)| !busy(s)).min_by_key(|(since, ..)| *since).map(|(_, name, _)| name.clone());
         if let Some(name) = longest { self.out(streams, &name); }
     }
 
     fn out(&self, streams: &mut HashMap<String, Arc<Stream>>, name: &str) {
         let Some(stream) = self.leaves(streams, name) else { return };
-        let _ = stream.out.set(json!({"event": "over", "code": "elsewhere", "error": "Open in another tab."}));
+        let _ = stream.out.set(json!({"event": "over", "code": "let_go", "error": "This window was let go: another was opened."}));
         stream.stdin.lock().unwrap().take();
     }
 
@@ -851,20 +850,20 @@ mod tests {
         server.room(&mut streams, "new", false);
         assert_eq!(streams.len(), 3, "one that comes back by itself takes nobody's place");
         server.room(&mut streams, "new", true);
-        assert_eq!((streams.len(), &old.out.get().unwrap()["code"], server.ending.lock().unwrap().get("old").map(String::as_str)), (2, &json!("elsewhere"), Some("claude:old")));
+        assert_eq!((streams.len(), &old.out.get().unwrap()["code"], server.ending.lock().unwrap().get("old").map(String::as_str)), (2, &json!("let_go"), Some("claude:old")));
         server.room(&mut streams, "new", true);
         assert_eq!(streams.len(), 2, "there is room");
         // its own past, whatever it does
         server.room(&mut streams, "busy", false);
         assert!(busy.out.get().is_some() && seen.out.get().is_none() && streams.len() == 1);
         for tab in ["one", "two"] {
-            let s = window(tab, Some(5));
-            s.asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true });
-            streams.insert(tab.into(), s);
+            streams.insert(tab.into(), window(tab, Some(5)));
         }
-        seen.asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true });
+        streams["one"].asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true });
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "two", "machine": "here"});
+        server.words.asked("queue", &json!({"thread": "claude:two", "text": "Then the search", "target": target}), "first-one").unwrap().unwrap();
         server.room(&mut streams, "new", true);
-        assert_eq!(streams.len(), 3, "each has something on its way");
+        assert_eq!(streams.len(), 3, "one is seen, one has something on its way, and in one a message waits");
         // another window has it open, and this one hasn't
         *server.streams.lock().unwrap() = streams;
         assert!(server.elsewhere("claude:one", "two") && !server.elsewhere("claude:one", "one") && !server.elsewhere("claude:c1", "two") && server.elsewhere("claude:one", "gone"));

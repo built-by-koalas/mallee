@@ -208,14 +208,15 @@ export type FromServer =
   | { event: "still" }
   /** the last line: why this stream ends. The page connects again by itself, also where a new mallee takes the old one's
    *  place (the key stays good). `windows`: too many are open, so only when pressed. `stopped`: mallee in the browser was
-   *  stopped, here or elsewhere, or updated; it has to be opened from mallee again, with a new address. `elsewhere`: let go
+   *  stopped, here or elsewhere, or updated; it has to be opened from mallee again, with a new address. `let_go`: let go
    *  for another window, or this tab was copied and goes on in the copy: not again by itself, but where the person presses
    *  "Use this window", with `x-mallee-opens: 1` */
-  | { event: "over"; error: string; code?: "windows" | "stopped" | "elsewhere" };
+  | { event: "over"; error: string; code?: "windows" | "stopped" | "let_go" };
 
 /** `GET /api/stream` has these headers beside the key: `x-mallee-tab`, a name of its own that a tab keeps in sessionStorage,
  *  so that after a reload its past gives way; and `x-mallee-opens: 1` where a person opened this window or pressed "Use this
- *  window", not where it connects again by itself: then the one nobody looked at for longest makes room. */
+ *  window", not where it connects again by itself: then the one that was hidden for longest makes room, but none with something on its way or a message that waits. If none can, the
+ *  new one is told `windows`. */
 
 /** The address `/#c=<code>` has a code that is good once and for a few minutes: `POST /api/enter` with it, as JSON and
  *  without a key, gives the key. The page takes the code from the address first, keeps the key, and goes to `thread`. */
@@ -302,8 +303,8 @@ export interface Calls {
   folders: { params: { folder?: FolderId }; result: { path: string; up?: FolderId; folders: Folder[] } };
   /** 5. Makes a project of it: it comes in `places` from then on */
   add: { params: { folder: FolderId }; result: { project: string } };
-  /** Whether someone looks at this window: said as that changes. One is looked at from its start */
-  looked: { params: { away: boolean }; result: true };
+  /** After each hello, and as it changes. A window that hasn't said it counts as visible */
+  visible: { params: { visible: boolean }; result: true };
   /** 5. Ends mallee in the browser, in every window. The agents go on */
   stop: { params: Record<string, never>; result: true };
   /** 6. The changes of the open thread's checkout */

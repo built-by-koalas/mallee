@@ -114,6 +114,9 @@ impl Words {
         })
     }
 
+    /// Whether a message waits there.
+    pub fn waits(&self, thread: &str) -> bool { !drafts::kept::<Kept>(&self.file(thread)).queue.is_empty() }
+
     /// Words that were sent are no draft any more.
     pub fn sent(&self, thread: &str, text: &str) -> Result<(), String> {
         self.change(thread, |k| { if k.draft.trim() == text.trim() { k.draft.clear(); } Ok(()) })
