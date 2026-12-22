@@ -9,10 +9,10 @@ def tab_rows():
     s.wait("Empty search")
     s.shot("tab-rows-one")
     s.keys("C-q", "C")
-    s.wait("⏎ open")
-    s.keys("t")
-    s.wait("Terminal", gone="Both tests pass")
-    s.keys("C-q", "p")
-    s.wait("Both tests pass")
+    # a shell in the thread's own row of tabs; a narrow screen shows it whole at first
+    s.wait("‹ Back  F12" if COLS >= 96 else "Back to Mallee")
+    if COLS < 96: s.keys("F12"); s.wait("shell · ")
+    s.keys("F12" if COLS >= 96 else "Escape")
+    s.wait("Both tests pass"); s.wait("$ shell")
     s.shot("tab-rows-multi")
     return s
