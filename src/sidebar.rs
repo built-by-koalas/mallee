@@ -1639,6 +1639,28 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_leaves_out_ended_and_archived_agents() {
+        let mut app = crate::sizes::app("sidebar");
+        app.sidebar.nested(&["%1", "%2", "%3", "%4", "%5"]);
+        // %1's conversation goes on in %5; %3 is archived, and %4 started by it
+        for (i, conv) in [(0, "peas"), (2, "corn"), (4, "peas")] { app.sidebar.panes[i].conv = conv.into(); }
+        for i in [2, 4] { app.sidebar.panes[i].parent.clear(); }
+        app.sidebar.panes[0].alive = Some(false);
+        app.archived = vec!["corn".into()];
+        fn names(threads: &[Thread], deep: usize, out: &mut Vec<String>) {
+            // what a thread started, before it
+            for t in threads { names(&t.children, deep + 1, out); out.push(format!("{deep} {:?}", t.row.item)); }
+        }
+        let shown = |app: &App| {
+            let mut out = vec![];
+            for p in app.left_tree().1 { names(&p.threads, 0, &mut out); }
+            out.retain(|l| l.contains("Agent"));
+            out
+        };
+        assert_eq!(shown(&app), [r#"1 Agent("%2")"#, r#"0 Agent("%5")"#]);
+    }
+
+    #[test]
     fn nesting_uses_pane_identity_and_short_names_at_every_depth() {
         let pane = mux::Pane {
             id: "%2".into(), parent: "%1".into(), name: "relay-tests".into(), agent: "codex".into(),
