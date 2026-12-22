@@ -29,8 +29,8 @@ impl Panel {
         match self.section {
             Section::Review if self.stops > 0 => {
                 let at = match &self.walk {
-                    Some((step, _)) => format!("{} of {}", step + 1, self.stops),
-                    None => format!("{} stops", self.stops),
+                    Some((step, _)) if *step < self.stops => format!("{} of {}", step + 1, self.stops),
+                    _ => format!("{} stops", self.stops),
                 };
                 Some(row.child(format!("Reading path · {at} · {} open", self.open)))
             }
@@ -46,7 +46,9 @@ impl Panel {
         let t = cx.global::<Theme>();
         let entry = &self.entries[self.visible[i]];
         let mono = self.mono;
-        let active = self.selected.as_ref() == Some(entry);
+        // The Review tab's steps are the stops, then the findings as listed here.
+        let finding = |step: usize| self.entries.iter().filter(|e| matches!(e, Entry::Finding { .. })).nth(step.checked_sub(self.stops)?);
+        let active = self.selected.as_ref() == Some(entry) || self.walk.as_ref().is_some_and(|w| finding(w.0) == Some(entry));
         let (hover, focus) = (t.hov, t.tint_s);
         let mut row = div().id(("panel-row", i)).debug_selector(move || format!("panel-row-{i}"))
             .flex().items_center().w_full().h(px(26.)).px(px(12.)).gap(px(7.)).whitespace_nowrap().overflow_hidden()
@@ -96,7 +98,7 @@ impl Panel {
                 .when(change.added > 0, |r| r.child(div().text_color(t.addt).text_size(px(12.)).child(format!("+{}", change.added))))
                 .when(change.deleted > 0, |r| r.child(div().text_color(t.delt).text_size(px(12.)).child(format!("−{}", change.deleted))))
                 .child(mark(change.kind, mono, t)),
-            Entry::Finding { title, file, line, state, severity } => {
+            Entry::Finding { title, file, line, state, severity, .. } => {
                 let (glyph, color) = match state.as_str() {
                     "open" => ("!", t.wait),
                     "detached" => ("?", t.wait),

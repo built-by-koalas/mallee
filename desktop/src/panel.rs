@@ -3,7 +3,7 @@ mod model;
 mod rows;
 
 use crate::compose::input::{Field, Input};
-use crate::{Shell, Theme, tabs::Tab};
+use crate::{Shell, Theme, review::Step, tabs::Tab};
 use gpui::{
     Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Role, Task,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
@@ -43,8 +43,7 @@ pub(super) struct Panel {
 
 impl EventEmitter<Tab> for Panel {}
 
-/// A stop on the reading path was clicked: the Review tab goes to it.
-pub(crate) struct Step(pub usize);
+/// A stop on the reading path or a finding was clicked: the Review tab goes to it.
 impl EventEmitter<Step> for Panel {}
 
 impl Panel {
@@ -132,8 +131,10 @@ impl Panel {
         if let Entry::Folder(path, _) = entry {
             return self.toggle(path, cx);
         }
-        if let Entry::Stop { n, .. } = entry {
-            return cx.emit(Step(n));
+        match entry {
+            Entry::Stop { n, .. } => return cx.emit(Step::Stop(n)),
+            Entry::Finding { id, .. } => return cx.emit(Step::Finding(id)),
+            _ => {}
         }
         let Some(tab) = self.tree.as_ref().and_then(|t| entry.tab(Path::new(&t.path))) else { return };
         self.selected = Some(entry);
@@ -382,7 +383,7 @@ impl Shell {
         if self.panel.take().is_none() {
             let panel = cx.new(|cx| Panel::new(cx));
             cx.subscribe(&panel, |shell, _, tab: &Tab, cx| shell.open_tab(tab.clone(), cx)).detach();
-            cx.subscribe(&panel, |shell, _, step: &Step, cx| shell.open_review(Some(step.0), cx)).detach();
+            cx.subscribe(&panel, |shell, _, step: &Step, cx| shell.open_review(Some(step.clone()), cx)).detach();
             self.panel = Some(panel);
             self.sync_panel(cx);
         }

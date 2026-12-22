@@ -35,6 +35,18 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee stack forget <branch>` | Take a layer out; its branch stays |
 | `mallee stack pr` | Print the `gh pr create` lines, base first |
 
+## Factory
+
+| Command | Does |
+| --- | --- |
+| `mallee factory list [--json]` | This project's workflows, and what is wrong in `.mallee/factory.toml` |
+| `mallee factory preview <workflow> --goal <words> [--branch <name>] [--agent <agent>] [--json]` | What a run would do, its commands and what is missing. Changes nothing, and prints a stamp |
+| `mallee factory start <workflow> … --confirm <stamp>` | Start what the preview showed. Refused when anything changed since |
+| `mallee factory show [<run>] [--json]` | The runs here, or one with its steps, evidence and question |
+| `mallee factory open <run>` | Show it, and carry it on if its process died |
+| `mallee factory answer <key> <option> [--reason <words>]` | Answer the question it asks, by the key `show` prints. Refused when what it is about changed |
+| `mallee factory stop <run>` | Stop it. Its worktree and commits stay |
+
 ## Conversations
 
 | Command | Does |

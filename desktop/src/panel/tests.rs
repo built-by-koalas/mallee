@@ -87,12 +87,13 @@ fn open_filter_browse_and_switch_checkout() {
     click(cx, "panel-Changes");
     panel.read_with(cx, |p, _| assert_eq!(model::summary(&p.entries, Group::Branch), Some(("1 file ·".into(), Some("+2".into()), Some("−1".into())))));
     click(cx, "panel-row-1");
-    assert_eq!(opened.try_recv().unwrap(), Tab::Diff(file.clone()));
+    assert_eq!(opened.try_recv().unwrap(), Tab::Committed(file.clone()));
     click(cx, "panel-Review");
     panel.read_with(cx, |p, _| assert_eq!(p.open, 1));
     click(cx, "panel-row-0");
-    assert_eq!(opened.try_recv().unwrap(), Tab::Diff(file.clone()));
-    assert_eq!(active(cx), Some(Tab::Diff(file)));
+    // With no reading path, the page opens on the finding itself: its words, Resolve and a reply.
+    assert!(opened.try_recv().is_err());
+    assert_eq!(active(cx), Some(Tab::Review));
     assert_eq!(reviews.on(&state.slug).state().unwrap(), before);
     click(cx, "panel-Notes");
     click(cx, "panel-row-0");
@@ -219,19 +220,19 @@ fn changes_lists_uncommitted_edits_above_the_branch_and_the_status_bar_sums_both
         bar
     };
     assert_eq!(agree(cx), (7, 2));
-    // An uncommitted row opens the file's edits against HEAD; a branch row its diff with the base.
+    // An uncommitted row opens the file's edits against HEAD; a branch row what the branch committed of it.
     let file = checkout.canonicalize().unwrap().join("src/notes.rs");
     click(cx, "panel-row-1");
     assert_eq!(opened.try_recv().unwrap(), Tab::Uncommitted(file));
     click(cx, "panel-row-4");
-    assert_eq!(opened.try_recv().unwrap(), Tab::Diff(checkout.canonicalize().unwrap().join("src/store.rs")));
+    assert_eq!(opened.try_recv().unwrap(), Tab::Committed(checkout.canonicalize().unwrap().join("src/store.rs")));
     // Enter opens the first file, not the count line above it, filtered or not.
     click(cx, "panel-filter");
     cx.simulate_keystrokes("enter");
     assert_eq!(opened.try_recv().unwrap(), Tab::Uncommitted(checkout.canonicalize().unwrap().join("src/notes.rs")));
     cx.simulate_input("store");
     cx.simulate_keystrokes("enter");
-    assert_eq!(opened.try_recv().unwrap(), Tab::Diff(checkout.canonicalize().unwrap().join("src/store.rs")));
+    assert_eq!(opened.try_recv().unwrap(), Tab::Committed(checkout.canonicalize().unwrap().join("src/store.rs")));
     cx.simulate_keystrokes("escape");
     // A rename the checkout's totals do not show is still read on the next poll.
     let same = shell.read_with(cx, |s, _| s.tree.clone());
