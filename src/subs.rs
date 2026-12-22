@@ -292,7 +292,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
             use ratatui::crossterm::event::KeyCode;
             let how = if app.session.state.asks.is_some() { "Click to answer".to_string() }
                 else if app.sub_card.as_ref().is_some_and(|(pane, _)| *pane == p.id) {
-                    format!("{}{} or number · {} · {}", keys(KeyCode::Up, ""), keys(KeyCode::Down, ""), keys(KeyCode::Enter, if sends { "sends" } else { "opens its thread" }), keys(KeyCode::Esc, "back"))
+                    format!("{}{} or number · {} · {}", keys(KeyCode::Up, ""), keys(KeyCode::Down, ""), keys(KeyCode::Enter, if sends || stale { "sends" } else { "opens its thread" }), keys(KeyCode::Esc, "back"))
                 } else { app.keys.hint("tab", if sends || stale || fits { "or click to answer" } else { "or click to answer · a yes needs all of it shown" }) };
             rows.push((view::one_row(vec![Span::styled(refused.map_or(how, String::from), if refused.is_some() { Style::new().fg(Color::Yellow) } else { view::grey() })], inner), None));
         }
@@ -633,7 +633,8 @@ mod tests {
             app.session.state.asks = None;
             app.key(KeyCode::Tab.into());
             // another question in its place: a number and enter pressed for the one before choose nothing in it and send nothing
-            assert!(draw(&mut app, "two").contains(CHANGED));
+            let seen = draw(&mut app, "two");
+            assert!(seen.contains(CHANGED) && seen.contains("Enter sends"), "{seen}");
             app.key(KeyCode::Char('1').into());
             app.key(KeyCode::Enter.into());
             assert!(app.sending_choice.is_empty() && app.sub_answer.get("%docs").is_none_or(|(of, _)| *of != question("two").key()));
@@ -645,7 +646,6 @@ mod tests {
             assert!(app.sending_choice.contains("%docs"), "{}", app.session.note);
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "half written" && app.session.pending.is_none());
-            app.input.clear();
             // the question gone: a number and enter meant for it are no message to the agent
             app.input.clear();
             let tabs = std::mem::take(&mut app.session.tabs);
