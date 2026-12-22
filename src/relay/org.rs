@@ -416,7 +416,14 @@ fn change(
         }
         return db.execute("INSERT INTO account_grants VALUES (?1,?2,?3)", [org, thread, actor]);
     }
-    if role == Role::Member {
+    // Anyone may give up their own grant. Everything else here is an administrator's.
+    let leaving = match command {
+        Action::ThreadUnshare { kind: Target::Account, target, .. } => {
+            db.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND name=?2)", [actor, target], |r| r.get(0))?
+        }
+        _ => false,
+    };
+    if role == Role::Member && !leaving {
         return Ok(0);
     }
     match command {

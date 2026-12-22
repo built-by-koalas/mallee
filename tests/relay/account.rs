@@ -154,6 +154,34 @@ fn a_shared_thread_waits_until_the_device_is_let_in() {
 }
 
 #[test]
+fn a_member_can_leave_a_thread_but_not_take_anyone_else_out() {
+    let s = Server::new();
+    let bo = s.register("bo");
+    let cam = s.register("cam");
+    let unshare = |name: &str| OrgAction::ThreadUnshare {
+        thread: "l".into(),
+        kind: ShareWith::Account,
+        target: name.into(),
+    };
+    let access = |c: &Client| {
+        c.session.org_over(c.root(), "lab", &route(&s)).unwrap().threads.iter().any(|t| t.name == "l" && t.access)
+    };
+    assert!(change(&bo, &s, unshare("cam")).is_err());
+    assert!(change(&bo, &s, OrgAction::Remove { account: "bo".into() }).is_err());
+    assert!(access(&cam) && access(&bo));
+    bo.session.leave_thread_over(bo.root(), "lab/l", &route(&s)).unwrap();
+    assert!(access(&cam) && !access(&bo));
+    // A group's grant is not Cam's to give up, and leaving says so instead of claiming it worked.
+    change(&s.ada, &s, OrgAction::GroupCreate { group: "core".into() }).unwrap();
+    change(&s.ada, &s, OrgAction::GroupAdd { group: "core".into(), account: "cam".into() }).unwrap();
+    let group = OrgAction::ThreadShare { thread: "l".into(), kind: ShareWith::Group, target: "core".into() };
+    change(&s.ada, &s, group).unwrap();
+    let error = cam.session.leave_thread_over(cam.root(), "lab/l", &route(&s)).unwrap_err();
+    assert!(error.contains("through a group"), "{error}");
+    assert!(access(&cam));
+}
+
+#[test]
 #[ignore = "requires an unlocked native keychain, uses a disposable temporary data root"]
 fn signing_in_keeps_one_session_with_its_keys_and_signing_out_forgets_it() {
     use std::os::unix::fs::PermissionsExt;
