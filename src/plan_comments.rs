@@ -69,7 +69,7 @@ fn closes(app: &mut App, tx: &mpsc::Sender<Msg>) {
     assert!(app.session.state.asks.is_none());
 }
 
-fn click(app: &mut App, hit: Hit) {
+pub(super) fn click(app: &mut App, hit: Hit) {
     *app.hits.borrow_mut() = vec![(Rect::new(5, 5, 1, 1), hit)];
     app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 5, row: 5, modifiers: KeyModifiers::NONE });
 }
@@ -464,6 +464,12 @@ fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
         app.session.state.asks.as_mut().unwrap().text.push_str("\n\nNow?");
         screen(&mut app);
         assert!(!app.question.whole.get());
+        // its agent's window wider, the same command in fewer rows: read anew, though more rows than it has were read
+        let short: String = app.session.state.asks.as_ref().unwrap().text.lines().take(18).collect::<Vec<_>>().join("\n");
+        app.question.read.set((app.question.read.get().0, 30));
+        app.session.state.asks.as_mut().unwrap().text = short;
+        screen(&mut app);
+        assert!(!app.question.whole.get() && app.question.read.get().1 < 18);
         types(&mut app, "3\n");
         assert!(app.question.sending);
     });

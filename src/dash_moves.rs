@@ -325,23 +325,48 @@ fn two_commands_are_two_in_the_inbox_and_its_summary_takes_no_answer() {
     });
 }
 
+/// `near` here or `far` on another machine asks to run this, by this prompt.
+fn asks_to_run(app: &mut App, tx: &mpsc::Sender<Msg>, there: bool, prompt: &str, command: &str) {
+    let asks = Asks { prompt: Some(prompt.into()), ..super::plan_comments::runs(command) };
+    if there {
+        let inbox = json!({"said": "", "doing": "", "sign_in": false, "question": asks.text, "prompt": prompt, "options": asks.options, "notes": [], "own": ""});
+        far(app, tx, json!([{"kind": "agent", "name": "claude", "agent": "claude", "pane": "%3", "inbox": inbox}]));
+    } else {
+        hear(app, tx, Msg::Details([(inbox_key("local", "/w/near", "%2"), Detail { pane: "%2".into(), asks: Some(asks), ..Default::default() })].into()));
+    }
+}
+
 #[test]
-fn a_number_typed_as_the_question_changes_answers_neither() {
-    alone("a_number_typed_as_the_question_changes_answers_neither", || {
-        let (mut app, tx) = dashboard();
-        // another command, or the same one asked again
-        for (prompt, command) in [("p1", "rm -rf ~"), ("p2", "ls")] {
-            let ask = |prompt: &str, command: &str| {
-                let asks = Asks { prompt: Some(prompt.into()), ..super::plan_comments::runs(command) };
-                Msg::Details([(inbox_key("local", "/w/near", "%2"), Detail { pane: "%2".into(), asks: Some(asks), ..Default::default() })].into())
-            };
-            hear(&mut app, &tx, ask("p1", "ls"));
-            draw(&mut app);
-            hear(&mut app, &tx, ask(prompt, command));
-            app.dash_key(KeyCode::Char('1').into());
-            assert!(sent(&app).is_empty() && app.session.note.contains("changed"), "{prompt} {command}: {}", app.session.note);
+fn an_answer_given_as_the_question_changes_goes_to_neither() {
+    alone("an_answer_given_as_the_question_changes_goes_to_neither", || {
+        let digit = |app: &mut App| app.dash_key(KeyCode::Char('1').into());
+        let click = |app: &mut App| super::plan_comments::click(app, Hit::InboxAnswer(1));
+        let enter = |app: &mut App| app.dash_key(KeyCode::Enter.into());
+        let confirm = |app: &mut App| super::plan_comments::click(app, Hit::InboxConfirm);
+        // its choice marked first, where choices are confirmed
+        let ways: [(&str, bool, &dyn Fn(&mut App)); 4] = [("digit", false, &digit), ("click", false, &click), ("enter", true, &enter), ("confirm", true, &confirm)];
+        for there in [false, true] {
+            // another command, or the same one asked again
+            for (prompt, command) in [("p1", "rm -rf ~"), ("p2", "ls")] {
+                for (name, marked, way) in ways {
+                    let (mut app, tx) = dashboard();
+                    app.layout.questions.confirm = marked;
+                    asks_to_run(&mut app, &tx, there, "p1", "ls");
+                    draw(&mut app);
+                    if marked {
+                        digit(&mut app);
+                        assert!(app.inbox_pick.is_some(), "{name}, there: {there}");
+                        draw(&mut app);
+                    }
+                    asks_to_run(&mut app, &tx, there, prompt, command);
+                    way(&mut app);
+                    assert!(app.sending_choice.is_empty() && app.inbox_pick.is_none() && app.session.note.contains("changed"), "{name}, there: {there}, {prompt} {command}: {}", app.session.note);
+                }
+            }
         }
         // drawn, it is answered
+        let (mut app, tx) = dashboard();
+        asks_to_run(&mut app, &tx, false, "p1", "ls");
         press(&mut app, '1');
         assert_eq!(sent(&app), ["near"]);
     });

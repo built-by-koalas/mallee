@@ -1250,8 +1250,9 @@ pub fn grants(a: &Asks, n: u64) -> bool {
 fn says_no(option: &str) -> bool {
     let option = option.trim().to_lowercase();
     let (word, rest) = option.split_at(option.find(|c: char| !c.is_alphanumeric()).unwrap_or(option.len()));
-    match word {
-        "no" => !rest.trim_start().starts_with(char::is_alphanumeric),
+    // the word itself, not the start of a longer one ("No-verify push")
+    rest.chars().next().is_none_or(|c| matches!(c, ' ' | ',' | '(' | '[')) && match word {
+        "no" => matches!(rest.trim_start().chars().next(), None | Some(',' | '(' | '[')),
         "reject" | "deny" | "decline" | "cancel" | "abort" => true,
         _ => false,
     }
@@ -1904,7 +1905,7 @@ mod tests {
         assert_eq!(grants("Would you like to run it?\n\n$ ls", &["Yes, just this once", "No, continue without running it"]), [true, false]);
         assert_eq!(grants("Allow rm -rf out?", &["Allow once", "Always allow", "Reject"]), [true, true, false]);
         assert_eq!(grants("Can I proceed?", &["Trust and continue", "Back to menu"]), [true, true], "only what is plainly a no");
-        assert_eq!(grants("Allow it?", &["No sandbox", "Don't ask again", "No (esc)", "Cancel"]), [true, true, false, false]);
+        assert_eq!(grants("Allow it?", &["No sandbox", "No-verify push", "Don't ask again", "No (esc)", "Cancel"]), [true, true, true, false, false]);
         assert_eq!(grants("Which suite?", &["Unit", "None"]), [true, true], "whatever it asks");
         assert!(!super::grants(&Asks::default(), 1));
     }
