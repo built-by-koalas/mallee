@@ -305,6 +305,16 @@ pub fn said(text: &str) -> Option<Said<'_>> {
     Some(Said::Comment { line: serde_json::from_str(quoted).ok()?, words })
 }
 
+/// What a person said as they are shown it: a word about a plan without what mallee told the agent with it.
+pub fn shown(text: &str) -> std::borrow::Cow<'_, str> {
+    match said(text) {
+        Some(Said::Start) => START.into(),
+        Some(Said::Comment { line, words }) => format!("On the plan, “{line}”:\n{words}").into(),
+        Some(Said::Asked(words)) => words.into(),
+        None => text.into(),
+    }
+}
+
 /// The line of the plan's markdown a row of it as drawn is part of (a long line is drawn on several),
 /// its marks before it dropped, as claude's box quotes it; empty for a blank row.
 pub fn quote(plan: &str, row: &str) -> String {

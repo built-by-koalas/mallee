@@ -110,14 +110,17 @@ fn shown(agent: &str, screen: &str, turns: &[readers::Turn]) -> Option<Shown> {
     // (none where only the end of a long turn was read)
     let question = asked.map_or("", |n| first(&turns[n].text));
     if asked.is_some() && question.is_empty() { return None; }
-    let reply = answer.map(|t| first(&t.text));
     let whole = |text: &str| text.split_whitespace().collect::<String>();
-    let (question, reply) = (whole(question), reply.map(whole));
+    // its first line in letters and digits, for markdown is drawn otherwise; one with none (an emoji) as it is
+    let reply = answer.map(|t| t.text.lines().filter(|l| !l.trim_start().starts_with("```")).map(letters).find(|l| !l.is_empty()));
+    let bare = !matches!(reply, Some(None));
+    let reply = reply.map(|l| l.unwrap_or_else(|| whole(first(&answer.expect("said").text))));
+    let question = whole(question);
     // How many of these rows draw the line, a long one being wrapped.
-    fn drawn(rows: &[&str], line: &str, bullets: &[char]) -> Option<usize> {
+    fn drawn(rows: &[&str], line: &str, key: impl Fn(&str) -> String) -> Option<usize> {
         let mut so_far = String::new();
         for (i, row) in rows.iter().enumerate() {
-            so_far.extend(if i == 0 { row.trim_start_matches(bullets) } else { row }.split_whitespace());
+            so_far += &key(row);
             if !line.is_empty() && so_far == line { return Some(i + 1); }
             if !line.starts_with(&so_far) { return None; }
         }
@@ -141,14 +144,14 @@ fn shown(agent: &str, screen: &str, turns: &[readers::Turn]) -> Option<Shown> {
             (seen, matched) = (false, false);
             i += if boxed { len } else { 1 };
         } else if marked {
-            let asked = drawn(&rows, &question, &[]);
+            let asked = drawn(&rows, &question, whole);
             // opencode's screen holds one conversation alone, and what a tool printed stands in a box as well
             if asked.is_some() || !opencode { (seen, matched) = (asked.is_some(), asked.is_some() && reply.is_none()); }
             i += if boxed { len } else { asked.unwrap_or(1) };
-        } else if seen && let Some(n) = reply.as_ref().and_then(|r| drawn(&rows, r, &['⏺', '•', '●'])) {
+        } else if seen && let Some(n) = reply.as_ref().and_then(|r| drawn(&rows, r, |row| if bare { letters(row) } else { whole(row.trim_start_matches(['⏺', '•', '●'])) })) {
             matched = true;
             i += n;
-        } else if let Some(n) = drawn(&rows, &question, &[]) {
+        } else if let Some(n) = drawn(&rows, &question, whole) {
             seen = true;
             i += n;
         } else { i += 1; }
@@ -201,6 +204,16 @@ fn a_long_message_and_opencodes_box_identify_their_conversation() {
     assert!(visible(&format!("> {wrapped}\nREADY")) && visible(&format!(" {wrapped}\n\n READY")));
     assert!(!visible(&format!("> {wrapped}")) && !visible(&format!("> {wrapped}\nREADY\n> /new")) && !visible(&format!("> {wrapped}\nREADY\n> Next")));
     assert!(!visible("> This is a check of a phone app. Never edit files and\nREADY"), "a part of it");
+}
+
+#[test]
+fn a_reply_that_opens_with_markdown_is_known_as_it_is_drawn() {
+    let turn = |kind: &str, text: &str| readers::Turn { kind: kind.into(), text: text.into(), ..Default::default() };
+    let seen = |reply: &str, drawn: &str| visible_exchange("pi", &format!("> Fix it\n\n{drawn}\n────────\n \n────────"), &[turn("asked", "Fix it"), turn("said", reply)]);
+    assert!(seen("## What **changed**\n\nOne file.", "What changed\n\nOne file."));
+    assert!(seen("**Done.** See `a.rs`", "• Done. See a.rs") && seen("```\ncargo test\n```", "cargo test") && seen("👍", "• 👍"));
+    assert!(!seen("## What **changed**", "What else changed") && !seen("**Done.**", "Not done.") && !seen("👍", "👎"));
+    assert!(!visible_exchange("pi", "Done.\n────────\n \n────────", &[turn("asked", "Fix it"), turn("said", "**Done.**")]), "a short one alone");
 }
 
 #[test]

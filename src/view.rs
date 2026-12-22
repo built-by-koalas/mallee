@@ -1797,12 +1797,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             "asked" => {
                 out.push(Line::default());
                 // a word about a plan is shown without what mallee told the agent with it
-                let text = match mallee::plan::said(&t.text) {
-                    Some(mallee::plan::Said::Start) => "Start the plan".into(),
-                    Some(mallee::plan::Said::Comment { line, words }) => format!("On the plan, “{line}”:\n{words}"),
-                    Some(mallee::plan::Said::Asked(words)) => words.to_string(),
-                    None => t.text.clone(),
-                };
+                let text = mallee::plan::shown(&t.text);
                 laid("asked", &text, width, &mut out, |o| yours(style, &text, width, o));
                 sent_images = t.text.lines().filter_map(crate::dropped_image).filter_map(|p| p.rsplit('/').next().map(String::from)).collect();
             }

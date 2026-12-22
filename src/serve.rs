@@ -75,6 +75,14 @@ struct TurnEvent<'a> {
     before: Option<bool>,
 }
 
+/// A turn as a phone shows it: of a word about a plan, what the person said.
+fn told<'a>(s: &Session, t: &'a Turn) -> std::borrow::Cow<'a, Turn> {
+    use std::borrow::Cow;
+    let text = crate::plan::shown(&t.text);
+    if !s.phone() || t.kind != "asked" || text == t.text { return Cow::Borrowed(t); }
+    Cow::Owned(Turn { text: text.into_owned(), ..t.clone() })
+}
+
 // The writer owns a separate fd, never the global stdout lock (which Rust flushes on exit).
 // The session can prepare one line while the last is writing. Waiting for space or the final
 // flush must never extend the heartbeat deadline, even if SSH leaves the pipe open forever.
@@ -546,7 +554,7 @@ pub(crate) fn state(s: &Session) -> Value {
         "conv": s.conv.as_ref().map_or(String::new(), |c| c.id.clone()),
         "busy": s.busy, "stopping": s.stopping.is_some(), "interrupted": s.stopped.is_some(), "background": s.state.background,
         "starting": s.starting.is_some(), "recapping": s.recapping, "asks": asks, "sign_in": s.state.sign_in,
-        "writing": s.state.live.writing, "doing": s.state.live.doing, "pending": s.pending,
+        "writing": s.state.live.writing, "doing": s.state.live.doing, "pending": s.pending.as_ref().map(|words| if s.phone() { crate::plan::shown(words) } else { words.into() }),
         "unconfirmed": !s.busy && s.unconfirmed(),
     });
     if s.sessions {
@@ -592,15 +600,15 @@ impl Said {
             self.conv = conv;
             self.before = before;
             for t in &s.before {
-                say(out, &TurnEvent { turn: t, before: Some(true) })?;
+                say(out, &TurnEvent { turn: &told(s, t), before: Some(true) })?;
             }
-            for t in s.live.values().map(|t| &**t) {
-                say(out, &TurnEvent { turn: t, before: None })?;
+            for t in s.live.values() {
+                say(out, &TurnEvent { turn: &told(s, t), before: None })?;
             }
         } else {
             for (n, old) in &self.previous {
                 if let Some(t) = s.live.get(n) && old.as_deref() != Some(t) {
-                    say(out, &TurnEvent { turn: t, before: None })?;
+                    say(out, &TurnEvent { turn: &told(s, t), before: None })?;
                 }
             }
         }
@@ -734,6 +742,11 @@ mod tests {
         Said { sent: true, ..Default::default() }.tell(&s, &mut out).unwrap();
         say(&mut out, &Answer { id: json!(13), result: crate::open::plan(&s).unwrap() }).unwrap();
         say(&mut out, &Refusal::PlanChanged.reply(json!(14))).unwrap();
+        // a comment and Start as the agent has them, told as the person said them
+        for (n, text) in [(4, crate::plan::comment_words("", "2. Read them back", "Newest first?")), (5, crate::plan::start_words(""))] {
+            let t = Turn { n, kind: "asked".into(), text, at: "2026-11-30T10:31:00Z".into(), ..Default::default() };
+            say(&mut out, &TurnEvent { turn: &told(&s, &t), before: None }).unwrap();
+        }
         let fixture = "ios/MalleeTests/home.jsonl";
         if std::env::var("UPDATE_PHONE_FIXTURE").as_deref() == Ok("1") {
             std::fs::write(fixture, &out).unwrap();

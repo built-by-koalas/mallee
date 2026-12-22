@@ -710,6 +710,7 @@ def plan_part(home, repo, phone):
     for text in ("Which tap?", "And when?"): assert comment(now["version"], text=text).get("result") is True, phone.events[-1]
     wait_for(lambda: len(told()) == 2, "the comments did not arrive")
     assert [t.split("\n")[0] for t in told()] == ["On the plan: Which tap?", "On the plan: And when?"] and all('data: "2. Open the tap"' in t for t in told()), told()
+    phone.turn("On the plan, “2. Open the tap”:\nWhich tap?")
     # at rest: its agent is started on that conversation and told once
     mux(home, "kill-pane", "-t", pane)
     phone.state(lambda r: r.get("thread") == thread and r["target"] is None)

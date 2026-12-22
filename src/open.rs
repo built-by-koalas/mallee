@@ -51,7 +51,7 @@ impl Opened {
         (state["plan"], state["review"]) = (json!(s.plan().is_some()), json!(false));
         if !state["target"].is_null() { state["target"]["machine"] = json!(row.machine); }
         if state["asks"].is_object() { self.tell_leave(s, &mut state["asks"], folder); }
-        if let Some(words) = &self.starting { (state["starting"], state["pending"]) = (json!(true), json!(words)); }
+        if let Some(words) = &self.starting { (state["starting"], state["pending"]) = (json!(true), json!(crate::plan::shown(words))); }
     }
 }
 
