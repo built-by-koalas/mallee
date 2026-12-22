@@ -6069,7 +6069,9 @@ impl App {
         }
         // beside a review, the agent's card has the keys until ⌃R, or esc on it empty, gives them back
         if self.review.is_some() && self.on_agent {
-            let back = (ctrl && key.code == KeyCode::Char('r')) || (key.code == KeyCode::Esc && self.input.text.is_empty() && !self.session.working());
+            // a question's own Esc first: out of its note, or closing it
+            let asks = self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty());
+            let back = (ctrl && key.code == KeyCode::Char('r')) || (key.code == KeyCode::Esc && self.input.text.is_empty() && !self.session.working() && !asks);
             if back {
                 self.on_agent = false;
                 return;

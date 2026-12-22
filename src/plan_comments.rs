@@ -490,6 +490,23 @@ fn a_question_that_came_under_something_else_takes_no_answer_before_it_is_drawn(
 }
 
 #[test]
+fn esc_beside_a_review_is_the_questions_while_one_is_up() {
+    alone("esc_beside_a_review_is_the_questions_while_one_is_up", || {
+        let (mut app, _tx) = app();
+        app.review = Some(super::review::Review::kept(std::env::current_dir().unwrap(), "worktree"));
+        app.on_agent = true;
+        app.session.state.asks = Some(runs("ls"));
+        app.question.given = true;
+        screen(&mut app);
+        app.question.type_words("half a no");
+        app.key(KeyCode::Esc.into());
+        assert!(app.on_agent && app.question.words.is_none());
+        app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(!app.on_agent);
+    });
+}
+
+#[test]
 fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
     alone("a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew", || {
         let (mut app, _tx) = app();
