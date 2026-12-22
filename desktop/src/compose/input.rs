@@ -20,7 +20,19 @@ pub(crate) struct Input {
     layout: Rc<RefCell<Option<TextLayout>>>,
     /// Scroll the caret into view once its new position is laid out.
     pub reveal: Rc<Cell<bool>>,
+    /// A password: drawn as dots, never copied, and hidden from the system's text services.
+    masked: bool,
 }
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        if self.masked {
+            drop(mallee::relay::ui::Zeroizing::new(std::mem::take(&mut self.buf.text)));
+        }
+    }
+}
+
+const DOT: &str = "•";
 
 fn chars(text: &str, units: usize) -> usize {
     let mut used = 0;
@@ -33,6 +45,29 @@ fn chars(text: &str, units: usize) -> usize {
 }
 
 impl Input {
+    pub(crate) fn masked() -> Self {
+        // Room for the longest password, so typing one does not leave pieces behind in freed memory.
+        let buf = Composer { text: String::with_capacity(2048), ..Default::default() };
+        let mut input = Self::default();
+        (input.masked, input.buf) = (true, buf);
+        input
+    }
+
+    /// Everything typed, leaving the field empty.
+    pub(crate) fn take(&mut self) -> String {
+        let empty = if self.masked { Self::masked() } else { Self::default() };
+        std::mem::take(&mut std::mem::replace(self, empty).buf.text)
+    }
+
+    /// The text as drawn, and a character's place in it.
+    fn drawn(&self) -> String {
+        if self.masked { DOT.repeat(self.buf.text.chars().count()) } else { self.buf.text.clone() }
+    }
+
+    fn drawn_byte(&self, at: usize) -> usize {
+        if self.masked { at * DOT.len() } else { self.byte(at) }
+    }
+
     fn selection(&self) -> Range<usize> {
         self.anchor.min(self.buf.at)..self.anchor.max(self.buf.at)
     }
@@ -80,6 +115,9 @@ impl Input {
 
     fn at_point(&self, pos: Point<Pixels>) -> Option<usize> {
         let byte = self.layout.borrow().as_ref()?.index_for_position(pos).unwrap_or_else(|i| i);
+        if self.masked {
+            return Some((byte / DOT.len()).min(self.buf.text.chars().count()));
+        }
         Some(self.buf.text[..self.buf.text.floor_char_boundary(byte)].chars().count())
     }
 
@@ -95,6 +133,7 @@ impl Input {
                     self.anchor = 0;
                     self.buf.at = self.buf.text.chars().count();
                 }
+                "c" | "x" if self.masked => {}
                 "c" | "x" if !sel.is_empty() => {
                     cx.write_to_clipboard(ClipboardItem::new_string(self.buf.text[self.bytes(sel)].to_owned()));
                     if key == "x" {
@@ -134,7 +173,7 @@ impl Input {
                 "home" => self.buf.home(),
                 "end" => self.buf.end(),
                 "up" | "down" => {
-                    let pos = self.layout.borrow().as_ref().and_then(|l| l.position_for_index(self.byte(self.buf.at)));
+                    let pos = self.layout.borrow().as_ref().and_then(|l| l.position_for_index(self.drawn_byte(self.buf.at)));
                     if let Some(at) =
                         pos.and_then(|p| self.at_point(p + point(px(0.), px(if key == "up" { -12. } else { 34. }))))
                     {
@@ -312,19 +351,19 @@ pub(crate) trait Field: Sized + 'static {
     fn field(&self, placeholder: String, height: f32, theme: &Theme, cx: &Context<Self>) -> Div {
         let input = self.input();
         let empty = input.buf.text.is_empty();
-        let mut text = if empty { placeholder } else { input.buf.text.clone() };
+        let mut text = if empty { placeholder } else { input.drawn() };
         if text.ends_with('\n') {
             text.push('\u{200b}');
         }
         let highlight = input.marked.clone().unwrap_or_else(|| input.selection());
         let styled = StyledText::new(text).with_highlights((!highlight.is_empty()).then(|| {
-            (input.bytes(highlight), HighlightStyle { background_color: Some(theme.tint_s), ..Default::default() })
+            (input.drawn_byte(highlight.start)..input.drawn_byte(highlight.end), HighlightStyle { background_color: Some(theme.tint_s), ..Default::default() })
         }));
         let layout = styled.layout().clone();
         let placed = input.layout.clone();
         let focus = self.field_focus().clone();
         let revision = self.revision();
-        let caret = input.byte(input.buf.at);
+        let caret = input.drawn_byte(input.buf.at);
         let color = theme.tint;
         let reveal = input.reveal.clone();
         let list = self.scroller();
@@ -426,6 +465,9 @@ impl<V: Field> InputHandler for Handler<V> {
         let d = self.view.read(cx).input();
         let range = d.char_range(range);
         *actual = Some(d.utf16(range.clone()));
+        if d.masked {
+            return Some(DOT.repeat(d.utf16(range).len()));
+        }
         Some(d.buf.text[d.bytes(range)].to_owned())
     }
 
@@ -495,7 +537,7 @@ impl<V: Field> InputHandler for Handler<V> {
 
     fn bounds_for_range(&mut self, range: Range<usize>, _: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
         let d = self.view.read(cx).input();
-        let index = d.byte(chars(&d.buf.text, range.start));
+        let index = d.drawn_byte(chars(&d.buf.text, range.start));
         let pos = d.layout.borrow().as_ref()?.position_for_index(index)?;
         Some(Bounds::new(pos, size(px(2.), self.bounds.size.height.min(px(23.)))))
     }
@@ -534,4 +576,24 @@ fn ctrl_moves_and_deletes_by_word_off_mac() {
     assert_eq!(d.buf.text, "say hello ");
     key(&mut d, "ctrl-left");
     assert_eq!(d.selection(), 4..4);
+}
+
+#[cfg(test)]
+#[test]
+fn a_masked_field_draws_dots_and_is_never_copied() {
+    let mut d = Input::masked();
+    d.replace(None, "né sécret 🍃");
+    assert_eq!(d.drawn(), "•".repeat(11));
+    assert_eq!(d.drawn_byte(11), d.drawn().len());
+    let keys = if cfg!(target_os = "macos") { ["cmd-a", "cmd-c", "cmd-x"] } else { ["ctrl-a", "ctrl-c", "ctrl-x"] };
+    gpui::TestAppContext::single().update(|cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+        for k in keys {
+            let keystroke = gpui::Keystroke::parse(k).unwrap();
+            assert!(d.edit(&KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }, cx));
+        }
+        assert_eq!(cx.read_from_clipboard().and_then(|i| i.text()).as_deref(), Some("before"));
+    });
+    assert_eq!(d.take(), "né sécret 🍃");
+    assert!(d.masked && d.buf.text.is_empty() && d.buf.at == 0);
 }

@@ -1,4 +1,4 @@
-<p align="center"><img src="design/mallee-mark.svg" width="144" alt="Three eucalyptus trees sharing one root system"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="design/mallee-mark.svg"><img src="design/mallee-mark-light.svg" width="144" alt="A mallee tree: three leafy stems growing from one base"></picture></p>
 
 # Mallee
 

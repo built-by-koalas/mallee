@@ -357,7 +357,9 @@ def scene(fn):
 
 @scene
 def home():
-    s = Screen(SHOP, start="koala"); s.wait("Resume conversation"); s.shot("home"); return s
+    s = Screen(SHOP, start="koala"); s.wait("Resume conversation")
+    time.sleep(3)   # the tree has grown
+    s.shot("home"); return s
 
 @scene
 def new_conversation():

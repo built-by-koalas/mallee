@@ -1,22 +1,27 @@
-//! Claude's plan for review beside the thread: live markdown, line comments, and Start.
+//! An agent's plan for review beside the thread: live markdown, line comments, and Start.
 use crate::{
     Theme, ThreadView,
     thread::{code, rich},
 };
 use gpui::{Context, Div, FontWeight, Role, ScrollHandle, div, prelude::*, px, relative};
 use mallee::{
-    session::{PlanSaid, plan_quote, plan_said, plan_start},
+    plan::{self, Reply, Said},
     sub::State,
     transcript,
 };
 use std::path::PathBuf;
 
-/// A live plan file named by a tool turn in this thread and not started since its last change.
+/// The plan waiting in this thread, and its text as last read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
-    pub version: u64,
-    pub file: String,
+    pub of: plan::Plan,
     pub text: String,
+}
+
+impl Plan {
+    pub fn key(&self) -> (u64, String) {
+        self.of.key()
+    }
 }
 
 #[derive(Default)]
@@ -27,7 +32,8 @@ pub(crate) struct PlanState {
     /// Picked line to comment on: ((version, file), line_index, quoted_line).
     pub picked: Option<((u64, String), usize, String)>,
     pub scroll: ScrollHandle,
-    pub starting: bool,
+    /// The plan (version, file) whose Start is on its way, until the thread has it.
+    pub starting: Option<(u64, String)>,
 }
 
 impl PlanState {
@@ -38,27 +44,27 @@ impl PlanState {
     /// The plan while it is waiting to start and has not been closed at this version.
     pub fn shown(&self) -> Option<&Plan> {
         let plan = self.current.as_ref()?;
-        self.closed
-            .as_ref()
-            .is_none_or(|(v, f)| *v != plan.version || f != &plan.file)
-            .then_some(plan)
+        (self.closed != Some(plan.key())).then_some(plan)
+    }
+
+    pub fn is_starting(&self) -> bool {
+        self.starting.is_some() && self.starting == self.current.as_ref().map(Plan::key)
     }
 
     /// The picked line index and quote, only while that exact plan version and file are shown.
     pub fn picked_entry(&self) -> Option<(usize, &str)> {
-        let ((ver, file), idx, line) = self.picked.as_ref()?;
-        let plan = self.shown()?;
-        (plan.version == *ver && plan.file == *file).then_some((*idx, line.as_str()))
+        let (key, idx, line) = self.picked.as_ref()?;
+        (self.shown()?.key() == *key).then_some((*idx, line.as_str()))
     }
 
     pub fn picked_line(&self) -> Option<&str> {
         self.picked_entry().map(|(_, line)| line)
     }
 
-    pub fn comment_target(&self) -> Option<(String, String)> {
-        let plan = self.shown()?;
-        let line = self.picked_line()?;
-        Some((plan.file.clone(), line.to_owned()))
+    /// `words` as a comment on the picked line, with the plan it is on.
+    pub fn comment(&self, words: &str) -> Option<(plan::Plan, Reply)> {
+        let line = self.picked_line()?.to_owned();
+        Some((self.shown()?.of.clone(), Reply::Comment { line, words: words.to_owned() }))
     }
 
     /// Updates the live plan from the background follower. Returns true when anything changed.
@@ -66,19 +72,16 @@ impl PlanState {
         if self.current == next {
             return false;
         }
-        let file_changed = self.current.as_ref().map(|p| p.file.as_str())
-            != next.as_ref().map(|p| p.file.as_str());
-        if file_changed {
+        // A pick is of one version: kept, it is picked_entry's to drop, so a thread come back to still has it.
+        if self.current.as_ref().map(|p| p.key().1) != next.as_ref().map(|p| p.key().1) {
             self.scroll = ScrollHandle::new();
         }
-        self.picked = None;
-        self.starting = false;
         self.current = next;
         true
     }
 
     pub fn close(&mut self) {
-        self.closed = self.current.as_ref().map(|p| (p.version, p.file.clone()));
+        self.closed = self.current.as_ref().map(Plan::key);
         self.picked = None;
     }
 
@@ -101,14 +104,14 @@ impl PlanState {
         if self.picked_entry() == Some((idx, line.as_str())) {
             self.picked = None;
         } else if let Some(plan) = self.shown() {
-            self.picked = Some(((plan.version, plan.file.clone()), idx, line));
+            self.picked = Some((plan.key(), idx, line));
         }
     }
 }
 
 /// A line of the plan's markdown as a comment quotes it: that line, not an earlier one like it.
 fn quote(line: &str) -> String {
-    plan_quote(line, line.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']))
+    plan::quote(line, line.trim().trim_start_matches(['#', '-', '*', '+', '>', ' ']))
 }
 
 fn is_rule(trimmed: &str) -> bool {
@@ -132,13 +135,14 @@ impl ThreadView {
     }
 
     pub(crate) fn start_plan(&mut self, cx: &mut Context<Self>) {
-        if self.plan.starting {
+        if self.plan.is_starting() {
             return;
         }
-        let Some(file) = self.plan.shown().map(|p| p.file.clone()) else {
+        let Some(plan) = self.plan.shown().map(|p| p.of.clone()) else {
             return;
         };
-        let Some(outcome) = self.say(plan_start(&file), cx) else {
+        let starting = Some(plan.key());
+        let Some(outcome) = self.reply_plan(plan, Reply::Start, cx) else {
             let reason = if self.compose.asking() || self.compose.state == State::Waiting {
                 "Answer the pending question before starting the plan."
             } else {
@@ -147,15 +151,19 @@ impl ThreadView {
             self.notice(reason.into(), cx);
             return;
         };
-        self.plan.starting = true;
-        self.plan.picked = None;
+        self.plan.starting = starting;
+        // The line a comment being written is on: put back when the start fails.
+        let picked = self.plan.picked.take();
         self.update_tail(true, cx);
         cx.spawn(async move |this, cx| {
             let result = outcome.recv().await;
             this.update(cx, |this, cx| {
-                // Once sent, it stays starting until the thread has it (or the plan changes): claude can be busy.
+                // Once sent, it stays starting until the thread has it (or the plan changes): the agent can be busy.
                 if let Ok(Err(why)) = result {
-                    this.plan.starting = false;
+                    this.plan.starting = None;
+                    if this.plan.picked_line().is_none() {
+                        this.plan.picked = picked;
+                    }
                     this.notice(why, cx);
                 }
             })
@@ -164,11 +172,11 @@ impl ThreadView {
         .detach();
     }
 
-    /// Renders a person turn, stripping the machine instructions appended by `plan_start` / `plan_comment`.
+    /// Renders a person turn, stripping the machine instructions appended by `mallee::plan`.
     pub(crate) fn plan_person_body(&self, text: &str, images: &[(usize, PathBuf)], t: &Theme) -> Div {
-        match plan_said(text) {
-            Some(PlanSaid::Start) => div().child("Start the plan"),
-            Some(PlanSaid::Comment { line, words }) => div()
+        match plan::said(text) {
+            Some(Said::Start) => div().child("Start the plan"),
+            Some(Said::Comment { line, words }) => div()
                 .flex()
                 .flex_col()
                 .child(
@@ -185,6 +193,7 @@ impl ThreadView {
                         .child(div().min_w_0().truncate().child(format!("“{line}”"))),
                 )
                 .child(self.prose(words, images, t)),
+            Some(Said::Asked(words)) => self.prose(words, images, t),
             None => self.prose(text, images, t),
         }
     }
@@ -201,7 +210,7 @@ impl ThreadView {
                     .id("plan-reopen")
                     .debug_selector(|| "plan-reopen".into())
                     .role(Role::Button)
-                    .aria_label("Show Claude's plan")
+                    .aria_label("Show the plan")
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
@@ -268,7 +277,7 @@ impl ThreadView {
         )
     }
 
-    /// Side panel showing Claude's plan beside the thread document.
+    /// Side panel showing the agent's plan beside the thread document.
     pub(crate) fn plan_panel(&self, plan: &Plan, t: &Theme, cx: &Context<Self>) -> Div {
         let (hover, focus) = (t.hov, t.tint_s);
         let picked = self.plan.picked_entry();
@@ -281,8 +290,8 @@ impl ThreadView {
             .gap(px(7.))
             .border_b_1()
             .border_color(t.line)
-            .child(icon!("note", t.t2).size(px(14.)))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).text_color(t.t1).child("Plan"))
+            .child(crate::icons::agent_icon(&plan.of.agent, 14., t))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).text_color(t.t1).child(format!("{}’s plan", plan.of.agent)))
             .child(div().text_size(px(12.)).text_color(t.t3).child("for review"))
             .child(div().flex_1())
             .child(
@@ -305,6 +314,7 @@ impl ThreadView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         window.focus(&this.compose.focus, cx);
                         this.plan.close();
+                        this.compose.comment_on_plan(false);
                         this.update_tail(false, cx);
                     })),
             );
@@ -414,6 +424,7 @@ impl ThreadView {
                 .child(inner)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.plan.toggle_line(idx, quote.clone());
+                    this.compose.comment_on_plan(this.plan.picked_line().is_some());
                     if this.plan.picked_line().is_some() {
                         this.compose.keyboard_ready = true;
                         this.compose.notice = None;
@@ -425,8 +436,8 @@ impl ThreadView {
         }
 
         let c = &self.compose;
-        let busy = self.plan.starting || c.replaced || c.sending || c.awaiting_advance.is_some() || c.asking() || c.state == State::Waiting;
-        let start_label = if self.plan.starting { "Starting…" } else { "Start" };
+        let busy = self.plan.is_starting() || !c.takes_plan(&plan.of.agent);
+        let start_label = if self.plan.is_starting() { "Starting…" } else { "Start" };
         let hint = match self.plan.picked_line() {
             Some(line) => format!("Commenting on “{line}”"),
             None => "Click a line to comment".into(),
@@ -577,7 +588,7 @@ impl crate::Shell {
                 wait(100).await;
             }
             // Live update on disk: append a step, wait for background follower to pick it up.
-            if let Some(file) = doc.as_ref().and_then(|d| cx.update(|cx| d.read(cx).plan.shown().map(|p| p.file.clone()))) {
+            if let Some(file) = doc.as_ref().and_then(|d| cx.update(|cx| d.read(cx).plan.shown().map(|p| p.key().1))) {
                 let mut text = std::fs::read_to_string(&file).unwrap_or_default();
                 text.push_str("\n4. Fsync the parent directory after renaming so the entry survives power loss.\n");
                 let _ = std::fs::write(&file, text);

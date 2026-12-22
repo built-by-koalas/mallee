@@ -1,6 +1,6 @@
 //! Named mallee runs for the selected checkout. Tab visibility never owns a job's lifetime.
 mod forward;
-mod menu;
+pub(crate) mod menu;
 
 use crate::{Theme, terminal::Checkout};
 use gpui::{Context, EventEmitter, Hsla, Task};

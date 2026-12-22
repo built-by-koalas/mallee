@@ -1,37 +1,32 @@
-// Run node design/mark.mjs (Node 22+) after changing mallee-mark.mjs.
+// Run node design/mark.mjs (Node 22+) after changing mallee-mark.mjs or mallee-mark.svg.
 // Only the generated artwork ships with the Rust binary.
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import {gzipSync} from 'node:zlib';
-import {png} from './png.mjs';
-import {cycleMs, letters, logo, makeGrove} from './mallee-mark.mjs';
+import {drawMark, light, markSvg, png} from './png.mjs';
+import {cycleMs, growMs, logo} from './mallee-mark.mjs';
 
 const write = (file, data) => writeFileSync(new URL(file, import.meta.url), data);
 const rgb = ([r,g,b]) => (r << 16) | (g << 8) | b;
 
-// The favicon and terminal badge share a straight-on, transparent image.
-function svg(width, height, pixels) {
-  const paths = new Map();
-  pixels.forEach((color, i) => {
-    if (!color) return;
-    const point = `M${i%width} ${Math.floor(i/width)}h1v1h-1z`;
-    paths.set(color, (paths.get(color) ?? '') + point);
-  });
-  const body = [...paths].map(([color, path]) =>
-    `  <path fill="#${color.toString(16).padStart(6,'0')}" d="${path}"/>`).join('\n');
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" shape-rendering="crispEdges">\n${body}\n</svg>\n`;
+// One 64x64 RGBA PNG for the terminal's image protocol, like src/icons/*.png.
+// Every use of it is about 16px, so it is drawn from the small mark: the same treetops on thicker stems.
+const stems = ['M50 40L61 40L54 93L37 93Z', 'M13 60L27 60L46 83L46 93L34 93Z', 'M77 66L91 66L57 93L45 93L45 85Z'];
+const small = markSvg.replace(/<path fill="(#fff2dd)".*\/>/, (_,ink) => `<path fill="${ink}" d="${stems.join('"/>\n  <path fill="'+ink+'" d="')}"/>`);
+assert(stems.every(d => small.includes(d)));
+write('mallee-mark-small.svg', small);
+write('mallee-mark-light.svg', light(markSvg));
+for (const [name, svg] of [['mallee',small], ['mallee-light',light(small)]]) {
+  const icon = drawMark(64, {svg});
+  write(`../src/icons/${name}.png`, png(64,64, (x,y) => icon[y*64+x]));
 }
 
-const icon = makeGrove(64,64,3.8,3.8)(0,0,0);
-write('mallee-mark.svg', svg(64,64,icon.map(c => c ? rgb(c.ink) : 0)));
-const word = [...letters.join('')].map(c => c === '#' ? 0x89e7c5 : 0);
-write('mallee-word.svg', svg(letters[0].length,letters.length,word));
-
-// One 64x64 RGBA PNG for the terminal's image protocol, like src/icons/*.png.
-write('../src/icons/mallee.png', png(64,64, (x,y) => icon[y*64+x]?.ink));
+// The Linux launcher's icon has a rounded tile of its own.
+const launcher = drawMark(256, {margin:24, tile:{ink:[12,22,19], radius:48}});
+write('../linux/mallee-desktop.png', png(256,256, (x,y) => launcher[y*256+x]));
 
 // Index the (glyph, colour) pairs once. Blank cells leave the user's background alone.
-const palette = [[' ', 0]], ids = new Map(), interval = 100;
+const palette = [[' ', 0]], ids = new Map(), interval = 100, intro = growMs/interval;
 function index(cell) {
   if (!cell) return 0;
   const key = cell.glyph + cell.css;
@@ -43,10 +38,11 @@ function index(cell) {
 }
 const sizes = [[56,22], [41,14], [32,10]].map(([width,height]) => {
   const frame = logo(width,height,.5);
-  const frames = Array.from({length:cycleMs/interval}, (_,i) => frame(i*interval).map(index));
-  assert.deepEqual(frames[0], frame(cycleMs).map(index));
-  assert.notDeepEqual(frames[0], frames[60]);
-  assert(frames.every(cells => cells.length === width*height && cells.some(Boolean)));
+  // The tree grows once, then the frames after `intro` loop.
+  const frames = Array.from({length:(growMs+cycleMs)/interval}, (_,i) => frame(i*interval).map(index));
+  assert.deepEqual(frames[intro], frame(growMs+cycleMs).map(index));
+  assert.notDeepEqual(frames[intro], frames[intro+60]);
+  assert(frames.every(cells => cells.length === width*height) && frames.slice(intro).every(cells => cells.some(Boolean)));
   return {width,height,frames};
 });
-write('../src/icons/mallee.json.gz', gzipSync(JSON.stringify({interval,palette,sizes}), {level:9}));
+write('../src/icons/mallee.json.gz', gzipSync(JSON.stringify({interval,intro,palette,sizes}), {level:9}));
