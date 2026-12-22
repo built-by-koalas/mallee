@@ -18,7 +18,7 @@ pub const OWN: &[(&str, &str, bool, &str)] = &[
     ("recap", "where this conversation stands", true, ""),
     ("review", "the review here: files, diff, findings; /review 123 opens pull request 123", true, "ctrl-r"),
     ("inbox", "agents needing attention first", true, "ctrl-l"),
-    ("layout", "customize Canvas, Chat, worktrees and toolbars", true, "ctrl-z ,"),
+    ("layout", "customize Canvas, Chat and the window", true, "ctrl-z ,"),
     ("mallee-hooks", "check agent hooks and automatic installation", true, ""),
     ("links", "open a file or review mentioned in this thread", true, ""),
     ("koala", "back to koala, who runs your agents", true, ""),
