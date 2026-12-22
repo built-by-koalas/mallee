@@ -29,6 +29,7 @@ tabs = "top"                 # top, bottom, hidden
 background = "black"   # black, transparent (your terminal's own) or solid (dark grey)
 width = 100                  # conversation width; 0 for full width
 centered = true
+vim-keys = false             # true: Esc at rest is vim's normal mode
 accent = "#68b3ae"
 
 [canvas]

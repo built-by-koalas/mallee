@@ -5467,7 +5467,10 @@ impl App {
                 if self.home_rows().contains(&row) { self.open_home_row(row); }
             }
             KeyCode::Esc if self.home_pick.is_some() => self.home_pick = None,
-            KeyCode::Up if self.input.text.is_empty() && menu.is_empty() && !alt && self.session.state.asks.is_none() && !self.shown.is_empty() => self.enter_nav(),
+            KeyCode::Up if self.input.text.is_empty() && menu.is_empty() && !alt && self.session.state.asks.is_none() && !self.shown.is_empty() => {
+                if self.layout.vim_keys { self.enter_nav(); } else { self.scroll_up(3); }
+            }
+            KeyCode::Down if self.input.text.is_empty() && menu.is_empty() && !alt && self.scroll > 0 => self.scroll = self.scroll.saturating_sub(3),
             KeyCode::Up if self.input.text.is_empty() && menu.is_empty() && !alt && self.session.state.asks.is_none() => {
                 self.pick = 0;
                 self.overlay = Overlay::Timeline;
@@ -5531,9 +5534,9 @@ impl App {
             }
             KeyCode::Esc if self.recap_open => self.recap_open = false,
             KeyCode::Esc if self.session.working() => self.session.interrupt(),
-            // at rest: esc reads the conversation as vim does, or edits the card's words so
-            KeyCode::Esc if self.input.text.is_empty() && !self.shown.is_empty() => self.enter_nav(),
-            KeyCode::Esc if !self.input.text.is_empty() => {
+            // at rest, with vim's keys on: esc reads the conversation as vim does, or edits the card's words so
+            KeyCode::Esc if self.layout.vim_keys && self.input.text.is_empty() && !self.shown.is_empty() => self.enter_nav(),
+            KeyCode::Esc if self.layout.vim_keys && !self.input.text.is_empty() => {
                 let mut at = self.input.text.char_indices().nth(self.input.at).map_or(self.input.text.len(), |(i, _)| i);
                 self.vim_ed.leave_insert(&self.input.text, &mut at);
                 self.input.at = self.input.text[..at].chars().count();
@@ -5550,7 +5553,7 @@ impl App {
             KeyCode::Char('f') if ctrl => self.session.fork_thread(),
             KeyCode::Char('l') if ctrl => self.toggle_dash(),
             // esc with nothing typed or said: back to koala, the work left running
-            KeyCode::Esc if self.koala_first && !self.is_koala() && self.input.text.is_empty() && self.session.note.is_empty() && menu.is_empty() => self.koala_agent(),
+            KeyCode::Esc if self.koala_first && !self.is_koala() && self.shown.is_empty() && self.input.text.is_empty() && self.session.note.is_empty() && menu.is_empty() => self.koala_agent(),
             KeyCode::Esc => self.session.note.clear(),
             KeyCode::Up if !menu.is_empty() => self.pick = self.pick.checked_sub(1).unwrap_or(menu.len() - 1),
             KeyCode::Down if !menu.is_empty() => self.pick = (self.pick + 1) % menu.len(),

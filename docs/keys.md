@@ -26,7 +26,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | **Alt+Enter** | Send when its turn ends |
 | **Alt+↑** | Take queued messages back |
 | **Shift+Enter** or **Ctrl+J** | New line |
-| **↑** | On an empty prompt: back through the conversation (on the home: this project's conversations) |
+| **↑** **↓** | On an empty prompt: back through the conversation (on the home: this project's conversations) |
 | **Tab** | On an empty prompt: agents and models |
 | **Shift+Tab** | The agent's modes |
 | **/** | Commands and skills |
@@ -47,6 +47,8 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | **Ctrl+←** **Ctrl+→** | Between it and its subs |
 | **Ctrl+\\** | Its own terminal, and back |
 | **Ctrl+Alt+H** **Ctrl+Alt+L** | The conversation, the review |
+
+With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true`), **Esc** at rest reads the conversation, or edits your message in vim's normal mode. The message box says which mode you are in.
 
 ## Ctrl+Z, then
 

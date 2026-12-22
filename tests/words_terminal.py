@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from tui_terminal import Terminal, end_servers, prepare
+from tui_terminal import Terminal, end_servers, environment, prepare
 
 # claude as mallee sees it: its prompt, hooks, transcript, steering, and that, stopped, it goes on at once with what steered it.
 # "work" goes on until Esc, ⌃C or the file finish; "ask" asks a question; any other turn is short.
@@ -196,7 +196,42 @@ def steered(root: Path):
     print("PASS  claude stopped goes on with the message that steered it, shown as sent, and each arrives once")
 
 
-CHECKS = [steered]
+def esc(root: Path):
+    g = Garden(root)
+    # At rest, with nothing typed and with words in the field.
+    g.t.keys("Escape")
+    time.sleep(.5)
+    g.say("please add corn")
+    g.tells("Plant the peas", "please add corn")
+    g.t.expect("Done: please add corn")
+    g.t.keys("-l", "fix the beds")
+    g.t.expect("fix the beds")
+    g.t.keys("Escape")
+    time.sleep(.5)
+    g.say(" and weeds in the corn")
+    g.t.expect("Done: fix the beds and weeds in the corn")
+    # Back through the thread, then a message.
+    g.t.keys("Up", "Up", "Down")
+    g.say("do the beds again")
+    g.t.expect("Done: do the beds again")
+    # One Esc to stop, one more after it.
+    g.works("work on the beds")
+    g.t.keys("Escape")
+    g.t.expect("Interrupted")
+    g.t.keys("Escape")
+    time.sleep(.5)
+    g.say("go on then")
+    g.tells("Plant the peas", "please add corn", "fix the beds and weeds in the corn", "do the beds again", "work on the beds", "go on then")
+    # Vim's keys, asked for, say so in the box.
+    subprocess.run([Path(sys.argv[1]).resolve(), "layout", "set", "vim-keys", "true"], env=environment(g.home), check=True, capture_output=True)
+    until(lambda: (g.t.keys("Escape"), time.sleep(.5), "NORMAL" in field(g.t.expect("")))[-1], "the mode in the box")
+    g.t.keys("i")
+    g.say("and water")
+    g.t.expect("Done: and water")
+    print("PASS  what is typed after Esc is sent whole, and vim's keys are a setting that shows in the box")
+
+
+CHECKS = [steered, esc]
 
 if __name__ == "__main__":
     for check in CHECKS:
