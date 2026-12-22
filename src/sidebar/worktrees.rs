@@ -774,7 +774,8 @@ mod tests {
                 app.session.heads.push(head.clone());
                 app.left_at = Some(Item::Worktree { project: here.clone(), key: Some(pear.1.clone()) });
                 app.focus_tree();
-                assert_eq!((app.focus(), app.later.take().is_some()), (Some(&pear), opens), "{activity}");
+                let opened = app.later.take().is_some();
+                assert_eq!((app.focus(), opened), (Some(&pear), opens), "{activity}");
                 assert_eq!(app.left_at, (!opens).then(|| Item::Only(here.clone())), "{activity}");
                 assert!(app.foreground.is_none());
             }
