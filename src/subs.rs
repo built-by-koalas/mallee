@@ -617,6 +617,19 @@ while True:
         assert!(rows.contains(CHANGED) && !keys.iter().any(|k| k.starts_with("send|")), "{rows} {keys:?}");
         assert_eq!(send(&mut app, &key), CHANGED);
         assert_eq!(typed(), "4");
+
+        // a yes, after eight answers in the same words: the next box stands there with its mark on yes as well, and gets nothing
+        mux::tag(id, "answered", &[mux::tagged(id, "answered").as_str(); 8].join(" "));
+        let (rows, keys) = read(&mut app);
+        app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|1")).unwrap_or_else(|| panic!("no choice to take in\n{rows}")));
+        let (rows, keys) = read(&mut app);
+        let key = keys.into_iter().find(|k| k.starts_with("send|") && k.ends_with("|1")).unwrap_or_else(|| panic!("the choice fell back in\n{rows}"));
+        let said = send(&mut app, &key);
+        assert_eq!(typed(), "4\r", "the choice marked takes one Enter, and no more goes: {said}");
+        let said = send(&mut app, &key);
+        assert_eq!(typed(), "4\r", "the next question was answered: {said}");
+        let (rows, keys) = read(&mut app);
+        assert!(rows.contains(CHANGED) && !keys.iter().any(|k| k.starts_with("send|")), "{rows} {keys:?}");
     }
 
     #[test]
