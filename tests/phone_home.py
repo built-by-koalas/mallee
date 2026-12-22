@@ -145,6 +145,55 @@ while words := todo.pop() if todo else sys.stdin.readline():
     prompt()
 '''
 
+AGY = r'''#!/usr/bin/env python3
+# agy 2.5's box, drawn anew every 2 s, its rows filled with spaces every other time. No hook, no state.
+import json, os, select, sys, termios, time, tty
+from pathlib import Path
+home, pane, cwd = Path.home(), os.environ["TMUX_PANE"], os.getcwd()
+base, cid, step = home / ".gemini/antigravity-cli", "agy-" + pane[1:], 0
+logs = base / "brain" / cid / ".system_generated/logs"
+for d in (logs, base / "presence"): d.mkdir(parents=True, exist_ok=True)
+held = open(base / "presence" / (cid + ".lock"), "w")
+def write(type, source, **more):
+    global step
+    step += 1
+    with (logs / "transcript_full.jsonl").open("a") as out: print(json.dumps(dict(step_index=step, type=type, source=source, created_at="2026-12-21T10:00:00Z", **more)), file=out)
+def call(): write("PLANNER_RESPONSE", "MODEL", tool_calls=[dict(name="run_command", args=dict(CommandLine="rm -rf build"))])
+def ran(): write("RUN_COMMAND", "MODEL", content="Created At: 2026-12-21T10:00:00Z")
+def asks(until):
+    """Until a key, or that file is there."""
+    n = 0
+    while True:
+        rows = ["Command", "─" * 118, "", "Requesting permission for:", "   rm -rf build", "", "Run this command?", "> 1. Yes, run command",
+                "  2. Yes, and always allow in this conversation for commands that start with 'rm'", "  3. Yes, and always allow for commands that start with 'rm' (Persist to settings.json)",
+                "  4. No, cancel", "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel"]
+        print("\033[2J\033[H" + "\n".join(row.ljust(118) if n % 2 == 0 else row for row in rows), flush=True)
+        n += 1
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            if select.select([0], [], [], .05)[0]: return os.read(0, 1)
+            if (home / until).exists(): return b""
+print("❯ ", flush=True)
+while words := sys.stdin.readline().strip():
+    with (base / "history.jsonl").open("a") as out: print(json.dumps(dict(conversationId=cid, workspace=cwd)), file=out)
+    write("USER_INPUT", "USER_EXPLICIT", content="<USER_REQUEST>\n" + words + "\n</USER_REQUEST>")
+    with (home / ("chat-" + home.name + "-" + pane[1:] + ".input")).open("a") as log: print(words, file=log)
+    previous = termios.tcgetattr(0)
+    tty.setcbreak(0)
+    call()
+    keys = asks("agy-again")
+    ran()
+    # the same command again: its box is there before its call is written
+    if not keys: keys = asks("agy-written")
+    if not keys:
+        call()
+        keys = asks("never")
+    (home / (cid + ".keys")).write_bytes(keys)
+    termios.tcsetattr(0, termios.TCSANOW, previous)
+    ran()
+    write("PLANNER_RESPONSE", "MODEL", content="Weighed")
+    print("\033[2J\033[H❯ ", flush=True)
+'''
 
 class Phone:
     def __init__(self, home):
@@ -225,6 +274,7 @@ def prepare(root):
         for name in ("claude", "codex", "pi", "opencode", "agy", "grok"):
             shutil.copy(home / "bin" / name, h / "bin" / name) if h != home else None
             (h / "bin" / name).chmod(0o700)
+        (h / "bin/agy").write_text(AGY)
         (h / ".local/bin/mallee").symlink_to(binary)
     old = root / "old"
     old.mkdir()
@@ -250,15 +300,15 @@ def mux(home, *args):
                           capture_output=True, text=True, timeout=8, check=True).stdout.strip()
 
 
-def agent(home, cwd, *said, resume=None, **tags):
+def agent(home, cwd, *said, resume=None, program="claude", **tags):
     """A fake agent as mallee starts one, in the tmux session it keeps for the folder, told these words."""
     hash = 5381
     for b in str(cwd).encode(): hash = (hash * 33 & 0xffffffff) ^ b
     session = "mallee-" + "".join(c if c.isalnum() or c == "-" else "-" for c in Path(cwd).name) + f"-{hash & 0xffffff:06x}"
     has = subprocess.run(["tmux", "-S", str(home / "private.sock"), "has-session", "-t", "=" + session], capture_output=True).returncode == 0
     where = ["new-window", "-t", session + ":"] if has else ["new-session", "-s", session, "-x", "120", "-y", "40"]
-    pane = mux(home, *where, "-dP", "-F", "#{pane_id}", "-c", str(cwd), str(home / "bin/claude"), *(["--resume", resume] if resume else []))
-    for key, value in dict(started="1", space=session, agent="claude", **tags).items(): mux(home, "set", "-p", "-t", pane, "@mallee_" + key, value)
+    pane = mux(home, *where, "-dP", "-F", "#{pane_id}", "-c", str(cwd), str(home / "bin" / program), *(["--resume", resume] if resume else []))
+    for key, value in dict(started="1", space=session, agent=program, **tags).items(): mux(home, "set", "-p", "-t", pane, "@mallee_" + key, value)
     mux(home, "set", "-t", session, "@mallee", "1")
     mux(home, "set", "-p", "-t", pane, "@mallee", "1")
     wait_for(lambda: "❯" in mux(home, "capture-pane", "-pt", pane), "the agent did not start")
@@ -527,11 +577,39 @@ def start_part(home, repo, box, phone):
     print("PASS  a new thread starts in a listed place only, once for each key, even as its connection is lost; here, for koala and on another machine")
 
 
+def hookless_part(home, repo, phone, lead):
+    """An agent that says nothing of itself: agy's box is its call's, however often drawn."""
+    now = str(int(time.time()))
+    pane = agent(home, str(repo) + ".cart", "Weigh the apples", program="agy", parent=lead, name="apples", task="Weigh the apples", since=now)
+    thread = row(phone.home(lambda h: (row(h, "Weigh the apples") or {"thread": ""})["thread"].startswith("agy:")), "Weigh the apples")["thread"]
+    assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+    state = phone.until(lambda r: r.get("event") == "state" and r["target"] and (r.get("asks") or {}).get("whole"))
+    here, asks = dict(thread=thread, target=state["target"]), state["asks"]
+    assert (asks["kind"], asks["command"], asks["once"], asks["deny"]) == ("permission", "rm -rf build", 1, 4) and asks["request"], asks
+    try: phone.until(lambda r: r.get("event") == "state" and r["asks"] != asks, 5)
+    except AssertionError: pass
+    else: raise AssertionError(f"another question for a redraw: {phone.events[-1]}")
+    changed = lambda q: phone.ask("answer", question=q, n=[1], **here).get("code") == "changed"
+    (home / "agy-again").touch()
+    phone.until(lambda r: r.get("event") == "state" and r.get("asks") and not r["asks"]["whole"])
+    assert changed(asks), phone.events[-1]
+    (home / "agy-written").touch()
+    again = phone.until(lambda r: r.get("event") == "state" and (r.get("asks") or {}).get("whole"))["asks"]
+    assert again["command"] == asks["command"] and again["request"] != asks["request"] and changed(asks), again
+    time.sleep(2.2)
+    assert phone.ask("answer", question=again, n=[1], **here).get("result") is True, phone.events[-1]
+    keys = home / f"agy-{pane[1:]}.keys"
+    wait_for(lambda: keys.exists() and keys.read_bytes() == b"1", "the key did not arrive once")
+    phone.until(lambda r: r.get("turn", {}).get("text") == "Weighed")
+    print("PASS  agy's box stays one question through its redraws, and the same command asked again is another")
+
+
 def exercise(root):
     home, repo, box = prepare(root)
     phone, panes = home_part(home, repo, box)
     start_part(home, repo, box, phone)
     thread_part(home, repo, box, phone, panes)
+    hookless_part(home, repo, phone, panes["lead"])
     phone.close()
 
 

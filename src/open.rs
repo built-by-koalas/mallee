@@ -82,7 +82,7 @@ impl Opened {
             Some(p) => p.and_then(|p| Some((p.input["command"].as_str()?.to_owned(), true))),
             // looked at after `request` was taken, so a newer question's command never goes with an older one's
             None => Some(mux::capture(&s.pane())).filter(|screen| asks::on_screen(&s.agent, screen).is_some_and(|now| now.options == a.options))
-                .and_then(|screen| asks::leave::command(&s.agent, &screen, turns())),
+                .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns())),
         };
         asks["whole"] = json!(command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.1));
         if let Some((text, _)) = command { asks["command"] = json!(text); }

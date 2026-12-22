@@ -1799,7 +1799,9 @@ impl Session {
         // again: three times a second they laid a long thread out whole. (settle says when being at work changes.)
         // ponytail: the screen compared as its Debug text, Asks having no PartialEq
         let same = match &msg {
-            Msg::State(e, s) => *e != epoch || format!("{s:?}") == format!("{:?}", self.state),
+            // what a phone is told of a question is read off the screen as it is told, which may be half drawn:
+            // read again each second while it asks
+            Msg::State(e, s) => *e != epoch || (format!("{s:?}") == format!("{:?}", self.state) && !(self.opened.is_some() && s.asks.is_some())),
             Msg::Pane(e, hook, title) => *e != epoch || (*hook == self.hook && *title == self.title),
             Msg::Tabs(tabs, board) => *tabs == self.tabs && *board == self.board,
             _ => false,

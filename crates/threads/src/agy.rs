@@ -315,6 +315,51 @@ pub fn unplaced(since: i64) -> Vec<Conversation> {
         .collect()
 }
 
+/// The call a conversation waits on, and its place in it: the last of the last step written, with no word of
+/// what became of it. Its calls are never given an end, so only what comes after one tells that it is over.
+pub fn waiting(id: &str) -> Option<(String, Turn)> {
+    use std::io::{Read, Seek, SeekFrom};
+    const END: u64 = 1 << 20;
+    let mut file = std::fs::File::open(transcript(id)?).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(END);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut end = Vec::new();
+    file.take(END).read_to_end(&mut end).ok()?;
+    last_call(&String::from_utf8_lossy(&end)).map(|(at, turn)| (format!("{id}:{at}"), turn))
+}
+
+fn last_call(end: &str) -> Option<(String, Turn)> {
+    for l in end.lines().rev().filter(|l| !l.trim().is_empty()) {
+        // half written, or cut by where the reading began: nothing is known of it
+        let s: Value = serde_json::from_str(l).ok()?;
+        match (s["type"].as_str(), s["source"].as_str()) {
+            (Some("PLANNER_RESPONSE"), _) => {
+                let (step, calls) = (s["step_index"].as_u64().filter(|n| *n > 0)?, s["tool_calls"].as_array()?);
+                return Some((format!("{step}:{}", calls.len()), call(calls.last()?, s["created_at"].as_str().unwrap_or(""))));
+            }
+            (_, Some("MODEL" | "USER_EXPLICIT")) => return None,
+            // its own notes, no turn of the conversation (see line)
+            _ => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn a_call_waits_only_while_nothing_came_after_it() {
+    let asks = |step: u64| json!({"step_index": step, "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}]}).to_string();
+    let ran = |step: u64| json!({"step_index": step, "source": "MODEL", "type": "RUN_COMMAND", "content": "Created At: now"}).to_string();
+    let note = json!({"step_index": 9, "source": "SYSTEM", "type": "NOTE"}).to_string();
+    let at = |lines: &[&str]| last_call(&lines.join("\n")).map(|(at, t)| (at, t.note));
+    let one = |step: u64| Some((format!("{step}:1"), "ls".to_string()));
+    assert_eq!(at(&[&asks(4)]), one(4));
+    assert_eq!(at(&[&asks(4), &note]), one(4));
+    // over, though nothing says how it went; and the same command again is another call
+    assert_eq!(at(&[&asks(4), &ran(5)]), None);
+    assert_eq!(at(&[&asks(4), &ran(5), &asks(6)]), one(6));
+    assert_eq!(at(&[&asks(4), "{\"step_index\": 5, \"sour"]), None);
+}
+
 pub fn read(c: &Conversation) -> Vec<Turn> {
     let mut ctx = jsonl(&c.file, line);
     link(c, &mut ctx);

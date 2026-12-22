@@ -60,7 +60,7 @@ fn drawn(agent: &str, screen: &str) -> Option<Shown> {
     let own = |l: &str, words: &str| l.trim_start().starts_with(words) && l.len() - l.trim_start().len() <= 1;
     let (from, to, dollar) = match agent {
         "claude" if let Some(shown) = ruled(&lines) => return Some(shown).filter(|s| !s.lines.is_empty()),
-        "agy" => (Some(first(&|l| l.trim() == "Requesting permission for:")?), last(&|l| l == "Run this command?")?, false),
+        "agy" => (Some(first(&|l| l.trim() == "Requesting permission for:")?), last(&|l| l.trim_end() == "Run this command?")?, false),
         "claude" => (first(&|l| own(l, "Bash command") && l.trim() == "Bash command"), last(&|l| own(l, "Do you want to proceed?"))?, false),
         "codex" => (Some(first(&|l| l.trim_end().ends_with("run the following command?"))?), last(&|l| l.trim_start_matches(['›', ' ']).starts_with("1. "))?, true),
         "opencode" => (Some(first(&|l| l.contains("Permission required"))?), last(&|l| l.contains("Allow once") && l.contains("Reject"))?, true),
@@ -151,6 +151,25 @@ pub(crate) fn command<'a>(agent: &str, screen: &str, turns: impl Iterator<Item =
         // a box with no top may not be a command's at all
         _ => shown.top.then(|| (shown.lines.join("\n"), false)),
     }
+}
+
+/// `command` of a pane's screen. agy's own transcript says which call it waits on; its turns do not (see waiting).
+pub(crate) fn on_pane<'a>(pane: &str, agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<(String, bool)> {
+    if agent != "agy" { return command(agent, screen, turns); }
+    command(agent, screen, agy_call(pane).iter().map(|(_, t)| t))
+}
+
+fn agy_call(pane: &str) -> Option<(String, Turn)> {
+    if !mallee_mux::at::At::now().is_here() { return None; }
+    crate::readers::agy::waiting(&crate::session::said_session(crate::mux::pid(pane)?, "agy")?)
+}
+
+/// The place in its transcript of the call that all of agy's box on `pane` is about, while it still asks `a`.
+pub(super) fn called(pane: &str, a: &Asks) -> Option<String> {
+    let screen = crate::mux::capture(pane);
+    super::on_screen("agy", &screen).filter(|now| super::same_content(a, now))?;
+    let (place, turn) = agy_call(pane)?;
+    command("agy", &screen, std::iter::once(&turn))?.1.then_some(place)
 }
 
 /// Whether all an approval without a command is for is known: the files, by the only call waiting, when every
@@ -353,6 +372,9 @@ mod tests {
         let agy = |cmd: &str| format!("● Ran (ls) (ctrl+o to expand)\n\nCommand\n──────\n\nRequesting permission for:\n   {}\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n", cmd.replace('\n', "\n   "));
         assert_eq!(whole("agy", &agy("ls\npwd"), &[call("ls\npwd", "")]).as_deref(), Some("ls\npwd"));
         assert_eq!(whole("agy", &agy("ls\nRun this command?\nrm -rf /srv"), &[call("ls", "")]), None);
+        // a capture keeps the spaces agy may draw to the end of a row
+        let padded: String = agy("ls").lines().map(|l| format!("{l:<100}\n")).collect();
+        assert_eq!(whole("agy", &padded, &[call("ls", "")]).as_deref(), Some("ls"));
         // agy's calls stay without an end: an old one of the same command does not vouch for one not written yet
         let said = || Turn { kind: "said".into(), text: "It printed hello".into(), ..Default::default() };
         for after in [vec![said()], vec![asked()], vec![said(), asked(), said()], vec![call("pwd", "")]] {
