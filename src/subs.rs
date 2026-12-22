@@ -227,7 +227,8 @@ fn agy_says(option: &str) -> Option<String> {
         Some(of) => ("Yes, always in this conversation", of),
         None => ("Yes, always, saved in settings", option.strip_prefix(SAVED)?.strip_suffix(" (Persist to settings.json)")?),
     };
-    Some(format!("{says}: {}", of.strip_prefix('\'')?.strip_suffix('\'')?))
+    // (every command that begins so, not this one alone)
+    Some(format!("{says}: {} …", of.strip_prefix('\'')?.strip_suffix('\'')?))
 }
 
 /// A sub's question where the sub is: whose it is, its choices, and where the answer goes.
@@ -240,7 +241,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     // what a stream asks is answered in it; a sub on another machine has its pane here
     let terminal = |q: &sub::Question| q.request.is_none() && crate::asks::unread(&s.agent, &q.asks);
     // ticks, several questions together and words of your own are answered in its own thread, and where there is no room to read it
-    let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty() && !terminal(q) && inner >= 9);
+    let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty() && !terminal(q) && inner >= 13);
     let picked = pane.zip(quick).and_then(|(p, q)| app.sub_answer.get(&p.id).filter(|(asked, _)| *asked == q.key()).map(|(_, n)| *n));
     // chosen or sent for a question that is no longer this one (agy's gets another key once its call is written): nothing goes
     // till something is chosen in this one, for the agent's own mark can stand on a yes
@@ -280,10 +281,13 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
             else if quick.is_none() { (format!("Open {} to answer", s.name), Style::new().fg(Color::Yellow)) }
             else if let Some(refused) = refused { (refused.to_string(), Style::new().fg(Color::Yellow)) }
             else if stale { (CHANGED.to_string(), Style::new().fg(Color::Yellow)) }
-            else if app.session.state.asks.is_some() { ("Click to answer".into(), view::grey()) }
+            else if app.session.state.asks.is_some() { (format!("Answer {} first", app.agent_name()), view::grey()) }
+            // (reading as vim does, Tab goes from fold to fold)
+            else if app.nav.is_some() { ("Click to answer".into(), view::grey()) }
             else if !keyed { (app.keys.hint("tab", if fits { "or click to answer" } else { "or click to answer · a yes needs all of it shown" }), view::grey()) }
-            else if picked.is_none() { (format!("Nothing picked yet. {}{} or a click picks.", keys(KeyCode::Up, ""), keys(KeyCode::Down, "")), view::grey()) }
-            else { (format!("{}{} or number · {} · {}", keys(KeyCode::Up, ""), keys(KeyCode::Down, ""), keys(KeyCode::Enter, if sends { "sends" } else { "opens its thread" }), keys(KeyCode::Esc, "back")), view::grey()) };
+            else if picked.is_none() { (format!("Nothing picked yet. {}{}, a number or a click picks.", keys(KeyCode::Up, ""), keys(KeyCode::Down, "")), view::grey()) }
+            // (what Enter does stands at the choice's end, as only the drawing knows whether the card is whole in view)
+            else { (format!("{}{} or number · {}", keys(KeyCode::Up, ""), keys(KeyCode::Down, ""), keys(KeyCode::Esc, "message box")), view::grey()) };
         (view::one_row(vec![Span::styled(said, style)], inner), (quick.is_none() && !sending).then(|| format!("tab|{}", p.id)))
     });
     let (foot, opens) = foot.map_or((None, None), |(line, key)| (Some(line), key));
@@ -298,15 +302,15 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     };
     page.out.extend(body.into_iter().map(|(line, _)| barred(line)));
     if cut { page.action(barred(Line::styled(format!("{} · Show all ›", view::more_lines(long - ASKED)), Style::new().fg(Color::Yellow))), whole); }
-    let mut card = card.peekable();
-    while let Some(row) = card.next() {
+    for row in card {
         let keys: Vec<String> = match (pane, quick) {
             (Some(p), Some(q)) => row.hits.iter().filter_map(|(_, part)| Some(match part {
+                ask_card::Part::Foot => return None,
                 ask_card::Part::Pick(n) => format!("pick|{}|{}|{n}", p.id, q.key()),
                 ask_card::Part::Send if sends => format!("send|{}|{}|{}", p.id, q.key(), picked?),
                 ask_card::Part::Send => format!("tab|{}", p.id),
             })).collect(),
-            _ if card.peek().is_none() => opens.iter().cloned().collect(),
+            _ if row.hits.iter().any(|(_, part)| *part == ask_card::Part::Foot) => opens.iter().cloned().collect(),
             _ => Vec::new(),
         };
         if keys.is_empty() { page.out.push(row.line) } else { page.actions(row.line, keys) }
@@ -512,8 +516,8 @@ mod tests {
     fn agys_long_yeses_are_short_only_in_the_words_known() {
         let here = "Yes, and always allow in this conversation for commands that start with 'rm'";
         let saved = "Yes, and always allow for commands that start with 'rm -rf 'a b'' (Persist to settings.json)";
-        assert_eq!(agy_says(here).as_deref(), Some("Yes, always in this conversation: rm"));
-        assert_eq!(agy_says(saved).as_deref(), Some("Yes, always, saved in settings: rm -rf 'a b'"));
+        assert_eq!(agy_says(here).as_deref(), Some("Yes, always in this conversation: rm …"));
+        assert_eq!(agy_says(saved).as_deref(), Some("Yes, always, saved in settings: rm -rf 'a b' …"));
         for other in ["Yes, run command", "No, cancel", "Yes, and always allow for commands that start with 'rm'", "Yes, and always allow in this conversation for commands that start with rm"] {
             assert_eq!(agy_says(other), None, "{other}");
         }
@@ -688,6 +692,13 @@ mod tests {
             app.input.set("my draft");
             for _ in 0..5 { app.key(KeyCode::Enter.into()); }
             assert!(app.input.text == "my draft" && app.session.pending.is_none() && app.session.note == crate::CARD_GONE);
+            // (said while the agent works, too)
+            app.session.busy = true;
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 60)).unwrap();
+            t.draw(|f| view::draw(&mut app, f)).unwrap();
+            let seen = t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>();
+            assert!(app.session.working() && seen.contains("That question is gone"), "{seen}");
+            app.session.busy = false;
             app.key(KeyCode::Tab.into());
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "my draft" && app.session.pending.is_none());
@@ -737,14 +748,43 @@ mod tests {
             app.open_row(&format!("send|%docs|{}|2", question("three").key()));
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "n" && app.session.pending.is_none() && app.sending_choice.is_empty(), "{}", app.session.note);
-            // nor does a command begun in the box take that Enter for its menu
+            // nor after a key the card has no use for: it stays with the card, and the draft as it was
+            app.sub_answer.clear();
+            for key in [KeyCode::Right, KeyCode::Left, KeyCode::Home, KeyCode::End, KeyCode::Backspace, KeyCode::Delete, KeyCode::Char('7')] {
+                app.key(key.into());
+                app.key(KeyCode::Enter.into());
+                assert!(app.sub_card.is_some() && app.input.text == "n" && app.session.pending.is_none() && app.sending_choice.is_empty(), "{key:?} {}", app.session.note);
+            }
+            // nor does a command begun in the box take that Enter for its menu, nor Tab, a number and Enter
             app.sending_choice.clear();
             app.input.set("/comp");
+            (app.sub_card, app.scroll) = (None, 0);
+            app.sub_answer.clear();
             draw(&mut app, "four");
+            app.key(KeyCode::Tab.into());
+            app.key(KeyCode::Char('2').into());
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text == "/comp" && app.session.pending.is_none(), "{} {}", app.input.text, app.session.note);
+            app.sending_choice.clear();
             app.open_row(&format!("pick|%docs|{}|2", question("four").key()));
             draw(&mut app, "four");
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "/comp" && app.sending_choice.contains("%docs"), "{}", app.session.note);
+            // two clicks at a choice's end, where its send stood before the keys were given back: the first picks, the second sends nothing
+            app.sending_choice.clear();
+            app.sub_answer.clear();
+            app.session.note.clear();
+            draw(&mut app, "five");
+            let key = |of: &str| crate::Hit::Row(view::row_id(&format!("{of}|%docs|{}|1", question("five").key())));
+            app.open_row(&format!("pick|%docs|{}|1", question("five").key()));
+            draw(&mut app, "five");
+            app.key(KeyCode::Esc.into());
+            draw(&mut app, "five");
+            app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
+            crate::plan_comments::click(&mut app, key("pick"));
+            draw(&mut app, "five");
+            crate::plan_comments::click(&mut app, key("send"));
+            assert!(app.sending_choice.is_empty() && app.session.note == crate::CARD_MOVED, "{}", app.session.note);
         });
     }
 
@@ -964,7 +1004,7 @@ while True:
     fn a_subs_yes_goes_from_the_thread_only_with_its_question_in_view() {
         crate::plan_comments::alone("subs::tests::a_subs_yes_goes_from_the_thread_only_with_its_question_in_view", || {
             // the button as drawn at 80 columns and this height, with its key
-            let under = |over: fn(&mut App), command: &str, n: u64, h: u16| {
+            let under = |over: &dyn Fn(&mut App), command: &str, n: u64, h: u16| {
                 let (mut app, _tx) = crate::plan_comments::app();
                 let question = sub::Question { asks: crate::plan_comments::runs(command), request: None, custom: false };
                 let (mut pane, tab) = running("docs", "asks", "");
@@ -990,12 +1030,25 @@ while True:
             let long = (1..=40).map(|n| format!("rm -rf build/part-{n:02}")).collect::<Vec<_>>().join("\n");
             for (command, n, h, says, does) in [("rm -rf ~", 1, 60, SEND, "send"), ("rm -rf ~", 1, 14, OPEN, "tab"),
                 ("rm -rf ~", 2, 14, SEND, "send"), (&long, 1, 24, OPEN, "tab"), (&long, 1, 60, OPEN, "tab"), (&long, 2, 24, SEND, "send")] {
-                let (rows, key) = under(|_| (), command, n, h);
+                let (rows, key) = under(&|_| (), command, n, h);
                 assert!(rows.contains(says) && key == does, "{n} at {h}: {key} {rows}");
             }
+            // scrolled, a yes goes only with the card's last row in view as well as its first
+            let mut seen = [false; 2];
+            for scroll in 0..14 {
+                let (rows, key) = under(&|a: &mut App| {
+                    a.session.live.insert(1, Box::new(Turn { n: 1, kind: "said".into(), text: "a line\n\n".repeat(60), ..Default::default() }));
+                    a.layout_thread();
+                    a.scroll = scroll;
+                }, "rm -rf ~", 1, 40);
+                let whole = rows.contains("docs asks ·") && rows.contains("message box");
+                assert!(!rows.contains(SEND) || whole && key == "send", "{scroll}: {key} {rows}");
+                seen = [seen[0] || rows.contains(SEND), seen[1] || rows.contains(OPEN)];
+            }
+            assert_eq!(seen, [true; 2]);
             // first drawn with something over it: a click on what is left of its Send opens the sub's thread
             let overs: [(&str, fn(&mut App)); 2] = [("the agents' panel", |a| a.overlay = crate::Overlay::Subs), ("a long note", |a| a.session.note = "one\ntwo\nthree".into())];
-            for (name, over) in overs { assert_eq!(under(over, "rm -rf ~", 1, 60).1, "tab", "{name}"); }
+            for (name, over) in overs { assert_eq!(under(&over, "rm -rf ~", 1, 60).1, "tab", "{name}"); }
         });
     }
 

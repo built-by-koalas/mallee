@@ -4608,6 +4608,7 @@ impl App {
     fn enter_nav(&mut self) {
         self.nav = Some(nav::Nav::at_end(self.shown.len()));
         self.session.note.clear();
+        self.session.dirty = true;
         self.follow_nav();
     }
 
@@ -4638,6 +4639,12 @@ impl App {
         let mut rows = self.card_rows.borrow_mut();
         let row = rows.entry(at.into()).or_insert((y, Some(Instant::now())));
         if row.0 != y { *row = (y, Some(Instant::now())); }
+    }
+
+    /// A sub's card has the keys and did nothing with the last one: why is said also while the agent works.
+    pub fn refused_card(&self) -> bool {
+        let note = &self.session.note;
+        self.sub_card.is_some() && !note.is_empty() && !note.starts_with("Answered ") && !note.starts_with("Sending to ")
     }
 
     /// Tab: the keys to the card of the next sub that asks in the thread, after the last one back to the message box.
@@ -4674,6 +4681,10 @@ impl App {
         self.session.dirty = true;
         // (the keys a thread's own question has)
         let action = self.keys.questions.action(key);
+        // a letter is the message box's again, and what goes over the whole page keeps the keys where they are. No other key gives
+        // them back unseen (→, End, a number with no choice): the next Enter would send the draft
+        let letter = matches!(key, KeyCode::Char(c) if !c.is_ascii_digit()) && !matches!(action, Some(KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc));
+        let passes = matches!(key, KeyCode::PageUp | KeyCode::PageDown | KeyCode::F(_));
         let of = format!("pick|{pane}|");
         let choices: Vec<(u64, u64)> = self.folds.iter().filter_map(|(_, k)| k.strip_prefix(&of)?.split_once('|'))
             .filter_map(|(asked, n)| Some((asked.parse().ok()?, n.parse().ok()?))).collect();
@@ -4685,9 +4696,8 @@ impl App {
                 self.session.note.clear();
                 return true;
             }
-            let mine = matches!(key, KeyCode::Enter | KeyCode::Char('0'..='9')) || matches!(action, Some(KeyCode::Enter | KeyCode::Up | KeyCode::Down));
-            if mine { self.session.note = CARD_GONE.into(); } else if !matches!(key, KeyCode::PageUp | KeyCode::PageDown) { self.sub_card = None; }
-            return mine;
+            if letter { self.sub_card = None; } else if !passes { self.session.note = CARD_GONE.into(); }
+            return !letter && !passes;
         };
         // pressed for the question before, maybe in the same words: this one is looked at first
         if asked != seen && (key == KeyCode::Enter || matches!(key, KeyCode::Char('0'..='9')) || matches!(action, Some(KeyCode::Enter | KeyCode::Up | KeyCode::Down))) {
@@ -4727,9 +4737,8 @@ impl App {
                 return true;
             }
             KeyCode::Char(c) if let Some(n) = c.to_digit(10).map(u64::from).filter(|n| (1..=last).contains(n)) => n,
-            // read on, the keys stay
-            KeyCode::PageUp | KeyCode::PageDown => return false,
-            _ => { self.sub_card = None; return false; }
+            _ if letter => { self.sub_card = None; return false; }
+            _ => return !passes,
         };
         self.session.note.clear();
         self.open_row(&format!("pick|{pane}|{asked}|{n}"));
@@ -4765,6 +4774,8 @@ impl App {
             Some(("pick", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
                 && let Some((pane, asked)) = pane.rsplit_once('|') && let Ok(asked) = asked.parse() {
                 self.sub_answer.insert(pane.into(), (asked, n));
+                // its send is new, also where one stood before: the second click of two doesn't send
+                self.card_rows.borrow_mut().remove(&format!("send|{pane}|{asked}"));
                 self.to_card(pane, asked);
                 if CARD_REFUSED.contains(&self.session.note.as_str()) { self.session.note.clear(); }
                 self.sub_changed.remove(pane);
@@ -4858,7 +4869,10 @@ impl App {
             return self.follow_nav();
         }
         match n.key(key, &lines, page) {
-            nav::Did::Leave => return self.session.note.clear(),
+            nav::Did::Leave => {
+                self.session.dirty = true;
+                return self.session.note.clear();
+            }
             nav::Did::Copy(text, count) => {
                 self.session.note = match nav::copy(&nav::clean(&text)) {
                     Ok(()) => format!("copied {count} line{}", if count == 1 { "" } else { "s" }),
@@ -6028,6 +6042,7 @@ impl App {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
+        let card = self.sub_card.clone();
         if matches!(m.kind, MouseEventKind::Down(_)) { (self.home_pick, self.sub_card) = (None, None); }
         if let Some(help) = &mut self.help {
             match m.kind {
@@ -6346,7 +6361,8 @@ impl App {
                     self.session.dirty = true;
                 }
                 Some(key) => self.open_row(&key),
-                None => self.session.note = "That line changed. Nothing was done.".into(),
+                // (the card keeps the keys it had: an Enter after it is no draft's)
+                None => (self.sub_card, self.session.note) = (card, "That line changed. Nothing was done.".into()),
             },
             Some(Hit::Fold) => {
                 self.unfold_tools = !self.unfold_tools;
@@ -6824,8 +6840,9 @@ impl App {
         if self.session.state.asks.is_none() { self.question.given = false; }
         self.ahead = 0;
         let menu = self.menu();
-        // (a draft that begins a command has its menu open: with the keys on the card, they are the card's all the same)
-        if key.modifiers.is_empty() && (menu.is_empty() || self.sub_card.is_some()) && self.session.state.asks.is_none() && !self.dash {
+        // (a draft that begins a command or names a file has its menu open: Tab is the card's as the card says, and with the keys on
+        // it so are the others. What was meant as an answer would go with the draft)
+        if key.modifiers.is_empty() && (menu.is_empty() || key.code == KeyCode::Tab || self.sub_card.is_some()) && self.session.state.asks.is_none() && !self.dash {
             if key.code == KeyCode::Tab && self.next_card() || key.code != KeyCode::Tab && self.card_key(key.code) { return; }
         } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('j')) || self.session.state.asks.is_some() { self.sub_card = None; }
         match key.code {

@@ -13,6 +13,8 @@ use crate::view;
 pub enum Part {
     Pick(u64),
     Send,
+    /// The last row, which says how the card gets its answer.
+    Foot,
 }
 
 pub struct Choice<'a> {
@@ -517,9 +519,13 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
         }
     }
 
-    // 7. Fixed-height detail area under the list for the longest `exact` or cut description.
+    // 7. Optional ready-made footer row.
+    if let Some(foot) = &ask.foot {
+        out.push(bar_row(&bar, foot.clone(), text_w, vec![(0..(BAR_W + text_w) as u16, Part::Foot)]));
+    }
+
+    // 8. Fixed-height detail area under the last row for the longest `exact` or cut description.
     if detail_h > 0 {
-        out.push(Row { line: Line::from(bar.clone()), hits: Vec::new() });
         for k in 0..detail_h {
             if let Some(line) = picked_detail.as_ref().and_then(|v| v.get(k)) {
                 out.push(bar_row(&bar, Line::styled(line.clone(), view::HOME_META), text_w, Vec::new()));
@@ -527,11 +533,6 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
                 out.push(Row { line: Line::from(bar.clone()), hits: Vec::new() });
             }
         }
-    }
-
-    // 8. Optional ready-made footer row.
-    if let Some(foot) = &ask.foot {
-        out.push(bar_row(&bar, foot.clone(), text_w, Vec::new()));
     }
 
     out

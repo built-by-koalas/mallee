@@ -2437,12 +2437,14 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
     for (i, line) in lines.iter().enumerate().rev() {
         // the gutter drawn on its own, the words wrapped beside it: a long line's next rows keep its column
         let mut line = live(line);
-        // a sub's question sends its answer, but for a no, only with its card in view from its first row: else its
+        // a sub's question sends its answer, but for a no, only with all of its card in view: else its
         // button opens the sub's thread, where all of it is read
         if skip == 0 && let Some(key) = app.fold_end(i).filter(|k| k.starts_with("send|")) {
             let over = lines[..i].iter().enumerate().rev().take_while(|(_, l)| crate::subs::asked(l)).map(|(j, _)| app.height(j, w) as usize).sum::<usize>();
+            // and to its last: the rest of the choice and the agent's exact words stand under this row
+            let under = lines[i + 1..].iter().enumerate().take_while(|(_, l)| crate::subs::asked(l)).map(|(j, _)| app.height(i + 1 + j, w) as usize).sum::<usize>();
             match app.sends(key) {
-                Some((_, no)) if !no && over + 1 > (y - area.y) as usize => line = std::borrow::Cow::Owned(crate::subs::opens(&line)),
+                Some((_, no)) if !no && (over + 1 > (y - area.y) as usize || under > (area.bottom() - y) as usize) => line = std::borrow::Cow::Owned(crate::subs::opens(&line)),
                 Some(_) if !covered => { app.sub_sends.borrow_mut().insert(key.into()); }
                 _ => {}
             }
@@ -2584,7 +2586,9 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         (vec![Span::styled("/memory ", Style::new().fg(accent())), Span::styled("keep: ", dim())], "a fact every agent here should start with".into())
     } else {
         // an agent starting or reading what it was handed: the title line's mallee says so
-        let hint = if app.nav.is_some() {
+        let hint = if app.sub_card.is_some() {
+            format!("Tell {} more…   {}", app.agent_name(), app.keys.questions.hint(&app.keys, ratatui::crossterm::event::KeyCode::Esc, "or click to write here"))
+        } else if app.nav.is_some() {
             format!("Reading · {}", app.keys.hint("i", "writes"))
         } else if app.session.starting.is_some() || (app.session.hand_started.is_some() && app.session.hand_next.is_none() && !app.session.handed.is_empty() && app.session.working()) {
             String::new()
@@ -2605,7 +2609,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         };
         // the mode, the agent and its model are under the card, not in it
         if !app.koala_welcome() && !app.dash {
-            (canvas_lead(), if hint.is_empty() { hint } else { format!(" {hint}") })
+            (canvas_lead(app), if hint.is_empty() { hint } else { format!(" {hint}") })
         } else {
             (vec![Span::styled("❯ ", Style::new().fg(accent()))], hint)
         }
@@ -2617,7 +2621,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         spans.push(Span::styled(hint, HOME_META));
         put(frame, x, y, w, Line::from(spans));
         hit(app, x + hw, y, w.saturating_sub(hw), 1, Hit::Draft(0, 0));
-        if app.home_pick.is_none() && app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw, y)); }
+        if app.home_pick.is_none() && app.sub_card.is_none() && app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw, y)); }
         return;
     }
     // the composer: wrapped under itself, its rows starting where the words do
@@ -2631,11 +2635,12 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         let line = Line::from(spans);
         put(frame, x, y + i as u16, w, line);
     }
-    if app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw + cc as u16, y + (cr - skip) as u16)); }
+    if app.sub_card.is_none() && app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw + cc as u16, y + (cr - skip) as u16)); }
 }
 
-fn canvas_lead() -> Vec<Span<'static>> {
-    let you = crate::review::mark("you").unwrap_or_else(|| Span::styled("❯", home_key().bold()));
+fn canvas_lead(app: &App) -> Vec<Span<'static>> {
+    // (dim while a sub's card has the keys)
+    let you = if app.sub_card.is_some() { Span::styled("❯", dim()) } else { crate::review::mark("you").unwrap_or_else(|| Span::styled("❯", home_key().bold())) };
     let pad = GUTTER.saturating_sub(you.width());
     vec![you, Span::raw(" ".repeat(pad))]
 }
@@ -2689,7 +2694,7 @@ fn draft(app: &App, w: u16) -> Draft {
         if i == cr {
             cursor.0 = out.len();
         }
-        let mut line = if i == 0 { canvas_lead() } else { vec![Span::raw(" ".repeat(GUTTER))] };
+        let mut line = if i == 0 { canvas_lead(app) } else { vec![Span::raw(" ".repeat(GUTTER))] };
         line.extend(lit_row(row, &chosen));
         out.push((Line::from(line), Some(Hit::Draft(row.0, row.1.chars().count()))));
         for &(_, k) in under.iter().filter(|(r, _)| *r == i) {
@@ -2716,7 +2721,7 @@ impl Draft {
         }
         let ready = quiet && !app.input.text.trim().is_empty();
         let mode = vim_mode(app).is_some();
-        if let Some(send) = self.send && (mode || !inline || ready && app.scroll == 0) {
+        if let Some(send) = self.send && app.sub_card.is_none() && (mode || !inline || ready && app.scroll == 0) {
             let row = area.bottom() - 1;
             let len = Span::raw(&send).width() as u16;
             let style = if mode {
@@ -2739,7 +2744,7 @@ impl Draft {
             if let Some(action) = action { hit(app, at, row, w.saturating_sub(GUTTER as u16), 1, action); }
         }
         let (cr, cc) = self.cursor;
-        if app.layout_edit.is_none() && !left_over(app, frame.area().width) && (skip..skip + area.height as usize).contains(&cr) {
+        if app.sub_card.is_none() && app.layout_edit.is_none() && !left_over(app, frame.area().width) && (skip..skip + area.height as usize).contains(&cr) {
             frame.set_cursor_position((at + cc as u16, y + (cr - skip) as u16));
         }
     }
@@ -2904,7 +2909,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (vec![Span::styled(format!("{} Stopping {}", spin(), app.session.agent), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.state.sign_in {
         (vec![Span::styled("Sign in from the agent's terminal", Style::new().fg(Color::Yellow))], vec![])
-    } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") {
+    } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") || app.refused_card() {
         (vec![Span::styled(app.session.note.clone(), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.unconfirmed() && app.session.failed.is_none() && !app.session.note.starts_with("Draft ") {
         let mut label = "Delivery unconfirmed · check Terminal".to_string();
@@ -2914,7 +2919,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         // what goes on while it works or starts: here, at the bottom, by the card (the mallee up top keeps its face)
         let (_, says, c) = mood(app);
         let left = vec![Span::styled(format!("{}  {says}", spin()), Style::new().fg(c))];
-        let right = if app.session.working() { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
+        let right = if app.session.working() && app.sub_card.is_none() { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
         (left, right)
     } else if app.session.state.background > 0 && matches!(app.session.note.as_str(), "" | "Interrupted") {
         let prefix = if app.session.stopped.is_some() { "Turn stopped · " } else { "" };
@@ -5590,12 +5595,6 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         frame.render_widget(Paragraph::new(l.clone()), Rect { x: x.saturating_sub(2), y: grid::RULE + 1 + i as u16, width: w + 4, height: 1 });
     }
     let mut below = if opened.is_empty() { top_y } else { grid::RULE + 2 + opened.len() as u16 };
-    // the sidebar closed (or no room for it), a sub that asks says so over the card, so it is not missed
-    // ponytail: its card counted as in view by lines, not by wrapped rows
-    let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r + 16 < full.height as usize);
-    let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
-    // with the blank row over it, where rows are not short
-    let notice = if asking_sub.is_some() { 1 + gap } else { 0 };
     let editing = draft_visible(app) && asking(app).is_none();
     let inline = editing && app.canvas_on();
     let modes = app.overlay == Overlay::Modes;
@@ -5606,6 +5605,15 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let (cx, cw) = if wide || !editing && asking(app).is_none() { (px, pw) } else { (x, w) };
     let field = editing.then(|| draft(app, cw));
     let rows = field.as_ref().map_or(0, |d| d.lines.len().max(1));
+    // the sidebar closed (or no room for it), a sub that asks says so over the card, so it is not missed (but never beside its own card:
+    // reckoned with the rows the thread has without that line)
+    // ponytail: its card counted as in view by lines, not by wrapped rows
+    let taken = if editing { rows.min(COMPOSER_ROWS as usize) as u16 } else { composer_rows(app, cw, full.height) + 1 };
+    let free = bottom.saturating_sub(below + chips + taken + gap + 1) as usize;
+    let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r <= free);
+    let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
+    // with the blank row over it, where rows are not short
+    let notice = if asking_sub.is_some() { 1 + gap } else { 0 };
     let turn = if app.short_window || app.layout.thread().compact { 3 } else if inline { TURN_ROWS } else { TURN_ROWS - 2 };
     if modes && opened.is_empty() && bottom.saturating_sub(below + notice) < turn + 6 { below = below.min(grid::RULE + 1); }
     let room = bottom.saturating_sub(below + notice + chips);
