@@ -1,5 +1,6 @@
 import { render } from "preact";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
+import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
@@ -28,11 +29,30 @@ async function keys(): Promise<string[]> {
   return [...new Set([given, localStorage.getItem(KEY) ?? undefined])].filter((k) => k !== undefined);
 }
 
+/** What may have been sent, over a reload of this window. Storage can be blocked: then it is only not remembered. */
+const SENT: Memory = {
+  read() {
+    try {
+      return sessionStorage.getItem("mallee-sent") ?? undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  write(text) {
+    try {
+      sessionStorage.setItem("mallee-sent", text);
+    } catch {
+      // (as above)
+    }
+  },
+};
+
 class Page implements Does {
   private world: World = {};
   private status: Status = { at: "connecting" };
   private route: Route = route(location.pathname);
   private readonly link: Link;
+  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), () => this.draw(), SENT);
   private readonly root: Element;
   private drawing = false;
   private looked = "";
@@ -43,7 +63,8 @@ class Page implements Does {
   constructor(root: Element, connect: Connect) {
     this.root = root;
     addEventListener("popstate", () => this.show(route(location.pathname)));
-    document.addEventListener("visibilitychange", () => this.look());
+    document.addEventListener("visibilitychange", () => (document.hidden ? this.desk.flush() : this.look()));
+    addEventListener("pagehide", () => this.desk.flush());
     setInterval(() => this.draw(), 30_000); // "4 min" goes on
     this.link = connect({ line: (line) => this.hear(line), status: (status) => this.stands(status) });
     this.draw();
@@ -72,13 +93,21 @@ class Page implements Does {
         setTimeout(() => this.world.open && this.world.asks === asks && this.open(thread, false), 400);
         return;
       }
-      this.world = refuse(this.world, asks, told);
+      this.world = refuse(this.world, asks, { ...told, ...(take && told.code === "occupied" && { taken: true as const }) });
       this.draw();
+    });
+  };
+
+  start = (params: Start): void => {
+    void this.desk.starts(params).then((thread) => {
+      // Somebody who went elsewhere meanwhile stays there: it stands in the list.
+      if (thread !== undefined && this.route.at === "new") this.go({ at: "thread", thread });
     });
   };
 
   private show(to: Route): void {
     this.route = to;
+    if (to.at === "new") void this.desk.load(NEW);
     const id = threadOf(to);
     if (id !== undefined) {
       const thread = find(this.world.threads, id)?.thread ?? id;
@@ -95,12 +124,21 @@ class Page implements Does {
     if (status.at === "up") this.upSince = Date.now();
     const thread = this.world.open?.thread ?? threadOf(this.route);
     if (status.at === "up" && thread !== undefined) this.open(thread, false);
+    if (status.at === "up" && this.route.at === "new") void this.desk.load(NEW);
     this.draw();
   }
 
   private hear(line: FromServer): void {
+    const was = this.world.open?.thread;
     this.world = apply(this.world, line);
     const open = this.world.open;
+    if (open && was !== undefined && open.thread !== was) this.desk.rename(was, open.thread);
+    if (open && line.event === "opened" && !open.asked) void this.desk.load(open.thread);
+    if (line.event === "send_failed") {
+      const thread = line.thread === undefined ? open?.thread : (find(this.world.threads, line.thread)?.thread ?? line.thread);
+      if (thread !== undefined) this.desk.failed(thread, line.error);
+    }
+    if (open) this.desk.look(open, find(this.world.threads, open.thread)?.state === "failed");
     // Its agent named the conversation: the address follows, without a step of its own for Back.
     if (open && (this.route.at === "thread" || this.route.at === "changes") && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {
       this.route = { ...this.route, thread: open.thread };

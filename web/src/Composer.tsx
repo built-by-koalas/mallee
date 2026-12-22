@@ -1,0 +1,97 @@
+import type { ComponentChildren } from "preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
+import { mayWrite, type Box, type Desk } from "./desk.ts";
+import { Icon, Logo } from "./Marks.tsx";
+import { modeOf } from "./modes.ts";
+import type { Open } from "./world.ts";
+
+/** Where words are written: as high as they are. Enter is what `enter` makes of it, and Shift+Enter a new line. */
+export function Field(props: { text: string; label: string; hint: string; rows?: number; still?: boolean; focus?: boolean; onType: (text: string) => void; onEnter: (alt: boolean) => void }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const e = field.current;
+    if (!e) return;
+    e.style.height = "auto";
+    e.style.height = `${e.scrollHeight}px`;
+  }, [props.text]);
+  useLayoutEffect(() => {
+    if (props.focus) field.current?.focus();
+  }, []);
+  return (
+    <textarea
+      ref={field}
+      rows={props.rows ?? 1}
+      value={props.text}
+      readOnly={props.still}
+      aria-label={props.label}
+      placeholder={props.hint}
+      onInput={(e) => props.onType(e.currentTarget.value)}
+      onKeyDown={(e) => {
+        // While a word is put together from several keys Enter only ends it, and a finger's keyboard has no Shift+Enter.
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.repeat || matchMedia("(pointer: coarse)").matches) return;
+        e.preventDefault();
+        props.onEnter(e.altKey);
+      }}
+    />
+  );
+}
+
+export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; desk: Desk; up: boolean; name: string }) {
+  const { state, thread } = open;
+  const works = state?.busy === true;
+  const typed = box.text.trim() !== "";
+  const may = up && mayWrite(open);
+  const send = (): void => void (may && desk.send(open));
+  const wait = (): void => void (up && works && state.target && desk.wait(open));
+  const hint =
+    state?.asks ? "Answer the question first"
+    : state?.sign_in ? `Sign in to ${name} first`
+    : works ? `Tell ${name} more…`
+    : name === "koala" ? "Ask koala…"
+    : `Tell ${name} what to do next…`;
+  const says =
+    !up ? "Not connected. Your words are kept."
+    : !typed ? undefined
+    : state?.asks ? "Kept here until you’ve answered."
+    : works ? "Enter sends now, Option or Alt+Enter when it is done"
+    : "Enter sends, Shift+Enter starts a new line";
+  const mode = state && modeOf(state.agent, state.mode);
+  const next = box.queue[0];
+  return (
+    <div class="dock">
+      {box.error !== undefined && <p class="note bad" role="alert">{box.error}</p>}
+      {box.queue.length > 0 && (
+        <ul class="queue" aria-label="Waiting to be sent">
+          {box.queue.map((w) => (
+            <li key={w.id}>
+              <Icon of="stack" />
+              <span class="cut" title={w.text}>{w.text}</span>
+              <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? "Waits for you" : "Waits for the one before")}</span>
+              {w === next && w.held === undefined && !works && <button class="b" disabled={!may || !state?.target} onClick={() => void desk.next(open)}>Send now</button>}
+              <button class="tic" aria-label="Take it back into the message box" title="Take it back" onClick={() => void desk.takeBack(thread, w.id)}><Icon of="close" /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div class="box">
+        <Field text={box.text} label={`Message to ${name}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (alt && works ? wait() : send())} />
+        <div class="under">
+          {state && <Runs agent={state.agent} model={state.model} />}
+          {mode && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
+          <span class="hint" role={up ? undefined : "status"}>{says}</span>
+          {works && typed && <button class="b" disabled={!up || !state.target} onClick={wait}>Send when done</button>}
+          {works && typed && <button class="b pri" disabled={!may} onClick={send}>Send now</button>}
+          {works ? (
+            <button class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onClick={() => void desk.stop(open)}><i /></button>
+          ) : (
+            <button class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} aria-label="Send" title="Send" onClick={send}><Icon of="send" /></button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const Runs = ({ agent, model }: { agent: string; model: string }): ComponentChildren => (
+  <span class="runs"><Logo agent={agent} /> {[agent, model].filter(Boolean).join(" · ")}</span>
+);

@@ -1,0 +1,174 @@
+// What the person does with a question before and after Send: picked, written, sent, and what became of it. Pure.
+import { identity, offer } from "../question.ts";
+import type { Calls, OpenState, Question, ThreadId, Told } from "../wire.ts";
+
+export type Reply = { n: number[] } | { text: string; ticked?: boolean[] };
+
+/** What stands in the card besides the question. */
+export interface Draft {
+  /** `identity` of its question: with another one the choice goes. */
+  id: string;
+  /** What that question says, for one that only is asked again. */
+  says: string;
+  /** Options from 1, in no order. */
+  picks: readonly number[];
+  /** Words of one's own are picked. What is written stays also where they aren't. */
+  own: boolean;
+  text: string;
+  /** All of a folded command was shown. */
+  opened: boolean;
+  /** An answer on its way: to this question, or still to the one before. */
+  flies?: { key: string; id: string };
+  /** mallee gave it to the agent. */
+  sent?: string;
+  /** Its question is not asked any more, and the person had begun to answer it. */
+  over?: true;
+  note?: Note;
+}
+
+export type Note =
+  /** Another question than the one the person looked at. */
+  | { of: "new" }
+  /** `sure`: nothing was sent. Else mallee only says what went wrong, and a key may have reached the agent.
+   *  `before`: that was the answer to the question before this one. */
+  | { of: "failed"; error: string; sure: boolean; before?: true }
+  /** Nobody knows whether it arrived. */
+  | { of: "maybe"; before?: true }
+  /** It was given to the agent, which still asks. */
+  | { of: "still" };
+
+const saysOf = (q: Question): string => JSON.stringify([q.kind, q.text, q.options, q.command, q.cwd]);
+const begun = (d: Draft): boolean => d.picks.length > 0 || d.text.trim() !== "";
+
+/** The question that is asked now. A choice belongs to one question, and to the plan shown with it: another one begins with none. */
+export function meets(was: Draft | undefined, state: Pick<OpenState, "thread" | "target">, q: Question, plan?: string): Draft {
+  const about = q.plan ? (plan ?? "") : "";
+  const id = `${identity(state, q)}${about}`;
+  const says = `${saysOf(q)}${about}`;
+  if (was && (was.id === id || (q.request === undefined && was.says === says))) {
+    // (without a request it is being drawn again: nothing can be sent until it is the same one, and then it is as it was)
+    if (!was.over) return was;
+    const { over: _, ...back } = was;
+    return back;
+  }
+  const fresh: Draft = { id, says, picks: [], own: false, text: "", opened: false };
+  if (!was) return fresh;
+  const flies = was.flies && { flies: was.flies };
+  if (was.sent !== undefined || was.flies) return { ...fresh, ...flies };
+  // What was written stays, picked by nobody.
+  if (begun(was) || was.says !== says) return { ...fresh, text: was.text, note: { of: "new" } };
+  return fresh;
+}
+
+/** No question is asked any more. */
+export function leaves(was: Draft): Draft | undefined {
+  if (was.flies) return was.over ? was : { ...was, over: true };
+  if (was.sent !== undefined) return undefined;
+  if (begun(was) || was.note?.of === "maybe" || was.note?.of === "failed") return was.over ? was : { ...was, over: true };
+  return undefined;
+}
+
+/** A long command is folded at first: about so many lines of it are seen. */
+const LINES = 7;
+export function folds(q: Question): boolean {
+  if (q.kind !== "permission" || q.command === undefined) return false;
+  return q.command.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 80)), 0) > LINES;
+}
+
+/** The options, from 1, that can be picked now, and whether own words can. A folded command takes nothing but its No. */
+export function open(q: Question, d: Draft, answerable: boolean): { choices: number[]; words: boolean } {
+  if (!answerable || d.flies || d.sent !== undefined) return { choices: [], words: false };
+  const may = offer(q);
+  return folds(q) && !d.opened ? { choices: may.choices.filter((n) => n === q.deny), words: false } : may;
+}
+
+const quiet = (d: Draft): Draft => {
+  if (d.note?.of !== "failed") return d;
+  const { note: _, ...rest } = d;
+  return rest;
+};
+
+/** Picks one, where there are several to pick picks it or lets it go. `"own"`: words of one's own. */
+export function pick(d: Draft, q: Question, n: number | "own"): Draft {
+  const now = quiet(d);
+  if (n === "own") return q.multi ? { ...now, own: !d.own } : { ...now, own: true, picks: [] };
+  if (!q.multi) return { ...now, picks: [n], own: false };
+  return { ...now, picks: d.picks.includes(n) ? d.picks.filter((p) => p !== n) : [...d.picks, n] };
+}
+
+/** Writing is picking it. */
+export function write(d: Draft, q: Question, text: string): Draft {
+  return { ...quiet(d), text, own: true, picks: q.multi ? d.picks : [] };
+}
+
+/** What Send would send. Nothing where not all that is picked may be sent. */
+export function reply(q: Question, d: Draft, answerable: boolean): Reply | undefined {
+  const may = open(q, d, answerable);
+  if (!d.picks.every((n) => may.choices.includes(n))) return undefined;
+  const n = d.picks.toSorted((a, b) => a - b);
+  if (!d.own) return n.length === 0 || (!q.multi && n.length > 1) ? undefined : { n };
+  const text = d.text.trim();
+  if (!may.words || text === "") return undefined;
+  if (!q.multi) return { text };
+  if (q.write_in !== undefined) return { text, ticked: q.options.map((_, i) => n.includes(i + 1)) };
+  // It takes one text: what is picked, then the words, as the desktop app sends it.
+  return { text: [...n.map((i) => q.options[i - 1] ?? ""), text].join(", ") };
+}
+
+/** The same in words, for the line that stays. */
+export function told(q: Question, d: Draft): string {
+  const picked = d.picks.toSorted((a, b) => a - b).map((n) => q.options[n - 1] ?? "");
+  return [...picked, ...(d.own ? [d.text.trim()] : [])].join(", ");
+}
+
+export function flies(d: Draft, key: string): Draft {
+  const { note: _, ...rest } = d;
+  return { ...rest, flies: { key, id: d.id } };
+}
+
+/** What became of the answer with this key. */
+export function settles(d: Draft, key: string, was: Told<"answer">, says: string): Draft | undefined {
+  if (d.flies?.key !== key) return d;
+  const { flies: { id }, ...rest } = d;
+  const same = id === d.id;
+  if (!("error" in was)) {
+    if (!same) return rest;
+    return d.over ? undefined : { ...rest, sent: says };
+  }
+  const before = same ? {} : { before: true as const };
+  if (was.code === "maybe") return { ...rest, note: { of: "maybe", ...before } };
+  return { ...rest, note: { of: "failed", error: was.error, sure: was.code !== undefined, ...before } };
+}
+
+/** The agent had time to go on, and still asks the same. */
+export function stands(d: Draft): Draft {
+  if (d.sent === undefined) return d;
+  const { sent: _, ...rest } = d;
+  return { ...rest, picks: [], own: false, note: { of: "still" } };
+}
+
+/** Which part of a question was in view, from its top, in pixels: one taller than the window is scrolled through. */
+export class Sight {
+  #height = 0;
+  #part: [number, number] | undefined;
+  /** True once all of it was. */
+  sees(from: number, to: number, height: number): boolean {
+    if (Math.abs(height - this.#height) > 1) this.#part = undefined;
+    this.#height = height;
+    const [a, b] = [Math.max(0, from), Math.min(height, to)];
+    if (b > a) {
+      const p = this.#part;
+      this.#part = p && a <= p[1] && p[0] <= b ? [Math.min(a, p[0]), Math.max(b, p[1])] : [a, b];
+    }
+    return height > 0 && this.#part !== undefined && this.#part[0] <= 1 && this.#part[1] >= height - 1;
+  }
+}
+
+export type Params = Calls["answer"]["params"];
+
+/** What goes to mallee: the question whole, as it came. */
+export function params(thread: ThreadId, state: OpenState, question: Question, d: Draft, up: boolean): Params | undefined {
+  const { target } = state;
+  const answer = reply(question, d, up && target !== undefined);
+  return answer && target && { thread, target, question, ...answer };
+}

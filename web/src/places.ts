@@ -1,0 +1,45 @@
+// Where a new thread starts, of all that mallee offers: what was picked, else what fits best.
+import type { Agent, Places, Row } from "./wire.ts";
+
+export interface Where {
+  project: string;
+  agent: string;
+  model: string;
+  effort: string;
+  /** In a copy of its own, not in the folder itself. */
+  own: boolean;
+}
+
+type Machine = Places["machines"][number];
+
+export interface Chosen {
+  machine: string;
+  projects: Machine["projects"];
+  /** Those that are there. */
+  agents: Agent[];
+  project?: Machine["projects"][number];
+  agent?: Agent;
+  model: string;
+  effort: string;
+  /** Missing: a copy of its own. "": the folder itself. */
+  where?: "";
+}
+
+export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>): Chosen {
+  // (only this computer: another one is refused)
+  const here = told.machines.find((m) => m.name === host) ?? told.machines[0];
+  const projects = here?.projects ?? [];
+  const agents = (here?.agents ?? []).filter((a) => a.installed);
+  const project = projects.find((p) => p.id === picked.project) ?? projects.find((p) => p.name === name) ?? (name === undefined ? projects[0] : undefined);
+  // (one asked for that isn't there is none: the words must not go to work in another folder)
+  // The agent that was started last in this project, by the person: a helper's was somebody else's choice.
+  const last = rows.filter((r) => r.project === project?.name && r.parent === undefined && !r.koala).toSorted((a, b) => b.active - a.active)[0];
+  const agent = agents.find((a) => a.name === picked.agent) ?? agents.find((a) => a.name === last?.agent) ?? agents[0];
+  return {
+    machine: here?.name ?? "", projects, agents,
+    ...(project && { project }), ...(agent && { agent }),
+    model: agent?.models.some((m) => m.id === picked.model) ? (picked.model ?? "") : "",
+    effort: agent?.efforts.includes(picked.effort ?? "") ? (picked.effort ?? "") : "",
+    ...(picked.own === false && { where: "" as const }),
+  };
+}

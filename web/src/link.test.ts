@@ -39,6 +39,29 @@ test("a stream that says hello and ends is asked for less and less often, and th
   assert.ok(!said.includes("key"));
 });
 
+test("a press goes again with the same key after a lost connection, but a Stop never does", async (t) => {
+  const asked: { method: string; key?: string }[] = [];
+  Object.assign(globalThis, { addEventListener: () => {}, document: { hidden: false, addEventListener: () => {} } });
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    if (path === "/api/stream") return new Response(new ReadableStream({ start: (to) => to.enqueue(new TextEncoder().encode(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n`)) }));
+    asked.push(JSON.parse(String(init.body)));
+    if (asked.length % 2 === 1) throw new TypeError("lost");
+    return new Response(`{"result":{"through":1}}`);
+  });
+  let up = (): void => {};
+  const stands = new Promise<void>((done) => (up = done));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const link = connect(["k"], () => {})({ line: () => {}, status: (s) => s.at === "up" && up() });
+  await stands;
+  const said = link.ask("say", { thread: "a", text: "one" }, "press-1");
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  t.mock.timers.tick(500);
+  assert.deepEqual(await said, { result: { through: 1 } });
+  assert.deepEqual(asked.map((a) => a.key), ["press-1", "press-1"]);
+  const stop = await link.ask("interrupt", { thread: "a", target: { pane: "%1", pid: 1, agent: "claude", conv: "c" } }, "press-2");
+  assert.deepEqual(["code" in stop && stop.code, asked.length], ["maybe", 3]);
+});
+
 test("once mallee was stopped nothing more is asked, whatever keys there are", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   let asked = 0;

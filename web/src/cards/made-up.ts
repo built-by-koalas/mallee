@@ -1,0 +1,61 @@
+// Made-up questions for `?sample=cards`, one thread for each state of the card. In no built page.
+import type { Question, Turn } from "../wire.ts";
+
+export interface MadeUp {
+  thread: string;
+  title: string;
+  asks: Question;
+  /** What stands in its place after so many ms, by itself or `after` an answer. Missing: nothing is asked any more. */
+  then?: { ms?: number; asks?: Question };
+  /** What an answer gets. */
+  told?: { error: string; code?: "changed" | "maybe" };
+  /** Its answer is given, and the agent asks on. */
+  deaf?: true;
+  plan?: string;
+}
+
+const asks = (request: string, text: string, options: string[], more: Partial<Question> = {}): Question => ({
+  request, kind: "question", text, options, notes: [], selected: 1, multi: false, ticked: [], tabs: [], tab: 0, custom: true,
+  asked_by: { name: "", agent: "claude" }, machine: "macbook", cwd: "~/src/shop", ...more,
+});
+const leave = (request: string, command: string, more: Partial<Question> = {}): Question =>
+  asks(request, "Bash command\nDo you want to proceed?", ["Yes", "Yes, and don’t ask again for npm test", "No"], { kind: "permission", custom: false, command, whole: true, once: 1, deny: 3, ...more });
+
+const which = asks("r1", "Which file should the bookkeeper get?", ["One table with every order", "One PDF for each month", "Both"], { notes: ["Opens in Excel and Numbers", "Good for printing", "Takes longer to build"] });
+const back = asks("r2", "Should the table include orders that were sent back?", ["Yes, marked as sent back", "No, leave them out"]);
+const columns = ["Order number", "Date", "Customer’s name", "Total", "Tax", "Type something."];
+const parts = [{ name: "File", done: true }, { name: "Time", done: false }, { name: "Button", done: false }];
+const { request: _, ...drawn } = which;
+const MONTHS = `for month in 01 02 03 04 05 06 07 08 09 10 11 12; do
+  node scripts/export.js --year 2026 --month $month \\
+    --out ~/src/shop/exports/orders-2026-$month.csv
+done
+cat exports/orders-2026-*.csv > exports/orders-2026.csv
+wc -l exports/orders-2026.csv
+node scripts/check-totals.js exports/orders-2026.csv
+rm exports/orders-2026-*.csv
+node scripts/mail.js --to books@shop.example \\
+  --file exports/orders-2026.csv`;
+
+export const CARDS: MadeUp[] = [
+  { thread: "ask-one", title: "Export the orders", asks: which },
+  { thread: "ask-many", title: "Choose the columns", asks: asks("r3", "Which columns belong in the table?", columns, { multi: true, ticked: columns.map(() => false), write_in: 6, notes: ["", "", "Personal data"] }) },
+  { thread: "ask-parts", title: "Three questions at once", asks: asks("r4", "How far back should it go?", ["This year", "Everything"], { tabs: parts, tab: 1 }), then: { asks: asks("r5", "Where should the button go?", ["In the menu", "Next to the search"], { tabs: parts, tab: 2 }) } },
+  { thread: "ask-permission", title: "Add up the basket once", asks: leave("r6", "npm test -- --watch=false") },
+  { thread: "ask-long", title: "A long command", asks: leave("r7", MONTHS) },
+  { thread: "ask-part", title: "Not all of a command", asks: leave("r8", "node scripts/export.js --year 2026 --out …", { whole: false }) },
+  { thread: "ask-hidden", title: "A command with hidden signs", asks: leave("r9", "rm -rf build \u202e#\u2066 gnp.nalp\u200b") },
+  { thread: "ask-wait", title: "Still being drawn", asks: drawn },
+  { thread: "ask-tall", title: "A question taller than the window", asks: asks("r10", `Which of these is right?\n${Array.from({ length: 70 }, (_, i) => `${i + 1}. The shelf by the door holds ${i + 3} pots.`).join("\n")}`, ["The first half", "The second half"]) },
+  { thread: "ask-plan", title: "A plan to agree to", plan: "## Round once\n\n1. Add the rows first\n2. Round the total\n3. Mend the test in `till.test.ts`", asks: asks("r11", "Would you like to proceed?", ["Yes, and accept edits", "Yes, and ask for each edit", "Tell claude what to change"], { plan: true, custom: false }) },
+  { thread: "ask-noplan", title: "A plan that isn’t there", asks: asks("r12", "Would you like to proceed?", ["Yes", "No"], { plan: true, custom: false }) },
+  { thread: "ask-changes", title: "A question that changes", asks: which, then: { ms: 2500, asks: back } },
+  { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },
+  { thread: "ask-refused", title: "An answer that is refused", asks: which, told: { error: "The question changed or closed. Nothing was sent.", code: "changed" } },
+  { thread: "ask-maybe", title: "An answer nobody knows of", asks: which, told: { error: "The connection was lost on the way.", code: "maybe" } },
+  { thread: "ask-deaf", title: "An agent that asks on", asks: which, deaf: true },
+];
+
+export const said = (n: number, text: string, plan?: string): Turn => ({
+  n, kind: "said", at: "", text, status: "", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...(plan !== undefined && { plan }),
+});
