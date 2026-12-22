@@ -890,7 +890,7 @@ mod tests {
 static ASKED: std::sync::Mutex<Option<Control>> = std::sync::Mutex::new(None);
 
 /// The kept control client let go of, detached as a client asks (see Control's drop): a program that kept one
-/// calls this before it ends, as a client lost at its exit crashes tmux 3.7b's server.
+/// calls this before it ends, as a client lost at its exit can crash the server of tmux 3.4 to 3.7b.
 pub fn let_go() {
     // not waited for: one being asked right now, of a server that may never answer, detaches as this mallee ends
     if let Ok(mut kept) = ASKED.try_lock() { drop(kept.take()); }
@@ -914,6 +914,11 @@ fn through_control(args: &[&str]) -> Option<Result<String, String>> {
     }
     let mut kept = ASKED.lock().unwrap_or_else(|e| e.into_inner());
     if kept.is_none() {
+        // no server: said as tmux would, without starting it to say so
+        let socket = socket();
+        if std::os::unix::net::UnixStream::connect(&socket).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)) {
+            return Some(Err(format!("no server running on {socket}")));
+        }
         // a server already running (a client would start one), its sessions there to attach to
         spawned(&["has-session"]).ok()?;
         *kept = Some(Control::open()?);
@@ -988,7 +993,7 @@ impl Control {
                 return None;
             }
         }
-        // never by itself once its last client is gone, whatever the person's own setting: tmux 3.7b then ends the
+        // never by itself once its last client is gone, whatever the person's own setting: tmux (3.4 to 3.7b) then ends the
         // session under the client leaving it, and the next command or loss crashes the server and all it runs
         c.ask("set-option destroy-unattached off")?.ok()?;
         Some(c)

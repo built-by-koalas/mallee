@@ -369,6 +369,7 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
         // threads arriving redraw the page; keys and the mouse are waited for meanwhile
         let mut came = false;
         while let Ok((f, hs)) = heads_rx.try_recv() { heads.insert(f, hs); came = true; }
+        if crate::hosted::over() && !(editing && !input.text.trim().is_empty()) { return Ok(None); }
         if !event::poll(std::time::Duration::from_millis(if came { 0 } else { 150 })).map_err(|e| e.to_string())? { continue; }
         let key = match event::read().map_err(|e| e.to_string())? {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
@@ -390,6 +391,8 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                     continue;
                 }
             }
+            Event::FocusLost => { mallee::attention::looked(false); continue; }
+            Event::FocusGained => { mallee::attention::looked(true); continue; }
             Event::Paste(s) if editing => {
                 let s = s.trim_end_matches(['\n', '\r']);
                 if s.chars().any(char::is_control) { note = "Paste a single line".into(); continue; }
