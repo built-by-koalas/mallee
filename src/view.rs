@@ -2734,7 +2734,8 @@ fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
         app.question.air.set(if height >= 28 && a.options.len() <= 5 { 2 } else { u8::from(height >= 20) });
         // laid out as wide as it is drawn: inside its bar and margins
         let w = w.saturating_sub(4);
-        let room = height.saturating_sub(5 + composer_chips(app));
+        // under the tabs, with who asks over it and a row of its ground below
+        let room = height.saturating_sub(3 + grid::top(height) + footer_spacing(height).1 + composer_chips(app));
         let limit = if prefs.rows == 0 { room } else { room.min(prefs.rows) } as usize;
         let fixed = 1 + (!a.tabs.is_empty()) as usize + answer_rows(app, w);
         let lay = || question_body(&app.question, a, app.session.own_key(), w, prefs.notes, limit.saturating_sub(fixed));

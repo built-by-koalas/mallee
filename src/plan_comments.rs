@@ -668,6 +668,22 @@ fn screen(app: &mut App) -> Vec<String> {
 }
 
 #[test]
+fn a_long_question_stays_under_the_tabs() {
+    alone("a_long_question_stays_under_the_tabs", || {
+        for h in [12, 16, 24, 30, 48] {
+            let (mut app, _tx) = app();
+            app.session.state.asks = Some(long_approval());
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
+            t.draw(|f| view::draw(&mut app, f)).unwrap();
+            let b = t.backend().buffer();
+            let rows: Vec<String> = (0..h).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect()).collect();
+            assert!(rows[1].chars().all(|c| matches!(c, '─' | '━')) && (h < 16 || rows[2].trim().is_empty()), "{h}: {rows:#?}");
+            assert!(rows[2..].iter().any(|r| r.contains("codex asks you")) && rows.iter().any(|r| r.contains("Bash command")) && rows.iter().any(|r| r.contains("1  Yes")), "{h}: {rows:#?}");
+        }
+    });
+}
+
+#[test]
 fn a_question_only_the_terminal_answers_says_so_at_once() {
     alone("a_question_only_the_terminal_answers_says_so_at_once", || {
         let (mut app, _tx) = app();
