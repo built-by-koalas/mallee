@@ -3270,6 +3270,8 @@ while True:
     assert not (root / "sent").exists(), (root / "sent").read_bytes()
     # (claude at rest: while it works the card moves as its last line comes and goes, and one click goes beside it)
     t.expect("Message claude", absent="Waiting for claude")
+    # (at rest, that line has just gone and the card has moved: a click counts once it has stood still)
+    time.sleep(.9)
     t.click("Keep it")
     t.expect("❯ 2")
     # (chosen, the word of the change goes and Send moves up: a click on it counts once it has stood still)
