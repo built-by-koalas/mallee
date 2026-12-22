@@ -179,15 +179,19 @@ pub fn beside_box(agent: &str, screen: &str) -> Option<String> {
         // agy's chooser is known by its own keys, wherever its message box is
         "agy" => agy_chooses(screen).then(|| screen.into()),
         "claude" | "codex" | "pi" => {
-            // the box is between two rules drawn from the screen's edge; a rule in the draft is set in
-            let rules: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].starts_with(&"─".repeat(20))).collect();
-            let asks_after = |i: usize| lines[i + 1..].iter().any(|l| listed(l).is_some());
+            // the box is between two rules drawn from the screen's edge, a name in them or not; one in a draft is set in
+            let rules: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].starts_with('─') && lines[i].matches('─').count() >= 20).collect();
+            // a question's own keys under the second rule ("4. Chat about this", "Enter to select · Esc to cancel")
+            let asks_after = |i: usize| lines[i + 1..].iter().any(|l| {
+                let low = l.to_lowercase();
+                listed(l).is_some() || ["enter to select", "enter to submit", "enter to confirm", "enter confirm", "esc to cancel"].iter().any(|k| low.contains(k))
+            });
             let boxed = rules.windows(2).rev().take(3).any(|w| !asks_after(w[1]) && match lines[w[0] + 1..w[1]].iter().find(|l| !l.trim().is_empty()) {
-                // a question's panel begins with its title, set in from the edge
+                // a question's panel begins with its title, set in from the edge; pi marks its box with nothing
                 Some(l) => match agent {
                     "claude" => l.starts_with(['❯', '!']),
                     "codex" => l.starts_with(['›', '!']),
-                    _ => !l.starts_with(' '),
+                    _ => true,
                 },
                 None => agent == "pi",
             });
@@ -196,16 +200,24 @@ pub fn beside_box(agent: &str, screen: &str) -> Option<String> {
             (!boxed && !under).then(|| screen.into())
         }
         "opencode" => {
-            // "┃  Build · model" closes the box, over its foot
-            let boxed = lines.iter().rposition(|l| l.trim_start().starts_with("╹▀▀")).and_then(|foot| foot.checked_sub(1))
-                .is_some_and(|i| lines[i].trim_start().strip_prefix('┃').is_some_and(|l| l.contains(" · ")));
-            (!boxed).then(|| screen.into())
+            // "┃  Build · model" closes the box, over its foot, on two lines where it is narrow
+            let boxed = lines.iter().rposition(|l| l.trim_start().starts_with("╹▀▀"))
+                .is_some_and(|foot| lines[foot.saturating_sub(3)..foot].iter().any(|l| l.trim_start().strip_prefix('┃').is_some_and(|l| l.contains(" · "))));
+            (!boxed || opencode(screen).is_some()).then(|| screen.into())
         }
         "grok" => {
-            let Some(foot) = lines.iter().rposition(|l| l.trim_start().starts_with('╰') && l.trim_end().ends_with('╯')) else { return Some(screen.into()) };
-            let Some(top) = lines[..foot].iter().rposition(|l| l.trim_start().starts_with('╭')) else { return Some(screen.into()) };
-            let mine = lines[top + 1..foot].first().is_some_and(|l| l.trim_start_matches([' ', '│']).starts_with('❯'));
-            Some(lines.iter().enumerate().map(|(i, l)| if mine && i > top && i < foot { "" } else { l }).collect::<Vec<_>>().join("\n"))
+            let edge = |l: &&str| l.trim_start().starts_with('╰') && l.trim_end().ends_with('╯');
+            let Some(foot) = lines.iter().rposition(edge) else { return Some(screen.into()) };
+            let top = lines[..foot].iter().rposition(|l| l.trim_start().starts_with('╭'));
+            // a draft taller than the screen has only its foot, the model's name in it
+            let from = match top {
+                Some(top) if lines[top + 1..foot].first().is_some_and(|l| l.trim_start_matches([' ', '│']).starts_with('❯')) => top + 1,
+                None if lines[foot].contains("Grok ") => 0,
+                _ => return Some(screen.into()),
+            };
+            // its own choices are radio buttons or end in their key: "1." beside its box is a list it wrote
+            let listed = |l: &str| numbered(l).is_some() && !l.contains("(○)") && !l.contains("(●)");
+            Some(lines.iter().enumerate().map(|(i, l)| if i >= from && i < foot || listed(l) { "" } else { l }).collect::<Vec<_>>().join("\n"))
         }
         _ => Some(screen.into()),
     }
@@ -215,11 +227,12 @@ pub fn beside_box(agent: &str, screen: &str) -> Option<String> {
 /// the last thing on the screen but its status. At rest and at work its message box is there instead, so a
 /// numbered list in what it said, or in what it was told, is no question.
 pub fn agy_chooses(screen: &str) -> bool {
-    // the message box's rules count: under the keys there is at most a status
+    // under the keys there is at most a status, wrapped where it is narrow: never the message box
     let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
     let Some(keys) = lines.iter().rposition(|l| l.trim_start().starts_with("↑/↓ Navigate")) else { return false };
     let choices = lines[..keys].iter().rposition(|l| l.trim_start().starts_with("────")).map_or(0, |i| i + 1);
-    lines.len() - keys <= 3 && lines[choices..keys].iter().any(|l| listed(l).is_some())
+    let under = &lines[keys + 1..];
+    under.len() <= 6 && !under.iter().any(|l| l.starts_with("────") || l.trim() == ">") && lines[choices..keys].iter().any(|l| listed(l).is_some())
 }
 
 /// The question a screen ends with, when it shows one.
@@ -794,6 +807,16 @@ mod tests {
         }
         let grok = format!("  Hello.\n  ╭{0}╮\n{1}  ╰{0} Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+x:shortcuts\n", "─".repeat(60), typed("❯").lines().map(|l| format!("  │ {l:<58} │\n")).collect::<String>());
         assert!(on(&grok).is_some() && on(&beside_box("grok", &grok).unwrap()).is_none());
+        // a list grok wrote above its empty box, and a draft of its own taller than the screen
+        let list = "  I sent 2 items:\n  1. Fix the id.\n  2. Order them.\n  Press enter to open each.\n";
+        for screen in [format!("{list}  ╭{0}╮\n  │ ❯ │\n  ╰{0} Grok 4.7 (high) ─╯\n  Shift+Tab:mode\n", "─".repeat(60)), grok.split_once("╮\n").unwrap().1.to_string()] {
+            assert!(on(&screen).is_some() && beside_box("grok", &screen).and_then(|s| on(&s)).is_none(), "{screen}");
+        }
+        // a box with a name in its rule, a draft that begins with its list or is set in, a narrow opencode
+        let named = format!("── tui-lead {}", "─".repeat(100));
+        assert_eq!(beside_box("claude", &format!("{named}\n❯ 1. Fix it\n  2. Test it\n  press enter to go on\n{rule}\n  ⏸ plan mode on\n")), None);
+        assert_eq!(beside_box("pi", &format!("{rule}\n  ❯ 1. Yes\n    2. No\n  Enter to select\n{rule}\n~/src/mallee (main)\n")), None);
+        assert_eq!(beside_box("opencode", "  ┃  1. Yes\n  ┃  2. No\n  ┃  enter submit\n  ┃\n  ┃  Build · Gemini 4\n  ┃  Neon high\n  ╹▀▀▀▀▀▀\n"), None);
         // taller than the screen: only its foot is drawn
         assert_eq!(beside_box("claude", claude.split_once(&format!("{rule}\n")).unwrap().1), None);
         // at work, the box empty: words in what it was sent, in a command it runs or in a list it wrote
@@ -816,6 +839,10 @@ mod tests {
         for (agent, screen) in [
             ("claude", format!("{rule}\n ☐ Colour\n\nWhich colour do you prefer?\n\n❯ 1. Red\n  2. Green\n  3. Type something.\n{rule}\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n")),
             ("claude", format!("{rule}\n Bash command\n\n   rm -r out\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend\n")),
+            // its title gone off the top, and one with a note open in a box of its own
+            ("claude", format!("{rule}\n❯ 1. Red\n  2. Green\n{rule}\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n")),
+            // agy's keys and status wrapped on a narrow screen
+            ("agy", "Question 1/1: Which colour?\n\n> 1. Red\n  2. Green\n\n  ↑/↓ Navigate · enter Select\n  · esc Skip\nesc to cancel\n     auto · Gemini Neon\n     · high\n     1 task\n".into()),
             // agy's, as drawn: a rule over what it was sent, another over its question
             ("agy", format!("{rule}\n> Ask me one question: 1. Red or 2. Blue.\n\n▸ Thought for 11s\n\n? Which colour?\n\nQuestion\n{rule}\n\nQuestion 1/1: Which colour?\n\n> 1. (Recommended) Red — warm\n  2. Green — calm\n  3. Write-in...\n\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel        auto · Gemini Neon · high\n")),
             ("codex", "  Hooks need review\n  1 hook is new or changed.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n\n  enter confirm · esc skip\n".into()),

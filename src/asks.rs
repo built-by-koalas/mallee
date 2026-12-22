@@ -486,9 +486,9 @@ pub fn manual_only(a: &Asks) -> bool {
 
 /// The unnumbered notice precedes the command approval. Leave permission changes in Terminal.
 pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
-    let screen = &mallee_driver::asks::beside_box(agent, screen)?;
-    if agent == "agy" && !mallee_driver::asks::agy_chooses(screen) { return None; }
+    // codex's numbered question keeps a box for its note, and knows its own foot
     if agent == "codex" && let Some(a) = codex::on_screen(screen) { return Some(a); }
+    let screen = &mallee_driver::asks::beside_box(agent, screen)?;
     if agent == "claude" && let Some((_, notice)) = screen.rsplit_once(AUTO_NOTICE) {
         let content = notice.split_whitespace().collect::<Vec<_>>().join(" ");
         if content.ends_with("enter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel")
