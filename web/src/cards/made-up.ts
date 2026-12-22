@@ -8,7 +8,7 @@ export interface MadeUp {
   /** What stands in its place after so many ms, by itself or `after` an answer. Missing: nothing is asked any more. */
   then?: { ms?: number; asks?: Question };
   /** What an answer gets. */
-  told?: { error: string; code?: "changed" | "maybe" };
+  told?: { error: string; code?: "changed" | "maybe" | "answered" };
   /** It gets this id as its answer arrives. */
   named?: string;
   /** Its answer is given, and the agent asks on. */
@@ -49,6 +49,12 @@ export const said = (n: number, text: string, plan?: string): Turn => ({
 const asked = (n: number, text: string, options: string[], more: Partial<Turn>): Turn => ({ ...said(n, text), kind: "question", options, ...more });
 const LONG = `## Round once\n\n${Array.from({ length: 30 }, (_, i) => `${i + 1}. Look at [shelf ${i + 1}](https://shop.example/shelf/${i + 1})`).join("\n")}`;
 
+/** What a drawing as Markdown would leave out, or put to the side. */
+const ODD = [
+  "```sh rm -rf ~/shop", "echo tidy", "```", "[x](javascript:alert(1)) and [the key](../../.ssh/id)", "[the script](https://good.example/evil.sh)", "Tidy\u200b up",
+  `| Step | ${"What ".repeat(40)}|`, "|---|---|", `| 1 | ${"wide ".repeat(60)}|`, "```", `run ${"x".repeat(400)} --force`, "```",
+].join("\n");
+
 export const CARDS: MadeUp[] = [
   { thread: "ask-one", title: "Export the orders", asks: which },
   { thread: "ask-many", title: "Choose the columns", asks: asks("r3", "Which columns belong in the table?", columns, { multi: true, ticked: columns.map(() => false), write_in: 6, notes: ["", "", "Personal data"] }) },
@@ -62,6 +68,8 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-tall", title: "A question taller than the window", asks: asks("r10", `Which of these is right?\n${Array.from({ length: 70 }, (_, i) => `${i + 1}. The shelf by the door holds ${i + 3} pots.`).join("\n")}`, ["The first half", "The second half"]) },
   { thread: "ask-plan", title: "A plan to agree to", version: "v1", plan: "## Round once\n\n1. Add the rows first\n2. Round the total\n3. Mend the test in `till.test.ts`", asks: asks("r11", "Would you like to proceed?", ["Yes, and accept edits", "Yes, and ask for each edit", "Tell claude what to change"], { plan: true, plan_version: "v1", custom: false }) },
   { thread: "ask-noplan", title: "A plan that isn’t there", asks: asks("r12", "Would you like to proceed?", ["Yes", "No"], { plan: true, custom: false }) },
+  { thread: "ask-answered", title: "It may have its answer", asks: which, told: { error: "It may have your answer already. Look in the thread.", code: "answered" } },
+  { thread: "ask-odd-plan", title: "A plan that hides things", version: "v1", plan: ODD, asks: asks("r21", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v1", custom: false }) },
   { thread: "ask-older", title: "A plan of another version", version: "v1", plan: "## The older one", asks: asks("r13", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v2", custom: false }) },
   { thread: "ask-changes", title: "A question that changes", asks: which, then: { ms: 2500, asks: back } },
   { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },

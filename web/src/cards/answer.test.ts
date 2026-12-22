@@ -114,7 +114,7 @@ test("what became of an answer is said, also where the next question stands alre
 
 test("after an answer that may have arrived the choice is gone, and the words stay unpicked", () => {
   const q = asks();
-  for (const told of [{ error: "claude still asks this, or asks it again." }, { error: "", code: "maybe" as const }]) {
+  for (const told of [{ error: "claude still asks this, or asks it again." }, { error: "", code: "maybe" as const }, { error: "It may have your answer already.", code: "answered" as const }]) {
     const now = settles(flies(write(fresh(q), q, "by the wall"), "k"), "k", told, "");
     assert.deepEqual([now?.picks, now?.own, now?.text, now?.round], [[], false, "by the wall", 1]);
     assert.equal(now && reply(q, now, true), undefined);
@@ -162,4 +162,10 @@ test("an answer on its way finds its card under the thread's new name", () => {
   settle("k", (was) => settles(was, "k", { result: true }, "Long"));
   assert.equal(draft("pane:1"), undefined);
   assert.equal(draft("claude:c1")?.sent, "Long");
+});
+
+test("that an earlier answer may be there already is still said once the question is gone", () => {
+  const q = asks();
+  const now = settles(flies(pick(fresh(q), q, 1), "k"), "k", { error: "It may have your answer already.", code: "answered" }, "");
+  assert.deepEqual(now && leaves(now)?.note, { of: "answered", error: "It may have your answer already." });
 });

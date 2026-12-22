@@ -17,5 +17,6 @@ test("only the plan in the version that is asked about is shown for its approval
   assert.equal(planFor(q, { error: "This thread has no plan." }), undefined);
   const { plan_version: _, ...none } = q;
   assert.equal(planFor(none, given()), undefined);
-  assert.equal(planFor(q, given({ markdown: "Tidy\u200b up" })), "Tidy‹U+200B› up");
+  const odd = "```sh rm -rf ~/shop\n[x](javascript:alert(1)) Tidy\u200b up\n";
+  assert.equal(planFor(q, given({ markdown: odd })), odd, "nothing is taken out of it");
 });

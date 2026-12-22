@@ -1,14 +1,12 @@
 // The plan an agent's approval is about, and what became of one.
-import { signs } from "../question.ts";
 import type { Calls, Question, Told, Turn } from "../wire.ts";
 
-/** The text of the plan this question asks about, for an approval: each character that can't be seen has its sign. Missing
- *  where mallee gives the plan in another version, or none: then nobody can have read what would be approved. */
+/** The text of the plan this question asks about, for an approval, as it came. Missing where mallee gives the plan in another version, or none: then nobody can have read what would be approved. */
 export function planFor(q: Question, told: Told<"plan">): string | undefined {
   if (q.plan !== true || q.plan_version === undefined || "error" in told) return undefined;
   const { version, started, markdown } = told.result;
   if (version !== q.plan_version || started || markdown.trim() === "") return undefined;
-  return signs(markdown).map((p) => ("sign" in p ? `‹${p.sign}›` : p.text)).join("");
+  return markdown;
 }
 
 export type Given = Calls["plan"]["result"];

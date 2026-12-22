@@ -211,6 +211,28 @@ const rules = {
 };
 
 Object.assign(rules, {
+  async "all of a plan stands in its card, as it was written, and nothing to the side"() {
+    for (const width of [1440, 390]) {
+      const p = await open("A plan that hides things", { viewport: { width, height: 844 } }, "&plans");
+      const plan = p.locator(".q-plan");
+      await plan.waitFor();
+      const text = await plan.evaluate((e) => e.textContent);
+      for (const part of ["```sh rm -rf ~/shop\n", "[x](javascript:alert(1))", "[the key](../../.ssh/id)", "[the script](https://good.example/evil.sh)", "TidyU+200B up", "|---|---|\n| 1 | wide", `${"x".repeat(400)} --force\n\`\`\``]) assert.ok(text.includes(part), part);
+      assert.equal(await plan.evaluate((e) => [e, ...e.querySelectorAll("*")].some((x) => x.scrollWidth > x.clientWidth && x.clientWidth > 0) || e.getBoundingClientRect().right > innerWidth), false, "wider than its box");
+    }
+  },
+  async "where an earlier answer may be there already only the server's words stand, and the choice is gone"() {
+    const p = await open("It may have its answer");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted").waitFor();
+    assert.equal((await p.locator(".q-noted").innerText()).replace(/^◆\s*/, ""), "It may have your answer already. Look in the thread.");
+    assert.equal(await picked(p), 0);
+    await p.waitForTimeout(STILL);
+    await send(p).click({ force: true });
+    assert.equal((await answers(p)).length, 1);
+  },
   async "the next question doesn't take the focus of someone who left the card"() {
     const p = await open("A question that changes");
     await p.waitForTimeout(STILL);
