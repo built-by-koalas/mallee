@@ -1,5 +1,6 @@
-//! Offline relay views for the terminal, the TUI and the desktop: JSON view models plus sanitized text.
-//! Nothing here sends to a relay, answers a prompt, runs a command or types into a terminal.
+//! Relay views for the terminal, the TUI and the desktop: JSON view models plus sanitized text.
+//! These views work offline. Only the `live` submodule reaches a relay: live updates, one-shot sync,
+//! presence and reviewed posts. Nothing here answers a prompt, runs an agent or types into a terminal.
 //! Every shown byte is verified first, then stripped of terminal control sequences.
 use super::client::Session;
 use super::{envelope, head, keychain, membership, open, org, roster};
@@ -10,6 +11,11 @@ use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 
+mod live;
+pub use live::{
+    LiveStop, LiveSubscription, LiveUpdate, PresencePeer, PublishOutcome, RemoteInfo, Route, remotes, watch_thread, watch_thread_over,
+};
+
 pub(super) const HELP: &str = "mallee relay threads [--json]          local threads: unread, seq, epoch, drafts, state
 mallee relay show <log> [--json]        verified posts from the local copy; marks them read
 mallee relay review <log> [--json]      preview stdin for publishing: recipients, epoch, bytes, text
@@ -19,8 +25,9 @@ mallee relay handoff <log> <seq> --agent <agent> [--provider <provider>] [--json
                                         a bounded quoted excerpt for a local agent; printed, never sent
 mallee relay view                       sanitized lines for relay JSON on stdin (org audit, devices, membership list)";
 
-/// Characters and lines of a post that a handoff quotes.
+/// Most characters of a post that a handoff quotes.
 pub const EXCERPT_CHARS: usize = 2000;
+/// Most lines of a post that a handoff quotes.
 pub const EXCERPT_LINES: usize = 40;
 const PREVIEW_CHARS: usize = 4000;
 const PREVIEW_LINES: usize = 80;
@@ -89,6 +96,7 @@ fn one_line(text: &str) -> String {
 /// Sanitized text of a body, cut at a character and line bound.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Text {
+    /// Size of the original body.
     pub bytes: usize,
     pub text: String,
     /// Characters left out past the bound.
@@ -98,6 +106,7 @@ pub struct Text {
 }
 
 impl Text {
+    /// Sanitize `bytes` and keep at most `chars` characters and `lines` lines.
     pub fn new(bytes: &[u8], chars: usize, lines: usize) -> Self {
         let mut text = sanitize(&String::from_utf8_lossy(bytes));
         let mut end = text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i);
@@ -126,12 +135,14 @@ pub fn grouped(fingerprint: &str) -> String {
     fingerprint.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect::<Vec<_>>().join(" ")
 }
 
+/// Plain sanitized text for a terminal.
 pub trait Render {
+    /// The whole view, with no control sequence from a post, a name or the relay.
     fn render(&self) -> String;
 }
 
 /// One row of the sidebar. Counts come from the local copy only.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct ThreadRow {
     pub log: String,
     pub seq: i64,
@@ -149,7 +160,8 @@ pub struct ThreadRow {
     pub problem: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
+/// The sidebar: one row per thread in the local copy.
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Index {
     pub threads: Vec<ThreadRow>,
 }
@@ -206,7 +218,8 @@ fn render_recipients(list: &[Recipient], out: &mut String) {
     }
 }
 
-#[derive(Serialize, Debug)]
+/// One post of a thread, as far as this device can verify and open it.
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Post {
     pub seq: i64,
     pub id: String,
@@ -214,16 +227,20 @@ pub struct Post {
     pub author: String,
     /// The author device's full fingerprint from the signed membership of that epoch.
     pub device: String,
+    /// Written by this device.
     pub mine: bool,
     /// Signed and verified, but sealed to an epoch before this device joined.
     pub locked: bool,
+    /// Past the last post marked read on this device.
     pub new: bool,
+    /// The whole sanitized text. Missing when `locked` or `rejected`.
     pub body: Option<Text>,
     /// Verification failed. No byte of the body is shown.
     pub rejected: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
+/// A thread's posts from the local copy, in log order.
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Reader {
     pub log: String,
     pub epoch: u32,
@@ -261,6 +278,10 @@ impl Render for Reader {
 }
 
 impl Reader {
+    fn empty(log: &str) -> Self {
+        Self { log: log.into(), epoch: 0, seq: 0, quarantined: false, frozen: false, posts: Vec::new() }
+    }
+
     /// The last post of the verified prefix: 0 for a quarantined thread, and never past a rejected post.
     pub fn read_through(&self) -> i64 {
         if self.quarantined {
@@ -289,12 +310,14 @@ pub(super) fn review_code(log: &str, membership_head: &str, plaintext: &[u8]) ->
     crate::hex(&hash.finalize()[..8])
 }
 
-#[derive(Serialize, Debug)]
+/// What publishing a text would do: who can decrypt it, and the code that approves exactly that.
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Review {
     pub log: String,
     pub epoch: u32,
     pub recipients: Vec<Recipient>,
     pub text: Text,
+    /// Give this to [`Session::publish_reviewed`] once the person approves.
     pub code: String,
 }
 
@@ -322,7 +345,8 @@ impl Render for Review {
     }
 }
 
-#[derive(Serialize, Debug)]
+/// One queued post and how its audience changed since it was queued.
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct HeldDraft {
     pub id: String,
     pub queued_epoch: u32,
@@ -335,7 +359,8 @@ pub struct HeldDraft {
     pub problem: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
+/// A thread's queued posts and its current recipients.
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Drafts {
     pub log: String,
     pub epoch: u32,
@@ -381,13 +406,16 @@ impl Render for Drafts {
 }
 
 /// What the TUI or desktop sees of the target agent right before it hands an excerpt over.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
 pub struct AgentState<'a> {
+    /// The conversation the agent shows now.
     pub conversation: Option<&'a str>,
     /// A question or permission prompt is waiting. A handoff must never answer it.
     pub pending_prompt: bool,
 }
 
-#[derive(Serialize, Debug)]
+/// A quoted excerpt of one verified post, prepared for one local agent. Nothing has been delivered.
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Handoff {
     pub log: String,
     pub seq: i64,
@@ -493,84 +521,99 @@ impl Session {
             .map_err(sql)?;
         let mut threads = Vec::new();
         for log in logs {
-            let seq = head(&db, &log).map_err(sql)?;
-            let (count, drafts): (i64, i64) = db
-                .query_row(
-                    "SELECT (SELECT count(*) FROM thread_events WHERE log=?1), (SELECT count(*) FROM thread_outbox WHERE log=?1)",
-                    [&log],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map_err(sql)?;
-            let (epoch, quarantined) = db
-                .query_row("SELECT epoch, quarantined FROM thread_pin WHERE log=?1", [&log], |r| {
-                    Ok((r.get::<_, u32>(0)?, r.get::<_, bool>(1)?))
-                })
-                .optional()
-                .map_err(sql)?
-                .unwrap_or((0, false));
-            let held: i64 = db
-                .query_row("SELECT count(*) FROM thread_outbox WHERE log=?1 AND epoch<>?2", params![log, epoch], |r| {
-                    r.get(0)
-                })
-                .map_err(sql)?;
-            let mut row = ThreadRow {
-                unread: (seq - seen(&db, &log).map_err(sql)?).max(0),
-                log,
-                seq,
-                epoch,
-                drafts,
-                held,
-                frozen: false,
-                quarantined,
-                locked: me.is_none(),
-                verified: false,
-                problem: None,
-            };
-            if !org::valid_log(&row.log) {
-                row.problem = Some("invalid thread name in the local copy".into());
-            } else if count != seq {
-                row.problem = Some("gap in the local copy. Preserve the database and restore a complete copy".into());
-            } else if let (Some(me), Some(wrap)) = (&me, &self.wrap) {
-                match membership::load_local_history(&db, &self.origin, &row.log, me, wrap) {
-                    Ok((history, _)) => {
-                        row.verified = true;
-                        row.frozen = !history.members.contains_key(&(me.account.clone(), me.signing.clone()));
-                    }
-                    Err(e) => row.problem = Some(e),
-                }
-            }
-            // Lookups above need the stored bytes. Nothing past here does.
-            row.log = one_line(&row.log);
-            threads.push(row);
+            threads.push(self.row(&db, me.as_ref(), log)?);
         }
         Ok(Index { threads })
     }
 
+    fn row(&self, db: &Connection, me: Option<&roster::Device>, log: String) -> Result<ThreadRow, String> {
+        let seq = head(db, &log).map_err(sql)?;
+        let (count, drafts): (i64, i64) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM thread_events WHERE log=?1), (SELECT count(*) FROM thread_outbox WHERE log=?1)",
+                [&log],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(sql)?;
+        let (epoch, quarantined) = db
+            .query_row("SELECT epoch, quarantined FROM thread_pin WHERE log=?1", [&log], |r| {
+                Ok((r.get::<_, u32>(0)?, r.get::<_, bool>(1)?))
+            })
+            .optional()
+            .map_err(sql)?
+            .unwrap_or((0, false));
+        let held: i64 = db
+            .query_row("SELECT count(*) FROM thread_outbox WHERE log=?1 AND epoch<>?2", params![log, epoch], |r| {
+                r.get(0)
+            })
+            .map_err(sql)?;
+        let mut row = ThreadRow {
+            unread: (seq - seen(db, &log).map_err(sql)?).max(0),
+            log,
+            seq,
+            epoch,
+            drafts,
+            held,
+            frozen: false,
+            quarantined,
+            locked: me.is_none(),
+            verified: false,
+            problem: None,
+        };
+        if !org::valid_log(&row.log) {
+            row.problem = Some("invalid thread name in the local copy".into());
+        } else if count != seq {
+            row.problem = Some("gap in the local copy. Preserve the database and restore a complete copy".into());
+        } else if let (Some(me), Some(wrap)) = (me, &self.wrap) {
+            match membership::load_local_history(db, &self.origin, &row.log, me, wrap) {
+                Ok((history, _)) => {
+                    row.verified = true;
+                    row.frozen = !history.members.contains_key(&(me.account.clone(), me.signing.clone()));
+                }
+                Err(e) => row.problem = Some(e),
+            }
+        }
+        // Lookups above need the stored bytes. Nothing past here does.
+        row.log = one_line(&row.log);
+        row.problem = row.problem.map(|p| one_line(&p));
+        Ok(row)
+    }
+
     /// Verified, decrypted posts from the local copy. A post that fails verification shows no bytes.
     pub fn reader(&self, root: &Path, log: &str) -> Result<Reader, String> {
+        parts(log)?;
+        if self.wrap.is_none() {
+            return Err(LOCKED.into());
+        }
+        if self.local_store(root)?.is_none() {
+            return Ok(Reader::empty(log));
+        }
+        self.read_posts(&self.client(root, log)?, log, 0)
+    }
+
+    /// `reader` on an open local copy, with only the posts after sequence `after`.
+    fn read_posts(&self, db: &Connection, log: &str, after: i64) -> Result<Reader, String> {
         let (org, thread) = parts(log)?;
         let wrap = self.wrap.as_ref().ok_or(LOCKED)?;
-        let empty = Reader { log: log.into(), epoch: 0, seq: 0, quarantined: false, frozen: false, posts: Vec::new() };
-        if self.local_store(root)?.is_none() {
-            return Ok(empty);
-        }
-        let db = self.client(root, log)?;
         // A pinned thread without posts can still be quarantined, frozen or corrupt.
         let pinned: bool = db
             .query_row("SELECT EXISTS(SELECT 1 FROM thread_pin WHERE log=?1)", [log], |r| r.get(0))
             .map_err(sql)?;
-        if !pinned && head(&db, log).map_err(sql)? == 0 {
-            return Ok(empty);
+        if !pinned && head(db, log).map_err(sql)? == 0 {
+            return Ok(Reader::empty(log));
         }
         let me = self.device_record()?;
-        let (history, quarantined) = membership::load_local_history(&db, &self.origin, log, &me, wrap)?;
-        let last_seen = seen(&db, log).map_err(sql)?;
-        let mut stmt = db.prepare("SELECT seq, id, body FROM thread_events WHERE log=?1 ORDER BY seq").map_err(sql)?;
+        let (history, quarantined) = membership::load_local_history(db, &self.origin, log, &me, wrap)?;
+        let last_seen = seen(db, log).map_err(sql)?;
+        let mut stmt = db
+            .prepare("SELECT seq, id, body FROM thread_events WHERE log=?1 AND seq>?2 ORDER BY seq")
+            .map_err(sql)?;
         let rows = stmt
-            .query_map([log], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))
+            .query_map(params![log, after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))
             .map_err(sql)?;
         let mut posts = Vec::new();
-        let mut min_epoch = 0;
+        // The epoch rule spans the posts left out.
+        let mut min_epoch = super::client::last_epoch(db, &self.origin, org, thread, log, after)?;
         for row in rows {
             let (seq, id, body) = row.map_err(sql)?;
             let mut post = Post {
@@ -613,7 +656,7 @@ impl Session {
         Ok(Reader {
             log: log.into(),
             epoch: history.epoch(),
-            seq: posts.last().map_or(0, |p| p.seq),
+            seq: posts.last().map_or(after, |p| p.seq),
             quarantined,
             frozen: !history.members.contains_key(&(me.account.clone(), me.signing.clone())),
             posts,

@@ -142,7 +142,12 @@ impl Jobs {
                     button("Open", t)
                         .bg(t.hov)
                         .text_color(t.t1)
-                        .on_click(move |_, _, cx| cx.open_url(&format!("http://localhost:{port}"))),
+                        .debug_selector(move || format!("port-open-{port}"))
+                        .on_click(cx.listener(move |jobs, _, _, cx| {
+                            jobs.open = false;
+                            cx.emit(super::OpenPreview(port));
+                            cx.notify();
+                        })),
                 )
                 .child(button("Copy", t).on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(format!("http://localhost:{port}")))

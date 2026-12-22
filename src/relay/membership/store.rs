@@ -135,12 +135,11 @@ pub(in crate::relay) fn denied(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((frozen, current_epoch, is_member, has_ineligible)) = row else {
-        return Ok(Some(Reply::Forbidden));
+    let member = row.filter(|&(_, epoch, is_member, _)| epoch > 0 && is_member);
+    let Some((frozen, current_epoch, _, has_ineligible)) = member else {
+        // Signed out since the first check: that is why, not a removal from the thread.
+        return Ok(org::denied(db, binding, log)?.or(Some(Reply::Forbidden)));
     };
-    if current_epoch <= 0 || !is_member {
-        return Ok(Some(Reply::Forbidden));
-    }
     if let Some(epoch) = append_epoch
         && (frozen || has_ineligible || i64::from(epoch) != current_epoch)
     {

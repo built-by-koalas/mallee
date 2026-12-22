@@ -49,6 +49,7 @@ def mallee(*args, cwd=SHOP, check=True):
 def make_home():
     (HOME / "bin").mkdir(parents=True)
     (HOME / "config/mallee").mkdir(parents=True)
+    (HOME / ".profile").write_text("PS1='$ '\n")   # a shell tab's prompt names no real machine or person
     (HOME / "config/mallee/places.toml").write_text('names = ["sydney", "perth", "hobart", "darwin"]\n')
     cache = HOME / ".cache/mallee/driver"; cache.mkdir(parents=True)
     for p in ("pi", "opencode", "agy", "grok"):
@@ -131,6 +132,10 @@ printf ' \033[38;5;173m●\033[0m Update(src/search.js)\n   └  Updated src/sea
 printf ' \033[38;5;173m●\033[0m Bash(npm test)\n   └  ✔ finds by name\n      ✔ an empty query finds nothing\n\n'
 printf ' \033[38;5;173m●\033[0m Done: an empty or blank query now returns no results.\n\n'
 printf '\033[38;5;240m╭──────────────────────────────────────────────────╮\033[0m\n\033[38;5;240m│\033[0m > \033[38;5;240m                                               │\033[0m\n\033[38;5;240m╰──────────────────────────────────────────────────╯\033[0m\n  ? for shortcuts\n'
+if [ -e "$HOME/tab-questions" ]; then
+    read -r line
+    printf '\033[2J\033[HWhich cases?\n❯ 1. Blank queries\n  2. All filters\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+fi
 exec sleep 100000
 ''')
     (HOME / "bin/claude").chmod(0o755)
@@ -383,6 +388,56 @@ def conversation():
     s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass"); s.shot("conversation"); return s
 
 @scene
+def tabs():
+    cwd = HOME / "code/sydney"
+    (HOME / "tab-questions").touch()
+    # a design, as mallee design keeps one: in the repository's git folder, shared by its worktrees
+    (SHOP / ".git/mallee-designs").mkdir(exist_ok=True)
+    (SHOP / ".git/mallee-designs/search-page.mled").write_text("<p>Search</p>\n")
+    s = Screen(cwd, "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass")
+    def choose(words, shows):
+        s.keys("C-q", ":", "lit:" + words); s.wait(shows); s.keys("Enter")
+    s.keys("C-r"); s.wait("FILES"); s.keys("Tab", "j", "k", "Enter"); s.wait(" · diff")
+    for path in ("src/search.js", "src/products.js", "src/cart.js", "README.md"):
+        choose(path, path)
+        s.wait("≡ " + path.rsplit("/", 1)[-1])
+    choose("design search", "Design · search-page"); s.wait("◫ search-page")
+    s.keys("C-q", "p", "C-q", "p", "C-q", "p"); s.wait("≡ products.js ×"); s.shot("tabs")
+    s.keys("C-q", "Enter"); s.wait("x close tab"); s.shot("tabs-list")
+    s.keys("Up", "Up", "Enter"); s.wait(" · diff ×", gone="x close tab"); s.shot("tabs-diff")
+    s.keys("q"); s.wait("Both tests pass")
+    s.keys("lit:Which edge cases should I test?", "Enter")
+    s.wait("Blank queries"); s.shot("tabs-waiting")
+    (HOME / "tab-questions").unlink()
+    return s
+
+@scene
+def terminals():
+    cwd = HOME / "code/sydney"
+    mallee("run", "save", "--", "sh", "-c", "echo '$ cargo test save'; echo 'running 421 tests'; exec sleep 300", cwd=cwd)
+    mallee("run", "web", "--ready", "Local:", "--", "sh", "-c",
+           "printf '\\n  VITE v7.1.3  ready in 612 ms\\n\\n  ->  Local:   http://localhost:5173/\\n  ->  Network: use --host to expose\\n'; exec sleep 300", cwd=cwd)
+    mux = ["tmux", "-S", str(HOME / "private.sock")]
+    for job in json.loads(mallee("jobs", "--json", cwd=cwd)):
+        tag = json.loads(sh(*mux, "display-message", "-pt", job["pane"], "#{@mallee_job}"))
+        tag["owner"] = f'codex {job["pane"]}' if job["name"] == "save" else "sam"
+        sh(*mux, "set-option", "-pt", job["pane"], "@mallee_job", json.dumps(tag))
+    s = Screen(cwd, "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass"); time.sleep(2)
+    s.keys("C-q", ":", "lit:job web", "Enter"); s.wait("web · job · ready"); s.shot("terminal-job")
+    if COLS >= 96:
+        s.keys("C-q", "T"); s.wait("Both tests pass"); time.sleep(1.5); s.shot("terminal-split")
+        s.keys("C-q", "T")
+    else:
+        # the fallback: too narrow to have it beside the thread, the tab says so and stays a tab
+        s.keys("C-q", "T"); s.wait("needs 96 columns"); s.shot("terminal-split-fallback")
+    s.keys("C-q", "C"); s.wait("shell · "); time.sleep(1); s.shot("terminal-tab")
+    s.keys("Escape"); s.wait("Both tests pass")
+    s.keys("C-z", "j"); s.wait("Forwarded ports"); s.shot("statusbar-jobs")
+    return s
+
+@scene
 def agent_terminal():
     s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass")
     s.keys("C-q", "v"); s.wait("Welcome to"); s.shot("agent-terminal"); return s
@@ -494,6 +549,32 @@ def sidebar():
     s.wait("Inbox")
     s.shot("sidebar-inbox")
     k.close()
+    return s
+
+
+@scene
+def right_sidebar():
+    repo = HOME / "code/sydney"
+    (repo / "src/cart.js").rename(repo / "src/checkout.js")
+    git("config", "user.name", "Sam", cwd=repo)
+    mallee("review", "open", cwd=repo)
+    mallee("review", "add", "-f", "src/search.js", "-l", "5", "--type", "suggestion",
+           "--severity", "minor", "Test a query containing only spaces", cwd=repo)
+    for slug, title, body in [
+        ("plan/search", "Empty searches", "Trim the query before matching. A blank search should show no products."),
+        ("plan/results", "Product results", "Show the name and price of each matching product."),
+    ]:
+        note = HOME / "note.md"
+        note.write_text(body)
+        mallee("notes", "write", slug, "--title", title, "--file", str(note), cwd=repo)
+    s = Screen(repo, "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass")
+    s.keys("C-z", "i"); s.wait("4 files · +"); s.shot("right-changes")
+    s.keys("1"); s.wait("▾ src"); s.shot("right-files")
+    s.keys("3"); s.wait("READ NEXT"); s.wait("NEEDS YOU"); s.shot("right-review")
+    s.keys("j", "j", "j", "Enter"); s.wait("reply", gone="READ NEXT"); s.shot("right-finding")
+    s.keys("4"); s.wait("plan/search"); s.shot("right-notes")
+    s.keys("/", "search", "Enter", "Enter"); s.wait("Trim the query"); s.shot("right-note")
     return s
 
 

@@ -125,12 +125,15 @@ impl Choices {
 fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let w = area.width as usize;
     let at = |y: u16| Rect { x: area.x, y: area.y + y, width: area.width, height: 1 };
-    let verdict = if r.verdict.is_empty() { "no verdict yet".to_string() } else { r.verdict.clone() };
-    frame.render_widget(Paragraph::new(Line::from(vec![Span::styled(format!("  {}", r.label), Style::new().bold()), Span::styled(format!("   {verdict}"), dim()), Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow))])), at(1));
+    let verdict = if r.verdict.is_empty() {
+        if w < 36 { String::new() } else { "   no verdict yet".into() }
+    } else { format!("   {}", r.verdict) };
+    frame.render_widget(Paragraph::new(Line::from(vec![Span::styled(format!("  {}", r.label), Style::new().bold()), Span::styled(verdict, dim()), Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow))])), at(1));
     let read = r.files.iter().filter(|f| f.read).count();
     let open = r.findings.iter().filter(|f| f.state == "open").count();
-    frame.render_widget(Paragraph::new(Line::styled(format!("  {} · {read} read · {open} open{}", files(r.files.len()), if r.path.is_empty() { String::new() } else { format!(" · a tour of {}", r.path.len()) }), dim())), at(2));
-    let card = w.saturating_sub(6);
+    frame.render_widget(Paragraph::new(Line::styled(format!("  {} · {read} read · {open} open{}", files(r.files.len()), if r.path.is_empty() || w < 46 { String::new() } else { format!(" · a tour of {}", r.path.len()) }), dim())), at(2));
+    let pad = if w < 60 { 1 } else { 3 };
+    let card = w.saturating_sub(2 * pad);
     let mut y = 4;
     // what it is about: the summary written for whoever reads it, and a pull request's own words (their first lines)
     let mut about: Vec<Line> = vec![];
@@ -145,43 +148,27 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         }
         about.push(Line::styled("    P reads its GitHub threads in", dim()));
     }
-    for l in about {
+    for l in about.into_iter().take(area.height.saturating_sub(11) as usize) {
         frame.render_widget(Paragraph::new(l), at(y));
         y += 1;
     }
     if y > 4 {
         y += 1;
     }
-    let mut group = "";
     let mut hits = r.hits.borrow_mut();
     hits.clear();
-    for (i, (g, _, left, right)) in r.home_lines().into_iter().enumerate() {
-        if y + 3 >= area.height {
-            break;
-        }
-        if g != group {
-            if !group.is_empty() {
-                y += 1;
-            }
-            group = g;
-            frame.render_widget(Paragraph::new(Line::styled(format!("    {g}"), dim())), at(y));
-            y += 1;
-        }
-        let room = card.saturating_sub(right.chars().count() + 6);
-        let held = i == r.home_at;
-        let bg = if held { Color::Indexed(if focused { 24 } else { 239 }) } else { Color::Indexed(235) };
-        let line = Line::from(vec![
-            Span::raw("  "),
-            Span::styled(format!("{:<room$}", cut(&left, room)), if held { Style::new().bold() } else { Style::new() }),
-            // on the held row's blue, dim grey is unreadable
-            Span::styled(format!("  {right} ›"), if held && focused { Style::new().fg(Color::Gray) } else { dim() }),
-        ]);
-        frame.render_widget(Paragraph::new(line).style(Style::new().bg(bg)), Rect { x: area.x + 3, y: area.y + y, width: card as u16, height: 1 });
-        hits.push((Rect { x: 3, y: area.y + y, width: card as u16, height: 1 }, Hit::Home(i)));
-        y += 1;
-    }
-    if r.home_lines().is_empty() {
+    let page = area.height.saturating_sub(y + 2) as usize;
+    let rows = crate::right::review_rows(r.home_lines(), r.home_at, card, focused);
+    if rows.is_empty() {
         frame.render_widget(Paragraph::new(Line::styled("    nothing in this review yet", dim())), at(y));
+    }
+    let start = crate::right::review_page(&rows, r.home_at, page);
+    for (i, line) in rows.into_iter().skip(start).take(page) {
+        let rect = Rect::new(area.x + pad as u16, area.y + y, card as u16, 1);
+        let style = line.style;
+        frame.render_widget(Paragraph::new(line).style(style), rect);
+        if let Some(i) = i { hits.push((rect, Hit::Home(i))); }
+        y += 1;
     }
     let hint = match (&r.mode, &r.writing) {
         // a gate being judged: what is written, on the hint's line
@@ -191,6 +178,7 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             Span::styled("▍", Style::new().fg(Color::Cyan)),
             Span::styled(if wr.is_empty() { "  pass, warn or fail, then why · ↵ · esc" } else { "  ↵ · esc" }, dim()),
         ]),
+        _ if w < 60 => Line::styled("  ↑↓ choose · ↵ open · Esc back", dim()),
         _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("R ", Style::new().bold()), Span::styled("first pass   ", dim()), Span::styled("tab ", Style::new().bold()), Span::styled("the files   ", dim()), Span::styled("esc", Style::new().bold())]),
     };
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
@@ -339,6 +327,8 @@ enum Job {
     Say(String, Vec<String>),
     /// the review opens something to review (the worktree, a commit, a pull request); it is then its current one
     Open(mallee_review::Open),
+    /// The checkout's current review if kept, otherwise open the worktree review.
+    Current,
     /// what there is to review
     Pick,
     /// the review looks at the worktree again (an agent is changing it), then its state
@@ -523,8 +513,12 @@ pub fn kitty_sending() -> String {
     std::mem::take(&mut *SENDING.lock().unwrap())
 }
 
+/// Changes' diffs, read without a review: the branch since its base with edits on top, or the edits alone.
+pub(super) const CHANGES: &str = "changes";
+pub(super) const UNCOMMITTED: &str = "uncommitted";
+
 /// "1 file", "3 files".
-fn files(n: usize) -> String {
+pub(super) fn files(n: usize) -> String {
     if n == 1 { "1 file".into() } else { format!("{n} files") }
 }
 
@@ -812,6 +806,21 @@ fn work(root: PathBuf, jobs: Receiver<Job>, done: Sender<Done>) {
                 vec![Done::Said(said), Done::State(slug.clone(), state(&slug))]
             }
             Job::Open(what) => vec![Done::Opened(reviews.open(&what).map_err(|e| e.to_string()))],
+            Job::Current => {
+                let opened = match mallee_review::engine::Repo::open(&root) {
+                    Ok(repo) => match repo.slug_for(None) {
+                        Ok(slug) => {
+                            if slug.starts_with("worktree") {
+                                let _ = repo.refresh_worktree(&slug);
+                            }
+                            state(&slug)
+                        }
+                        Err(_) => reviews.open(&mallee_review::Open::Worktree).map_err(|e| e.to_string()),
+                    },
+                    Err(_) => reviews.open(&mallee_review::Open::Worktree).map_err(|e| e.to_string()),
+                };
+                vec![Done::Opened(opened)]
+            }
             Job::Pick => vec![Done::Picked(targets(&reviews))],
             Job::Propose(slug, map) => vec![Done::Path(slug.clone(), reviews.on(&slug).propose_path().map(|p| stops(&p)).unwrap_or_default(), map)],
             Job::Refresh(slug, force) => {
@@ -918,6 +927,7 @@ pub enum Out {
 /// What an agent asked to be shown, waiting on the review's answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Want {
+    File(String),
     Finding(String),
     Stop(usize),
     Path,
@@ -925,7 +935,7 @@ pub enum Want {
 
 #[derive(Debug)]
 pub struct Review {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     pub slug: String,
     pub label: String,
     /// what was judged of it, as the review says (no verdict, approved…)
@@ -1049,6 +1059,10 @@ impl Review {
 
     /// A review kept here, as it stands (one an agent opened).
     pub fn kept(root: PathBuf, slug: &str) -> Self {
+        if matches!(slug, CHANGES | UNCOMMITTED) {
+            let files = crate::right::changes(&root).map(|(edits, branch)| if slug == UNCOMMITTED { edits } else { branch });
+            return Self::changes(root, slug, files);
+        }
         let mut r = Review::new(root, slug);
         r.load_target();
         r
@@ -1069,11 +1083,34 @@ impl Review {
         r.browse = true;
         r.all_open = true;
         r.label = "files".into();
-        r.checkout = root.clone();
-        r.files = crate::alone::checkout_files(&root).unwrap_or_default().into_iter()
-            .map(|path| File { path, read: true, ..Default::default() }).collect();
-        r.files.sort_by_cached_key(|f| order(&f.path));
-        r.files.dedup_by(|a, b| a.path == b.path);
+        (r.files, r.note) = match checkout_files(&root) {
+            Ok(files) => (files, String::new()),
+            Err(e) => (vec![], e),
+        };
+        r.checkout = root;
+        r.open_file();
+        r
+    }
+
+    /// One of the right sidebar's Changes groups to read as diffs, from mallee's core and not a
+    /// review opened: the checkout's current review stays as it is.
+    pub(super) fn changes(root: PathBuf, slug: &str, files: Result<Vec<crate::alone::ChangedFile>, String>) -> Self {
+        let mut r = Review::new(root.clone(), slug);
+        r.label = slug.into();
+        match files {
+            Ok(files) => {
+                r.files = files.into_iter().map(|f| File {
+                    path: f.path.to_string_lossy().into_owned(),
+                    status: crate::right::letter(f.kind).into(),
+                    added: f.added,
+                    removed: f.deleted,
+                    ..Default::default()
+                }).collect();
+                r.files.sort_by_cached_key(|f| order(&f.path));
+            }
+            Err(e) => r.note = e,
+        }
+        r.checkout = root;
         r.open_file();
         r
     }
@@ -1175,8 +1212,16 @@ impl Review {
 
     /// What the review opens (a pull request: its checkout beside the repository), as the review shown.
     pub fn opening(root: PathBuf, what: mallee_review::Open) -> Self {
+        Self::opening_job(root, Job::Open(what))
+    }
+
+    pub(super) fn current(root: PathBuf) -> Self {
+        Self::opening_job(root, Job::Current)
+    }
+
+    fn opening_job(root: PathBuf, job: Job) -> Self {
         let mut r = Review::new(root, "");
-        r.ask(Job::Open(what));
+        r.ask(job);
         r
     }
 
@@ -1375,6 +1420,13 @@ impl Review {
                 };
                 let _ = tx.send(Done::Image(slug.clone(), path.clone(), img));
                 let _ = tx.send(Done::File(slug, path, Ok(vec![Row { kind: "image".into(), new: Some(1), text: note, ..Default::default() }])));
+            });
+            return;
+        }
+        if matches!(slug.as_str(), CHANGES | UNCOMMITTED) {
+            std::thread::spawn(move || {
+                let rows = if slug == CHANGES { crate::alone::checkout_diff(&root, &path) } else { crate::alone::uncommitted_diff(&root, &path) };
+                let _ = tx.send(Done::File(slug, path, rows));
             });
             return;
         }
@@ -1695,6 +1747,7 @@ impl Review {
     /// What an agent asked to be shown before the review had answered, now that it has.
     fn wanted(&mut self) {
         match self.want.take() {
+            Some(Want::File(path)) => self.tab_file(path),
             Some(Want::Finding(id)) => self.note = self.show_finding(&id).err().unwrap_or_default(),
             Some(Want::Stop(k)) => self.note = self.show_stop(k).err().unwrap_or_default(),
             Some(Want::Path) => self.show_path(),
@@ -2364,7 +2417,7 @@ impl Review {
     fn tree_move(&mut self, by: isize) {
         let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
         let at = here(&shown, self);
-        let to = (at as isize).saturating_add(by).clamp(0, shown.len() as isize - 1) as usize;
+        let to = (at as isize).saturating_add(by).clamp(0, shown.len().saturating_sub(1) as isize) as usize;
         match shown.get(to) {
             Some(Entry { file: Some(i), .. }) => {
                 if *i != self.file || self.dir.is_some() {
@@ -2496,6 +2549,14 @@ pub struct Entry {
     pub name: String,
     pub path: String,
     pub file: Option<usize>,
+}
+
+pub(super) fn checkout_files(root: &std::path::Path) -> Result<Vec<File>, String> {
+    let mut files: Vec<_> = crate::alone::checkout_files(root)?.into_iter()
+        .map(|path| File { path, read: true, ..Default::default() }).collect();
+    files.sort_by_cached_key(|f| order(&f.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    Ok(files)
 }
 
 /// A path's place in the tree: each folder before the files beside it.
@@ -2760,6 +2821,9 @@ fn finding_line(f: &Finding, w: usize) -> Line<'static> {
 /// place, the files at the right where there is room (as Delta has them); its cursor lit only while it has the keys.
 pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     r.rule.set(0);
+    if area.width < 2 || area.height == 0 {
+        return;
+    }
     if r.slug == "checklist" {
         return draw_checklist(r, frame, area, focused);
     }
@@ -2822,13 +2886,14 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     }
     // under it, a thin line of how far through: the stops passed while walking, else the files read
     let bar = u16::from(!picture && !r.browse);
-    if bar == 1 {
+    if bar == 1 && reviews > 2 {
         let (k, of) = match r.stop.filter(|k| *k < r.path.len()) {
             Some(k) => (k + 1, r.path.len()),
             None => (read, r.files.len().max(1)),
         };
-        let lit = (reviews as usize - 2) * k / of.max(1);
-        put(frame, 1, 1, reviews - 1, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(reviews as usize - 2 - lit), Style::new().fg(Color::Indexed(239)))]));
+        let span = reviews as usize - 2;
+        let lit = span * k / of.max(1);
+        put(frame, 1, 1, reviews - 1, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(span - lit), Style::new().fg(Color::Indexed(239)))]));
     }
     // under it: the tree's filter while there is one, or the walk's stop and why it is one
     let walking = r.stop.filter(|k| *k < r.path.len());
@@ -2839,7 +2904,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     };
     if filtering {
         let cursor = if r.filtering { "▍" } else { "" };
-        put(frame, 1, 1 + bar, reviews, Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
+        put(frame, 1, 1 + bar, reviews.saturating_sub(1), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
     }
     for (i, l) in tour.iter().enumerate() {
         frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: 1 + bar + i as u16, width: reviews, height: 1 });
@@ -3306,6 +3371,30 @@ mod tests {
     #[test]
     fn kittys_escape_goes_through_tmux_wrapped_each_esc_doubled() {
         assert_eq!(for_tmux("\x1b_Gi=1;AAAA\x1b\\"), "\x1bPtmux;\x1b\x1b_Gi=1;AAAA\x1b\x1b\\\x1b\\");
+    }
+
+    #[test]
+    fn checkout_files_keeps_git_paths_literal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(root).status().unwrap().success());
+        std::fs::write(root.join("old.rs"), "").unwrap();
+        assert!(Command::new("git").args(["add", "old.rs"]).current_dir(root).status().unwrap().success());
+        std::fs::rename(root.join("old.rs"), root.join("茶.rs")).unwrap();
+        std::fs::write(root.join("two\nlines"), "").unwrap();
+        let paths: Vec<_> = checkout_files(root).unwrap().into_iter().map(|f| f.path).collect();
+        assert_eq!(paths, ["two\nlines", "茶.rs"]);
+    }
+
+    #[test]
+    fn draw_handles_a_one_column_area_outside_the_overview() {
+        let mut r = Review::new(PathBuf::from("."), "worktree");
+        r.label = "working tree".into();
+        r.files = vec![File { path: "src/main.rs".into(), ..Default::default() }];
+        for (cols, rows) in [(1, 10), (2, 10), (1, 1)] {
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(cols, rows)).unwrap();
+            term.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        }
     }
 
     #[test]
