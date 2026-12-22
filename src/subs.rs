@@ -245,7 +245,8 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty() && !terminal(q));
     // chosen or sent for a question that is no longer this one (agy's gets another key once its call is written): nothing goes
     // till something is chosen in this one, for the agent's own mark can stand on a yes
-    let stale = pane.zip(question).is_some_and(|(p, q)| app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && *asked != q.key())
+    // (not while an answer is on its way: it may have gone, and this is the next question already)
+    let stale = pane.zip(question).filter(|(p, _)| !app.sending_choice.contains(&p.id)).is_some_and(|(p, q)| app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && *asked != q.key())
         || quick.is_some() && app.sub_answer.get(&p.id).is_some_and(|(asked, _)| *asked != q.key()));
     let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
@@ -582,6 +583,30 @@ mod tests {
             let hit = row(&app, "pick|");
             crate::plan_comments::click(&mut app, hit);
             assert_eq!(app.sub_answer.get("%docs"), Some(&(question("two").key(), 2)));
+        });
+    }
+
+    #[test]
+    fn the_next_question_does_not_say_that_nothing_went_while_an_answer_is_on_its_way() {
+        crate::plan_comments::alone("subs::tests::the_next_question_does_not_say_that_nothing_went_while_an_answer_is_on_its_way", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), ..crate::plan_comments::runs("npm test") }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            app.sidebar.panes = vec![pane];
+            // the same words asked again, before the answer to the first is known to have arrived
+            app.session.tabs = vec![sub::Tab { question: Some(question("two")), ..tab.unwrap() }];
+            let first = question("one").key();
+            app.sub_answer.insert("%docs".into(), (first, 2));
+            app.sub_changed = Some(("%docs".into(), first));
+            app.sending_choice.insert("%docs".into());
+            let rows = |app: &mut App| { (app.cols, app.reading) = (80, 74); app.layout_thread(); view::plain(&app.shown).join("\n") };
+            let seen = rows(&mut app);
+            assert!(seen.contains("Sending…") && !seen.contains(CHANGED), "{seen}");
+            // refused: then it is true
+            app.sending_choice.clear();
+            let seen = rows(&mut app);
+            assert!(seen.contains(CHANGED), "{seen}");
         });
     }
 
