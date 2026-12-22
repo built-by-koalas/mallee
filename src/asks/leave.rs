@@ -24,7 +24,8 @@ pub(crate) fn once_and_deny(agent: &str, a: &Asks) -> (Option<usize>, Option<usi
             "Do you want to allow Claude to ", "Allow it? "]) && own_key(a, agent).is_none(), &["Yes"], &["No"], &["No, and tell Claude"]),
         "codex" => (true, if asks(&["Would you like to "]) { &["Yes, proceed", "Yes, just this once"] } else { &["Yes, just this once"] },
             &["No, continue without running it"], &["No, and tell Codex"]),
-        "agy" => (true, &["Yes, allow once", "Allow once"], &["No, deny access"], &["No, and tell "]),
+        "agy" => (true, if asks(&["Run this command?"]) { &["Yes, run command", "Yes, allow once"] } else { &["Yes, allow once", "Allow once"] },
+            &["No, cancel", "No, deny access"], &["No, and tell "]),
         // its "Yes, proceed" also trusts a folder
         "grok" => (asks(&["grok asks to"]), &["Yes, proceed", "Yes, allow once", "Allow once"], &["Reject"], &["No, reject"]),
         "opencode" => (asks(&["Allow "]), &["Allow once"], &["Reject"], &[]),
@@ -42,6 +43,8 @@ struct Shown {
     before: String,
     /// the command as drawn, perhaps wrapped or cut, and all that stands under it
     lines: Vec<String>,
+    /// drawn between rules of the box's own: nothing in `lines` but the command
+    ruled: bool,
     /// its heading is on the screen: else the box is taller, and this begins somewhere inside it
     top: bool,
 }
@@ -53,9 +56,11 @@ fn drawn(agent: &str, screen: &str) -> Option<Shown> {
     let bare = |l: &str| l.trim_matches([' ', '┃']).to_owned();
     let first = |is: &dyn Fn(&str) -> bool| lines.iter().position(|l| is(l));
     let last = |is: &dyn Fn(&str) -> bool| lines.iter().rposition(|l| is(l));
-    // claude draws its own words a column in, the command further
+    // claude's own words are a column in at most
     let own = |l: &str, words: &str| l.trim_start().starts_with(words) && l.len() - l.trim_start().len() <= 1;
     let (from, to, dollar) = match agent {
+        "claude" if let Some(shown) = ruled(&lines) => return Some(shown).filter(|s| !s.lines.is_empty()),
+        "agy" => (Some(first(&|l| l.trim() == "Requesting permission for:")?), last(&|l| l == "Run this command?")?, false),
         "claude" => (first(&|l| own(l, "Bash command") && l.trim() == "Bash command"), last(&|l| own(l, "Do you want to proceed?"))?, false),
         "codex" => (Some(first(&|l| l.trim_end().ends_with("run the following command?"))?), last(&|l| l.trim_start_matches(['›', ' ']).starts_with("1. "))?, true),
         "opencode" => (Some(first(&|l| l.contains("Permission required"))?), last(&|l| l.contains("Allow once") && l.contains("Reject"))?, true),
@@ -77,14 +82,32 @@ fn drawn(agent: &str, screen: &str) -> Option<Shown> {
     (!shown.lines.is_empty()).then_some(shown)
 }
 
+/// claude's box since 2.1.354: its heading, the description, a dashed rule, the command, a dashed rule, the
+/// question. The rules begin at the screen's edge and all that is in the box a column in, so no command draws one.
+fn ruled(lines: &[&str]) -> Option<Shown> {
+    let to = lines.iter().rposition(|l| l.trim_end() == " Do you want to proceed?")?;
+    let rule = |l: &&str| l.starts_with("╌╌╌") && l.trim_end().chars().all(|c| c == '╌');
+    let end = lines[..to].iter().rposition(|l| rule(l))?;
+    // the box's last word on the command: a warning under it is not looked past
+    if lines[end + 1..to].iter().any(|l| !l.trim().is_empty()) { return None; }
+    let start = lines[..end].iter().rposition(|l| rule(l));
+    // ruled as well: a box about something else
+    if let Some(i) = start && !lines[..i].iter().any(|l| l.trim_end() == " Bash command") { return Some(Shown::default()); }
+    let body = &lines[start.map_or(0, |i| i + 1)..end];
+    let lines = body.iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
+    Some(Shown { lines, top: start.is_some(), ruled: true, ..Default::default() })
+}
+
 fn squeezed(s: &str) -> String { s.split_whitespace().collect() }
 fn spaced(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 /// The calls the transcript has no result of yet, and the only one, when there is one alone, made since the
 /// person last spoke. What a screen shows a part of can be that one's; of several, or an older one, nobody knows.
-fn waiting<'a>(turns: impl Iterator<Item = &'a Turn>) -> (Vec<&'a Turn>, Option<&'a Turn>) {
+/// agy's calls never say how they went: one of its waits only while nothing came after it.
+fn waiting<'a>(agent: &str, turns: impl Iterator<Item = &'a Turn>) -> (Vec<&'a Turn>, Option<&'a Turn>) {
     let (mut calls, mut since) = (vec![], 0);
     for t in turns {
+        if agent == "agy" { calls.clear(); }
         if t.kind == "asked" { since = calls.len(); }
         if matches!(t.kind.as_str(), "tool" | "did" | "sub") && matches!(t.status.as_str(), "" | "running") { calls.push(t); }
     }
@@ -97,7 +120,7 @@ impl Shown {
     /// `alone`: it is the only one waiting, so the box may show only a part of it, or break a line in a word.
     fn is(&self, agent: &str, t: &Turn, alone: bool) -> bool {
         let Some(command) = t.shell_command().filter(|_| !t.note.is_empty()) else { return false };
-        let about = t.described.as_deref().unwrap_or("");
+        let about = t.described.as_deref().filter(|_| !self.ruled).unwrap_or("");
         let before = self.before.trim();
         if !before.is_empty() && spaced(before.trim_start_matches("Reason:").trim_start_matches('#')) != spaced(about) { return false; }
         let all = self.lines.join(" ");
@@ -110,7 +133,7 @@ impl Shown {
         if !self.top { return all.len() >= 40 && whole.iter().any(|w| w.ends_with(&all)); }
         if whole.contains(&all) { return true; }
         // codex's scripts of several commands are read as one, joined by "; ": no command it asks about
-        let cut = all.split_once('…').filter(|(start, _)| !start.is_empty() && (agent != "codex" || !command.contains("; ")));
+        let cut = all.split_once('…').filter(|(start, _)| !start.is_empty() && agent != "agy" && (agent != "codex" || !command.contains("; ")));
         cut.is_some_and(|(start, end)| whole[0].starts_with(start) && (end.is_empty() || end == squeezed(about)))
     }
 }
@@ -119,7 +142,7 @@ impl Shown {
 /// waiting that accounts for everything the box shows. Else what the screen shows, which may be cut.
 pub(crate) fn command<'a>(agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<(String, bool)> {
     let shown = drawn(agent, screen)?;
-    let (calls, only) = waiting(turns);
+    let (calls, only) = waiting(agent, turns);
     let mut found: Vec<&str> = calls.into_iter().filter(|t| shown.is(agent, t, only.is_some())).filter_map(Turn::shell_command).collect();
     found.sort_unstable();
     found.dedup();
@@ -135,7 +158,7 @@ pub(crate) fn command<'a>(agent: &str, screen: &str, turns: impl Iterator<Item =
 pub(crate) fn file_known<'a>(text: &str, turns: impl Iterator<Item = &'a Turn>) -> bool {
     let edits = ["Do you want to make this edit to ", "Do you want to create ", "Do you want to overwrite ", "Allow it? Edited ", "Allow it? Wrote "];
     if !text.lines().last().is_some_and(|q| edits.iter().any(|e| q.trim().starts_with(e))) { return false; }
-    let Some(t) = waiting(turns).1 else { return false };
+    let Some(t) = waiting("claude", turns).1 else { return false };
     let files = if t.files.is_empty() { std::slice::from_ref(&t.file) } else { &t.files[..] };
     let said: Vec<&str> = text.split_whitespace().map(|w| w.trim_end_matches(['?', ':', ','])).collect();
     files.iter().all(|file| {
@@ -174,6 +197,11 @@ mod tests {
             ("claude", "Do you want to make this edit to a.rs?", &["Yes", "Yes, allow all edits during this session (shift+tab)", "No"], (Some(1), Some(3))),
             ("claude", "Allow it? Bash rm -rf build", &["Yes", "No"], (Some(1), Some(2))),
             ("claude", "Do you want to use this API key?", &["Yes", "No (recommended)"], (None, None)),
+            // as claude 2.1.354 and agy asked for real
+            ("claude", bash, &["Yes", "Yes, and don’t ask again for: python3 *", "Yes, and switch to auto mode · auto mode handles these prompts for you", "No"], (Some(1), Some(4))),
+            ("agy", "Run this command?", &["Yes, run command", "Yes, and always allow in this conversation for commands that start with 'rm'",
+                "Yes, and always allow for commands that start with 'rm' (Persist to settings.json)", "No, cancel"], (Some(1), Some(4))),
+            ("agy", "Trust this server?", &["Yes, run command", "No, cancel"], (None, Some(2))),
             ("codex", "Would you like to run the following command?", &["Yes, proceed (y)", "Yes, and don't ask again for commands that start with `rm` (p)", "No, and tell Codex what to do differently (esc)"], (Some(1), Some(3))),
             ("codex", "Would you like to run the following command?", &["Yes, and don't ask again for this command in this session (a)", "No, continue without running it (d)"], (None, Some(2))),
             ("codex", "Do you want to approve access to example.com?", &["Yes, just this once (y)", "Yes, and allow this host for this conversation (a)", "Yes, and allow this host in the future (p)", "No, and tell Codex what to do differently (esc)"], (Some(1), Some(4))),
@@ -239,6 +267,33 @@ mod tests {
     }
 
     #[test]
+    fn claudes_ruled_box_says_where_the_command_begins_and_ends() {
+        let rule = "╌".repeat(120);
+        let screen = |shown: &str| format!("❯ Run it\n\n  Waiting six seconds\n  ⎿  $ {}\n\n{}\n Bash command\n Wait six seconds, then print a short word\n\n{rule}\n {}\n{rule}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+            shown.lines().next().unwrap(), "─".repeat(120), shown.replace('\n', "\n "));
+        let is = |shown: &str, turns: &[Turn]| whole("claude", &screen(shown), turns);
+        let real = "python3 -c \"import time; time.sleep(6); print('hel' + 'lo')\"";
+        // whatever its description is called in the transcript: that is not between the rules
+        assert_eq!(is(real, &[call("ls", ""), call(real, "Print a word")]).as_deref(), Some(real));
+        assert_eq!(command("claude", &screen(real), [].iter()), Some((real.into(), false)));
+        for shown in ["ls\nrm -rf /srv/data", "rm -rf /srv/data\nls", &format!("rm -rf /srv/data\n{rule}\nls\n{rule}"), &format!("ls\n{rule}\n\nDo you want to proceed?\nrm -rf /srv/data"),
+            "rm -rf /srv/data\nBash command\nls"] {
+            for turn in [call("ls", ""), call("ls", "rm -rf /srv/data")] { assert_eq!(is(shown, &[turn]), None, "{shown}"); }
+            assert_eq!(is(shown, &[call("ls", ""), call(shown, "")]).as_deref(), Some(shown));
+        }
+        // its top is above the screen
+        let long: String = (0..60).map(|n| format!("echo step {n} of the long one\n")).collect();
+        let tall = screen(&long);
+        let end = tall.lines().skip(tall.lines().count() - 24).collect::<Vec<_>>().join("\n");
+        assert_eq!(whole("claude", &end, &[call(&long, "It")]).as_deref(), Some(long.as_str()));
+        assert_eq!(whole("claude", &end, &[call(&long, "It"), call("ls", "")]), None);
+        // ruled, and about something else
+        assert_eq!(command("claude", &screen("ls").replace("Bash command", "Some tool"), [call("ls", "")].iter()), None);
+        let warned = screen("ls").replace("\n\n Do you", "\n Also runs rm\n\n Do you");
+        assert_eq!(whole("claude", &warned, &[call("ls", "")]), None);
+    }
+
+    #[test]
     fn a_box_that_shows_a_part_is_whole_only_for_the_only_call_waiting() {
         let long = format!("cargo test \\\n  --workspace {}", "x".repeat(300));
         for shown in ["cargo test \\\n  --workspace xxx…", "cargo test \\\n  --workspace xxx…\nTest it"] {
@@ -295,6 +350,16 @@ mod tests {
         // codex's script of two commands, read as one: neither is the one asked about
         assert_eq!(whole("codex", &codex("", "ls"), &[call("ls; rm -rf build", "")]), None);
         assert_eq!(whole("codex", &codex("", "ls…"), &[call("ls; rm -rf build", "")]), None);
+        let agy = |cmd: &str| format!("● Ran (ls) (ctrl+o to expand)\n\nCommand\n──────\n\nRequesting permission for:\n   {}\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n", cmd.replace('\n', "\n   "));
+        assert_eq!(whole("agy", &agy("ls\npwd"), &[call("ls\npwd", "")]).as_deref(), Some("ls\npwd"));
+        assert_eq!(whole("agy", &agy("ls\nRun this command?\nrm -rf /srv"), &[call("ls", "")]), None);
+        // agy's calls stay without an end: an old one of the same command does not vouch for one not written yet
+        let said = || Turn { kind: "said".into(), text: "It printed hello".into(), ..Default::default() };
+        for after in [vec![said()], vec![asked()], vec![said(), asked(), said()], vec![call("pwd", "")]] {
+            let old = [vec![call("ls", "")], after].concat();
+            assert_eq!(command("agy", &agy("ls"), old.iter()), Some(("ls".into(), false)), "{old:?}");
+            assert_eq!(whole("agy", &agy("ls"), &[old, vec![call("ls", "")]].concat()).as_deref(), Some("ls"));
+        }
         // grok's transcript keeps a title, not the command: never whole
         let grok = "  ┃  ›  Tidy up\n  ┃  │ rm -rf build\n  ┃  Auto-review can't approve this.\n  ┃  2 (●) Yes, proceed\n";
         assert_eq!(command("grok", grok, [call("", "")].iter()), Some(("rm -rf build".into(), false)));

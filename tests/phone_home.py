@@ -36,7 +36,7 @@ def work():
         with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(os.read(0, 64))
     while True:
         n += 1
-        if typed and (home / "trap").exists():
+        if typed and not asked and (home / "trap").exists():
             (home / "trap").unlink()
             tag("permission", "trap")
             tag("state", "asks")
@@ -64,10 +64,40 @@ def work():
                     termios.tcsetattr(0, termios.TCSANOW, previous)
                     return tag("state", "done")
             elif not part.startswith(b"\033[20"): typed += part
+OPTIONS = "\n ❯ 1. Yes\n   2. Yes, and don’t ask again for: echo *\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+def box(command):
+    """claude 2.1.354's, on a screen 120 wide."""
+    rows = [" " + line[i:i+118] for line in command.split("\n") for i in range(0, max(1, len(line)), 118)]
+    return "\n".join(["─" * 120, " Bash command", " Do it", "", "╌" * 120, *rows, "╌" * 120, "", " Do you want to proceed?"]) + OPTIONS
+def refused():
+    """Stopped by No, as claude is: no hook says so, and its state stays asks. The next words typed to it."""
+    previous = termios.tcgetattr(0)
+    tty.setraw(0)
+    os.write(1, b"\033[?2004h")
+    typed, asked, rule = b"", False, "─" * 120
+    while True:
+        if typed and (home / "trap").exists():
+            (home / "trap").unlink()
+            asked = True
+        screen = box("rm -rf /srv") if asked else f"  Did not run 1 call\n  ⎿  $ rm -rf build\n  ⎿  Interrupted · What should Claude do instead?\n\n{rule}\n❯ {typed.decode(errors='ignore')}\n{rule}\n\n  -- INSERT -- ⏸ manual mode on"
+        os.write(1, ("\033[2J\033[H" + screen.replace("\n", "\r\n")).encode())
+        if not select.select([0], [], [], .15)[0]: continue
+        data = os.read(0, 4096)
+        if asked:
+            with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(data)
+            continue
+        for part in re.split(rb"(\033\[20[01]~|\r)", data):
+            if part == b"\r":
+                os.write(1, b"\033[?2004l")
+                termios.tcsetattr(0, termios.TCSANOW, previous)
+                tag("state", "busy")
+                return typed.decode()
+            if not part.startswith(b"\033[20"): typed += part
 tag("session", cid)
 tag("state", "done")
 prompt()
-for words in sys.stdin:
+todo = []
+while words := todo.pop() if todo else sys.stdin.readline():
     words = words.strip()
     if not words: continue
     with (home / (cid + ".input")).open("a") as log: print(words, file=log)
@@ -80,20 +110,25 @@ for words in sys.stdin:
         # the whole box printed, as tall as it is; "clip" is on the screen alone, "again" asks the same twice
         what = words[4:]
         command = dict(long="".join(f"echo step {n} of the long one\n" for n in range(200)), big="printf %s " + " ".join(f"w{n:05}" for n in range(3000))).get(what, "rm -rf build")
-        call = dict(name="Edit", input=dict(file_path=cwd + "/src/a.rs", old_string="a", new_string="b")) if what == "edit" else dict(name="Bash", input=dict(command=command, description="Does it"))
+        call = dict(name="Edit", input=dict(file_path=cwd + "/src/a.rs", old_string="a", new_string="b")) if what == "edit" else dict(name="Bash", input=dict(command=command, description="Do it"))
         if what != "clip": write("assistant", [dict(type="tool_use", id="t2", **call)])
         previous = termios.tcgetattr(0)
         tty.setcbreak(0)
-        box = " Edit file\n src/a.rs\n\n Do you want to make this edit to a.rs?" if what == "edit" else " Bash command\n\n   " + command.replace("\n", "\n   ") + ("…" if what == "clip" else "") + "\n   Does it\n\n Do you want to proceed?"
+        shown = " Edit file\n src/a.rs\n\n Do you want to make this edit to a.rs?" + OPTIONS if what == "edit" else box(command + ("…" if what == "clip" else ""))
         for turn in range(2 if what == "again" else 1):
             tag("permission", words + str(turn))
             tag("state", "asks")
-            print("\033[2J\033[H" + box + "\n ❯ 1. Yes\n   2. Yes, and don't ask again\n   3. No\n\n Esc to cancel", flush=True)
+            print("\033[2J\033[H" + shown, flush=True)
             while not select.select([0], [], [], 0.05)[0]:
                 if turn == 0 and what == "again" and (home / "again").exists(): break
-        with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(os.read(0, 1))
+        key = os.read(0, 1)
+        with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(key)
         termios.tcsetattr(0, termios.TCSANOW, previous)
-        if what != "clip": write("user", [dict(type="tool_result", tool_use_id="t2", content="ok")])
+        if what != "clip": write("user", [dict(type="tool_result", tool_use_id="t2", is_error=key == b"4", content="ok")])
+        if key == b"4":
+            write("user", [dict(type="text", text="[Request interrupted by user for tool use]")])
+            todo.append(refused())
+            continue
     if words.startswith("run "):
         command = words[4:] + "\nsecond line " + "x" * 200
         write("assistant", [dict(type="tool_use", id="t1", name="Bash", input=dict(command=command))])
@@ -356,21 +391,22 @@ def thread_part(home, repo, box, phone, panes):
         return phone.until(lambda r: r.get("event") == "state" and r.get("asks") and r["asks"].get("request") and ready(r["asks"]))["asks"]
     def settled(keys):
         wait_for(lambda: pressed() == keys, f"keys {keys}, not {pressed()}")
-        phone.until(lambda r: r.get("event") == "state" and not r.get("asks") and not r["busy"])
+        phone.until(lambda r: r.get("event") == "state" and not r.get("asks") and not r["busy"] and r["interrupted"] == keys.endswith(b"4"))
     keys = b""
     for what, command in (("long", lines), ("big", big), ("edit", None)):
         asks = asked(what, lambda a: a["whole"])
-        assert (asks["kind"], asks.get("command"), asks["once"], asks["deny"]) == ("permission", command, 1, 3), (what, asks)
+        assert (asks["kind"], asks.get("command"), asks["once"], asks["deny"]) == ("permission", command, 1, 4), (what, asks)
         assert asks["asked_by"]["agent"] == "claude" and asks["machine"] == shop["machine"] and asks["cwd"].endswith("/garden"), asks
         assert phone.ask("answer", question=asks, n=[asks["deny"]], **here).get("result") is True, phone.events[-1]
-        keys += b"3"
+        keys += b"4"
         settled(keys)
+        assert mux(home, "display", "-pt", asker, "#{@mallee_state}") == "asks", "claude says nothing of a refusal"
         assert phone.ask("answer", question=asks, n=[1], **here)["code"] == "changed", "a closed one"
     asks = asked("clip")
     assert asks["whole"] is False and asks["command"].startswith("rm -rf build"), asks
     assert phone.ask("answer", question=dict(asks, text="Do you want to nap?"), n=[1], **here)["code"] == "changed"
-    assert phone.ask("answer", question=asks, n=[3], **here).get("result") is True, phone.events[-1]
-    keys += b"3"
+    assert phone.ask("answer", question=asks, n=[4], **here).get("result") is True, phone.events[-1]
+    keys += b"4"
     settled(keys)
     # the same words again, for another run: the answer to the first is not one to the second
     first = asked("again")
@@ -380,13 +416,30 @@ def thread_part(home, repo, box, phone, panes):
     assert pressed() == keys, "nothing sent"
     second = phone.until(lambda r: r.get("event") == "state" and r.get("asks") and r["asks"].get("request") not in (None, first["request"]))["asks"]
     assert phone.ask("answer", question=second, n=[1], **here).get("result") is True, phone.events[-1]
-    settled(keys + b"1")
+    keys += b"1"
+    settled(keys)
+    # refused, then told what to do instead: once. A real question under that old mark gets no key
+    asks = asked("edit")
+    assert phone.ask("answer", question=asks, n=[4], **here).get("result") is True, phone.events[-1]
+    keys += b"4"
+    settled(keys)
+    assert "through" in phone.ask("say", text="Leave it as it is", **here).get("result", {}), phone.events[-1]
+    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to Leave it as it is")
+    assert said(home, asker).count("Leave it as it is") == 1
+    asks = asked("edit")
+    assert phone.ask("answer", question=asks, n=[4], **here).get("result") is True, phone.events[-1]
+    keys += b"4"
+    settled(keys)
+    (home / "trap").touch()
+    answer = phone.ask("say", text="Go on then", **here)
+    assert "error" in answer, (answer, (home / "trap").exists(), pressed(), said(home, asker)[-3:], mux(home, "capture-pane", "-pt", asker))
+    assert not (home / "trap").exists() and pressed() == keys and "Go on then" not in said(home, asker)
     # one run on another machine from a pane here: it says its conversation is there
     agent(home, repo, machine="shed", worktree="/srv/garden")
     far = next(t for t in phone.home(lambda h: any(t["machine"] == "shed" for t in h["threads"]))["threads"] if t["machine"] == "shed")
     state = opened(far["thread"])
     assert state["transcript"] is False and state["machine"] == "shed", state
-    print("PASS  a permission comes whole at 200 lines and 20 KB, and says when it is not; a changed, closed or repeated one gets no key")
+    print("PASS  a permission comes whole at 200 lines and 20 KB, and says when it is not; a changed, closed or repeated one gets no key; after a refusal words arrive once")
 
     # another machine's, with the same pane id as one here
     assert panes["theirs"] == panes["done"]
