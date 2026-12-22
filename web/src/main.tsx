@@ -29,6 +29,19 @@ async function keys(): Promise<string[]> {
   return [...new Set([given, localStorage.getItem(KEY) ?? undefined])].filter((k) => k !== undefined);
 }
 
+/** This tab's name for itself. */
+function tab(): string {
+  const name = crypto.randomUUID();
+  try {
+    const was = sessionStorage.getItem("mallee-tab");
+    if (was !== null) return was;
+    sessionStorage.setItem("mallee-tab", name);
+  } catch {
+    // (storage is blocked: a new one each time)
+  }
+  return name;
+}
+
 /** What may have been sent, over a reload of this window. Storage can be blocked: then it is only not remembered. */
 const SENT: Memory = {
   read() {
@@ -56,14 +69,19 @@ class Page implements Does {
   private readonly root: Element;
   private drawing = false;
   private looked = "";
-  private upSince = 0;
   /** Where a link was just followed from. */
   private left: string | undefined;
 
   constructor(root: Element, connect: Connect) {
     this.root = root;
     addEventListener("popstate", () => this.show(route(location.pathname)));
-    document.addEventListener("visibilitychange", () => (document.hidden ? this.desk.flush() : this.look()));
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) this.desk.flush();
+      else this.look();
+      if (this.status.at === "up") this.visible();
+    });
+    // Another tab was given a new key: it is good for this one too.
+    addEventListener("storage", (e) => e.key === KEY && e.newValue !== null && this.status.at === "key" && this.link.retry(e.newValue));
     addEventListener("pagehide", () => this.desk.flush());
     setInterval(() => this.draw(), 30_000); // "4 min" goes on
     this.link = connect({ line: (line) => this.hear(line), status: (status) => this.stands(status) });
@@ -88,11 +106,6 @@ class Page implements Does {
     void this.link.ask("open", { thread, ...(take && { take: true }) }).then((told) => {
       // A stream that is over opens the thread again when it is back.
       if (!("error" in told) || told.code === "stream") return;
-      // This window's own stream before a reload ends a moment later than the new one starts.
-      if (told.code === "occupied" && Date.now() - this.upSince < 3000) {
-        setTimeout(() => this.world.open && this.world.asks === asks && this.open(thread, false), 400);
-        return;
-      }
       this.world = refuse(this.world, asks, { ...told, ...(take && told.code === "occupied" && { taken: true as const }) });
       this.draw();
     });
@@ -104,6 +117,11 @@ class Page implements Does {
       if (thread !== undefined && this.route.at === "new") this.go({ at: "thread", thread });
     });
   };
+
+  /** The window that is hidden for longest is the one that makes room for another. */
+  private visible(): void {
+    void this.link.ask("visible", { visible: !document.hidden });
+  }
 
   private show(to: Route): void {
     this.route = to;
@@ -121,7 +139,7 @@ class Page implements Does {
 
   private stands(status: Status): void {
     this.status = status;
-    if (status.at === "up") this.upSince = Date.now();
+    if (status.at === "up") this.visible();
     const thread = this.world.open?.thread ?? threadOf(this.route);
     if (status.at === "up" && thread !== undefined) this.open(thread, false);
     if (status.at === "up" && this.route.at === "new") void this.desk.load(NEW);
@@ -201,5 +219,5 @@ if (root) {
     root.replaceChildren();
     new Page(root, link);
   };
-  void made().then(async (link) => start(link ?? connect(await keys(), (good) => localStorage.setItem(KEY, good))));
+  void made().then(async (link) => start(link ?? connect(await keys(), tab(), (good) => localStorage.setItem(KEY, good))));
 }

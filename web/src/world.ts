@@ -29,6 +29,7 @@ export interface World {
   /** How many times a thread was asked for: only the last one's answer counts. */
   asks?: number;
   host?: string;
+  os?: "mac" | "linux";
   threads?: Row[];
   agents?: Agent[];
   open?: Open;
@@ -36,6 +37,8 @@ export interface World {
 
 export function apply(world: World, line: FromServer): World {
   switch (line.event) {
+    case "hello":
+      return { ...world, os: line.os };
     case "home":
       return { ...world, host: line.host, threads: listed(world.threads, line) };
     case "agents":

@@ -28,7 +28,7 @@ test("a stream that says hello and ends is asked for less and less often, and th
     asked.push(key);
     return key === "made-up" ? new Response("{}", { status: 401 }) : new Response(`{"event":"hello","stream":"s","host":"h","version":"0"}\n`);
   });
-  connect(["made-up", "kept"], (key) => good.push(key))({ line: () => {}, status: (s) => said.push(s.at) });
+  connect(["made-up", "kept"], "tab", (key) => good.push(key))({ line: () => {}, status: (s) => said.push(s.at) });
   for (let ms = 0; ms < 20_000; ms += 100) {
     for (let i = 0; i < 5; i++) await new Promise(setImmediate);
     t.mock.timers.tick(100);
@@ -51,7 +51,7 @@ test("a press goes again with the same key after a lost connection, but a Stop n
   let up = (): void => {};
   const stands = new Promise<void>((done) => (up = done));
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const link = connect(["k"], () => {})({ line: () => {}, status: (s) => s.at === "up" && up() });
+  const link = connect(["k"], "tab", () => {})({ line: () => {}, status: (s) => s.at === "up" && up() });
   await stands;
   const said = link.ask("say", { thread: "a", text: "one" }, "press-1");
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
@@ -71,11 +71,59 @@ test("once mallee was stopped nothing more is asked, whatever keys there are", a
     asked++;
     return new Response(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n{"event":"over","code":"stopped","error":"It was stopped."}\n`);
   });
-  connect(["k", "k"], () => {})({ line: () => {}, status: (s) => said.push(s) });
+  connect(["k", "k"], "tab", () => {})({ line: () => {}, status: (s) => said.push(s) });
   for (let ms = 0; ms < 30_000; ms += 100) {
     for (let i = 0; i < 5; i++) await new Promise(setImmediate);
     t.mock.timers.tick(100);
   }
   assert.equal(asked, 1);
   assert.deepEqual(said.at(-1), { at: "key", why: "It was stopped." });
+});
+
+test("a window let go comes back only at a press, and only then may another make room for it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const opens: (string | null)[] = [];
+  const said: Status[] = [];
+  const on: (() => void)[] = [];
+  Object.assign(globalThis, { addEventListener: (_: string, f: () => void) => on.push(f), document: { hidden: false, addEventListener: (_: string, f: () => void) => on.push(f) } });
+  const ends = [``, `{"event":"over","code":"let_go","error":"Let go."}\n`, ``];
+  t.mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("x-mallee-tab"), "tab");
+    opens.push(headers.get("x-mallee-opens"));
+    return new Response(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n${ends[opens.length - 1] ?? ""}`);
+  });
+  const pass = async (ms: number): Promise<void> => {
+    for (let at = 0; at < ms; at += 100) {
+      for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+      t.mock.timers.tick(100);
+    }
+  };
+  const link = connect(["k"], "tab", () => {})({ line: () => {}, status: (s) => said.push(s) });
+  await pass(20_000);
+  for (const wakes of on) wakes();
+  await pass(5000);
+  assert.deepEqual(opens, ["1", null], "not again by itself, however it is looked at");
+  assert.deepEqual(said.at(-1), { at: "full", why: "Let go." });
+  link.retry();
+  await pass(100);
+  assert.equal(opens[2], "1");
+});
+
+test("a window whose key is no longer good goes on with the one another tab was given", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const asked: (string | null)[] = [];
+  const said: Status["at"][] = [];
+  Object.assign(globalThis, { addEventListener: () => {}, document: { hidden: false, addEventListener: () => {} } });
+  t.mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
+    const key = new Headers(init.headers).get("x-mallee-key");
+    asked.push(key);
+    return key === "new" ? new Response(new ReadableStream({ start: (to) => to.enqueue(new TextEncoder().encode(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n`)) })) : new Response("{}", { status: 401 });
+  });
+  const link = connect(["old"], "tab", () => {})({ line: () => {}, status: (s) => said.push(s.at) });
+  for (let i = 0; i < 9; i++) await new Promise(setImmediate);
+  assert.deepEqual([asked, said.at(-1)], [["old"], "key"]);
+  link.retry("new");
+  for (let i = 0; i < 9; i++) await new Promise(setImmediate);
+  assert.deepEqual([asked, said.at(-1)], [["old", "new"], "up"]);
 });
