@@ -428,7 +428,28 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         let mux = crate::mux::under();
         let previous = std::cell::Cell::new(a.selected);
         let hooked = permission(pane).is_some();
+        // known by what it is about, not by its redraws: once a key has gone, the same words can be the next one's
+        let called = !hooked && a.numbered && prompt.stamp.borrow().called;
+        let marked = called && a.selected == n;
         return mallee_driver::asks::answer(agent, n, || mux.capture(pane), |keys| {
+            // the choice marked takes Enter alone: whether its number would do, or only move there, nobody has to know
+            if marked && keys != ["Enter"] {
+                asks_it()?;
+                if current()?.selected != n { return Err("The menu moved. Check the selected option.".into()); }
+                return prompt.keys(&["Enter"], false);
+            }
+            if called && keys == ["Enter"] {
+                // its number only moved the mark there. (Of the first choice the mark says nothing: the next box begins on it)
+                if !marked && n != 1 && current().is_ok_and(|q| q.selected == n) {
+                    asks_it()?;
+                    return prompt.keys(keys, false);
+                }
+                for _ in 0..20 {
+                    if look(pane, agent, &a).is_none() || prompt.check(false).is_err() { return Ok(()); }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                return Err(format!("{agent} still asks this, or asks it again. Look before you answer."));
+            }
             // Line-oriented pickers echo the chosen number on its own input line.
             if keys == ["Enter"] && a.numbered
                 && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')

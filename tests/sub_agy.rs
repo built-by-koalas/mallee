@@ -193,8 +193,8 @@ while :; do
 done &
 while :; do
   if [ -e "$base/presence/aaaa.lock" ] && [ -z "$held" ]; then exec 8<"$base/presence/aaaa.lock"; held=1; fi
-  printf '\033[2J\033[H'
-  cat "$HOME/box" 2>/dev/null || printf '────────────\n>\n────────────\n? for shortcuts          auto · Gemini Neon · high\n'
+  shown=$(cat "$HOME/box" 2>/dev/null || printf '────────────\n>\n────────────\n? for shortcuts          auto · Gemini Neon · high')
+  printf '\033[2J\033[H%s\n' "$shown"
   sleep .3
 done
 "#;
@@ -215,10 +215,11 @@ fn what_agy_asks_is_answered_by_the_id_it_was_read_with_and_once() {
     for (k, v) in [("agent", "agy"), ("parent", "%99"), ("name", "one"), ("task", "look"), ("pending", "look around")] { lab.tag(&pane, k, v); }
     let shows = |words: &str| soon(words, || lab.tmux(&["capture-pane", "-p", "-t", &pane]).contains(words));
     let id = || lab.mallee(&["sub", "read", "one"]).split_once("--ask ").map(|(_, rest)| rest.split(' ').next().unwrap().to_string());
-    let answer = |id: &str| {
-        let out = lab.command(env!("CARGO_BIN_EXE_mallee")).args(["sub", "answer", "one", "--ask", id, "1"]).output().unwrap();
+    let choose = |id: &str, n: &str| {
+        let out = lab.command(env!("CARGO_BIN_EXE_mallee")).args(["sub", "answer", "one", "--ask", id, n]).output().unwrap();
         (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     };
+    let answer = |id: &str| choose(id, "1");
     let redrawn = || std::thread::sleep(Duration::from_millis(1000));
     // no id, or another after each redraw where tmux counts them
     let changes = || { let first = id(); redrawn(); first.is_none() || first != id() };
@@ -251,26 +252,32 @@ fn what_agy_asks_is_answered_by_the_id_it_was_read_with_and_once() {
     let log = lab.home.join(".gemini/antigravity-cli/brain/aaaa/.system_generated/logs/transcript_full.jsonl");
     let writes = |v: Value| writeln!(std::fs::OpenOptions::new().append(true).open(&log).unwrap(), "{v}").unwrap();
     let calls = |step: u64, name: &str| writes(json!({"type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": step, "tool_calls": [{"name": name, "args": {"AbsolutePath": "/tmp/k/r/.git"}}]}));
+    // agy's own command runs, and a subagent of its asks: not about that call
+    writes(json!({"type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": 2, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo test", "Cwd": "/tmp/k/r"}}]}));
+    assert!(changes(), "a subagent's question under the call agy waits on");
+    writes(json!({"type": "RUN_COMMAND", "source": "MODEL", "step_index": 3, "content": "ok"}));
     calls(4, "view_file");
     // (a look can meet the box half drawn)
     let known = |what: &str| { let mut found = None; soon(what, || { found = id(); found.is_some() }); found.unwrap() };
     let first = known("the call it waits on");
     redrawn();
     assert_eq!(known("it still"), first);
+    // the same call asks in the same words once more, at once: one key, and none for the second
+    again(true);
     let (ok, said) = answer(&first);
-    assert!(ok && keys() == "\r1", "{said}");
-    // the same call asks in the same words once more
-    asks(file);
+    assert!(!ok && said.contains("Look before you answer") && keys() == "\r\r", "{said}");
     shows("Allow access");
-    assert!(!answer(&first).0 && id().is_none() && keys() == "\r1");
+    assert!(!answer(&first).0 && id().is_none() && keys() == "\r\r");
+    again(false);
     // another call for the same file: another question
     writes(json!({"type": "VIEW_FILE", "source": "MODEL", "step_index": 5, "content": "x"}));
     calls(6, "view_file");
     let second = known("an id for the next call");
-    assert!(second != first && !answer(&first).0 && keys() == "\r1");
-    let (ok, said) = answer(&second);
-    assert!(ok && keys() == "\r11", "{said}");
-    // a subagent's questions come while the one call that sent it waits: that call says nothing of which it is
+    assert!(second != first && !answer(&first).0 && keys() == "\r\r");
+    // a number that answers by itself gets no Enter after it
+    let (ok, said) = choose(&second, "2");
+    assert!(ok && keys() == "\r\r2", "{said}");
+    // nor while the one call that sent it waits
     writes(json!({"type": "VIEW_FILE", "source": "MODEL", "step_index": 7, "content": "x"}));
     calls(8, "invoke_subagent");
     asks(file);
