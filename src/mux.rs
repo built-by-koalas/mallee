@@ -886,7 +886,12 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
     if mux == Mux::Hc && asked.1 { return Err(HC_ASKS.into()); }
     if asked.1 { std::thread::sleep(undrawn(&asked.0)); ready()?; }
     let panes = all_panes();
-    if let Some(p) = owner.or_else(|| panes.iter().find(|p| p.id == pane && p.agent == agent)) { crate::sub::at_prompt(p)?; }
+    match owner.or_else(|| panes.iter().find(|p| p.id == pane && p.agent == agent)) {
+        Some(p) => crate::sub::at_prompt(p)?,
+        // (not listed just now)
+        None if !tagged(pane, "machine").is_empty() => return Err(NO_PROMPT.into()),
+        None => {}
+    }
     if mux == Mux::Hc { return mux.say(pane, agent, text); }
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
     mux.paste(pane, text)?;
@@ -1051,7 +1056,7 @@ mod tests {
         let rule = "─".repeat(40);
         std::fs::write(dir.join("screen"), format!("❯ make it\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  ⏸ manual mode on\n")).unwrap();
         for (label, says) in [("agent", "claude"), ("state", "done"), ("machine", ""), ("sent", "")] { std::fs::write(dir.join(label), says).unwrap(); }
-        std::fs::write(dir.join("hc"), "#!/bin/sh\ncd \"$MALLEE_NO\"\ncase $1 in\nget) printf '{\"address\":\"t1\",\"state\":\"live\",\"labels\":{\"mallee_agent\":\"%s\",\"mallee_state\":\"%s\",\"mallee_machine\":\"%s\"}}' \"$(cat agent)\" \"$(cat state)\" \"$(cat machine)\" ;;\nls) echo '{\"terminals\":[{\"address\":\"t1\"}]}' ;;\nread) cat screen ;;\nsend) echo \"$3\" >> sent ;;\n*) exit 1 ;;\nesac\n").unwrap();
+        std::fs::write(dir.join("hc"), "#!/bin/sh\ncd \"$MALLEE_NO\"\ncase $1 in\nget) printf '{\"address\":\"t1\",\"state\":\"live\",\"labels\":{\"mallee\":\"1\",\"mallee_agent\":\"%s\",\"mallee_state\":\"%s\",\"mallee_machine\":\"%s\"}}' \"$(cat agent)\" \"$(cat state)\" \"$(cat machine)\" ;;\nls) echo '{\"terminals\":[{\"address\":\"t1\"}]}' ;;\nread) cat screen ;;\nsend) echo \"$3\" >> sent ;;\n*) exit 1 ;;\nesac\n").unwrap();
         std::fs::set_permissions(dir.join("hc"), std::fs::Permissions::from_mode(0o700)).unwrap();
         // SAFETY: this process runs only this test
         unsafe {
