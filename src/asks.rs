@@ -429,6 +429,8 @@ fn an_approval_is_for_the_command_its_box_draws() {
     assert_eq!(shown("%1", "rm -rf /tmp"), shown("%1", "rm -rf /t\nmp"), "broken inside a word");
     assert!(shown("%1", "rm -rf /tmp") != shown("%1", "rm -rf / tmp") && shown("%1", "ls") != shown("%2", "ls"));
     assert!(a.text.ends_with("\n$ ls build"), "told with the question: {}", a.text);
+    let hidden = codex("ls \u{202e}build");
+    assert!(hidden.text.ends_with("\n$ ls \\u{202e}build") && !same_content(&a, &hidden), "{}", hidden.text);
     let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
     assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::unread("codex", &a));
 }
@@ -571,7 +573,12 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
             });
         }
     }
-    mallee_driver::asks::by(agent, screen)
+    let mut a = mallee_driver::asks::by(agent, screen)?;
+    // asking leave, it is shown to the letter wherever it is drawn: with what a screen would hide
+    if mallee_driver::asks::approval(agent, &a) || crate::sub::permission(&a) {
+        for said in std::iter::once(&mut a.text).chain(&mut a.options).chain(&mut a.notes) { *said = visible(said); }
+    }
+    Some(a)
 }
 
 #[test]
