@@ -250,7 +250,7 @@ pub fn opencode_as(argv: Vec<String>, model: &str, agent: &str) -> Vec<String> {
     out
 }
 
-pub use crate::commands::mode_flags;
+pub use crate::commands::{mode_flags, with_mode};
 
 /// The command line that starts an agent on a model and an effort; `then`
 /// is what it goes on with (a conversation taken up), put before them.
@@ -341,6 +341,26 @@ mod tests {
         assert_eq!(mode_flags("claude", "edits").unwrap(), ["--permission-mode", "acceptEdits"]);
         assert_eq!(mode_flags("codex", "auto").unwrap(), ["--approve-for-me"]);
         assert!(mode_flags("codex", "").unwrap().is_empty());
+        // asking is said, never left to the machine's default
+        for agent in AGENTS {
+            let argv = with_mode(agent, "ask", vec![agent.to_string()]).unwrap().join(" ");
+            let says = match *agent {
+                "claude" => "--permission-mode manual",
+                "grok" => "--permission-mode default",
+                "codex" => "-a on-request -s read-only -c approvals_reviewer=user",
+                "agy" => r#""toolPermission":"request-review""#,
+                "opencode" => r#""resource":"shell:*""#,
+                _ => { assert!(crate::commands::asks(agent, "ask").contains("never asks")); continue }
+            };
+            assert!(argv.contains(says), "{argv}");
+        }
+        // with a model too: one config that says both, and the flag once
+        for model in ["", "a/b"] {
+            let line = with_mode("opencode", "ask", argv("opencode", model, "", &[])).unwrap();
+            assert_eq!((line[0].as_str(), &line[2..]), ("env", &["opencode".to_string(), "--standalone".into()][..]));
+            let config: serde_json::Value = serde_json::from_str(line[1].strip_prefix("OPENCODE_CONFIG_CONTENT=").unwrap()).unwrap();
+            assert_eq!((config["model"].as_str().unwrap_or_default(), config["policies"].as_array().unwrap().len()), (model, 2));
+        }
         assert!(mode_flags("pi", "auto").is_err());
         assert_eq!(mode_flags("agy", "plan").unwrap(), ["--mode", "plan"]);
         assert_eq!(mode_flags("grok", "plan").unwrap(), ["--permission-mode", "plan"]);
