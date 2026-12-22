@@ -1976,8 +1976,20 @@ impl App {
         self.open_remote(target, &root)
     }
 
+    /// Longest known target after `/next ` followed by a space, so names with spaces stay whole.
+    fn next_target(&self, raw: &str) -> Option<(String, String)> {
+        let rest = raw.strip_prefix("next")?.strip_prefix(char::is_whitespace)?.trim_start();
+        let target = self.dash_rows().into_iter()
+            .filter(|r| !r.foreign && !r.window.is_empty())
+            .map(|r| r.target)
+            .filter(|t| rest.strip_prefix(t.as_str()).is_some_and(|after| after.starts_with(' ')))
+            .max_by_key(|t| t.len())?;
+        let said = rest[target.len() + 1..].trim_start();
+        (!said.is_empty()).then(|| (target, said.to_string()))
+    }
+
     /// The worktree commands: /places, /go, /dash, /remove, /all, /next, /auto. None when the words are not one of them.
-    fn place_command(&mut self, words: &[&str]) -> Option<()> {
+    fn place_command(&mut self, raw: &str, words: &[&str]) -> Option<()> {
         let cmd = *words.first()?;
         // the agents and their subagents
         if words == ["subs"] {
@@ -2024,7 +2036,13 @@ impl App {
                 self.say_all(to, &said.join(" "));
             }
             // said to one agent once it has stopped working
-            ["next", target, said @ ..] if !said.is_empty() => self.say_next(target, said.join(" ")),
+            ["next", target, said @ ..] if !said.is_empty() => {
+                if let Some((target, said)) = self.next_target(raw) {
+                    self.say_next(&target, said);
+                } else {
+                    self.say_next(target, said.join(" "));
+                }
+            }
             ["go", target] => self.go_there(target),
             _ => {
                 if says { self.input.set(format!("/{}", words.join(" "))); }
@@ -2575,7 +2593,7 @@ impl App {
                 return self.open_ribbon();
             }
             // the places, and doing things there
-            if let Some(done) = self.place_command(&words) {
+            if let Some(done) = self.place_command(cmd, &words) {
                 return done;
             }
             // /recap: the whole conversation so far, said by the mallee, opened under its line

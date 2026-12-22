@@ -1024,6 +1024,28 @@ fn a_worktree_with_a_space_in_its_name_is_found_again() {
     });
 }
 
+#[test]
+fn next_picks_a_worktree_with_a_space_in_its_name() {
+    alone("killed::next_picks_a_worktree_with_a_space_in_its_name", || {
+        let mut app = beside("t1");
+        app.world.as_mut().unwrap().worktrees[1].name = "my side".into();
+        // a shorter target that is a prefix must not win
+        let mut short = app.world.as_ref().unwrap().worktrees[1].clone();
+        short.name = "my".into();
+        short.path = format!("{}.my", app.session.root.display());
+        short.windows[0].pane = "%8".into();
+        app.world.as_mut().unwrap().worktrees.push(short);
+        app.input.set("/next my side words here");
+        app.submit();
+        assert_eq!(app.queued.iter().map(|q| (q.target.as_str(), q.words.as_str())).collect::<Vec<_>>(), [("my side", "words here")]);
+        // no known target: as today
+        app.queued.clear();
+        app.input.set("/next unknown words");
+        app.submit();
+        assert_eq!(app.queued.iter().map(|q| (q.target.as_str(), q.words.as_str())).collect::<Vec<_>>(), [("unknown", "words")]);
+    });
+}
+
 fn git(args: &[&str]) {
     let said = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.org"]).args(args).output().unwrap();
     assert!(said.status.success(), "{args:?} {}", String::from_utf8_lossy(&said.stderr));
