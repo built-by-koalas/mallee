@@ -641,13 +641,19 @@ pub fn again(p: &mux::Pane, words: &str) -> Result<(), String> {
     Err(format!("{} doesn't show that it took your message. It {} there.", p.agent, crate::remote::machine::MAYBE_SENT))
 }
 
+/// Whether an agent's screen is its own prompt. Its message box is enough: in vim mode claude's line under it can say no
+/// mode and no hint.
+fn prompts(agent: &str, screen: &str) -> bool {
+    crate::session::takes_words(agent, screen) || mallee_driver::asks::beside_box(agent, screen).is_none()
+}
+
 /// Before anything is typed for a message to a claude on another machine: that it shows its prompt, or is at work.
 /// Until then what is typed goes to ssh, a login shell or a greeting. Not to be asked once words are typed: they
 /// take its hint away.
 pub(crate) fn at_prompt(p: &mux::Pane) -> Result<(), String> {
     if p.machine.is_empty() || p.agent != "claude" { return Ok(()); }
     let screen = mux::capture(&p.id);
-    if crate::session::takes_words(&p.agent, &screen) || crate::detail_of(&p.agent, &screen).working { return Ok(()); }
+    if prompts(&p.agent, &screen) || crate::detail_of(&p.agent, &screen).working { return Ok(()); }
     Err(format!("{} is not at its prompt on {}. Nothing was sent. Check Terminal.", p.agent, p.machine))
 }
 
@@ -667,7 +673,7 @@ fn up(p: &mux::Pane) -> Result<(), String> {
         if asking(&p.id, &p.agent, &seen).is_some() || crate::live::sign_in(&seen) {
             return Err(format!("{} asks something before it goes on. Nothing was sent.", p.agent));
         }
-        if crate::session::takes_words(&p.agent, &seen) { return Ok(()); }
+        if prompts(&p.agent, &seen) { return Ok(()); }
     }
     Err(format!("{} is not up yet on {}. Nothing was sent.", p.agent, p.machine))
 }
@@ -1883,6 +1889,16 @@ mod tests {
         }
         assert_eq!(mode_again("auto", &shows("-- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)")), "auto");
         assert_eq!((super::shows("❯ go on and ok", "ok"), super::shows("❯ check the\n  relay", "check the relay")), (0, 1));
+    }
+
+    #[test]
+    fn a_message_box_alone_is_a_prompt_and_a_greeting_is_not() {
+        let rule = "─".repeat(40);
+        assert!(prompts("claude", &format!("❯ say ok\n● ok\n✻ Churned for 1s · done 1:32 AM\n{rule}\n❯ \n{rule}\n  -- INSERT --\n")));
+        assert!(prompts("claude", &format!("{rule}\n❯ \n{rule}\n")) && prompts("claude", "❯ \n  ? for shortcuts"));
+        for screen in ["", "Welcome to box\n$ ", "Press Enter to continue", "me@box's password: ", &format!("{rule}\nWelcome to box\n{rule}\n$ ")] {
+            assert!(!prompts("claude", screen), "{screen}");
+        }
     }
 
     #[test]
