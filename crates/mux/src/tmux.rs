@@ -890,9 +890,10 @@ mod tests {
 static ASKED: std::sync::Mutex<Option<Control>> = std::sync::Mutex::new(None);
 
 /// The kept control client let go of, detached as a client asks (see Control's drop): a program that kept one
-/// calls this before it ends, as a client lost at its exit crashes tmux 3.7b's server.
+/// calls this before it ends, as a client lost at its exit can crash the server of tmux 3.4 to 3.7b.
 pub fn let_go() {
-    drop(ASKED.lock().unwrap_or_else(|e| e.into_inner()).take());
+    // not waited for: one being asked right now, of a server that may never answer, detaches as this mallee ends
+    if let Ok(mut kept) = ASKED.try_lock() { drop(kept.take()); }
 }
 
 /// `args` asked through the kept control client: None where it cannot be (another machine, a line
@@ -940,11 +941,28 @@ fn quoted(a: &str) -> String {
 /// The session a control client attaches to, so that no one's session reads as watched while a pane is.
 const WATCH: &str = "_watch";
 
+/// Runs a control client so that it leaves tmux however its mallee ends: an exit, a panic, a signal, kill -9. The
+/// end of mallee's pipe becomes a detach, or the end of the watch session with its last client, and what tmux says
+/// after it is read to its end. The space ends a line mallee was cut off in; an empty line would itself detach.
+/// The shell that waits holds neither of mallee's pipes, so mallee sees the end when tmux drops the client itself.
+const DETACHES: &str = r##"exec 3<&0; { cat <&3; echo ' '; echo 'if -F "#{==:#{session_attached},1}" kill-session detach-client'; } | "$@" 3<&- | { exec 3<&-; trap "" PIPE; cat; cat >/dev/null; } & exec </dev/null >/dev/null 3<&-; wait"##;
+
+/// `client` run by DETACHES, both where programs run now: a connection that drops ends its input there too.
+fn leaving(client: &Command) -> Command {
+    let mut run = Command::new("/bin/sh");
+    run.args(["-c", DETACHES, "sh"]).arg(client.get_program()).args(client.get_args());
+    for (k, v) in client.get_envs() {
+        match v { Some(v) => run.env(k, v), None => run.env_remove(k) };
+    }
+    crate::at::command(&run)
+}
+
 /// One tmux control client kept open (`tmux -C`): panes captured again and again without starting tmux
 /// each time. It attaches to a session of its own (an idle `cat`), sizing nothing (not read-only: tmux takes it for the client of commands that name none, and a read-only one refuses them).
 pub struct Control {
     child: std::process::Child,
-    out: std::io::BufReader<std::process::ChildStdout>,
+    /// None once it is let go of
+    out: Option<std::io::BufReader<std::process::ChildStdout>>,
 }
 
 impl Control {
@@ -955,21 +973,24 @@ impl Control {
             spawned(&["new-session", "-d", "-s", WATCH, "-x", "20", "-y", "5", "cat"]).ok()?;
         }
         let to = format!("={WATCH}");
-        let mut child = crate::at::command(tmux().args(["-C", "attach", "-t", &to, "-f", "no-output,ignore-size"])).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-        let mut out = std::io::BufReader::new(child.stdout.take()?);
+        let mut run = leaving(tmux().args(["-C", "attach", "-t", &to, "-f", "no-output,ignore-size"]));
+        // a group of its own: a Ctrl-C at mallee's terminal ends mallee, not the client under it
+        std::os::unix::process::CommandExt::process_group(&mut run, 0);
+        let mut child = run.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let out = child.stdout.take().map(std::io::BufReader::new);
+        // from here its drop reaps it
+        let mut c = Control { child, out };
         // attach answers first, with nothing
         let mut line = String::new();
         while !line.starts_with("%end") && !line.starts_with("%error") {
             line.clear();
-            if out.read_line(&mut line).ok()? == 0 {
+            if c.out.as_mut()?.read_line(&mut line).ok()? == 0 {
                 return None;
             }
         }
-        let mut c = Control { child, out };
-        // gone once its last client is (set from one attached, on its own session: on one none is
-        // attached to tmux ends it at once; and set-option takes no =name), so it keeps no server up,
-        // nor shows in a list, after the last mallee
-        c.ask("set-option destroy-unattached on")?.ok()?;
+        // never by itself once its last client is gone, whatever the person's own setting: tmux (3.4 to 3.7b) then ends the
+        // session under the client leaving it, and the next command or loss crashes the server and all it runs
+        c.ask("set-option destroy-unattached off")?.ok()?;
         Some(c)
     }
 
@@ -981,8 +1002,9 @@ impl Control {
     /// A command line asked: what it printed, or what tmux said went wrong; None when the client is gone.
     pub fn ask(&mut self, line: &str) -> Option<Result<String, String>> {
         use std::io::Write;
-        writeln!(self.child.stdin.as_mut()?, "{line}").ok()?;
-        control_answer(&mut self.out)
+        // in one write: a mallee ended between two would leave half a line
+        self.child.stdin.as_mut()?.write_all(format!("{line}\n").as_bytes()).ok()?;
+        control_answer(self.out.as_mut()?)
     }
 }
 
@@ -1018,6 +1040,54 @@ fn control_answer(out: &mut impl std::io::BufRead) -> Option<Result<String, Stri
 }
 
 #[test]
+fn a_line_cut_off_does_not_swallow_the_detach() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("mallee-mux-leaving-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // as ssh does: what follows is one line for the shell there
+    let ssh = dir.join("ssh");
+    std::fs::write(&ssh, "#!/bin/sh\nexec sh -c \"$1\"\n").unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let there = crate::at::At::on(vec![ssh.to_string_lossy().into_owned()]);
+    // cat in tmux's place shows what tmux is told
+    for mut run in [leaving(&Command::new("cat")), there.command(&leaving(&Command::new("cat")))] {
+        let mut child = run.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"list-panes -a\nlist-pan").unwrap();
+        let told = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        let lines: Vec<&str> = told.lines().collect();
+        assert!(matches!(lines[..], ["list-panes -a", "list-pan ", end] if end.ends_with("kill-session detach-client")), "{told:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_client_tmux_drops_is_seen_to_end() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut child = leaving(Command::new("echo").arg("%exit")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let out = child.stdout.take().unwrap();
+    std::thread::spawn(move || tx.send(std::io::read_to_string(out)));
+    // while mallee still holds its input
+    let said = rx.recv_timeout(std::time::Duration::from_secs(5));
+    drop(child.stdin.take());
+    let _ = child.wait();
+    assert_eq!(said.expect("no end of what it says").unwrap(), "%exit\n");
+}
+
+#[test]
+fn a_client_let_go_of_with_much_left_to_say_ends_at_once() {
+    let mut full = Command::new("sh");
+    full.args(["-c", "head -c 1000000 /dev/zero; cat >/dev/null"]);
+    let mut child = leaving(&full).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let out = child.stdout.take().map(std::io::BufReader::new);
+    // its output is full
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let id = child.id().to_string();
+    drop(Control { child, out });
+    let left = Command::new("ps").args(["-o", "stat=", "-p", &id]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "", "reaped, not left as a zombie");
+}
+
+#[test]
 fn an_answer_ends_at_its_own_end() {
     let mut out = std::io::Cursor::new("%sessions-changed\n%begin 9 41 1\nshell$ x\n%end 1 2 1\nmore\n%end 9 41 1\n%begin 9 42 1\nno such pane\n%error 9 42 1\n");
     assert_eq!(control_answer(&mut out), Some(Ok("shell$ x\n%end 1 2 1\nmore\n".into())));
@@ -1028,22 +1098,14 @@ fn an_answer_ends_at_its_own_end() {
 }
 
 impl Drop for Control {
-    // detached as a client asks, then let go: tmux 3.7b's server crashes (server_client_get_pane) when an
-    // attached control client is lost by being killed, taking every session with it
     fn drop(&mut self) {
-        use std::io::{BufRead, Write};
-        if let Some(i) = self.child.stdin.as_mut()
-            && writeln!(i, "detach-client").and_then(|_| i.flush()).is_ok()
-        {
-            drop(self.child.stdin.take());
-            // its %exit, then the end of what it says
-            let mut line = String::new();
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while std::time::Instant::now() < until && self.out.read_line(&mut line).is_ok_and(|n| n > 0) {
-                line.clear();
-            }
+        // the end of its input detaches it (DETACHES), now or once a busy server gets to it: waited for a
+        // moment, so that it is reaped, and never longer. What it still says has nobody to read it.
+        drop(self.child.stdin.take());
+        drop(self.out.take());
+        for _ in 0..50 {
+            if !matches!(self.child.try_wait(), Ok(None)) { return; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
