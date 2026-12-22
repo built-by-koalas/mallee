@@ -181,10 +181,18 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     let hex: String = "dev@box".bytes().map(|b| format!("{b:02x}")).collect();
     let reach = Path::new(&home).join("config/mallee/reach").join(hex);
     let now = mallee::session::now() as u64 * 1000;
-    fs::write(&reach, format!(r#"{{"seen":{now},"lost":{}}}"#, now + 3_600_000)).unwrap();
+    // Locked, as mallee does: the connection keeps saying there that box answers, and would write back what it read before.
+    let found = |lost: Option<u64>| {
+        let mut file = fs::File::options().write(true).open(&reach).unwrap();
+        file.lock().unwrap();
+        file.set_len(0).unwrap();
+        let lost = lost.map_or("null".into(), |at| at.to_string());
+        std::io::Write::write_all(&mut file, format!(r#"{{"seen":{now},"lost":{lost}}}"#).as_bytes()).unwrap();
+    };
+    found(Some(now + 3_600_000));
     look(cx);
     all_say_offline(cx);
-    fs::write(&reach, format!(r#"{{"seen":{now},"lost":null}}"#)).unwrap();
+    found(None);
     // Back: what it said before may be long answered, so it is asked, and says it again though it is the same.
     view.update(cx, |s, cx| {
         s.hear_offline(HashMap::new(), cx);
@@ -195,14 +203,20 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
 
     // Lost: it is no longer shown as asking, and which machine and what waited there is said instead.
     fs::write(there.join("away"), "").unwrap();
+    // Its connection has ended before the look that counts: while it stands, its next word says that box is there.
     wait!("box to be lost", {
+        let ended = view.read_with(cx, |s, _| s.there.projects[&root].machines.iter().any(|m| m.name == "box" && m.answers == Some(false)));
         look(cx);
-        view.read_with(cx, |s, _| s.there.offline.contains_key("box"))
+        ended && view.read_with(cx, |s, _| s.there.offline.contains_key("box"))
     });
     all_say_offline(cx);
     fs::remove_file(there.join("away")).unwrap();
     view.read_with(cx, |s, _| s.there.again());
-    wait!("box to be back", waiting(cx) == 1);
+    // (only the next look says that it is back)
+    wait!("box to be back", {
+        look(cx);
+        waiting(cx) == 1
+    });
     wait!("all its projects", unread(cx).is_empty());
     assert!(cx.debug_bounds("inbox-unread").is_none());
     look(cx);
