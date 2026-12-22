@@ -40,7 +40,11 @@ pub fn run(args: &[&str]) -> Result<String, String> {
 
 /// Runs tmux as a program of its own.
 fn spawned(args: &[&str]) -> Result<String, String> {
-    let out = crate::at::command(tmux().args(args)).stdin(Stdio::null()).output().map_err(|e| format!("tmux: {e}"))?;
+    let mut asked = tmux();
+    // It may start the server, which stays for good in the folder it began in: one never deleted. A session told
+    // no folder takes the caller's.
+    if args.first() == Some(&"new-session") && args.contains(&"-c") { asked.current_dir("/"); }
+    let out = crate::at::command(asked.args(args)).stdin(Stdio::null()).output().map_err(|e| format!("tmux: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -60,7 +64,10 @@ fn listed(args: &[&str]) -> Result<String, String> {
 /// Starts a command in a new window `name` of `session`, in `cwd`, and says which pane it is in.
 /// The session is made with it when there is none.
 pub fn open(session: &str, cwd: &str, name: &str, argv: &[String]) -> Result<String, String> {
-    let line = argv.iter().map(|w| crate::quote(w)).collect::<Vec<_>>().join(" ");
+    // It goes to its folder by itself before it becomes the command: a server whose own folder was deleted since
+    // it began opens every pane there, whatever -c says.
+    let enter = ["/bin/sh", "-c", r#"cd -- "$1" 2>/dev/null || { echo "The folder $1 is gone. Nothing was started."; exit 1; }; shift; exec "$@""#, "sh", cwd];
+    let line = enter.into_iter().chain(argv.iter().map(String::as_str)).map(crate::quote).collect::<Vec<_>>().join(" ");
     let has = run(&["has-session", "-t", &format!("={session}")]).is_ok();
     let id = if has {
         run(&["new-window", "-d", "-t", &format!("={session}:"), "-c", cwd, "-n", name, "-P", "-F", "#{pane_id}", &line])?
