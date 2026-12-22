@@ -1404,6 +1404,36 @@ def review_pass(root: Path):
     print("PASS  cancel a first pass, start the chosen agent on the displayed review and show launch failures")
 
 
+def review_outdated(root: Path):
+    """A finding whose line has changed: open, on its file, in the list at any size, and handed over with that line."""
+    home, repo = review_change(root)
+    review = lambda *args: subprocess.check_output([BIN, "review", *args], cwd=repo, env=environment(home), text=True)
+    review("open")
+    review("add", "-f", "fruit", "-l", "1", "--type", "issue", "why these")
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("C-r")
+    t.expect("1 open")
+    t.keys("Tab")
+    t.expect("why these")
+    (repo / "fruit").write_text("quinces\n")
+    screen = t.expect("outdated")
+    assert "quinces" in screen and "why these" in screen and "1 open" in screen, screen
+    for x, y in ((80, 24), (100, 30), (160, 48)):
+        t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y))
+        time.sleep(.3)
+        t.keys("I")
+        t.expect("going out  1")
+        t.keys("Enter")
+        t.expect("its line was  pears")
+        t.keys("I")
+        t.expect("quinces", absent="going out")
+    t.keys("F")
+    screen = t.expect("t1 is outdated")
+    assert "> pears" in screen, screen
+    print("PASS  a finding whose line changed stays open, in sight and an agent's to fix")
+
+
 def review_split(root: Path):
     home, repo = review_change(root)
     def open_diff(user, name, split):
@@ -3240,7 +3270,14 @@ while True:
         if docs not in alive(): break
         time.sleep(.05)
     assert {main, tests, other} <= alive() and docs not in alive()
-    print("PASS  the stop menu ends the agent it names and only the subs it named")
+    t.keys("C-Left")
+    t.expect("First message")
+    t.keys("C-x")
+    t.expect("Stop claude?")
+    t.keys("C-x")
+    screen = t.expect("claude exited")
+    assert "✕" in screen.splitlines()[0], screen
+    print("PASS  the stop menu ends the agent it names and only the subs it named, and its tab says so")
 
 
 ends_cleanly()
@@ -3249,7 +3286,7 @@ for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
               shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, one_worktree, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
-              live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
+              live_layout_request, right_sidebar, review_layout, review_pass, review_outdated, review_split, document_tabs, thread_tabs, action_keys, long_question, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         path = os.environ["PATH"]
