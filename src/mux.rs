@@ -903,9 +903,10 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
         None if !tagged(pane, "machine").is_empty() => return Err(NO_PROMPT.into()),
         None => {}
     }
-    if mux == Mux::Hc { return mux.say(pane, agent, text); }
+    // what fails from here on can have done its work first
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
-    mux.paste(pane, text)?;
+    if mux == Mux::Hc { return mux.say(pane, agent, text).map_err(partial); }
+    mux.paste(pane, text).map_err(partial)?;
     // a moment for the paste to land before Enter submits it
     std::thread::sleep(std::time::Duration::from_millis(if agent == "codex" { 400 } else { 80 }));
     // only these words may stand in its editor: behind a draft left there, Enter would send both

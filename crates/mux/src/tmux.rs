@@ -259,15 +259,17 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl
     let (images, text) = images(text);
     let mut pasted = false;
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
+    let after = |pasted: bool, why: String| if pasted { partial(why) } else { why };
     check(None)?;
     for path in &images {
-        paste(pane, path)?;
+        paste(pane, path).map_err(|e| after(pasted, e))?;
         pasted = true;
         std::thread::sleep(std::time::Duration::from_millis(300));
         check(None).map_err(partial)?;
     }
     if !text.is_empty() {
-        if by_keys(agent, &text) { press(pane, &text)?; } else { paste(pane, &text)?; }
+        let typed = if by_keys(agent, &text) { press(pane, &text) } else { paste(pane, &text) };
+        typed.map_err(|e| after(pasted, e))?;
         pasted = true;
     }
     // Both Claude and Codex can treat an immediate Enter as part of the paste.
@@ -947,6 +949,17 @@ mod tests {
         }).unwrap_err();
         assert!(error.starts_with("Text may already be in Terminal."), "{error}");
         assert!(!capture(editor).contains("^M"));
+        // its pane goes once the picture is pasted: the words after it fail, and the picture was there
+        let shut = run(&["new-window", "-dP", "-F", "#{pane_id}", "-t", "t:", "cat"]).unwrap();
+        let (shut, picture, looks) = (shut.trim(), dir.join("a.png"), std::cell::Cell::new(0));
+        std::fs::write(&picture, "x").unwrap();
+        let error = say_checked(shut, "claude", &format!("{} see this", picture.display()), "1", |_| {
+            looks.set(looks.get() + 1);
+            if looks.get() == 2 { close(shut); }
+            Ok(())
+        }).unwrap_err();
+        std::fs::remove_file(&picture).unwrap();
+        assert!(looks.get() == 2 && error.starts_with("Text may already be in Terminal."), "{} {error}", looks.get());
         say(editor, "claude", "--message;").unwrap();
         let received = wait_for("^M");
         assert_eq!(named_socket().as_deref().unwrap(), sock.to_str().unwrap());

@@ -897,6 +897,49 @@ fn words_for_another_agent_are_said_once_at_most() {
     });
 }
 
+/// `hc send` pastes and presses Enter in one go, and can fail after that.
+#[test]
+fn words_herdr_sent_and_then_failed_on_are_not_said_again() {
+    alone("killed::words_herdr_sent_and_then_failed_on_are_not_said_again", || {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::current_dir().unwrap();
+        let rule = "─".repeat(40);
+        std::fs::write("screen", format!("● Done.\n{rule}\n❯ \n{rule}\n  ⏸ manual mode on\n")).unwrap();
+        // hc's own commands, and no server: a claude at its prompt in terminal t1, in conversation t1
+        std::fs::write("hc", r#"#!/bin/sh
+cd "$HOME"
+case $1 in
+get) echo '{"address":"t1","state":"live","labels":{"mallee":"1","mallee_agent":"claude","mallee_state":"done","mallee_session":"t1"}}' ;;
+ls) echo '{"terminals":[{"address":"t1"}]}' ;;
+read) cat screen ;;
+send) echo "$3" >> sent; echo "server lost" >&2; exit 1 ;;
+*) exit 1 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions("hc", std::fs::Permissions::from_mode(0o700)).unwrap();
+        // SAFETY: this process runs only this test, and it has begun no thread yet
+        unsafe {
+            std::env::set_var("PATH", format!("{}:/usr/bin:/bin", home.display()));
+            std::env::set_var("MALLEE_MUX", "hc");
+            std::env::remove_var("HC_TERMINAL_SOCKET");
+        }
+        let mut app = beside("t1");
+        app.say_next("side", "one".into());
+        // (what this begins is for a terminal that isn't there: the words are said by hand below)
+        rests(&mut app, "t1");
+        assert!(app.queued[0].telling == Telling::Now);
+        let said = mux::say_in("t1", "claude", "t1", "one");
+        assert!(said.as_ref().is_err_and(|e| e.contains("server lost")), "{said:?}");
+        app.told(app.queued[0].id, "side".into(), said);
+        assert_eq!(for_side(&app), [("one", false)], "{}", app.session.note);
+        drop(app);
+        let mut app = beside("t1");
+        rests(&mut app, "t1");
+        assert_eq!(for_side(&app), [("one", false)]);
+        assert_eq!(std::fs::read_to_string("sent").unwrap(), "one\n");
+    });
+}
+
 #[test]
 fn words_for_another_agent_go_to_no_other_conversation() {
     alone("killed::words_for_another_agent_go_to_no_other_conversation", || {
