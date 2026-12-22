@@ -718,7 +718,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                 });
                 let out = std::io::BufReader::new(child.stdout.take().expect("piped"));
                 let (tx, lines) = std::sync::mpsc::channel();
-                std::thread::spawn(move || for line in out.lines().map_while(Result::ok) { if tx.send(line).is_err() { break; } });
+                std::thread::spawn(move || for line in out.lines().map_while(Result::ok) { if tx.send((Instant::now(), line)).is_err() { break; } });
                 let (mut again, mut silent, mut checked) = (false, false, Instant::now());
                 let (mut heard, mut sign) = (Instant::now(), None::<Instant>);
                 loop {
@@ -730,7 +730,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                         owed.extend(seen.keys().cloned());
                         sign = Some(Instant::now());
                     }
-                    let line = match line {
+                    let (at, line) = match line {
                         Ok(line) => line,
                         Err(RecvTimeoutError::Timeout) => {
                             silent = heard.elapsed() > SILENT;
@@ -745,7 +745,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                     };
                     heard = Instant::now();
                     // the connection stood all along, so what was said on it holds; on a new one each project waits its turn
-                    let stood = sign.take().is_some();
+                    let (answers, stood) = signed(&mut sign, at);
                     if !known() { let _ = child.kill(); let _ = child.wait(); return; }
                     hosts::answered(&m.ssh);
                     wait = Duration::from_secs(5);
@@ -753,7 +753,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                         let before = seen.get_mut(root).expect("asked");
                         let mut now = before.clone();
                         said_in_turn(&mut now, said);
-                        if !tell(root, before, now) || owed.remove(root) && !say(root, before) { let _ = child.kill(); let _ = child.wait(); return; }
+                        if !tell(root, before, now) || answers && owed.remove(root) && !say(root, before) { let _ = child.kill(); let _ = child.wait(); return; }
                     }
                     if stood && !owed.drain().all(|root| seen.get(&root).is_none_or(|m| say(&root, m))) { let _ = child.kill(); let _ = child.wait(); return; }
                     let began = !new.is_empty() && checked.elapsed() > Duration::from_secs(60) && {
@@ -783,6 +783,24 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
         if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(wait) { return; }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
+}
+
+/// Whether a line read at `at` can answer what was asked last, and whether it is the sign waited for: one that came
+/// before it was asked for says nothing of the connection now.
+fn signed(sign: &mut Option<std::time::Instant>, at: std::time::Instant) -> (bool, bool) {
+    let answers = sign.is_none_or(|asked| at > asked);
+    (answers, answers && sign.take().is_some())
+}
+
+#[test]
+fn a_line_from_before_a_sign_was_asked_for_is_none() {
+    let asked = std::time::Instant::now();
+    let (before, after) = (asked - std::time::Duration::from_millis(1), asked + std::time::Duration::from_millis(1));
+    let mut sign = Some(asked);
+    assert_eq!(signed(&mut sign, before), (false, false));
+    assert_eq!(sign, Some(asked), "still waited for");
+    assert_eq!(signed(&mut sign, after), (true, true));
+    assert_eq!(signed(&mut sign, after), (true, false));
 }
 
 /// A machine by what it said of one project in its turn, after the project's number.
