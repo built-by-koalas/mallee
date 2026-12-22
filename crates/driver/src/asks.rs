@@ -76,7 +76,8 @@ fn unframed<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
 /// turns the direction of what follows. Whoever approves it sees that it is there.
 pub fn visible(text: &str) -> String {
     let hides = |c: char| c.is_control() && !matches!(c, '\n' | '\t')
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}');
     text.chars().fold(String::with_capacity(text.len()), |mut out, c| {
         if hides(c) { out.extend(c.escape_unicode()) } else { out.push(c) }
         out
@@ -124,7 +125,7 @@ pub fn unread(a: &Asks) -> bool {
     let one = a.numbered && a.ticked.is_empty() && a.tabs.is_empty();
     if one && codex_or_agy(&a.options) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
     // claude's: to proceed, to make this edit, to create or overwrite this file
-    if a.drawn.is_empty() { return approval(a); }
+    if a.drawn.is_empty() { return a.across || approval(a); }
     let command = approval(a) || ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
         || a.drawn.contains("△ Permission required");
     command && a.drawn.contains('…')
@@ -140,9 +141,11 @@ fn opencode(screen: &str) -> Option<Asks> {
     // the last row of choices, and the first heading in its box: a command can hold the words of either
     let row = lines.iter().rposition(|l| l.contains("Allow once") && l.contains("Reject"))?;
     let top = row - screen.lines().take(row).collect::<Vec<_>>().iter().rev().take_while(|l| l.trim_start().starts_with('┃')).count();
-    let head = top + lines[top..row].iter().position(|l| l.starts_with("△ Permission required"))?;
     let raw: Vec<&str> = screen.lines().collect();
-    let (what, drawn) = (unframed(raw[head + 1..row].iter().copied()), unframed(raw[head..row].iter().copied()));
+    let head = lines[top..row].iter().position(|l| l.starts_with("△ Permission required")).map(|i| top + i);
+    // its box taller than the screen, by its keys beside the choices: `unread`, and never a list in its command instead
+    if head.is_none() && !(raw[row].trim_start().starts_with('┃') && lines[row].contains('⇆')) { return None; }
+    let (what, drawn) = (unframed(raw[head.map_or(top, |i| i + 1)..row].iter().copied()), head.map_or_else(String::new, |i| unframed(raw[i..row].iter().copied())));
     let options: Vec<String> = lines[row].split("  ").map(str::trim).filter(|o| !o.is_empty()).take_while(|o| !o.contains("ctrl+") && !o.contains('⇆')).map(String::from).collect();
     (options.len() >= 2).then(|| Asks { text: format!("Allow {what}"), drawn, options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
 }
@@ -461,6 +464,11 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
     if leave && !asks.drawn.is_empty() && letters(&asks.text) != letters(&asks.drawn) {
         asks.text.clone_from(&asks.drawn);
     }
+    // the top of its box is off the screen: its question whole, however it wraps, says at least that it is one
+    if leave && asks.drawn.is_empty() {
+        let said = above[top..].join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(i) = said.rfind("Do you want to") { asks.text = said[i..].to_string(); }
+    }
     // under grok's options, a lettered one opens a field for your own: "z (○) Type your answer here"
     asks.own = lines[last + 1..].iter().find_map(|l| {
         let t = l.trim_start_matches([' ', '┃', '│']);
@@ -617,7 +625,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
         };
     }
     let enter = || match by(agent, &read()) {
-        Some(now) if still(&now, &asks) => keys(&["Enter"]),
+        Some(now) if still(&now, &asks) && !unread(&now) => keys(&["Enter"]),
         _ => Err("The question changed; nothing was answered".into()),
     };
     // side by side: back to the first, then over to it
@@ -1054,6 +1062,16 @@ mod tests {
     }
 
     #[test]
+    fn opencodes_box_taller_than_the_screen_is_unread() {
+        let screen = "  ┃  cat <<E\n  ┃  1. a\n  ┃  2. b\n  ┃  E\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n";
+        let a = by("opencode", screen).unwrap();
+        assert!(a.across && a.options == ["Allow once", "Always allow", "Reject"] && unread(&a), "{a:?}");
+        let pressed = std::cell::RefCell::new(vec![]);
+        assert!(answer("opencode", 1, || screen.into(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).is_err());
+        assert!(!pressed.borrow().contains(&"Enter".to_string()));
+    }
+
+    #[test]
     fn a_line_like_the_tab_bar_in_a_command_hides_nothing() {
         for bar in ["Ask  a  b  Submit", "←  ☐ a  ☐ b  ✔ Submit  →"] {
             let asked = |command: &str| by("claude", &claudes("Bash command", &format!("{command}\n   {bar}\n   ls"), "Do you want to proceed?")).unwrap();
@@ -1069,6 +1087,11 @@ mod tests {
         assert!(approval(&wrapped) && wrapped.text.contains("rm -rf /srv"), "{wrapped:?}");
         // cut short, whatever its heading
         assert!(!unread(&wrapped) && unread(&by("claude", &claudes("Fetch page", "rm -rf /srv …", "Do you want to proceed?")).unwrap()));
+        // its top scrolled off, and the question wrapped before a name
+        for ask in ["Do you want to create\n README.md?", "Do you want to make this edit to\n /srv/a.rs?"] {
+            let a = by("claude", &format!(" 40 +  b\n\n {ask}\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n")).unwrap();
+            assert!(approval(&a) && unread(&a), "{a:?}");
+        }
         // one of its own questions with the same words is none
         let own = "Do you want to go on?\n❯ 1. Yes\n  2. No\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
         assert!(!approval(&by("claude", own).unwrap()));
