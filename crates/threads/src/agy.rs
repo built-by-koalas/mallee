@@ -314,16 +314,27 @@ pub fn pending(id: &str) -> Option<Conversation> {
 /// The call a conversation waits on, and its place in it: the only one of the last step written, with no word
 /// of what became of it. Its calls are never given an end, so only what comes after one tells that it is over;
 /// of several in one step nothing tells which is asked about, and two can be the same command. With it what it is about
-/// besides a command: the paths it names, or its questions.
+/// besides a command: the paths it names, or its questions. None for one that ever sent a subagent: that one's box can be
+/// about the very same, and nothing on it says whose it is.
+// ponytail: the whole file at each look while it asks, and over 64 MiB nobody is told; reading on from the last look would do it
 pub fn waiting(id: &str) -> Option<(String, Turn, Vec<String>)> {
-    use std::io::{Read, Seek, SeekFrom};
-    const END: u64 = 1 << 20;
-    let mut file = std::fs::File::open(transcript(id)?).ok()?;
-    let from = file.metadata().ok()?.len().saturating_sub(END);
-    file.seek(SeekFrom::Start(from)).ok()?;
-    let mut end = Vec::new();
-    file.take(END).read_to_end(&mut end).ok()?;
-    last_call(&String::from_utf8_lossy(&end)).map(|(at, turn, about)| (format!("{id}:{at}"), turn, about))
+    let file = transcript(id)?;
+    if file.metadata().ok()?.len() > 64 << 20 { return None; }
+    alone_waiting(&std::fs::read_to_string(file).ok()?).map(|(at, turn, about)| (format!("{id}:{at}"), turn, about))
+}
+
+fn alone_waiting(all: &str) -> Option<(String, Turn, Vec<String>)> {
+    // (the end first: mostly it says already that nothing waits)
+    last_call(all).filter(|_| !sent_a_subagent(all))
+}
+
+/// By the name of a call, not the word in some text. A line that can't be read may be one.
+fn sent_a_subagent(all: &str) -> bool {
+    all.lines().filter(|l| !l.trim().is_empty()).any(|l| {
+        if !l.contains("subagent") { return serde_json::from_str::<serde::de::IgnoredAny>(l).is_err(); }
+        let Ok(s) = serde_json::from_str::<Value>(l) else { return true };
+        s["tool_calls"].as_array().into_iter().flatten().any(|c| c["name"].as_str().is_none_or(|n| n.contains("subagent")))
+    })
 }
 
 fn last_call(end: &str) -> Option<(String, Turn, Vec<String>)> {
@@ -369,6 +380,13 @@ fn a_call_waits_only_while_nothing_came_after_it() {
     twice["tool_calls"] = json!([twice["tool_calls"][0], twice["tool_calls"][0]]);
     assert_eq!(at(&[&twice.to_string()]), None);
     assert_eq!(at(&[&asks(4), "{\"step_index\": 5, \"sour"]), None);
+    // one that sent a subagent, however long ago: a box about the same can be that one's
+    let filler = vec![ran(3); (2 << 20) / ran(3).len()].join("\n");
+    let after = |first: Value| alone_waiting(&[&first.to_string(), &filler, &asks(4)].map(|l| l.to_string()).join("\n")).map(|(at, t, _)| (at, t.note));
+    let first = |name: &str| json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Shall I invoke_subagent?", "tool_calls": [{"name": name, "args": {}}]});
+    assert_eq!(after(first("view_file")), one(4), "the word alone is none");
+    assert_eq!(after(first("invoke_subagent")), None);
+    assert!(alone_waiting(&["{\"step_index\": 1, \"sour", &asks(4)].join("\n")).is_none(), "nor where a line can't be read");
     assert_eq!(about(&json!({"Path": "/srv/a", "StartLine": 3})), ["/srv/a"]);
     let questions = json!([{"question": "Which?", "options": ["A"]}]);
     assert_eq!(about(&json!({"questions": questions})), ["Which?"]);

@@ -182,9 +182,9 @@ fn agy_call(pane: &str) -> Option<(String, Turn, Vec<String>)> {
 }
 
 /// The place in its transcript of the one call agy waits on, while it still asks `a`: asked again, it is another call. None
-/// before the call is written there, and for a box that doesn't name what the call is about: agy's subagents work on while
-/// it does, and their questions come up in the same place, any number of them in the same words.
-// ponytail: known gap: a subagent that asks for the very command or file agy itself waits for isn't told from it
+/// before the call is written there, for a box that doesn't name what the call is about, and for an agy that ever sent a
+/// subagent: those work on while it does, and their questions come up in the same place, in the same words.
+// ponytail: known gap: such an agy gets no yes and no no from elsewhere, only in its own terminal
 pub(super) fn called(pane: &str, a: &Asks) -> Option<String> {
     let (screen, _) = super::look(pane, "agy", a)?;
     let (place, call, about) = agy_call(pane)?;
