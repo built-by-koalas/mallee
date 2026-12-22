@@ -320,6 +320,7 @@ fn chip(id: &str, value: &str, t: &Theme) -> Stateful<Div> {
 impl Shell {
     pub(crate) fn open_machines(&mut self, at: At, cx: &mut Context<Self>) {
         (self.in_notes, self.page) = (false, None);
+        self.leave_designs(cx);
         let root = self.status_project().map(|p| p.root.clone()).unwrap_or_default();
         let tree = self.tree.as_ref().map(|t| t.path.clone()).filter(|_| self.thread().is_some());
         let checkout = tree.unwrap_or_else(|| root.clone());

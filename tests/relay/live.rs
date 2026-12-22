@@ -306,7 +306,7 @@ fn quotas_refuse_new_events_but_keep_receipts_and_drafts() {
 fn slow_readers_are_cut_off_without_stalling_other_writers() {
     let s = Server::new();
     let bo = s.register("bo");
-    // More frames than the 64-frame queue plus the pipe buffer can hold.
+    // More frames than the output queue plus the pipe buffer can hold.
     let big = vec![7u8; 8 * 1024];
     let input: String =
         (0..100).map(|i| format!("{}\n", s.ada.append_json("lab/l", &format!("big{i}"), &big))).collect();

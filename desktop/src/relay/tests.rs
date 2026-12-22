@@ -311,6 +311,27 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
     view.update(cx, |s, _| s.in_notes = true);
     click(cx, "account-row");
     view.read_with(cx, |s, _| assert!(!s.in_notes && s.page.is_some(), "over Notes"));
+    // Designs is one place with them too: opened over the page, and left for it.
+    view.update(cx, |s, cx| {
+        let root = "/no/such/folder".into();
+        let koala = crate::Thread {
+            head: Default::default(),
+            pane: None,
+            state: crate::catalog::State::Idle,
+            project: None,
+            remote: None,
+            subs: vec![],
+            day: crate::catalog::Day::Today,
+            started: 0,
+        };
+        let projects = vec![crate::Project { root, threads: vec![] }];
+        s.data = Some(crate::Catalog { projects, koala, waiting: false, unread: Default::default() });
+        s.project = 0;
+        s.open_designs(cx);
+        assert!(s.in_designs && s.page.is_none(), "the page gives way to Designs");
+    });
+    click(cx, "account-row");
+    view.read_with(cx, |s, _| assert!(!s.in_designs && s.page.is_some(), "over Designs"));
     // Opening Notes itself reads the person's notes, so only what it does to the page is looked at.
     view.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::Note("x".into()), cx));
     view.read_with(cx, |s, _| assert!(s.page.is_none(), "a tab is not opened behind the page"));

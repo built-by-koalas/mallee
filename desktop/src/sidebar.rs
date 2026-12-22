@@ -315,6 +315,7 @@ impl Shell {
                 } else {
                     this.project = i;
                     (this.in_notes, this.page, this.machines) = (false, None, None);
+                    this.leave_designs(cx);
                     this.earlier = false;
                     this.hidden_open = false;
                     this.selected = None;
@@ -352,7 +353,8 @@ impl Shell {
         let options = self.marks.options;
         let key = thread.key();
         let root = look.koala && depth == 0;
-        let selected = !self.in_notes && self.page.is_none() && self.machines.is_none() && self.selected.as_ref() == Some(&key)
+        let away = self.in_notes || self.in_designs || self.page.is_some() || self.machines.is_some();
+        let selected = !away && self.selected.as_ref() == Some(&key)
             || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
@@ -803,7 +805,13 @@ impl Shell {
                             .child("Notes")
                             .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
                     )
-                    .child(row().child(icon!("design", t.t2)).child("Designs"))
+                    .child(
+                        button(row(), "sidebar-designs".into(), "Designs", self.in_designs, t)
+                            .debug_selector(|| "sidebar-designs".into())
+                            .child(icon!("design", t.t2))
+                            .child("Designs")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_designs(cx))),
+                    )
                     .child(
                         button(row(), "sidebar-machines".into(), "Machines", self.machines.is_some(), t)
                             .child(icon!("server", t.t2))

@@ -494,6 +494,19 @@ impl Shell {
     /// The title bar while Notes is open: where its page is, and what can be done there.
     pub fn notes_bar(&self, view: &gpui::Entity<crate::notes::NotesView>, window: &Window, cx: &mut Context<Self>) -> Div {
         let (crumbs, actions) = view.update(cx, |v, cx| (v.crumbs(cx), v.actions(cx)));
+        self.place_bar(crumbs, actions, window, cx)
+    }
+
+    /// The title bar while Designs is open: which design, whose, and what can be done with it.
+    pub fn designs_bar(&self, view: &gpui::Entity<crate::designs::DesignsView>, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (crumbs, actions) = view.update(cx, |v, cx| (v.crumbs(cx), v.actions(cx)));
+        let view = view.clone();
+        // Its buttons take the keyboard with a click: Esc and the canvas's own keys go on working.
+        self.place_bar(crumbs, actions, window, cx)
+            .on_key_down(move |e, window, cx| view.update(cx, |v, cx| v.key_down(e, window, cx)))
+    }
+
+    fn place_bar(&self, crumbs: Div, actions: Div, window: &Window, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 20. }))

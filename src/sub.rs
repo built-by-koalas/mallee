@@ -1356,7 +1356,7 @@ impl Watch {
 }
 
 /// A tab: the main agent (first), or one of its subs and where it is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct Tab {
     pub pane: String,
     pub pid: u32,

@@ -12,6 +12,7 @@ pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
 mod drafts;
+mod hosted;
 mod keys;
 mod nav;
 mod popups;
@@ -635,6 +636,8 @@ struct Question {
     words: Option<compose::Composer>,
     /// the words are a comment on a line of the plan, never an answer of their own
     on_plan: bool,
+    /// its words have gone to the agent
+    sent: bool,
     paused: Option<compose::Composer>,
     digit: Option<char>,
     offset: std::cell::Cell<usize>,
@@ -780,8 +783,8 @@ struct App {
     jobs: Option<JobMenu>,
     /// where each thing a click can land on was drawn, as the screen was last drawn
     hits: std::cell::RefCell<Vec<(ratatui::layout::Rect, Hit)>>,
-    /// the panes beside mallee's in its tmux window, read at most every two seconds (the sidebar draws often)
-    host_panes: std::cell::RefCell<(Option<Instant>, Vec<(String, String)>)>,
+    /// the panes beside mallee's in its tmux window, read again once the focus or size changes (the sidebar draws often)
+    host_panes: std::cell::RefCell<(Option<(Instant, u64)>, Vec<(String, String)>)>,
     /// how wide the conversation is drawn: the terminal's width, at most view::READING
     reading: u16,
     /// the conversation as drawn, rebuilt only when something in it changes
@@ -2131,7 +2134,7 @@ impl App {
             // it arrived: a later failure is not this comment's
             if matches!(&msg, Msg::Delivered(e) | Msg::Answered(e, _, Ok(_)) if *e == mine) {
                 (self.plan_sent, self.plan_words) = (None, None);
-                if matches!(msg, Msg::Answered(..)) { self.question.on_plan &= self.question.sending; }
+                if matches!(msg, Msg::Answered(..)) { self.question.on_plan &= self.question.sending; self.question.sent = true; }
             }
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
@@ -2142,9 +2145,9 @@ impl App {
                 self.native_menu(command);
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
-                // a comment being written at the agent's own approval outlives it
+                // an answer being written outlives its question
                 let old = std::mem::take(&mut self.question);
-                if old.on_plan && !old.sending && let Some(words) = old.words { self.keep_words(&words.text); }
+                if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
@@ -2975,6 +2978,58 @@ impl App {
         }
     }
 
+    /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
+    /// writing is kept first, to be recovered in the next one.
+    fn can_end(&mut self) -> bool {
+        let sending = self.outgoing.is_some() || self.question.sending
+            || !self.sending_choice.is_empty() || !self.queued.is_empty() || self.later.is_some() || self.new_wt.busy;
+        // written where no draft is kept
+        let written = |c: &compose::Composer| !c.text.trim().is_empty();
+        let command = |c: &compose::Composer| c.text.trim().len() > 1 && c.text.trim_start().starts_with('/');
+        let field = match self.overlay {
+            Overlay::NewWorktree => [&self.new_wt.branch, &self.new_wt.task, &self.new_wt.command].into_iter().any(written),
+            Overlay::Stack => self.stack_naming.is_some() && written(&self.input),
+            Overlay::Memory => written(&self.input),
+            _ => written(&self.new_wt.task),
+        };
+        let unsaved = field || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
+            || command(self.picker_draft.as_ref().unwrap_or(&self.input))
+            || [&self.review, &self.parked].into_iter().flatten().any(|r| r.writing.as_ref().is_some_and(|w| !w.trim().is_empty()) || !r.held_comment.is_empty());
+        // /auto's answers are this mallee's to give
+        if self.session.unfinished() || sending || !self.auto.is_empty() || self.tabs.shells.iter().any(|s| tmux::run(&["has-session", "-t", &format!("={s}")]).is_ok()) { return false; }
+        // nowhere is left to keep a draft, and nothing here to come back to
+        if !hosted::home_there() { return true; }
+        if unsaved { return false; }
+        // a picker's filter stands in the draft's place
+        if self.picker_draft.is_some() { self.close_filter(); }
+        let scope = self.draft_path();
+        drafts::checkpoint(&mut self.draft, &scope, &self.input).is_ok()
+    }
+
+    /// It ends itself now.
+    fn ends(&mut self) -> bool {
+        hosted::over() && self.can_end() && self.host_socket.as_ref().is_some_and(|s| hosted::ends(s, &self.session.root))
+    }
+
+    /// The terminal's word on whether anyone looks here.
+    fn attend(ev: &Term) {
+        use mallee::attention;
+        match ev {
+            Term::FocusLost => attention::looked(false),
+            Term::Resize(..) => attention::looked(attention::on()),
+            _ if !attention::on() => attention::looked(true),
+            _ => {}
+        }
+    }
+
+    /// opencode is started to be asked: every few seconds for a thread of its own shown or at work, seldom else.
+    fn pace(&self) {
+        let (s, on) = (&self.session, mallee::attention::on());
+        let shown = s.agent == "opencode" && !s.home() || s.tabs.iter().any(|t| t.agent == "opencode");
+        let every = if shown && (on || s.working() || s.tabs.iter().any(|t| t.state == "working")) { 3 } else if on { 60 } else { 300 };
+        mallee_threads::opencode::pace(Duration::from_secs(every));
+    }
+
     fn draft_path(&self) -> PathBuf {
         self.thread_path("terminal-drafts", &self.session.target().conversation)
     }
@@ -3369,9 +3424,8 @@ impl App {
         let dir = match &self.reviews_seen {
             Some((d, _)) => d.clone(),
             None => {
-                let out = Command::new("git").current_dir(&self.session.root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).stdin(std::process::Stdio::null()).output();
-                let Some(git) = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()) else { return };
-                PathBuf::from(git).join("mallee-review/reviews")
+                let Some(git) = mallee_branches::common_dir(&self.session.root) else { return };
+                git.join("mallee-review/reviews")
             }
         };
         let now: std::collections::HashMap<String, std::time::SystemTime> = std::fs::read_dir(&dir)
@@ -3980,7 +4034,10 @@ impl App {
     /// ponytail: tmux's only; Herdr's panes when mallee in Herdr misses them.
     fn host_panes(&self) -> Vec<(String, String)> {
         let mut kept = self.host_panes.borrow_mut();
-        if kept.0.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+        // a pane beside it opened or closed moves the focus or changes the size; what runs in one may
+        // change with neither
+        let turn = mallee::attention::turn();
+        if kept.0.is_some_and(|(t, at)| at == turn && (!mallee::attention::on() || t.elapsed() < Duration::from_secs(30))) {
             return kept.1.clone();
         }
         let me = std::env::var("TMUX_PANE").unwrap_or_default();
@@ -4001,7 +4058,7 @@ impl App {
                 })
                 .collect()
         };
-        *kept = (Some(Instant::now()), list.clone());
+        *kept = (Some((Instant::now(), turn)), list.clone());
         list
     }
 
@@ -5834,6 +5891,8 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
                ";", "set", "-g", "mouse", "on",
                ";", "set", "-gwq", "allow-passthrough", "on",
                ";", "set", "-s", "escape-time", "10",
+               // a mallee behind asks for less (attention.rs)
+               ";", "set", "-s", "focus-events", "on",
                ";", "set", "-s", "extended-keys", "on",
                // Crossterm reads Shift+Enter as CSI-u. Older tmux lacks this option.
                ";", "set", "-sq", "extended-keys-format", "csi-u",
@@ -5862,7 +5921,13 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
         let socket = PathBuf::from(tmp).join(format!("tmux-{uid}")).join(&name);
         match std::os::unix::net::UnixStream::connect(&socket) {
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
-            Ok(_) => eprintln!("Resume with tmux -L {name} attach"),
+            // it stays for as long as it was told how to come back: not when the terminal is what went. Marked
+            // only after the words, as a mark left by one that died before them would keep the host for good
+            Ok(_) => if std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_ok()
+                && std::io::IsTerminal::is_terminal(&std::io::stdin())
+            {
+                let _ = Command::new("tmux").arg("-S").arg(&socket).args(["set", "-g", hosted::TOLD, "1"]).status();
+            },
             _ => {}
         }
     }
@@ -6091,7 +6156,7 @@ fn run() -> Result<(), String> {
     let context_root = opened.root.clone();
     thread::spawn(move || loop {
         mallee::context::refresh(&context_root);
-        thread::sleep(Duration::from_secs(30));
+        mallee::attention::wait(Duration::from_secs(30), Duration::from_secs(300));
     });
     let (refresh_projects, refresh) = mpsc::channel();
     let (refresh_machines, refresh_ssh) = mpsc::sync_channel(1);
@@ -6103,19 +6168,28 @@ fn run() -> Result<(), String> {
         // this folder's project is put first among those mallee keeps, off the screen's way (it reads
         // git); the others are places to go
         let here = alone::opened(&config_file("projects"), &wroot);
+        let (mut list, mut listed, mut asked) = (vec![], None::<Instant>, false);
         loop {
             let others: Vec<String> = alone::projects(&config_file("projects")).into_iter().filter(|p| *p != here).collect();
             let _ = wtx.send(Msg::Place("projects".into(), serde_json::json!(others)));
             if local_watch.lock().unwrap().0 {
                 let _ = wtx.send(Msg::Place("inbox".into(), serde_json::json!(alone::inbox(&others))));
             }
-            let said = serde_json::to_value(alone::worktrees(&wroot)).unwrap_or_default();
+            // its agents each time; what git counts, less often while no one looks
+            let every = mallee::attention::every(Duration::from_secs(10), Duration::from_secs(60));
+            if asked || listed.is_none_or(|t| t.elapsed() >= every) {
+                (list, listed) = (alone::worktrees(&wroot), Some(Instant::now()));
+            } else {
+                alone::refresh_windows(&mut list);
+            }
+            let said = serde_json::to_value(&list).unwrap_or_default();
             if wtx.send(Msg::Place("worktrees".into(), said)).is_err() {
                 return;
             }
-            // ponytail: git a worktree every 10s (each program started costs, macOS checks each);
-            // git's own files watched if a count's lag matters
-            if let Err(mpsc::RecvTimeoutError::Disconnected) = refresh.recv_timeout(Duration::from_secs(10)) { return; }
+            asked = match refresh.recv_timeout(Duration::from_secs(10)) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                said => said.is_ok(),
+            };
         }
     });
     // every other machine's own stream (mallee connect there), each kept open and heard as it changes
@@ -6177,6 +6251,10 @@ fn run() -> Result<(), String> {
         app.dash = true;
     }
     watch_details(app.watch.clone(), app.session.tx.clone());
+    if let Some(socket) = &app.host_socket {
+        hosted::sweep(socket);
+        hosted::watch(socket.clone(), app.session.root.clone());
+    }
     if let Some(e) = layout_error { app.session.note = e; }
     if app.left { let _ = app.read_stack(); }
     app.sync_watch();
@@ -6220,14 +6298,28 @@ fn run() -> Result<(), String> {
     result
 }
 
+/// How often an open review or file list is read again, looked at and not.
+const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(30));
+
 /// Lend this terminal to an editor, shell or Git client until it exits.
-fn foreground(terminal: &mut DefaultTerminal, root: &Path, mut command: Command) -> Result<(), String> {
+fn foreground(terminal: &mut DefaultTerminal, root: &Path, host: Option<&str>, mut command: Command) -> Result<(), String> {
     use ratatui::crossterm::{event, execute};
     print!("\x1b[>4;0m");
     let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableBracketedPaste, event::DisableFocusChange, event::PopKeyboardEnhancementFlags);
     ratatui::restore();
     if command.get_current_dir().is_none() { command.current_dir(root); }
-    let result = command.status();
+    mallee::attention::looked(false); // the focus is told to it, not here
+    // a view of an agent's terminal, not a program of yours: it goes when no one can come back to it
+    let view = command.get_program() == "tmux";
+    let result = command.spawn().and_then(|mut child| {
+        while view && child.try_wait()?.is_none() {
+            // told to detach: the agent it shows runs on
+            if hosted::over() && host.is_some_and(hosted::deserted) { let _ = Command::new("kill").arg(child.id().to_string()).status(); break; }
+            thread::sleep(Duration::from_millis(50));
+        }
+        child.wait()
+    });
+    if !hosted::over() { mallee::attention::looked(true); }
     *terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableBracketedPaste, event::EnableFocusChange, event::PushKeyboardEnhancementFlags(event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
@@ -6299,7 +6391,16 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     if app.session.note.is_empty() && drafts::available(&app.draft_path()).is_ok_and(|paths| !paths.is_empty()) {
         app.session.note = app.keys.hint("ctrl-z d", "recover private draft");
     }
+    let mut looks = mallee::attention::looks();
     while !app.quit {
+        if app.ends() { break; }
+        app.pace();
+        // someone looks again: what waited is read now
+        if looks != mallee::attention::looks() {
+            looks = mallee::attention::looks();
+            app.refreshed_at = Instant::now().checked_sub(REFRESH.1).unwrap_or(app.refreshed_at);
+            let _ = app.refresh_projects.send(());
+        }
         if let Some(start) = app.pending_projects.take() {
             match projects::browse(terminal, app.checkout(), start, &app.keys, app.host_socket.is_none().then(|| view::background(app.layout.background)).flatten()) {
                 Ok(Some((path, thread))) => {
@@ -6329,7 +6430,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.foreground = Some(command);
         }
         if let Some(command) = app.foreground.take() {
-            if let Err(e) = foreground(terminal, &app.session.root, command) { app.session.note = e; }
+            if let Err(e) = foreground(terminal, &app.session.root, app.host_socket.as_deref(), command) { app.session.note = e; }
+            if app.ends() { break; }
             if app.dash { app.refresh_inbox(); }
             if let Some(r) = app.review.as_mut() {
                 r.refresh();
@@ -6367,7 +6469,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // Changes can come from another terminal or editor even when the agent is idle.
         if let Some(r) = app.review.as_mut() {
             r.poll();
-            if app.refreshed_at.elapsed() >= Duration::from_secs(3) {
+            if app.refreshed_at.elapsed() >= mallee::attention::every(REFRESH.0, REFRESH.1) {
                 app.refreshed_at = Instant::now();
                 r.refresh();
             }
@@ -6581,6 +6683,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if let Term::Paste(text) = &mut ev && text.contains('\r') {
                 *text = text.replace("\r\n", "\n").replace('\r', "\n");
             }
+            App::attend(&ev);
             // back in sight, or another size: the terminal may have let go of the pictures; sent again
             if matches!(ev, Term::FocusGained | Term::Resize(..)) {
                 review::send_again();
