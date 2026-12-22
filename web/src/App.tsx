@@ -33,7 +33,7 @@ export function App({ world, status, route, now, does }: Shown & { does: Does })
     return (
       <main class="whole">
         <Empty title="Open mallee again">
-          This window’s address no longer fits: mallee was started again since, or the address was opened without its key. Run <code>mallee web</code> in a terminal. It opens the right one.
+          {status.why ?? "This window’s address no longer fits: mallee was started again since, or its address was used already."} Run <code>mallee web</code> in a terminal. It opens the right one.
         </Empty>
       </main>
     );
