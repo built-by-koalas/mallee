@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BIN = str(Path(sys.argv[1]).resolve())
 SIZES = [(160, 48), (100, 30), (96, 30), (80, 24)]
-SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review"]
+SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review", "thread-ask", "thread-subs", "thread-compare", "thread-stop"]
 SIDEBAR = 32            # its columns are 0 to 31, the rule after it at 32
 MARGIN = 2              # clear columns at each side of the main area
 RULE = 1                # the row of the rule under the tabs
@@ -50,7 +50,7 @@ class Shot:
     # ---- the left sidebar, `w` columns of it
     def sidebar(self, w: int) -> None:
         self.want(set(self.words(RULE, 0, w)) <= {"─"}, "the sidebar's rule is broken", RULE)
-        seen, koala, levels = set(), True, set()
+        seen, koala, levels, only = set(), True, set(), None
         foot = next(y for y in range(self.rows - 1, RULE, -1) if set(self.words(y, 0, w)) == {"─"})
         end = max(y for y in range(foot) if self.words(y, 0, w).strip())    # under the list all is empty
         for y in [*range(RULE + 1, end + 1), *range(foot + 1, self.rows - 1)]:
@@ -58,10 +58,11 @@ class Shot:
             self.want(row[w - 1] == " ", "a right-hand mark past the last but one column", y)
             words = row.strip()
             if not words: self.want(self.words(y - 1, 0, w).strip() != "", "two blank rows", y); continue
-            logo = [x for x in range(w) if self.grid[y][x].startswith(LOGO)]
-            if words == "PROJECTS":
+            # drawn, or with no kitty in front its sign and a blank
+            logo = [x for x in range(w) if self.grid[y][x].startswith(LOGO)] or [at for x in range(3, 11) if row[x] in "✳◎▲π" and row[x + 2] in STATES for at in (x, x + 1)]
+            if words.startswith("PROJECTS"):
                 koala = False; seen.add("projects")
-                self.want(row.index("P") == 1, "PROJECTS not at column 1", y)
+                self.want(row.index("P") == 1 and row[w - 2] == "≡", "PROJECTS not at column 1, or no ≡ at the right", y)
                 self.want(not self.words(y - 1, 0, w).strip(), "no blank row over PROJECTS", y)
             elif logo:
                 at = logo[0]; seen.add("logo")
@@ -75,11 +76,13 @@ class Shot:
                 seen.add("name"); self.want(row[2] == " " and row[3].isalpha(), "an icon at 1 and its name at 3 wanted", y)
             elif row[1] in "▾▸":
                 seen.add("project"); self.want(row[2] == " " and row[3] != " ", "a project's name not at 3", y)
-            elif re.match(r"(Earlier|Hidden|New thread|\d+ (other|in other))", words.lstrip("›▌ ")):
+            elif re.match(r"(Pinned|Today|Yesterday|Release 0\.3|Earlier|Hidden|New thread|No threads|\d+ in other)", words.lstrip("›▌ ")):
                 seen.add("quiet"); self.want(self.first(y, 1, w) == 4, "a quiet row not at column 4", y)
                 self.want("+" not in row, "a quiet row with a plus", y)
-            elif "⑂" in row:
-                self.want((row[5], row[7], row[8]) == ("│", "⑂", " ") and row[9] != " ", "a checkout not hung as a sub is", y)
+            elif "⑂" in row:    # the one worktree shown, its branch and machine under its name
+                self.want((row[4], row[5]) == ("⑂", " ") and row[6] != " " and row[w - 2] == "×", "the worktree not at 4 and 6, or its × not at the right", y)
+                only = y
+            elif only == y - 1: self.want(self.first(y, 1, w) == 6, "a worktree's branch not under its name", y)
             else:   # a selected thread's second row
                 self.want(self.first(y, 1, w) == 8, "a second row not under its title", y)
         agents = set() if self.scene in ("home", "koala", "jobs") else {"logo"}
@@ -127,9 +130,14 @@ class Shot:
 
 def check(shot: Shot) -> None:
     name, cols = shot.scene, shot.cols
-    left = SIDEBAR + 1 if shot.words(3)[SIDEBAR:SIDEBAR + 1] == "│" and "Search" in shot.words(2) else 0
+    left = SIDEBAR + 1 if all(shot.grid[y][SIDEBAR] == "│" for y in range(3, shot.rows - 3)) and "Machines" in shot.words(shot.rows - 2)[:SIDEBAR] else 0
     if left: shot.sidebar(SIDEBAR)
-    elif cols < 100 and name.startswith("sidebar") and name != "sidebar-inbox": return shot.sidebar(cols)
+    if name in ("sidebar-menu", "sidebar-options", "sidebar-worktree-pick"):
+        tops = [shot.words(y).index("╭") for y in range(shot.rows) if "╭" in shot.words(y)]
+        shot.want(bool(left) and bool(tops) and min(tops) == left, "the menu not right beside the sidebar", 3)
+        return
+    # focused on a narrow screen it lies over the thread, as wide as ever
+    if cols < 100 and name.startswith("sidebar") and name != "sidebar-inbox": return shot.want(bool(left), "no sidebar over the thread", 3)
     rules = [x for x in range(left + 20, cols) if all(shot.grid[y][x] == "│" for y in range(3, shot.rows - 3))]
     if name == "sidebar-inbox":
         shot.want(shot.first(0) == MARGIN and shot.first(3) == MARGIN and shot.first(shot.rows - 1) == MARGIN, "the inbox not at the margin", 3)
@@ -167,8 +175,17 @@ def check(shot: Shot) -> None:
         shot.want(shot.words(end).index("╰") >= left, "the jobs popup over the sidebar", end)
     elif name == "tabs-waiting":
         shot.main(left, cols)
-        end = next(y for y in range(shot.rows) if "╯" in shot.words(y))
+        end = max(y for y in range(shot.rows) if shot.words(y)[left + MARGIN] == "▌")
         shot.want(end == shot.rows - 3, "the question not one blank row over its keys", end)
+    elif name.startswith("thread-"):
+        end = rules[-1] if rules else cols
+        shot.main(left, end)
+        last = shot.rows - 1
+        shot.want(shot.first(last, left, end) == left + MARGIN and not shot.words(last - 1, left, end).strip(), "the status line not at the margin, one blank row over it", last)
+        # from the first words to the last over the message box (or the menu over it), one blank row between blocks
+        box = next((y for y in range(last, RULE, -1) if re.match(r"  (  )?[❯❮]", shot.words(y, left, end))), last)
+        rows = [y for y in range(RULE + 2, box - 2) if shot.words(y, left, end).strip()]
+        for a, b in zip(rows, rows[1:]): shot.want(b - a <= 2, "two blank rows between blocks", b)
     elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
     else: shot.main(left, rules[-1]); shot.foot(left, rules[-1])     # the agents beside the thread
 

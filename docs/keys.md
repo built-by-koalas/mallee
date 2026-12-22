@@ -39,6 +39,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | Key | Does |
 | --- | --- |
 | **Esc** | Stop its current turn |
+| **Ctrl+X** | Stop menu: its turn, the agent and its subs, or the thread; checkouts always stay |
 | **Ctrl+G** | Read the conversation: **v** select, **y** copy, **c** comment, **m** remember |
 | **Ctrl+O** | Show or hide tool calls |
 | **Ctrl+T** | Show or hide thinking |

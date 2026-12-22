@@ -14,7 +14,7 @@ use gpui::{
 use mallee::{
     handoff,
     readers::{self, Conversation, Follower, Turn},
-    transcript::{self, PatchLine},
+    transcript::{self, PatchLine, SubStanding},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -120,35 +120,17 @@ fn sub_news(t: &Turn) -> Vec<SubLine> {
         .into_iter()
         .map(|news| {
             let mut task = String::new();
-            let state = if news.how.starts_with("replied") {
-                SubState::Replied(news.body.join("\n").trim().into())
-            } else if news.how.starts_with("asks") {
-                let mut q = Turn { kind: "question".into(), at: t.at.clone(), ..Default::default() };
-                for line in news.body {
-                    if line.starts_with("answer it (") {
-                        break;
-                    }
-                    if let Some((_, option)) = line
-                        .strip_prefix("  ")
-                        .and_then(|s| s.split_once(' '))
-                        .filter(|(n, _)| n.parse::<usize>().ok() == Some(q.options.len() + 1))
-                    {
-                        q.options.push(option.into());
-                    } else {
-                        if !q.text.is_empty() {
-                            q.text.push('\n');
-                        }
-                        q.text.push_str(line);
-                    }
+            let state = match news.standing() {
+                SubStanding::Replied(words) => SubState::Replied(words),
+                SubStanding::Asks { text, options } => {
+                    SubState::Asks(vec![Turn { kind: "question".into(), at: t.at.clone(), text, options, ..Default::default() }])
                 }
-                SubState::Asks(vec![q])
-            } else if news.how.contains("answered its question") {
-                SubState::Working(0)
-            } else if news.how.starts_with("ended") {
-                SubState::Failed(news.how.trim_start_matches("ended:").trim().into())
-            } else {
-                task = news.how.to_owned();
-                SubState::Done
+                SubStanding::Working => SubState::Working(0),
+                SubStanding::Failed(why) => SubState::Failed(why),
+                SubStanding::Other(how) => {
+                    task = how;
+                    SubState::Done
+                }
             };
             SubLine { name: news.name.into(), agent: news.agent.into(), at: t.at.clone(), task, state }
         })

@@ -218,10 +218,72 @@ pub fn sub_stopped(t: &Turn, own: &[Turn]) -> bool {
 }
 
 pub struct SubNews<'a> {
+    /// which pane it is of, as `sub::id_of` says a pane; its name in old transcripts
+    pub id: &'a str,
     pub name: &'a str,
     pub agent: &'a str,
     pub how: &'a str,
     pub body: Vec<&'a str>,
+}
+
+/// Where a sub stands by what mallee last told its parent of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubStanding {
+    /// its question was answered, so it went on
+    Working,
+    Asks { text: String, options: Vec<String> },
+    Replied(String),
+    /// it ended, and why where that is known
+    Failed(String),
+    /// words of mallee's no rule here knows
+    Other(String),
+}
+
+impl SubNews<'_> {
+    pub fn standing(&self) -> SubStanding {
+        if self.how.starts_with("replied") {
+            SubStanding::Replied(self.body.join("\n").trim().into())
+        } else if self.how.starts_with("asks") {
+            let (mut text, mut options) = (Vec::new(), Vec::new());
+            // the last line tells the parent agent how to answer: no part of the question
+            for line in self.body.iter().take_while(|l| !l.starts_with("answer it (")) {
+                match line.strip_prefix("  ").and_then(|s| s.split_once(' ')).filter(|(n, _)| n.parse::<usize>().ok() == Some(options.len() + 1)) {
+                    Some((_, option)) => options.push(option.to_owned()),
+                    None => text.push(*line),
+                }
+            }
+            SubStanding::Asks { text: text.join("\n"), options }
+        } else if self.how.contains("answered its question") {
+            SubStanding::Working
+        } else if self.how.starts_with("ended") {
+            SubStanding::Failed(self.how.trim_start_matches("ended:").trim().into())
+        } else {
+            SubStanding::Other(self.how.into())
+        }
+    }
+}
+
+/// The subs a `mallee sub start` says it started, each its name and agent.
+pub fn sub_starts(output: &str) -> Vec<(&str, &str)> {
+    output.lines().filter_map(|line| {
+        let (name, rest) = line.split_once(' ')?;
+        let (agent, how) = rest.split_once(' ')?;
+        (crate::mux::AGENTS.contains(&agent) && (how.starts_with("started on its task") || how.starts_with("started, and asks"))).then_some((name, agent))
+    }).collect()
+}
+
+/// Whether a command starts several agents on one task, to compare them.
+pub fn sub_compare(command: &str) -> bool {
+    command.split_once("sub start ").and_then(|(_, rest)| rest.split_whitespace().next()).is_some_and(|agents| agents.contains(','))
+}
+
+/// An option as it reads, and whether its agent recommends it: only where its words say so.
+pub fn recommended(option: &str) -> (&str, bool) {
+    let at = option.len().saturating_sub("(recommended)".len());
+    match option.get(at..) {
+        Some(end) if end.eq_ignore_ascii_case("(recommended)") => (option[..at].trim_end(), true),
+        _ => (option, false),
+    }
 }
 
 /// Mallee delivers several helpers' replies or questions in a single [mallee] turn.
@@ -229,17 +291,18 @@ pub fn sub_news(text: &str) -> Vec<SubNews<'_>> {
     // "[s12] save codex replied:" carries a stable ID for the agent. Old transcripts say "s12 codex replied:".
     fn head(line: &str) -> Option<SubNews<'_>> {
         let (id, rest) = line.split_once(' ')?;
-        let (name, rest) = if let Some(raw) = id.strip_prefix("[s").and_then(|s| s.strip_suffix(']')) {
+        let (name, rest, id) = if let Some(raw) = id.strip_prefix("[s").and_then(|s| s.strip_suffix(']')) {
             let hc = raw.strip_prefix('t').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()));
             if raw.is_empty() || !(raw.bytes().all(|b| b.is_ascii_digit()) || hc || raw.contains(':')) { return None; }
-            rest.split_once(' ')?
+            let (name, rest) = rest.split_once(' ')?;
+            (name, rest, &id[1..id.len() - 1])
         } else if id.starts_with('s') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_digit()) {
-            (id, rest)
+            (id, rest, id)
         } else { return None };
         let (agent, how) = rest.split_once([' ', ':'])?;
         let how = how.trim_start_matches(':').trim();
         if !crate::mux::AGENTS.contains(&agent) || !["replied:", "asks:", "ended:", "the person answered"].iter().any(|s| how.starts_with(s)) { return None; }
-        Some(SubNews { name, agent, how, body: Vec::new() })
+        Some(SubNews { id, name, agent, how, body: Vec::new() })
     }
     let mut blocks = Vec::new();
     for line in text.lines().skip(1) {
@@ -320,5 +383,27 @@ pub fn code(line: &str, lang: &str, mut span: impl FnMut(String, Token)) {
     }
     if !plain.is_empty() {
         span(plain, Token::Plain);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subs_start_and_standing_are_read_from_what_mallee_said() {
+        let out = "carrying on x\nsave-claude claude started on its task in /w (branch save); mallee sub wait save-claude for its reply\ndocs agy started, and asks before it takes the task:\nit started on its task";
+        assert_eq!(sub_starts(out), [("save-claude", "claude"), ("docs", "agy")]);
+        let news = sub_news("[mallee] x\n[s1] docs agy asks:\nWhich suite?\n  1 Unit\n  2 All\nanswer it (about its task): mallee sub answer s1 <number>\n[s2] log claude ended: lost connection\n[s3] t codex replied:\nDone.\n");
+        assert_eq!(news.iter().map(SubNews::standing).collect::<Vec<_>>(), [
+            SubStanding::Asks { text: "Which suite?".into(), options: vec!["Unit".into(), "All".into()] },
+            SubStanding::Failed("lost connection".into()),
+            SubStanding::Replied("Done.".into()),
+        ]);
+        assert_eq!(news.iter().map(|n| n.id).collect::<Vec<_>>(), ["s1", "s2", "s3"]);
+        assert_eq!(sub_news("[mallee] x\ns12 codex replied:\nDone.")[0].id, "s12");
+        assert!(sub_compare("Ran mallee sub start claude,codex --name save fix it"));
+        assert!(!sub_compare("Ran mallee sub start claude a; mallee sub start codex b"));
+        assert_eq!((recommended("iOS (Recommended)"), recommended("Recommended by nobody")), (("iOS", true), ("Recommended by nobody", false)));
     }
 }

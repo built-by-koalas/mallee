@@ -6,6 +6,7 @@
 
 pub(crate) mod names;
 
+use crate::transcript::{self, SubStanding};
 use crate::{asks, mux, readers, tmux, types::Asks};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -64,15 +65,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "board" => board(&root, rest),
         "rename" => {
             let [key, name] = rest else { return Err("mallee sub rename <name|id> <new-name>".into()) };
-            names::check(name)?;
-            let _claim = names::lock()?;
-            let panes = mux::try_all_panes()?;
-            let p = names::resolve(&panes, key)?;
-            if p.name != *name {
-                names::available(&panes, name)?;
-                names::set(&p.id, name)?;
-            }
-            println!("{} is now {name}", p.name);
+            println!("{}", rename(key, name)?);
             Ok(())
         }
         "pass" => {
@@ -311,9 +304,22 @@ fn sub(key: &str) -> Result<mux::Pane, String> {
     names::resolve(&mux::try_all_panes()?, key).cloned()
 }
 
+/// A live sub renamed, if the name is free. What was done, said.
+pub fn rename(key: &str, name: &str) -> Result<String, String> {
+    names::check(name)?;
+    let _claim = names::lock()?;
+    let panes = mux::try_all_panes()?;
+    let p = names::resolve(&panes, key)?;
+    if p.name != name {
+        names::available(&panes, name)?;
+        names::set(&p.id, name)?;
+    }
+    Ok(format!("{} is now {name}", p.name))
+}
+
 /// The folder a sub was started from: the repository its folder is of (the main checkout of a
 /// worktree), or its pane's folder outside git.
-fn folder_of(p: &mux::Pane) -> String {
+pub fn folder_of(p: &mux::Pane) -> String {
     let dir = mux::cwd(&p.id);
     let common = git(&dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     match std::path::Path::new(&common).parent() {
@@ -423,6 +429,55 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
         s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
         _ => mux::keys(&p.id, &["Escape"]),
     }
+}
+
+/// Stops the turn of the agent named, with the key its kind takes, wherever it is shown.
+pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
+    let panes = mux::all_panes();
+    let live = p.current(&panes)?;
+    if observe(live).0 != State::Working { return Err("The turn has ended".into()); }
+    if !live.stream.is_empty() { return interrupt(live); }
+    mux::reach(&live.id)?;
+    mux::keys(&live.id, crate::slash::stop_keys(&live.agent))
+}
+
+/// The subs an agent started, and those they started: no other agent's.
+pub fn under<'a>(panes: &'a [mux::Pane], agent: &str) -> Vec<&'a mux::Pane> {
+    // (a pane named its own parent is no sub of itself)
+    let mut found: Vec<&mux::Pane> = panes.iter().filter(|p| p.parent == agent && p.id != agent).collect();
+    let mut i = 0;
+    while i < found.len() {
+        // (a pane named its own parent would go round for ever)
+        let next: Vec<_> = panes.iter().filter(|p| p.parent == found[i].id && p.id != agent && !found.iter().any(|f| f.id == p.id)).collect();
+        found.extend(next);
+        i += 1;
+    }
+    found
+}
+
+/// What came of asking to stop an agent with the subs the person was shown.
+pub enum Stopped {
+    /// it ended, and those subs with it
+    All,
+    /// others are under it now: nothing was ended
+    Changed(Vec<mux::Pane>),
+}
+
+/// Ends the agent named and the subs under it, the lowest first, where they are still those `known`;
+/// every checkout stays, whatever is in it.
+pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String> {
+    let panes = mux::try_all_panes()?;
+    let live = p.current(&panes)?;
+    let subs = under(&panes, &live.id);
+    if !same_panes(&subs, known) { return Ok(Stopped::Changed(subs.into_iter().cloned().collect())); }
+    for s in subs.iter().rev() { mux::close(&s.id); }
+    mux::close(&live.id);
+    Ok(Stopped::All)
+}
+
+/// The same agents, in whatever order: a pane's id can be another's later, not with its process.
+fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
+    now.len() == known.len() && now.iter().all(|p| known.iter().any(|k| (&k.id, k.pid) == (&p.id, p.pid)))
 }
 
 /// Says words to a sub as its next turn, and when.
@@ -1111,7 +1166,7 @@ pub fn state(p: &mux::Pane) -> State {
 }
 
 /// A question read without pressing keys. An identical permission can be asked twice.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Question {
     pub asks: Asks,
     pub request: Option<String>,
@@ -1125,6 +1180,149 @@ impl Question {
 
     pub fn same(&self, other: &Self) -> bool {
         self.verified() && self.request == other.request && asks::same(&self.asks, &other.asks)
+    }
+
+    /// Which question it is, in a word a click can carry: another for any other `same` tells apart.
+    pub fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let (a, mut h) = (&self.asks, std::hash::DefaultHasher::new());
+        (&self.request, &a.prompt, &a.text, &a.options, &a.notes, a.tab).hash(&mut h);
+        h.finish()
+    }
+}
+
+/// How a sub stands now, as its place in the thread says it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Now {
+    Working(String),
+    Asks(String),
+    Replied(String),
+    Failed(String),
+    /// at rest, or no longer running
+    Quiet(&'static str),
+}
+
+impl Now {
+    pub fn state(&self) -> State {
+        match self {
+            Self::Working(_) => State::Working,
+            Self::Asks(_) => State::Waiting,
+            Self::Replied(_) => State::Done,
+            Self::Failed(_) => State::Failed,
+            Self::Quiet(_) => State::Idle,
+        }
+    }
+}
+
+/// One sub of a thread: which turn started it, what was last said of it, and it as it runs.
+#[derive(Clone, Debug, Default)]
+pub struct Sub {
+    /// the turn it is shown after; the number of turns for one no turn here says was started
+    pub at: usize,
+    pub name: String,
+    pub agent: String,
+    /// names it for as long as the thread is open, whatever is said of it later
+    pub key: String,
+    /// a turn here started it
+    pub anchored: bool,
+    /// started beside others on the same task, to compare them
+    pub compared: bool,
+    pub news: Option<SubStanding>,
+    pub live: Option<(mux::Pane, Option<Tab>)>,
+    /// its pane, as mallee's last news of it names it
+    id: String,
+    /// when it can have started, in seconds, where the turns say
+    began: (Option<i64>, Option<i64>),
+}
+
+/// The subs the turns tell of, in the order they were started, with those running now.
+pub fn found(turns: &[&crate::types::Turn], live: &[(mux::Pane, Option<Tab>)]) -> Vec<Sub> {
+    let mut subs: Vec<Sub> = Vec::new();
+    // another agent took the thread over: what it starts is its own
+    let mut base = 0;
+    for (at, t) in turns.iter().enumerate() {
+        match t.kind.as_str() {
+            "switch" => base = subs.len(),
+            "tool" | "did" => {
+                let started = transcript::sub_starts(&t.output);
+                let compared = started.len() > 1 && t.shell_command().is_some_and(transcript::sub_compare);
+                let began = crate::types::seconds(&t.at);
+                subs.extend(started.into_iter().map(|(name, agent)| Sub {
+                    at, name: name.into(), agent: agent.into(), key: format!("{name}|{}", t.n), anchored: true, compared, began: (began, None), ..Default::default()
+                }));
+            }
+            "asked" => {
+                // what it started, it had started by the time it was told something again
+                if let Some(now) = crate::types::seconds(&t.at) {
+                    for s in &mut subs[base..] { s.began.1.get_or_insert(now); }
+                }
+                if !t.text.starts_with("[mallee] ") { continue; }
+                for news in transcript::sub_news(&t.text) {
+                    let i = subs[base..].iter().rposition(|s| s.name == news.name).map_or(subs.len(), |i| base + i);
+                    if i == subs.len() {
+                        subs.push(Sub { name: news.name.into(), agent: news.agent.into(), key: format!("{}|", news.name), ..Default::default() });
+                    }
+                    let s = &mut subs[i];
+                    if !s.anchored { s.at = at; }
+                    (s.news, s.id) = (Some(news.standing()), news.id.into());
+                }
+            }
+            _ => {}
+        }
+    }
+    for (pane, tab) in live {
+        let running = Some((pane.clone(), tab.clone()));
+        match subs[base..].iter_mut().rfind(|s| s.is(pane)) {
+            Some(s) => s.live = running,
+            None => subs.push(Sub { at: turns.len(), ..Sub::running(pane, tab.clone()) }),
+        }
+    }
+    subs
+}
+
+impl Sub {
+    /// One known only by its running.
+    pub fn running(pane: &mux::Pane, tab: Option<Tab>) -> Self {
+        Self { name: pane.name.clone(), agent: pane.agent.clone(), key: format!("{}|", pane.name), live: Some((pane.clone(), tab)), ..Default::default() }
+    }
+
+    /// Whether a pane is this sub's, and not a later one of the same name: by its pane where mallee told
+    /// of it, else by when it started.
+    fn is(&self, pane: &mux::Pane) -> bool {
+        if self.name != pane.name { return false; }
+        if !self.id.is_empty() { return self.id == id_of(&pane.id); }
+        let Some(since) = pane.since.map(|s| s as i64) else { return true };
+        self.began.0.is_none_or(|t| since >= t - 5) && self.began.1.is_none_or(|t| since <= t + 5)
+    }
+
+    pub fn pane(&self) -> Option<&mux::Pane> {
+        self.live.as_ref().map(|(p, _)| p)
+    }
+
+    /// `offline`: a machine known not to answer.
+    pub fn now(&self, offline: impl Fn(&str) -> bool) -> Now {
+        let told = || match &self.news {
+            Some(SubStanding::Replied(words)) => Some(Now::Replied(words.clone())),
+            Some(SubStanding::Failed(why)) => Some(Now::Failed(why.clone())),
+            _ => None,
+        };
+        let Some((pane, tab)) = &self.live else { return told().unwrap_or(Now::Quiet("not running")) };
+        let now = match tab.as_ref().map(|t| (t.state, t)) {
+            Some(("working", t)) => Now::Working(t.doing.to_lowercase()),
+            Some(("asks", t)) => Now::Asks(t.said.clone()),
+            Some(("ended", _)) => told().filter(|n| matches!(n, Now::Failed(_))).unwrap_or(Now::Failed(String::new())),
+            Some(("done", t)) if !t.said.trim().is_empty() => Now::Replied(t.said.trim().into()),
+            Some(_) => told().unwrap_or(Now::Quiet("at rest")),
+            // a sub's own sub: its hooks alone say how it does
+            None if pane.alive == Some(false) => Now::Failed(String::new()),
+            None => match State::word(&pane.state) {
+                Some(State::Working) => Now::Working(String::new()),
+                Some(State::Waiting) => Now::Asks(String::new()),
+                Some(State::Failed) => Now::Failed(String::new()),
+                _ => told().unwrap_or(Now::Quiet("at rest")),
+            },
+        };
+        if !matches!(now, Now::Replied(_)) && offline(&pane.machine) { Now::Failed(format!("{} is offline", pane.machine)) } else { now }
     }
 }
 
@@ -1332,6 +1530,7 @@ pub struct Watch {
     pub said: String,
     /// the turn those words are of (its conversation, and where in it), "" off its screen
     turn: String,
+    question: Option<Question>,
     /// a question seen once: told only when the next look still shows it (words being typed into
     /// agy's prompt look like a cursor on options for a moment)
     asked: String,
@@ -1363,6 +1562,7 @@ impl Watch {
         let phase = if matches!(phase, Phase::Working(_)) && stuck { Phase::Resting } else { phase };
         let (name, agent) = (&p.name, &p.agent);
         self.doing.clear();
+        self.question = None;
         if !matches!(phase, Phase::Asks(..)) {
             self.asked.clear();
         }
@@ -1417,6 +1617,8 @@ impl Watch {
                     return None;
                 }
                 (self.state, self.said) = ("asks", a.text.clone());
+                let custom = asks::own_key(a, &p.agent).is_some();
+                self.question = Some(Question { asks: a.clone(), request: request.clone(), custom });
                 Some((format!("{sent}:asks:{text}"), format!("{name} {agent} asks:\n{}", said_asks(target, p, a, request.as_deref()))))
             }
             Phase::Ended(why) => {
@@ -1441,6 +1643,8 @@ pub struct Tab {
     pub state: &'static str,
     pub doing: String,
     pub said: String,
+    /// what it asks now, as `answer_shown` takes it back
+    pub question: Option<Question>,
     /// its model, where one was named
     pub model: String,
     /// where it works when not in your folder: @machine, or the branch of its worktree
@@ -1494,7 +1698,7 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             list.push(Tab {
                 pane: p.id.clone(), pid: p.pid, agent: p.agent.clone(), name: p.name.clone(), task: p.task.clone(),
                 children: panes.iter().filter(|q| q.parent == p.id).map(|q| q.name.clone()).collect(),
-                state: w.state, doing: w.doing.clone(), said: w.said.clone(), model: tag(&p.id, "model"),
+                state: w.state, doing: w.doing.clone(), said: w.said.clone(), question: w.question.clone(), model: tag(&p.id, "model"),
                 place, from, thread: tag(&p.id, "forked"),
             });
         }
@@ -1506,7 +1710,7 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             let thread = parent.map(|p| if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }).cloned().unwrap_or_default();
             list.insert(0, Tab {
                 pane: main, pid: parent.map_or(0, |p| p.pid), name, agent, task: String::new(), children: Vec::new(), state: "",
-                doing: String::new(), said: String::new(), model, place: String::new(), from: String::new(), thread,
+                doing: String::new(), said: String::new(), question: None, model, place: String::new(), from: String::new(), thread,
             });
         }
         // A task can belong to a sibling or grandchild outside the visible tabs.
@@ -1535,6 +1739,25 @@ mod tests {
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
+    }
+
+    #[test]
+    fn only_an_agents_own_subs_are_under_it() {
+        let pane = |id: &str, parent: &str| mux::Pane { id: id.into(), parent: parent.into(), ..Default::default() };
+        let panes = [pane("%1", ""), pane("%2", "%1"), pane("%3", "%2"), pane("%4", ""), pane("%5", "%4"), pane("%6", "%1"), pane("%7", "%7")];
+        let ids = |of| under(&panes, of).iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids("%1"), ["%2", "%6", "%3"]);
+        assert_eq!(ids("%4"), ["%5"]);
+        assert!(ids("%3").is_empty());
+        assert!(ids("%7").is_empty());
+        // what was shown is what is stopped: a sub come or gone since, or another in its pane, is a change
+        let known: Vec<_> = under(&panes, "%1").into_iter().cloned().collect();
+        let now = under(&panes, "%1");
+        assert!(same_panes(&now, &known));
+        assert!(!same_panes(&now[1..], &known) && !same_panes(&now, &known[1..]));
+        let mut other = known.clone();
+        other[0].pid = 9;
+        assert!(!same_panes(&now, &other));
     }
 
     #[test]
@@ -1676,5 +1899,66 @@ mod tests {
         assert!(put_away(&root_s, &kept, &base, "", "").contains("stays, its work in it (0 commits on busy, changes not committed)"));
         assert_eq!(repo.worktrees().unwrap().iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["shop", "manly"]);
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    fn turn(kind: &str, text: &str, output: &str) -> crate::types::Turn {
+        crate::types::Turn { kind: kind.into(), text: text.into(), output: output.into(), ..Default::default() }
+    }
+
+    fn running(name: &str, state: &'static str, said: &str) -> (mux::Pane, Option<Tab>) {
+        let pane = mux::Pane { id: format!("%{name}"), name: name.into(), agent: "codex".into(), machine: "box".into(), alive: Some(true), ..Default::default() };
+        let tab = Tab { pane: pane.id.clone(), pid: 0, agent: "codex".into(), name: name.into(), children: vec![], task: String::new(), state, doing: "Running tests".into(),
+            said: said.into(), question: None, model: String::new(), place: String::new(), from: String::new(), thread: String::new() };
+        (pane, Some(tab))
+    }
+
+    #[test]
+    fn a_sub_has_one_place_where_it_was_started_and_changes_there() {
+        let started = turn("tool", "Ran mallee sub start codex tests", "tests codex started on its task; mallee sub wait tests for its reply");
+        let turns = [
+            started.clone(),
+            turn("said", "One is on it.", ""),
+            turn("asked", "[mallee] x\n[s1] tests codex asks:\nWhich?\n[s2] docs agy replied:\nOld words.", ""),
+            turn("asked", "[mallee] x\n[s1] tests codex replied:\nAll pass.\n[s2] docs agy replied:\nNew words.", ""),
+        ];
+        let turns: Vec<&crate::types::Turn> = turns.iter().collect();
+        let subs = found(&turns, &[]);
+        assert_eq!(subs.iter().map(|s| (s.name.as_str(), s.at)).collect::<Vec<_>>(), [("tests", 0), ("docs", 3)], "one with no start in the thread is where it last said something");
+        assert_eq!(subs[0].now(|_| false), Now::Replied("All pass.".into()));
+        // as it runs now it says so in the same place; one never told of comes last
+        let (mut tests, tab) = running("tests", "working", "");
+        tests.id = "%1".into();
+        let subs = found(&turns, &[(tests, tab), running("fuzz", "resting", "")]);
+        assert_eq!(subs.iter().map(|s| (s.name.as_str(), s.at)).collect::<Vec<_>>(), [("tests", 0), ("docs", 3), ("fuzz", 4)]);
+        assert_eq!(subs[0].now(|_| false), Now::Working("running tests".into()));
+        // a later sub of the same name is another; after a handoff the names begin again
+        let switch = turn("switch", "", "");
+        let again = [&started, &started, &switch, turns[3]];
+        assert_eq!(found(&again, &[]).iter().map(|s| (s.at, s.news.is_some())).collect::<Vec<_>>(), [(0, false), (1, false), (3, true), (3, true)]);
+    }
+
+    #[test]
+    fn live_state_is_the_same_panes_not_the_same_names() {
+        let start = crate::types::Turn { at: "2026-01-01T00:00:00Z".into(), ..turn("tool", "", "tests codex started on its task") };
+        let t0 = crate::types::seconds(&start.at).unwrap() as u64;
+        let pane = |id: &str, since| { let (mut p, t) = running("tests", "working", ""); p.id = id.into(); p.since = Some(since); (p, t) };
+        let live = |turns: &[&crate::types::Turn], p| found(turns, &[p]).iter().map(|s| s.live.is_some()).collect::<Vec<_>>();
+        let next = crate::types::Turn { at: "2026-01-01T00:10:00Z".into(), ..turn("asked", "go on", "") };
+        assert_eq!(live(&[&start, &next], pane("%2", t0 + 30)), [true]);
+        assert_eq!(live(&[&start, &next], pane("%9", t0 + 3600)), [false, true], "a later one of its name is another");
+        assert_eq!(live(&[&start, &next], pane("%1", t0 - 3600)), [false, true]);
+        let news = turn("asked", "[mallee] x\n[s2] tests codex replied:\nDone.", "");
+        assert_eq!(live(&[&start, &news], pane("%2", t0 + 3600)), [true]);
+        assert_eq!(live(&[&start, &news], pane("%9", t0 + 30)), [false, true]);
+    }
+
+    #[test]
+    fn what_a_sub_is_known_by_stays_while_it_says_more() {
+        let news = |n: u64, words: &str| crate::types::Turn { n, ..turn("asked", &format!("[mallee] x\n[s2] docs agy replied:\n{words}"), "") };
+        let (one, said, two) = (news(1, "First."), turn("said", "ok", ""), news(3, "Second."));
+        let before = found(&[&one], &[]);
+        let after = found(&[&one, &said, &two], &[]);
+        assert_eq!((before[0].at, after[0].at), (0, 2));
+        assert_eq!(before[0].key, after[0].key);
     }
 }

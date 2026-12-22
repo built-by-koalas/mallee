@@ -145,6 +145,7 @@ printf ' \033[38;5;173m●\033[0m Done: an empty or blank query now returns no r
 printf '\033[38;5;240m╭──────────────────────────────────────────────────╮\033[0m\n\033[38;5;240m│\033[0m > \033[38;5;240m                                               │\033[0m\n\033[38;5;240m╰──────────────────────────────────────────────────╯\033[0m\n  ? for shortcuts\n'
 if [ -e "$HOME/tab-questions" ]; then
     read -r line
+    [ -s "$HOME/tab-questions" ] && { printf '\033[2J\033[H'; cat "$HOME/tab-questions"; exec sleep 100000; }
     printf '\033[2J\033[HWhich cases?\n❯ 1. Blank queries\n  2. All filters\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
 fi
 exec sleep 100000
@@ -226,7 +227,7 @@ class Screen:
             tmux("respawn-pane", "-k", "-t", self.name, "-c", str(cwd), *run)
 
     def text(self):
-        return tmux("capture-pane", "-pt", self.name)
+        return tmux("capture-pane", "-pt", self.name).replace("\u00a0", " ")   # the clear cell after a sign
 
     def wait(self, words, gone=None, secs=60):
         end = time.monotonic() + secs
@@ -237,6 +238,34 @@ class Screen:
                 return s
             time.sleep(.1)
         raise AssertionError(f"waiting for {words!r}\n{self.text()}")
+
+    def sidebar(self) -> list[str]:
+        """Its own 32 columns, without the marks a drawn logo's cells carry."""
+        return ["".join(c for c in line if not unicodedata.combining(c))[:32] for line in self.text().splitlines()]
+
+    def row(self, *words, cursor=False, gone=None, secs=60):
+        """Wait for a row of the sidebar with all of `words`, the one its cursor is on if said, and none with `gone`."""
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            rows = self.sidebar()
+            if any(all(w in r for w in words) and (r.startswith("›") or not cursor) for r in rows) and not any(gone and gone in r for r in rows):
+                time.sleep(.4)        # let it finish drawing
+                return
+            time.sleep(.1)
+        raise AssertionError(f"waiting for the row {words}, without {gone!r}\n{self.text()}")
+
+    def to(self, words):
+        """The cursor onto a row by its name, wherever the list has it: one key, then its move seen."""
+        on = lambda: next((r for r in self.sidebar() if r.startswith("›")), "")
+        self.keys("g")
+        self.row("Search", cursor=True)
+        for _ in range(40):
+            was = on()
+            if words in was: return
+            self.keys("j", pause=0)
+            end = time.monotonic() + 60
+            while on() in ("", was) and time.monotonic() < end: time.sleep(.05)
+        raise AssertionError(f"no row {words!r}\n{self.text()}")
 
     def keys(self, *keys, pause=.5):
         for k in keys:
@@ -437,7 +466,7 @@ def tabs():
     for path in ("src/search.js", "src/products.js", "src/cart.js", "README.md"):
         choose(path, path)
         s.wait("≡ " + path.rsplit("/", 1)[-1])
-    choose("design search", "Design · search-page"); s.wait("◫ search-page")
+    choose("design search", "Design · search-page"); s.wait("⧉ search-page")
     s.keys("C-q", "p", "C-q", "p", "C-q", "p"); s.wait("≡ products.js ×"); s.shot("tabs")
     s.keys("C-q", "Enter"); s.wait("x close tab"); s.shot("tabs-list")
     s.keys("Up", "Up", "Enter"); s.wait(" · diff ×", gone="x close tab"); s.shot("tabs-diff")
@@ -532,18 +561,22 @@ def finding():
     s.keys("C-r"); s.wait("FILES"); s.keys("l", "j", "l"); time.sleep(1); s.shot("finding"); return s
 
 
+# Both the agents and their hosts live only on a scene's private server.
+def private(*args):
+    return sh("tmux", "-S", str(HOME / "private.sock"), *args, env=env()).strip()
+
+def agent(host, parent, name, who, state, shows="", **tags):
+    pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", host + ":", "-n", name, "sh", "-c", 'printf "%s" "$0"; exec sleep 3000', shows)
+    for key, value in dict(started="1", parent=parent, name=name, agent=who, state=state, **tags).items():
+        private("set-option", "-p", "-t", pane, "@mallee_" + key, value)
+    return pane
+
+def pane_of(sid):
+    panes = private("list-panes", "-a", "-F", "#{session_name} #{pane_id} #{@mallee_session}").splitlines()
+    return next(p.split()[:2] for p in panes if sid in p)
+
 @scene
 def sidebar():
-    # Both the agents and their hosts live only on this scene's private server.
-    def private(*args):
-        return sh("tmux", "-S", str(HOME / "private.sock"), *args, env=env()).strip()
-
-    def agent(session, parent, name, who, state):
-        pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", session + ":", "-n", name, "sleep", "120")
-        for key, value in dict(started="1", parent=parent, name=name, agent=who, state=state).items():
-            private("set-option", "-p", "-t", pane, "@mallee_" + key, value)
-        return pane
-
     old = Thread(SHOP, "b1234567-old", "Rotate staging keys")
     old.t = int(time.time()) - 4 * 86400
     old.you("Rotate staging keys").says("The keys are updated.").write()
@@ -575,23 +608,162 @@ def sidebar():
         if any("edge-cases" in line[:32] for line in lines) and any("relay-docs" in line[:32] for line in lines): break
         if COLS >= 100 and "agents  " in "\n".join(lines) and not any(line.startswith(" PROJECTS") for line in lines): s.keys("C-s")
         time.sleep(1)
-    s.wait("edge-cases")
-    s.wait("relay-docs")
+    s.row("edge-cases")
+    s.row("relay-docs")
+    if COLS >= 140: s.wait("hides this")    # both fit: the agents' panel is beside the thread, read apart from the sidebar
     s.shot("sidebar")
     if COLS >= 100:
         s.keys("C-z", "e")
+    s.to("Empty search")
     s.keys("h")
+    s.row("Empty search", cursor=True, gone="review-50")
     s.shot("sidebar-folded")
-    s.keys("l", "j", "j", "j", "j", "Enter")
-    s.wait("Rotate staging keys")
-    s.keys("j", "j", "Enter")
+    s.keys("l")
+    s.row("review-50")
+    s.to("Earlier")
+    s.keys("Enter")
+    s.row("Earlier", "▾", cursor=True)
+    s.row("Rotate staging keys")
     s.shot("sidebar-revealed")
     s.keys("Escape", "C-l")
-    s.wait("Inbox")
+    s.wait("edge-cases · sydney", gone="PROJECTS")
     s.shot("sidebar-inbox")
+    # v4, set as the thread menu sets it: the selected thread pinned, the cart in a section, the old one
+    # hidden until it replies. Then the thread menu with Add to section › open, and the list options.
+    kept = HOME / "config/mallee"
+    (kept / "pinned").write_text("a1b2c3d4-fix-empty\n")
+    (kept / "sections").write_text("c2345678-cart\tRelease 0.3\n")
+    (kept / "hidden").write_text("b1234567-old\t9999999999\n")
+    s.keys("Escape")
+    s.wait("Send ↵", gone="Esc back")
+    if COLS < 100:
+        s.keys("C-z", "e")
+    s.row("Pinned")
+    s.row("Release 0.3", gone="Rotate staging keys")
+    s.shot("sidebar-v4")
+    if COLS >= 100:
+        s.keys("C-z", "e")
+    s.to("Count items in a cart")
+    s.keys(".")
+    s.wait("Add to section")
+    s.keys("s")
+    s.wait("New section")
+    s.shot("sidebar-menu")
+    s.keys("Escape")
+    s.wait("Add to section", gone="New section")
+    s.keys("Escape")
+    s.wait("PROJECTS", gone="Add to section")
+    s.keys("o")
+    s.wait("Mark all read")
+    s.shot("sidebar-options")
+    s.keys("o")
+    s.wait("PROJECTS", gone="Mark all read")
+    s.keys("w")
+    s.wait("New worktree…")
+    s.wait("No agents")
+    s.shot("sidebar-worktree-pick")
+    s.keys("lit:sydney")
+    s.wait("⌕ sydney", gone="All worktrees")
+    s.keys("Enter")
+    s.row("⑂ sydney", "×", cursor=True)
+    s.shot("sidebar-worktree")
     k.close()
     return s
 
+
+@scene
+def thread_ask():
+    (HOME / "tab-questions").write_text("""Which platform should the phone app target first?
+
+❯ 1. iOS (Recommended)
+     SwiftUI · simulator proof runs on this Mac
+  2. Android
+     Jetpack Compose · needs the emulator on box
+  3. Both
+     Shared Rust core, two thin shells · about twice the work
+  4. Type something.
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+""")
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass")
+    s.keys("lit:Build the phone app shell", "Enter")
+    s.wait("asks you"); time.sleep(2); s.shot("thread-ask")
+    (HOME / "tab-questions").unlink()
+    return s
+
+@scene
+def thread_subs():
+    folder = HOME / "config/mallee/agent"
+    started = lambda name, who: f"{name} {who} started on its task; mallee sub wait {name} for its reply"
+    threats = "1. Replay of signed post frames across org groups without audience re-binding.\n2. Malformed sequence gaps stalling the per-thread cursor on reconnect.\n3. Unauthenticated audit log truncation if the append-only flag is left out.\n" + "\n".join(f"{n}. A lower risk, with its test beside it." for n in range(4, 20))
+    t = Thread(folder, "d3456789-relay", "Relay security pass"); t.t = int(time.time()) - 160
+    t.you("Run a relay security pass across box and this machine: threat model first, pass threats into tests, update docs, check the log.")
+    for name, who in (("threat-model", "claude"), ("relay-tests", "codex"), ("relay-docs", "agy"), ("audit-review", "claude")):
+        t.tool("Bash", {"command": f"mallee sub start {who} --name {name} 'its part of the pass'", "description": name}, started(name, who))
+    t.says("I split the pass four ways. I'll write it up once relay-tests is done and relay-docs has your answer.").write()
+    Thread(folder, "f5678901-threats", "Threat model").you("Model the threats").says(threats).write()
+    s = Screen(folder, "claude", "--thread", "d3456789-relay"); s.wait("four ways")
+    host, main = pane_of("d3456789")
+    since = str(t.t)
+    threat = agent(host, main, "threat-model", "claude", "done", since=since, conv="f5678901-threats", session="f5678901-threats", reported=":replied:f5678901-threats@1", branch="relay-threats", worktree=str(HOME / "code/sydney"))
+    tests = agent(host, main, "relay-tests", "codex", "busy", since=since, machine="box", branch="relay-tests", worktree="/w/relay-tests", **{"from": "s0", "from_name": "threat-model"})
+    agent(host, tests, "fuzz-parser", "codex", "busy", since=since, machine="box")
+    agent(host, main, "relay-docs", "agy", "asks", since=since, reported=":asks:Document the audit log as strictly append-only?", shows="Document the audit log as strictly append-only?\n> Yes, strictly append-only\n  Allow signed retention checkpoints\n  ↑/↓ Navigate · enter Confirm\n")
+    # the news of them, under the ids they run by
+    t.you(f"[mallee] what your subs came to, while you were at rest:\n\n[s{threat[1:]}] threat-model claude replied:\n{threats}\n\n[s99] audit-review claude ended: lost connection to mini").says("The threats are in and relay-tests is turning them into tests.").took(41000).write()
+    s.wait("turning them", secs=30); time.sleep(5)
+    if COLS > 100: s.keys("C-s")
+    s.shot("thread-subs")
+    s.keys("PageUp"); s.shot("thread-subs-up"); s.keys("PageDown", "PageDown", "PageDown", "PageDown")
+    # folded to one line, in reading mode
+    s.keys("C-g", "lit:/4 subs", "Enter", "Enter"); s.wait("▸ 4 subs"); s.keys("Escape"); s.shot("thread-subs-folded")
+    return s
+
+@scene
+def thread_compare():
+    folder = HOME / "code/sydney"
+    t = Thread(folder, "e4567890-flaky", "Fix the flaky save test"); t.t = int(time.time()) - 90
+    t.you("Compare claude and codex on fixing the flaky concurrent save test.")
+    t.tool("Bash", {"command": "mallee sub start claude,codex --name save 'Fix the flaky save test'", "description": "Compare two fixes"},
+           "save-claude claude started on its task; mallee sub wait save-claude for its reply\nsave-codex codex started on its task; mallee sub wait save-codex for its reply")
+    t.write()
+    s = Screen(folder, "claude", "--thread", "e4567890-flaky"); s.wait("concurrent save")
+    host, main = pane_of("e4567890")
+    replies = {"claude": "Replaced the sleep with a barrier inside `TestClock`, so writer A pauses after creating the temporary file and before the rename.\n\n- tests/store_atomic.rs\n- src/store.rs\n\nTrade-off: it adds a test-only hook inside `save_note()`.",
+               "codex": "Kept src/store.rs as it was. The test now races readers across 50 parallel atomic writes.\n\n- tests/store_atomic.rs"}
+    news = "[mallee] what your subs came to, while you were at rest:"
+    for who, words in replies.items():
+        name = f"save-{who}"
+        Thread(HOME / "code" / name, f"{name}-thread", name).you("Fix the flaky save test").says(words).write()
+        tags = dict(conv=f"{name}-thread", session=f"{name}-thread", reported=f":replied:{name}-thread@1") if who == "claude" else dict(reported=":replied:")
+        pane = agent(host, main, name, who, "done", since=str(t.t), task="Fix the flaky save test", branch=name, worktree=str(HOME / "code" / name), **tags)
+        news += f"\n\n[s{pane[1:]}] {name} {who} replied:\n{words}"
+    t.you(news).says("Both are in: codex's leaves the code alone.").took(9000).write()
+    s.wait("Both are in", secs=30); time.sleep(5)
+    if COLS > 100: s.keys("C-s")
+    s.shot("thread-compare")
+    return s
+
+@scene
+def thread_stop():
+    k = Screen(HOME / "config/mallee/agent", "claude", "--thread", "k0a1a000-orchestrate"); k.wait("Both are done")
+    Thread(HOME / "code/sydney", "a7890123-save", "Make saving atomic").you("Make saving atomic").says("I'll write to a temporary file and rename it.").write()
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a7890123-save"); s.wait("rename it")
+    (shop, main), (other, koala) = pane_of("a7890123"), pane_of("k0a1a000")
+    mine = agent(shop, main, "review-50", "codex", "busy")
+    deeper = agent(shop, mine, "edge-cases", "agy", "busy")
+    theirs = agent(other, koala, "relay-tests", "codex", "busy")
+    private("set-option", "-p", "-t", main, "@mallee_state", "busy")
+    s.wait("Esc stop"); s.keys("C-x"); s.wait("Stop this turn"); s.shot("thread-stop")
+    # over a tall draft it keeps off the message box, and shows its last line
+    s.keys("lit:n", "lit:First keep the old file", "C-j", "lit:then rename the new one", "C-j", "lit:and sync the folder", "C-j", "lit:before saying it is saved")
+    s.wait("before saying"); s.keys("C-x"); s.wait("End the thread"); s.wait("First keep"); s.shot("thread-stop-draft")
+    s.keys("C-x"); s.wait("claude exited")
+    left = private("list-panes", "-a", "-F", "#{pane_id}").split()
+    assert koala in left and theirs in left and not {main, mine, deeper} & set(left), left
+    s.shot("thread-stopped")
+    k.close()
+    return s
 
 @scene
 def right_sidebar():

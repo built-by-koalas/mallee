@@ -51,6 +51,9 @@ fn nothing_is_sent_to_a_thread_on_a_machine_that_is_offline() { in_a_lab(sends);
 #[test]
 fn the_terminal_app_stays_live_and_keeps_what_it_could_not_send() { in_a_lab(app); }
 
+#[test]
+fn a_turn_is_stopped_only_where_its_machine_is_reached() { in_a_lab(stops); }
+
 /// Run again as a process of its own, in a home, a tmux and a machine made for it.
 fn in_a_lab(run: fn(&Path)) {
     if let Some(dir) = std::env::var_os("MALLEE_TEST_OFFLINE") { return run(Path::new(&dir)); }
@@ -327,6 +330,29 @@ fn sends(dir: &Path) {
     }
     assert_eq!(queue.queue, ["after it"]);
     assert_eq!(heard("lab").matches("queued words\n").count(), 1);
+}
+
+/// Its stop key is ⌃C, which ends the stand-in agent: one still running had no key pressed.
+fn stops(dir: &Path) {
+    let net = |s: &str| std::fs::write(dir.join("net"), s).unwrap();
+    for args in [&["machine", "add", "mini", "fixture"][..], &["sub", "start", "claude", "--name", "typed", "--worktree", "typed", "--on", "mini", "begin"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_mallee")).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+    }
+    let id = mux::all_panes().into_iter().find(|p| p.name == "typed").unwrap().id;
+    mux::tag(&id, "state", "busy");
+    let typed = mux::all_panes().into_iter().find(|p| p.id == id).unwrap();
+    assert_eq!(sub::observe(&typed).0, sub::State::Working);
+
+    net("offline");
+    assert_eq!(sub::stop_turn(&typed).unwrap_err(), "mini is offline. Last seen just now.");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(mux::alive(&id), "a key was pressed");
+
+    // back: the same stop presses it
+    net("up");
+    sub::stop_turn(&typed).unwrap();
+    until("the key", || (!mux::alive(&id)).then_some(()));
 }
 
 /// The real app in a terminal of the test's own tmux.

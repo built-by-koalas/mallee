@@ -520,8 +520,7 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                             K::Char(c @ ('a' | 'p')) => {
                                 let (list, name) = if c == 'a' { (&mut archived, "archived") } else { (&mut pinned, "pinned") };
                                 let was = list.contains(&id);
-                                if was { list.retain(|x| *x != id); } else { list.push(id.clone()); }
-                                note = match mallee::kept::keep_ids(name, list) {
+                                note = match mallee::kept::set(name, &id, !was).map(|kept| *list = kept) {
                                     Ok(()) => match (c, was) { ('a', false) => "Archived · Enter on Archived shows it", ('a', true) => "Back from the archive", (_, false) => "Pinned", _ => "Unpinned" }.into(),
                                     Err(e) => e,
                                 };

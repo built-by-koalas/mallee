@@ -428,7 +428,7 @@ pub fn all_panes() -> Vec<Pane> {
 }
 
 /// A failed listing cannot establish that a name is free.
-pub(crate) fn try_all_panes() -> Result<Vec<Pane>, String> {
+pub fn try_all_panes() -> Result<Vec<Pane>, String> {
     listed(None, None)
 }
 
