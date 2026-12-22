@@ -104,7 +104,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **Z** | Zoom a pane |
 | **Q** | Pane numbers |
 | **!** | Move a pane to its own tab |
-| **,** | Rename a shell's tab |
+| **,** | Name the tab; empty gives its own name back |
 | **B** | Show or hide the sidebar |
 | **E** | Focus the sidebar |
 | **F** | Show only this worktree |
