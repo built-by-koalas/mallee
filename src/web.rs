@@ -363,7 +363,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "answered" | "not_started" | "unsupported" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "stream"))
 }
 
 impl Server {

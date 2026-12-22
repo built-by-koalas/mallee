@@ -798,9 +798,10 @@ pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut pub
     let mut pending = HashSet::new();
     let mut latest = BTreeMap::new();
     loop {
+        // (before the sources are read: a look meanwhile begins the next round)
+        let looks = crate::attention::looks();
         let (roots, snapshot) = sources();
         let next = Instant::now() + Duration::from_secs(10);
-        let looks = crate::attention::looks();
         for (i, &agent) in readers::AGENTS.iter().enumerate() {
             if !pending.insert(i) { continue; }
             let (send, roots) = (send.clone(), roots.clone());
