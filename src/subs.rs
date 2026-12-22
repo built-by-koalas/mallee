@@ -524,6 +524,14 @@ mod tests {
             app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
             let (rows, keys) = draw(&app);
             assert!(!rows.contains(CHANGED) && keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")), "{rows} {keys:?}");
+            // over words of your own only what was chosen goes, never the sub's own mark
+            app.input.set("no, keep it");
+            let mark = format!("send|%docs|{}|1", question("its call written").key());
+            app.sub_answer.clear();
+            app.open_row(&mark);
+            assert!(app.sending_choice.is_empty() && app.session.note == crate::CHOOSE_FIRST, "{}", app.session.note);
+            app.input.clear();
+            app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
             // nor does a choice in another sub's card take this one's back
             app.open_row("pick|%tests|5|1");
             let (rows, keys) = draw(&app);

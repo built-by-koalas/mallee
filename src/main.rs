@@ -653,6 +653,8 @@ fn exact_thread_or_the_checkout_in_the_host_session() {
 
 // ---- the app ----
 
+const CHOOSE_FIRST: &str = "Your words are in the message box. To answer, choose first.";
+const ON_ITS_WAY: &str = "The answer before is still on its way.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
 
 /// Question input never borrows the follow-up draft.
@@ -2395,9 +2397,9 @@ impl App {
                 self.question.sending = false;
                 self.question.error = result.as_ref().err().cloned();
             }
-            if let Msg::Answered(e, _, result) = &msg && *e == self.session.target().epoch && std::mem::take(&mut self.question.pending) && result.is_err() {
-                self.question.stale = true;
-                self.question.error = Some(CHOOSE_AGAIN.into());
+            if let Msg::Answered(e, _, result) = &msg && *e == self.session.target().epoch && std::mem::take(&mut self.question.pending) {
+                self.question.stale |= result.is_err();
+                if result.is_err() { self.question.error = Some(CHOOSE_AGAIN.into()); } else { self.question.error.take_if(|e| e == ON_ITS_WAY); }
             }
             let mine = self.session.target().epoch;
             let answered = matches!(&msg, Msg::Answered(e, ..) if *e == mine).then(|| matches!(msg, Msg::Answered(_, _, Err(_))));
@@ -3175,7 +3177,7 @@ impl App {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
-        if (self.question.stale || self.question.pending) && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
+        if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_AGAIN.into());
         }
         if let Some(no) = self.there() {
@@ -3185,12 +3187,19 @@ impl App {
             };
         }
         // words of yours stand under it in the message box: "no, keep it" is no yes to the agent's own mark
-        if self.question.pick.is_none() && self.question.ticks.is_none() && self.question.words.is_none() && !self.input.text.trim().is_empty() {
-            return self.question.error = Some("Your words are in the message box. To answer, choose first.".into());
+        // (several questions in one are no approval: a draft from before doesn't hold up the next of them)
+        if a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && self.question.words.is_none() && !self.input.text.trim().is_empty() {
+            return self.question.error = Some(CHOOSE_FIRST.into());
         }
         // the choice as it was drawn: the agent's own cursor may have moved since
         let drawn = self.question.shown.borrow().as_ref().map(|(_, _, n)| *n);
         let n = self.question.pick.map_or(drawn.unwrap_or(a.selected.max(1)), |i| i as u64 + 1);
+        // refused, the answer before leaves this one to be chosen. (Another tab of the same questions is where you went yourself)
+        if self.question.pending && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none()
+            && (self.question.words.is_none() || asks::takes_note(a)) {
+            if !self.unread(n) { self.question.error = Some(ON_ITS_WAY.into()); }
+            return;
+        }
         if let Some(words) = &self.question.words {
             if words.text.trim().is_empty() { return self.question.error = Some("Type your answer first".into()); }
             // the agent's own approval of its plan, a line of the plan picked: a comment on that line
@@ -4589,7 +4598,13 @@ impl App {
                 self.sub_changed = None;
             },
             Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]
-                && let (Ok(asked), Ok(n)) = (asked.parse(), n.parse()) { self.answer_sub(pane, asked, n) },
+                && let (Ok(asked), Ok(n)) = (asked.parse(), n.parse()) {
+                // nothing chosen, and words under it: as in the thread's own card
+                if !self.input.text.trim().is_empty() && self.sub_answer.get(pane).is_none_or(|(chosen, _)| *chosen != asked) {
+                    return self.session.note = CHOOSE_FIRST.into();
+                }
+                self.answer_sub(pane, asked, n)
+            },
             _ => if !self.opened_folds.remove(key) { self.opened_folds.insert(key.into()); },
         }
     }
