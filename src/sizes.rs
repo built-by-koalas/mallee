@@ -15,7 +15,7 @@ const VIEWS: &[&str] = &["home", "thread", "canvas", "question", "note beside", 
     "inbox", "jobs", "leader", "prefix", "help", "palette", "timeline", "ribbon", "modes", "places", "subs", "memory", "stack", "new worktree", "split"];
 
 /// A thread under way in a checkout with subs three deep, its names wide ones.
-fn app(view: &str) -> App {
+pub(super) fn app(view: &str) -> App {
     let (tx, rx) = mpsc::channel();
     let pane = if view == "home" { "" } else { "%1" };
     let target = Target { pane: pane.into(), agent: "codex".into(), conversation: "c1".into(), ..Default::default() };

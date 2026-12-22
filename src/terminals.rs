@@ -45,11 +45,11 @@ pub struct Screen {
 
 /// The shell that has the keys, while it is on the screen.
 pub struct Typing {
-    session: String,
+    pub(super) session: String,
     /// when a key last went to it: read at once for a while after
-    at: Instant,
+    pub(super) at: Instant,
     /// the room it was last given
-    size: (u16, u16),
+    pub(super) size: (u16, u16),
     /// its cursor, as last drawn; None when it was not
     pub(super) cursor: Option<Position>,
 }

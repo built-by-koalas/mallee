@@ -5163,7 +5163,7 @@ impl App {
         let at = ratatui::layout::Position { x: m.column, y: m.row };
         let target = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(at)).copied();
         let hit = target.map(|(_, h)| h);
-        if matches!(m.kind, MouseEventKind::Down(_)) && hit != Some(Hit::Term(terminals::Act::Attach)) { self.tabs.typing = None; }
+        if matches!(m.kind, MouseEventKind::Down(_)) && !matches!(hit, Some(Hit::Term(terminals::Act::Attach) | Hit::Leader('i'))) { self.tabs.typing = None; }
         // a rule held: what it parts as wide as where it is let go
         if let Some(edge) = self.drag {
             match m.kind {
@@ -5637,6 +5637,8 @@ impl App {
         if self.overlay == Overlay::Palette || self.overlay != Overlay::None && self.review.is_some() && !self.split_review() {
             return self.overlay_key(key);
         }
+        // (over the thread the right sidebar closes for a chord: ⌃K is still not the draft's)
+        let elsewhere = !self.on_agent && (self.right.is_some() || self.review.as_ref().is_some_and(|r| !r.filtering));
         if self.right_key(key) { return; }
         if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
@@ -5692,8 +5694,7 @@ impl App {
             return self.focus_left();
         }
         // ⌃K finds from a file, a diff or the right sidebar too, not only from the thread
-        if key == KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL) && self.overlay == Overlay::None && !self.on_agent
-            && (self.review.is_some() || self.right.is_some()) && !self.dash && !self.writing_review()
+        if key == KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL) && self.overlay == Overlay::None && elsewhere && !self.dash && !self.writing_review()
         {
             return self.open_palette();
         }
