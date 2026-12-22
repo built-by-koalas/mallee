@@ -406,6 +406,17 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Stop"].isHittable)
     }
 
+    func testEarlierMessagesComeAboveWhatWasRead() {
+        launch("lively")
+        button("Build the factory core").tap()
+        let earlier = app.buttons["Show earlier messages"], first = app.descendants(matching: .any)["You: Part 11"].firstMatch
+        for _ in 0..<20 where !(earlier.exists && earlier.isHittable) { app.swipeDown() }
+        XCTAssertTrue(first.isHittable)
+        earlier.tap()
+        XCTAssertTrue(earlier.waitForNonExistence(timeout: 5), "30 in all")
+        XCTAssertTrue(first.isHittable, "what was read stays where it was")
+    }
+
     func testAFilterThatHidesEverythingSaysSo() {
         launch()
         see(app.buttons["2 threads need you"])

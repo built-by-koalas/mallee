@@ -188,15 +188,21 @@ extension Identity {
         #"{"event":"state","agent":"\#(agent)","model":"","effort":"high","pane":"%7","conv":"\#(id)","busy":\#(busy),"stopping":false,"interrupted":false,"starting":false,"sign_in":false,"writing":"","doing":"","pending":null,"unconfirmed":false,"thread":"\#(id)","title":"\#(title)","machine":"\#(machine)","project":"mallee","worktree":"\#(worktree)","target":{"pane":"%7","pid":77,"agent":"\#(agent)","conv":"\#(id)","machine":"\#(machine)"}\#(more)}"#
     }
 
+    private var core: String {
+        state("core", agent: "claude", title: "Build the factory core", machine: "MacBook", worktree: "arusha", busy: true, more: #","since":\#(now - 370),"cwd":"~/src/mallee.arusha","files":[{"path":"src/factory.rs","added":142,"removed":0}],"helpers":[{"thread":"types","parent":"core","machine":"MacBook","agent":"codex","name":"factory-types","state":"working","doing":"Writing the step and gate types"},{"thread":"gate","parent":"core","machine":"MacBook","agent":"agy","name":"factory-review","state":"asks","asks":"Should a failed gate stop the run?"}]"#)
+    }
+
     private func talk(_ id: String) -> Talk? {
         switch id {
+        case "core" where kind == .lively:
+            Talk(turns: (1...30).flatMap { [turn($0 * 2 - 1, "asked", #""Part \#($0)""#), turn($0 * 2, "said", #""Part \#($0) is done. \#(String(repeating: "It took a while. ", count: $0 % 7))""#)] }, state: core)
         case "core":
             Talk(turns: [
                 turn(1, "asked", #""Read the workflow file, check it, and show me every step before anything runs.""#),
                 tool(2, "Read", "Read factory.toml"), tool(3, "Read", "Read workflow.rs"), tool(4, "Read", "Read gate.rs"),
                 tool(5, "Read", "Read lib.rs"), tool(6, "Write", "Wrote factory.rs"),
                 turn(7, "said", #""I’m writing the types first in `factory.rs`, so the phone, the Mac app and the terminal all read the same thing.\n\nA run now stops and asks you if a change touches its own checks.""#)
-            ], state: state(id, agent: "claude", title: "Build the factory core", machine: "MacBook", worktree: "arusha", busy: true, more: #","since":\#(now - 370),"cwd":"~/src/mallee.arusha","files":[{"path":"src/factory.rs","added":142,"removed":0}],"helpers":[{"thread":"types","parent":"core","machine":"MacBook","agent":"codex","name":"factory-types","state":"working","doing":"Writing the step and gate types"},{"thread":"gate","parent":"core","machine":"MacBook","agent":"agy","name":"factory-review","state":"asks","asks":"Should a failed gate stop the run?"}]"#))
+            ], state: core)
         case "gate2" where kind == .growing:
             relay(id, Self.grown.replacing("COMMAND", with: "echo step 1").replacing("WHOLE", with: "false"))
         case "gate", "gate2":

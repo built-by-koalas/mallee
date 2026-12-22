@@ -4,19 +4,33 @@ struct ConversationView: View {
     @Bindable var chat: Chat
     let show: (ThreadPage) -> Void
     @State private var atEnd = true
+    @State private var drawn = 20
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         GeometryReader { area in
             ScrollViewReader { proxy in
                 let exchanges = chat.transcript.exchanges
+                let shown = exchanges.suffix(drawn)
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    // Not lazy: a lazy stack can place its rows forever when one changes while large text is scrolled.
+                    // A thread can be long, so its earlier part is drawn only when asked for.
+                    VStack(alignment: .leading, spacing: 12) {
                         if chat.session?.transcript == false {
                             Label("Open it on \(chat.session?.machine ?? "its machine")", systemImage: "laptopcomputer")
                                 .sized(16).foregroundStyle(Color.second).frame(maxWidth: .infinity).padding(.vertical, 40)
                         }
-                        ForEach(exchanges) { exchange in
+                        if shown.count < exchanges.count, let top = shown.first?.id {
+                            Button("Show earlier messages") {
+                                atEnd = false
+                                drawn += 20
+                                // Once they are laid out: what was read stays where it was.
+                                Task { proxy.scrollTo(top, anchor: .top) }
+                            }
+                            .sized(14).foregroundStyle(Color.second).buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                        }
+                        ForEach(shown) { exchange in
                             let current = exchange.id == exchanges.last?.id && (chat.pending == nil || chat.session?.busy == true)
                             VStack(alignment: .leading, spacing: 12) {
                                 if let prompt = exchange.prompt { bubble(prompt, area.size.width) }
