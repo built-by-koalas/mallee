@@ -463,7 +463,7 @@ impl Settings {
             .child(div().size(px(13.)).rounded_full().bg(if on { t.t1 } else { t.t3 }))
             .on_click(cx.listener(move |s, _, _, cx| s.done(notify::set_on(!on), cx)));
         // macOS takes notifications only from an app in a bundle.
-        let when = if cfg!(target_os = "macos") && cx.app_path().is_err() {
+        let when = if cfg!(target_os = "macos") && !std::env::current_exe().is_ok_and(|p| crate::notify::in_app(&p)) {
             "When an agent asks or finishes; only once mallee is installed as an app"
         } else {
             "When an agent asks or finishes while mallee is behind; muted threads stay quiet"

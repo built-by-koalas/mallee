@@ -6,7 +6,7 @@ use mallee::{
     notify::{self, News},
     sub::State,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
 /// A notification, tagged with its thread's pane, and what a click opens: the list it is in and the thread.
 type Post = (SystemNotification, Option<String>, ThreadKey);
@@ -42,6 +42,14 @@ fn since(was: &HashMap<String, State>, new: &Catalog, marks: &Marks) -> Vec<Post
         }
     }
     posts
+}
+
+/// Whether `program` runs from inside an app (`X.app/Contents/MacOS/`), as macOS wants of one that notifies: gpui
+/// posts nothing from any other.
+pub(crate) fn in_app(program: &Path) -> bool {
+    let mut up = program.ancestors().skip(1);
+    let mut named = |name: &str| up.next().is_some_and(|dir| dir.ends_with(name));
+    named("MacOS") && named("Contents") && up.next().and_then(Path::extension).is_some_and(|e| e == "app")
 }
 
 /// Before any window: who notifies, and a click opening the thread.

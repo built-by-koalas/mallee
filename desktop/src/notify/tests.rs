@@ -93,3 +93,22 @@ fn behind_other_windows_a_question_and_an_end_notify_unless_muted_or_off_and_a_c
     cx.simulate_system_notification_response(SystemNotificationResponse { tag: "%gone".into(), action_id: None });
     shell.read_with(cx, |s, _| assert_eq!(s.selected, Some(key.clone())));
 }
+
+#[test]
+fn only_a_program_inside_an_app_can_notify_on_macos() {
+    let of = |path: &str| in_app(Path::new(path));
+    assert!(of("/Applications/Mallee.app/Contents/MacOS/mallee-desktop"));
+    assert!(of("/Users/me/My Apps/Mallee.app/Contents/MacOS/mallee-desktop"));
+    for path in [
+        "/src/mallee/desktop/target/debug/mallee-desktop",
+        "/opt/homebrew/bin/mallee-desktop",
+        "/Applications/Mallee.app/mallee-desktop",
+        "/Applications/Mallee.app/Contents/Helpers/mallee-desktop",
+        "/src/Contents/MacOS/mallee-desktop",
+        "/Contents/MacOS/mallee-desktop",
+        "mallee-desktop",
+        "",
+    ] {
+        assert!(!of(path), "{path}");
+    }
+}

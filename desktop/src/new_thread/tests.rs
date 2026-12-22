@@ -53,6 +53,8 @@ fn shell<'a>(app: &'a mut TestAppContext, root: &str) -> (Entity<Shell>, &'a mut
         data: Some(catalog),
         selected: Some(ThreadKey::Pane("%1".into())),
         agents: Some(Arc::new(agents)),
+        // Never this machine's own, read in their place.
+        agents_read: Some(gpui::Task::ready(())),
         ..Default::default()
     });
     cx.update(|window, _| window.activate_window());
