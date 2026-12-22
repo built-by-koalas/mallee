@@ -3,6 +3,7 @@ pub(crate) mod attach;
 pub(crate) mod delivery;
 pub(crate) mod input;
 mod quotes;
+pub(crate) mod sight;
 pub(crate) mod stage;
 
 use crate::{Theme, Thread, ThreadView};
@@ -11,6 +12,7 @@ use delivery::{Action, Live, Open};
 use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
 use input::Input;
 use mallee::{drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
+use sight::{Sight, visible};
 use stage::Stage;
 use std::{
     sync::Arc,
@@ -332,13 +334,20 @@ impl Compose {
         }
     }
 
+    /// The question was behind something else: it counts as read once it was on the screen again.
+    pub(crate) fn read_again(&mut self) {
+        self.stage.sight = Sight::default();
+    }
+
     fn reset_stage(&mut self) {
         self.on_plan = false;
+        let sight = std::mem::take(&mut self.stage.sight);
         self.stage = self
             .open
             .as_ref()
             .map(|q| Stage::new(&q.question.asks, &q.pane.agent, q.question.custom))
             .unwrap_or_default();
+        self.stage.sight = sight;
     }
 
     fn input(&self) -> &Input {
@@ -444,6 +453,7 @@ impl ThreadView {
             }
             c.open = live.open;
             c.reset_stage();
+            c.read_again();
             c.awaiting_advance = None;
             if stale {
                 self.notice(
@@ -634,12 +644,24 @@ impl ThreadView {
         if c.replaced || c.sending || c.awaiting_advance.is_some() || !q.question.verified() {
             return;
         }
+        if let Err(why) = c.stage.sight.read(cx) {
+            return self.refuse(why, cx);
+        }
         c.stage.choose(&q.question.asks, n);
         c.on_plan = false;
         c.keyboard_ready = true;
         c.notice = None;
         window.focus(&c.focus, cx);
         self.update_tail(true, cx);
+    }
+
+    /// An answer to a question that was not on the screen, or not long enough, does nothing but say so. One
+    /// taller than the page moves towards its top.
+    fn refuse(&mut self, why: &str, cx: &mut Context<Self>) {
+        if !self.compose.stage.sight.whole() {
+            self.list.scroll_by(-(self.list.viewport_bounds().size.height - px(40.)).max(px(40.)));
+        }
+        self.notice(why.into(), cx);
     }
 
     pub(crate) fn escape(&mut self, cx: &mut Context<Self>) {
@@ -677,6 +699,9 @@ impl ThreadView {
         } else if let Some(q) = &c.open {
             if !q.question.verified() {
                 return self.notice("Cannot verify this question. Answer it in Terminal.".into(), cx);
+            }
+            if let Err(why) = c.stage.sight.read(cx) {
+                return self.refuse(why, cx);
             }
             let Some(reply) = c.stage.reply(&q.question.asks, &c.words.buf.text) else {
                 let reason = if c.stage.writing { "Type an answer first." } else { "Choose an option first." };
@@ -1048,11 +1073,11 @@ impl ThreadView {
             crate::thread::elapsed(self.live_since()).map_or("waiting".into(), |age| format!("waiting {age}"))
         };
         // As it is, not as Markdown, which leaves out backticks and where a link goes: it can be a command to approve.
-        let text = div().debug_selector(|| "asks-text".into()).child(a.text.clone());
+        let text = div().debug_selector(|| "asks-text".into()).child(visible(&a.text));
         let mut body = self.question_heading(text, format!("{name} asks"), "◆", t.wait, &status, t);
         if !q.question.verified() {
             for option in &a.options {
-                body = body.child(div().text_color(t.t2).child(option.clone()));
+                body = body.child(div().text_color(t.t2).child(visible(option)));
             }
             return body.child(div().text_color(t.t3).child("Cannot verify this question. Answer it in Terminal."));
         }
@@ -1060,14 +1085,14 @@ impl ThreadView {
         for n in 1..=rows {
             let own = c.stage.own == Some(n);
             let selected = c.stage.selected(n);
-            let label = if own { "Something else…" } else { &a.options[n - 1] };
+            let label = if own { "Something else…".to_owned() } else { visible(&a.options[n - 1]) };
             let hover = t.hov;
             body = body.child(
                 div()
                     .id(("answer", n))
                     .debug_selector(move || format!("answer-{n}"))
                     .role(Role::Button)
-                    .aria_label(label.to_owned())
+                    .aria_label(label.clone())
                     .aria_selected(selected)
                     .cursor_pointer()
                     .min_h(px(38.))
@@ -1090,7 +1115,7 @@ impl ThreadView {
                             .text_color(if selected { t.tint_t } else { t.t3 })
                             .child(n.to_string()),
                     )
-                    .child(div().flex_1().min_w_0().when(own, |d| d.text_color(t.t3)).child(label.to_owned()))
+                    .child(div().flex_1().min_w_0().when(own, |d| d.text_color(t.t3)).child(label))
                     .when_some(a.notes.get(n - 1).filter(|s| !s.is_empty()), |r, note| {
                         r.child(
                             div()
@@ -1098,7 +1123,7 @@ impl ThreadView {
                                 .text_size(px(12.5))
                                 .line_height(px(17.))
                                 .text_color(t.t3)
-                                .child(note.clone()),
+                                .child(visible(note)),
                         )
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1108,6 +1133,9 @@ impl ThreadView {
                     })),
             );
         }
+        // The question with its choices, apart from what is written and sent under it, which changes size.
+        let asked = body.mt_0().mb_0().pb_0().relative().child(c.stage.sight.mark());
+        let mut body = div().mt(px(6.)).mb(px(16.)).pb(px(4.)).child(asked);
         if c.stage.writing {
             body = body.child(self.person().child(self.editor(name, t, cx)));
         }

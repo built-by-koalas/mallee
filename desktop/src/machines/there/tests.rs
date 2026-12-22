@@ -115,6 +115,9 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     assert!(cx.debug_bounds("inbox-row-0").is_some() && cx.debug_bounds("inbox-unread").is_none());
     for key in ["enter", "2", "enter"] {
         cx.simulate_keystrokes(key);
+        // It counts once its question was there long enough to be read.
+        cx.run_until_parked();
+        cx.executor().advance_clock(crate::compose::sight::READ);
         cx.run_until_parked();
     }
     until(cx, "the answer", || there.join("answered").exists());

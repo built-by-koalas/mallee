@@ -10,6 +10,13 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.run_until_parked();
 }
 
+/// The open question is on the screen, and stays there long enough to be read.
+fn seen(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(crate::compose::sight::READ);
+    cx.run_until_parked();
+}
+
 /// One transcript for every thread of a test: different session ids can share a file.
 fn transcript() -> std::path::PathBuf {
     let file = env::temp_dir().join(format!("mallee-inbox-{}.jsonl", std::process::id()));
@@ -202,8 +209,11 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     cx.simulate_keystrokes("down down 1");
     assert_eq!(open(cx), Some(("%1".into(), None)));
     assert!(view.read_with(cx, |s, _| s.inbox.is_some()));
-    // On a line that can be answered it opens that line and stages the choice there.
+    // On a line that can be answered it opens that line to be read, and then stages the choice there.
     cx.simulate_keystrokes("up 1");
+    assert_eq!(open(cx), Some(("%2".into(), None)));
+    seen(cx);
+    cx.simulate_keystrokes("1");
     assert_eq!(open(cx), Some(("%2".into(), Some(1))));
     assert!(cx.debug_bounds("inbox-answer-3").is_some(), "the write-in after codex's options");
     // The line above leaves, with a choice staged on this one: Enter and a digit are not for the line in its
@@ -231,17 +241,18 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
         i.asked_now(vec![("%2".to_owned(), ask("Delete it all?", true, Some("d")))], cx);
         press(i, &["2", "enter"], window, cx);
         assert_eq!(i.open.as_ref().map(|(id, stage)| (id.as_str(), stage.pick)), Some(("%2", None)));
-        assert!(i.sending.is_none() && i.note.is_none());
-        // chosen in the same breath as it opened, it waits to be seen
+        assert!(i.sending.is_none() && i.note.is_some());
         i.collapse(cx);
     });
-    cx.run_until_parked();
-    inbox.update_in(cx, |i, window, cx| {
-        press(i, &["2", "enter"], window, cx);
-        assert_eq!(i.open.as_ref().map(|(id, stage)| (id.as_str(), stage.pick)), Some(("%2", Some(2))));
-        assert!(i.sending.is_none() && i.note.is_none());
+    // The window draws it before each key, and still nobody has read it.
+    cx.simulate_keystrokes("2 enter 2 enter");
+    assert_eq!(open(cx), Some(("%2".into(), None)));
+    inbox.read_with(cx, |i, _| {
+        assert!(i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("is new")));
     });
-    cx.run_until_parked();
+    seen(cx);
+    cx.simulate_keystrokes("2");
+    assert_eq!(open(cx), Some(("%2".into(), Some(2))));
     inbox.update_in(cx, |i, window, cx| {
         press(i, &["enter"], window, cx);
         assert!(i.sending.is_some(), "seen, it goes");
@@ -344,6 +355,7 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
         let inbox = s.inbox.as_ref().unwrap().read(cx);
         assert_eq!(inbox.open.as_ref().unwrap().0, parent.id);
     });
+    seen(cx);
     click(cx, "inbox-send");
     view.read_with(cx, |s, cx| {
         let inbox = s.inbox.as_ref().unwrap().read(cx);
@@ -356,7 +368,9 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     until(cx, &view, |i| i.sending.is_none() && i.sent.is_some());
     assert!(received("tests").is_empty());
     // The sub's question closes while a choice is staged: nothing is typed into what comes next.
-    cx.simulate_keystrokes("up enter 1");
+    cx.simulate_keystrokes("up enter");
+    seen(cx);
+    cx.simulate_keystrokes("1");
     show(repo, &child, "busy");
     click(cx, "inbox-send");
     until(cx, &view, |i| i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("changed or closed")));
@@ -366,6 +380,7 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     view.update(cx, |s, cx| s.sync_inbox(cx));
     until(cx, &view, |i| matches!(i.asked.get(&child.id), Some(Some(_))));
     click(cx, "inbox-row-0");
+    seen(cx);
     click(cx, "inbox-answer-1");
     click(cx, "inbox-send");
     expect("tests", b"1\r");
@@ -377,7 +392,9 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     show(repo, &parent, "asks");
     view.update(cx, |s, cx| s.sync_inbox(cx));
     until(cx, &view, |i| matches!(i.asked.get(&parent.id), Some(Some(_))));
-    cx.simulate_keystrokes("down 1");
+    cx.simulate_keystrokes("down enter");
+    seen(cx);
+    cx.simulate_keystrokes("1");
     let tmux = |args: &[&str]| {
         let out = Command::new("tmux").arg("-S").arg(env::var_os("MALLEE_MUX_TMUX_SOCKET").unwrap()).args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -492,6 +509,7 @@ fn the_inbox_answers_only_the_command_it_showed() {
     assert!(command.size.height > px(0.) && command.bottom() <= yes.top());
 
     // Another command comes with the first one's choice staged, before the list has read it.
+    seen(cx);
     cx.simulate_keystrokes("1");
     assert_eq!(picked(cx), Some(Some(1)));
     show(repo, &pane, "rm");
@@ -523,6 +541,7 @@ fn the_inbox_answers_only_the_command_it_showed() {
     if picked(cx).is_none() {
         cx.simulate_keystrokes("enter");
     }
+    seen(cx);
     cx.simulate_keystrokes("1");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
@@ -538,9 +557,75 @@ fn the_inbox_answers_only_the_command_it_showed() {
     if picked(cx).is_none() {
         cx.simulate_keystrokes("enter");
     }
+    seen(cx);
     cx.simulate_keystrokes("1");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     told(cx, "The whole command isn't on the screen. Open this conversation in Terminal to answer.");
     assert_eq!(received(), b"1");
+}
+
+/// The last of a full list opens where its command and choices can be read, and one taller than the list is read
+/// to its end before it takes an answer.
+#[test]
+fn an_answer_counts_once_all_of_the_question_was_on_the_screen() {
+    let waits = |id: &str, ago| {
+        let pane = Pane { id: id.into(), agent: "codex".into(), alive: Some(false), ..Default::default() };
+        thread(id, "codex", State::Waiting, ago, Some(pane))
+    };
+    let threads = vec![waits("%1", 10), waits("%2", 20), waits("%3", 30), waits("%4", 40)];
+    let project = Project { root: "/dev/null/mallee".into(), threads };
+    let mut app = TestAppContext::single();
+    let koala = thread("koala", "claude", State::Idle, 0, None);
+    let (view, cx) = shell(Catalog { projects: vec![project], koala, unread: HashMap::new() }, &mut app);
+    cx.simulate_resize(size(px(1440.), px(430.)));
+    click(cx, "sidebar-inbox");
+    until(cx, &view, |i| i.asked.len() == 4);
+    let inbox = view.read_with(cx, |s, _| s.inbox.clone().unwrap());
+    let ask = |cx: &mut VisualTestContext, text: &str| {
+        let read = ["%1", "%2", "%3", "%4"].map(|id| {
+            let options = vec!["Yes".to_owned(), "No".to_owned()];
+            let asks = mallee::types::Asks { text: text.into(), options, prompt: Some(id.into()), ..Default::default() };
+            (id.to_owned(), Some(Question { asks, request: None, custom: false }))
+        });
+        inbox.update(cx, |i, cx| i.asked_now(read.into(), cx));
+        cx.run_until_parked();
+    };
+    let pick = |cx: &mut VisualTestContext| inbox.read_with(cx, |i, _| i.open.as_ref().map(|(id, stage)| (id.clone(), stage.pick)));
+    let inside = |cx: &mut VisualTestContext, id: &'static str| {
+        let (list, part) = (cx.debug_bounds("inbox-rows").unwrap(), cx.debug_bounds(id).unwrap());
+        part.top() >= list.top() - px(1.) && part.bottom() <= list.bottom() + px(1.)
+    };
+
+    ask(cx, "Would you like to run the following command?\n\n$ rm -rf build");
+    assert!(!inside(cx, "inbox-row-3"), "the list is full");
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    assert!(inside(cx, "inbox-question-rest") && inside(cx, "inbox-answer-2") && inside(cx, "inbox-send"));
+    seen(cx);
+    cx.simulate_keystrokes("1");
+    assert_eq!(pick(cx), Some(("%4".into(), Some(1))));
+
+    // Forty lines: a digit moves on through them, and chooses only when the last choice was in view too.
+    let lines = (0..40).map(|n| format!("echo {n}")).collect::<Vec<_>>().join("\n");
+    ask(cx, &format!("Run this?\n{lines}"));
+    assert_eq!(pick(cx), None);
+    cx.simulate_keystrokes("enter");
+    seen(cx);
+    let (list, row) = (cx.debug_bounds("inbox-rows").unwrap(), cx.debug_bounds("inbox-row-3").unwrap());
+    assert!((row.top() - list.top()).abs() <= px(1.), "from its top");
+    cx.simulate_keystrokes("1 enter");
+    assert_eq!(pick(cx), Some(("%4".into(), None)));
+    inbox.read_with(cx, |i, _| {
+        assert!(i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("whole question")));
+    });
+    for _ in 0..20 {
+        seen(cx);
+        cx.simulate_keystrokes("1");
+        if pick(cx) == Some(("%4".into(), Some(1))) {
+            break;
+        }
+    }
+    assert_eq!(pick(cx), Some(("%4".into(), Some(1))));
+    assert!(inside(cx, "inbox-answer-2"));
 }

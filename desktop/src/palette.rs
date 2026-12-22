@@ -766,6 +766,12 @@ impl Shell {
 
     /// Focus as a popover found it; with none, the open thread's composer.
     pub(crate) fn focus_back(&mut self, back: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(doc) = &self.document {
+            doc.update(cx, |v, cx| {
+                v.compose.read_again();
+                cx.notify();
+            });
+        }
         match back {
             Some(back) => window.focus(&back, cx),
             None => self.focus_composer(cx),
