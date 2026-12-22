@@ -115,8 +115,10 @@ impl Opened {
         };
         asks["kind"] = json!(if question { "question" } else { "permission" });
         if question { return; }
-        if let Some(n) = once { asks["once"] = json!(n); }
-        if let Some(n) = deny { asks["deny"] = json!(n); }
+        // `reply` would refuse either, so neither is offered (claude's cut box is told by its transcript)
+        let there = stream.is_none() && s.agent != "claude" && asks::unread(&s.agent, a);
+        if let Some(n) = once.filter(|_| !there) { asks["once"] = json!(n); }
+        if let Some(n) = deny.filter(|_| !there) { asks["deny"] = json!(n); }
         let turns = || s.live.values().map(|t| &**t);
         let given = stream.as_ref().and_then(|p| p.as_ref()).is_some_and(|p| asks::leave::said_whole(&a.text, &p.input));
         let command = match stream {
@@ -126,7 +128,7 @@ impl Opened {
                 .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns())),
         };
         // its call can be written after `request` was looked for: told so once it can be answered as well
-        asks["whole"] = json!(!unread && asks["request"].is_string() && command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        asks["whole"] = json!(!unread && !there && asks["request"].is_string() && command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.whole));
         if let Some(run) = command {
             asks["command"] = json!(run.command);
             if let Some(at) = run.folder { asks["cwd"] = json!(tilde(&Path::new(folder).join(at).to_string_lossy())); }

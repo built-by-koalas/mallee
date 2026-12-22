@@ -342,8 +342,11 @@ sys.stdin.readline()
 
 
 class Phone:
-    def __init__(self, home):
-        self.child = subprocess.Popen([binary, "connect", "--koala", "--sessions"], cwd=home, env=tui_terminal.environment(home),
+    def __init__(self, home, ships=False):
+        env = tui_terminal.environment(home)
+        # what answers codex's approvals is off as mallee ships, and tested all the same
+        if not ships: env = dict(env, MALLEE_TEST_CODEX_APPROVALS="1")
+        self.child = subprocess.Popen([binary, "connect", "--koala", "--sessions"], cwd=home, env=env,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.rows, self.events, self.n = queue.Queue(), [], 10
 
@@ -1014,6 +1017,18 @@ def queued_part(home, repo, phone):
     pane = agent(home, repo, "Clear the build", program="codex")
     keys = home / f"queued-{pane[1:]}.keys"
     thread = f"codex:queued-{pane[1:]}"
+    # as it ships: shown, and answered on its machine, a no too
+    other = Phone(home, ships=True)
+    try:
+        other.home(lambda h: any(t["thread"] == thread and t["live"] for t in h["threads"]))
+        assert other.ask("open", thread=thread).get("result") is True, other.events[-1]
+        shown = other.state(lambda r: r.get("thread") == thread and r["target"] and (r.get("asks") or {}).get("command") == "ls build" and r["asks"]["request"])
+        asks = shown["asks"]
+        assert asks["kind"] == "permission" and asks["whole"] is False and "once" not in asks and "deny" not in asks, asks
+        for n in (1, 2): assert "on its machine" in other.ask("answer", question=asks, n=[n], thread=thread, target=shown["target"]).get("error", ""), other.events[-1]
+        assert not keys.exists() or keys.read_bytes() == b""
+    finally:
+        other.close()
     phone.home(lambda h: any(t["thread"] == thread and t["live"] for t in h["threads"]))
     assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
     asking = lambda command: phone.state(lambda r: r.get("thread") == thread and r["target"] and (r.get("asks") or {}).get("command") == command and r["asks"]["whole"])
