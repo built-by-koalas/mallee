@@ -286,7 +286,8 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         // the keys are the message box's: how it is answered is said here, with hints off as well
         if quick.is_some() && !app.sending_choice.contains(&p.id) {
             let refused = [crate::CLICK_FIRST, crate::CARD_MOVED].into_iter().find(|w| app.session.note == *w);
-            rows.push((view::one_row(vec![Span::styled(refused.unwrap_or("Click a choice, then Send"), if refused.is_some() { Style::new().fg(Color::Yellow) } else { view::grey() })], inner), None));
+            let how = format!("Click a choice, then Send · {}", app.keys.hint("ctrl-l", "to answer with keys"));
+            rows.push((view::one_row(vec![Span::styled(refused.map_or(how, String::from), if refused.is_some() { Style::new().fg(Color::Yellow) } else { view::grey() })], inner), None));
         }
     }
     rows.insert(0, (Line::default(), None));
