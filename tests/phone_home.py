@@ -1030,8 +1030,9 @@ def queued_part(home, repo, phone):
         assert other.ask("open", thread=thread).get("result") is True, other.events[-1]
         shown = other.state(lambda r: r.get("thread") == thread and r["target"] and (r.get("asks") or {}).get("command") == "ls build" and r["asks"]["request"])
         asks = shown["asks"]
-        assert asks["kind"] == "permission" and asks["whole"] is False and "once" not in asks and "deny" not in asks, asks
-        for n in (1, 2): assert "on its machine" in other.ask("answer", question=asks, n=[n], thread=thread, target=shown["target"]).get("error", ""), other.events[-1]
+        assert asks["kind"] == "permission" and asks["whole"] is False and "once" not in asks and asks["deny"] == 2, asks
+        # no yes from here (its no would be taken, and answer it)
+        assert "on its machine" in other.ask("answer", question=asks, n=[1], thread=thread, target=shown["target"]).get("error", ""), other.events[-1]
         assert not keys.exists() or keys.read_bytes() == b""
     finally:
         other.close()
