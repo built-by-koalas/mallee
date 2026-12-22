@@ -115,7 +115,12 @@ pub fn approval(agent: &str, a: &Asks) -> bool { asks_leave(agent, a, &format!("
 fn asks_leave(agent: &str, a: &Asks, said: &str) -> bool {
     let question = a.own == "Tab" || a.options.iter().any(|o| ["Type something", "Chat about this", "Yes, manually approve edits"].iter().any(|w| o.starts_with(w)));
     let claude = agent == "claude" || !known(agent);
-    a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow") || o.starts_with("Allow once"))
+    // codex's leave for a tool, on a question card of its own as well, or with no numbers. By its first choice alone:
+    // in a low window the list on the card scrolls, and the last ones are off it
+    let tool = agent == "codex" && a.options.first().is_some_and(|o| o == "Allow" || o.starts_with("Allow  "));
+    tool || a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow") || o.starts_with("Allow once"))
+        // its approval of a tool ("Allow   Run the tool and continue"): under a title of the tool's own, so `unread`
+        || agent == "codex" && a.options.first().is_some_and(|o| o.starts_with("Allow"))
         || agent != "claude" && (codex_or_agy(&a.options) || HEADINGS.iter().any(|h| a.drawn.starts_with(h)))
         || claude && a.options.first().is_some_and(|o| o.starts_with("Yes"))
             && said.split_whitespace().collect::<String>().contains("Doyouwantto"))
@@ -132,12 +137,13 @@ const HEADINGS: [&str; 3] = ["Would you like to ", "Requesting permission for:",
 // heading scrolled off, a line of the command in the same words is taken for it. Only its transcript could tell.
 pub fn unread(agent: &str, a: &Asks) -> bool {
     if a.drawn.is_empty() && a.text == GROK_UNREAD { return true; }
-    if approval(agent, a) && agent != "claude" && codex_or_agy(&a.options) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
+    if approval(agent, a) && (agent == "codex" || agent != "claude" && codex_or_agy(&a.options)) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
     // claude's: to proceed, to make this edit, to create or overwrite this file
     if a.drawn.is_empty() { return a.across || approval(agent, a); }
     let command = approval(agent, a) || ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
         || a.drawn.contains("△ Permission required");
-    command && a.drawn.contains('…')
+    // agy marks it "⋯ (12 lines hidden)" or "↓ 12 more lines"
+    command && (a.drawn.contains(['…', '⋯']) || a.drawn.lines().any(|l| l.trim_end().ends_with(" more lines")))
 }
 
 /// Whether two looks at a screen found one question.
@@ -154,7 +160,14 @@ fn opencode(screen: &str) -> Option<Asks> {
     let head = lines[top..row].iter().position(|l| l.starts_with("△ Permission required")).map(|i| top + i);
     // its box taller than the screen, by its row of choices: `unread`, and never a list in its command instead
     if head.is_none() && !(raw[row].trim_start().starts_with('┃') && lines[row].starts_with("Allow once  ")) { return None; }
-    let (what, drawn) = (unframed(raw[head.map_or(top, |i| i + 1)..row].iter().copied()), head.map_or_else(String::new, |i| unframed(raw[i..row].iter().copied())));
+    // it draws no more than 15 rows of it, and doesn't say what it left out: a box that high may be cut. In a narrow
+    // window its keys stand under the choices, two rows more; made as high as the window, nobody can tell
+    let keys = lines[row..].iter().take(4).find(|l| l.contains("enter confirm") || l.contains("ctrl+"));
+    let narrow = !lines[row].contains("enter confirm");
+    let cut = head.is_some_and(|i| row - i >= if narrow { 10 } else { 12 }) || keys.is_some_and(|l| l.contains("minimize"));
+    let mut what = unframed(raw[head.map_or(top, |i| i + 1)..row].iter().copied());
+    if cut { what.push_str("\n…"); }
+    let drawn = head.filter(|_| !cut).map_or_else(String::new, |i| unframed(raw[i..row].iter().copied()));
     let options: Vec<String> = lines[row].split("  ").map(str::trim).filter(|o| !o.is_empty()).take_while(|o| !o.contains("ctrl+") && !o.contains('⇆')).map(String::from).collect();
     (options.len() >= 2).then(|| Asks { text: format!("Allow {what}"), drawn, options, selected: 1, numbered: false, notes: Vec::new(), across: true, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() })
 }
@@ -477,7 +490,7 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
         asks.text.clone_from(&asks.drawn);
     }
     // the top of its box is off the screen: its question whole, however it wraps, says at least that it is one
-    if leave && asks.drawn.is_empty() {
+    if leave && asks.drawn.is_empty() && !letters(&asks.text).contains("Doyouwantto") {
         let said = above[asked..].join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some(i) = said.rfind("Do you want to") { asks.text = said[i..].to_string(); }
     }
@@ -832,6 +845,9 @@ mod tests {
         let a = on(perm).unwrap();
         assert!(a.text.contains("rm -rf build") && a.text.ends_with("Do you want to proceed?"));
         assert_eq!((a.options.len(), a.selected, a.numbered), (3, 1, true));
+        // claude draws its edge over the box: with none on the screen its top is off it, and only Terminal answers
+        let whole = by("claude", &format!("{}\n{perm}", "─".repeat(80))).unwrap();
+        assert!(unread("claude", &a) && !unread("claude", &whole) && whole.text.contains("rm -rf build") && whole.text.ends_with("Do you want to proceed?"), "{whole:?}");
         let confirm = "▔▔▔▔▔▔▔▔\n  Switch model?\n  Slower next turn.\n  ❯ 1. Yes, switch\n    2. No\n  Enter to confirm · Esc to cancel\n";
         assert_eq!(on(confirm).unwrap().text, "Switch model?");
         // a numbered list in what it said, its prompt under it, asks nothing
@@ -1005,12 +1021,14 @@ mod tests {
     /// One approval, as each agent draws it for `command`.
     fn approvals(command: &str) -> [String; 5] {
         let rule = "─".repeat(40);
+        // opencode's and grok's bar stands before every line of the box, the command's too
+        let barred = |bar: &str| command.lines().map(|l| if l.trim_start().starts_with('┃') { l.to_string() } else { format!("{bar}{l}") }).collect::<Vec<_>>().join("\n");
         [
             format!("• Ran ls\n\n  Would you like to run the following command?\n\n  Reason: Needs the network\n\n  $ {command}\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for this command in this session (a)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"),
             format!("{rule}\nRequesting permission for:\n{command}\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate · enter Select · esc Skip\n"),
             format!("⏺ I'll look.\n{rule}\n Tool use\n\n   shop - run (MCP)\n   command: \"{command}\"\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"),
-            format!("  ┃  △ Permission required\n  ┃\n  ┃  $ {command}\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n"),
-            format!("  ┃  ›  Tidy up\n  ┃  │ {command}\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n"),
+            format!("  ┃  △ Permission required\n  ┃\n{}\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n", barred("  ┃  ").replacen("  ┃  ", "  ┃  $ ", 1)),
+            format!("  ┃  ›  Tidy up\n{}\n  ┃\n  ┃  2 (●) Yes, proceed\n  ┃  3 (○) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n", barred("  ┃  │ ")),
         ]
     }
 
@@ -1093,6 +1111,19 @@ mod tests {
     }
 
     #[test]
+    fn codexs_leave_for_a_tool_is_unread_whatever_its_title() {
+        // its choices as the installed codex has them; the box itself was not seen. A rule of the conversation is no edge of it
+        for above in ["", "────────────────────────────────\n• I'll look.\n\n"] {
+            let a = by("codex", &format!("{above}  Allow shop to run tool \"refund\"?\n\n› 1. Allow                   Run the tool and continue\n  2. Allow for this session  Run the tool and remember this choice for this session\n  3. Cancel                  Cancel this tool call\n\n  enter to submit | esc to cancel\n")).unwrap();
+            assert!(approval("codex", &a) && unread("codex", &a), "{a:?}");
+        }
+        let bare = Asks { text: "Approve app tool call?".into(), options: ["Allow", "Allow for this session", "Cancel"].map(String::from).into(), ..Default::default() };
+        assert!(unread("codex", &bare) && unread("codex", &Asks { numbered: true, own: "Tab".into(), ..bare.clone() }));
+        let ask = Asks { text: "Which hosts?".into(), options: ["Allow all origins", "Only ours"].map(String::from).into(), numbered: true, own: "Tab".into(), ..Default::default() };
+        assert!(!unread("codex", &ask));
+    }
+
+    #[test]
     fn a_question_in_the_words_of_an_approval_is_none() {
         let codex = Asks { text: "Do you want to keep the old API?".into(), options: vec!["Yes (Recommended)".into(), "No".into()], numbered: true, own: "Tab".into(), ..Default::default() };
         assert!(!approval("codex", &codex) && !unread("codex", &codex));
@@ -1109,6 +1140,7 @@ mod tests {
             assert!(plan.text == "Implement this plan?" && !unread(agent, &plan), "{agent}: {plan:?}");
         }
         assert!(file("/etc/passwd").text.contains("/etc/passwd") && !unread("agy", &file("/etc/passwd")));
+        for left in ["⋯ (12 lines hidden)", "↓ 12 more lines"] { assert!(unread("agy", &file(&format!("/etc/passwd\n{left}"))), "{left}"); }
     }
 
     #[test]
@@ -1119,6 +1151,18 @@ mod tests {
         let pressed = std::cell::RefCell::new(vec![]);
         assert!(answer("opencode", 1, || screen.into(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).is_err());
         assert!(!pressed.borrow().contains(&"Enter".to_string()));
+        // the real one (2.5.1), 100 and 70 columns wide: it shows 8 and 6 lines of a longer command, and no sign of the rest
+        let real = |n: usize, narrow: bool, keys: &str| format!("  ┃\n  ┃  △ Permission required\n  ┃\n{}  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject{}{keys}  ⇆ select  enter confirm\n  ┃\n",
+            (1..=n).map(|i| format!("  ┃  {}rm -rf build/part-{i:02}\n", if i == 1 { "$ " } else { "" })).collect::<String>(), if narrow { "\n  ┃\n  ┃  " } else { "      " });
+        for (n, narrow, keys, cut) in [(2, false, "ctrl+f fullscreen", false), (7, false, "ctrl+f fullscreen", false), (8, false, "ctrl+f fullscreen", true),
+            (5, true, "ctrl+f fullscreen", false), (6, true, "ctrl+f fullscreen", true), (2, false, "ctrl+f minimize", true), (2, true, "ctrl+f minimize", true)] {
+            let a = by("opencode", &real(n, narrow, keys)).unwrap();
+            assert!(unread("opencode", &a) == cut && a.text.ends_with('…') == cut && a.text.contains("rm -rf build/part-02"), "{n} {narrow} {keys}: {a:?}");
+        }
+        // a line without the bar cuts its box: nothing of the command is told, and nothing is answered
+        let broken = screen.replace("  ┃  E\n", "E\n");
+        let a = by("opencode", &format!("  ┃  △ Permission required\n{broken}")).unwrap();
+        assert!(a.drawn.is_empty() && unread("opencode", &a), "{a:?}");
     }
 
     #[test]
