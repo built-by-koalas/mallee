@@ -725,7 +725,9 @@ impl Carrier {
             "done" | "resting" => {
                 let quiet = self.silent.get_or_insert_with(Instant::now).elapsed() > GRACE;
                 let mut report = proof::report(&said);
-                if state == "done" && (report.said.is_some() || quiet) {
+                // one that may not have its task is never sure to be done: the person looks
+                let over = state == "done" || mux::tagged(&p.id, "reported").ends_with(":unsure");
+                if over && (report.said.is_some() || quiet) {
                     (self.watch, self.silent) = (None, None);
                     // What the person approves is its last message, where that holds it: not what it said while working.
                     if let Some(last) = sub::final_words(run.worktree.as_deref().unwrap_or(&run.root), p).map(|l| proof::report(&l)).filter(|l| l.said.is_some() && !l.body.is_empty()) { report.body = last.body; }

@@ -272,12 +272,14 @@ fn sends(dir: &Path) {
     assert_eq!(mux::tagged(&pane("typed").id, "pending"), "");
     assert_eq!(heard("lab").matches("held task\n").count(), 1);
     // a mallee killed as it gave one may have typed it: said so, and not typed again
+    let began = (mallee::session::now() - 60).to_string();
     mux::tag(&pane("typed").id, "pending", "half given");
-    mux::tag(&pane("typed").id, "giving", "1");
+    mux::tag(&pane("typed").id, "giving", &began);
     let said = mallee(&["sub", "wait", "typed", "--timeout", "6"]).unwrap();
     assert!(said.contains("may already be there"), "{said}");
     assert_eq!((mux::tagged(&pane("typed").id, "pending"), mux::tagged(&pane("typed").id, "giving")), (String::new(), String::new()));
     assert!(!heard("lab").contains("half given"));
+    assert_eq!(mux::tagged(&pane("typed").id, "sent"), began, "a reply it gave meanwhile is one to it");
     // nor is it idle, to be given another: whoever waits for all its subs waits for it still
     let said = mallee(&["sub", "wait", "--timeout", "1"]).unwrap();
     assert!(said.contains("typed claude still"), "{said}");

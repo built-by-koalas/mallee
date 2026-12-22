@@ -580,17 +580,19 @@ fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     if tag(&p.id, "pending") != task { return Ok(()); }
     // one still coming up shows no question either: a claude or pi has to show its prompt
     let up = !p.stream.is_empty() || !matches!(p.agent.as_str(), "claude" | "pi") || prompts(&p.agent, &mux::capture(&p.id));
-    let told = if !tag(&p.id, "giving").is_empty() {
+    // when that began: its reply is looked for from there
+    let (left, began) = (tag(&p.id, "giving"), now().to_string());
+    let told = if !left.is_empty() {
         Err(format!("Mallee ended while it gave {} its task. It {} there.", p.name, crate::remote::machine::MAYBE_SENT))
     } else if !up {
         Err(format!("{} isn't at its prompt yet. Nothing was sent.", p.agent))
     } else {
-        mux::tag(&p.id, "giving", "1");
+        mux::tag(&p.id, "giving", &began);
         if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) } else { tell(p, task).and_then(|()| left_its_box(p, task)) }
     };
     let unsure = told.as_ref().is_err_and(|e| maybe_sent(e));
     // followed as one that was told, for it may be at work on it
-    if unsure { mux::tag(&p.id, "sent", &now().to_string()); }
+    if unsure { mux::tag(&p.id, "sent", if left.is_empty() { &began } else { &left }); }
     if unsure || told.is_ok() { mux::untag(&p.id, "pending"); }
     mux::untag(&p.id, "giving");
     told.map_err(|e| if maybe_sent(&e) { e } else { format!("{e} {} is given it once it can be.", p.name) })
