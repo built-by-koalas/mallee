@@ -3250,6 +3250,12 @@ impl App {
         // an agent joined whose conversation is not known yet has not the new thread's words
         if self.session.target().conversation.is_empty() && !self.session.home() { return; }
         let scope = self.draft_path();
+        // typed before the conversation was found: saved as its words now, not at the next letter
+        if self.draft.as_ref().is_some_and(|d| !d.is_of(&scope)) && self.put_back.as_ref() != Some(&self.input.text)
+            && let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input)
+        {
+            self.session.note = format!("Draft not saved: {e}");
+        }
         if self.kept_for.as_ref() == Some(&scope) { return; }
         // what was sent is told by its turn
         if !self.session.home() && self.session.live.is_empty() { return; }

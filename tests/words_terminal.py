@@ -450,6 +450,7 @@ if __name__ == "__main__":
                 for sock, target in ((root / "mux", "run1"), (root / "home/private.sock", "%0")):
                     print(subprocess.run(["tmux", "-S", str(sock), "capture-pane", "-pt", target], capture_output=True, text=True).stdout.rstrip())
                 for f in (root / "home/config/mallee/terminal-drafts").glob("*"): print(f.name, f.read_text())
+                print(subprocess.run(["tmux", "-S", str(root / "home/private.sock"), "list-panes", "-a", "-F", "#{pane_id} #{@mallee_conv}"], capture_output=True, text=True).stdout)
                 raise
             finally:
                 end_servers(root)
