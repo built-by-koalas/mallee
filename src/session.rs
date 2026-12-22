@@ -2815,7 +2815,7 @@ impl Session {
         self.retarget_with(pane, terminal);
     }
 
-    fn retarget_with(&mut self, pane: String, terminal: Option<crate::terminal_link::Shell>) {
+    pub(crate) fn retarget_with(&mut self, pane: String, terminal: Option<crate::terminal_link::Shell>) {
         log(format!("retarget {} -> {pane} ({})", self.pane(), self.agent));
         self.plan_read.take();
         // (a phone is beside who has a thread: it keeps none that it left)
