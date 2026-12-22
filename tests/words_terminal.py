@@ -177,7 +177,7 @@ def until(done, what):
     while time.monotonic() < end:
         if done(): return
         time.sleep(.05)
-    raise AssertionError("never came: " + what)
+    raise AssertionError("never came: " + (what if isinstance(what, str) else what()))
 
 
 def field(screen):
@@ -191,9 +191,17 @@ def steered(root: Path):
     g = Garden(root)
     g.works("work on the beds")
     g.say("work on the fence too")
-    # At once: the stop waits until the message is typed in.
+    # At once: the stop finds it typed in, and claude goes on with it; or still waiting to be, and then it is back in the
+    # field, never both (the lock in Session::call_off). Which of them it is, the machine's load decides.
     g.t.keys("Escape")
-    until(lambda: len(g.told()) == 3, "the next turn")
+    def called_off(): return "Cancelled before sending" in g.t.expect("")
+    until(lambda: len(g.told()) == 3 or called_off(), lambda: f"the next turn, or its words back; told {g.told()}\n{g.t.expect('')}\n{g.agent('capture-pane', '-pt', '%0')}")
+    if len(g.told()) == 2:
+        until(lambda: "work on the fence too" in field(g.t.expect("")), lambda: "its words in the field\n" + g.t.expect(""))
+        until(lambda: "Interrupted" in g.agent("capture-pane", "-pt", "%0"), "the first turn's end")
+        assert len(g.told()) == 2, g.told()
+        g.t.keys("Enter")
+        until(lambda: len(g.told()) == 3, lambda: f"the words sent again; told {g.told()}\n{g.t.expect('')}")
     for _ in range(20):
         screen = g.t.expect("work on the fence too")
         assert "Interrupted" not in screen.splitlines()[-1], screen
