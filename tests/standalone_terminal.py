@@ -509,10 +509,11 @@ def exercise(root):
             time.sleep(0.12)
             assert chooser() and info("#{session_windows}") == "1", surface()
         terminal = next(i for i, line in enumerate(surface().splitlines(), 1) if "Terminal" in line)
-        # (its row changes its ground under the pointer)
-        row = lambda: tmux(outer, "capture-pane", "-pe").splitlines()[terminal - 1]
+        # (a row changes its ground under the pointer; not the first one, picked already: Terminal is, with no agent here)
+        other = next(i for i, line in enumerate(surface().splitlines(), 1) if "Another project" in line)
+        row = lambda: tmux(outer, "capture-pane", "-pe").splitlines()[other - 1]
         plain = row()
-        mouse(98, terminal, "move")
+        mouse(98, other, "move")
         wait_for(lambda: row() != plain, True)
         keys("Escape")
         wait_for(chooser, False)
