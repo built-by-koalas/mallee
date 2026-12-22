@@ -89,9 +89,10 @@ final class Chat {
         let reason: String
     }
     var returned: Returned?
-    // Steps the person refused from here.
-    private(set) var refused = Set<String>()
+    // Steps the person refused or stopped from here.
+    private(set) var ended: [String: Exchange.Phase] = [:]
     private var refusing: String?
+    private var halting: [String] = []
     private var writtenAnswer: WriteIn?
     private var answeredQuestion: Question?
     private var greeted = false
@@ -205,6 +206,7 @@ final class Chat {
         beginnings = [:]
         comments = [:]
         refusing = nil
+        halting = []
         link = nil
         listener?.cancel()
         listener = nil
@@ -454,14 +456,21 @@ final class Chat {
             if let link {
                 request(.ping, [String: String]())
                 heartbeat = Task { [weak self, pingInterval] in
+                    var late = false
                     while !Task.isCancelled {
                         try? await Task.sleep(for: pingInterval)
                         guard !Task.isCancelled, let self, self.link === link else { return }
                         if self.requests.values.contains(.ping) {
+                            // The host answers in turn, and typing to a slow agent takes it up to 20 seconds.
+                            if !late && self.requests.values.contains(where: { $0 != .ping }) {
+                                late = true
+                                continue
+                            }
                             self.suspend()
                             self.notice = ConnectionError.closed.localizedDescription
                             return
                         }
+                        late = false
                         self.request(.ping, [String: String]())
                     }
                 }
@@ -641,7 +650,7 @@ final class Chat {
                 selected = []
                 answeredQuestion = nil
                 transcript = Transcript()
-                refused = []
+                ended = [:]
                 thread = method == .open ? wanted?.thread : nil
                 trail = method == .open ? wanted?.trail ?? [] : []
                 wanted = nil
@@ -661,8 +670,12 @@ final class Chat {
             }
             if method == .answer {
                 writtenAnswer = nil
-                if error == nil, let step = refusing { refused.insert(step) }
+                if error == nil, let step = refusing { ended[step] = .refused }
                 refusing = nil
+            }
+            if method == .interrupt {
+                if error == nil { for step in halting { ended[step] = .stopped } }
+                halting = []
             }
             if method == .say && stopAfterSend {
                 stopAfterSend = false
@@ -763,6 +776,7 @@ final class Chat {
             stopAfterSend = true
             return
         }
+        halting = (transcript.exchanges.last?.steps ?? []).filter(\.status.isEmpty).map(\.id)
         request(.interrupt, Selection(target: target, thread: thread))
     }
 

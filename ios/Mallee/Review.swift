@@ -16,7 +16,8 @@ struct ThreadReview: Decodable, Equatable {
         let rows: [Row]
         var findings: [Finding]?
 
-        var open: [Finding] { (findings ?? []).filter { $0.state == .open } }
+        // What the agent can be asked to fix.
+        var open: [Finding] { (findings ?? []).filter { $0.state == .open && $0.fixable != false && !file.isEmpty } }
     }
 
     struct Row: Decodable, Equatable {
@@ -48,6 +49,7 @@ struct ThreadReview: Decodable, Equatable {
         let text: String
         var line: Int?
         let state: State
+        var fixable: Bool? // a note or a question is not
     }
 }
 
@@ -66,6 +68,7 @@ struct ReviewView: View {
     @State private var asked = Set<String>()
     @State private var said: String?
     @State private var busy = false
+    @State private var changed = false
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var still
 
@@ -92,7 +95,7 @@ struct ReviewView: View {
                 }
                 .onChange(of: at) { scroll.scrollTo("top", anchor: .top) }
             }
-            if let said { Notice(text: said, action: review == nil ? "Try again" : nil) { Task { await load() } } }
+            if let said { Notice(text: said, action: changed || review == nil ? "Try again" : nil) { Task { await load() } } }
             if let review, stop != nil { foot(review) }
         }
         .foregroundStyle(Color.ink)
@@ -183,7 +186,7 @@ struct ReviewView: View {
         let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
         return layout {
             if !(stop?.open ?? []).isEmpty {
-                WideButton(wanted.isEmpty ? "Sent to \(agent)" : "Ask \(agent) to fix") { fix() }.disabled(wanted.isEmpty || busy || !chat.connected)
+                WideButton(wanted.isEmpty ? "Sent to \(agent)" : "Ask \(agent) to fix") { fix() }.disabled(wanted.isEmpty || busy || changed || !chat.connected)
             }
             if at + 1 < review.stops.count { WideButton("Next stop", main: true) { move(1) } } else { WideButton("Done", main: true, action: close) }
         }
@@ -199,8 +202,12 @@ struct ReviewView: View {
     private func load() async {
         do {
             guard case .review(let found) = try await chat.call(.review, ThreadID(thread: thread)) else { throw ConnectionError.unreadable }
+            // Findings of the stop that was open may be settled by now: the same place, as it is now.
+            let words = !changed ? "" : "The review changed. Nothing was sent. This is the new one."
             review = found
-            said = nil
+            at = min(at, max(found.stops.count - 1, 0))
+            changed = false
+            said = words.isEmpty ? nil : words
         } catch { said = error.localizedDescription }
     }
 
@@ -213,6 +220,9 @@ struct ReviewView: View {
             do {
                 _ = try await chat.call(.fix, Fix(thread: thread, findings: findings))
                 asked.formUnion(findings)
+            } catch let refused as Refused where refused.code == .changed {
+                changed = true
+                await load()
             } catch { said = error.localizedDescription }
         }
     }

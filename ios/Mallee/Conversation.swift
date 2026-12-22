@@ -17,13 +17,14 @@ struct Exchange: Identifiable {
 extension Exchange {
     // What the thread does right now. In one that is past every step has ended.
     enum Moment { case past, working, asking }
-    // claude says the same of a command that was refused and of one stopped halfway.
-    enum Phase: CaseIterable { case done, running, wanted, stopped, refused }
+    // An older claude says the same of a command that was refused and of one stopped halfway: `unsure`.
+    enum Phase: CaseIterable { case done, running, wanted, stopped, unsure, refused }
 
-    func phase(of step: Turn, now: Moment, agent: String, refused: Set<String> = []) -> Phase {
+    func phase(of step: Turn, now: Moment, agent: String, ended: [String: Phase] = [:]) -> Phase {
         switch step.status {
         case "rejected": return .refused
-        case "interrupted", "error": return refused.contains(step.id) ? .refused : step.status == "error" ? .done : .stopped
+        case "interrupted": return ended[step.id] ?? .unsure
+        case "error": return ended[step.id] == .refused ? .refused : .done
         case "ok": return .done
         default:
             // Only claude tells of every step how it ended. Of the others a step that something came after has.
@@ -33,9 +34,9 @@ extension Exchange {
     }
 
     // "Read 4 files, wrote 1, ran 2 commands, wants to run 1 command". Only what ran is said to have run.
-    func summary(now: Moment = .past, agent: String = "", refused: Set<String> = []) -> String {
+    func summary(now: Moment = .past, agent: String = "", ended: [String: Phase] = [:]) -> String {
         func count(_ n: Int, _ noun: String) -> String { n == 1 ? "1 \(noun)" : "\(n) \(noun)s" }
-        let phases = Dictionary(grouping: steps) { phase(of: $0, now: now, agent: agent, refused: refused) }
+        let phases = Dictionary(grouping: steps) { phase(of: $0, now: now, agent: agent, ended: ended) }
         var parts: [String] = []
         for phase in Phase.allCases {
             let steps = phases[phase] ?? []
@@ -46,7 +47,7 @@ extension Exchange {
                 let n = files ? Set(same.map { $0.note.isEmpty ? $0.text : $0.note }).count : same.count
                 let read = phase == .done && act == .write && steps.contains { $0.act == .read }
                 let what = read ? String(n) : count(n, files ? "file" : act == .run ? "command" : parts.isEmpty ? "step" : "other step")
-                parts.append(phase == .stopped ? what + " refused or stopped" : [act.words(phase), what].filter { !$0.isEmpty }.joined(separator: " "))
+                parts.append(phase == .unsure ? what + " refused or stopped" : [act.words(phase), what].filter { !$0.isEmpty }.joined(separator: " "))
             }
         }
         let text = parts.joined(separator: ", ")
@@ -67,8 +68,9 @@ extension Turn {
             case .other: ("", "", "take")
             }
             return switch phase {
-            case .done, .stopped: past
+            case .done, .unsure: past
             case .running: now
+            case .stopped: now.isEmpty || self == .run ? "stopped" : "stopped " + now
             case .wanted: "wants to " + plain
             case .refused: "did not " + plain
             }
@@ -90,7 +92,7 @@ extension Turn {
         guard phase != .done, let space = told.firstIndex(of: " "),
               ["Ran", "Read", "Edited", "Wrote", "Updated", "Created"].contains(told[..<space]) else { return told }
         let rest = String(told[told.index(after: space)...])
-        guard phase != .stopped, act != .other else { return rest }
+        guard phase != .stopped, phase != .unsure, act != .other else { return rest }
         let words = act.words(phase)
         return words.prefix(1).uppercased() + words.dropFirst() + " " + rest
     }
