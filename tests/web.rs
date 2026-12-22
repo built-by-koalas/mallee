@@ -436,12 +436,12 @@ const BLIND: &str = r#"#!/bin/sh
 case " $* " in
   *" -C "*) exit 1;;
   *" paste-buffer "*) REAL "$@"; r=$?; echo $(($(date +%s) + $(cat "$HOME/blind"))) > "$HOME/until"; exit $r;;
+  *" if-shell "*Enter*) if mv "$HOME/play" "$HOME/played" 2>/dev/null; then . "$HOME/played"; fi;;
   *" list-panes "*|*" show-options "*|*" display "*|*" display-message "*|*" capture-pane "*)
     if [ -e "$HOME/until" ] && [ $(date +%s) -lt $(cat "$HOME/until") ]; then
       if mv "$HOME/play" "$HOME/played" 2>/dev/null; then . "$HOME/played"; fi
       exit 1
     fi;;
-  *" if-shell "*Enter*) if mv "$HOME/play" "$HOME/played" 2>/dev/null; then . "$HOME/played"; fi;;
 esac
 exec REAL "$@"
 "#;
