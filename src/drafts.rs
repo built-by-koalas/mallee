@@ -292,6 +292,9 @@ pub struct Unsent {
     pub quoted: bool,
     /// The words, in the queue and among those sent, that one was left out of.
     pub short: Vec<String>,
+    /// Its agent, on another machine, was ended (`forget`): what it was sent is written here no more.
+    // ponytail: a file of just this mark stays for each; swept with old drafts, should they ever be
+    pub ended: bool,
 }
 
 impl Unsent {
@@ -332,21 +335,22 @@ impl Unsent {
         Ok(dir)
     }
 
-    /// `write`, by the window of a thread on another machine, over what it `was` when this window last wrote it. Where
-    /// `forget` took the words sent since, they are not written back: true.
-    pub fn write_over(&mut self, was: &Self, agent: &str, conversation: &str) -> io::Result<bool> {
+    /// `write`, by the window of a thread on another machine. Where `forget` marked it ended, what it was sent is not
+    /// written back: true. A file that is gone or can't be read says no such thing.
+    pub fn write_over(&mut self, agent: &str, conversation: &str) -> io::Result<bool> {
         let _alone = Self::alone()?;
-        let forgotten = !was.said.is_empty() && Self::read(agent, conversation).said.is_empty();
-        if forgotten { self.said.clear(); }
-        self.write(agent, conversation).map(|()| forgotten)
+        let ended = Self::read(agent, conversation).ended;
+        if ended { self.said.clear(); }
+        Self { ended, ..self.clone() }.write(agent, conversation).map(|()| ended)
     }
 
     /// The words a thread on another machine was sent leave the disk. Those it has not, or may not have, stay.
     pub fn forget(p: &crate::mux::Pane) -> io::Result<()> {
         let _alone = Self::alone()?;
         let mut there = Self::read("", &Self::elsewhere(p));
-        if there.said.is_empty() { return Ok(()); }
+        if there == Self::default() { return Ok(()); }
         there.said.clear();
+        there.ended = true;
         there.write("", &Self::elsewhere(p))
     }
 }

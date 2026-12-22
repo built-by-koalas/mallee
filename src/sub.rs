@@ -536,7 +536,9 @@ pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String>
     if !same_panes(&subs, known) { return Ok(Stopped::Changed(subs.into_iter().cloned().collect())); }
     for s in subs.iter().rev() { mux::close(&s.id); }
     mux::close(&live.id);
-    for p in subs.iter().copied().chain([live]) { forget(p); }
+    // each asks its machine, which can take seconds: not on the caller's time
+    let ended: Vec<_> = subs.iter().copied().chain([live]).cloned().collect();
+    std::thread::spawn(move || ended.iter().for_each(forget));
     Ok(Stopped::All)
 }
 
@@ -587,7 +589,8 @@ fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
 
 /// Whether a codex on another machine is taken up again. Not until that was tried with the real codex: until then it is
 /// refused, and started with nothing of this. What does it stays, and is tested with this set in a debug build.
-/// It comes back asking, with nothing it may write unasked, in whatever mode it was started (`mode_again`).
+/// It comes back asking, with nothing it may write unasked, in whatever mode it was started (`mode_again`): switched
+/// on, that needs a line on the screen.
 const CODEX_AGAIN: bool = false;
 
 fn codex_again() -> bool { CODEX_AGAIN || cfg!(debug_assertions) && std::env::var_os("MALLEE_TEST_CODEX_AGAIN").is_some() }
@@ -672,13 +675,14 @@ fn said_there(p: &mux::Pane, line: &str) -> Option<String> {
 
 /// Takes off this disk what a sub on another machine was sent, once it was ended: its page in the desktop had no other
 /// copy. Only where it is certain that it ended: its terminal is gone here, and its machine says that its process is.
+// (A ps that says nothing of a process that is there says nothing at all.)
 // ponytail: an agent with no process noted there (opencode, agy, grok, headless), and one whose machine is away, leave theirs
 fn forget(p: &mux::Pane) {
-    if p.machine.is_empty() || p.own.is_empty() || crate::drafts::Unsent::read("", &crate::drafts::Unsent::elsewhere(p)).said.is_empty() { return; }
+    if p.machine.is_empty() || p.own.is_empty() || crate::drafts::Unsent::read("", &crate::drafts::Unsent::elsewhere(p)) == Default::default() { return; }
     if !mux::try_all_panes().is_ok_and(|all| all.iter().all(|now| now.id != p.id)) { return; }
     let line = format!(r#"{}
 n=0; while runs && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done
-if runs; then echo "mallee-own running"; else echo "mallee-own ended"; fi"#, process(p));
+if runs || {{ kill -0 "$p" 2>/dev/null && [ -z "$(ps -o stat= -p "$p")" ]; }}; then echo "mallee-own running"; else echo "mallee-own ended"; fi"#, process(p));
     if said_there(p, &line).as_deref() == Some("ended") && let Err(e) = crate::drafts::Unsent::forget(p) {
         crate::session::log(format!("what {} was sent stays on this disk: {e}", p.name));
     }

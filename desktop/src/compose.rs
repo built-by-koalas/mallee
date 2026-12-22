@@ -244,11 +244,11 @@ impl Compose {
             return Ok(());
         }
         let elsewhere = self.elsewhere();
-        let (was, before) = std::mem::replace(&mut self.kept, (key.clone(), now));
-        let written = if elsewhere && was == key {
-            self.kept.1.write_over(&before, agent, &key).map(|forgotten| {
-                // Its agent was ended, and what it was sent is not kept any longer.
-                if forgotten {
+        let was = std::mem::replace(&mut self.kept, (key.clone(), now)).0;
+        let written = if elsewhere {
+            self.kept.1.write_over(agent, &key).map(|ended| {
+                // What it was sent is not kept any longer.
+                if ended {
                     self.said.clear();
                 }
             })

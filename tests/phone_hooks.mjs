@@ -44,8 +44,11 @@ try {
   // opencode 2's window, told by its own shapes: where it is and the sessions it knows
   let at = { type: 'home' };
   const windows = (await import(join(home, 'config/opencode/plugins/mallee-window/tui.js'))).default;
+  process.argv.push('--session', 'first');
   const stop = await windows.setup({ ui: { router: { current: () => at } }, data: { session: { get: id => id === 'unread' ? undefined : { id, parentID: { sub: 'first', deeper: 'sub' }[id] } } } });
   await until(() => display('#{@mallee_session}') === '', 'opencode 2 kept a session at its start page');
+  await delay(600);
+  assert.equal(display('#{@mallee_start}'), '', 'opencode 2 said a start page on its way to a session');
   for (const [id, named] of [['first', 'first'], ['deeper', 'first'], ['unread', ''], ['sub', 'first'], ['', ''], ['fresh', 'fresh']]) {
     at = id ? { type: 'session', sessionID: id } : { type: 'home' };
     if (id === 'deeper') await delay(600);

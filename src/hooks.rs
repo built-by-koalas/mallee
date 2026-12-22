@@ -214,7 +214,8 @@ const OPENCODE_WINDOW: &str = r#"// mallee-state: written by `mallee hooks on`; 
 // Says on this opencode window's tmux pane which session it shows, as @mallee_session, and takes it off on its
 // start page (/new): all mallee knows of the pane's conversation. A subagent's session looked at is its root's
 // still. One this window has not read yet is not known: a wrong one is worse than none. That it is on its start
-// page is said as @mallee_start, this process's id: it shows no session at all.
+// page is said as @mallee_start, this process's id: it shows no session at all. One started with --session stands
+// there for a moment on its way: not said before a session was shown.
 import { execFile } from "node:child_process";
 
 const pane = process.env.TMUX_PANE;
@@ -230,7 +231,7 @@ export default {
   id: "mallee-window",
   setup: async (ctx) => {
     if ((!pane && !hc) || typeof ctx?.ui?.router?.current !== "function") return;
-    let said, saying = false;
+    let said, saying = false, opening = process.argv.some((a) => /^(-s|--session)/.test(a));
     const look = async () => {
       if (saying) return;
       saying = true;
@@ -240,7 +241,9 @@ export default {
         const get = (id) => ctx.data?.session?.get?.(id);
         let shown = at.type === "session" ? get(at.sessionID) : undefined;
         while (shown?.parentID) shown = get(shown.parentID);
-        const id = shown?.id ?? "", start = at.type === "home" ? String(process.pid) : "";
+        const id = shown?.id ?? "";
+        if (id) opening = false;
+        const start = at.type === "home" && !opening ? String(process.pid) : "";
         // said once tmux has it: one that failed is said again at the next look
         if (id + " " + start !== said) { await say(id, start); said = id + " " + start; }
       } catch {} finally { saying = false; }
