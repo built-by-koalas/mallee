@@ -53,6 +53,8 @@ pub(crate) struct Inbox {
     /// show (a sign-in, a question in parts), which its thread or terminal has.
     asked: HashMap<String, Option<Question>>,
     picked: usize,
+    /// The questions as last drawn, by pane, and which was open: a digit and Enter are for what was seen.
+    shown: (HashMap<String, Question>, Option<String>),
     /// The picked line left the list: the one in its place is not one you picked, and takes no digit or
     /// Enter until you pick it.
     lost: bool,
@@ -78,6 +80,7 @@ impl Inbox {
             items: vec![],
             asked: HashMap::new(),
             picked: 0,
+            shown: Default::default(),
             lost: false,
             open: None,
             sending: None,
@@ -143,6 +146,11 @@ impl Inbox {
         cx.notify();
     }
 
+    /// Its question is still the one last drawn.
+    fn seen(&self, id: &str) -> bool {
+        matches!((self.question(id), self.shown.0.get(id)), (Some(q), Some(was)) if was.same(q))
+    }
+
     fn question(&self, id: &str) -> Option<&Question> {
         self.asked.get(id)?.as_ref()
     }
@@ -204,7 +212,7 @@ impl Inbox {
         else {
             return;
         };
-        if self.sending.is_some() || !q.verified() {
+        if self.sending.is_some() || !q.verified() || !self.seen(id) || self.shown.1.as_ref() != Some(id) {
             return;
         }
         let Some(reply) = stage.reply(&q.asks, "") else {
@@ -259,11 +267,15 @@ impl Inbox {
                 Ok(n) if n > 0 => {
                     // Only ever a choice on the picked line, never on another one left open.
                     let id = self.items.get(self.picked).and_then(Item::pane_id);
-                    if id.is_some_and(|id| self.question(id).is_some()) {
+                    if let Some(id) = id.filter(|id| self.question(id).is_some()) {
+                        // One that came since the last frame is opened to be read first.
+                        let seen = self.seen(id);
                         if !self.picked_open() {
                             self.activate(self.picked, cx);
                         }
-                        self.choose(n, cx);
+                        if seen {
+                            self.choose(n, cx);
+                        }
                     }
                 }
                 _ => return,
@@ -501,6 +513,8 @@ fn ago(at: i64) -> String {
 
 impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let asked = self.asked.iter().filter_map(|(id, q)| Some((id.clone(), q.clone()?)));
+        self.shown = (asked.collect(), self.open.as_ref().map(|(id, _)| id.clone()));
         let t = cx.global::<Theme>();
         let mut list = div()
             .id("inbox-rows")

@@ -425,6 +425,62 @@ fn keyboard_to_private_agent() {
 
 // A fresh process, as above. States are set by the tag mallee's hooks set, and by hand where a poll would race.
 #[test]
+fn a_message_to_an_ended_thread_whose_folder_is_gone_stays_in_the_composer() {
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    let file = repo.join("ended.jsonl");
+    fs::write(&file, r#"{"type":"user","message":{"role":"user","content":"Start"}}"#).unwrap();
+    let gone = repo.join("gone").to_string_lossy().into_owned();
+    let conv = Conversation { id: "ended".into(), agent: "claude", file, cwd: gone.clone(), ..Default::default() };
+    let thread = Thread {
+        head: session::head(conv.clone(), &[]),
+        pane: None,
+        state: State::Idle,
+        project: None,
+        remote: None,
+        subs: vec![],
+        day: crate::catalog::Day::Today,
+        started: 0,
+    };
+    let before = mux::all_panes().len();
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| {
+        let mut v = ThreadView::new(conv, cx);
+        v.bind(&thread, cx);
+        v
+    });
+    tick(cx);
+    let sent = doc.update(cx, |v, cx| {
+        v.compose.draft.buf.text = "keep me".into();
+        v.submit(cx);
+        v.compose.sending
+    });
+    assert!(sent);
+    for _ in 0..100 {
+        tick(cx);
+        if doc.read_with(cx, |v, _| !v.compose.sending) {
+            break;
+        }
+    }
+    doc.read_with(cx, |v, _| {
+        assert_eq!(v.compose.draft.buf.text, "keep me");
+        assert!(v.compose.pending.is_empty() && v.compose.pane.is_none());
+        assert!(v.compose.notice.as_ref().is_some_and(|w| w.0.contains(&gone)));
+    });
+    assert_eq!(mux::all_panes().len(), before);
+}
+
+#[test]
 fn the_queue_is_never_lost_sent_twice_or_stalled() {
     let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
         let result = Command::new("python3")
