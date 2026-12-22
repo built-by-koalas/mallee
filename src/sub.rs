@@ -820,6 +820,25 @@ fn start_of(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
         .find(|c| !c.is_empty()).ok_or(format!("no commit to start {branch} from"))
 }
 
+/// A worktree of its own for a thread the phone starts: on `branch`, or one named after its first words.
+pub(crate) fn new_worktree(root: &str, branch: Option<&str>, words: &str) -> Result<String, String> {
+    let repo = mallee_branches::Repo::open(std::path::Path::new(root))?;
+    let known = crate::branch::Names::load(&repo)?;
+    let branch = match branch {
+        Some(branch) => branch.to_owned(),
+        None => {
+            let base = Some(names::slug(words)).filter(|b| !b.is_empty()).unwrap_or_else(|| "thread".into());
+            (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
+                .find(|b| !known.exists(b) && !known.exists(&known.worktree(b))).expect("a free name")
+        }
+    };
+    let full = known.worktree(&branch);
+    if let Some(w) = repo.worktrees()?.into_iter().find(|w| w.branch.as_deref() == Some(&full)) {
+        return Err(format!("{full} is already checked out as {}. Choose that worktree.", w.name));
+    }
+    worktree(&repo, &branch).map_err(|e| e.trim_start_matches("mallee sub start: ").to_owned())
+}
+
 /// A worktree of its own for a sub, on a new branch: made, recorded and readied (its setup run). Its path.
 fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String> {
     let place = crate::branch::next_place(repo)?.unwrap_or_else(|| crate::alone::worktree_name(branch));

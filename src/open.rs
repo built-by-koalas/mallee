@@ -6,6 +6,7 @@ use crate::{
     koala, mux,
     serve::{Refusal, session_request},
     session::Session,
+    start::PLACES,
     sub,
     transcript, types,
 };
@@ -13,7 +14,6 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 pub(crate) struct Opened {
@@ -108,9 +108,16 @@ pub(crate) struct Phone {
     /// threads at rest being taken up, and the words said to them
     resuming: HashMap<String, String>,
     /// lines for the phone, in order
-    out: Vec<Value>,
+    pub out: Vec<Value>,
     /// another thread is open: all of it is told, from a reset
     afresh: bool,
+    /// `places` not answered yet, each until when it waits
+    pub places: Vec<(Value, Instant)>,
+    pub work: crate::start::Work,
+}
+
+impl Phone {
+    pub fn asks(&self, id: &str) -> bool { self.asked.iter().any(|a| a.id == json!(id)) }
 }
 
 struct Waiting { id: Value, thread: String, until: Instant, reads: u64 }
@@ -191,6 +198,8 @@ impl Home {
                 self.phone.waiting = Some(Waiting { id: id.clone(), thread: thread.into(), until: Instant::now() + WAIT, reads: self.reads });
                 return None; // `tick` answers, before anything of the thread
             }
+            "places" => return self.ask_places(id).err().map(Err),
+            "start" => return self.start(s, p, id).err().map(Err),
             "home" | "select" | "new" => {
                 self.drop_opens();
                 self.leave_far(None);
@@ -226,8 +235,7 @@ impl Home {
 
     /// Says something to a thread at rest: its agent is started on that conversation, off this thread.
     fn resume(&mut self, s: &mut Session, p: &Value) -> Result<Value, Refusal> {
-        let words = p["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or("say: no text")?.to_owned();
-        if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err("Remove control characters from the message.".into()); }
+        let words = crate::start::words(p)?;
         let Some(o) = &mut s.opened else { return Err(Refusal::Gone) };
         let head = head(&o.t);
         if head.id.is_empty() || head.conv.file.as_os_str().is_empty() { return Err("There is no conversation to resume.".into()); }
@@ -243,7 +251,7 @@ impl Home {
         self.phone.resuming.insert(key.clone(), words.clone());
         s.dirty = true;
         let (tx, project) = (s.tx.clone(), s.koala_project.clone());
-        thread::spawn(move || {
+        self.phone.work.go(move || {
             let _ = crate::hooks::ensure();
             let mut session = delivery::session(&head, None);
             session.koala_project = project;
@@ -346,6 +354,16 @@ impl Home {
                 }
                 return;
             }
+            News::Began(id, thread, unsaid) => {
+                self.phone.out.push(match thread {
+                    Ok(thread) => json!({"id": id, "result": {"thread": thread}}),
+                    Err(e) => json!({"id": id, "error": e}),
+                });
+                if let (Ok(thread), Some(e)) = (thread, unsaid) {
+                    self.phone.out.push(json!({"event": "send_failed", "thread": thread, "error": e, "disconnected": false}));
+                }
+                return;
+            }
             News::There(name, Word::Up(..)) => link = Some((name.clone(), true)),
             News::There(name, Word::Down(..)) => link = Some((name.clone(), false)),
             _ => {}
@@ -376,6 +394,7 @@ impl Home {
             if !a.dropped { self.phone.out.push(json!({"id": a.id, "error": format!("{} did not answer. Try again.", a.machine)})); }
             self.undo_open(&a.machine);
         }
+        self.places_told(&s.agents);
         (std::mem::take(&mut self.phone.out), std::mem::take(&mut self.phone.afresh))
     }
 
@@ -399,7 +418,9 @@ impl Home {
                 }
             };
         }
-        let Some(t) = self.threads.iter().find(|t| t.row.is(&w.thread)).cloned() else {
+        // one just started may have had its name before the list first held it
+        let named = || self.threads.iter().find(|t| t.pane.as_ref().is_some_and(|p| crate::home::unnamed(p) == w.thread));
+        let Some(t) = self.threads.iter().find(|t| t.row.is(&w.thread)).or_else(named).cloned() else {
             // one just begun may be in the next reading
             return (late || (self.read && self.reads >= w.reads + 2)).then_some(Err(Refusal::Gone));
         };
@@ -461,11 +482,15 @@ impl Home {
 
     /// What another machine said besides its list: an answer to what was passed on, or news of its open thread.
     fn passed(&mut self, s: &mut Session, name: &str, mut line: Value) {
-        let Some(link) = self.links.iter().find(|l| l.name == name) else { return };
+        let Some(link) = self.links.iter_mut().find(|l| l.name == name) else { return };
         if line.get("event").is_none() {
             let Some(i) = self.phone.asked.iter().position(|a| a.machine == name && a.id == line["id"]) else { return };
             let a = self.phone.asked.remove(i);
             let failed = line.get("error").is_some();
+            if a.id == json!(PLACES) {
+                if let Some(m) = line["result"]["machines"].get_mut(0) { link.places = Some(m.take()); }
+                return;
+            }
             if a.id == json!(REOPEN) {
                 if !failed { if let Some(far) = &mut self.phone.far { far.ready = true; } return; }
                 self.phone.out.push(json!({"event": "note", "text": line["error"]}));
@@ -475,6 +500,7 @@ impl Home {
             }
             if a.dropped { return if !failed { self.undo_open(name) }; }
             if line["result"]["event"] == "state" { link.adopt_state(&mut line["result"]); }
+            else if let Some(thread) = line["result"]["thread"].as_str() { line["result"]["thread"] = json!(link.id(thread)); }
             if let Some((thread, _)) = a.open && !failed {
                 self.leave_far(Some(name));
                 s.phone_home();
@@ -503,7 +529,7 @@ impl Home {
         let (gone, kept) = std::mem::take(&mut self.phone.asked).into_iter().partition(|a: &Asked| a.machine == machine);
         self.phone.asked = kept;
         for a in gone {
-            if !a.dropped && a.id != json!(REOPEN) {
+            if !a.dropped && a.id != json!(REOPEN) && a.id != json!(PLACES) {
                 self.phone.out.push(json!({"id": a.id, "error": format!("The connection to {machine} was lost. Check the thread before you send it again.")}));
             }
         }
