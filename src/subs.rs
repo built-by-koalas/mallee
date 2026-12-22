@@ -58,7 +58,7 @@ impl Page<'_> {
     fn blank(&mut self) { self.out.push(Line::default()); }
 
     fn fold(&mut self, mut line: Line<'static>, mark: &'static str, key: String) {
-        line.spans.push(Span::styled(mark, view::dim()));
+        line.spans.extend([Span::styled(mark, view::dim()), Span::styled("", KEYED)]);
         self.out.push(line);
         self.keys.push(key);
     }
@@ -233,9 +233,9 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
                 // no enter's mark: enter is the message box's
                 let whole = format!(" Send to {}{host} ", s.name);
                 // where it goes gives way before whom it goes to
-                (if whole.chars().count() > inner { format!(" Send to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
+                (if Span::raw(&whole).width() > inner { format!(" Send to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
             } else { (format!(" Open {} to answer ", s.name), Some(format!("tab|{}", p.id))) };
-        rows.push((Line::from(Span::styled(label, button)), key));
+        rows.push((Line::from(Span::styled(view::cut(&label, inner), button)), key));
     }
     rows.insert(0, (Line::default(), None));
     rows.push((Line::default(), None));
@@ -454,6 +454,32 @@ mod tests {
             app.open_row(&format!("send|{}|{}|1", pane.id, question("Delete the old log?").key()));
             assert_eq!(app.session.note, CHANGED);
             assert!(app.sending_choice.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_reply_that_ends_in_a_folds_mark_takes_no_ones_key() {
+        crate::plan_comments::alone("subs::tests::a_reply_that_ends_in_a_folds_mark_takes_no_ones_key", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            for (n, text) in [(2, "Press ` ›`\n\nthen ` ⌄`"), (3, "| a | b |\n|---|---|\n| x | ` ›` |")] {
+                app.session.live.insert(n, Box::new(Turn { n, kind: "said".into(), text: text.into(), ..Default::default() }));
+            }
+            let mut ask = |name: &str| {
+                let (mut pane, tab) = running(name, "asks", "");
+                pane.parent = app.session.pane();
+                let question = sub::Question { asks: crate::types::Asks { prompt: Some("seen".into()), text: format!("{name}?"), options: vec![format!("{name} yes"), format!("{name} no")], ..Default::default() }, request: None, custom: false };
+                app.sidebar.panes.push(pane);
+                app.session.tabs.push(sub::Tab { question: Some(question), ..tab.unwrap() });
+            };
+            ask("docs");
+            ask("tests");
+            let (out, folds) = view::lines(&app);
+            assert!(out.iter().filter(|l| text(l).trim_end().ends_with(['›', '⌄'])).count() >= 2);
+            for name in ["docs", "tests"] {
+                let row = |start: String, end: &str| folds.iter().find(|(_, k)| k.starts_with(&start) && k.ends_with(end)).map(|(r, _)| text(&out[*r])).unwrap_or_default();
+                assert!(row(format!("send|%{name}|"), "|1").contains(&format!("Send to {name}")), "{folds:?}");
+                assert!(row(format!("pick|%{name}|"), "|2").contains(&format!("{name} no")), "{folds:?}");
+            }
         });
     }
 }

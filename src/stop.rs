@@ -145,6 +145,7 @@ impl App {
         if !s.queue.is_empty() || !self.queued.is_empty() || s.pending.is_some() || s.first.is_some() || s.starting.is_some() {
             return Err("a message is queued. Take it back or let it go first".into());
         }
+        self.keep_answer()?;
         if self.input.text.trim_start().starts_with('/') { return Err("finish or clear the command first".into()); }
         let scope = self.draft_path();
         crate::drafts::checkpoint(&mut self.draft, &scope, &self.input).map_err(|e| format!("the draft is not saved: {e}"))
@@ -218,5 +219,36 @@ mod tests {
         assert_eq!(m.names().as_deref(), Some("With tests, docs"));
         (m.subs, m.changed) = (vec![], true);
         assert_eq!(m.names().as_deref(), Some("Changed since: no subs now"));
+    }
+
+    #[test]
+    fn an_answer_half_written_is_kept_with_the_thread_that_is_left() {
+        crate::plan_comments::alone("stop::tests::an_answer_half_written_is_kept_with_the_thread_that_is_left", || {
+            let words = |text: &str| { let mut c = crate::compose::Composer::default(); c.set(text); Some(c) };
+            // every draft on disk
+            let kept = |app: &App| std::fs::read_dir(app.draft_path().parent().unwrap()).map(|all| all.flatten().filter_map(|f| std::fs::read_to_string(f.path()).ok()).collect::<String>()).unwrap_or_default();
+            // the thread ended, its answer in hand or put aside
+            for (aside, answer) in [(false, "only on Mondays"), (true, "only on Tuesdays")] {
+                let (mut app, _tx) = crate::plan_comments::app();
+                app.input.set("and a draft");
+                if aside { app.question.paused = words(answer) } else { app.question.words = words(answer) }
+                app.keep_draft().unwrap();
+                assert!(kept(&app).contains(answer) && kept(&app).contains("and a draft"), "{}", kept(&app));
+            }
+            // another agent opened: the draft is on disk, not in the box of the one gone to
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.question.words = words("only on Wednesdays");
+            assert!(app.leave_thread());
+            assert!(app.input.text.is_empty());
+            assert!(kept(&app).contains("only on Wednesdays"));
+            // one on its way is neither lost nor doubled, and one that starts as a command does is not dropped
+            let (mut app, _tx) = crate::plan_comments::app();
+            (app.question.words, app.question.sending) = (words("yes"), true);
+            assert!(!app.leave_thread() && app.keep_draft().is_err() && app.question.words.is_some());
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.question.words = words("/tmp/log is the one");
+            assert!(!app.leave_thread());
+            assert_eq!(app.input.text, "/tmp/log is the one");
+        });
     }
 }

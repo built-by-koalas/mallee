@@ -1150,14 +1150,15 @@ pub(super) fn hang(mark: Span<'static>, body: Vec<Span<'static>>, width: usize, 
     out.push(Line::from(row));
 }
 
-/// Spans cut into rows of at most `width` characters, each span's style kept.
+/// Spans cut into rows of at most `width` columns (a wide character where one has room for no more), each span's style kept.
 pub(super) fn rows_of(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
+    let width = width.max(1);
     let mut rows = vec![Vec::new()];
     let mut used = 0;
     for s in spans {
         let mut rest: &str = &s.content;
         while !rest.is_empty() {
-            if used == width {
+            if used >= width {
                 rows.push(Vec::new());
                 used = 0;
             }
@@ -1167,7 +1168,7 @@ pub(super) fn rows_of(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'
                 continue;
             }
             let take = rest.char_indices().nth(count.max(1)).map_or(rest.len(), |(i, _)| i);
-            used += shown(&rest[..take]);
+            used += Span::raw(&rest[..take]).width();
             rows.last_mut().unwrap().push(Span::styled(rest[..take].to_string(), s.style));
             rest = &rest[take..];
         }
@@ -1679,7 +1680,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         if app.opened_folds.contains(&key) {
             // opened alone: its count over it, ⌄ to close it, each step and thought under it
             let mut head = one_row(counted(folded), width.saturating_sub(2)).spans;
-            head.push(Span::styled(OPENED, dim()));
+            head.extend([Span::styled(OPENED, dim()), Span::styled("", KEYED)]);
             out.push(Line::from(head));
             keys.borrow_mut().push(key);
             for t in folded.iter() {
@@ -1696,7 +1697,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             // one step alone says itself: a count of one says less
             let alone = folded.first().filter(|t| folded.len() == 1 && matches!(t.kind.as_str(), "tool" | "did"));
             let mut spans = one_row(alone.map_or_else(|| counted(folded), |t| flat(step_row(t)).spans), width.saturating_sub(2)).spans;
-            spans.push(Span::styled(FOLD, dim()));
+            spans.extend([Span::styled(FOLD, dim()), Span::styled("", KEYED)]);
             out.push(Line::from(spans));
             keys.borrow_mut().push(key);
         }
@@ -2110,7 +2111,7 @@ pub(super) fn filled(mut line: Line<'static>, width: usize, ground: Color) -> Li
 
 /// The end of a line of steps folded away: a click (or ⌃O) opens them.
 pub(super) const FOLD: &str = " ›";
-/// An empty span ending a line that is taken by a click or enter without a fold's mark.
+/// An empty span ending each line that has a key, a fold or an action: what an agent wrote never ends so.
 pub(super) const KEYED: Style = Style::new().fg(Color::Indexed(17));
 /// Ends a fold opened alone.
 pub(super) const OPENED: &str = " ⌄";
@@ -2302,9 +2303,9 @@ pub fn row_id(key: &str) -> u64 {
     h.finish()
 }
 
-/// A fold's line: thinking and tool calls counted, closed (›) or opened alone (⌄).
+/// A line with a key of its own: told by the span that ends it, as a reply can end in the marks themselves.
 fn is_fold(l: &Line) -> bool {
-    l.spans.last().is_some_and(|s| s.content == FOLD || s.content == OPENED || s.content.is_empty() && s.style == KEYED)
+    l.spans.last().is_some_and(|s| s.content.is_empty() && s.style == KEYED)
 }
 
 /// Text with its spaces as one: for telling whether one is part of another.
@@ -2361,23 +2362,24 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
             let rect = Rect::new(area.x + g, row, w.saturating_sub(g), 1);
             app.rows.borrow_mut().push((rect, row + 1 < y || soft));
         }
+        if y == area.y { break; }
+        // what was done before an answer, folded: a click opens it, and every other one. All its rows take the
+        // click, wrapped or cut off at the top
+        let first = line.spans.get(1);
+        let (top, wide) = (y.saturating_sub(h).max(area.y), line.width().min(w as usize) as u16);
+        // a sub's line, or an action under it, does its own thing: its key says which
+        if let Some(key) = app.fold_at(i).filter(|k| k.starts_with(char::is_alphabetic)) {
+            hit(app, area.x, top, wide, y - top, Hit::Row(row_id(key)));
+        } else if is_fold(&line) && line.spans.iter().rev().nth(1).is_some_and(|s| s.content == FOLD) || first.is_some_and(is_step) {
+            hit(app, area.x, top, wide, y - top, Hit::Fold);
+        }
         if y < area.y + h {
             let shown = y - area.y;
-            if shown > 0 {
-                let p = Paragraph::new(words).wrap(Wrap { trim: false }).scroll((h - shown, 0)).style(lit(i));
-                frame.render_widget(p, Rect { x: area.x + g, y: area.y, width: w.saturating_sub(g), height: shown });
-            }
+            let p = Paragraph::new(words).wrap(Wrap { trim: false }).scroll((h - shown, 0)).style(lit(i));
+            frame.render_widget(p, Rect { x: area.x + g, y: area.y, width: w.saturating_sub(g), height: shown });
             break;
         }
         y -= h;
-        // what was done before an answer, folded: a click opens it, and every other one
-        let first = line.spans.get(1);
-        // a sub's line, or an action under it, does its own thing: its key says which
-        if let Some(key) = app.fold_at(i).filter(|k| k.starts_with(char::is_alphabetic)) {
-            hit(app, area.x, y, line.width().min(w as usize) as u16, 1, Hit::Row(row_id(key)));
-        } else if line.spans.last().is_some_and(|s| s.content == FOLD) || first.is_some_and(is_step) {
-            hit(app, area.x, y, line.width().min(w as usize) as u16, 1, Hit::Fold);
-        }
         frame.render_widget(Paragraph::new(mark).style(lit(i)), Rect { x: area.x, y, width: g.min(w), height: 1 });
         frame.render_widget(Paragraph::new(words).wrap(Wrap { trim: false }).style(lit(i)), Rect { x: area.x + g, y, width: w.saturating_sub(g), height: h });
     }
@@ -6520,6 +6522,39 @@ pub(crate) mod tests {
     fn a_link_is_its_words() {
         let text: String = inline("v[0] see [README.md](file:///x/README.md) and `a[0](b)`", Style::new()).iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "v[0] see README.md and a[0](b)");
+    }
+
+    #[test]
+    fn rows_are_cut_by_columns_at_any_width() {
+        let rows = |text: &str, width| super::rows_of(vec![super::Span::raw(text.to_string())], width).into_iter().map(|r| r.iter().map(|s| s.content.as_ref()).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(rows("abc", 0), ["a", "b", "c"]);
+        assert_eq!(rows("東京a", 1), ["東", "京", "a"]);
+        assert_eq!(rows("a東京", 2), ["a", "東", "京"]);
+        // marks that are drawn count
+        assert_eq!(rows("ab**cd`ef", 4), ["ab**", "cd`e", "f"]);
+    }
+
+    #[test]
+    fn an_action_takes_a_click_on_each_of_its_rows() {
+        crate::plan_comments::alone("view::tests::an_action_takes_a_click_on_each_of_its_rows", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let key = "stage|Continue";
+            let line = super::Line::from(vec![super::Span::raw("  "), super::Span::raw("Continue with a sub of a long name"), super::Span::styled("", super::KEYED)]);
+            app.shown = vec![super::Line::raw("above"), line, super::Line::raw("below")];
+            app.folds = vec![(1, key.into())];
+            // how high it is drawn in `rows` rows, and which take the click
+            let hits = |rows: u16| {
+                app.hits.borrow_mut().clear();
+                app.heights.borrow_mut().1.clear();
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(16, rows)).unwrap();
+                t.draw(|f| super::draw_lines(&app, f, f.area(), &app.shown, 0)).unwrap();
+                app.hits.borrow().iter().filter(|(_, h)| matches!(h, crate::Hit::Row(id) if *id == super::row_id(key))).map(|(r, _)| (r.y, r.height)).collect::<Vec<_>>()
+            };
+            let whole = hits(12);
+            assert!(whole.len() == 1 && whole[0].1 >= 3, "{whole:?}");
+            assert_eq!(hits(3), [(0, 2)], "cut off at the top");
+            assert_eq!(hits(1), []);
+        });
     }
 
     #[test]

@@ -2012,6 +2012,10 @@ impl App {
             self.session.note = "Wait for delivery or clear your queue before switching".into();
             return false;
         }
+        if let Err(e) = self.keep_answer() {
+            self.session.note = format!("Cannot switch · {e}");
+            return false;
+        }
         if self.input.text.trim_start().starts_with('/') {
             self.session.note = "Finish or clear the command before switching".into();
             return false;
@@ -2974,6 +2978,15 @@ impl App {
         let text = if rest.is_empty() { words.to_string() } else { format!("{words}\n{rest}") };
         self.input.set(text);
         self.edited();
+    }
+
+    /// An answer half written goes to the message box, so it is kept as the draft is; one on its way has to land first.
+    pub(crate) fn keep_answer(&mut self) -> Result<(), String> {
+        let q = &mut self.question;
+        if q.sent || q.words.is_none() && q.paused.is_none() { return Ok(()); }
+        if q.sending { return Err("your answer is still on its way".into()); }
+        if let Some(words) = q.words.take().or_else(|| q.paused.take()) { self.keep_words(&words.text); }
+        Ok(())
     }
 
     /// The line of the plan picked to comment on, while that version of it is shown.
