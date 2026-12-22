@@ -298,6 +298,8 @@ export interface Sent {
   through?: number;
   /** surely not sent, and why. The same key tries it again */
   failed?: string;
+  /** a "Go on", with the `goes_on` it was sent with: nobody wrote these words. Missing too on one that mallee kept before it noted this */
+  from?: string;
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */

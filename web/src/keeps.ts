@@ -116,10 +116,10 @@ export class Keeps {
   }
 
   /** Before anything is typed. */
-  say({ text, draft, over, seen = 0, done = [], n = 0 }: Says, key: string): true | Refused {
+  say({ text, draft, over, seen = 0, done = [], goes_on, n = 0 }: Says, key: string): true | Refused {
     if (this.none.has(key)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(key);
-    this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen }];
+    this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen, ...(goes_on !== undefined && { from: goes_on }) }];
     this.leaves(text, draft ?? (this.draft.trim() === text.trim() ? "" : undefined), n, over);
     return true;
   }

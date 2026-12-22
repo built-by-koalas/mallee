@@ -59,6 +59,9 @@ struct Sent {
     /// why they surely weren't
     #[serde(skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
+    /// "Go on", and the turn it goes on from: nobody wrote these words. Not known of one kept before this was
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
     /// the same words before these may have arrived: so it is never said that they didn't
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     again: bool,
@@ -153,6 +156,7 @@ impl Words {
                         let mut told = json!({"key": s.key, "text": s.text, "seen": s.seen});
                         if let Some(through) = s.through { told["through"] = json!(through); }
                         if let Some(why) = &s.failed { told["failed"] = json!(why); }
+                        if let Some(from) = &s.from { told["from"] = json!(from); }
                         told
                     }).collect();
                     let mut told = json!({"draft": k.draft, "queue": queue, "sent": sent});
@@ -247,7 +251,7 @@ impl Words {
             let done = |s: &Sent| has(&p["done"], &s.key);
             let again = k.sent.iter().any(|s| done(s) && (s.unsure() || s.again));
             k.sent.retain(|s| !done(s));
-            k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), again, ..Default::default() });
+            k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), from: p["goes_on"].as_str().map(Into::into), again, ..Default::default() });
             if !self.older(stream, now, p) {
                 match p["draft"].as_str() {
                     Some(draft) => k.left_with(text, draft, &p["over"]),
@@ -365,6 +369,7 @@ impl Words {
             n.through = n.through.or(o.through);
             if n.through.is_some() || o.failed.is_none() { n.failed = None; }
             n.again |= o.again;
+            n.from = n.from.take().or_else(|| o.from.clone());
         }
         new.sent.splice(0..0, old.sent.into_iter().filter(|o| new.sent.iter().all(|n| n.key != o.key)).collect::<Vec<_>>());
         for key in old.past { remember(&mut new.past, &key); }
@@ -1112,7 +1117,8 @@ mod tests {
         assert_eq!(goes(&page, "b", "go-two", "t1"), went);
         page.heard("go-one", super::super::maybe());
         assert_eq!((goes(&page, "b", "go-two", "t1"), goes(&page, "a", "go-one", "t1")), (went.clone(), Ok(super::super::maybe())));
-        assert_eq!(page.kept("sent").as_array().unwrap().len(), 1);
+        // told as what it is, also where it surely didn't go (below)
+        assert_eq!(page.kept("sent"), json!([{"key": "go-one", "text": "Go on", "seen": 0, "from": "t1"}]));
         // also once the page took it out of its list, and once mallee was started again
         page.ask("a", "draft", "", json!({"text": "", "done": ["go-one"]})).unwrap();
         let page = page.again();
@@ -1121,6 +1127,7 @@ mod tests {
         assert_eq!(goes(&page, "b", "go-two", "t2"), Ok(GO));
         // surely not sent: another may, and then the first one's second try may not
         page.heard("go-two", json!({"error": "It is at work.", "code": "busy"}));
+        assert_eq!((&page.kept("sent")[0]["from"], &page.kept("sent")[0]["failed"]), (&json!("t2"), &json!("It is at work.")));
         assert_eq!(goes(&page, "a", "go-three", "t2"), Ok(GO));
         assert_eq!(goes(&page, "b", "go-two", "t2"), went);
         // a window that is behind asks from an earlier place, and is refused by the child: what is taken stays so
@@ -1133,8 +1140,12 @@ mod tests {
         }
         page.words.moved("pane:7:%2", "claude:c2").unwrap();
         for at in ["u1", "u2"] { assert_eq!(page.words.leaves("claude:c2", &json!({"goes_on": at}), "go-again", "Go on", "", ANY).unwrap_err()["code"], "went_on", "{at}"); }
-        // words of one's own go whenever
-        assert_eq!(page.ask("b", "say", "own-one", json!({"text": "Fix the cart"})), Ok(GO));
+        // words of one's own go whenever, and are one's own also where they are the same
+        assert_eq!(page.ask("b", "say", "own-one", json!({"text": "Go on"})), Ok(GO));
+        assert_eq!(page.kept("sent").as_array().unwrap().last(), Some(&json!({"key": "own-one", "text": "Go on", "seen": 0})));
+        // kept by a mallee that didn't note it yet
+        let old: Sent = serde_json::from_value(json!({"key": "go-old", "text": "Go on", "seen": 3})).unwrap();
+        assert_eq!((old.seen, old.from), (3, None));
     }
 
     #[test]
