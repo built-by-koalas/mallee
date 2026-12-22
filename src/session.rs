@@ -1221,6 +1221,8 @@ pub struct Session {
     pub sent: Option<Instant>,
     /// what waits for the agent's turn to end (alt enter)
     pub queue: Vec<String>,
+    /// a turn ended and none has begun since: what waits may go
+    pub rested: bool,
     /// the repository's conversations, for ↑
     pub heads: Vec<ConversationHead>,
     /// the agent's mode, as its screen last said it (it says none while it asks), and the one in hand on its list
@@ -1517,15 +1519,17 @@ impl Session {
                 None => mux::say(&pane, &agent, &line),
             },
         };
+        crate::drafts::step();
         thread::spawn(move || {
             if let Err(e) = target.check_input().and_then(|_| send()) {
                 let _ = tx.send(Msg::SendFailed(target.epoch, e));
             } else {
                 for (pane, key, _) in reports { mux::tag(&pane, "reported", &key); }
-                if target.recipient.is_some() { let _ = tx.send(Msg::Delivered(target.epoch)); }
+                let _ = tx.send(Msg::Delivered(target.epoch));
             }
         });
         self.record_send(text, answer, owned);
+        crate::drafts::step();
     }
 
     /// A phone prompt may never double as a choice in a newly appeared permission dialog.
@@ -1734,6 +1738,7 @@ impl Session {
             pending: None,
             sent: None,
             queue: Vec::new(),
+            rested: false,
             said_at_end: Vec::new(),
             said_last: String::new(),
             resting_since: None,
@@ -2799,10 +2804,7 @@ impl Session {
                 self.awaiting = false;
                 self.why_no_reply();
             }
-            if !self.phone() && let Some(next) = next_queued(&mut self.queue, self.busy, self.state.asks.is_some()) {
-                let next = self.planned(next);
-                self.send(&next);
-            }
+            self.rested = !self.busy && !self.phone();
         }
     }
 
@@ -2811,7 +2813,7 @@ impl Session {
     pub fn tell_subs(&mut self) {
         // said to the main agent, while it is the one shown
         let on_main = self.tabs.first().is_none_or(|t| t.pane == self.pane());
-        if self.sub_news.is_empty() || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
+        if self.sub_news.is_empty() || (self.rested && !self.queue.is_empty()) || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
             return;
         }
         let parent = self.pane();

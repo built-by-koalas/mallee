@@ -773,9 +773,11 @@ struct App {
     /// the conversation whose kept words were looked for, and those put in the field by themselves
     kept_for: Option<PathBuf>,
     put_back: Option<String>,
-    /// what waits in the queue as it is on disk, and under which conversation
+    /// what waits in the queue as it is on disk, and under which conversation (which pane, before it has an id)
     queue_draft: Option<drafts::Draft>,
-    queue_kept: (PathBuf, Vec<String>),
+    queue_kept: (PathBuf, String, Vec<String>),
+    /// the files its words were taken from
+    queue_took: Vec<String>,
     /// the comment half written in the review shown, as it is on disk
     comment_draft: Option<drafts::Draft>,
     comment_kept: (Option<PathBuf>, Vec<String>),
@@ -968,6 +970,7 @@ impl App {
             put_back: None,
             queue_draft: None,
             queue_kept: Default::default(),
+            queue_took: vec![],
             comment_draft: None,
             comment_kept: Default::default(),
             picker_draft: None,
@@ -2105,10 +2108,11 @@ impl App {
                 match &msg {
                     Msg::Turns(e, turns) if *e == epoch => {
                         let body = input.clone().sent();
-                        // a comment on the plan, or an ask for one, is said with its words first
-                        // (a conversation taken up again is read from its start)
-                        if turns.iter().any(|t| t.kind == "asked" && !self.session.live.contains_key(&t.n) && draft.before(&t.at) != Some(false)
-                            && (t.text.trim() == body.trim() || matches!(mallee::plan::said(&t.text), Some(Said::Comment { words, .. } | Said::Asked(words)) if words.trim() == body.trim()) || t.text.split_once(handoff::SAID).is_some_and(|(_, words)| words.trim() == body.trim())))
+                        // A conversation taken up again is read from its start: a turn with no time is this one only
+                        // where the thread was new, or the turns before it were here when it was sent.
+                        let new = draft.is_of(&self.thread_path("terminal-drafts", ""));
+                        let after = |t: &Turn| draft.before(&t.at).unwrap_or(new || self.session.sent_after > 0 && t.n > self.session.sent_after);
+                        if turns.iter().any(|t| t.kind == "asked" && !self.session.live.contains_key(&t.n) && after(t) && says(&t.text, &body))
                             && let Some((draft, _)) = self.outgoing.take()
                             && let Err(e) = draft.delivered()
                         {
@@ -2117,6 +2121,10 @@ impl App {
                     }
                     Msg::SendFailed(e, _) | Msg::Ended(e, _) if *e == epoch => self.return_draft(),
                     Msg::Started(Err(_)) => self.return_draft(),
+                    // a command has no turn of its own
+                    Msg::Delivered(e) if *e == epoch && input.text.trim_start().starts_with('/') => {
+                        if let Some((draft, _)) = self.outgoing.take() { let _ = draft.delivered(); }
+                    }
                     // the one started as mallee opened, which these words wait for
                     Msg::Warmed(Err(_)) if self.session.warm_awaited() => self.return_draft(),
                     _ => {}
@@ -2329,6 +2337,8 @@ impl App {
                 (d, self.input.clone())
             });
         }
+        // one taken from the queue is off it before it goes
+        self.keep_queue();
         let typed = std::mem::take(&mut self.input).sent();
         let text = typed.trim();
         self.menu_shut = false;
@@ -3236,6 +3246,8 @@ impl App {
     fn return_draft(&mut self) {
         // Never overwrite a follow-up typed while the send was in flight.
         // Dropping the lock leaves that earlier draft available through ⌃Z d.
+        // what waits behind it waits for you too
+        self.session.rested = false;
         if let Some((mut draft, input)) = self.outgoing.take()
             && draft.mark(drafts::Kept::Unsent).is_ok() && self.overlay == Overlay::None && self.input == compose::Composer::default()
         {
@@ -3282,32 +3294,86 @@ impl App {
         }
     }
 
+    /// The agent here while its conversation has no id yet: this program in this pane, not a later one of the same number.
+    fn owner(&self) -> String {
+        let pane = self.session.pane();
+        if pane.is_empty() { pane } else { format!("{pane} {}", mux::pid(&pane).unwrap_or(0)) }
+    }
+
     /// What waited when Mallee ended waits again. It goes by itself once the agent was at work and rests, or by ⏎.
     fn queue_back(&mut self) {
-        let scope = self.thread_path("terminal-queues", &self.session.target().conversation);
-        let mut merged = Vec::new();
-        // each window's own file, held while it is open: no two send the same message
-        for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
-            let Ok((file, words)) = drafts::read(&scope, path) else { continue };
-            self.session.queue.extend(words.images);
+        let id = self.session.target().conversation;
+        let owner = self.owner();
+        // under the conversation, or left from when it had no id yet
+        let mut files = Vec::new();
+        for id in if id.is_empty() { vec![""] } else { vec![id.as_str(), ""] } {
+            let scope = self.thread_path("terminal-queues", id);
+            // each window's own file, held while it is open: no two send the same message
+            for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
+                let Ok((file, words)) = drafts::read(&scope, path) else { continue };
+                files.push((id.to_string(), file, words));
+            }
+        }
+        // a file says whose it was, then the files its words were taken from, should they be here still
+        let taken: Vec<String> = files.iter().flat_map(|(_, _, w)| w.text.lines().skip(1).map(String::from)).collect();
+        let (mut merged, mut nobodys) = (Vec::new(), Vec::new());
+        for (from, file, words) in files {
+            let whose = words.text.lines().next().unwrap_or("");
+            let mine = !from.is_empty() || !owner.is_empty() && whose == owner;
+            if taken.contains(&file.name()) { merged.push(file); continue; }
+            if !mine && (!self.session.home() || !id.is_empty() || whose.split_once(' ').is_some_and(|(pane, pid)| mux::pid(pane).is_some_and(|p| p.to_string() == pid))) { continue; }
+            let mut queue = words.images;
+            self.taken_off(&from, &file, &mut queue);
+            if mine { self.session.queue.extend(queue); } else { nobodys.extend(queue); }
             merged.push(file);
         }
         if merged.is_empty() { return; }
+        // its agent is gone and its conversation never known: yours to send or not (⌃Z D), never by itself to another
+        let page = self.draft_path();
+        for words in nobodys {
+            let mut input = compose::Composer::default();
+            input.set(words);
+            if let Err(e) = drafts::sent(&page, &input) { return self.session.note = format!("Queue not read: {e}"); }
+        }
         self.session.dirty = true;
-        self.keep_queue();
-        if self.queue_kept.1 == self.session.queue {
+        self.queue_took.extend(merged.iter().map(drafts::Draft::name));
+        if self.keep_queue() {
             for file in merged { let _ = file.delivered(); }
         }
     }
 
-    fn keep_queue(&mut self) {
-        let scope = self.thread_path("terminal-queues", &self.session.target().conversation);
-        let queue = &self.session.queue;
-        if self.queue_kept.1 == *queue && (queue.is_empty() || self.queue_kept.0 == scope) { return; }
-        let words = compose::Composer { images: queue.clone(), ..Default::default() };
+    /// Mallee ended between writing a message down as sent and taking it off its queue, or between the queue and the
+    /// field: it is in one of them only. One that may have been sent does not wait to go again.
+    fn taken_off(&self, conversation: &str, file: &drafts::Draft, queue: &mut Vec<String>) {
+        let scope = self.thread_path("terminal-drafts", conversation);
+        for path in drafts::available(&scope).unwrap_or_default() {
+            let Ok((draft, input)) = drafts::read(&scope, &path) else { continue };
+            let body = input.sent();
+            let Some(i) = queue.iter().position(|q| says(q, &body)) else { continue };
+            match drafts::kind(&path) {
+                drafts::Kept::Sent if draft.written().ok() >= file.written().ok() => { queue.remove(i); }
+                drafts::Kept::Unsent => { let _ = draft.delivered(); }
+                _ => {}
+            }
+        }
+    }
+
+    /// The queue written down as it is now; false when it could not be.
+    fn keep_queue(&mut self) -> bool {
+        let id = self.session.target().conversation;
+        let scope = self.thread_path("terminal-queues", &id);
+        let key = (scope.clone(), if id.is_empty() { self.session.pane() } else { String::new() }, self.session.queue.clone());
+        if self.queue_kept.2 == key.2 && (key.2.is_empty() || self.queue_kept == key) { return true; }
+        let mut words = compose::Composer::default();
+        if key.2.is_empty() { self.queue_took.clear(); } else {
+            self.queue_took.extend(self.queue_draft.iter().filter(|d| !d.is_of(&scope)).map(drafts::Draft::name));
+            let owner = if id.is_empty() { self.owner() } else { String::new() };
+            words.set(std::iter::once(&owner).chain(&self.queue_took).cloned().collect::<Vec<_>>().join("\n"));
+            words.images = key.2.clone();
+        }
         match drafts::checkpoint(&mut self.queue_draft, &scope, &words) {
-            Ok(()) => self.queue_kept = (scope, queue.clone()),
-            Err(e) => self.session.note = format!("Queue not saved: {e}"),
+            Ok(()) => { self.queue_kept = key; true }
+            Err(e) => { self.session.note = format!("Queue not saved: {e}"); false }
         }
     }
 
@@ -3346,28 +3412,39 @@ impl App {
             && s.pending.is_none() && s.starting.is_none() && s.first.is_none()
     }
 
-    /// A turn ended and the first that waited went: kept as a sent message is, until its turn is seen.
     fn settle(&mut self) {
-        let first = self.session.queue.first().cloned();
-        let waiting = self.session.queue.len();
         self.session.settle();
-        if self.session.queue.len() < waiting && let Some(words) = first {
-            let mut input = compose::Composer::default();
-            input.set(words);
-            let (scope, mut draft) = (self.draft_path(), None);
-            if drafts::checkpoint(&mut draft, &scope, &input).is_ok() && let Some(mut d) = draft {
-                let _ = d.mark(drafts::Kept::Sent);
-                self.outgoing = Some((d, input));
-            }
+        self.send_queued();
+    }
+
+    /// A turn ended: the first that waits goes, unless one sent before it is still unconfirmed. Written down as sent,
+    /// then off the queue, then sent: after a kill anywhere between it is never sent again by itself.
+    fn send_queued(&mut self) {
+        if self.session.stopped.is_some() { self.session.rested = false; }
+        if !self.session.rested || self.outgoing.is_some() || self.session.state.asks.is_some() { return; }
+        let Some(words) = self.session.queue.first().cloned() else { return };
+        self.session.rested = false;
+        let mut input = compose::Composer::default();
+        input.set(words.clone());
+        match drafts::sent(&self.draft_path(), &input) {
+            Ok(d) => self.outgoing = Some((d, input)),
+            Err(e) => return self.session.note = format!("Queue not sent: {e}"),
         }
-        self.keep_queue();
+        self.session.queue.remove(0);
+        if !self.keep_queue() {
+            self.session.queue.insert(0, words);
+            if let Some((draft, _)) = self.outgoing.take() { let _ = draft.delivered(); }
+            return;
+        }
+        let words = self.session.planned(words);
+        self.session.send(&words);
     }
 
     /// Whether a sent draft has its turn in the conversation: it is let go of then.
     fn arrived(&self, scope: &Path, path: &Path) -> bool {
         let Ok((draft, input)) = drafts::read(scope, path) else { return false };
         let body = input.sent();
-        let there = self.session.live.values().any(|t| t.kind == "asked" && t.text.trim() == body.trim()
+        let there = self.session.live.values().any(|t| t.kind == "asked" && says(&t.text, &body)
             && draft.before(&t.at) == Some(true));
         there && draft.delivered().is_ok()
     }
@@ -5697,6 +5774,8 @@ impl App {
                         let reply = if text.starts_with('/') { None } else { self.plan_commented(&text) };
                         let plan = self.session.plan();
                         self.session.queue.push(reply.zip(plan).map_or(text, |(r, p)| p.words(&r)));
+                        // before the field's own copy goes
+                        self.keep_queue();
                         self.plan_sent = None;
                         self.session.dirty = true;
                     } else {
@@ -7030,6 +7109,13 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
 }
 
 
+/// Whether a message is these words. A comment on the plan, an ask for one and a handoff are said with more around them.
+fn says(message: &str, words: &str) -> bool {
+    let is = |said: &str| said.trim() == words.trim();
+    is(message) || matches!(mallee::plan::said(message), Some(Said::Comment { words, .. } | Said::Asked(words)) if is(words))
+        || message.split_once(handoff::SAID).is_some_and(|(_, words)| is(words))
+}
+
 /// Whether a file in the reviews' folder is a review of `root`'s: a review (a pull request's
 /// description is kept there too), opened in this worktree, as every worktree's reviews share one folder.
 /// One that names no worktree (a pull request's) is anyone's.
@@ -7045,6 +7131,8 @@ fn near(said: &str, word: &str) -> String {
     if from == 0 { said.to_string() } else { format!("…{}", &said[from..]) }
 }
 
+#[cfg(test)]
+mod killed;
 #[cfg(test)]
 mod plan_comments;
 
