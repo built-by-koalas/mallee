@@ -6,6 +6,8 @@ import { Markdown, Words } from "./Markdown.tsx";
 import { inline } from "./markdown.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
+import { QuestionCard } from "./cards/Question.tsx";
+import type { Link } from "./link.ts";
 import type { AgentName, Turn } from "./wire.ts";
 import { blocks, command, fileOf, label, marker, sameBlock, summary, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
@@ -13,7 +15,7 @@ import type { Open } from "./world.ts";
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
 const PAGE = 60;
 
-export function Thread({ open, koala, now }: { open: Open; koala: boolean; now: number }) {
+export function Thread({ open, koala, now, ask, up }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean }) {
   const { entries, state } = open;
   const all = useMemo(() => blocks(entries ?? []), [entries]);
   if (!entries) {
@@ -28,6 +30,7 @@ export function Thread({ open, koala, now }: { open: Open; koala: boolean; now: 
       {all.length === 0 && <Nothing kept={state?.transcript !== false} />}
       {state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {state?.writing && <Markdown text={state.writing} />}
+      {state?.asks && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
       {state && <Now open={open} koala={koala} now={now} />}
     </Log>
   );
@@ -41,9 +44,7 @@ function Now({ open, koala, now }: { open: Open; koala: boolean; now: number }) 
   const s = open.state;
   if (!s) return null;
   if (s.sign_in) return <p class="now wait">◆ {s.agent} asks you to sign in. Do that in its own terminal.</p>;
-  const last = open.entries?.at(-1)?.turn;
-  const shown = last?.kind === "question" && last.text === s.asks?.text;
-  if (s.asks) return <p class="now wait">◆ {s.agent} waits for your answer{shown ? "" : `: ${s.asks.text}`}. <span>Give it in mallee in the terminal.</span></p>;
+  if (s.asks) return null;
   if (!s.busy && !s.starting) return open.note ? <p class="now">{open.note}</p> : null;
   const minutes = s.since ? Math.floor((now / 1000 - s.since) / 60) : 0;
   const parts = [minutes > 0 && `${minutes} min`, s.doing].filter(Boolean);
@@ -87,7 +88,7 @@ function Log({ all, draw, children }: { all: Block[]; draw: (block: Block) => Co
     if (!(e.target instanceof Element) || !e.target.closest("button")) return;
     follows.current = false;
     requestAnimationFrame(() => {
-      follows.current ||= gap() < 1;
+      follows.current ||= gap() <= 1;
       setAway(!follows.current);
     });
   };
@@ -119,7 +120,7 @@ function Log({ all, draw, children }: { all: Block[]; draw: (block: Block) => Co
         onScroll={(e) => {
           const { scrollTop, clientHeight } = e.currentTarget;
           // Up is always somebody's wish, however little; down to near the end is one to follow it again.
-          follows.current = gap() < 1 || (gap() < 40 && scrollTop > was.current);
+          follows.current = gap() <= 1 || (gap() < 40 && scrollTop > was.current);
           was.current = scrollTop;
           setAway(!follows.current);
           if (scrollTop < clientHeight) earlier();

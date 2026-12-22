@@ -12,6 +12,7 @@ pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
 mod ask_card;
+mod browser;
 mod factory_cli;
 mod grid;
 mod hosted;
@@ -234,6 +235,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Show one worktree", ""),
     ("Jobs and servers", "ctrl-z j"),
     ("Popups", "/popup"),
+    ("Open in the browser", "ctrl-z k"),
+    ("Close mallee in the browser", "/web stop"),
     ("Agent commands", "ctrl-z /"),
     ("Reconnect", "ctrl-z r"),
     ("Keyboard shortcuts", "f1"),
@@ -969,6 +972,8 @@ struct App {
     pub(crate) sub_pick: usize,
     /// a slow action waits a frame, so its note is on screen while it runs
     later: Option<Box<dyn FnOnce(&mut App)>>,
+    /// what is asked of `mallee web` now (browser.rs)
+    browsing: Option<std::thread::JoinHandle<()>>,
     input: compose::Composer,
     scroll: usize,
     shown_id: String,
@@ -1167,6 +1172,7 @@ impl App {
             hits: Default::default(),
             host_panes: Default::default(),
             later: None,
+            browsing: None,
             files,
             files_read: std::cell::Cell::new(Instant::now()),
             unfold_tools: false,
@@ -2773,6 +2779,8 @@ impl App {
                     return;
                 }
                 ["links"] => return self.thread_links(),
+                ["web"] => return self.open_in_browser(),
+                ["web", "stop"] => return self.stop_browser(),
                 ["projects" | "open"] => return self.pending_projects = Some(projects::Start::Projects),
                 ["koala"] => return self.koala_agent(),
                 ["worktrees"] => return self.pending_projects = Some(projects::Start::Trees(None)),
@@ -4615,8 +4623,8 @@ impl App {
     fn leader_key(&mut self, c: char) {
         self.leader = false;
         // what is done to the thread is not done behind a page
-        if !matches!(c, 'b' | 'e' | 'f' | 'i' | 'j' | ':' | '?') && !self.leave_page() { return; }
-        if !matches!(c, 'i' | 'v' | 'b' | 'c' | 'y') { self.close_right(); }
+        if !matches!(c, 'b' | 'e' | 'f' | 'i' | 'j' | 'k' | ':' | '?') && !self.leave_page() { return; }
+        if !matches!(c, 'i' | 'k' | 'v' | 'b' | 'c' | 'y') { self.close_right(); }
         match c {
             'r' if self.session.disconnected() && self.session.starting.is_none() => {
                 if let Some(c) = self.session.conv.clone() {
@@ -4634,6 +4642,7 @@ impl App {
             // your own buttons (tui.toml), in their order
             '1'..='9' if !self.session.home() => self.custom(c as usize - '1' as usize),
             'u' => self.popup(""),
+            'k' => self.open_in_browser(),
             'c' => self.toggle_canvas(),
             'x' => if !self.dash { self.toggle_dash(); },
             'g' => self.open_subs(),
@@ -5645,6 +5654,8 @@ impl App {
             Go::Do(name, _) => match name {
                 "Conversations here" => self.open_filter(Overlay::Timeline),
                 "Popups" => self.popup(""),
+                "Open in the browser" => self.open_in_browser(),
+                "Close mallee in the browser" => self.stop_browser(),
                 "Agent commands" => self.leader_key('/'),
                 "Reconnect" => self.leader_key('r'),
                 "koala · runs your agents everywhere" => self.koala_agent(),

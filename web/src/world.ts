@@ -60,7 +60,12 @@ function listed(was: Row[] | undefined, line: Extract<FromServer, { event: "home
 
 function told(open: Open, line: Extract<FromServer, { event: "opened" | "taken" | "reset" | "turn" | "state" | "note" }>): Open {
   // Another one's: this thread was left and come back to, and its own word is still on its way.
-  if (line.event === "opened") return { ...open, asked: line.thread !== open.by };
+  if (line.event === "opened") {
+    if (line.thread !== open.by) return { ...open, asked: true };
+    // (an answer that came too late said it couldn't be opened)
+    const { refused: _, ...rest } = open;
+    return { ...rest, asked: false };
+  }
   if (open.asked) return open;
   switch (line.event) {
     case "taken":
