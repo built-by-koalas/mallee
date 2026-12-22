@@ -158,7 +158,7 @@ impl Tabs {
             }
             self.notes.remove(&tab);
             if tab == Tab::Review {
-                self.review = None;
+                (self.review, self.review_asked) = (None, None);
             }
             if self.split.as_ref().is_some_and(|(with, of)| of == &tab || with.as_ref() == Some(&tab)) {
                 self.split = None;
