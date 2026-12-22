@@ -118,12 +118,20 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
   const gen = useRef(0);
   const upRef = useRef(up);
   const hasChangesRef = useRef(false);
+  const splitRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const anchor = useRef<ScrollAnchor | undefined>(undefined);
   upRef.current = up;
 
+  const activeScroller = (): HTMLDivElement | null => {
+    const inner = scrollRef.current;
+    const outer = splitRef.current;
+    if (inner && getComputedStyle(inner).overflowY !== "visible") return inner;
+    return outer ?? inner;
+  };
+
   const captureAnchor = (): void => {
-    const scroller = scrollRef.current;
+    const scroller = activeScroller();
     if (!scroller) return;
     const top = scroller.getBoundingClientRect().top;
     const cards = scroller.querySelectorAll<HTMLElement>(".ch-card[id]");
@@ -189,7 +197,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
   useLayoutEffect(() => {
     const saved = anchor.current;
     anchor.current = undefined;
-    const scroller = scrollRef.current;
+    const scroller = activeScroller();
     if (!saved || !scroller) return;
     const el = document.getElementById(saved.id);
     if (!el) return;
@@ -266,7 +274,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
   return (
     <>
       {head}
-      <div class="ch-split">
+      <div class="ch-split" ref={splitRef}>
         <nav class="ch-files" aria-label="Changed files">
           <p class="ch-files-head">
             {`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}
