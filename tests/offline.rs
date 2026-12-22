@@ -413,9 +413,15 @@ fn app(dir: &Path) {
     types("/dash");
     enter();
     shows("Which size?", 15);
-    key("g");
-    for _ in 0..4 { if screen().contains("Basic") { break; } key("j"); }
-    shows("Basic", 1);
+    // both read: till then the one not yet read is listed at rest, and G could be on it
+    for question in ["Yes", "Basic"] {
+        let began = Instant::now();
+        while !screen().contains(question) {
+            assert!(began.elapsed() < Duration::from_secs(15), "no {question}\n{}", screen());
+            key("g");
+            for _ in 0..3 { if !screen().contains(question) { key("j"); } }
+        }
+    }
     slow();
     key("1");
     shows("Sending", 2);
