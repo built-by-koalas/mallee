@@ -1,7 +1,7 @@
 //! The relay in the app: who is signed in, and the pages shown in place of a thread. Nobody without a relay sees
 //! more than the account row's way in, and nothing here asks the keychain until this machine has used one.
 mod api;
-mod form;
+pub(crate) mod form;
 mod sign_in;
 
 use crate::{Shell, Theme};

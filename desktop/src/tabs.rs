@@ -283,6 +283,9 @@ impl Shell {
         };
         let tab = index.checked_sub(1).and_then(|i| self.current_tabs()?.other.get(i).cloned());
         let Some(tab) = tab else {
+            if let Some(run) = self.run_view(cx) {
+                return pane.child(run);
+            }
             let empty = self.selected.is_some() && self.document.is_none();
             let pane = pane.children(self.document.clone());
             return if empty { message(pane, "No local transcript yet.", cx) } else { pane };

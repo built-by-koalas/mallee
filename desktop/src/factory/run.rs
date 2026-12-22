@@ -1,0 +1,642 @@
+//! A run's page: its steps with who did them and what they left, the proof of its last checks, the reviewer's
+//! reading path, and what it asks. Looking at it changes nothing; only Send, Carry on and Stop do.
+use super::{attempt_state, title};
+use crate::{
+    Theme,
+    icons::state_glyph,
+    relay::form::{Entered, Line, Look, button, small},
+    tabs::Tab,
+    thread::{code_row, rich},
+};
+use gpui::{
+    AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Role, SharedString,
+    Stateful, Window, div, prelude::*, px,
+};
+use mallee::{
+    factory::{self, AnswerError, Ask, AskKey, Attempt, AttemptState, By, Choose, Evidence, Run, RunState, Sub},
+    transcript::{PatchLine, patch_lines},
+};
+use std::path::{Path, PathBuf};
+
+pub(crate) enum Event {
+    /// The run as something done here left it.
+    Changed(Box<Run>),
+    Tab(Tab),
+    Sub(Sub),
+}
+
+impl EventEmitter<Event> for RunView {}
+
+/// Why the last choice went nowhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Note {
+    Said(String),
+    /// The question changed under the choice: what moved, and the choice as it was worded.
+    Stale(String, String),
+}
+
+pub(crate) struct RunView {
+    pub run: Run,
+    /// The option chosen, and the question it answers.
+    picked: Option<(AskKey, usize)>,
+    reason: Entity<Line>,
+    /// An answer, Carry on or Stop on its way.
+    sending: Option<gpui::Task<()>>,
+    stopping: bool,
+    note: Option<Note>,
+    focus: FocusHandle,
+    pub focus_on_open: bool,
+}
+
+pub(crate) fn short(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
+}
+
+/// `2 min 41 s`
+fn took(s: u64) -> String {
+    if s < 60 { format!("{s} s") } else { format!("{} min {} s", s / 60, s % 60) }
+}
+
+/// What moved between two askings: `Plan v2` to `Plan v3` is `Plan changed to v3`.
+fn moved(was: &Ask, now: Option<&Ask>) -> String {
+    let Some(now) = now else { return "This is no longer asked".into() };
+    let new = now.bound.iter().find(|b| !was.bound.contains(b)).filter(|_| was.key.step == now.key.step);
+    match new.and_then(|b| b.split_once(' ')) {
+        Some((what, to)) if was.bound.iter().any(|b| b.split_once(' ').is_some_and(|(w, _)| w == what)) => {
+            let what: String = what.chars().take(1).flat_map(char::to_uppercase).chain(what.chars().skip(1)).collect();
+            format!("{what} changed to {to}")
+        }
+        _ => "The question changed".into(),
+    }
+}
+
+impl RunView {
+    pub fn new(run: Run, cx: &mut Context<Self>) -> Self {
+        let reason = Line::new("Reason", "", "Say why", cx);
+        cx.subscribe(&reason, |v, _, _: &Entered, cx| v.send(cx)).detach();
+        Self { run, picked: None, reason, sending: None, stopping: false, note: None, focus: cx.focus_handle(), focus_on_open: true }
+    }
+
+    pub fn say(&mut self, words: String, cx: &mut Context<Self>) {
+        self.note = Some(Note::Said(words));
+        cx.notify();
+    }
+
+    /// The run as it is now. A choice made on a question that moved on is let go, and that is said.
+    pub fn set_run(&mut self, run: &Run, cx: &mut Context<Self>) {
+        if self.run == *run {
+            return;
+        }
+        let was = std::mem::replace(&mut self.run, run.clone());
+        let same = was.ask.as_ref().map(|a| &a.key) == run.ask.as_ref().map(|a| &a.key);
+        if !same && self.sending.is_none() {
+            self.note = None;
+            if let (Some((_, n)), Some(ask)) = (self.picked.take(), &was.ask) {
+                self.stale(ask, n, run.ask.as_ref());
+            }
+        }
+        self.stopping &= !run.state.over();
+        cx.notify();
+    }
+
+    fn stale(&mut self, was: &Ask, n: usize, now: Option<&Ask>) {
+        let label = was.options.get(n).map_or_else(String::new, |o| o.label.clone());
+        (self.picked, self.note) = (None, Some(Note::Stale(moved(was, now), label)));
+    }
+
+    fn choice(&self) -> Option<(&Ask, usize, &Choose)> {
+        let ask = self.run.ask.as_ref()?;
+        let (key, n) = self.picked.as_ref()?;
+        (*key == ask.key).then_some(())?;
+        Some((ask, *n, ask.options.get(*n)?))
+    }
+
+    pub fn pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = &self.run.ask else { return };
+        let Some(option) = ask.options.get(n).filter(|_| self.sending.is_none()) else { return };
+        if option.needs_reason {
+            window.focus(&self.reason.read(cx).focus.clone(), cx);
+        }
+        (self.picked, self.note) = (Some((ask.key.clone(), n)), None);
+        cx.notify();
+    }
+
+    pub fn send(&mut self, cx: &mut Context<Self>) {
+        if self.sending.is_some() || self.run.ask.is_none() {
+            return;
+        }
+        let Some((ask, n, option)) = self.choice() else { return self.say("Choose an option first.".into(), cx) };
+        let reason = if option.needs_reason { self.reason.read(cx).text().to_owned() } else { String::new() };
+        if option.needs_reason && reason.is_empty() {
+            return self.say("Say why first: it goes with your answer.".into(), cx);
+        }
+        let (ask, pick, dir) = (ask.clone(), option.pick, PathBuf::from(&self.run.root));
+        let key = ask.key.clone();
+        let task = cx.background_spawn(async move { factory::answer(&dir, &key, pick, &reason) });
+        self.note = None;
+        self.sending = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |v, cx| {
+                v.sending = None;
+                match result {
+                    Ok(run) => {
+                        v.picked = None;
+                        v.reason.update(cx, |r, cx| drop(r.take(cx)));
+                        cx.emit(Event::Changed(Box::new(run)));
+                    }
+                    Err(AnswerError::Stale { now }) => v.stale(&ask, n, now.as_deref()),
+                    // The choice stays, to send again.
+                    Err(why) => v.note = Some(Note::Said(format!("{why}."))),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Carry on, or Stop: a call that gives the run back.
+    fn act(&mut self, call: fn(&Path, &str) -> Result<Run, String>, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
+        let (dir, id) = (PathBuf::from(&self.run.root), self.run.id.clone());
+        let task = cx.background_spawn(async move { call(&dir, &id) });
+        (self.note, self.stopping) = (None, false);
+        self.sending = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |v, cx| {
+                v.sending = None;
+                match result {
+                    Ok(run) => cx.emit(Event::Changed(Box::new(run))),
+                    Err(why) => v.note = Some(Note::Said(why)),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.modified() || self.run.ask.is_none() {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "enter" if !e.is_held && self.picked.is_some() => self.send(cx),
+            key => match key.parse::<usize>() {
+                Ok(n) if n > 0 => self.pick(n - 1, window, cx),
+                _ => return,
+            },
+        }
+        cx.stop_propagation();
+    }
+
+    fn step_title<'a>(&'a self, id: &'a str) -> &'a str {
+        self.run.setup.workflow.steps.iter().find(|s| s.id == id).map_or(id, |s| &s.title)
+    }
+
+    /// `Bug fix · a81c2e4 · this Mac · 19 of 30 min · returns 1 of 2`, and Stop while it runs.
+    fn meta(&self, t: &Theme, cx: &Context<Self>) -> Div {
+        let r = &self.run;
+        let words = [
+            r.setup.workflow.title.clone(),
+            short(&r.setup.base.commit).to_owned(),
+            r.setup.host.label.clone(),
+            format!("{} of {} min", r.active_seconds / 60, r.limit_seconds / 60),
+            format!("returns {} of {}", r.returns_used, r.returns_allowed),
+        ];
+        let live = !r.state.over() && r.state != RunState::Stopping;
+        div()
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .gap(px(10.))
+            .mb(px(7.))
+            .text_size(px(12.5))
+            .text_color(t.t2)
+            .child(div().debug_selector(|| "run-meta".into()).flex_1().min_w_0().truncate().child(words.join(" · ")))
+            .when(live && !self.stopping, |d| {
+                d.child(button("run-stop", "Stop run", Look::Plain, self.sending.is_none(), t).on_click(cx.listener(|v, _, _, cx| {
+                    v.stopping = true;
+                    cx.notify();
+                })))
+            })
+            .when(live && self.stopping, |d| {
+                d.child("Stop it? Its branch and commits stay.")
+                    .child(button("run-stop-now", "Stop", Look::Danger, true, t).on_click(cx.listener(|v, _, _, cx| v.act(factory::stop, cx))))
+                    .child(button("run-keep", "Keep going", Look::Plain, true, t).on_click(cx.listener(|v, _, _, cx| {
+                        v.stopping = false;
+                        cx.notify();
+                    })))
+            })
+    }
+
+    /// What an attempt left, in a word, and where it opens.
+    fn left(&self, step: &str, tries: usize, a: &Attempt) -> (String, Option<Tab>) {
+        let last = a.evidence.last();
+        let tab = last.map(|e| match e {
+            Evidence::Command { log, .. } => Tab::File(log.into()),
+            Evidence::Note { slug, .. } => Tab::Note(slug.clone()),
+            Evidence::Review { .. } => Tab::Review,
+            Evidence::File { path } => Tab::File(path.into()),
+        });
+        let word = match last {
+            _ if a.added + a.removed > 0 => format!("+{} −{}", a.added, a.removed),
+            Some(Evidence::Review { findings: 0, .. }) => "no findings".into(),
+            Some(Evidence::Review { findings: 1, .. }) => "1 finding".into(),
+            Some(Evidence::Review { findings, .. }) => format!("{findings} findings"),
+            Some(Evidence::Note { version, .. }) => {
+                let at = self.run.answered.iter().rev().find(|x| x.key.step == step).map(|x| x.at);
+                let clock = at.and_then(|at| jiff::Timestamp::from_second(at).ok());
+                clock.map_or(format!("v{version}"), |at| at.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string())
+            }
+            Some(Evidence::File { path }) => Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned()),
+            _ if tries > 1 => format!("attempt {}", a.number),
+            Some(Evidence::Command { tests: Some(n), .. }) => format!("{n} tests"),
+            Some(Evidence::Command { .. }) => "output".into(),
+            None => String::new(),
+        };
+        (word, tab)
+    }
+
+    fn attempt_row(&self, id: String, row: Div, sub: Option<&Sub>, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let hover = t.hov;
+        let sub = sub.cloned();
+        let tag = id.clone();
+        let row = row.id(SharedString::from(id)).debug_selector(move || tag).rounded(px(5.));
+        match sub {
+            Some(sub) => row
+                .role(Role::Button)
+                .aria_label(format!("Open {}", sub.name))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(div().flex().flex_none().w(px(12.)).justify_end().child(icon!("chev", t.t3).size(px(11.))))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Sub(sub.clone())))),
+            None => row,
+        }
+    }
+
+    fn steps(&self, t: &Theme, cx: &Context<Self>) -> Div {
+        let r = &self.run;
+        let line = || div().flex().items_center().h(px(26.)).text_size(px(13.5));
+        let glyph = |state, width: f32| div().flex().flex_none().w(px(width)).children(state_glyph(state, t));
+        let mut list = div().flex().flex_col();
+        for (planned, step) in r.setup.steps.iter().zip(&r.steps) {
+            let name = |color| div().flex_none().w(px(84.)).text_color(color).child(planned.step.title.clone());
+            let Some(a) = step.attempts.last() else {
+                let who = match (&step.skipped, &planned.by) {
+                    (Some(why), _) => format!("skipped  — {why}"),
+                    (None, By::Person) => "you".into(),
+                    (None, By::Agent { role, .. }) => role.clone(),
+                };
+                let mark = div().flex_none().w(px(22.)).pl(px(3.)).child(if step.skipped.is_some() { "–" } else { "" });
+                let row = line().debug_selector(|| format!("run-step-{}", step.id)).text_color(t.t3);
+                list = list.child(row.child(mark).child(name(t.t3)).child(div().min_w_0().truncate().child(who)));
+                continue;
+            };
+            // The question under the list is that step's row.
+            if a.sub.is_none() && r.ask.as_ref().is_some_and(|ask| ask.key.step == step.id) {
+                continue;
+            }
+            // Passed on something that has changed since.
+            let again = a.state == AttemptState::Passed && !step.passed;
+            let (word, tab) = self.left(&step.id, step.attempts.len(), a);
+            let word = if again { "runs again".into() } else { word };
+            let who = a.sub.as_ref().map_or("you", |s| &s.name).to_owned();
+            let id = step.id.clone();
+            let row = line()
+                .child(glyph(attempt_state(a.state), 22.))
+                .child(name(if again { t.t3 } else { t.t1 }))
+                .child(div().flex_none().text_color(t.t2).child(who))
+                .child(div().flex_1().min_w_0().truncate().pl(px(9.)).text_color(t.t2).when(!a.line.is_empty(), |d| d.child(format!("— {}", a.line))))
+                .when(!word.is_empty(), |row| {
+                    let word = div().id("evidence").debug_selector(move || format!("run-left-{id}")).flex_none().pl(px(10.)).text_size(px(12.5)).text_color(t.t2).child(word);
+                    row.child(match tab {
+                        Some(tab) => word.role(Role::Button).cursor_pointer().hover(|s| s.underline()).on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(Event::Tab(tab.clone()));
+                        })),
+                        None => word,
+                    })
+                });
+            list = list.child(self.attempt_row(format!("run-step-{}", step.id), row, a.sub.as_ref(), t, cx));
+            let earlier = &step.attempts[..step.attempts.len() - 1];
+            if earlier.is_empty() {
+                continue;
+            }
+            let back = planned.step.on_fail.as_deref().map(|to| self.step_title(to));
+            list = list.child(div().ml(px(22.)).pl(px(10.)).mb(px(6.)).border_l_1().border_color(t.line2).children(earlier.iter().map(|a| {
+                let sub = a.sub.as_ref().map_or(String::new(), |s| format!(" · {}", s.name));
+                let to = back.filter(|_| a.state == AttemptState::Failed).map_or(String::new(), |to| format!(" · returned to {to}"));
+                let words = format!("Attempt {}{sub} — {}{to}", a.number, a.line);
+                let row = line().text_size(px(13.)).text_color(t.t2).child(glyph(attempt_state(a.state), 20.)).child(div().flex_1().min_w_0().truncate().child(words));
+                self.attempt_row(format!("run-step-{}-{}", step.id, a.number), row, a.sub.as_ref(), t, cx)
+            })));
+        }
+        list
+    }
+
+    /// The last commands Mallee ran, as they ended.
+    fn proof(&self, mono: &'static str, t: &Theme, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let r = &self.run;
+        let command = |e: &&Evidence| matches!(e, Evidence::Command { .. });
+        let tried = r.steps.iter().flat_map(|s| s.attempts.iter().map(move |a| (s, a))).filter(|(_, a)| a.evidence.iter().any(|e| command(&e)));
+        let (head, by, evidence) = match tried.max_by_key(|(_, a)| a.started) {
+            Some((s, a)) => (format!("Proof · {} attempt {}", self.step_title(&s.id), a.number), a.sub.as_ref().map(|s| s.name.clone()), &a.evidence),
+            None if !r.prepared.is_empty() => ("Setup".into(), None, &r.prepared),
+            None => return None,
+        };
+        let at = [Some(r.setup.host.label.clone()), r.setup.branch.clone().zip(r.head.as_deref()).map(|(b, h)| format!("{b} @ {}", short(h)))];
+        let at = at.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let title = div()
+            .flex()
+            .items_center()
+            .h(px(30.))
+            .px(px(12.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(t.line)
+            .text_size(px(12.5))
+            .text_color(t.t2)
+            .child(icon!("term", t.t2).size(px(13.)))
+            .child(head)
+            .child(div().flex_1().min_w_0().truncate().child(format!("· {at}")))
+            .children(by);
+        let mut body = div().flex().flex_col().px(px(12.)).py(px(8.)).font_family(mono).text_size(px(12.)).line_height(px(20.));
+        for (i, e) in evidence.iter().filter(command).enumerate() {
+            let Evidence::Command { argv, commit, exit, tests, expected, seconds, excerpt, log, .. } = e else { continue };
+            let good = *exit == Some(0);
+            let (color, word) = match (exit, tests) {
+                (Some(0), Some(n)) => (t.addt, format!("{n} passed")),
+                (Some(0), None) => (t.addt, "passed".into()),
+                (Some(code), _) => (t.delt, format!("exit {code}")),
+                (None, _) => (t.delt, "did not finish".into()),
+            };
+            let why = match (good, expected) {
+                (false, true) => " · expected: it has no fix yet",
+                (true, false) => " · it should have failed here",
+                _ => "",
+            };
+            let log = PathBuf::from(log);
+            body = body.child(
+                div()
+                    .id(("proof", i))
+                    .debug_selector(move || format!("proof-{i}"))
+                    .role(Role::Button)
+                    .aria_label("Open the whole output")
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .flex()
+                    .gap(px(8.))
+                    .child(div().flex_none().text_color(t.t3).child("$"))
+                    .child(div().min_w_0().truncate().child(factory::shown_line(argv)))
+                    .child(div().flex_none().text_color(t.t3).child(format!("# {}", short(commit))))
+                    .child(div().flex_none().text_color(color).child(word))
+                    .child(div().flex_none().text_color(t.t3).child(format!("{why} · {}", took(*seconds)).trim_start_matches(" · ").to_owned()))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Tab(Tab::File(log.clone()))))),
+            );
+            // What passed needs no reading; what failed as it should, only its end.
+            if !good || !expected {
+                let lines: Vec<&str> = excerpt.lines().collect();
+                let from = lines.len().saturating_sub(if *expected { 3 } else { 20 });
+                body = body.children(lines[from..].iter().map(|l| div().w_full().text_color(t.t2).child((*l).to_owned())));
+            }
+        }
+        Some(
+            div()
+                .id("run-proof")
+                .debug_selector(|| "run-proof".into())
+                .mt(px(10.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(t.line2)
+                .bg(t.code)
+                .overflow_hidden()
+                .child(title)
+                .child(body),
+        )
+    }
+
+    fn reading(&self, mono: &'static str, t: &Theme, cx: &Context<Self>) -> Option<Div> {
+        let r = &self.run;
+        if r.path.is_empty() {
+            return None;
+        }
+        let mut reviews = r.steps.iter().flat_map(|s| &s.attempts).filter_map(|a| {
+            let found = a.evidence.iter().rev().find_map(|e| match e {
+                Evidence::Review { findings, blockers, .. } => Some((*findings, *blockers)),
+                _ => None,
+            });
+            Some((a.sub.as_ref().map_or("The review", |s| &s.name), found?))
+        });
+        let head = reviews.next_back().map_or("Reading path".into(), |(who, (findings, blockers))| {
+            let blockers = if blockers == 0 { "no blockers".into() } else { format!("{blockers} blocking") };
+            format!("{who}'s reading path · {blockers}, {findings} finding{}", if findings == 1 { "" } else { "s" })
+        });
+        let root = PathBuf::from(r.worktree.as_ref().unwrap_or(&r.root));
+        let rows = r.path.iter().enumerate().map(|(i, stop)| {
+            let file = root.join(&stop.file);
+            div()
+                .id(("reading", i))
+                .debug_selector(move || format!("reading-{i}"))
+                .role(Role::Button)
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .flex()
+                .gap(px(9.))
+                .min_h(px(23.))
+                .child(div().flex_none().text_color(t.t3).child((i + 1).to_string()))
+                .child(div().flex_none().font_family(mono).text_size(px(12.5)).child(format!("{}:{}", stop.file, stop.line)))
+                .child(div().min_w_0().text_color(t.t2).child(format!("— {}", stop.why)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Tab(Tab::File(file.clone())))))
+        });
+        Some(div().mt(px(14.)).child(small(head, t).text_color(t.t2).mb(px(6.))).children(rows))
+    }
+
+    /// A line over what the run says or asks, its words large under it.
+    fn said(&self, mark: Option<Stateful<Div>>, lead: &str, bound: &str, question: &str, mono: &'static str, t: &Theme) -> Div {
+        div()
+            .mt(px(14.))
+            .pt(px(14.))
+            .border_t_1()
+            .border_color(t.line)
+            .flex()
+            .flex_col()
+            .child(
+                div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(t.t2).children(mark).child(lead.to_owned()).when(!bound.is_empty(), |d| {
+                    d.child(div().text_color(t.t3).child(format!("· {bound}")))
+                }),
+            )
+            .children(question.lines().enumerate().map(|(i, l)| {
+                // Under the question itself, what it is about.
+                let l = div().w_full().child(rich(l, t, mono));
+                if i == 0 { l.mt(px(6.)).text_size(px(17.)).line_height(px(25.)).font_weight(FontWeight::SEMIBOLD) } else { l.text_size(px(14.)).line_height(px(21.)) }
+            }))
+    }
+
+    fn ask(&self, ask: &Ask, mono: &'static str, t: &Theme, cx: &Context<Self>) -> Div {
+        let picked = self.choice().map(|(_, n, _)| n);
+        let why = match ask.recommend.and_then(|p| ask.options.iter().find(|o| o.pick == p)) {
+            Some(o) => format!("**koala recommends {}.** {}", o.label, ask.why),
+            None => ask.why.clone(),
+        };
+        let mut body = self.said(state_glyph(crate::State::Waiting, t), &ask.title, &ask.bound.join(" · "), &ask.question, mono, t).debug_selector(|| "run-ask".into());
+        if !ask.why.is_empty() {
+            body = body.child(div().mt(px(6.)).text_size(px(14.)).line_height(px(21.)).text_color(t.t2).child(rich(&why, t, mono)));
+        }
+        if let Some(diff) = &ask.diff {
+            let rows = patch_lines(diff).into_iter().map(|line| match line {
+                PatchLine::File(f) => code_row(None, None, div().text_color(t.t2).child(f.to_owned()), t),
+                PatchLine::Gap => code_row(None, None, div().child("…"), t),
+                PatchLine::Line { number, sign, body } => code_row(number, Some(sign), div().child(body.to_owned()), t),
+            });
+            let block = div().id("run-diff").mt(px(10.)).py(px(6.)).max_h(px(320.)).overflow_y_scroll().rounded(px(8.)).bg(t.code).font_family(mono).text_size(px(12.));
+            body = body.child(block.children(rows));
+        }
+        body = body.child(div().h(px(10.)));
+        let hover = t.hov;
+        for (n, o) in ask.options.iter().enumerate() {
+            let on = picked == Some(n);
+            body = body.child(
+                div()
+                    .id(("run-option", n))
+                    .debug_selector(move || format!("run-option-{}", n + 1))
+                    .role(Role::Button)
+                    .aria_label(o.label.clone())
+                    .aria_selected(on)
+                    .cursor_pointer()
+                    .min_h(px(38.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(11.))
+                    .rounded(px(8.))
+                    .text_size(px(15.))
+                    .line_height(px(21.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(on, |r| r.border_color(t.tint).bg(t.tint_s))
+                    .when(!on, |r| r.hover(move |s| s.bg(hover)))
+                    .child(div().min_w(px(10.)).text_size(px(12.)).text_color(if on { t.tint_t } else { t.t3 }).child((n + 1).to_string()))
+                    .child(div().flex_1().min_w_0().child(o.label.clone()))
+                    .child(div().max_w(gpui::relative(0.55)).text_size(px(12.5)).line_height(px(17.)).text_color(t.t3).child(o.consequence.clone()))
+                    .on_click(cx.listener(move |v, _, window, cx| v.pick(n, window, cx))),
+            );
+        }
+        let sending = self.sending.is_some();
+        let label = format!("{} koala on {}", if sending { "Sending to" } else { "Send to" }, self.run.setup.host.label);
+        body.when(self.choice().is_some_and(|(_, _, o)| o.needs_reason), |b| b.child(div().mt(px(8.)).child(self.reason.clone()))).child(
+            div()
+                .mt(px(14.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(button("run-send", label, Look::Main, !sending, t).on_click(cx.listener(|v, _, _, cx| v.send(cx))))
+                .when(self.run.worktree.is_some(), |d| {
+                    d.child(button("run-review", "Open Review", Look::Plain, true, t).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Tab(Tab::Review)))))
+                }),
+        )
+    }
+
+    /// Where the run stands when it asks nothing itself.
+    fn standing(&self, mono: &'static str, t: &Theme, cx: &Context<Self>) -> Option<Div> {
+        let mark = |state| state_glyph(state, t);
+        let sent = self.sending.is_none();
+        Some(match &self.run.state {
+            RunState::NeedsYou => {
+                let sub = self.run.attempt().filter(|a| a.state == AttemptState::Asking)?.sub.clone()?;
+                let step = self.step_title(self.run.at.as_deref().unwrap_or_default());
+                let open = format!("Open {}", sub.name);
+                self.said(mark(crate::State::Waiting), step, &format!("{} asks you", sub.name), "Answer it in its thread. The run goes on from there.", mono, t)
+                    .child(div().mt(px(12.)).flex().child(button("run-open-sub", open, Look::Main, true, t).on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Sub(sub.clone()))))))
+            }
+            RunState::Unknown { why } => self
+                .said(mark(crate::State::Waiting), "Not known", "nothing new starts until it is", why, mono, t)
+                .child(div().mt(px(12.)).flex().child(button("run-carry-on", "Carry on", Look::Main, sent, t).on_click(cx.listener(|v, _, _, cx| v.act(factory::open, cx))))),
+            RunState::Stopping => self.said(mark(crate::State::Working), "Stopping", "", "Ending what still runs. Its branch and commits stay.", mono, t),
+            RunState::Stopped { why } => self.said(None, "Stopped", "its branch and commits stay", why, mono, t),
+            RunState::Finished { ends } => {
+                let done = self.said(mark(crate::State::Done), "Finished", "", ends, mono, t);
+                match &self.run.pr_draft {
+                    Some(draft) => {
+                        let copied = draft.clone();
+                        done.child(div().mt(px(6.)).text_color(t.t2).child("Pushing and opening the pull request stay yours. Its text, to copy:"))
+                            .child(div().debug_selector(|| "run-pr".into()).mt(px(10.)).p(px(12.)).rounded(px(8.)).bg(t.code).font_family(mono).text_size(px(12.)).line_height(px(19.)).child(draft.clone()))
+                            .child(div().mt(px(10.)).flex().child(button("run-copy", "Copy", Look::Plain, true, t).on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                            })))
+                    }
+                    None => done,
+                }
+            }
+            RunState::Preparing => small("Making its worktree and running the project's setup…", t).mt(px(12.)),
+            RunState::Working => return None,
+        })
+    }
+
+    fn noted(&self, t: &Theme) -> Option<AnyElement> {
+        let note = div().debug_selector(|| "run-note".into()).mt(px(12.)).text_color(t.t2);
+        Some(match self.note.as_ref()? {
+            Note::Said(words) => note.child(words.clone()),
+            Note::Stale(moved, label) => note
+                .child(div().text_size(px(16.)).line_height(px(23.)).font_weight(FontWeight::SEMIBOLD).text_color(t.t1).child(format!("{moved}. Your answer was not sent.")))
+                .child(div().mt(px(4.)).flex().justify_between().opacity(0.5).child(label.clone()).child("stale")),
+        }.into_any_element())
+    }
+}
+
+#[cfg(test)]
+impl RunView {
+    pub fn note_words(&self) -> String {
+        match &self.note {
+            Some(Note::Said(words)) => words.clone(),
+            Some(Note::Stale(moved, _)) => format!("{moved}. Your answer was not sent."),
+            None => String::new(),
+        }
+    }
+
+    pub fn chosen(&self) -> Option<usize> {
+        self.choice().map(|(_, n, _)| n)
+    }
+}
+
+impl Render for RunView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_on_open) {
+            window.focus(&self.focus, cx);
+        }
+        let mono = crate::theme::mono(cx);
+        let t = cx.global::<Theme>().clone();
+        let column = div()
+            .w_full()
+            .max_w(px(720.))
+            .pt(px(13.))
+            .pb(px(40.))
+            .child(self.meta(&t, cx))
+            .child(self.steps(&t, cx))
+            .children(self.proof(mono, &t, cx))
+            .children(self.reading(mono, &t, cx))
+            .children(self.noted(&t))
+            .children(match &self.run.ask {
+                Some(ask) if !self.run.state.over() => Some(self.ask(ask, mono, &t, cx)),
+                _ => self.standing(mono, &t, cx),
+            });
+        div()
+            .id("run-page")
+            .debug_selector(|| "run-page".into())
+            .role(Role::Document)
+            .aria_label(title(&self.run).to_owned())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .justify_center()
+            .px(px(52.))
+            .text_size(px(13.5))
+            .line_height(px(20.))
+            .text_color(t.t1)
+            .child(column)
+    }
+}

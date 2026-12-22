@@ -217,6 +217,7 @@ impl Shell {
         let thread = self.thread();
         let koala = self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let title = thread.map_or(if koala { "New koala" } else { "New Thread" }, |thread| self.marks.name(thread));
+        let run = self.run().is_some();
         let parents = thread.and_then(|selected| {
             std::iter::once(&self.data.as_ref()?.koala)
                 .chain(self.project().into_iter().flat_map(|p| &p.threads))
@@ -236,7 +237,7 @@ impl Shell {
                 )
                 .child(div().flex_none().text_color(t.t3).child("›"))
             })
-            .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
+            .when_some(thread.filter(|s| !run && !s.head.agent.is_empty()), |bar, s| {
                 bar.child(div().mr(px(3.)).child(agent_icon(&s.head.agent, 14., t)))
             })
             .child(div().debug_selector(|| format!("tab-{title}")).min_w_0().truncate().child(title.to_owned()))
@@ -247,7 +248,7 @@ impl Shell {
                         .text_size(px(12.))
                         .text_color(t.t3)
                         .flex_none()
-                        .child(format!("· {}", s.head.agent)),
+                        .child(format!("· {}", if run { "koala" } else { &s.head.agent })),
                 )
             })
     }
@@ -577,7 +578,10 @@ impl Shell {
                     .flex_none()
                     .child(remote.map_or_else(|| mallee::places::this_host().into(), |s| s.machine.clone())),
             )
-            .when_some(thread, |bar, s| {
+            .when_some(self.run(), |bar, run| {
+                bar.child(icon!("stack", t.t2).size(px(13.)).ml(px(13.))).child(run.setup.workflow.title.clone())
+            })
+            .when_some(thread.filter(|_| self.run().is_none()), |bar, s| {
                 let agent = agent_label(&s.head.agent, &s.head.model);
                 // The catalog polls every few seconds; an open thread's composer watches its pane live.
                 let compose = self.document.as_ref().map(|doc| &doc.read(cx).compose);

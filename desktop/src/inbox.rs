@@ -170,7 +170,7 @@ impl Inbox {
                 self.open = Some((id.to_owned(), Stage::new(&q.asks, &item.agent, q.custom)));
                 self.note = None;
             }
-            None if item.state == State::Waiting && !self.asked.contains_key(item.pane_id().unwrap_or("")) => {}
+            None if item.pane_id().is_some_and(|id| !self.asked.contains_key(id)) => {}
             None => cx.emit(Event::Open(item.list.clone(), item.key.clone())),
         }
         cx.notify();
@@ -268,10 +268,13 @@ impl Inbox {
         let q = id.and_then(|id| self.question(id));
         let text = match (item.state, q, id.and_then(|id| self.asked.get(id))) {
             (State::Waiting, Some(q), _) => first_line(&q.asks.text).to_owned(),
+            (State::Waiting, None, _) if id.is_none() => first_line(&item.said).to_owned(),
             (State::Waiting, None, Some(_)) => "Waiting on you in its thread".into(),
             (State::Waiting, None, None) => "Reading the question…".into(),
             _ => Some(first_line(&item.said)).filter(|s| !s.is_empty()).unwrap_or(&item.place).to_owned(),
         };
+        // A factory run's line says it all itself.
+        let place = if item.agent.is_empty() { item.place.clone() } else { format!("{} · {} on {}", item.place, item.agent, item.host) };
         let hover = t.hov;
         let badge = div()
             .flex()
@@ -288,7 +291,7 @@ impl Inbox {
             .text_size(px(12.5))
             .line_height(px(18.))
             .text_color(t.t2)
-            .child(div().min_w_0().flex_1().truncate().child(format!("{} · {} on {}", item.place, item.agent, item.host)))
+            .child(div().min_w_0().flex_1().truncate().child(place))
             .child(div().flex_none().child(ago(item.at)));
         let chevron = if open { icon!("down", t.t2) } else { icon!("chev", t.t2) };
         let line = div()
@@ -565,8 +568,9 @@ impl Shell {
         let mut items = vec![];
         let mut add = |t: &Thread, list: Option<usize>, place: String, logo: &str| {
             let key = t.key();
+            let run = self.run_line(t);
             let state = match t.state {
-                State::Waiting if t.pane.is_some() => State::Waiting,
+                State::Waiting if t.pane.is_some() || run.is_some() => State::Waiting,
                 State::Done if self.unread(t, &key) => State::Done,
                 _ => return,
             };
@@ -574,9 +578,9 @@ impl Shell {
                 list: list.map(|i| data.projects[i].root.clone()),
                 pane: t.pane.clone(),
                 logo: logo.to_owned(),
-                agent: t.head.agent.clone(),
+                agent: if run.is_some() { String::new() } else { t.head.agent.clone() },
                 state,
-                place,
+                place: run.unwrap_or(place),
                 host: t.remote.as_ref().map_or(mallee::places::this_host(), |r| r.host()).to_owned(),
                 said: t.head.said.clone(),
                 at: t.head.conv.active,

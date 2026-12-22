@@ -38,6 +38,7 @@ macro_rules! icon {
 mod bars;
 mod catalog;
 mod compose;
+mod factory;
 mod icons;
 mod inbox;
 mod palette;
@@ -143,6 +144,7 @@ struct Shell {
     /// The sidebar's Notes, kept with its page and edit while a thread is shown.
     notes: Option<gpui::Entity<notes::NotesView>>,
     in_notes: bool,
+    factory: factory::Factory,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
     /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
@@ -162,7 +164,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             #[cfg(all(debug_assertions, feature = "proof"))]
             let start = std::time::Instant::now();
-            while let Ok(data) = updates.recv().await {
+            while let Ok(mut data) = updates.recv().await {
                 if this
                     .update(cx, |shell, cx| {
                         let root = shell.project().map(|p| p.root.as_str());
@@ -191,6 +193,7 @@ impl Shell {
                             shell.selected = Some(thread.key());
                         }
                         shell.finished_since(&data);
+                        shell.place_runs(&mut data);
                         shell.marks = sidebar::Marks::read();
                         shell.marks.take_back(&data);
                         let first = shell.data.replace(data).is_none();
@@ -216,6 +219,7 @@ impl Shell {
             ..Default::default()
         };
         shell.start_relay(cx);
+        shell.watch_runs(cx);
         shell
     }
 

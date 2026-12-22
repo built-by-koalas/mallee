@@ -16,6 +16,21 @@ pub enum Day {
     Earlier,
 }
 
+impl Day {
+    pub fn of(at: i64, now: &Zoned) -> Self {
+        let date = Timestamp::from_second(at)
+            .ok()
+            .map(|t| t.to_zoned(now.time_zone().clone()).date());
+        if date >= Some(now.date()) {
+            Self::Today
+        } else if date == now.date().yesterday().ok() {
+            Self::Yesterday
+        } else {
+            Self::Earlier
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ThreadKey {
     Transcript(String, std::path::PathBuf),
@@ -426,16 +441,7 @@ impl Catalog {
                 }
                 continue;
             }
-            let date = Timestamp::from_second(h.conv.active)
-                .ok()
-                .map(|t| t.to_zoned(now.time_zone().clone()).date());
-            let day = if date >= Some(now.date()) {
-                Day::Today
-            } else if date == now.date().yesterday().ok() {
-                Day::Yesterday
-            } else {
-                Day::Earlier
-            };
+            let day = Day::of(h.conv.active, now);
             let remote = pane.and_then(Checkout::remote);
             let local = folders.get(&h.cwd).copied().filter(|_| remote.is_none());
             let project = local.or_else(|| {
