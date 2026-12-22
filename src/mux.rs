@@ -435,8 +435,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
     let only = (mux != Mux::Tmux).then_some(("mallee", "1"));
     Ok(mux.try_panes(only, &keys)?
         .into_iter()
-        // A native screen links the original windows, never a second set of agents.
-        .filter(|p| mux != Mux::Tmux || (p.pid != 0 && !p.place.starts_with("mallee-native-")))
+        // A native screen links the original windows, never a second set of agents. tmux 3.8 gives no pid once a program ended.
+        .filter(|p| mux != Mux::Tmux || ((p.pid != 0 || p.alive == Some(false)) && !p.place.starts_with("mallee-native-")))
         .filter_map(|p| {
             let l = |i: usize| p.labels.get(keys[i]).cloned().unwrap_or_default();
             // Don't probe a shell in every unrelated project when opening one session.
