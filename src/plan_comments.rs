@@ -271,7 +271,8 @@ fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
         // another in its place, nothing chosen yet: no yes to that one either
         let (mut app, tx) = come();
         drawn(&mut app, runs("npm test"));
-        hear(&mut app, &tx, Msg::State(app.session.target().epoch, WindowState { asks: Some(runs("rm -rf /tmp/shop")), ..Default::default() }));
+        let epoch = app.session.target().epoch;
+        hear(&mut app, &tx, Msg::State(epoch, WindowState { asks: Some(runs("rm -rf /tmp/shop")), ..Default::default() }));
         drawn(&mut app, runs("rm -rf /tmp/shop"));
         types(&mut app, "\n");
         assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{:?}", app.question.error);

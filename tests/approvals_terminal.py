@@ -225,18 +225,20 @@ def card(root: Path) -> None:
     print("PASS  No and Esc go at once, with the lines unread")
     sent += b"2"
     # back in the thread from something laid over it: the next Enter is no answer, a choice is
-    agent.ask("echo back")
-    t.expect("echo back")
-    t.keys("C-k")
-    time.sleep(.5)
-    t.keys("Escape")
-    time.sleep(.5)
-    for _ in range(2):
-        t.keys("Enter")
-        t.expect("Choose an answer first")
-    assert agent.got() == sent, (agent.got(), sent)
-    t.keys("1")
-    agent.gets(sent + b"1")
+    for over in ("C-k", "C-x"):
+        agent.ask(f"echo back from {over}")
+        t.expect(f"echo back from {over}")
+        t.keys(over)
+        time.sleep(.5)
+        t.keys("Escape")
+        time.sleep(.5)
+        for _ in range(2):
+            t.keys("Enter")
+            t.expect("Choose an answer first")
+        assert agent.got() == sent, (agent.got(), sent)
+        t.keys("1")
+        sent += b"1"
+        agent.gets(sent)
     print("PASS  Enter sends nothing in a thread come back to until something is chosen")
 
 

@@ -2255,7 +2255,10 @@ impl App {
     }
 
     /// Whether something else than the thread has the keys.
-    fn behind(&self) -> bool { self.dash || self.left_at.is_some() || self.page.is_some() || self.overlay != Overlay::None }
+    fn behind(&self) -> bool {
+        self.dash || self.left_at.is_some() || self.page.is_some() || self.overlay != Overlay::None
+            || self.stop.is_some() || self.jobs.is_some() || self.tabs_listed()
+    }
 
     /// Its thread is in front again: the enter that did it, pressed once more, is no answer to what it asks, nor to what
     /// is read of it just now.
