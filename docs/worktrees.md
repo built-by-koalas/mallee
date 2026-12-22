@@ -81,3 +81,5 @@ mallee worktree remove . sydney --confirm <stamp>
 ```
 
 Ignored files are deleted with the folder only with `--include-ignored`.
+
+Name the worktree by its name, its branch or the full path of its own top folder. If a name fits more than one, nothing is removed and mallee shows the paths to choose from.
