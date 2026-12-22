@@ -371,33 +371,40 @@ fn an_agent_the_run_only_now_started_is_under_it() {
 fn an_approval_asked_for_again_is_shown_as_stale() {
     let mut app = TestAppContext::single();
     let mut run = waiting();
-    let answer = |pick, title: &str| factory::Answered { key: asks("Plan v1").key, title: title.into(), pick, reason: String::new(), at: 0 };
+    let answer = |pick, title: &str, bound: &[&str]| factory::Answered { key: asks("Plan v1").key, title: title.into(), pick, reason: String::new(), at: 0, bound: bound.iter().map(|b| (*b).to_owned()).collect() };
     // Another question of the same step, allowed: not an approval of the plan.
-    run.answered = vec![answer(Pick::Approve, "The change edits what checks it")];
+    run.answered = vec![answer(Pick::Approve, "The change edits what checks it", &["head 3f9e1c2"])];
     let (view, cx) = shell(&mut app, &run);
     click(cx, "Keep my draft");
     let page = page(&view, cx);
     assert!(cx.debug_bounds("run-note").is_none());
-    let mut now = |answered, line: &str, bound: &[&str], cx: &mut VisualTestContext| {
+    let mut now = |answered, bound: &[&str], cx: &mut VisualTestContext| {
         (run.revision, run.answered) = (run.revision + 1, answered);
-        run.steps[2].attempts[0].line = line.into();
         run.ask.as_mut().unwrap().bound = bound.iter().map(|b| (*b).to_owned()).collect();
         view.update(cx, |s, cx| s.took_runs(vec![(ROOT.into(), vec![run.clone()])], cx));
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("run-note").is_some(), page.read_with(cx, |v, _| !v.note_words().is_empty()));
         page.read_with(cx, |v, _| v.note_words())
     };
-    let approved = || vec![answer(Pick::Approve, "Plan asks you")];
+    let approved = |bound: &[&str]| vec![answer(Pick::Approve, "Plan asks you", bound)];
     let same = "What you approved has changed since. Your approval no longer counts.";
-    // As the library words it. The plan can move once more while it is asked about.
-    let moved = "The plan changed to v2. What rested on v1 no longer counts";
-    assert_eq!(now(approved(), moved, &["Plan v2"], cx), "Plan changed to v2. Your approval no longer counts.");
-    assert_eq!(now(approved(), moved, &["Plan v3"], cx), "Plan changed to v3. Your approval no longer counts.");
-    // The checks, the evidence or the worktree changed under the same plan, or there is no plan, as in Review only.
-    assert_eq!(now(approved(), "A check changed. What rested on v2 no longer counts", &["Plan v2"], cx), same);
-    assert_eq!(now(approved(), "The evidence changed", &["Plan v2"], cx), same);
-    assert_eq!(now(approved(), "The worktree changed", &[], cx), same);
+    assert_eq!(now(approved(&["Plan v1"]), &["Plan v3"], cx), "Plan changed to v3. Your approval no longer counts.");
+    // The checks or the worktree changed under the same plan; Review only names nothing; an older answer kept nothing.
+    assert_eq!(now(approved(&["Plan v2"]), &["Plan v2"], cx), same);
+    assert_eq!(now(approved(&[]), &[], cx), same);
+    assert_eq!(now(approved(&[]), &["Plan v2"], cx), same);
     // Sent back since, it is asked again because the person said so.
-    let sent_back = vec![answer(Pick::Approve, "Plan asks you"), answer(Pick::SendBack, "Plan asks you")];
-    assert_eq!(now(sent_back, moved, &["Plan v2"], cx), "");
+    let sent_back = [approved(&["Plan v1"]), vec![answer(Pick::SendBack, "Plan asks you", &["Plan v1"])]].concat();
+    assert_eq!(now(sent_back, &["Plan v2"], cx), "");
+}
+
+#[test]
+fn a_runs_agent_keeps_its_name_once_its_terminal_closes() {
+    let mut run = waiting();
+    let mut closed = listed("", "You do one step, Reproduce, of a longer run", State::Idle);
+    (closed.pane, closed.head.conv.id) = (None, "c1".into());
+    run.steps[1].attempts[0].sub.as_mut().unwrap().conversation = Some("c1".into());
+    let mut data = Catalog { projects: vec![Project { root: ROOT.into(), threads: vec![closed], other_checkouts: vec![] }], koala: listed("%9", "koala", State::Idle), waiting: false, unread: Default::default() };
+    place(&mut data, &HashMap::from([(ROOT.to_owned(), vec![run])]));
+    assert_eq!(data.projects[0].threads[0].subs[0].title(), "draft-repro");
 }

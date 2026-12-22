@@ -57,17 +57,45 @@ fn took(s: u64) -> String {
     if s < 60 { format!("{s} s") } else { format!("{} min {} s", s / 60, s % 60) }
 }
 
-/// What moved between two askings: `Plan v2` to `Plan v3` is `Plan changed to v3`.
-fn moved(was: &Ask, now: Option<&Ask>) -> String {
-    let Some(now) = now else { return "This is no longer asked".into() };
-    let new = now.bound.iter().find(|b| !was.bound.contains(b)).filter(|_| was.key.step == now.key.step);
-    match new.and_then(|b| b.split_once(' ')) {
-        Some((what, to)) if was.bound.iter().any(|b| b.split_once(' ').is_some_and(|(w, _)| w == what)) => {
-            let what: String = what.chars().take(1).flat_map(char::to_uppercase).chain(what.chars().skip(1)).collect();
-            format!("{what} changed to {to}")
+/// What a question is about and how that stands, where it says both: `Plan v2`, `head 3f9e1c2`, `proof.txt <hash>`.
+fn stands(bound: &str) -> Option<(&str, &str)> {
+    let (what, at) = bound.rsplit_once(' ')?;
+    let version = at.strip_prefix('v').is_some_and(|v| v.parse::<i64>().is_ok());
+    let hash = at.len() >= 7 && at.chars().all(|c| c.is_ascii_hexdigit());
+    (version || hash).then_some((what, at))
+}
+
+/// A file's hash says nothing to a person: its name does.
+pub(super) fn shown(bound: &str) -> &str {
+    stands(bound).filter(|(_, at)| at.len() == 12).map_or(bound, |(what, _)| what)
+}
+
+/// What moved between two askings: from `Plan v2` to `Plan v3`, `Plan changed to v3`. None when nothing named did.
+fn moved(was: &[String], now: &[String]) -> Option<String> {
+    let old: Vec<_> = was.iter().filter_map(|b| stands(b)).collect();
+    let (what, at) = now.iter().filter_map(|b| stands(b)).find(|(what, at)| old.iter().any(|(w, a)| w == what && a != at))?;
+    Some(match (what, at.len()) {
+        (_, 12) => format!("{what} changed"),
+        ("head", _) => format!("The branch moved to {at}"),
+        _ => format!("{what} changed to {at}"),
+    })
+}
+
+/// A git patch as `patch_lines` reads one: a file's name in place of git's own header lines.
+fn patch(diff: &str) -> String {
+    let (mut out, mut header) = (String::new(), false);
+    for line in diff.lines() {
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            header = true;
+            out += &format!("*** {}\n", names.rsplit_once(" b/").map_or(names, |(_, name)| name));
+            continue;
         }
-        _ => "The question changed".into(),
+        header &= !line.starts_with("@@");
+        if !header || line.starts_with("Binary ") {
+            out += &format!("{line}\n");
+        }
     }
+    out
 }
 
 fn clock(at: i64) -> Option<String> {
@@ -82,15 +110,8 @@ fn lapsed(run: &Run) -> Option<(String, String)> {
     // A step can ask more than one kind of question; the title tells them apart.
     let last = run.answered.iter().rev().find(|a| a.key.step == ask.key.step && a.title == ask.title)?;
     (last.pick == factory::Pick::Approve && last.key != ask.key).then(|| {
-        // The run keeps the approved version only in the step's line. With no version there, or the same one, it was
-        // something else that changed: the checks, the evidence, the worktree.
-        let line = run.steps.iter().find(|s| s.id == ask.key.step).and_then(|s| s.attempts.last()).map_or("", |a| &a.line);
-        let was = line.split_once("What rested on v").and_then(|(_, v)| v.split(' ').next()?.parse::<i64>().ok());
-        let now = ask.bound.first().and_then(|b| b.rsplit_once(" v")).and_then(|(what, v)| Some((what, v.parse::<i64>().ok()?)));
-        let said = match (was, now) {
-            (Some(was), Some((what, now))) if was != now => format!("{what} changed to v{now}"),
-            _ => "What you approved has changed since".into(),
-        };
+        // Not always one of the things named: a check or the worktree can have changed. Older answers name none.
+        let said = moved(&last.bound, &ask.bound).unwrap_or_else(|| "What you approved has changed since".into());
         (format!("{said}. Your approval no longer counts."), format!("Approved {}", clock(last.at).unwrap_or_default()))
     })
 }
@@ -125,8 +146,12 @@ impl RunView {
     }
 
     fn stale(&mut self, was: &Ask, n: usize, now: Option<&Ask>) {
+        let said = match now {
+            None => "This is no longer asked".into(),
+            Some(now) => moved(&was.bound, &now.bound).filter(|_| was.key.step == now.key.step).unwrap_or_else(|| "The question changed".into()),
+        };
         let label = was.options.get(n).map_or_else(String::new, |o| o.label.clone());
-        (self.picked, self.note) = (None, Some(Note::Stale(moved(was, now), label)));
+        (self.picked, self.note) = (None, Some(Note::Stale(said, label)));
     }
 
     fn choice(&self) -> Option<(&Ask, usize, &Choose)> {
@@ -507,12 +532,13 @@ impl RunView {
             Some(o) => format!("**koala recommends {}.** {}", o.label, ask.why),
             None => ask.why.clone(),
         };
-        let mut body = self.said(state_glyph(crate::State::Waiting, t), &ask.title, &ask.bound.join(" · "), &ask.question, mono, t).debug_selector(|| "run-ask".into());
+        let mut body = self.said(state_glyph(crate::State::Waiting, t), &ask.title, &ask.bound.iter().map(|b| shown(b)).collect::<Vec<_>>().join(" · "), &ask.question, mono, t).debug_selector(|| "run-ask".into());
         if !ask.why.is_empty() {
             body = body.child(div().mt(px(6.)).text_size(px(14.)).line_height(px(21.)).text_color(t.t2).child(rich(&why, t, mono)));
         }
         if let Some(diff) = &ask.diff {
-            let rows = patch_lines(diff).into_iter().map(|line| match line {
+            let diff = patch(diff);
+            let rows = patch_lines(&diff).into_iter().map(|line| match line {
                 PatchLine::File(f) => code_row(None, None, div().text_color(t.t2).child(f.to_owned()), t),
                 PatchLine::Gap => code_row(None, None, div().child("…"), t),
                 PatchLine::Line { number, sign, body } => code_row(number, Some(sign), div().child(body.to_owned()), t),
@@ -676,5 +702,28 @@ impl Render for RunView {
             .line_height(px(20.))
             .text_color(t.t1)
             .child(column)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_moved_is_named_only_when_the_question_names_it() {
+        let moved = |was: &[&str], now: &[&str]| moved(&was.iter().map(|b| (*b).to_owned()).collect::<Vec<_>>(), &now.iter().map(|b| (*b).to_owned()).collect::<Vec<_>>());
+        assert_eq!(moved(&["Plan v2"], &["Plan v3"]).as_deref(), Some("Plan changed to v3"));
+        assert_eq!(moved(&["head 3f9e1c2"], &["head 166fec1", "proof.txt 0a1b2c3d4e5f"]).as_deref(), Some("The branch moved to 166fec1"));
+        assert_eq!(moved(&["head 3f9e1c2", "proof.txt 0a1b2c3d4e5f"], &["head 3f9e1c2", "proof.txt ffffffffffff"]).as_deref(), Some("proof.txt changed"));
+        assert_eq!(moved(&["Plan v2"], &["Plan v2", "The worktree has changes that are not committed"]), None);
+        assert_eq!(moved(&["The evidence proof.txt is gone"], &["The worktree has changes that are not committed"]), None);
+        assert_eq!(moved(&[], &["Plan v2"]), None, "an older answer");
+        assert_eq!((shown("proof.txt 0a1b2c3d4e5f"), shown("Plan v2"), shown("tests/a.sh")), ("proof.txt", "Plan v2", "tests/a.sh"));
+    }
+
+    #[test]
+    fn a_patchs_header_is_its_files_name() {
+        let diff = "diff --git a/t/a.sh b/t/a.sh\nnew file mode 100644\nindex 0..5\n--- /dev/null\n+++ b/t/a.sh\n@@ -0,0 +1,2 @@\n+one\n--- kept\ndiff --git a/b b/b\nBinary files a/b and b/b differ\n";
+        assert_eq!(patch(diff), "*** t/a.sh\n@@ -0,0 +1,2 @@\n+one\n--- kept\n*** b\nBinary files a/b and b/b differ\n");
     }
 }

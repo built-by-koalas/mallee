@@ -68,6 +68,12 @@ fn subs(run: &Run) -> impl Iterator<Item = &Sub> {
 
 /// The run as a thread of project `i`, over the threads of its subs.
 fn thread(run: &Run, i: usize, mut own: Vec<Thread>, now: &jiff::Zoned) -> Thread {
+    // A closed terminal takes its name along; the run kept it.
+    for t in own.iter_mut().filter(|t| t.pane.is_none()) {
+        if let Some(s) = subs(run).find(|s| plays(s, t)) {
+            t.head.asked.clone_from(&s.name);
+        }
+    }
     own.sort_by_key(|t| subs(run).position(|s| plays(s, t)).unwrap_or(usize::MAX));
     let last = run.attempt().and_then(|a| a.sub.as_ref()).or_else(|| subs(run).last());
     let agent = last.map(|s| &s.choice).or(run.setup.input.choice.as_ref()).map(|c| c.agent.clone());
@@ -219,7 +225,7 @@ impl Shell {
             RunState::Unknown { .. } | RunState::Finished { .. } => true,
             _ => false,
         };
-        let bound = run.ask.iter().flat_map(|a| a.bound.first().cloned());
+        let bound = run.ask.iter().flat_map(|a| a.bound.first().map(|b| run::shown(b).to_owned()));
         let words = [self.marks.name(thread).to_owned(), "koala".into()].into_iter().chain(bound).chain([run.setup.host.label.clone()]);
         asks.then(|| words.collect::<Vec<_>>().join(" · "))
     }
