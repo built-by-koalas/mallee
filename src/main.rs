@@ -3142,7 +3142,7 @@ impl App {
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
-        if let KeyCode::Char(c) = key && self.question.digit.is_some() && action != Some(KeyCode::Enter) {
+        if let KeyCode::Char(c) = key && self.question.digit.is_some() && matches!(action, None | Some(KeyCode::Char(' '))) {
             return self.question.type_words(&c.to_string());
         }
         self.question.digit = None;
@@ -3161,7 +3161,10 @@ impl App {
             _ => if let KeyCode::Char(c) = key {
                 // a number answers, as in the Inbox: at once only where it can be nothing else ("10 minutes")
                 if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
-                    if own && !multi {
+                    if own && !multi && self.question.paused.is_some() {
+                        // the words begun before are in the field at once: what is seen there is what goes
+                        self.question.type_words(&c.to_string());
+                    } else if own && !multi {
                         self.question.pick = Some(n as usize - 1);
                         self.question.digit = Some(c);
                     } else { self.answer(n.into()); }
@@ -3699,14 +3702,19 @@ impl App {
             if let (Some(r), Some(scope)) = (&mut self.review, &scope) && r.unsent() == compose::Composer::default()
             {
                 // of every window closed here, the newest first
-                let files: Vec<_> = drafts::available(scope).unwrap_or_default().iter().filter_map(|p| drafts::read(scope, p).ok()).collect();
+                let mut files: Vec<_> = drafts::available(scope).unwrap_or_default().iter().filter_map(|p| drafts::read(scope, p).ok()).collect();
                 if files.is_empty() { return; }
-                for (_, words) in &files { r.offer(words); }
+                // killed as they became one: that one names those it has the words of
+                let taken: Vec<String> = files.iter().flat_map(|(_, w)| review::Review::made_of(w).map(String::from)).collect();
+                files.sort_by_key(|(file, _)| taken.contains(&file.name()));
+                for (_, words) in files.iter().filter(|(file, _)| !taken.contains(&file.name())) { r.offer(words); }
                 let words = r.unsent();
-                let mut files = files.into_iter().map(|(file, _)| file);
+                let mut files = files.into_iter().map(|(file, _)| file).collect::<Vec<_>>().into_iter();
                 self.comment_draft = files.next();
                 if files.len() > 0 {
-                    match drafts::checkpoint(&mut self.comment_draft, scope, &words) {
+                    let mut one = words.clone();
+                    for file in files.as_slice() { one.text.insert_str(0, &format!("{}\n", file.name())); }
+                    match drafts::checkpoint(&mut self.comment_draft, scope, &one) {
                         Ok(()) => for file in files { let _ = file.delivered(); },
                         Err(e) => self.session.note = format!("Comment not saved: {e}"),
                     }
@@ -5947,7 +5955,7 @@ impl App {
             return self.overlay_key(key);
         }
         // (over the thread the right sidebar closes for a chord: ⌃K is still not the draft's)
-        let elsewhere = !self.on_agent && (self.right.is_some() || self.review.as_ref().is_some_and(|r| !r.filtering));
+        let elsewhere = !self.on_agent && (self.right.is_some() || self.review.is_some()) && self.review.as_ref().is_none_or(|r| !r.filtering);
         if self.right_key(key) { return; }
         if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
