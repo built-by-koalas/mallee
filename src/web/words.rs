@@ -318,10 +318,10 @@ impl Words {
     fn join(&self, from: &Path, to: &Path) -> Result<(), String> {
         let _turn = files::turn(to)?;
         let (old, mut new) = (read(from)?, read(to)?);
-        // (cut off before the old one was removed, it comes again: nothing is there twice. Or the page wrote on under the old name)
+        // (cut off before the old one was removed, it comes again: nothing is there twice, nor what was taken back since. Or the page wrote on under the old name)
         if old.draft.contains(&new.draft) { new.draft = old.draft; }
         else if !new.draft.contains(&old.draft) { new.draft = [old.draft, new.draft].into_iter().filter(|d| !d.is_empty()).collect::<Vec<_>>().join("\n\n"); }
-        new.queue.splice(0..0, old.queue.into_iter().filter(|o| new.queue.iter().all(|n| n.id != o.id)).collect::<Vec<_>>());
+        new.queue.splice(0..0, old.queue.into_iter().filter(|o| new.queue.iter().all(|n| n.id != o.id) && !new.never.contains(&o.id)).collect::<Vec<_>>());
         // the same key in both: what is known of it, and never "not sent" where one doesn't say so
         for n in &mut new.sent {
             let Some(o) = old.sent.iter().find(|o| o.key == n.key) else { continue };
@@ -383,9 +383,10 @@ impl Kept {
     /// Whether words went under this key, or wait under it.
     fn used(&self, key: &str) -> bool { self.past.iter().any(|k| k == key) || self.sent.iter().any(|s| s.key == key) || self.queue.iter().any(|w| w.id == key) }
 
-    /// Out of the queue and no more used: a page that never hears of it names it in `left`.
+    /// Out of the queue, and it never goes from there. It stays used: whoever took it back can have sent its words since, so
+    /// no window is told that they surely never went.
     fn given_back(&mut self, key: &str) {
-        self.past.retain(|k| k != key);
+        remember(&mut self.past, key);
         remember(&mut self.never, key);
     }
 
@@ -398,7 +399,7 @@ impl Kept {
             let (Some(key), Some(words)) = (w["key"].as_str().filter(|k| super::is_key(k)), w["text"].as_str()) else { return Err(super::refused("Words on their way were not named. This draft was not kept.", "unsupported")) };
             let stands = self.sent.iter().any(|s| s.key == key) || self.queue.iter().any(|w| w.id == key);
             match (self.used(key), self.never.iter().any(|k| k == key)) {
-                // used under one name of the thread and given back under the other: nobody knows, so they stand beside the box
+                // taken back: nobody knows what became of them, so they stand beside the box
                 (true, true) if !stands => self.sent.push(Sent { key: key.into(), text: words.into(), ..Default::default() }),
                 (true, _) => {}
                 (false, _) => { remember(&mut self.never, key); all.push(words.to_owned()); }
@@ -657,20 +658,35 @@ mod tests {
             // the last save of a window that closes
             let close = |n: u64| page.ask("a", "draft", "", json!({"text": "And", "left": [{"key": "wait-one", "text": "Fix the cart"}], "n": n})).unwrap();
             close(3);
-            let now = if arrived { (json!("Fix the cart\n\nAnd"), json!([])) } else { (json!("And"), json!([{"id": "wait-one", "text": "Fix the cart"}])) };
-            assert_eq!((page.kept("draft"), page.kept("queue")), now);
-            // a window far behind still had it as used, and its file is joined to this one: then nobody knows, and the words stay
-            // in sight, once
-            if arrived {
-                page.words.change("pane:7:%9", |k| { k.past.push("wait-one".into()); Ok(()) }).unwrap();
-                page.words.moved("pane:7:%9", "claude:c1").unwrap();
-                for n in [4, 5] { close(n); }
-                assert_eq!((page.kept("draft"), page.kept("sent")), (json!("And"), json!([{"key": "wait-one", "text": "Fix the cart", "seen": 0}])));
-                continue;
-            }
-            // the take-back comes after all
+            // (whoever took them back can have sent them since: they stay in sight, and as doubtful)
+            let now = if arrived { (json!([]), json!([{"key": "wait-one", "text": "Fix the cart", "seen": 0}])) } else { (json!([{"id": "wait-one", "text": "Fix the cart"}]), json!([])) };
+            assert_eq!((page.kept("draft"), page.kept("queue"), page.kept("sent")), (json!("And"), now.0.clone(), now.1.clone()));
+            // once, also when it is said again; and the take-back can come after all
+            close(4);
             assert_eq!(back().unwrap_err()["code"], "changed");
-            assert_eq!((page.kept("draft"), page.kept("queue")), now);
+            assert_eq!((page.kept("draft"), page.kept("queue"), page.kept("sent")), (json!("And"), now.0, now.1));
+        }
+    }
+
+    #[test]
+    fn a_message_another_window_took_back_is_never_said_to_be_unsent() {
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude"});
+        for (method, p) in [("unqueue", json!({"id": "wait-one"})), ("draft", json!({"text": "Fix the cart", "unqueue": ["wait-one"]}))] {
+            let dir = tempfile::tempdir().unwrap();
+            let page = page(&dir);
+            let queue = || page.ask("a", "queue", "wait-one", json!({"text": "Fix the cart", "draft": "", "target": target}));
+            queue().unwrap();
+            let before = std::fs::read(page.words.file("claude:c1")).unwrap();
+            page.ask("b", method, "", p).unwrap();
+            page.ask("b", "say", "press-one", json!({"text": "Fix the cart", "draft": ""})).unwrap();
+            // the first one never heard an answer, and is loaded again
+            let kept = page.ask("c", "kept", "", json!({"mine": ["wait-one"]})).unwrap();
+            assert_eq!((kept.get("never"), &kept["draft"], &kept["queue"]), (None, &json!(""), &json!([])), "{method}");
+            assert_eq!(queue().unwrap_err()["code"], "changed");
+            // nor does it wait again where the file of the name before was left behind
+            std::fs::write(page.words.file("pane:7:%1"), before).unwrap();
+            page.words.moved("pane:7:%1", "claude:c1").unwrap();
+            assert_eq!((page.kept("queue"), page.kept("sent").as_array().unwrap().len()), (json!([]), 1), "{method}");
         }
     }
 
