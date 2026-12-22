@@ -97,15 +97,27 @@ impl App {
             Kind::People => people::open(self),
         };
         let Some(page) = made else { return false };
+        if !self.clear_for_page() { return true; }
         if self.dash { self.toggle_dash(); }
-        // (it showed the thread's checkout, or another page's)
-        self.close_right();
         self.overlay = crate::Overlay::None;
         self.left_at = None;
         // (a shell beside the thread had the keys)
         self.tabs.typing = None;
         self.page = Some((kind.clone(), page));
         self.session.dirty = true;
+        true
+    }
+
+    /// What is beside the thread goes before a page takes its place. false, with a note, while a comment is written there.
+    fn clear_for_page(&mut self) -> bool {
+        if self.split_review() && self.writing_review() {
+            self.session.note = "Finish or cancel your comment in the review first".into();
+            return false;
+        }
+        // (the right sidebar showed the thread's checkout, or another page's)
+        self.close_right();
+        // a review of ⌃R has no sidebar to close with: it would be drawn beside the page, and take its clicks
+        if self.split_review() { self.put_away_review(); }
         true
     }
 
@@ -233,7 +245,10 @@ mod tests {
     struct Field { words: String, stuck: bool, done: bool, said: std::rc::Rc<std::cell::RefCell<Vec<String>>> }
 
     impl Page for Field {
-        fn draw(&mut self, app: &App, _frame: &mut Frame, area: Rect) { crate::view::hit(app, area.x, area.y, area.width, 1, Hit::Page(7)); }
+        fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect) {
+            frame.render_widget("the page's words", area);
+            crate::view::hit(app, area.x, area.y, area.width, 1, Hit::Page(7));
+        }
         fn key(&mut self, _app: &mut App, key: KeyEvent) -> Did {
             match key.code {
                 KeyCode::Char('q') if self.words.is_empty() => Did::Closed,
@@ -394,6 +409,139 @@ mod tests {
             key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
             assert!(app.page.as_ref().unwrap().1.unsaved(), "a click gives the page the keys");
             assert_eq!(app.input.text, "a draft");
+        });
+    }
+
+    /// What the screen shows, 100 by 40.
+    fn drawn(app: &mut App) -> String {
+        app.cols = 100;
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+        t.draw(|f| crate::view::draw(app, f)).unwrap();
+        t.backend().buffer().content.iter().map(|c| c.symbol()).collect()
+    }
+
+    #[test]
+    fn a_review_beside_the_thread_goes_before_a_page_comes() {
+        crate::plan_comments::alone("pages::tests::a_review_beside_the_thread_goes_before_a_page_comes", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.review = Some(crate::review::Review::kept(std::env::current_dir().unwrap(), "worktree"));
+            app.review.as_mut().unwrap().writing = Some("why this?".into());
+            assert!(!app.clear_for_page() && app.review.is_some(), "not with a comment half written");
+            app.review.as_mut().unwrap().writing = None;
+            assert!(app.right.is_none() && app.clear_for_page());
+            assert!(app.review.is_none(), "it would be drawn beside the page, or over it");
+            assert_eq!(app.parked.as_ref().map(|r| r.slug.as_str()), Some("worktree"));
+        });
+    }
+
+    #[test]
+    fn a_menu_over_a_page_has_the_page_behind_it() {
+        crate::plan_comments::alone("pages::tests::a_menu_over_a_page_has_the_page_behind_it", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            assert!(drawn(&mut app).contains("the page's words"));
+            assert!(app.hits.borrow().iter().any(|(_, h)| matches!(h, Hit::Page(_))));
+            app.open_palette();
+            assert!(drawn(&mut app).contains("the page's words"));
+            let hits = app.hits.borrow();
+            assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Choice(_))));
+            assert!(!hits.iter().any(|(_, h)| matches!(h, Hit::Page(_) | Hit::Row(_) | Hit::Fold | Hit::Sub(_))));
+        });
+    }
+
+    #[test]
+    fn an_agents_terminal_does_not_open_over_a_page() {
+        crate::plan_comments::alone("pages::tests::an_agents_terminal_does_not_open_over_a_page", || {
+            let (mut app, tx) = crate::plan_comments::app();
+            app.native_command = Some("/model".into());
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            crate::plan_comments::hear(&mut app, &tx, mallee::session::Msg::Warmed(Err("no".into())));
+            assert!(app.foreground.is_none() && app.native_command.is_none(), "nor later, by itself");
+            assert_eq!(app.session.note, "/model was not opened: a page is in front");
+        });
+    }
+
+    #[test]
+    fn arrows_in_a_review_leave_the_agent_a_thread_starts_with() {
+        crate::plan_comments::alone("pages::tests::arrows_in_a_review_leave_the_agent_a_thread_starts_with", || {
+            let mut app = crate::sizes::app("home");
+            app.input.clear();
+            app.review = Some(crate::review::Review::kept(std::env::current_dir().unwrap(), "worktree"));
+            app.on_agent = false;
+            let was = app.session.agent.clone();
+            app.key(KeyCode::Right.into());
+            assert_eq!(app.session.agent, was);
+            app.on_agent = true;
+            app.key(KeyCode::Right.into());
+            assert_ne!(app.session.agent, was, "in the message box they choose it");
+        });
+    }
+
+    #[test]
+    fn a_click_that_is_not_the_pages_puts_it_away_first() {
+        crate::plan_comments::alone("pages::tests::a_click_that_is_not_the_pages_puts_it_away_first", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let shown = |app: &mut App, stuck| app.page = Some((Kind::Designs, Box::new(Field { words: "beans".into(), stuck, ..Default::default() })));
+            for hit in [Hit::Machines, Hit::Sub(0), Hit::Tab(0), Hit::Terminal, Hit::Picker, Hit::Row(1), Hit::Fold] {
+                shown(&mut app, true);
+                crate::plan_comments::click(&mut app, hit);
+                assert!(app.page.is_some() && app.overlay == crate::Overlay::None && !app.unfold_tools, "{hit:?}");
+            }
+            shown(&mut app, false);
+            crate::plan_comments::click(&mut app, Hit::Machines);
+            assert!(app.page.is_none(), "the machines are listed over the thread, never over a page");
+        });
+    }
+
+    #[test]
+    fn no_other_thread_is_taken_up_behind_a_page() {
+        crate::plan_comments::alone("pages::tests::no_other_thread_is_taken_up_behind_a_page", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let shown = |app: &mut App, stuck| app.page = Some((Kind::Designs, Box::new(Field { words: "beans".into(), stuck, ..Default::default() })));
+            shown(&mut app, true);
+            app.input.set("a draft");
+            assert!(!app.leave_thread() && app.page.is_some());
+            assert_eq!((app.input.text.as_str(), app.session.note.as_str()), ("a draft", "no room on the disk"));
+            shown(&mut app, false);
+            assert!(app.leave_thread() && app.page.is_none());
+        });
+    }
+
+    #[test]
+    fn the_review_section_beside_a_page_leaves_the_page() {
+        crate::plan_comments::alone("pages::tests::the_review_section_beside_a_page_leaves_the_page", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.tabs.strip.open.push(Tab::File("Cargo.toml".into()));
+            app.tabs.strip.active = 1;
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            app.toggle_right();
+            crate::plan_comments::click(&mut app, Hit::RightSection(crate::right::Section::Review));
+            assert!(app.page.is_some() && app.right.is_some() && app.split_review());
+            // ⌃R in the sidebar's other sections shows a review without the sidebar: not here
+            crate::plan_comments::click(&mut app, Hit::RightSection(crate::right::Section::Files));
+            key(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+            assert!(app.page.is_some() && app.right.is_some());
+        });
+    }
+
+    #[test]
+    fn a_thread_that_changes_behind_a_page_moves_no_keys() {
+        crate::plan_comments::alone("pages::tests::a_thread_that_changes_behind_a_page_moves_no_keys", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.follow_thread_tabs();
+            let first = app.session.pane();
+            app.review = Some(crate::review::Review::kept(std::env::current_dir().unwrap(), "worktree"));
+            app.session.target.lock().unwrap().pane = "another".into();
+            app.follow_thread_tabs();
+            assert!(app.review.is_none(), "it is the first thread's");
+            app.page = Some((Kind::Designs, Box::<Field>::default()));
+            app.toggle_right();
+            app.on_agent = true;
+            app.left_at = Some(crate::sidebar::Item::Machines);
+            app.session.target.lock().unwrap().pane = first;
+            app.follow_thread_tabs();
+            assert!(app.page.is_some() && app.right.is_some() && app.on_agent && app.left_at.is_some());
+            assert!(app.review.is_none() && app.parked.is_some(), "its review waits, not beside the page");
         });
     }
 }

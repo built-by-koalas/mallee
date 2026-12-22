@@ -5406,8 +5406,18 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let side = side_open(app, full.width);
     let top_y = if full.height >= 8 { grid::top(full.height) } else { 0 };
     if top_y > 0 { title(app, frame, px, pw); }
-    if app.page.is_some() && app.overlay == Overlay::None {
+    if app.page.is_some() {
+        let hits = app.hits.borrow().len();
         crate::pages::draw(app, frame, Rect::new(px, top_y, pw, full.height.saturating_sub(top_y)));
+        // ⌃K stands on its last rows, never on the thread behind it, and nothing of the page takes a click meanwhile
+        if app.overlay != Overlay::None {
+            app.hits.borrow_mut().truncate(hits);
+            let bottom = footer.saturating_sub(margin);
+            wipe(frame, bottom, full.height);
+            let top = composer(app, frame, px, bottom.saturating_sub(2), pw, 1);
+            overlays(app, frame, px, top, pw, &menu);
+            status(app, frame, px, footer, pw, &menu);
+        }
         if side { sidebar(app, frame); }
         return;
     }

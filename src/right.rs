@@ -420,7 +420,10 @@ impl App {
         if panel.section == section { return; }
         let root = panel.root.clone();
         // The review section is the review beside the thread, not one in a document tab.
-        if section == Section::Review && self.tabs.strip.active != 0 { self.show_tab(tabs::Tab::Thread); }
+        if section == Section::Review && self.tabs.strip.active != 0 {
+            // (beside a page it stays there: the page's checkout is not the thread's, whose agent would be sent its findings)
+            if self.page.is_some() { self.put_away_review(); self.tabs.strip.active = 0; } else { self.show_tab(tabs::Tab::Thread); }
+        }
         self.close_right();
         if section == Section::Review {
             let mut r = if let Some(mut review) = self.parked.take_if(|r| !r.browse && r.root == root) {
@@ -516,7 +519,8 @@ impl App {
             self.select_right(section);
         } else if key.code == Char('r') && key.modifiers == KeyModifiers::CONTROL {
             self.select_right(Section::Review);
-            self.right = None;
+            // (beside a page it has no place without its sidebar)
+            if self.page.is_none() { self.right = None; }
         } else if panel.section == Section::Review && self.review.is_some() {
             return false;
         } else if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {

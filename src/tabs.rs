@@ -295,16 +295,26 @@ impl App {
             Thread::Pane(pane)
         } else { Thread::New };
         if thread == self.tabs.thread { return; }
+        // a page stays, with what is beside it and what has the keys: only the thread behind them changes
+        let front = self.page.take().map(|page| {
+            let review = if self.right.is_some() && self.split_review() { self.review.take() } else { None };
+            (page, review, self.right.take(), self.on_agent, self.left_at.clone())
+        });
         self.change_thread_tabs(thread);
         let row = &self.tabs.strip;
         if let Thread::Conversation(id) = &self.tabs.thread
             && row.open.len() == 1 && row.split.is_none() && row.hidden.is_empty() && self.review.is_none()
         {
             let id = id.clone();
-            // the one that was in front is again, but behind a page that came first
-            let page = self.page.take();
             self.tabs_again(&id);
-            self.page = page;
+        }
+        if let Some((page, review, right, on_agent, left_at)) = front {
+            if review.is_some() || self.split_review() {
+                self.put_away_review();
+                self.tabs.strip.active = 0;
+            }
+            if review.is_some() { self.review = review; }
+            (self.page, self.right, self.on_agent, self.left_at, self.tabs.typing) = (Some(page), right, on_agent, left_at, None);
         }
     }
 
@@ -377,7 +387,7 @@ impl App {
         self.tabs.strip.active = 0;
     }
 
-    fn put_away_review(&mut self) {
+    pub(super) fn put_away_review(&mut self) {
         if let Some(r) = self.review.take() {
             if parks_over(self.parked.as_ref().map(|p| p.slug.as_str()), &r.slug, self.tabs.strip.active != 0) {
                 self.parked = Some(r);
@@ -764,7 +774,7 @@ impl Tabs {
 
 impl App {
     pub(super) fn thread_visible(&self) -> bool {
-        self.tabs.strip.active == 0 && self.page.is_none() || self.overlay != Overlay::None
+        self.page.is_none() && (self.tabs.strip.active == 0 || self.overlay != Overlay::None)
     }
 
     pub(super) fn tab_action_space(&self, width: u16, labels: &[Label]) -> u16 {

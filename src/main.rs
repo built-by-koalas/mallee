@@ -2222,6 +2222,8 @@ impl App {
             self.session.note = format!("Cannot switch · {e}");
             return None;
         }
+        // whatever takes another thread up comes by here: never behind a page
+        if !self.leave_page() { return None; }
         self.close_right();
         self.input.clear();
         let draft = self.draft.take().map(|d| d.path().to_path_buf());
@@ -2392,7 +2394,8 @@ impl App {
             }
             if let Some(q) = refused { self.back_in_queue(&q); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
-                self.native_menu(command);
+                // (its terminal would take the keys meant for the page)
+                if self.page.is_some() { self.session.note = format!("{command} was not opened: a page is in front"); } else { self.native_menu(command); }
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
                 // an answer being written outlives its question
@@ -5889,13 +5892,18 @@ impl App {
         if !matches!(hit, Some(Hit::SideMenu(..))) && (self.sidebar.menu.take().is_some() || self.sidebar.pick.take().is_some()) {
             return self.session.dirty = true;
         }
+        // a click that is not one of these is the thread's (the head stays drawn over a page): the page goes first
+        let beside = match hit {
+            None | Some(Hit::Page(_) | Hit::Left(_) | Hit::SideMenu(..) | Hit::SideAll(_) | Hit::SideKey(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::ShowKeys | Hit::Leader(_)) => true,
+            Some(Hit::Choice(_) | Hit::Timeline(_) | Hit::Archive | Hit::Back | Hit::Search | Hit::Draft(..)) => self.overlay != Overlay::None,
+            _ => false,
+        };
+        if !beside && !self.leave_page() { return; }
         let enter = KeyEvent::from(KeyCode::Enter);
         // a question's card clicked: it has the keys now, and answers only what it showed
         let answers = matches!(hit, Some(Hit::Question(_) | Hit::Answer(_) | Hit::Submit | Hit::AddNote | Hit::ResetChecks));
         if answers || matches!(hit, Some(Hit::QuestionBody)) { self.question.given = true; }
         if answers && !self.question.sending && !self.question_shown() { return; }
-        // the head stays drawn over a page, and is the thread's
-        if matches!(hit, Some(Hit::Picker | Hit::Mode | Hit::Stop | Hit::Control(_) | Hit::Custom(_) | Hit::Native | Hit::TurnStats | Hit::Recap | Hit::Subs)) && !self.leave_page() { return; }
         match hit {
             Some(Hit::Picker) if self.overlay == Overlay::Ribbon => self.overlay_key(KeyCode::Esc.into()),
             Some(Hit::Picker) => self.open_ribbon(),
@@ -6260,7 +6268,8 @@ impl App {
         if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
         // ← → alone too: a terminal often sends ⌥← as a word's move, and with nothing written there is none
-        if !ctrl && !key.modifiers.contains(KeyModifiers::SHIFT) && self.input.text.is_empty() && self.overlay == Overlay::None && self.session.home() && matches!(key.code, KeyCode::Left | KeyCode::Right) {
+        if !ctrl && !key.modifiers.contains(KeyModifiers::SHIFT) && self.input.text.is_empty() && self.overlay == Overlay::None && self.session.home()
+            && (self.review.is_none() || self.on_agent) && matches!(key.code, KeyCode::Left | KeyCode::Right) {
             let n = self.ribbon_agents().len().max(1);
             let at = self.ribbon_agents().iter().position(|a| *a == self.session.agent).unwrap_or(0);
             return self.dock_to(if key.code == KeyCode::Right { (at + 1) % n } else { (at + n - 1) % n });
@@ -6385,7 +6394,7 @@ impl App {
                 }
                 review::Out::Agent => self.on_agent = true,
                 // (what this thread's agent showed is not for beside a page)
-                review::Out::Shown(_) if self.page.is_some() => {}
+                review::Out::Shown(_) | review::Out::Show(_) if self.page.is_some() => {}
                 review::Out::Shown(by) => self.step_shown(by),
                 review::Out::Edit(path, line) => self.editing = Some((path, line)),
                 // a checklist's item: where it says so, the keys kept on the review
@@ -7897,7 +7906,11 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         app.input.insert(text.lines().next().unwrap_or_default());
                     }
                 }
-                Term::Paste(text) if app.page.is_some() && app.overlay == Overlay::None => app.page_paste(&text),
+                // over a page nothing is pasted behind it: it is the page's, or a list's search
+                Term::Paste(text) if app.page.is_some() => {
+                    if app.overlay == Overlay::None { app.page_paste(&text); }
+                    else if app.picker_draft.is_some() { app.input.insert(text.lines().next().unwrap_or_default()); app.pick = 0; }
+                }
                 Term::Paste(text) if app.paste_right(&text) => {}
                 Term::Paste(_) if app.dash && !app.dash_card && app.overlay == Overlay::None => {
                     app.session.note = "Open a conversation before pasting".into();
