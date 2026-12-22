@@ -1,6 +1,6 @@
 //! A terminal owns one draft at a time. The OS releases its lock even on a forced exit.
 use crate::compose::{Attachment, Composer};
-use std::{fs::{self, File}, io, os::unix::fs::MetadataExt, path::{Path, PathBuf}};
+use std::{fs::{self, File}, io, os::unix::fs::MetadataExt, path::{Path, PathBuf}, sync::{Mutex, MutexGuard, PoisonError}};
 
 pub struct Draft {
     scope: PathBuf,
@@ -154,13 +154,86 @@ pub fn new_threads() -> PathBuf {
     crate::config_file("desktop-drafts").join("new-threads")
 }
 
-/// What `keep` wrote there, or the default.
+/// The files of `keep` that could not be read: damaged, or written by a newer mallee.
+struct Unread {
+    /// Those that could not be moved aside: nothing is written over them.
+    stuck: Vec<PathBuf>,
+    /// Where each is now, until the person is told.
+    untold: Vec<PathBuf>,
+}
+
+/// Held while one is read, moved or written, so that no reader moves aside what was just written.
+static UNREAD: Mutex<Unread> = Mutex::new(Unread { stuck: Vec::new(), untold: Vec::new() });
+
+fn unread() -> MutexGuard<'static, Unread> {
+    UNREAD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Unread {
+    fn set_aside(&mut self, file: &Path) -> io::Result<()> {
+        match move_aside(file) {
+            Ok(to) => self.untold.push(to),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                if !self.stuck.iter().any(|f| f == file) {
+                    self.stuck.push(file.into());
+                    self.untold.push(file.into());
+                }
+                return Err(e);
+            }
+        }
+        self.stuck.retain(|f| f != file);
+        Ok(())
+    }
+}
+
+/// To a name beside it that no file has.
+fn move_aside(file: &Path) -> io::Result<PathBuf> {
+    let mut n = 1;
+    loop {
+        let mut to = file.as_os_str().to_owned();
+        to.push(format!(".unread-{n}"));
+        let to = PathBuf::from(to);
+        // The name is taken first: a rename goes over what is there.
+        match File::create_new(&to) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+            Ok(_) => {
+                return match fs::rename(file, &to) {
+                    Ok(()) => Ok(to),
+                    Err(e) => {
+                        let _ = fs::remove_file(&to);
+                        Err(e)
+                    }
+                };
+            }
+        }
+    }
+}
+
+/// Where the files under `dir` are that could not be read, each told once.
+pub fn untold(dir: &Path) -> Vec<PathBuf> {
+    unread().untold.extract_if(.., |file| file.starts_with(dir)).collect()
+}
+
+/// What `keep` wrote there, or the default. A file that can't be read is moved aside, for what is kept next goes there.
 pub fn kept<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
-    fs::read(file).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default()
+    let mut unread = unread();
+    let was = match fs::read(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return T::default(),
+        was => was.ok().and_then(|was| serde_json::from_slice(&was).ok()),
+    };
+    was.unwrap_or_else(|| {
+        // One that can't be moved is not written over either.
+        let _ = unread.set_aside(file);
+        T::default()
+    })
 }
 
 /// Written whole or not at all, for this person alone. The default value removes the file.
 pub fn keep<T: serde::Serialize + Default + PartialEq>(file: &Path, value: &T) -> io::Result<()> {
+    let mut unread = unread();
+    if unread.stuck.iter().any(|f| f == file) { unread.set_aside(file)?; }
     if *value == T::default() {
         return fs::remove_file(file).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
     }
@@ -181,6 +254,46 @@ pub fn note_file(notes: &Path, slug: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_file_that_cannot_be_read_is_moved_aside_and_told_once() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("words");
+        let (first, second) = (dir.path().join("words.unread-1"), dir.path().join("words.unread-2"));
+        for (damaged, aside) in [("[\"first", &first), ("[7]", &second)] {
+            fs::write(&file, damaged)?;
+            assert!(kept::<Vec<String>>(&file).is_empty());
+            keep(&file, &vec!["new".to_string()])?;
+            assert_eq!(kept::<Vec<String>>(&file), ["new"]);
+            assert_eq!(fs::read_to_string(aside)?, damaged);
+            assert_eq!(untold(dir.path()), [aside.clone()]);
+            assert!(untold(dir.path()).is_empty());
+        }
+        assert_eq!(fs::read_to_string(&first)?, "[\"first", "the earlier one is still there");
+        // One of an older mallee, without a field, and one of a newer, with another, are read.
+        fs::write(&file, r#"{"text":"old","later":1}"#)?;
+        assert_eq!(kept::<Unsent>(&file).text, "old");
+        assert!(kept::<Unsent>(&dir.path().join("none")) == Unsent::default() && untold(dir.path()).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_file_that_cannot_be_moved_aside_is_not_written_over() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        // A folder can be neither read as a file nor renamed over one.
+        let file = dir.path().join("words");
+        fs::create_dir(&file)?;
+        for _ in 0..2 { assert!(kept::<Vec<String>>(&file).is_empty()); }
+        assert_eq!(untold(dir.path()), [file.clone()]);
+        assert!(keep(&file, &vec!["new".to_string()]).is_err() && keep(&file, &Vec::<String>::new()).is_err());
+        assert!(file.is_dir() && untold(dir.path()).is_empty());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1, "no name is left taken");
+        // Once it is gone, words are kept again.
+        fs::remove_dir(&file)?;
+        keep(&file, &vec!["new".to_string()])?;
+        assert_eq!(kept::<Vec<String>>(&file), ["new"]);
+        Ok(())
+    }
 
     #[test]
     fn delivery_only_removes_the_confirmed_draft() -> io::Result<()> {
