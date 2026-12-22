@@ -425,8 +425,9 @@ impl Shell {
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
             tabs.resize(window.viewport_size().width, self.hidden);
         }
-        let page = self.page.as_ref().map(crate::relay::Page::title);
-        let first = self.new_thread.is_some() && self.project().is_none();
+        let page = self.page.as_ref().map(|p| p.title(cx));
+        let team = matches!(self.page, Some(crate::relay::Page::Team(_)));
+        let first = self.new_thread.is_some() && self.project().is_none() && !team;
         let tabs = self.current_tabs().filter(|tabs| page.is_none() && !tabs.other.is_empty());
         top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 8. }))
@@ -442,8 +443,8 @@ impl Shell {
                     .min_w_0()
                     .h_full()
                     .items_center()
-                    .map(|bar| match page {
-                        Some(title) => bar.child(self.tab(0, title.into(), cx).child(title)),
+                    .map(|bar| match &page {
+                        Some(title) => bar.child(self.tab(0, title.clone(), cx).child(title.clone())),
                         None => bar.child(self.thread_tab(cx)),
                     })
                     .when_some(tabs, |bar, tabs| {
@@ -468,9 +469,9 @@ impl Shell {
                     .when(page.is_none() && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
                     .child(drag()),
             )
-            // Nothing to share on the relay's own pages, nor on the first page, which has nothing beside it either.
-            .children((page.is_none() && !first).then(|| {
-                div()
+            // Nothing to share on the first page, which has nothing beside it either.
+            .when(!first, |bar| {
+                let share = div()
                     .debug_selector(|| "share".into())
                     .flex_none()
                     .flex()
@@ -481,9 +482,9 @@ impl Shell {
                     .text_size(px(13.))
                     .text_color(t.t2)
                     .child(icon!("share", t.t2).size(px(14.)))
-                    .child("Share")
-            }))
-            .when(!first, |bar| bar.child(self.panel_toggle(cx)))
+                    .child("Share");
+                bar.child(self.share_button(share, cx)).child(self.panel_toggle(cx))
+            })
             .children(window_controls(window, t))
     }
 

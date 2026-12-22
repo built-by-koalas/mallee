@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 const NO_KEY: &str = "missing relay wrapping key. Enroll this device before using thread membership";
 const DENIED: &str = "thread membership change refused. Check grants, device approval and current epoch";
+const UNSEEN: &str = "the devices of this thread changed since they were shown. Nobody was let in, and its key is the same. Compare them again";
 const MISMATCH: &str = "fingerprint mismatch. Compare the full fingerprints independently";
 
 pub enum Membership<'a> {
@@ -22,6 +23,9 @@ pub enum Membership<'a> {
     Invite { org: &'a str, thread: &'a str, account: &'a str, fingerprint: &'a str },
     Accept { org: &'a str, thread: &'a str, issuer_fingerprint: &'a str },
     Rotate { org: &'a str, thread: &'a str },
+    /// Rotate to exactly the devices with these fingerprints, which the person was shown: who stays and who comes in.
+    /// Anything else fails and changes nothing.
+    Admit { org: &'a str, thread: &'a str, devices: &'a [String] },
     Confirm { org: &'a str, thread: &'a str },
 }
 
@@ -333,7 +337,7 @@ impl Session {
             Membership::List { org, thread } => {
                 let log = format!("{org}/{thread}");
                 let (_, history) = fetch_and_pin(self, root, org, thread, &log, &me, wrap, input, out)?;
-                let Reply::ThreadState { frozen, pending, .. } =
+                let Reply::ThreadState { frozen, surviving, accepted, pending } =
                     ask(Command::State { org: org.into(), thread: thread.into() }, input, out)?
                 else {
                     return Err(INVALID.into());
@@ -347,18 +351,30 @@ impl Session {
                             "signing": m.signing,
                             "fingerprint": m.fingerprint(),
                             "current": *m == me,
+                            // The relay's word. The next key leaves out whoever does not stay.
+                            "stays": surviving.contains(&(m.account.clone(), m.signing.clone())),
                         }),
                     )?;
                 }
+                // Signed by both sides for this epoch, as `Rotate` wants it. Anything else let nobody in.
+                let sound = |a: &&SignedAcceptance| {
+                    a.valid(&self.origin, org, thread)
+                        && a.invite.invite.previous == history.head()
+                        && a.invite.invite.epoch == history.epoch()
+                };
+                let accepted: Vec<_> = accepted.iter().filter(sound).map(|a| &a.acceptance.target).collect();
                 for p in pending {
+                    // Its fingerprint covers its account ID, so comparing the one confirms the other.
+                    let target = accepted.iter().find(|t| t.fingerprint() == p.fingerprint);
                     send(
                         display,
                         &serde_json::json!({
                             "kind": "invite",
                             "account": p.account,
+                            "id": target.map(|t| &t.account),
                             "signing": p.signing,
                             "fingerprint": p.fingerprint,
-                            "accepted": p.accepted,
+                            "accepted": target.is_some(),
                             "expires": p.expires,
                         }),
                     )?;
@@ -468,7 +484,7 @@ impl Session {
                 }
                 Ok("invitation accepted; ask a current participant to run mallee relay membership rotate".into())
             }
-            Membership::Rotate { org, thread } => {
+            Membership::Rotate { org, thread } | Membership::Admit { org, thread, .. } => {
                 let log = format!("{org}/{thread}");
                 let (before, mut history) = fetch_and_pin(self, root, org, thread, &log, &me, wrap, input, out)?;
                 if history.heads.is_empty() {
@@ -518,6 +534,13 @@ impl Session {
                     joins.push(acc);
                 }
                 let members: Vec<roster::Device> = next_members.into_values().collect();
+                // Someone may have come or gone since, and the relay picks what it lists.
+                if let Membership::Admit { devices: shown, .. } = &command {
+                    let next: BTreeSet<String> = members.iter().map(roster::Device::fingerprint).collect();
+                    if next != shown.iter().cloned().collect() {
+                        return Err(UNSEEN.into());
+                    }
+                }
                 if members.len() > MAX_MEMBERS {
                     return Err(format!("thread membership exceeds maximum of {MAX_MEMBERS} devices").into());
                 }

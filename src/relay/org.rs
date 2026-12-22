@@ -96,6 +96,7 @@ pub enum Action {
     ThreadShare { thread: String, kind: Target, target: String },
     ThreadUnshare { thread: String, kind: Target, target: String },
     ThreadList {},
+    ThreadNames { thread: String },
     MembershipInit { thread: String, epoch: u32 },
     MembershipInvite { thread: String, account: String, device: String },
     MembershipAccept { thread: String, account: String, device: String },
@@ -170,7 +171,7 @@ impl Command {
 
     pub fn query(&self) -> bool {
         use Action::*;
-        matches!(self.command, List {} | Members {} | Devices {} | Audit {} | GroupList {} | ThreadList {})
+        matches!(self.command, List {} | Members {} | Devices {} | Audit {} | GroupList {} | ThreadList {} | ThreadNames { .. })
     }
 }
 
@@ -182,6 +183,7 @@ pub(super) enum Item {
     Device { account: String, device: String, approved: bool, fingerprint: Option<String>, requires_owner: bool },
     Group { group: String, account: Option<String> },
     Thread { thread: String, access: bool },
+    Name { account: String, name: String },
     Audit { seq: i64, at: i64, actor: String, device: String, change: Action },
 }
 
@@ -260,6 +262,13 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
     {
         return Ok(Reply::Forbidden);
     }
+    if let Action::ThreadNames { thread } = &command {
+        // As narrow as reading the thread, whatever the role. An administrator without access gets nothing here.
+        if let Some(reply) = denied(&tx, binding, &format!("{org}/{thread}"))? {
+            return Ok(reply);
+        }
+        return names(&tx, &org, thread, offset);
+    }
     if query {
         let Some(role) = role else { return Ok(Reply::Forbidden) };
         return list(&tx, &org, account, role, command, offset, restricted);
@@ -321,6 +330,20 @@ pub(super) fn audit(db: &Connection, org: &str, account: &str, device: &str, com
         params![org, account, device, entry],
     )?;
     Ok(())
+}
+
+/// Names for the accounts in the thread's signed membership, past members included. Whoever may read the thread already
+/// holds their account IDs. Someone with access who never joined is left out.
+fn names(db: &Connection, org: &str, thread: &str, offset: u32) -> rusqlite::Result<Reply> {
+    page(
+        db,
+        "SELECT id,name FROM accounts WHERE id IN (
+            SELECT json_extract(m.value,'$.account') FROM thread_membership_events e, json_each(e.entry,'$.change.members') m
+            WHERE e.org=?1 AND e.thread=?2
+         ) ORDER BY name LIMIT 65 OFFSET ?3",
+        params![org, thread, offset],
+        |r| Ok(Item::Name { account: r.get(0)?, name: r.get(1)? }),
+    )
 }
 
 fn list(

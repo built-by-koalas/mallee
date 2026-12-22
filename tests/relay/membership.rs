@@ -187,6 +187,45 @@ fn uninitialized_threads_require_creator_anchor_and_invitations_check_fingerprin
 }
 
 #[test]
+fn a_new_key_is_for_exactly_the_devices_that_were_shown() {
+    let s = Server::new();
+    let (bo, cy) = (Server::signup(s.path(), "bo"), Server::signup(s.path(), "cy"));
+    for (name, client) in [("bo", &bo), ("cy", &cy)] {
+        s.ada.changed(s.path(), "lab", json!({"action":"invite","account":name}));
+        client.changed(s.path(), "lab", json!({"action":"accept"}));
+        let device = client.session.device().unwrap();
+        s.ada.changed(s.path(), "lab", json!({"action":"approve","account":name,"device":device}));
+        s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":name}));
+        let fingerprint = client.fingerprint();
+        s.ada.membership(s.path(), Membership::Invite { org: "lab", thread: "l", account: name, fingerprint: &fingerprint }).unwrap();
+        let issuer_fingerprint = s.ada.fingerprint();
+        client.membership(s.path(), Membership::Accept { org: "lab", thread: "l", issuer_fingerprint: &issuer_fingerprint }).unwrap();
+    }
+    let admit = |devices: &[String]| s.ada.membership(s.path(), Membership::Admit { org: "lab", thread: "l", devices });
+    let (ada, bo, cy) = (s.ada.fingerprint(), bo.fingerprint(), cy.fingerprint());
+    let inside = || s.ada.membership_list(s.path(), "lab", "l").iter().filter(|l| l["kind"] == "member").count();
+    let gone = "0".repeat(64);
+    // Someone accepted since, someone's invitation ran out since, or this device itself was not named.
+    for shown in [vec![], vec![&ada], vec![&ada, &bo], vec![&ada, &bo, &cy, &gone], vec![&bo, &cy]] {
+        let shown: Vec<_> = shown.into_iter().cloned().collect();
+        let error = format!("{:?}", admit(&shown).unwrap_err());
+        assert!(error.contains("Nobody was let in"), "{error}");
+        assert_eq!(inside(), 1);
+    }
+    admit(&[cy.clone(), bo.clone(), ada.clone()]).unwrap();
+    assert_eq!(inside(), 3);
+    // Out by the relay's word: named as such, and not kept by someone who was shown it stays.
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"bo"}));
+    let list = s.ada.membership_list(s.path(), "lab", "l");
+    let out: Vec<_> = list.iter().filter(|l| l["stays"] == false).map(|l| l["fingerprint"].as_str().unwrap()).collect();
+    assert_eq!(out, [&bo]);
+    let error = format!("{:?}", admit(&[ada.clone(), bo, cy.clone()]).unwrap_err());
+    assert!(error.contains("changed since they were shown"), "{error}");
+    admit(&[ada, cy]).unwrap();
+    assert_eq!(inside(), 2);
+}
+
+#[test]
 fn removal_freezes_immediately_never_revives_on_regrant_and_rotates_cleanly() {
     let s = Server::new();
     let bo = s.register("bo");
