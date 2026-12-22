@@ -29,7 +29,7 @@ pub const OWN: &[(&str, &str, bool, &str)] = &[
     ("open", "a folder as a project: mallee opened in it (/open ~/src/shop)", false, ""),
     ("terminal", "a shell in this worktree, beside mallee", true, ""),
     ("left", "show or hide worktrees and threads", true, "prefix b"),
-    ("right", "the right sidebar, opened or closed: agents, board, memory", true, "ctrl-s"),
+    ("right", "show or hide files, changes, review and project notes", true, "ctrl-z i"),
     ("popup", "Browse popups · /popup type opens the typing game", true, ""),
     ("files", "the repository's files, as nvim shows them: c attaches the lines in hand to your message", true, ""),
     ("fix", "the review's open findings, sent to the agent to fix", true, ""),

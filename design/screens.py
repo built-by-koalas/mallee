@@ -49,6 +49,7 @@ def mallee(*args, cwd=SHOP, check=True):
 def make_home():
     (HOME / "bin").mkdir(parents=True)
     (HOME / "config/mallee").mkdir(parents=True)
+    (HOME / ".profile").write_text("PS1='$ '\n")   # a shell tab's prompt names no real machine or person
     (HOME / "config/mallee/places.toml").write_text('names = ["sydney", "perth", "hobart", "darwin"]\n')
     cache = HOME / ".cache/mallee/driver"; cache.mkdir(parents=True)
     for p in ("pi", "opencode", "agy", "grok"):
@@ -412,6 +413,31 @@ def tabs():
     return s
 
 @scene
+def terminals():
+    cwd = HOME / "code/sydney"
+    mallee("run", "save", "--", "sh", "-c", "echo '$ cargo test save'; echo 'running 421 tests'; exec sleep 300", cwd=cwd)
+    mallee("run", "web", "--ready", "Local:", "--", "sh", "-c",
+           "printf '\\n  VITE v7.1.3  ready in 612 ms\\n\\n  ->  Local:   http://localhost:5173/\\n  ->  Network: use --host to expose\\n'; exec sleep 300", cwd=cwd)
+    mux = ["tmux", "-S", str(HOME / "private.sock")]
+    for job in json.loads(mallee("jobs", "--json", cwd=cwd)):
+        tag = json.loads(sh(*mux, "display-message", "-pt", job["pane"], "#{@mallee_job}"))
+        tag["owner"] = f'codex {job["pane"]}' if job["name"] == "save" else "sam"
+        sh(*mux, "set-option", "-pt", job["pane"], "@mallee_job", json.dumps(tag))
+    s = Screen(cwd, "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass"); time.sleep(2)
+    s.keys("C-q", ":", "lit:job web", "Enter"); s.wait("web · job · ready"); s.shot("terminal-job")
+    if COLS >= 96:
+        s.keys("C-q", "T"); s.wait("Both tests pass"); time.sleep(1.5); s.shot("terminal-split")
+        s.keys("C-q", "T")
+    else:
+        # the fallback: too narrow to have it beside the thread, the tab says so and stays a tab
+        s.keys("C-q", "T"); s.wait("needs 96 columns"); s.shot("terminal-split-fallback")
+    s.keys("C-q", "C"); s.wait("shell · "); time.sleep(1); s.shot("terminal-tab")
+    s.keys("Escape"); s.wait("Both tests pass")
+    s.keys("C-z", "j"); s.wait("Forwarded ports"); s.shot("statusbar-jobs")
+    return s
+
+@scene
 def agent_terminal():
     s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty"); s.wait("Both tests pass")
     s.keys("C-q", "v"); s.wait("Welcome to"); s.shot("agent-terminal"); return s
@@ -523,6 +549,32 @@ def sidebar():
     s.wait("Inbox")
     s.shot("sidebar-inbox")
     k.close()
+    return s
+
+
+@scene
+def right_sidebar():
+    repo = HOME / "code/sydney"
+    (repo / "src/cart.js").rename(repo / "src/checkout.js")
+    git("config", "user.name", "Sam", cwd=repo)
+    mallee("review", "open", cwd=repo)
+    mallee("review", "add", "-f", "src/search.js", "-l", "5", "--type", "suggestion",
+           "--severity", "minor", "Test a query containing only spaces", cwd=repo)
+    for slug, title, body in [
+        ("plan/search", "Empty searches", "Trim the query before matching. A blank search should show no products."),
+        ("plan/results", "Product results", "Show the name and price of each matching product."),
+    ]:
+        note = HOME / "note.md"
+        note.write_text(body)
+        mallee("notes", "write", slug, "--title", title, "--file", str(note), cwd=repo)
+    s = Screen(repo, "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass")
+    s.keys("C-z", "i"); s.wait("4 files · +"); s.shot("right-changes")
+    s.keys("1"); s.wait("▾ src"); s.shot("right-files")
+    s.keys("3"); s.wait("READ NEXT"); s.wait("NEEDS YOU"); s.shot("right-review")
+    s.keys("j", "j", "j", "Enter"); s.wait("reply", gone="READ NEXT"); s.shot("right-finding")
+    s.keys("4"); s.wait("plan/search"); s.shot("right-notes")
+    s.keys("/", "search", "Enter", "Enter"); s.wait("Trim the query"); s.shot("right-note")
     return s
 
 

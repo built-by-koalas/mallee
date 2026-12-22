@@ -80,8 +80,11 @@ pub fn checkout_edits(root: &std::path::Path) -> Result<Vec<ChangedFile>, String
 }
 
 /// Tracked and untracked paths for @, the file browser and full-tree searches.
+/// A tracked file deleted from the worktree is gone: -t tags it R beside its cached H entry.
 pub fn checkout_files(root: &std::path::Path) -> Result<Vec<String>, String> {
-    listed(root, &[])
+    let tagged = listed(root, &["-t", "--deleted"])?;
+    let deleted: std::collections::HashSet<&str> = tagged.iter().filter_map(|p| p.strip_prefix("R ")).collect();
+    Ok(tagged.iter().filter_map(|p| p.get(2..)).filter(|p| !deleted.contains(p)).map(String::from).collect())
 }
 
 fn listed(root: &std::path::Path, args: &[&str]) -> Result<Vec<String>, String> {
@@ -1105,7 +1108,9 @@ mod tests {
             std::fs::write(file, "").unwrap();
         }
         std::fs::write(root.join(".gitignore"), "out/\ngenerated/\n").unwrap();
-        git(root, &["add", "src/a.rs"]).unwrap();
+        std::fs::write(root.join("gone.rs"), "").unwrap();
+        git(root, &["add", "src/a.rs", "gone.rs"]).unwrap();
+        std::fs::remove_file(root.join("gone.rs")).unwrap();
         let children = |path: &str| checkout_children(root, Path::new(path)).unwrap();
         assert_eq!(children(""), [("new".into(), true), ("src".into(), true), (".gitignore".into(), false)]);
         assert_eq!(children("src"), [("src/[new]".into(), true), ("src/a.rs".into(), false)]);

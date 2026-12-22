@@ -98,3 +98,27 @@ impl Window {
         if self.machine.is_empty() { self.name.clone() } else { format!("{} @{}", self.name, self.machine) }
     }
 }
+
+/// How a machine is shown to the person: "this Mac" (or "this computer" elsewhere) for this
+/// computer, otherwise the machine's mallee name.
+pub fn host_label(machine: &str) -> String {
+    if machine.is_empty() || machine == mallee_machines::LOCAL {
+        if cfg!(target_os = "macos") { "this Mac".into() } else { "this computer".into() }
+    } else {
+        machine.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_label_names_this_machine_and_keeps_remote_names() {
+        let local = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
+        assert_eq!(host_label(""), local);
+        assert_eq!(host_label(mallee_machines::LOCAL), local);
+        assert_eq!(host_label("box"), "box");
+        assert_eq!(host_label("fedora"), "fedora");
+    }
+}

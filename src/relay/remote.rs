@@ -1,33 +1,41 @@
 //! Pinned SSH routes to a relay. The file holds a host and the relay origin, never a secret.
 //! SSH authenticates the host. The pinned origin stops a re-pointed host from receiving a session.
 use super::client::hello;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{AtFlags, Mode, OFlags};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Write};
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 const SSH: &str = "/usr/bin/ssh";
 const FILE: &str = "remotes.json";
+/// Seconds without a byte before a relay counts as gone. A live one answers at once, or sends a heartbeat every
+/// 15 s, so a connected but stuck relay cannot hang a client.
+const SILENCE: i64 = if cfg!(test) { 5 } else { 60 };
 const DEFAULT_COMMAND: &str = "mallee relay serve --stdio";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Remote {
-    target: String,
-    origin: String,
+    pub target: String,
+    pub origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     command: Option<String>,
 }
 
-type Remotes = BTreeMap<String, Remote>;
+pub(super) type Remotes = BTreeMap<String, Remote>;
+
+pub(super) type Input = BufReader<io::Chain<Cursor<Vec<u8>>, Wire<ChildStdout>>>;
+pub(super) type Output = Wire<ChildStdin>;
 
 /// A spawned relay whose greeting has been checked. `input` replays the greeting first.
 pub(super) struct Link {
     pub child: Child,
-    pub input: BufReader<io::Chain<Cursor<Vec<u8>>, Wire<ChildStdout>>>,
-    pub output: Wire<ChildStdin>,
+    pub input: Input,
+    pub output: Output,
 }
 
 /// A pipe to the relay. Any failure on it is a dropped connection, unlike a failure on local output.
@@ -37,9 +45,16 @@ fn dropped(_: io::Error) -> io::Error {
     io::Error::other(super::client::DROPPED)
 }
 
-impl<T: Read> Read for Wire<T> {
+impl<T: Read + AsFd> Read for Wire<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let silence = Timespec { tv_sec: SILENCE, tv_nsec: 0 };
         loop {
+            match poll(&mut [PollFd::new(&self.0, PollFlags::IN)], Some(&silence)) {
+                Err(rustix::io::Errno::INTR) => continue,
+                Ok(0) => return Err(dropped(io::ErrorKind::TimedOut.into())),
+                Err(e) => return Err(dropped(e.into())),
+                Ok(_) => {}
+            }
             match self.0.read(buf) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 result => return result.map_err(dropped),
@@ -107,28 +122,33 @@ fn ssh(remote: &Remote) -> Command {
 /// Start a relay and check its greeting before any credential is sent.
 pub(super) fn connect(mut cmd: Command, pinned: Option<&str>) -> Result<Link, String> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let mut stdout = BufReader::new(Wire(child.stdout.take().ok_or("relay pipe missing")?));
-    let mut greeting = Vec::new();
-    let checked = super::line(&mut stdout).and_then(|line| {
-        let line = line.ok_or(super::client::DROPPED)?;
-        let found = hello(&mut &line[..])?;
-        if pinned.is_some_and(|origin| origin != found.origin) {
-            return Err("relay origin differs from the pinned remote; no credentials sent".into());
+    match greet(child.stdin.take(), child.stdout.take(), pinned) {
+        Ok((input, output)) => Ok(Link { child, input, output }),
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(e)
         }
-        greeting = line;
-        Ok(())
-    });
-    if let Err(e) = checked {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(e);
+    }
+}
+
+/// Check the greeting on a spawned relay's pipes. The caller keeps the process, so it can end a silent one.
+pub(super) fn greet(
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    pinned: Option<&str>,
+) -> Result<(Input, Output), String> {
+    let mut stdout = BufReader::new(Wire(stdout.ok_or("relay pipe missing")?));
+    let output = Wire(stdin.ok_or("relay pipe missing")?);
+    let mut greeting = super::line(&mut stdout)?.ok_or(super::client::DROPPED)?;
+    let found = hello(&mut &greeting[..])?;
+    if pinned.is_some_and(|origin| origin != found.origin) {
+        return Err("relay origin differs from the pinned remote; no credentials sent".into());
     }
     // The BufReader may already hold bytes after the greeting. Keep them in order.
     let buffered = stdout.buffer().to_vec();
     greeting.extend(buffered);
-    let input = BufReader::new(Cursor::new(greeting).chain(stdout.into_inner()));
-    let output = Wire(child.stdin.take().ok_or("relay pipe missing")?);
-    Ok(Link { child, input, output })
+    Ok((BufReader::new(Cursor::new(greeting).chain(stdout.into_inner())), output))
 }
 
 /// Look up a pinned remote without contacting it.
@@ -143,19 +163,22 @@ fn missing(name: &str) -> String {
     format!("no relay remote named {name}")
 }
 
-/// The process for a pinned remote, or the local relay.
-pub(super) fn open(remote: Option<&Remote>) -> Result<Link, String> {
-    match remote {
-        None => {
-            let mut cmd = Command::new(crate::executable().map_err(|e| e.to_string())?);
-            cmd.args(["relay", "serve", "--stdio"]);
-            connect(cmd, None)
-        }
-        Some(remote) => connect(ssh(remote), Some(&remote.origin)),
+/// The command that reaches a pinned remote, or the local relay.
+pub(super) fn command(remote: Option<&Remote>) -> Result<Command, String> {
+    if let Some(remote) = remote {
+        return Ok(ssh(remote));
     }
+    let mut cmd = Command::new(crate::executable().map_err(|e| e.to_string())?);
+    cmd.args(["relay", "serve", "--stdio"]);
+    Ok(cmd)
 }
 
-fn load(root: &Path) -> Result<Remotes, String> {
+/// The process for a pinned remote, or the local relay.
+pub(super) fn open(remote: Option<&Remote>) -> Result<Link, String> {
+    connect(command(remote)?, remote.map(|r| r.origin.as_str()))
+}
+
+pub(super) fn load(root: &Path) -> Result<Remotes, String> {
     match super::directory(root, false) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Remotes::new()),
         Err(e) => Err(e.to_string()),
@@ -330,6 +353,15 @@ mod tests {
         drop(link.output);
         link.child.wait().unwrap();
         assert!(connect(fake("{\"relay\":1}"), None).is_err());
+    }
+
+    #[test]
+    fn a_relay_that_goes_silent_counts_as_a_lost_connection() {
+        let started = std::time::Instant::now();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "exec sleep 600"]);
+        assert_eq!(connect(cmd, None).err().unwrap(), super::super::client::DROPPED);
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
     }
 
     #[test]

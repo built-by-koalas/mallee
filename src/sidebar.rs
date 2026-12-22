@@ -546,6 +546,7 @@ impl App {
     }
 
     pub(super) fn focus_left(&mut self) {
+        self.close_right();
         self.left = true;
         let _ = self.refresh_projects.send(());
         let rows = self.left_rows();
