@@ -313,7 +313,7 @@ cid = "queued-" + pane[1:]
 file = home / ".codex/sessions/2026/12/22" / f"rollout-2026-12-22T10-00-00-{cid}.jsonl"
 file.parent.mkdir(parents=True, exist_ok=True)
 def tag(key, value): subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_" + key, value], check=True)
-def write(type, **payload):
+def write(type, /, **payload):
     with file.open("a") as out: print(json.dumps(dict(type=type, timestamp="2026-12-22T10:00:00Z", payload=payload)), file=out)
 def item(type, **more): write("response_item", type=type, **more)
 def message(role, text): item("message", role=role, content=[dict(type="text", text=text)])
