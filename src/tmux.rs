@@ -123,17 +123,55 @@ fn selector(lines: &[&str]) -> bool {
 /// Only Enter into the editor that received this paste. Inspect the surrounding UI for
 /// approvals and login screens without mistaking the person's own words for either.
 pub(crate) fn after_paste(agent: &str, before: &str, after: &str, words: &str, canonical: bool) -> Option<String> {
-    let same = |text: &str| text.split_whitespace().eq(words.split_whitespace());
     if canonical {
         let echo = after.strip_prefix(before.trim_end())?;
-        return (!echo.trim().is_empty() && same(echo)).then(|| before.to_owned());
+        return (!echo.trim().is_empty() && same(echo, words)).then(|| before.to_owned());
     }
+    let (prompt, ui) = boxed(agent, after)?;
+    holds(agent, &prompt, words).then_some(ui)
+}
+
+fn same(text: &str, words: &str) -> bool { text.split_whitespace().eq(words.split_whitespace()) }
+
+/// Whether an agent's editor with `prompt` in it has these words: as they are, or as it folds a long paste.
+fn holds(agent: &str, prompt: &str, words: &str) -> bool {
+    let folded = match agent {
+        // opencode's own rule: of three lines or more, or over 150 long ("~1 lines" for one long line)
+        "opencode" => {
+            let words = words.replace("\r\n", "\n").replace('\r', "\n");
+            let (words, lines) = (words.trim(), words.trim().matches('\n').count() + 1);
+            (lines >= 3 || words.encode_utf16().count() > 150) && prompt == format!("[Pasted ~{lines} lines]")
+        }
+        _ => (prompt.starts_with("[Pasted text #") || prompt.starts_with("[Pasted Content ")) && prompt.ends_with(']'),
+    };
+    folded || same(prompt, words)
+}
+
+/// after_paste for words sent from here (the desktop, the terminal, `mallee sub ask`): the editor has them and nothing
+/// else. None where no editor can be read, as in a menu a word opens: those went before it was looked for, and still do.
+pub(crate) fn pasted(agent: &str, after: &str, words: &str) -> Option<bool> {
+    let letters = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    // a command draws its own hint beside itself
+    if words.trim_start().starts_with(['/', '!']) || letters(words).is_empty() { return None; }
+    let (prompt, _) = boxed(agent, after)?;
+    let mut prompt = prompt.as_str();
+    // pictures go in before the words
+    while let Some((_, rest)) = prompt.strip_prefix("[Image #").and_then(|p| p.split_once(']')) { prompt = rest.trim_start(); }
+    // a word broken at the editor's edge is the same word, and a tall message shows only its end
+    let (shown, sent) = (letters(prompt), letters(words));
+    Some(holds(agent, prompt, words) || shown == sent || (shown.chars().count() >= 40 && sent.ends_with(&shown)))
+}
+
+/// What is in an agent's editor, and the screen around it.
+fn boxed(agent: &str, after: &str) -> Option<(String, String)> {
     let mut lines: Vec<_> = after.lines().collect();
     let region = editor(agent, &lines)?;
     if (region.start == 0 && agent != "opencode") || selector(&lines[region.end..]) { return None; }
+    // opencode's sidebar stands right of its box
+    let foot = lines.get(region.end + 1).filter(|l| agent == "opencode" && l.trim_start().starts_with("╹▀")).map(|l| l.trim_end().chars().count()).filter(|w| *w >= 20).unwrap_or(usize::MAX);
     let text = lines.drain(region).map(|line| match agent {
         "grok" => line.trim().trim_matches('│').trim(),
-        "opencode" => line.trim_start().trim_start_matches('┃').trim(),
+        "opencode" => line.char_indices().nth(foot).map_or(line, |(at, _)| &line[..at]).trim_start().trim_start_matches('┃').trim(),
         _ => line.trim(),
     }).collect::<Vec<_>>().join(" ");
     let prompt = match agent {
@@ -141,8 +179,7 @@ pub(crate) fn after_paste(agent: &str, before: &str, after: &str, words: &str, c
         "agy" => text.trim().strip_prefix('>').unwrap_or(&text).trim(),
         _ => text.trim(),
     };
-    let collapsed = (prompt.starts_with("[Pasted text #") || prompt.starts_with("[Pasted Content ")) && prompt.ends_with(']');
-    (same(prompt) || collapsed).then(|| lines.join("\n"))
+    Some((prompt.to_owned(), lines.join("\n")))
 }
 
 // The dim suggestion and a real draft can contain identical words, even with
@@ -336,6 +373,44 @@ mod tests {
             assert!(after_paste(agent, &before, &echo, words, false).is_none());
             assert!(after_paste(agent, &before, &echo, words, true).is_some());
         }
+    }
+
+    #[test]
+    fn opencode_folds_a_long_paste_and_only_that_paste_is_entered() {
+        // opencode 2.5 itself, given a comment on its plan
+        let real = include_str!("testdata/opencode-paste.screen");
+        let fold = "[Pasted ~4 lines]";
+        assert_eq!(real.matches(fold).count(), 1);
+        let (four, long) = ("On the plan\n\nRead them back.\nWhich?", "word ".repeat(31));
+        let sent = |typed: &str, words: &str| {
+            let after = real.replace(fold, typed);
+            let phone = after_paste("opencode", &real.replace(fold, ""), &after, words, false).is_some();
+            assert_eq!(pasted("opencode", &after, words), Some(phone), "every way in alike: {typed}");
+            phone
+        };
+        assert!(sent(fold, four) && sent(fold, &format!("\n{four}\n")) && sent(fold, &four.replace('\n', "\r\n")));
+        assert!(sent("[Pasted ~1 lines]", &long) && sent("two  ┃  lines", "two ┃ lines"));
+        for (typed, words) in [
+            ("[Pasted ~5 lines]", four), ("[Pasted ~1 lines]", "short"), ("[Pasted ~2 lines]", "two\nlines"), ("", four), (&format!("draft {fold}"), four),
+            (&format!("{fold} draft"), four), (&format!("{fold} {fold}"), four), ("[Pasted text #1 +4 lines]", four),
+        ] { assert!(!sent(typed, words), "{typed}"); }
+        // the others do not draw it so: there it is someone's words
+        assert!(after_paste("pi", "────────\n\n────────\nm", &format!("────────\n{fold}\n────────\nm"), four, false).is_none());
+        // the sidebar beside the box is not in it
+        let rows: Vec<String> = real.lines().map(|l| if l.contains(fold) { format!("{l:<200}  2 files changed") } else { l.into() }).collect();
+        assert_eq!(pasted("opencode", &rows.join("\n"), four), Some(true));
+    }
+
+    #[test]
+    fn words_from_here_are_entered_when_the_editor_has_them() {
+        let screen = |typed: &str| format!("────────\n❯ {typed}\n────────\n? for shortcuts");
+        let (words, long) = ("Look at https://example.com/a/b", "Say each of these words again, one by one, slowly, then stop there.");
+        let seen = |typed: &str, words: &str| pasted("claude", &screen(typed), words);
+        for typed in [words, "Look at https://exam\n  ple.com/a/b", "[Image #1] Look at https://example.com/a/b", "[Pasted text #1 +4 lines]"] { assert_eq!(seen(typed, words), Some(true), "{typed}"); }
+        assert_eq!(seen(&long[4..], long), Some(true), "its top is scrolled away");
+        for typed in ["", "draft Look at https://example.com/a/b", "b", "something else"] { assert_eq!(seen(typed, words), Some(false), "{typed}"); }
+        // no editor to read, a command, no words
+        assert_eq!((pasted("claude", "? for shortcuts\n❯ ", words), seen("/compact  [instructions]", "/compact"), seen("?", "?")), (None, None, None));
     }
 
     /// Each agent's own screen at work (as live.rs has them), said something while it goes on drawing.
