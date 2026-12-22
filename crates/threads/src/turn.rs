@@ -37,6 +37,9 @@ pub struct Turn {
     pub answer: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub question: u64,
+    /// of a question: which others it was asked with, what its choices mean, and which of them the answer is
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asking: Option<Box<Asking>>,
     /// of a commit the agent made (kind commit): its short hash and its subject
     #[serde(skip_serializing_if = "String::is_empty")]
     pub hash: String,
@@ -81,6 +84,30 @@ impl Turn {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// What a question says besides its words and its choices, so that no view guesses it from them.
+#[derive(Deserialize, Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Asking {
+    /// the call it was asked by: the same for every question asked together
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub call: String,
+    /// which one of them it is, from 1, and how many they are
+    pub place: usize,
+    pub of: usize,
+    /// what each choice means, in the order of `options`, "" where it says nothing; none where no choice does
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// it takes several choices
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub many: bool,
+    /// once answered: the choices picked, by their number from 1, and what was said in the person's own words
+    /// (neither where the record doesn't tell them apart: then only `answer` says it)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub picked: Vec<usize>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub own: String,
 }
 
 #[derive(Deserialize, Serialize, Clone, Default, Debug, PartialEq)]

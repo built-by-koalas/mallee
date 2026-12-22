@@ -663,9 +663,7 @@ mod tests {
     #[test]
     fn status_line_names_each_job_then_its_ports() {
         let words = |jobs: &[(Option<&str>, &str, &Status)], ports: &[u16]| Line::from(summary(jobs, ports)).to_string();
-        // the host's word: this Mac on a Mac, this computer elsewhere
-        let here = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
-        assert_eq!(words(&[(None, "save", &Status::Running), (None, "web", &Status::Ready)], &[5173]), format!("save running · web ready   :5173 → {here}"));
+        assert_eq!(words(&[(None, "save", &Status::Running), (None, "web", &Status::Ready)], &[5173]), "save running · web ready   :5173 → this computer");
         assert_eq!(words(&[(None, "save", &Status::Exited(0)), (None, "lint", &Status::Exited(1))], &[]), "save passed · lint exit 1");
         assert_eq!(words(&[], &[]), "");
         assert_eq!(state(&Status::Exited(1)), Span::raw("exit 1").red());

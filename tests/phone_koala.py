@@ -229,7 +229,7 @@ fi
     phone = Phone(home, "--sessions")
     try:
         host = phone.hello.pop("host")
-        assert host and host != "this Mac"
+        assert host and host != "this computer"
         assert phone.hello == {"connect": 1, "koala": 1, "sessions": True, "home": 1}
 
         def event(name):

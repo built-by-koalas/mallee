@@ -139,6 +139,8 @@ pub(crate) struct Found {
 
 pub(crate) struct Palette {
     query: Input,
+    /// What the rows were last filtered by, so caret moves do not change the pick.
+    searched: String,
     focus: FocusHandle,
     /// Threads, tabs and commands; the files and notes in `found` go before the commands.
     rows: Vec<Row>,
@@ -159,6 +161,7 @@ impl Palette {
     fn new(rows: Vec<Row>, back: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
         let mut palette = Self {
             query: Input::default(),
+            searched: String::new(),
             focus: cx.focus_handle(),
             rows,
             found: Arc::default(),
@@ -169,7 +172,7 @@ impl Palette {
             scroll: ScrollHandle::new(),
             back,
         };
-        palette.filter(None);
+        palette.filter(None, false);
         palette
     }
 
@@ -186,8 +189,10 @@ impl Palette {
     }
 
     /// The rows that fit what is typed, each group capped, those whose title says it first. Files and notes wait for two letters, as in the TUI.
-    /// The pick stays on what `picked` opens while that still fits, else it is the best match.
-    fn filter(&mut self, picked: Option<Go>) {
+    /// The pick stays on what `picked` opens while that still fits. When a row picked by hand is gone after a `refresh`,
+    /// nothing is picked until the person picks or types; otherwise the best match is picked.
+    fn filter(&mut self, picked: Option<Go>, refresh: bool) {
+        let was_at = self.picked;
         let q = self.query.buf.text.trim().to_lowercase();
         let words: Vec<&str> = q.split_whitespace().collect();
         let wide = q.chars().count() >= 2;
@@ -210,9 +215,13 @@ impl Palette {
         }
         self.shown = shown;
         let kept = picked.and_then(|go| self.shown.iter().position(|&i| self.get(i).go == go));
-        self.moved &= kept.is_some();
-        self.picked = kept.unwrap_or(0);
-        if !self.shown.is_empty() {
+        self.picked = if refresh && self.moved {
+            kept.unwrap_or(self.shown.len())
+        } else {
+            self.moved &= kept.is_some();
+            kept.unwrap_or(0)
+        };
+        if self.picked < self.shown.len() && (!refresh || self.picked != was_at) {
             self.scroll.scroll_to_item(self.child_of(self.picked));
         }
     }
@@ -225,14 +234,16 @@ impl Palette {
     fn set_found(&mut self, found: Arc<Vec<Row>>, cx: &mut Context<Self>) {
         let picked = self.picked_go();
         (self.found, self.reading) = (found, false);
-        self.filter(picked);
+        self.filter(picked, true);
         cx.notify();
     }
 
     fn pick(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.shown.len() as isize;
         if n > 0 {
-            self.picked = (self.picked as isize + by).rem_euclid(n) as usize;
+            // With nothing picked, down goes to the first and up to the last.
+            let at = if by > 0 && self.picked as isize >= n { -1 } else { self.picked as isize };
+            self.picked = (at + by).rem_euclid(n) as usize;
             self.moved = true;
             self.scroll.scroll_to_item(self.child_of(self.picked));
             cx.notify();
@@ -404,8 +415,12 @@ impl Field for Palette {
             *text = text.replace(['\n', '\r', '\t'], " ");
         }
         window.notify_text_input_changed(&self.focus);
-        let picked = self.picked_go().filter(|_| self.moved);
-        self.filter(picked);
+        let query = self.query.buf.text.trim();
+        if self.searched != query {
+            self.searched = query.to_owned();
+            let picked = self.picked_go().filter(|_| self.moved);
+            self.filter(picked, false);
+        }
         cx.notify();
     }
 }
@@ -726,7 +741,7 @@ impl Shell {
         palette.update(cx, |p, cx| {
             let picked = p.picked_go();
             p.rows = rows;
-            p.filter(picked);
+            p.filter(picked, true);
             cx.notify();
         });
     }

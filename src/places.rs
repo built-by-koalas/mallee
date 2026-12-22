@@ -3,12 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-/// How a local checkout names its machine.
-pub fn this_host() -> &'static str {
-    if cfg!(target_os = "macos") { "this Mac" } else { "this computer" }
-}
+/// How a local checkout names its machine, on a Mac too.
+pub fn this_host() -> &'static str { "this computer" }
 
-/// This machine's own name, for a list read on another device: there "this Mac" would be the wrong one.
+/// This machine's own name, for a list read on another device: there "this computer" would be the wrong one.
 pub fn host_name() -> Option<String> {
     let out = std::process::Command::new("hostname").arg("-s").stdin(std::process::Stdio::null()).output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|name| !name.is_empty())
@@ -108,11 +106,10 @@ impl Window {
     }
 }
 
-/// How a machine is shown to the person: "this Mac" (or "this computer" elsewhere) for this
-/// computer, otherwise the machine's mallee name.
+/// How a machine is shown to the person: "this computer", otherwise the machine's mallee name.
 pub fn host_label(machine: &str) -> String {
     if machine.is_empty() || machine == mallee_machines::LOCAL {
-        if cfg!(target_os = "macos") { "this Mac".into() } else { "this computer".into() }
+        this_host().into()
     } else {
         machine.to_string()
     }
@@ -124,9 +121,8 @@ mod tests {
 
     #[test]
     fn host_label_names_this_machine_and_keeps_remote_names() {
-        let local = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
-        assert_eq!(host_label(""), local);
-        assert_eq!(host_label(mallee_machines::LOCAL), local);
+        assert_eq!(host_label(""), "this computer");
+        assert_eq!(host_label(mallee_machines::LOCAL), "this computer");
         assert_eq!(host_label("box"), "box");
         assert_eq!(host_label("fedora"), "fedora");
     }

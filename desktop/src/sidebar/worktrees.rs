@@ -680,8 +680,8 @@ impl EventEmitter<Said> for Picker {}
 const QUIET: usize = 2;
 /// The agents a row has room for.
 const LOGOS: usize = 3;
-/// The branch's and the machine's columns: "this computer" is wider than "this Mac".
-const COLUMNS: (f32, f32) = if cfg!(target_os = "macos") { (120., 72.) } else { (98., 94.) };
+/// The branch's and the machine's columns: "this computer" fits.
+const COLUMNS: (f32, f32) = (98., 94.);
 
 /// A row's first column, its name.
 const NAME: f32 = 92.;
@@ -753,6 +753,7 @@ impl Picker {
     }
 
     pub fn set(&mut self, entries: Vec<Entry>, live: usize, cx: &mut Context<Self>) {
+        let was_at = self.at;
         let was = self.lines().get(self.at).copied();
         let key = self.tree(was.as_ref()).map(|e| e.key.clone());
         (self.entries, self.live) = (entries, live);
@@ -769,6 +770,9 @@ impl Picker {
         // The menu is its row's: it goes with a row that is no longer picked, and never acts out of sight.
         let picked = self.tree(lines.get(self.at)).cloned();
         self.menu = self.menu.take().and(picked).filter(|e| Some(&e.key) == key.as_ref());
+        if self.at < lines.len() && self.at != was_at {
+            self.scroll.scroll_to_item(self.at);
+        }
         cx.notify();
     }
 
