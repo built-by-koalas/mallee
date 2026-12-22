@@ -24,7 +24,7 @@ def tag(key, value): subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_"
 def prompt(): print("\033[2J\033[H──────────\n❯ \n──────────\n? for shortcuts", flush=True)
 def write(role, content):
     with (dir / (cid + ".jsonl")).open("a") as out:
-        print(json.dumps(dict(type=role, cwd=cwd, sessionId=cid, message=dict(role=role, model="opus", content=content))), file=out)
+        print(json.dumps(dict(type=role, version="2.1.355", cwd=cwd, sessionId=cid, message=dict(role=role, model="opus", content=content))), file=out)
 def work():
     """Works until told to finish or stopped, its screen always moving, with a box of its own that takes a paste."""
     previous = termios.tcgetattr(0)
@@ -185,7 +185,7 @@ while words := todo.pop() if todo else sys.stdin.readline():
                 keys.write(key := os.read(0, 1))
                 if key == b"\x03" and not (home / "deaf").exists(): break
         termios.tcsetattr(0, termios.TCSANOW, previous)
-        write("user", [dict(type="tool_result", tool_use_id="t4", is_error=True, content=REFUSED)])
+        write("user", [dict(type="tool_result", tool_use_id="t4", is_error=True, content=REFUSED + " Correction to the text above: this call was stopped while running, not refused before it ran.")])
         write("user", [dict(type="text", text="[Request interrupted by user for tool use]")])
         todo.append(refused())
         continue
@@ -550,6 +550,7 @@ def thread_part(home, repo, box, phone, panes):
         assert phone.ask("answer", question=asks, n=[asks["deny"]], **here).get("result") is True, phone.events[-1]
         keys += b"4"
         settled(keys)
+        assert [r["turn"] for r in phone.events if r.get("turn", {}).get("kind") == "tool"][-1]["status"] == "rejected", phone.events[-1]
         phone.home(lambda h: next(t for t in h["threads"] if t["thread"] == shop["thread"])["state"] == "idle")
         assert mux(home, "display", "-pt", asker, "#{@mallee_state}") == "asks", "claude says nothing of a refusal"
         assert phone.ask("answer", question=asks, n=[1], **here)["code"] == "changed", "a closed one"
@@ -654,6 +655,7 @@ def stop_part(home, repo, phone):
     (home / "deaf").unlink()
     assert phone.ask("interrupt", **here).get("result") is True, phone.events[-1]
     phone.state(lambda r: r["interrupted"] and not r["busy"] and not r["stopping"])
+    phone.until(lambda r: r.get("turn", {}).get("kind") == "tool" and r["turn"].get("status") == "interrupted")
     assert keys() == b"1\x03\x03", keys()
     phone.home(lambda h: mine(h)["state"] == "idle")
     assert "stopped already" in phone.ask("interrupt", **here).get("error", ""), phone.events[-1]
