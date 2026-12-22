@@ -519,6 +519,11 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
     });
 }
 
+/// What the row in hand asks now, where that is the question drawn last, and drawn for that row.
+fn drawn_still<'a>(drawn: Option<&(String, types::Asks)>, row: &str, now: Option<&'a types::Asks>) -> Option<&'a types::Asks> {
+    now.filter(|now| drawn.is_some_and(|(key, was)| key == row && asks::same(was, now)))
+}
+
 /// Words said to a dashboard row's agent, alone: by its pane here, as the dashboard's reader found
 /// it, or on another machine by the mallee there. Whether they were (there: whether they went).
 fn tell(details: &HashMap<String, Detail>, tx: &Sender<Msg>, root: &str, r: &DashRow, words: &str) -> bool {
@@ -849,7 +854,8 @@ struct App {
     pub checking_machines: bool,
     refresh_machines: mpsc::SyncSender<()>,
     pub sending_choice: std::collections::HashSet<String>,
-    pub inbox_choices: std::cell::Cell<usize>,
+    /// the question drawn with its choices under the line in hand, and whose: a number or a click answers only that one
+    pub inbox_shown: std::cell::RefCell<Option<(String, types::Asks)>>,
     inbox_pick: Option<(String, types::Asks, u64)>,
     pub details: HashMap<String, Detail>,
     watch: Arc<Mutex<(bool, String, Vec<Watched>)>>,
@@ -1454,7 +1460,7 @@ impl App {
             Ok(()) => {
                 if let Some(d) = self.details.get_mut(&r.key) { d.asks = None; }
                 self.dash_pick = 0;
-                self.inbox_choices.set(0);
+                self.inbox_shown.replace(None);
                 format!("Answered {} in {}", r.actor(), r.name)
             }
             Err(e) => format!("could not answer: {e}"),
@@ -1463,12 +1469,20 @@ impl App {
 
     fn confirm_inbox(&mut self) {
         let Some((key, expected, n)) = self.inbox_pick.take() else { return };
-        if self.inbox_choices.get() > 0 && let Some(row) = self.dash_rows().get(self.dash_pick)
-            && row.key == key && self.details.get(&key).and_then(|d| d.asks.as_ref()).is_some_and(|a| asks::same(a, &expected)) {
+        if let Some(row) = self.dash_rows().get(self.dash_pick) && row.key == key && self.drawn_question(&key).is_some_and(|a| asks::same(&a, &expected)) {
             self.send_inbox(row, n);
-        } else {
-            self.session.note = "The question changed. Review the choices again.".into();
-        }
+        } else { self.inbox_changed(); }
+    }
+
+    /// What this row's agent asks, if it is what was drawn.
+    fn drawn_question(&self, key: &str) -> Option<types::Asks> {
+        drawn_still(self.inbox_shown.borrow().as_ref(), key, self.details.get(key)?.asks.as_ref()).cloned()
+    }
+
+    /// Nothing is sent, and what is asked now is drawn.
+    fn inbox_changed(&mut self) {
+        self.session.note = "The question changed. Review the choices again.".into();
+        self.session.dirty = true;
     }
 
     /// A key on the dashboard's list: j k move, enter opens, a number answers the one that asks,
@@ -1537,20 +1551,18 @@ impl App {
             KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                 let Some(r) = held else { return };
                 let n = c.to_digit(10).unwrap() as u64;
-                if n <= self.inbox_choices.get() as u64 {
-                    if let Some(a) = self.details.get(&r.key).and_then(|d| d.asks.as_ref())
-                        && asks::own_key(a, &r.agent) == Some(c.to_string())
-                    {
-                        if r.here && self.session.state.asks.as_ref().is_some_and(|q| asks::same(a, q)) {
+                let choices = self.inbox_shown.borrow().as_ref().map_or(0, |(_, a)| a.options.len());
+                if n <= choices as u64 {
+                    let Some(a) = self.drawn_question(&r.key) else { return self.inbox_changed() };
+                    if asks::own_key(&a, &r.agent) == Some(c.to_string()) {
+                        if r.here && self.session.state.asks.as_ref().is_some_and(|q| asks::same(&a, q)) {
                             self.toggle_dash();
                             return self.answer(n);
                         }
                         return self.dash_key(KeyCode::Enter.into());
                     }
                     if self.layout.questions.preview() {
-                        if let Some(a) = self.details.get(&r.key).and_then(|d| d.asks.clone()) {
-                            self.inbox_pick = Some((r.key, a, n));
-                        }
+                        self.inbox_pick = Some((r.key, a, n));
                     } else { self.send_inbox(&r, n); }
                 } else if r.state == "asks" {
                     self.session.note = format!("{} asks in {} · {}", r.actor(), r.name, self.keys.hint("enter", "open to answer"));
@@ -6319,7 +6331,7 @@ fn run() -> Result<(), String> {
         checking_machines: false,
         refresh_machines,
         sending_choice: Default::default(),
-        inbox_choices: std::cell::Cell::new(0),
+        inbox_shown: Default::default(),
         inbox_pick: None,
         details: HashMap::new(),
         watch,
@@ -6978,6 +6990,31 @@ mod tests {
         q.type_words(" hours");
         assert_eq!(q.words.unwrap().text, "12 hours");
         assert_eq!(q.digit, None);
+    }
+
+    fn asked(prompt: &str, text: &str) -> super::types::Asks {
+        super::types::Asks { prompt: Some(prompt.into()), text: text.into(), options: vec!["Yes".into(), "No".into()], ..Default::default() }
+    }
+
+    #[test]
+    fn the_inbox_answers_only_the_question_that_was_drawn() {
+        let drawn = ("near".to_string(), asked("p1", "Run ls?"));
+        let still = |now: Option<&super::types::Asks>| super::drawn_still(Some(&drawn), "near", now).is_some();
+        // redrawn with its mark on another choice it is the same
+        assert!(still(Some(&super::types::Asks { selected: 2, ..asked("p1", "Run ls?") })));
+        // another, the same words asked again, or none
+        assert!(!still(Some(&asked("p1", "Run rm -rf ~?"))));
+        assert!(!still(Some(&asked("p2", "Run ls?"))));
+        assert!(!still(None));
+    }
+
+    #[test]
+    fn the_inbox_answers_no_row_that_came_under_the_number() {
+        let (drawn, now) = (("near".to_string(), asked("p1", "Run ls?")), asked("p1", "Run ls?"));
+        assert!(super::drawn_still(Some(&drawn), "near", Some(&now)).is_some());
+        assert!(super::drawn_still(Some(&drawn), "side", Some(&now)).is_none());
+        // nor one drawn without its choices
+        assert!(super::drawn_still(None, "near", Some(&now)).is_none());
     }
 
     #[test]

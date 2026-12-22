@@ -163,7 +163,8 @@ impl InboxPreview {
 
     pub fn detail(self, working: bool) -> Detail {
         let asks = self.question.map(|text| types::Asks {
-            text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
+            // the same words asked again are another question
+            prompt: self.prompt.clone(), text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
         });
         Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, prompt: self.prompt, ..Default::default() }
     }

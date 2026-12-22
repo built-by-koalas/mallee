@@ -5516,7 +5516,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
     let bottom = py.saturating_sub(2);
     let held = Style::new().bg(Color::Indexed(236));
     // the line in hand stays in sight
-    app.inbox_choices.set(0);
+    app.inbox_shown.replace(None);
     let preview = app.inbox_pick.as_ref().and_then(|(key, expected, n)| {
         let row = rows.get(app.dash_pick)?;
         let a = app.details.get(&row.key)?.asks.as_ref()?;
@@ -5578,7 +5578,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 Some(_) if app.sending_choice.contains(&r.key) => body.push(Line::styled("Sending answer…", grey())),
                 Some(a) => {
                     if let Some(lines) = &inline {
-                        app.inbox_choices.set(a.options.len());
+                        app.inbox_shown.replace(Some((r.key.clone(), a.clone())));
                         for (line, action) in lines {
                             if let Some(target) = match action {
                                 Some(Hit::Answer(n)) => Some(Hit::InboxAnswer(*n)),
@@ -5675,7 +5675,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         put(frame, x, 5, w, Line::styled(none, dim()));
     }
     if !card {
-        let hint = match app.inbox_choices.get() {
+        let hint = match app.inbox_shown.borrow().as_ref().map_or(0, |(_, a)| a.options.len()) {
             0 => String::new(),
             count if app.layout.questions.preview() => format!("1–{count} preview · "),
             1 => "1 answer · ".into(),
