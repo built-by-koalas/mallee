@@ -332,6 +332,9 @@ mod live;
 #[path = "relay/live_api.rs"]
 mod live_api;
 
+#[path = "relay/account.rs"]
+mod account;
+
 #[test]
 fn an_empty_data_home_falls_back_to_the_private_home_store() {
     let dir = tempfile::tempdir().unwrap();
