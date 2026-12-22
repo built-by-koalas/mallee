@@ -188,7 +188,7 @@ def run(out: Path, size: tuple[int, int], scene: str) -> str:
 
 with tempfile.TemporaryDirectory(prefix="mallee-grid-") as tmp:
     out = Path(tmp)
-    with ThreadPoolExecutor(min(8, os.cpu_count() or 2)) as pool:
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 2)) as pool:
         wrong = [w for w in pool.map(lambda job: run(out, *job), [(s, c) for s in SIZES for c in SCENES]) if w]
     taken = 0
     for cols, rows in SIZES:

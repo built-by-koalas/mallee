@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use crate::files;
 use mallee_threads::Conversation;
 
 fn file(list: &str) -> PathBuf {
@@ -15,7 +16,11 @@ fn file(list: &str) -> PathBuf {
 
 /// Threads by id, one a line in ~/.config/mallee/<list>: "pinned", or "archived" (hidden from the sidebar, not deleted).
 pub fn ids(list: &str) -> Vec<String> {
-    std::fs::read_to_string(file(list)).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+    read(list).unwrap_or_default()
+}
+
+fn read(list: &str) -> Result<Vec<String>, String> {
+    Ok(files::read(&file(list))?.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
 }
 
 /// A list of threads, kept.
@@ -23,26 +28,12 @@ pub fn keep_ids(list: &str, ids: &[String]) -> Result<(), String> {
     change(list, |kept| *kept = ids.to_vec()).map(drop)
 }
 
-/// A list changed as it is on disk now, and what it became. One lock for every list, so no mallee writes over
-/// another's change; put in place whole, so none reads half of one.
+/// A list changed as it is on disk now, and what it became: another mallee may have changed it since it was read.
 pub fn change(list: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<Vec<String>, String> {
-    use std::io::Write;
-    let said = |e: std::io::Error| format!("{list}: {e}");
-    let file = file(list);
-    let dir = file.parent().ok_or("no folder for the kept lists")?;
-    std::fs::create_dir_all(dir).map_err(said)?;
-    let lock = std::fs::File::options().create(true).append(true).open(dir.join("kept.lock")).map_err(said)?;
-    lock.lock().map_err(said)?;
-    // Your own link to it stays one.
-    let file = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
-    // A list that can't be read is not an empty one.
-    if let Err(e) = std::fs::read_to_string(&file) && e.kind() != std::io::ErrorKind::NotFound { return Err(said(e)); }
-    let mut ids = ids(list);
+    let _turn = files::turn(&file(list))?;
+    let mut ids = read(list)?;
     change(&mut ids);
-    let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap_or(dir)).map_err(said)?;
-    tmp.write_all(ids.iter().map(|i| format!("{i}\n")).collect::<String>().as_bytes()).map_err(said)?;
-    tmp.persist(&file).map_err(|e| said(e.error))?;
-    Ok(ids)
+    files::write(&file(list), &ids.iter().map(|i| format!("{i}\n")).collect::<String>()).map(|()| ids)
 }
 
 /// One thread put first on a list ("pinned", "archived", "muted"), or taken off it.

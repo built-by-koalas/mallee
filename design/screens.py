@@ -51,6 +51,12 @@ FILES = {
 def mallee(*args, cwd=SHOP, check=True):
     return sh(BIN, *args, cwd=cwd, check=check, env={**env(), "GIT_AUTHOR_NAME": "Sam", "GIT_AUTHOR_EMAIL": "sam@example.com", "GIT_COMMITTER_NAME": "Sam", "GIT_COMMITTER_EMAIL": "sam@example.com", "GIT_CONFIG_GLOBAL": "/dev/null"})
 
+def make_kitty():
+    """A description of kitty's terminal of its own: few machines have one, and tmux takes no client without."""
+    like = subprocess.run(["infocmp", "-x", "xterm-256color"], text=True, capture_output=True, check=True).stdout
+    names = next(line for line in like.splitlines() if line.startswith("xterm-256color|"))
+    subprocess.run(["tic", "-x", "-o", str(ROOT / "terminfo"), "-"], input=like.replace(names, "xterm-kitty|KovIdTTY,"), text=True, capture_output=True, check=True)
+
 def make_home():
     (HOME / "bin").mkdir(parents=True)
     (HOME / "config/mallee").mkdir(parents=True)
@@ -201,12 +207,12 @@ class Screen:
         if LOGOS:
             import pty, threading
             tmux("set-option", "-g", "allow-passthrough", "on")
-            tmux("set-option", "-g", "window-size", "manual")
+            # on its window, not for all: with that, tmux 3.4 crashes on the next new session
+            tmux("set-option", "-w", "-t", self.name, "window-size", "manual")
             tmux("pipe-pane", "-t", self.name, f"cat >> {shlex.quote(str(self.stream))}")
             master, slave = pty.openpty()
             self.client = subprocess.Popen(["tmux", "-S", str(SOCK), "attach", "-t", self.name], stdin=slave, stdout=slave, stderr=slave,
-                                           env={**env(), "TERM": "xterm-kitty",
-                                                "TERMINFO_DIRS": ":".join(filter(None, [os.getenv("TERMINFO"), str(Path.home() / ".terminfo"), os.getenv("TERMINFO_DIRS", "")]))}, start_new_session=True,
+                                           env={**env(), "TERM": "xterm-kitty", "TERMINFO": str(ROOT / "terminfo")}, start_new_session=True,
                                            preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
             os.close(slave)
             self.master = master
@@ -222,7 +228,7 @@ class Screen:
     def text(self):
         return tmux("capture-pane", "-pt", self.name).replace("\u00a0", " ")   # the clear cell after a sign
 
-    def wait(self, words, gone=None, secs=20):
+    def wait(self, words, gone=None, secs=60):
         end = time.monotonic() + secs
         while time.monotonic() < end:
             s = self.text()
@@ -231,6 +237,34 @@ class Screen:
                 return s
             time.sleep(.1)
         raise AssertionError(f"waiting for {words!r}\n{self.text()}")
+
+    def sidebar(self) -> list[str]:
+        """Its own 32 columns, without the marks a drawn logo's cells carry."""
+        return ["".join(c for c in line if not unicodedata.combining(c))[:32] for line in self.text().splitlines()]
+
+    def row(self, *words, cursor=False, gone=None, secs=60):
+        """Wait for a row of the sidebar with all of `words`, the one its cursor is on if said, and none with `gone`."""
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            rows = self.sidebar()
+            if any(all(w in r for w in words) and (r.startswith("›") or not cursor) for r in rows) and not any(gone and gone in r for r in rows):
+                time.sleep(.4)        # let it finish drawing
+                return
+            time.sleep(.1)
+        raise AssertionError(f"waiting for the row {words}, without {gone!r}\n{self.text()}")
+
+    def to(self, words):
+        """The cursor onto a row by its name, wherever the list has it: one key, then its move seen."""
+        on = lambda: next((r for r in self.sidebar() if r.startswith("›")), "")
+        self.keys("g")
+        self.row("Search", cursor=True)
+        for _ in range(40):
+            was = on()
+            if words in was: return
+            self.keys("j", pause=0)
+            end = time.monotonic() + 60
+            while on() in ("", was) and time.monotonic() < end: time.sleep(.05)
+        raise AssertionError(f"no row {words!r}\n{self.text()}")
 
     def keys(self, *keys, pause=.5):
         for k in keys:
@@ -543,7 +577,11 @@ def sidebar():
     old.you("Rotate staging keys").says("The keys are updated.").write()
     path = HOME / ".claude/projects" / mangle(SHOP) / f"{old.sid}.jsonl"
     os.utime(path, (old.t, old.t))
-    Thread(SHOP, "c2345678-cart", "Count items in a cart").you("Count items in a cart").says("Done.").write()
+    # an hour old, so that it always lists under the thread in hand
+    cart = Thread(SHOP, "c2345678-cart", "Count items in a cart")
+    cart.t = int(time.time()) - 3600
+    cart.you("Count items in a cart").says("Done.").write()
+    os.utime(HOME / ".claude/projects" / mangle(SHOP) / f"{cart.sid}.jsonl", (cart.t, cart.t))
     k = Screen(HOME / "config/mallee/agent", "claude", "--thread", "k0a1a000-orchestrate")
     k.wait("Both are done")
     s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty")
@@ -559,23 +597,34 @@ def sidebar():
     agent(shop, review, "edge-cases", "agy", "done")
     if COLS < 100:
         s.keys("C-z", "e")
-    else:
-        s.wait("review-50")
-        if "PROJECTS" not in s.text():
-            s.keys("C-s")
-    s.wait("edge-cases")
-    s.wait("relay-docs")
+    # the agents' panel opens as the subs come, over the sidebar where both don't fit, and names them first
+    for _ in range(60):
+        lines = s.text().splitlines()
+        if any("edge-cases" in line[:32] for line in lines) and any("relay-docs" in line[:32] for line in lines): break
+        if COLS >= 100 and "agents  " in "\n".join(lines) and not any(line.startswith(" PROJECTS") for line in lines): s.keys("C-s")
+        time.sleep(1)
+    s.row("edge-cases")
+    s.row("relay-docs")
+    if COLS >= 140: s.wait("hides this")    # both fit: the agents' panel is beside the thread, read apart from the sidebar
     s.shot("sidebar")
     if COLS >= 100:
         s.keys("C-z", "e")
+    s.to("Empty search")
     s.keys("h")
+    s.row("Empty search", cursor=True, gone="review-50")
     s.shot("sidebar-folded")
-    s.keys("l", "j", "j", "j", "j", "Enter")
-    s.wait("Rotate staging keys")
-    s.keys("j", "j", "Enter")
+    s.keys("l")
+    s.row("review-50")
+    s.to("Earlier")
+    s.keys("Enter")
+    s.row("Earlier", "▾", cursor=True)
+    s.row("Rotate staging keys")
+    s.to("other checkout")
+    s.keys("Enter")
+    s.row("other checkout", "▾", cursor=True)
     s.shot("sidebar-revealed")
     s.keys("Escape", "C-l")
-    s.wait("Inbox")
+    s.wait("edge-cases · sydney", gone="PROJECTS")
     s.shot("sidebar-inbox")
     # v4, set as the thread menu sets it: the selected thread pinned, the cart in a section, the old one
     # hidden until it replies. Then the thread menu with Add to section › open, and the list options.
@@ -584,16 +633,25 @@ def sidebar():
     (kept / "sections").write_text("c2345678-cart\tRelease 0.3\n")
     (kept / "hidden").write_text("b1234567-old\t9999999999\n")
     s.keys("Escape")
+    s.wait("Send ↵", gone="Esc back")
     if COLS < 100:
         s.keys("C-z", "e")
-    s.wait("Pinned")
+    s.row("Pinned")
+    s.row("Release 0.3", gone="Rotate staging keys")
     s.shot("sidebar-v4")
     if COLS >= 100:
         s.keys("C-z", "e")
-    s.keys("j", "j", "j", "j", ".", "s")
+    s.to("Count items in a cart")
+    s.keys(".")
+    s.wait("Add to section")
+    s.keys("s")
     s.wait("New section")
     s.shot("sidebar-menu")
-    s.keys("Escape", "Escape", "o")
+    s.keys("Escape")
+    s.wait("Add to section", gone="New section")
+    s.keys("Escape")
+    s.wait("PROJECTS", gone="Add to section")
+    s.keys("o")
     s.wait("Mark all read")
     s.shot("sidebar-options")
     s.keys("o")
@@ -630,6 +688,7 @@ def right_sidebar():
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     make_home()
+    if LOGOS: make_kitty()
     for name, fn in SCENES.items():
         if ONLY and name not in ONLY:
             continue

@@ -49,6 +49,7 @@ jobs:
           for suite in update review threads tui_terminal standalone_terminal projects_terminal grid; do
             python3 "tests/$suite.py" target/debug/mallee
           done
+          python3 tests/release_fallback.py
 
   desktop:
     # the gpui desktop app, its own workspace, on Linux; on pull requests and pushes
