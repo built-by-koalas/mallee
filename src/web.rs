@@ -12,8 +12,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering::Relaxed}, mpsc};
 use std::time::{Duration, Instant};
+
+mod words;
+use words::Words;
 
 /// The built page: `npm run build` in `web`.
 const PAGE: &[u8] = include_bytes!("../web/dist/index.html");
@@ -40,13 +43,22 @@ const BODY: usize = 1 << 20;
 /// A line at least this often, by which the page knows that it is still connected.
 const STILL: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(30);
+/// A worktree made and an agent started.
+const START: Duration = Duration::from_secs(120);
 
 struct Server {
     key: String,
     /// 127.0.0.1 and its port, as the page's own requests name it
     host: String,
     streams: Mutex<HashMap<String, Arc<Stream>>>,
+    words: Words,
+    /// what was done, by the key of each: tried again, it gets the answer there was
+    // ponytail: kept until mallee web ends, with its words; let go of by age if a day of them grows large
+    done: Mutex<HashMap<String, Done>>,
 }
+
+/// What was asked under a key, and its answer: locked while it is on its way.
+struct Done { what: String, answer: Arc<Mutex<Option<Value>>> }
 
 /// A window's child, and what it was asked.
 struct Stream {
@@ -54,17 +66,21 @@ struct Stream {
     stdin: Mutex<Option<ChildStdin>>,
     asked: Mutex<HashMap<u64, Asked>>,
     next: AtomicU64,
+    /// this computer, as the child names it
+    host: OnceLock<String>,
+    /// the one it has open
+    thread: Mutex<Option<String>>,
 }
 
 struct Asked {
     answer: mpsc::Sender<Value>,
-    /// of `open` and `home`: the line that comes in the stream where the thread changes
+    /// the line that comes in the stream where the thread changes, once that is done
     opened: Option<Value>,
 }
 
 /// A line of the child's: an answer, or an event.
 #[derive(Deserialize)]
-struct Line { id: Option<u64>, event: Option<String> }
+struct Line { id: Option<u64>, event: Option<String>, thread: Option<String> }
 
 #[derive(Deserialize)]
 struct Ask {
@@ -72,6 +88,8 @@ struct Ask {
     method: String,
     #[serde(default)]
     params: Value,
+    #[serde(default)]
+    key: Option<String>,
 }
 
 /// mallee web [--no-open]: serves until ⌃C. The agents go on after it.
@@ -79,7 +97,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a != "--no-open") { return Err("mallee web [--no-open]".into()); }
     crate::mux::missing()?;
     let (listener, port) = http::listen(7447..7467)?;
-    let server = Server { key: http::key()?, host: format!("127.0.0.1:{port}"), streams: Mutex::default() };
+    let server = Server { key: http::key()?, host: format!("127.0.0.1:{port}"), streams: Mutex::default(), words: Words(crate::config_file("browser-words")), done: Mutex::default() };
     // behind the #, so that it is in no request
     let url = format!("http://{}/#k={}", server.host, server.key);
     println!("Mallee: {url}\n(If the browser shows nothing, open this address. ⌃C to stop; your agents go on)");
@@ -90,14 +108,31 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// What is passed on of a request, with only the fields it has. None: not a method of the page's.
 fn passed(method: &str, p: &Value) -> Option<Value> {
-    match method {
-        "open" => Some(json!({"thread": p["thread"]})),
-        "home" | "places" => Some(json!({})),
-        _ => None,
-    }
+    let target = || match &p["target"] {
+        Value::Null => Value::Null,
+        t => json!({"pane": t["pane"], "pid": t["pid"], "agent": t["agent"], "conv": t["conv"], "machine": t["machine"]}),
+    };
+    Some(match method {
+        "open" | "read" => json!({"thread": p["thread"]}),
+        "home" | "places" => json!({}),
+        "say" => json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true}),
+        "interrupt" => json!({"thread": p["thread"], "target": target()}),
+        "start" => json!({"machine": p["machine"], "project": p["project"], "worktree": p["worktree"], "branch": p["branch"],
+            "agent": p["agent"], "model": p["model"], "effort": p["effort"], "text": p["text"]}),
+        _ => return None,
+    })
 }
 
 fn refused(error: &str, code: &str) -> Value { json!({"error": error, "code": code}) }
+
+fn lost() -> Value { refused("The connection was lost. Nothing was sent.", "stream") }
+
+fn maybe() -> Value { refused("The connection was lost on the way. Look whether it was done before you do it again.", "maybe") }
+
+/// Whether it is known that nothing was done: then the same can be tried again.
+fn nothing_was_sent(told: &Value) -> bool {
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "unsupported" | "stream"))
+}
 
 impl Server {
     fn handle(&self, stream: TcpStream) -> std::io::Result<()> {
@@ -130,25 +165,81 @@ impl Server {
     }
 
     fn ask(&self, ask: &Ask) -> Value {
-        let Some(params) = passed(&ask.method, &ask.params) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
-        let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return refused("The connection was lost. Nothing was sent.", "stream") };
-        let opened = match ask.method.as_str() {
-            "open" => Some(json!({"event": "opened", "thread": params["thread"]})),
-            "home" => Some(json!({"event": "opened"})),
-            _ => None,
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue") { return self.act(ask, ""); }
+        let Some(key) = ask.key.as_deref().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) else {
+            return json!({"error": "Send a key of its own with each thing done."});
         };
-        let (answer, answers) = mpsc::channel();
-        let id = stream.next.fetch_add(1, Relaxed);
-        stream.asked.lock().unwrap().insert(id, Asked { answer, opened });
-        if !stream.tell(&json!({"id": id, "method": ask.method, "params": params})) {
-            stream.asked.lock().unwrap().remove(&id);
-            return refused("The connection was lost. Nothing was sent.", "stream");
+        self.once(key, format!("{} {}", ask.method, ask.params), || self.act(ask, key))
+    }
+
+    /// Does what was asked under this key, once.
+    fn once(&self, key: &str, what: String, act: impl FnOnce() -> Value) -> Value {
+        let answer = {
+            let mut done = self.done.lock().unwrap();
+            let done = done.entry(key.into()).or_insert_with(|| Done { what: what.clone(), answer: Arc::default() });
+            if done.what != what { return refused("That was asked for something else before. Nothing was sent.", "changed"); }
+            done.answer.clone()
+        };
+        // (tried again while it is on its way, it waits here)
+        let Ok(mut answer) = answer.lock() else { return maybe() };
+        if let Some(told) = &*answer { return told.clone(); }
+        let told = act();
+        // a start is known by its key on disk too: asked again it goes on where it failed, and gives a thread that began
+        if told.get("result").is_some() || !(what.starts_with("start ") || nothing_was_sent(&told)) { *answer = Some(told.clone()); }
+        told
+    }
+
+    fn act(&self, ask: &Ask, key: &str) -> Value {
+        let (method, p) = (ask.method.as_str(), &ask.params);
+        if let Some(told) = self.words.asked(method, p, key) {
+            return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
         }
-        // (its answer can still come, and a thread open by then says so in the stream)
-        answers.recv_timeout(ANSWER).unwrap_or_else(|e| match e {
-            mpsc::RecvTimeoutError::Timeout => json!({"error": "Mallee did not answer. Try again."}),
-            mpsc::RecvTimeoutError::Disconnected => refused("The connection was lost.", "stream"),
-        })
+        let Some(mut params) = passed(method, p) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
+        let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return lost() };
+        let host = stream.host.get().map_or("", String::as_str);
+        let machine = if method == "start" { &params["machine"] } else { &params["target"]["machine"] };
+        if (method == "start" || !params["target"].is_null()) && machine != host {
+            return refused("That is on another machine. Use Mallee in a terminal for it. Nothing was sent.", "unsupported");
+        }
+        let thread = p["thread"].as_str().unwrap_or("");
+        match method {
+            "open" => {
+                if p["take"] == true { self.let_go(thread, &stream); }
+                stream.ask(method, params, Some(json!({"event": "opened", "thread": thread})), false)
+            }
+            "home" => stream.ask(method, params, Some(json!({"event": "opened"})), false),
+            "start" => {
+                params["key"] = json!(key);
+                stream.ask(method, params, None, true)
+            }
+            // a message that waited, with nobody there who pressed anything: only to the agent that was looked at, at rest
+            "say" if let Some(queued) = p.get("queued") => {
+                let id = queued.as_str().unwrap_or("");
+                if params["target"].is_null() || p["steer"] == true { return refused("A message that waits goes only to an agent that runs and rests. Nothing was sent.", "gone"); }
+                params["text"] = match self.words.take(thread, id) {
+                    Ok(text) => json!(text),
+                    Err(e) => return refused(&e, "changed"),
+                };
+                let told = stream.ask(method, params, None, true);
+                // (not written down, it stays held: never twice)
+                let _ = self.words.settle(thread, id, &told);
+                told
+            }
+            "say" => {
+                // one at rest is told once its agent runs, and can still come back unsent: the page clears that draft
+                let sent = (!params["target"].is_null()).then(|| params["text"].as_str().unwrap_or("").to_owned());
+                let told = stream.ask(method, params, None, true);
+                if let Some(text) = sent && told.get("result").is_some() { let _ = self.words.sent(thread, &text); }
+                told
+            }
+            _ => stream.ask(method, params, None, method == "interrupt"),
+        }
+    }
+
+    /// Every other window that has this thread open lets it go, and is told.
+    fn let_go(&self, thread: &str, mine: &Arc<Stream>) {
+        let others: Vec<_> = self.streams.lock().unwrap().values().filter(|s| !Arc::ptr_eq(s, mine) && s.thread.lock().unwrap().as_deref() == Some(thread)).cloned().collect();
+        for other in others { other.ask("home", json!({}), Some(json!({"event": "taken", "thread": thread})), false); }
     }
 
     /// A window's stream, for as long as the window reads it.
@@ -218,7 +309,7 @@ fn begin() -> Result<(Child, Arc<Stream>), String> {
     // on their way are said. In the terminal's group they could stay half typed
     let mut child = Command::new(exe).args(["connect", "--koala", "--sessions"]).process_group(0)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1) };
+    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default() };
     Ok((child, Arc::new(stream)))
 }
 
@@ -243,12 +334,14 @@ fn hear(stream: &Stream, out: impl Read, name: &str, send: mpsc::SyncSender<Stri
         if !matches!(out.read_line(&mut line), Ok(1..)) || !line.ends_with('\n') { return; }
         if std::mem::take(&mut first) {
             let host = serde_json::from_str::<Value>(&line).unwrap_or_default()["host"].take();
+            let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
             let hello = json!({"event": "hello", "stream": name, "host": host, "version": env!("CARGO_PKG_VERSION")});
             // only this computer's threads
             if send.send(hello.to_string()).is_err() || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true}})) { return; }
             continue;
         }
         let Ok(head) = serde_json::from_str::<Line>(&line) else { continue };
+        if head.event.as_deref() == Some("state") { *stream.thread.lock().unwrap() = head.thread; }
         let told = match (head.event.as_deref(), head.id) {
             (Some("home" | "agents" | "reset" | "turn" | "state" | "note" | "send_failed"), _) => line.trim_end().to_owned(),
             (None, Some(id)) => {
@@ -268,7 +361,77 @@ fn hear(stream: &Stream, out: impl Read, name: &str, send: mpsc::SyncSender<Stri
 }
 
 impl Stream {
+    /// `opened`: the line for the stream once it is done. `acts`: not known to have come to nothing, it may have been done.
+    fn ask(&self, method: &str, params: Value, opened: Option<Value>, acts: bool) -> Value {
+        let (answer, answers) = mpsc::channel();
+        let id = self.next.fetch_add(1, Relaxed);
+        self.asked.lock().unwrap().insert(id, Asked { answer, opened });
+        if !self.tell(&json!({"id": id, "method": method, "params": params})) {
+            self.asked.lock().unwrap().remove(&id);
+            return lost();
+        }
+        // (its answer can still come, and a thread open by then says so in the stream)
+        answers.recv_timeout(if method == "start" { START } else { ANSWER }).unwrap_or_else(|e| match e {
+            _ if acts => maybe(),
+            mpsc::RecvTimeoutError::Timeout => json!({"error": "Mallee did not answer. Try again."}),
+            mpsc::RecvTimeoutError::Disconnected => lost(),
+        })
+    }
+
     fn tell(&self, request: &Value) -> bool {
         self.stdin.lock().unwrap().as_mut().is_some_and(|to| to.write_all(format!("{request}\n").as_bytes()).is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(dir: &std::path::Path) -> Server {
+        Server { key: String::new(), host: String::new(), streams: Mutex::default(), words: Words(dir.join("words")), done: Mutex::default() }
+    }
+
+    #[test]
+    fn what_is_done_is_done_once_and_what_came_to_nothing_can_be_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let times = std::sync::atomic::AtomicUsize::new(0);
+        let once = |key: &str, what: &str, told: Value| server.once(key, what.into(), || { times.fetch_add(1, Relaxed); told });
+        let through = json!({"result": {"through": 3}});
+        assert_eq!(once("one-press", "say hello", through.clone()), through);
+        assert_eq!(once("one-press", "say hello", json!({"error": "a second time"})), through);
+        assert_eq!(once("one-press", "say goodbye", through.clone())["code"], "changed");
+        assert_eq!(times.load(Relaxed), 1);
+        // nobody knows, or it can be half typed: the same is never tried again
+        for told in [maybe(), json!({"error": "The prompt changed after paste."})] {
+            let key = format!("key-{}", times.load(Relaxed));
+            assert_eq!(once(&key, "say hello", told.clone()), told);
+            assert_eq!(once(&key, "say hello", through.clone()), told);
+        }
+        assert_eq!(times.load(Relaxed), 3);
+        assert_eq!(once("three-press", "say hello", lost()), lost());
+        assert_eq!(once("three-press", "say hello", through.clone()), through);
+        assert_eq!(once("four-press", "start {}", maybe()), maybe());
+        assert_eq!(once("four-press", "start {}", through.clone()), through, "its own key on disk says whether it began");
+
+        // two at once: the second waits for the first, and does nothing
+        std::thread::scope(|s| {
+            let slow = || server.once("five-press", "say hello".into(), || { times.fetch_add(1, Relaxed); std::thread::sleep(Duration::from_millis(200)); through.clone() });
+            let before = times.load(Relaxed);
+            let (a, b) = (s.spawn(slow), s.spawn(slow));
+            assert_eq!((a.join().unwrap(), b.join().unwrap()), (through.clone(), through.clone()));
+            assert_eq!(times.load(Relaxed), before + 1);
+        });
+    }
+
+    #[test]
+    fn a_request_is_passed_on_with_its_own_fields_alone() {
+        let all = json!({"thread": "claude:c1", "text": "Hello", "steer": "yes", "prompt": true, "hand": true, "conv": "c2",
+            "target": {"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": "box", "more": 1}});
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": "box"});
+        assert_eq!(passed("say", &all).unwrap(), json!({"thread": "claude:c1", "target": target, "text": "Hello", "steer": false}));
+        assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
+        assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
+        for method in ["answer", "fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
     }
 }

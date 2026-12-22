@@ -219,6 +219,15 @@ export interface Places {
   }[];
 }
 
+/** A message that waits for its agent. The server keeps it, so another window and the next start have it too. */
+export interface Waiting {
+  id: string;
+  text: string;
+  /** why neither it nor any after it goes by itself: it may be there already, or half typed. Never sent again: the person
+   *  looks, then takes it out (`unqueue`) or says it anew */
+  held?: string;
+}
+
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
 export interface Calls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
@@ -230,13 +239,25 @@ export interface Calls {
   places: { params: Record<string, never>; result: Places };
   /** 2. It was looked at: its unread mark goes, here and in the terminal */
   read: { params: { thread: ThreadId }; result: true };
-  /** 3. `target` as in the state, left out at rest. While it works only with `steer`. `queued`: the
-   *  page sends it by itself, with nobody pressing anything. `through`: turns up to this number
-   *  were there before */
-  say: { params: { thread: ThreadId; target?: Target; text: string; steer?: true; queued?: true }; result: { through: number } };
+  /** 3. `target` as in the state, left out at rest: then its agent is started, and `send_failed` can still follow. While
+   *  it works only with `steer`. `queued`: the first of those that wait, by its id, which the page sends by itself as the
+   *  agent comes to rest: only with `target`. `through`: turns up to this number were there before */
+  say: {
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true } | { thread: ThreadId; target: Target; queued: string };
+    result: { through: number };
+  };
+  /** 3. What is written and not sent, "new" for the thread that isn't there yet. After a `say` with `target` the draft that
+   *  says the same is gone by itself; after one at rest, or a start, the page clears it */
+  kept: { params: { thread: ThreadId | "new" }; result: { draft: string; queue: Waiting[] } };
+  /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough */
+  draft: { params: { thread: ThreadId | "new"; text: string }; result: true };
+  /** 3. One more at the end. Its `key` is its id */
+  queue: { params: { thread: ThreadId; text: string }; result: { id: string } };
+  /** 3. Takes one out. Read its words from `kept` first */
+  unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. */
   interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
-  /** 3. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
+  /** 3. In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
   start: {
     params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string };
     result: { thread: ThreadId };
@@ -248,8 +269,9 @@ export interface Calls {
 }
 export type Method = keyof Calls;
 
-/** `key`: 8 to 64 letters, digits or "-", new for each thing the person does and the same when that is tried again. The
- *  server does it once and gives the same answer again. Needed for say, interrupt, start and answer. */
+/** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
+ *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
+ *  other params is refused. Needed for say, queue, interrupt, start and answer. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =

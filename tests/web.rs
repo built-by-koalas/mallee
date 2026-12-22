@@ -8,6 +8,26 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+/// claude's empty box: what is typed there, and what was sent with Enter.
+const AGENT: &str = r#"#!/usr/bin/env python3
+import json, os, re, sys, tty
+from pathlib import Path
+home, typed = Path.home(), ""
+tty.setraw(0)
+os.write(1, b"\033[?2004h")
+def draw(): os.write(1, f"\033[2J\033[H──────────\r\n❯ {typed}\r\n──────────\r\n? for shortcuts".encode())
+(home / "typed").touch()
+draw()
+while got := os.read(0, 65536):
+    with (home / "typed").open("ab") as f: f.write(got)
+    for part in re.split(r"(\033\[20[01]~|\r)", got.decode()):
+        if part == "\r":
+            with (home / "sent").open("a") as f: print(typed, file=f)
+            typed = ""
+        elif not part.startswith("\033"): typed += part
+    draw()
+"#;
+
 struct Web { dir: PathBuf, mallee: Child, host: String, key: String, _temp: tempfile::TempDir }
 
 impl Drop for Web {
@@ -23,8 +43,7 @@ impl Web {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().canonicalize().unwrap();
         for d in ["bin", "shop"] { std::fs::create_dir(dir.join(d)).unwrap(); }
-        // an agent at rest, which keeps all that is typed to it
-        std::fs::write(dir.join("bin/agent"), "#!/bin/sh\nstty raw -echo\nprintf '\\033[2J\\033[H──────────\\r\\n❯ \\r\\n──────────\\r\\n? for shortcuts'\nexec cat > \"$HOME/typed\"\n").unwrap();
+        std::fs::write(dir.join("bin/agent"), AGENT).unwrap();
         std::fs::set_permissions(dir.join("bin/agent"), std::fs::Permissions::from_mode(0o700)).unwrap();
         for program in ["open", "xdg-open", "claude"] {
             let file = dir.join("bin").join(program);
@@ -90,9 +109,12 @@ impl Web {
         (said.split(' ').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0), said)
     }
 
-    fn call(&self, stream: &Value, method: &str, params: Value) -> Value {
+    fn call(&self, stream: &Value, method: &str, params: Value) -> Value { self.press(stream, method, params, None) }
+
+    /// Something the person does, under this key.
+    fn press(&self, stream: &Value, method: &str, params: Value, key: Option<&str>) -> Value {
         let head = format!("POST /api/do HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nX-Mallee-Key: {1}\r\nContent-Type: application/json", self.host, self.key);
-        let (status, said) = self.status(&head, &json!({"stream": stream, "method": method, "params": params}).to_string());
+        let (status, said) = self.status(&head, &json!({"stream": stream, "method": method, "params": params, "key": key}).to_string());
         assert_eq!(status, 200, "{said}");
         serde_json::from_str(said.split_once("\r\n\r\n").unwrap().1).unwrap()
     }
@@ -189,10 +211,12 @@ fn a_window_gets_the_list_then_a_thread_and_can_do_nothing_more() {
     let listed = |v: &Value| v["event"] == "home" && v["threads"].as_array().is_some_and(|t| t.iter().any(|t| t["thread"] == "claude:c1"));
     let list = window.until(listed);
     assert_eq!(list["threads"][0]["title"], "Fix the empty search");
-    for method in ["say", "answer", "interrupt", "start", "fix", "plan-start", "select", "new", "quit", "watch"] {
+    for method in ["answer", "fix", "plan-start", "select", "new", "quit", "watch"] {
         assert_eq!(web.call(stream, method, json!({"thread": "claude:c1", "text": "x"}))["code"], "unsupported", "{method}");
     }
     assert_eq!(web.call(&json!("another"), "home", json!({}))["code"], "stream");
+    let there = json!({"machine": "box", "project": web.dir.join("shop"), "agent": "claude", "model": "", "effort": "", "text": "Fix the cart"});
+    assert_eq!(web.press(stream, "start", there, Some("start-there"))["code"], "unsupported", "only this computer");
     assert_eq!(web.call(stream, "open", json!({"thread": "claude:nobody"}))["code"], "gone");
 
     // of the one refused nothing was said; of this one first that it is open
@@ -256,4 +280,58 @@ fn a_running_agent_is_one_windows_at_a_time_and_nothing_is_typed_to_it() {
     web.mallee.wait().unwrap();
     soon("the window's process is left", || !Command::new("kill").args(["-0", child]).stderr(Stdio::null()).status().unwrap().success());
     assert_eq!(std::fs::read_to_string(web.dir.join("typed")).unwrap(), "", "looking types nothing");
+}
+
+#[test]
+fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
+    let web = Web::new();
+    web.agent();
+    let mut window = web.window();
+    let stream = window.next()["stream"].clone();
+    window.until(|v| v["event"] == "home" && v["threads"].as_array().is_some_and(|t| t.iter().any(|t| t["thread"] == "claude:c1" && t["live"] == true)));
+    assert_eq!(web.call(&stream, "open", json!({"thread": "claude:c1"})), json!({"result": true}));
+    let target = window.until(|v| v["event"] == "state" && v["target"].is_object())["target"].clone();
+    let sent = || std::fs::read_to_string(web.dir.join("sent")).unwrap_or_default();
+    let say = |text: &str, target: &Value| json!({"thread": "claude:c1", "text": text, "target": target});
+
+    assert!(web.call(&stream, "say", say("No key", &target))["error"].is_string());
+    let (mut other, mut there) = (target.clone(), target.clone());
+    (other["pid"], there["machine"]) = (json!(1), json!("box"));
+    assert_eq!(web.press(&stream, "say", say("To another", &other), Some("say-other"))["code"], "gone");
+    assert_eq!(web.press(&stream, "say", say("To another machine", &there), Some("say-there"))["code"], "unsupported");
+    assert_eq!(sent(), "");
+
+    web.call(&stream, "draft", json!({"thread": "claude:c1", "text": "Fix the cart"}));
+    let first = web.press(&stream, "say", say("Fix the cart", &target), Some("say-first"));
+    assert!(first["result"].is_object(), "{first}");
+    assert_eq!(web.press(&stream, "say", say("Fix the cart", &target), Some("say-first")), first, "the same press again");
+    soon("it did not arrive", || sent() == "Fix the cart\n");
+
+    // a second one waits, also for another window, and goes once
+    assert_eq!(web.press(&stream, "queue", json!({"thread": "claude:c1", "text": "Then the search"}), Some("wait-first")), json!({"result": {"id": "wait-first"}}));
+    let kept = || web.call(&json!("any"), "kept", json!({"thread": "claude:c1"}))["result"].clone();
+    assert_eq!(kept(), json!({"draft": "", "queue": [{"id": "wait-first", "text": "Then the search"}]}));
+    let at_rest = web.press(&stream, "say", json!({"thread": "claude:c1", "queued": "wait-first"}), Some("send-rest"));
+    assert_eq!(at_rest["code"], "gone", "it starts no agent");
+    let go = |key: &str| web.press(&stream, "say", json!({"thread": "claude:c1", "target": target, "queued": "wait-first"}), Some(key));
+    // its transcript is not written here, so mallee may still take it to be at work: then it stays, and says why
+    let told = go("send-first");
+    if told["result"].is_object() {
+        soon("it did not arrive", || sent() == "Fix the cart\nThen the search\n");
+        assert_eq!(kept()["queue"], json!([]));
+    } else {
+        assert_eq!(kept()["queue"][0]["held"], told["error"], "{told}");
+    }
+    assert_eq!(go("send-again")["code"], "changed", "never a second time by itself");
+    assert_eq!(sent().matches("search").count(), usize::from(told["result"].is_object()));
+
+    // "Use it here"
+    let mut two = web.window();
+    let second = two.next()["stream"].clone();
+    two.until(|v| v["event"] == "home" && v["threads"].as_array().is_some_and(|t| t.iter().any(|t| t["live"] == true)));
+    assert_eq!(web.call(&second, "open", json!({"thread": "claude:c1"}))["code"], "occupied");
+    assert_eq!(web.call(&second, "open", json!({"thread": "claude:c1", "take": true})), json!({"result": true}));
+    assert_eq!(window.until(|v| v["event"] == "taken"), json!({"event": "taken", "thread": "claude:c1"}));
+    two.until(|v| v["event"] == "opened");
+    assert_eq!(web.press(&stream, "say", say("From the first", &target), Some("say-late"))["code"], "gone", "the first window has it no more");
 }
