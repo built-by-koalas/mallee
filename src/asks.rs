@@ -2,7 +2,7 @@
 //! through mallee-mux; mallee adds claude's own question as its transcript has it, found by the session
 //! its hooks label the pane with.
 
-pub use mallee_driver::asks::{on, own_key};
+pub use mallee_driver::asks::own_key;
 mod codex;
 pub use codex::takes_note;
 use mallee_driver::Asks;
@@ -325,7 +325,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
         let previous = std::cell::Cell::new(a.selected);
-        return mallee_driver::asks::answer(n, || mux.capture(pane), |keys| {
+        return mallee_driver::asks::answer(agent, n, || mux.capture(pane), |keys| {
             // Line-oriented pickers echo the chosen number on its own input line.
             if keys == ["Enter"] && a.numbered
                 && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')
@@ -571,7 +571,7 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
             });
         }
     }
-    on(screen)
+    mallee_driver::asks::by(agent, screen)
 }
 
 #[test]
@@ -596,6 +596,8 @@ fn parse(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
     let mut a = on_screen(agent, screen)?;
     if auto_notice(&a) { return Some(a); }
     if agent == "claude" {
+        // a line of its command can look like the bar over several questions, and none of these was asked
+        if mallee_driver::asks::approval(&a) { return Some(a); }
         a.tabs = mallee_driver::asks::tabs(screen);
         if a.options.first().is_some_and(|o| o == "Submit answers") {
             a.tab = a.tabs.len();
@@ -611,7 +613,7 @@ fn parse(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
 fn a_list_agy_wrote_is_never_offered_as_choices() {
     let rule = "─".repeat(40);
     let rest = format!("{rule}\n> Review it.\n\n  Sent 2 items:\n  1. Fix the id.\n  2. Order the sections.\n  Press enter to open them.\n{rule}\n>\n{rule}\n? for shortcuts          auto · Gemini Neon · high\n");
-    assert!(on(&rest).is_some() && on_screen("agy", &rest).is_none());
+    assert!(mallee_driver::asks::on(&rest).is_some() && on_screen("agy", &rest).is_none());
     let asks = "Allow access to this file?\n\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel          auto · Gemini Neon · high\n";
     assert_eq!(on_screen("agy", asks).unwrap().options.len(), 2);
 }

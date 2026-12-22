@@ -154,6 +154,9 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
     // a blank line (or several) parts two paragraphs by one empty row
     let mut said: Vec<String> = Vec::new();
     let (mut literal, mut gap) = (false, false);
+    // but in what asks leave to run something each line stands as it came: one of a command's can begin so as well
+    let runs = ["Allow ", "Would you like to ", "Requesting permission for:", "grok asks to", "Do you want to approve "].iter().any(|h| text.starts_with(h))
+        || text.split_whitespace().collect::<String>().contains("Doyouwantto");
     // the margin a screen sets every line in by (codex's two columns), off first: what is indented past it is literal
     // (one indented line alone is a command, not a margin)
     let set_in: Vec<usize> = text.lines().skip(1).filter(|l| !l.trim().is_empty() && diff_row(l).is_none()).map(|l| l.len() - l.trim_start().len()).collect();
@@ -173,7 +176,7 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
         let indented = raw.starts_with("  ");
         if gap { said.push(String::new()); }
         match said.last_mut() {
-            Some(prev) if !gap && !indented && !literal && l.starts_with(char::is_lowercase) => { prev.push(' '); prev.push_str(l); }
+            Some(prev) if !runs && !gap && !indented && !literal && l.starts_with(char::is_lowercase) => { prev.push(' '); prev.push_str(l); }
             _ => said.push(if indented { raw.trim_end().to_string() } else { l.to_string() }),
         }
         (literal, gap) = (indented, false);
@@ -6301,6 +6304,11 @@ pub(crate) mod tests {
         assert!(question_lines("", 60).is_empty());
         assert_eq!(question_lines("Allow this action?\n  echo 'a  b'", 14), ["Allow this", "action?", "  echo 'a  b'"]);
         assert_eq!(question_lines("`文字`", 5), ["`文字", "`"]);
+        // two commands are two lines, whoever asks
+        for ask in ["Allow it? Ran echo\nrm -rf ~", "Would you like to run the following command?\n$ echo\nrm -rf ~", "Allow $ echo\nrm -rf ~",
+            "Requesting permission for:\necho\nrm -rf ~", "grok asks to: Tidy up\necho\nrm -rf ~", "Bash command\necho\nrm -rf ~\nDo you want to proceed?"] {
+            assert!(question_lines(ask, 60).iter().any(|l| l == "rm -rf ~"), "{ask}");
+        }
     }
 
     #[test]
