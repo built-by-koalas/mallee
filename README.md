@@ -1,4 +1,4 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="design/mallee-mark.svg"><img src="design/mallee-mark-light.svg" width="144" alt="Mallee's logo: a koala"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="design/mallee-mark.svg"><img src="design/mallee-mark-light.svg" width="144" alt="The mallee koala: a cream pixel koala with a long orange nose"></picture></p>
 
 # Mallee
 
