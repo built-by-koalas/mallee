@@ -573,16 +573,43 @@ fn keep(pane: &str, task: &str) -> Result<(), String> {
 }
 
 /// Gives a sub the task kept for it: at its start, or once its question is answered. Kept until it is told, so a
-/// machine offline or an agent not up yet keeps it; by one mallee at a time, so it is told once.
+/// machine offline or an agent not up yet keeps it; by one mallee at a time, so it is told once. That it is being given
+/// is noted first: a mallee killed at it may have typed it, and then nobody types it again unseen.
 fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let Some(_giving) = mux::pane_lock(&p.id, "held")? else { return Ok(()) };
     if tag(&p.id, "pending") != task { return Ok(()); }
     // one still coming up shows no question either: a claude or pi has to show its prompt
     let up = !p.stream.is_empty() || !matches!(p.agent.as_str(), "claude" | "pi") || prompts(&p.agent, &mux::capture(&p.id));
-    let told = if up { tell(p, task) } else { Err(format!("{} isn't at its prompt yet. Nothing was sent.", p.agent)) };
-    // (some of it typed: it is on its screen, not to be typed again)
-    if told.as_ref().is_ok() || told.as_ref().is_err_and(|e| maybe_sent(e)) { mux::untag(&p.id, "pending"); }
+    let told = if !tag(&p.id, "giving").is_empty() {
+        Err(format!("Mallee ended while it gave {} its task. It {} there.", p.name, crate::remote::machine::MAYBE_SENT))
+    } else if !up {
+        Err(format!("{} isn't at its prompt yet. Nothing was sent.", p.agent))
+    } else {
+        mux::tag(&p.id, "giving", "1");
+        if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) } else { tell(p, task).and_then(|()| left_its_box(p, task)) }
+    };
+    let unsure = told.as_ref().is_err_and(|e| maybe_sent(e));
+    // followed as one that was told, for it may be at work on it
+    if unsure { mux::tag(&p.id, "sent", &now().to_string()); }
+    if unsure || told.is_ok() { mux::untag(&p.id, "pending"); }
+    mux::untag(&p.id, "giving");
     told.map_err(|e| if maybe_sent(&e) { e } else { format!("{e} {} is given it once it can be.", p.name) })
+}
+
+/// Enter can leave words in the box they were typed in: after a \ it is a line break, after an @name it picks a file.
+fn left_its_box(p: &mux::Pane, words: &str) -> Result<(), String> {
+    let stands = || match p.agent.as_str() {
+        "claude" | "codex" => tmux::check_draft(&p.id, &p.agent).is_err(),
+        "pi" => tmux::pasted("pi", &tmux::screen(&p.id, "pi"), words) == Some(true),
+        _ => false,
+    };
+    if !p.stream.is_empty() || mux::under() != mux::Mux::Tmux { return Ok(()); }
+    let began = Instant::now();
+    while stands() {
+        if began.elapsed() > Duration::from_secs(5) { return Err(format!("{} doesn't show that it took its task. It {} there.", p.agent, crate::remote::machine::MAYBE_SENT)); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 /// Whether a send that failed may have left words there all the same.
@@ -1052,8 +1079,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             task = crate::plan::ask(agent, &task).ok_or_else(|| format!("mallee sub: {agent} is asked for a plan in words: its task cannot start with /, and mallee must be able to make its plans folder"))?;
         }
     }
-    // typed, it would be run as a command there
-    if !headless && matches!(agent.as_str(), "claude" | "pi") && task.trim_start().starts_with('!') { task = format!("Your task: {task}"); }
+    if !headless {
+        // as it can be typed, and read back from where it is kept
+        task = task.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect::<String>().trim().to_owned();
+        // it would be run as a command there
+        if task.starts_with('!') { task = format!("Your task: {task}"); }
+    }
     // Release the claim before any readiness wait or cleanup (which may need SSH).
     let (pane, name, stream) = names::with_claim(group, || {
         let name = names::choose(&mux::try_all_panes()?, explicit, &shown, &branch, agent, compare)?;
@@ -1089,7 +1120,14 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
         let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)))?;
         // whoever tells it something meanwhile waits for `ready` below
-        if !headless { mux::starts_up(&pane); }
+        if !headless {
+            mux::starts_up(&pane);
+            // From here on it has its task, whatever becomes of this mallee. Not on its command line, which any program can read
+            if let Err(e) = keep(&pane, &task) {
+                mux::close(&pane);
+                return Err(e);
+            }
+        }
         crate::trace("sub opened");
         // its pane is still here, in mallee's session; its folder, and so its conversation, is the worktree's
         // (one on another machine has its hooks and its transcript there: its screen says how it does)
@@ -1108,11 +1146,6 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             crate::check_started(&pane, agent)?;
             mux::close(&pane);
             return Err(format!("could not attach {name} to its parent"));
-        }
-        // From here on it has its task, whatever becomes of this mallee. Not on its command line, which any program can read
-        if !headless && let Err(e) = keep(&pane, &task) {
-            mux::close(&pane);
-            return Err(e);
         }
         Ok((pane, name, stream))
     }).map_err(|e| {
@@ -1166,10 +1199,26 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Ok(held(a));
     }
     crate::trace("sub listed");
-    let kept = tag(&pane, "pending");
-    if !kept.is_empty() && let Err(e) = give_held(&p, &kept) {
-        if maybe_sent(&e) { return Err(e); }
-        // started, and no failure: told so, its parent would start another on the same task
+    // refused for a moment (its hook just named its conversation): tried again, its pane read anew
+    let began = Instant::now();
+    let given = loop {
+        let now_there = mux::panes(root).into_iter().find(|p| p.id == pane);
+        let kept = tag(&pane, "pending");
+        if kept.is_empty() { break Ok(()); }
+        match give_held(now_there.as_ref().unwrap_or(&p), &kept) {
+            Err(e) if !maybe_sent(&e) && began.elapsed() < Duration::from_secs(10) => {
+                if let Some(a) = asks_now(500)? { return Ok(held(a)); }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            given => break given,
+        }
+    };
+    // started, and no failure: told so, its parent would start another on the same task
+    if let Err(e) = given {
+        if maybe_sent(&e) {
+            let _ = writeln!(out, "{} {} started, and may have its task already: {e} Look there before you give it again: mallee sub read {}", p.name, agent, p.name);
+            return Ok(out);
+        }
         let _ = writeln!(out, "{} {} started, and does not have its task yet: {e} mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
     }
@@ -1293,7 +1342,7 @@ fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
 /// A sub with nothing on: at rest, no task waiting, and what its last turn came to already told.
 fn idle(p: &mux::Pane) -> bool {
     let sent = tag(&p.id, "sent");
-    matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || tag(&p.id, "reported").starts_with(&format!("{sent}:")))
+    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || tag(&p.id, "reported").starts_with(&format!("{sent}:")))
 }
 
 /// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
@@ -1958,10 +2007,11 @@ impl Watch {
                 // it is given its task once it rests
                 let pending = tag(&p.id, "pending");
                 if !pending.is_empty() {
-                    if rest.elapsed() >= Duration::from_secs(2) && p.can_send().is_ok() && !mux::starting(&p.id) {
-                        let _ = give_held(p, &pending);
-                    }
                     self.state = "resting";
+                    if rest.elapsed() >= Duration::from_secs(2) && p.can_send().is_ok() && !mux::starting(&p.id)
+                        && let Err(e) = give_held(p, &pending) && maybe_sent(&e) {
+                        return Some((format!("{}:unsure", tag(&p.id, "sent")), format!("{name} {agent} replied:\n(Mallee, not {name}: {e} Look there before you give it again: mallee sub read {target})")));
+                    }
                     return None;
                 }
                 // done: seen at work and resting since, or told long enough ago that its turn has been and gone,

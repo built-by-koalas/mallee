@@ -271,6 +271,13 @@ fn sends(dir: &Path) {
     let _ = mallee(&["sub", "wait", "typed", "--timeout", "6"]);
     assert_eq!(mux::tagged(&pane("typed").id, "pending"), "");
     assert_eq!(heard("lab").matches("held task\n").count(), 1);
+    // a mallee killed as it gave one may have typed it: said so, and not typed again
+    mux::tag(&pane("typed").id, "pending", "half given");
+    mux::tag(&pane("typed").id, "giving", "1");
+    let said = mallee(&["sub", "wait", "typed", "--timeout", "6"]).unwrap();
+    assert!(said.contains("may already be there"), "{said}");
+    assert_eq!((mux::tagged(&pane("typed").id, "pending"), mux::tagged(&pane("typed").id, "giving")), (String::new(), String::new()));
+    assert!(!heard("lab").contains("half given"));
 
     // gone between the look at the project there and the words for its mallee
     net("leaving");
