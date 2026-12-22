@@ -211,6 +211,21 @@ const rules = {
 };
 
 Object.assign(rules, {
+  async "what may be a plan takes no yes, and can be answered once it is known to be none"() {
+    let p = await open("It may be a plan");
+    await p.locator(".q-why", { hasText: "answer this in its own terminal" }).waitFor();
+    assert.equal(await p.locator(".q-option input:enabled, .q-own:not([readonly]), .q-send").count(), 0);
+    await send(p).waitFor();
+    assert.equal(await p.locator(".q-noted").count(), 0, "it is no new question");
+    await p.waitForTimeout(STILL);
+    await option(p, "The till").click();
+    await send(p).click();
+    await p.locator(".q-sent", { hasText: "The till" }).waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r23", n: [1] }]);
+    p = await open("A permission that may be a plan");
+    await p.locator(".q-why", { hasText: "only say no" }).waitFor();
+    assert.deepEqual(await p.locator(".q-option input").evaluateAll((all) => all.map((e) => e.disabled)), [true, true, false]);
+  },
   async "all of a plan stands in its card, as it was written, and nothing to the side"() {
     for (const width of [1440, 390]) {
       const p = await open("A plan that hides things", { viewport: { width, height: 844 } }, "&plans");

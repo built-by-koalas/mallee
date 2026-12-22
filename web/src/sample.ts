@@ -200,7 +200,7 @@ class Host {
       ...(this.kind !== "cards" && r.state === "asks" && {
         asks: {
           request: "q1", kind: "question", text: "Which bed comes first?", options: ["The long bed", "The round bed"], notes: [], selected: 1, multi: false,
-          ticked: [], tabs: [], tab: 0, custom: true, asked_by: { name: "", agent: r.agent }, machine: r.machine, cwd: "~/src/shop",
+          ticked: [], tabs: [], tab: 0, custom: true, no_plan: true, asked_by: { name: "", agent: r.agent }, machine: r.machine, cwd: "~/src/shop",
         },
       }),
     };
