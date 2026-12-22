@@ -229,12 +229,16 @@ class Page implements Does {
     }, 16);
   }
 
-  /** At once. `went`: to another page. */
+  /** At once. `went`: to another page. It can be in the middle of a send, which goes on whatever goes wrong here. */
   private shows(went = false): void {
-    const shown: Shown = { world: this.world, status: this.status, route: this.route, projects: this.projects, now: Date.now() };
-    document.title = titleOf(shown);
-    drawn(() => render(<App {...shown} does={this} />, this.root), went);
-    this.focus();
+    try {
+      const shown: Shown = { world: this.world, status: this.status, route: this.route, projects: this.projects, now: Date.now() };
+      document.title = titleOf(shown);
+      drawn(() => render(<App {...shown} does={this} />, this.root), went);
+      this.focus();
+    } catch (e) {
+      reportError(e);
+    }
   }
 }
 

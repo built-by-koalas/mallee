@@ -395,6 +395,22 @@ const rules = {
     await p.waitForTimeout(200);
     assert.equal(await p.evaluate(() => window.moves + document.getAnimations().filter((a) => a.playState === "running").length), 0);
   },
+  async "words that are sent go, whatever goes wrong as the page is drawn"() {
+    const p = await open("/t/window?sample=shop");
+    p.removeAllListeners("pageerror"); // (it is told as an error still: that is counted here)
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    await box(p).fill("Count the lamps");
+    await p.evaluate(() => {
+      const { querySelectorAll } = document;
+      document.querySelectorAll = () => { throw new Error("made up"); };
+      setTimeout(() => (document.querySelectorAll = querySelectorAll), 150);
+    });
+    await box(p).press("Enter");
+    await p.getByText("Done: Count the lamps").waitFor();
+    assert.equal(await said(p, "Count the lamps").count(), 1);
+    assert.ok(errors.length > 0 && errors.every((e) => e === "made up"), errors.join());
+  },
   async "who scrolls up from the end isn't taken back, also where something is drawn before that is heard"() {
     const p = await open("/t/till?sample=long");
     await p.locator(".log .scroll").waitFor();
