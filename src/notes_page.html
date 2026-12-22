@@ -473,8 +473,9 @@ async function conflict(mine) {
   $('#keepMine').onclick = async () => { mine.base = theirs.version; current.note = await api('/api/write', mine); dirty = false; $('#banner').innerHTML = ''; setState('Saved'); };
 }
 async function restore() {
-  await api('/api/revert', { scope: current.scope, slug: current.slug, version: old.v });
-  toast(`Version ${old.v} restored`); await openNote(current.scope, current.slug, false);
+  try { await api('/api/revert', { scope: current.scope, slug: current.slug, version: old.v, base: current.note.version }); toast(`Version ${old.v} restored`); }
+  catch (e) { toast(e.status === 409 ? 'The note changed meanwhile: nothing was restored' : e.message); }
+  await openNote(current.scope, current.slug, false);
 }
 async function newNote() {
   const name = prompt('Name the note (words, - and _, folders by /: spec/rollout)');

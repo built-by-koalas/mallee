@@ -269,7 +269,7 @@ impl Shell {
             Tab::Uncommitted(_) => Some("· uncommitted"),
             _ => None,
         };
-        let label = tab.label();
+        let label = self.tab_label(tab, cx);
         let name = match kind {
             Some(kind) => format!("{label} {kind}"),
             None => label.clone(),
@@ -425,7 +425,8 @@ impl Shell {
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
             tabs.resize(window.viewport_size().width, self.hidden);
         }
-        let tabs = self.current_tabs().filter(|tabs| !tabs.other.is_empty());
+        let page = self.page.as_ref().map(crate::relay::Page::title);
+        let tabs = self.current_tabs().filter(|tabs| page.is_none() && !tabs.other.is_empty());
         top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 8. }))
             .pr(px(14.))
@@ -440,7 +441,10 @@ impl Shell {
                     .min_w_0()
                     .h_full()
                     .items_center()
-                    .child(self.thread_tab(cx))
+                    .map(|bar| match page {
+                        Some(title) => bar.child(self.tab(0, title.into(), cx).child(title)),
+                        None => bar.child(self.thread_tab(cx)),
+                    })
                     .when_some(tabs, |bar, tabs| {
                         bar.child(
                             div()
@@ -460,11 +464,13 @@ impl Shell {
                                 ),
                         )
                     })
-                    .when(self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
+                    .when(page.is_none() && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
                     .child(drag()),
             )
-            .child(
+            // Nothing to share on the relay's own pages.
+            .children(page.is_none().then(|| {
                 div()
+                    .debug_selector(|| "share".into())
                     .flex_none()
                     .flex()
                     .items_center()
@@ -474,9 +480,23 @@ impl Shell {
                     .text_size(px(13.))
                     .text_color(t.t2)
                     .child(icon!("share", t.t2).size(px(14.)))
-                    .child("Share"),
-            )
+                    .child("Share")
+            }))
             .child(self.panel_toggle(cx))
+            .children(window_controls(window, t))
+    }
+
+    /// The title bar while Notes is open: where its page is, and what can be done there.
+    pub fn notes_bar(&self, view: &gpui::Entity<crate::notes::NotesView>, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (crumbs, actions) = view.update(cx, |v, cx| (v.crumbs(cx), v.actions(cx)));
+        let t = cx.global::<Theme>();
+        top_strip(t.line)
+            .pl(px(if self.hidden { LIGHTS } else { 20. }))
+            .pr(px(14.))
+            .when(self.hidden, |bar| bar.child(self.toggle(cx)))
+            .child(crumbs)
+            .child(drag())
+            .child(actions)
             .children(window_controls(window, t))
     }
 

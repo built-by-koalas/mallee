@@ -1613,6 +1613,14 @@ def thread_tabs(root: Path):
     t.keys("C-q", "T")
     split = t.expect("Message claude…")
     assert " · job · " in split and "needs 96 columns" not in split, split
+    # a menu for the draft stays on the thread's side; one for the whole screen has the terminal's room until it closes
+    t.keys("/mod")
+    menu = t.expect("/model")
+    assert " · job · " in menu, menu
+    t.keys("C-u", "BTab")
+    t.expect("its modes", absent=" · job · ")
+    t.keys("Escape")
+    assert "Message claude…" in t.expect(" · job · ")
     for x, y in (("96", "24"), ("60", "20"), ("11", "3"), ("112", "32")):
         t.tmux("resize-window", "-t", t.target, "-x", x, "-y", y)
         time.sleep(.3)

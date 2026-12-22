@@ -247,7 +247,8 @@ pub fn modes(agent: &str) -> &'static [(&'static str, &'static str)] {
             ("plan", "reads and plans, changes nothing"),
             ("ask", "answers, changes nothing"),
         ],
-        "pi" => &[("low", "thinks briefly"), ("medium", "thinks a while"), ("high", "thinks hard"), ("xhigh", "thinks hardest")],
+        "pi" => &[("low", "thinks briefly"), ("medium", "thinks a while"), ("high", "thinks hard"), ("xhigh", "thinks hardest"), ("plan", "asks for a plan with your next message")],
+        "codex" => &[("plan", "reads and plans, changes nothing")],
         _ => &[],
     }
 }
