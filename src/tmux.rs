@@ -1,7 +1,7 @@
 //! mallee's sessions in tmux: each worktree has one of mallee's, mallee-<folder>-<hash>; its agents' panes are mallee-mux's (mux.rs). And tmux as the terminal mallee is
 //! shown in (switch-client, a popup), through `run`.
 
-pub use mallee_mux::tmux::run;
+pub use mallee_mux::tmux::{label_words, names_image, run};
 
 /// Interactive attachments must use the same server as mallee-mux's session creation.
 pub fn attach_command(session: &str) -> std::process::Command {
