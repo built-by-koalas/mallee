@@ -41,6 +41,19 @@ try {
   await plugin.event({ event: { type: 'tui.session.select', properties: { sessionID: 'selected' } } });
   await until(() => display('#{@mallee_session}') === 'selected', 'opencode did not name the switched session');
   console.log('PASS opencode follows a selection before a new chat message');
+  // opencode 2's window, told by its own shapes: where it is and the sessions it knows
+  let at = { type: 'home' };
+  const windows = (await import(join(home, 'config/opencode/plugins/mallee-window/tui.js'))).default;
+  tmux('set', '-pt', pane, '@mallee_conv', 'before');
+  const stop = await windows.setup({ ui: { router: { current: () => at } }, data: { session: { get: id => ({ id, parentID: id === 'sub' ? 'first' : undefined }) } } });
+  await until(() => display('#{@mallee_session}#{@mallee_conv}') === '', 'opencode 2 kept a session at its start page');
+  for (const id of ['first', 'sub', '', 'fresh']) {
+    at = id ? { type: 'session', sessionID: id } : { type: 'home' };
+    if (id === 'sub') await delay(600);
+    await until(() => display('#{@mallee_session}#{@mallee_conv}') === (id === 'sub' ? 'firstfirst' : id + id), 'opencode 2 did not name the session it went to: ' + id);
+  }
+  stop();
+  console.log('PASS opencode 2 names the session its window shows, and none after /new');
   const pi = {};
   (await import(join(home, '.pi/agent/extensions/mallee-state.ts'))).default({ on: (event, f) => pi[event] = f });
   for (const id of ['pi-first', 'pi-switched']) {
