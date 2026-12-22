@@ -218,8 +218,13 @@ fn in_quotes(words: &str) -> String {
 
 /// A pane's @<key>, "" when it has none.
 pub fn labelled(pane: &str, key: &str) -> String {
-    let said = run(&["display", "-p", "-t", pane, &format!("$a#{{@{key}}}")]).unwrap_or_default();
-    as_kept(said.trim_end_matches('\n'))
+    try_labelled(pane, key).unwrap_or_default()
+}
+
+/// `labelled`, where tmux not answering is no empty label.
+pub fn try_labelled(pane: &str, key: &str) -> Result<String, String> {
+    let said = run(&["display", "-p", "-t", pane, &format!("$a#{{@{key}}}")])?;
+    Ok(as_kept(said.trim_end_matches('\n')))
 }
 
 /// A value as it was kept, printed after "$a": tmux 3.4 puts a \ before each $ that a name could follow, and that shows

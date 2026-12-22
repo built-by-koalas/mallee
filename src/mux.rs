@@ -587,6 +587,12 @@ pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
 }
 
+/// `tagged`, where tmux not answering is no empty label.
+pub(crate) fn try_tagged(pane: &str, k: &str) -> Result<String, String> {
+    if under() != Mux::Tmux { return Ok(tagged(pane, k)); }
+    mallee_mux::tmux::try_labelled(pane, &key(k))
+}
+
 /// Whether this pane's agent is a sub of the one in `main`, or a sub of its sub.
 pub fn is_sub_of(pane: &str, main: &str) -> bool {
     // (tmux takes no name for the pane it is asked from)
@@ -825,12 +831,29 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text); }
     let asked = asked(pane);
-    let ready = || {
-        let p = listed_still(owner, try_all_panes)?;
-        let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane])?;
-        if !takes_words(Some(&p), agent, &screen) || asked_since(pane, &asked) { return Err(NO_PROMPT.into()); }
+    // refused, and whether that is only that tmux didn't answer, or its list came without the pane: no word on the agent
+    let seen = || -> Result<(), (bool, String)> {
+        let unread = |e| (true, e);
+        let panes = try_all_panes().map_err(unread)?;
+        let p = owner.current(&panes).map_err(|e| (panes.iter().all(|p| p.id != *pane), e))?;
+        let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane]).map_err(unread)?;
+        let now = (try_tagged(pane, "permission").map_err(unread)?, try_tagged(pane, "state").map_err(unread)? == "asks");
+        if !takes_words(Some(p), agent, &screen) || newer(&now, &asked) { return Err((false, NO_PROMPT.into())); }
         Ok(())
     };
+    // How often it may still be looked at again, 5 seconds in all; None before anything is pasted, when a refusal loses
+    // nothing. With several mallees sending at once one look failed between the paste and the Enter, and the words of an
+    // agent that was there all the while were left in its box, in everybody's way.
+    const AGAIN: u32 = 50;
+    let again = std::cell::Cell::new(None);
+    let ready = || loop {
+        match (seen(), again.get()) {
+            (Err((true, _)), Some(left @ 1..)) => again.set(Some(left - 1)),
+            (said, _) => return said.map_err(|(_, e)| e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let waited = || again.get().is_some_and(|left| left < AGAIN);
     if asked.1 { ready()?; std::thread::sleep(undrawn(&asked.0)); }
     // after that wait: a person can have begun to type there meanwhile
     while let Err(e) = tmux::check_draft(pane, agent) {
@@ -843,30 +866,26 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let act = crate::acts::said_to(owner.current(&all_panes())?);
     crate::acts::mark(pane, act);
     let said = mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
-        ready()?;
-        let Some(typed) = typed.filter(|_| !lines) else { return Ok(()) };
+        // Someone can type there while it is waited for: the box is read after the last wait, and where it can't be read
+        // nothing goes after one.
+        let Some(typed) = typed.filter(|_| !lines) else {
+            ready()?;
+            if again.get().is_none() { again.set(Some(AGAIN)); }
+            return if waited() { Err("Its message box can't be read.".into()) } else { Ok(()) };
+        };
         // a slow agent draws the words late: Enter before that would be part of them
         let look = || ready().map(|()| tmux::screen(pane, agent));
-        if tmux::arrived(agent, typed, look, |screen| stands(pane, agent, screen, typed))? { return ready(); }
-        Err("The prompt changed after paste.".into())
+        let whole = |screen: &str| !screen.trim().is_empty() && stands(pane, agent, screen, typed) && (!waited() || tmux::pasted(agent, screen, typed) == Some(true));
+        loop {
+            if !tmux::arrived(agent, typed, look, whole)? { return Err("The prompt changed after paste.".into()); }
+            let left = again.get();
+            ready()?;
+            if again.get() == left { return Ok(()); }
+        }
     });
     // (a long paste takes longer than the mark is news)
     if said.is_ok() { crate::acts::mark(pane, act); }
     said
-}
-
-/// The agent as the list of panes has it now. A list that failed, or came without its pane, is looked at again for 5
-/// seconds: with several mallees sending at once one did, between the paste and the Enter, and the words of an agent that
-/// was there all the while were left in its box, in everybody's way. One listed as ended, or as another, is that at once.
-fn listed_still(owner: &Pane, list: impl Fn() -> Result<Vec<Pane>, String>) -> Result<Pane, String> {
-    let began = std::time::Instant::now();
-    loop {
-        let panes = list();
-        if panes.as_ref().is_ok_and(|all| all.iter().any(|p| p.id == owner.id)) || began.elapsed() >= std::time::Duration::from_secs(5) {
-            return owner.current(&panes?).cloned();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
 }
 
 /// Whether the words typed stand in the agent's message box, as far as that can be read. Seen there, a question answered
@@ -892,8 +911,9 @@ fn asked(pane: &str) -> (String, bool) { (tagged(pane, "permission"), tagged(pan
 
 /// Whether the agent asked leave for something new since `before` was read: its hook notes that, then says "asks", so a
 /// fresh request isn't taken for the one an "Interrupted" on its screen was about, before its box is drawn.
-fn asked_since(pane: &str, before: &(String, bool)) -> bool {
-    let now = asked(pane);
+fn asked_since(pane: &str, before: &(String, bool)) -> bool { newer(&asked(pane), before) }
+
+fn newer(now: &(String, bool), before: &(String, bool)) -> bool {
     now.0 != before.0 || (now.1 && !before.1)
 }
 
@@ -1031,20 +1051,6 @@ mod tests {
     fn nothing_is_said_where_no_screen_can_be_seen() {
         assert!(can_look(Mux::Ghostty).is_err_and(|e| e.contains("Nothing was sent")));
         for mux in [Mux::Tmux, Mux::Hc, Mux::Kitty, Mux::Rex] { assert!(can_look(mux).is_ok()); }
-    }
-
-    #[test]
-    fn an_agent_missing_from_one_list_is_looked_for_again() {
-        let owner = Pane { id: "%7".into(), agent: "claude".into(), alive: Some(true), ..Default::default() };
-        let looks = std::cell::Cell::new(0);
-        let look = |found: Pane| {
-            looks.set(0);
-            listed_still(&owner, || { looks.set(looks.get() + 1); match looks.get() { 1 => Err("lost".into()), 2 => Ok(vec![]), _ => Ok(vec![found.clone()]) } })
-        };
-        assert_eq!((look(owner.clone()), looks.get()), (Ok(owner.clone()), 3));
-        // ended, or another by now: that is its answer, not looked at once more
-        assert!(look(Pane { alive: Some(false), ..owner.clone() }).is_err_and(|e| e.contains("offline")) && looks.get() == 3);
-        assert!(look(Pane { pid: 9, ..owner.clone() }).is_err_and(|e| e.contains("changed")) && looks.get() == 3);
     }
 
     #[test]
