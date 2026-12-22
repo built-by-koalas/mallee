@@ -247,6 +247,43 @@ fn drawn(app: &mut App, asks: Asks) {
 }
 
 #[test]
+fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
+    alone("a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice", || {
+        // the Inbox, the sidebar, the palette and a tab all leave the thread before by this
+        let come = || {
+            let (mut app, tx) = app();
+            assert!(app.leave_thread());
+            (app, tx)
+        };
+        for (choice, sends) in [("2", 2), ("\n", 0)] {
+            let (mut app, tx) = come();
+            // read a moment later
+            closes(&mut app, &tx);
+            drawn(&mut app, runs("npm test"));
+            types(&mut app, "\n\n");
+            assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{:?}", app.question.error);
+            click(&mut app, Hit::Submit);
+            assert!(!app.question.sending, "nor does a click on Send");
+            types(&mut app, choice);
+            if sends > 0 && !app.question.sending { types(&mut app, "\n"); }
+            assert_eq!((app.question.sending, app.question.pick), (sends > 0, (sends > 0).then_some(1)));
+        }
+        // another in its place, nothing chosen yet: no yes to that one either
+        let (mut app, tx) = come();
+        drawn(&mut app, runs("npm test"));
+        hear(&mut app, &tx, Msg::State(app.session.target().epoch, WindowState { asks: Some(runs("rm -rf /tmp/shop")), ..Default::default() }));
+        drawn(&mut app, runs("rm -rf /tmp/shop"));
+        types(&mut app, "\n");
+        assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{:?}", app.question.error);
+        // one asked while its thread is in hand: enter answers it, as ever
+        let (mut app, _tx) = self::app();
+        drawn(&mut app, runs("npm test"));
+        types(&mut app, "\n");
+        assert!(app.question.sending, "{:?}", app.question.error);
+    });
+}
+
+#[test]
 fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
     alone("what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box", || {
         for result in [Ok(Some(1)), Err("codex is locked".to_string())] {

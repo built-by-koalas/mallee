@@ -662,6 +662,8 @@ fn card_line(key: &str) -> Option<&str> {
 const CLICK_FIRST: &str = "Nothing was sent. Click a choice first, then Send.";
 const CARD_MOVED: &str = "The card just moved. Nothing was done: click again.";
 const ON_ITS_WAY: &str = "The answer before is still on its way.";
+/// Enter in a thread come to with its question up already.
+const CHOOSE_ONE: &str = "Nothing was sent. Choose an answer first.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
 
 /// Question input never borrows the follow-up draft.
@@ -699,6 +701,8 @@ struct Question {
     stale: bool,
     /// an answer to the question before is still on its way: refused, it leaves this one stale
     pending: bool,
+    /// its thread was come to, and nothing was chosen there yet: the enter that opened it, pressed again, is no yes
+    met: bool,
     typing: bool,
     sending: bool,
     /// Esc pressed while an answer was on its way: for this question, if it is still up once that lands
@@ -2264,7 +2268,7 @@ impl App {
         self.input.clear();
         let draft = self.draft.take().map(|d| d.path().to_path_buf());
         self.outgoing = None;
-        self.question = Question::default();
+        self.question = Question { met: true, ..Default::default() };
         (self.plan_sent, self.plan_words) = (None, None);
         self.session.plan_left();
         self.nav = None;
@@ -2445,6 +2449,7 @@ impl App {
                 let old = std::mem::take(&mut self.question);
                 self.question.given = old.given;
                 self.question.pending = old.sending || old.pending;
+                self.question.met = old.met && !old.sent && !old.sending;
                 // (another tab of the same questions is where you went yourself)
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
@@ -3197,6 +3202,9 @@ impl App {
                 Some(n) => self.reply(asks::Reply::Choices(vec![n])),
                 None => self.own_screen(),
             };
+        }
+        if self.question.met && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
+            return self.question.error = Some(CHOOSE_ONE.into());
         }
         // words of yours stand under it in the message box: "no, keep it" is no yes to the agent's own mark
         // (several questions in one are no approval: a draft from before doesn't hold up the next of them)
@@ -7649,6 +7657,7 @@ fn run() -> Result<(), String> {
     (app.repo, app.place, app.opened_in, app.koala_first, app.inbox_checking) = (repo, place, opened_in.clone(), koala_first, args.dash);
 
     if let Some(id) = &args.thread {
+        app.question.met = true;
         let roots = [app.session.root.to_string_lossy().into_owned()];
         match readers::find(args.agent.as_deref(), &roots, id) {
             Some(c) => {
@@ -8242,6 +8251,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 review::send_again();
                 app.session.dirty = true;
             }
+            // a thread in a window of its own, come to with its question up
+            if matches!(ev, Term::FocusGained) && app.session.state.asks.is_some() { app.question.met = true; }
             if matches!(ev, Term::Resize(..)) { resized = Some(Instant::now()); }
             if matches!(ev, Term::Paste(_) | Term::FocusLost) { app.home_pick = None; }
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
