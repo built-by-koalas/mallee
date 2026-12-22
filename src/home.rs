@@ -571,7 +571,7 @@ pub fn sample() -> Home {
     let lead = Row { worktree: "factory".into(), branch: "factory-core".into(), doing: "304 of 421 tests".into(), since: Some(1796032000), helpers: 1,
         ..row("claude:7d1f", "Build the factory core", State::Working, 1796032800) };
     let helper = Row { parent: Some(lead.thread.clone()), agent: "codex".into(), model: "gpt-6-luna".into(), name: "relay-tests".into(), state: State::Asks,
-        asks: Some("Bash command · cargo test · Do you want to proceed?".into()), worktree: "factory".into(), branch: "factory-core".into(),
+        asks: Some("Bash command ⏎ cargo test ⏎ Do you want to proceed?".into()), worktree: "factory".into(), branch: "factory-core".into(),
         ..row("codex:91ac", "Run the relay tests", State::Asks, 1796032700) };
     let read = Row { doing: "Added the retry and its test.".into(), ..row("claude:33e0", "Retry a dropped upload", State::Unread, 1796030000) };
     let koala = Row { project: String::new(), branch: String::new(), koala: true, current: true, doing: "Three threads need you.".into(),
