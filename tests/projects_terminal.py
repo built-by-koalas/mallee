@@ -3334,6 +3334,10 @@ while True:
         time.sleep(.1)
     t.expect("Noted.")
     private("set-option", "-p", "-t", main, "@mallee_state", "busy")
+    # answered by keys, the card has them for the next question too: Esc gives them back first, and stops nothing
+    t.expect("Working", absent="Esc stop")
+    t.expect("Esc or click to write")
+    t.keys("Escape")
     t.expect("Esc stop")
     t.keys("later words", "M-Enter")
     t.expect("later words")

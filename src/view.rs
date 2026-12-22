@@ -205,7 +205,8 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
 fn fit(whole: &str, w: usize, turn: &str) -> Vec<String> {
     let mut rows = Vec::new();
     // a numbered line of a diff (5 +    code) carries on under its code, not at the card's edge
-    let hang = diff_row(whole).map_or(0, |(n, _)| n);
+    // (nor does a command under its first letter, the mark that it is our wrap just before)
+    let hang = diff_row(whole).map_or(if turn.is_empty() { 0 } else { whole.chars().take_while(|c| *c == ' ').count() }, |(n, _)| n);
     let hang = if hang + 8 <= w { hang } else { 0 };
     let (mut line, mut lead) = (whole, String::new());
     loop {
@@ -218,7 +219,7 @@ fn fit(whole: &str, w: usize, turn: &str) -> Vec<String> {
         let split = if next == ' ' { Some(end) } else { line[..end].rfind(' ').filter(|&i| i > 0) };
         rows.push(format!("{lead}{}", &line[..split.unwrap_or(end)]));
         line = &line[split.map_or(end, |i| i + 1)..];
-        lead = format!("{turn}{}", " ".repeat(hang.saturating_sub(shown(turn))));
+        lead = format!("{}{turn}", " ".repeat(hang.saturating_sub(shown(turn))));
     }
     rows
 }
@@ -259,8 +260,8 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
             None => Style::new().bold(),
         };
         for (i, part) in fit(&line, w as usize, turn).into_iter().enumerate() {
-            rows.push((match part.strip_prefix(turn).filter(|_| i > 0 && !turn.is_empty()) {
-                Some(rest) => Line::from(vec![Span::styled(turn, dim()), Span::styled(rest.to_string(), style)]),
+            rows.push((match part.split_once(turn).filter(|_| i > 0 && !turn.is_empty()) {
+                Some((pad, rest)) => Line::from(vec![Span::styled(format!("{pad}{turn}"), dim()), Span::styled(rest.to_string(), style)]),
                 None => Line::styled(part, style),
             }, None));
         }
@@ -5664,6 +5665,14 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     if spaced || app.scroll > 0 && (end >= footer || modes || suggestions || notice > 0 || !inline) {
         end = end.saturating_sub(1);
     }
+    // that row gives way where the card in the thread is whole only without it: the tab row says how many wait
+    let (asking_sub, notice) = match crate::subs::last_card(&app.shown).filter(|_| notice > 0 && !inline && app.scroll == 0) {
+        Some(card) => {
+            let (rows, free) = (card.map(|i| app.height(i, w)).sum::<u16>(), end.saturating_sub(below));
+            if rows <= free && rows > free.saturating_sub(notice) { (None, 0) } else { (asking_sub, notice) }
+        }
+        None => (asking_sub, notice),
+    };
     let mut body = Rect::new(x, below, w, end.saturating_sub(below + notice));
     if let Some((i, t)) = asking_sub {
         let y = body.y + body.height + gap;
@@ -6516,6 +6525,7 @@ pub(crate) mod tests {
         assert_eq!(asks("echo\n\nrm -rf ~", 60)[1..4], ["echo", "", "rm -rf ~"]);
         // our own wrap is told from a line of the command's
         assert_eq!(asks("echo one two three four rm -rf ~", 24)[1..3], ["echo one two three four", "↪ rm -rf ~"]);
+        assert_eq!(asks("   echo one two three rm -rf ~", 24)[1..3], ["   echo one two three rm", " ↪ -rf ~"]);
         assert_eq!(rows("Which of the two should I take first, the short or the long one?", &["Short", "Long"], 40),
             ["Which of the two should I take first,", "the short or the long one?"]);
         // told as one wherever it is a summary
