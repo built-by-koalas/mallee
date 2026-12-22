@@ -112,6 +112,10 @@ fn message(m: &Value, live: bool, at: String, ctx: &mut Ctx) {
                     _ => {}
                 }
             }
+            // a turn that failed says why here, and mostly nothing else
+            if m["stopReason"] == "error" && !live && let Some(why) = m["errorMessage"].as_str().map(str::trim).filter(|w| !w.is_empty()) {
+                ctx.push(Turn { kind: "said".into(), at: at.clone(), text: why.into(), ..Default::default() });
+            }
             let u = &m["usage"];
             if ctx.turns.len() > before && u.is_object() && !live {
                 let n = |k: &str| u[k].as_u64().unwrap_or(0);
@@ -244,6 +248,21 @@ pub fn resume(c: &Conversation) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_turn_says_why() {
+        let said = |message: Value| {
+            let mut ctx = Ctx::default();
+            line(&json!({"type": "message", "timestamp": "2026-12-21T10:00:00Z", "message": message}), &mut ctx);
+            ctx.turns.into_vec().into_iter().map(|t| (t.kind.to_string(), t.text.to_string())).collect::<Vec<_>>()
+        };
+        let why = "OAuth refresh failed for example. Run /login";
+        let one = |text: &str| ("said".to_string(), text.to_string());
+        assert_eq!(said(json!({"role": "assistant", "content": [], "stopReason": "error", "errorMessage": why})), [one(why)]);
+        assert_eq!(said(json!({"role": "assistant", "content": [{"type": "text", "text": "I looked"}], "stopReason": "error", "errorMessage": why})), [one("I looked"), one(why)]);
+        // stopped by the person: no failure
+        assert_eq!(said(json!({"role": "assistant", "content": [], "stopReason": "aborted", "errorMessage": "Request was aborted."})), []);
+    }
 
     #[test]
     fn a_live_reply_is_listed_only_while_it_is_current() {
