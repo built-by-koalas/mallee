@@ -5,8 +5,8 @@ use gpui::{
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
+    sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 const FRAME_PX: usize = 128;
@@ -15,23 +15,7 @@ const FRAME_MS: u64 = 50;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Strip {
     Idle,
-    Start,
     Think,
-    End,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StripCounts {
-    pub start: usize,
-    pub think: usize,
-    pub end: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Phase {
-    Rest,
-    Working { elapsed_ms: u64 },
-    Ending { elapsed_ms: u64 },
 }
 
 struct StripFrames {
@@ -47,35 +31,16 @@ impl StripFrames {
 
 struct KoalaStrips {
     idle: StripFrames,
-    start: StripFrames,
     think: StripFrames,
-    end: StripFrames,
 }
 
 impl KoalaStrips {
     fn get(&self, strip: Strip) -> &StripFrames {
         match strip {
             Strip::Idle => &self.idle,
-            Strip::Start => &self.start,
             Strip::Think => &self.think,
-            Strip::End => &self.end,
         }
     }
-
-    fn counts(&self) -> StripCounts {
-        StripCounts {
-            start: self.start.dark.len(),
-            think: self.think.dark.len(),
-            end: self.end.dark.len(),
-        }
-    }
-}
-
-#[derive(Default)]
-struct KoalaMotion {
-    working: bool,
-    started: Option<Instant>,
-    ending: Option<Instant>,
 }
 
 /// Cuts a two-row strip PNG (top dark, bottom light, `FRAME_PX` square frames) once.
@@ -113,82 +78,23 @@ static KOALA: LazyLock<KoalaStrips> = LazyLock::new(|| {
     let renderer = SvgRenderer::new(Arc::new(()));
     KoalaStrips {
         idle: cut_strip(include_bytes!("../icons/koala-small-idle.png"), &renderer),
-        start: cut_strip(include_bytes!("../icons/koala-small-think-start.png"), &renderer),
         think: cut_strip(include_bytes!("../icons/koala-small-think.png"), &renderer),
-        end: cut_strip(include_bytes!("../icons/koala-small-think-end.png"), &renderer),
     }
 });
 
-static KOALA_MOTION: LazyLock<Mutex<KoalaMotion>> = LazyLock::new(|| Mutex::new(KoalaMotion::default()));
-
 /// Which strip and frame to show for koala's sidebar row, and whether an animation should run.
 pub(crate) fn koala_frame(
-    phase: Phase,
-    counts: StripCounts,
+    working: bool,
+    think_frames: usize,
+    elapsed_ms: u64,
     reduce_motion: bool,
     on_screen: bool,
 ) -> (Strip, usize, bool) {
-    if reduce_motion || !on_screen {
+    if reduce_motion || !on_screen || !working || think_frames == 0 {
         return (Strip::Idle, 0, false);
     }
-    match phase {
-        Phase::Rest => (Strip::Idle, 0, false),
-        Phase::Working { elapsed_ms } => {
-            let step = (elapsed_ms / FRAME_MS) as usize;
-            if step < counts.start {
-                (Strip::Start, step, true)
-            } else if counts.think > 0 {
-                (Strip::Think, (step - counts.start) % counts.think, true)
-            } else {
-                (Strip::Idle, 0, false)
-            }
-        }
-        Phase::Ending { elapsed_ms } => {
-            let step = (elapsed_ms / FRAME_MS) as usize;
-            if step < counts.end {
-                (Strip::End, step, true)
-            } else {
-                (Strip::Idle, 0, false)
-            }
-        }
-    }
-}
-
-fn next_phase(
-    state: &mut KoalaMotion,
-    working: bool,
-    counts: StripCounts,
-    animate: bool,
-    now: Instant,
-) -> Phase {
-    if !animate {
-        state.working = working;
-        state.started = None;
-        state.ending = None;
-        return Phase::Rest;
-    }
-    if working {
-        if !state.working || state.started.is_none() {
-            state.working = true;
-            state.started = Some(now);
-            state.ending = None;
-        }
-        let started = state.started.unwrap_or(now);
-        return Phase::Working { elapsed_ms: now.saturating_duration_since(started).as_millis() as u64 };
-    }
-    if state.working {
-        state.working = false;
-        state.started = None;
-        state.ending = (counts.end > 0).then_some(now);
-    }
-    if let Some(ended) = state.ending {
-        let elapsed_ms = now.saturating_duration_since(ended).as_millis() as u64;
-        if (elapsed_ms / FRAME_MS) as usize < counts.end {
-            return Phase::Ending { elapsed_ms };
-        }
-        state.ending = None;
-    }
-    Phase::Rest
+    let step = (elapsed_ms / FRAME_MS) as usize % think_frames;
+    (Strip::Think, step, true)
 }
 
 /// First frame of the small idle koala, still (sign-in).
@@ -200,11 +106,10 @@ pub(crate) fn koala_still(size: f32, t: &Theme) -> Div {
     }
 }
 
-/// Small koala on its idle strip (first page), still when reduced motion is on.
-pub(crate) fn koala_idle(size: f32, t: &Theme, reduce_motion: bool) -> Div {
+fn koala_animated(id: &'static str, strip: Strip, size: f32, t: &Theme) -> Div {
     let light = t.bg.l >= 0.5;
-    let frames = KOALA.idle.for_light(light);
-    if reduce_motion || frames.len() <= 1 {
+    let frames = KOALA.get(strip).for_light(light);
+    if frames.len() <= 1 {
         return koala_still(size, t);
     }
     let count = frames.len();
@@ -215,11 +120,11 @@ pub(crate) fn koala_idle(size: f32, t: &Theme, reduce_motion: bool) -> Div {
         .debug_selector(|| "icon-mallee".into())
         .child(
             div().size_full().with_animation(
-                "koala-idle",
+                id,
                 Animation::new(duration).repeat_synced().with_steps(count),
                 move |d, phase| {
                     let i = ((phase * count as f32) as usize).min(count - 1);
-                    match KOALA.idle.for_light(light).get(i) {
+                    match KOALA.get(strip).for_light(light).get(i) {
                         Some(image) => d.child(img(image.clone()).size_full()),
                         None => d,
                     }
@@ -228,62 +133,22 @@ pub(crate) fn koala_idle(size: f32, t: &Theme, reduce_motion: bool) -> Div {
         )
 }
 
-/// Koala's sidebar row: still at rest, off screen or with reduced motion; start then think while working; end once.
-pub(crate) fn koala_row(size: f32, working: bool, on_screen: bool, reduce_motion: bool, t: &Theme) -> Div {
-    let light = t.bg.l >= 0.5;
-    let counts = KOALA.counts();
-    let now = Instant::now();
-    let phase = {
-        let mut state = KOALA_MOTION.lock().unwrap_or_else(|e| e.into_inner());
-        next_phase(&mut state, working, counts, !reduce_motion && on_screen, now)
-    };
-    let (_, _, animate) = koala_frame(phase, counts, reduce_motion, on_screen);
-    if !animate {
-        return koala_still(size, t);
+/// Small koala on its idle strip (first page), still when reduced motion is on.
+pub(crate) fn koala_idle(size: f32, t: &Theme, reduce_motion: bool) -> Div {
+    if reduce_motion {
+        koala_still(size, t)
+    } else {
+        koala_animated("koala-idle", Strip::Idle, size, t)
     }
-    let slot = div().flex_none().size(px(size)).debug_selector(|| "icon-mallee".into());
-    match phase {
-        Phase::Working { elapsed_ms } => {
-            let started = now.checked_sub(Duration::from_millis(elapsed_ms)).unwrap_or(now);
-            let period = counts.think.max(1);
-            let duration = Duration::from_millis(period as u64 * FRAME_MS);
-            slot.child(
-                div().size_full().with_animation(
-                    "koala-row-work",
-                    Animation::new(duration).repeat_synced().with_steps(period),
-                    move |d, _| {
-                        let ms = Instant::now().saturating_duration_since(started).as_millis() as u64;
-                        let (strip, idx, _) = koala_frame(Phase::Working { elapsed_ms: ms }, counts, false, true);
-                        let list = KOALA.get(strip).for_light(light);
-                        match list.get(idx).or_else(|| list.first()) {
-                            Some(image) => d.child(img(image.clone()).size_full()),
-                            None => d,
-                        }
-                    },
-                ),
-            )
-        }
-        Phase::Ending { elapsed_ms } => {
-            let ended = now.checked_sub(Duration::from_millis(elapsed_ms)).unwrap_or(now);
-            let count = counts.end.max(1);
-            let duration = Duration::from_millis(count as u64 * FRAME_MS);
-            slot.child(
-                div().size_full().with_animation(
-                    "koala-row-end",
-                    Animation::new(duration).with_steps(count),
-                    move |d, _| {
-                        let ms = Instant::now().saturating_duration_since(ended).as_millis() as u64;
-                        let (strip, idx, _) = koala_frame(Phase::Ending { elapsed_ms: ms }, counts, false, true);
-                        let list = KOALA.get(strip).for_light(light);
-                        match list.get(idx).or_else(|| list.first()) {
-                            Some(image) => d.child(img(image.clone()).size_full()),
-                            None => d,
-                        }
-                    },
-                ),
-            )
-        }
-        Phase::Rest => koala_still(size, t),
+}
+
+/// Koala's sidebar row: think while koala itself works on screen; still otherwise, with no timer.
+pub(crate) fn koala_row(size: f32, working: bool, on_screen: bool, reduce_motion: bool, t: &Theme) -> Div {
+    let count = KOALA.think.for_light(t.bg.l >= 0.5).len();
+    if koala_frame(working, count, 0, reduce_motion, on_screen).2 {
+        koala_animated("koala-think", Strip::Think, size, t)
+    } else {
+        koala_still(size, t)
     }
 }
 
@@ -445,9 +310,7 @@ fn koala_strips_are_whole_frames() {
     let renderer = SvgRenderer::new(Arc::new(()));
     let strips = [
         (Strip::Idle, &include_bytes!("../icons/koala-small-idle.png")[..]),
-        (Strip::Start, &include_bytes!("../icons/koala-small-think-start.png")[..]),
         (Strip::Think, &include_bytes!("../icons/koala-small-think.png")[..]),
-        (Strip::End, &include_bytes!("../icons/koala-small-think-end.png")[..]),
     ];
     for (kind, png) in strips {
         let sheet = Image::from_bytes(ImageFormat::Png, png.to_vec()).to_image_data(renderer.clone()).unwrap();
@@ -468,19 +331,14 @@ fn koala_strips_are_whole_frames() {
 
 #[test]
 fn koala_motion_picks_the_right_strip_and_frame() {
-    let counts = StripCounts { start: 3, think: 2, end: 2 };
-    assert_eq!(koala_frame(Phase::Rest, counts, false, true), (Strip::Idle, 0, false));
-    assert_eq!(koala_frame(Phase::Working { elapsed_ms: 0 }, counts, false, true), (Strip::Start, 0, true));
-    assert_eq!(koala_frame(Phase::Working { elapsed_ms: FRAME_MS * 2 }, counts, false, true), (Strip::Start, 2, true));
-    assert_eq!(koala_frame(Phase::Working { elapsed_ms: FRAME_MS * 3 }, counts, false, true), (Strip::Think, 0, true));
-    assert_eq!(koala_frame(Phase::Working { elapsed_ms: FRAME_MS * 5 }, counts, false, true), (Strip::Think, 0, true));
-    assert_eq!(koala_frame(Phase::Ending { elapsed_ms: 0 }, counts, false, true), (Strip::End, 0, true));
-    assert_eq!(koala_frame(Phase::Ending { elapsed_ms: FRAME_MS }, counts, false, true), (Strip::End, 1, true));
-    assert_eq!(koala_frame(Phase::Ending { elapsed_ms: FRAME_MS * 2 }, counts, false, true), (Strip::Idle, 0, false));
-    for phase in [Phase::Rest, Phase::Working { elapsed_ms: FRAME_MS }, Phase::Ending { elapsed_ms: 0 }] {
-        assert_eq!(koala_frame(phase, counts, true, true), (Strip::Idle, 0, false));
-        assert_eq!(koala_frame(phase, counts, false, false), (Strip::Idle, 0, false));
-    }
+    assert_eq!(koala_frame(false, 4, 0, false, true), (Strip::Idle, 0, false));
+    assert_eq!(koala_frame(true, 4, 0, false, true), (Strip::Think, 0, true));
+    assert_eq!(koala_frame(true, 4, FRAME_MS * 3, false, true), (Strip::Think, 3, true));
+    assert_eq!(koala_frame(true, 4, FRAME_MS * 5, false, true), (Strip::Think, 1, true));
+    assert_eq!(koala_frame(true, 0, FRAME_MS, false, true), (Strip::Idle, 0, false));
+    assert_eq!(koala_frame(true, 4, FRAME_MS, true, true), (Strip::Idle, 0, false));
+    assert_eq!(koala_frame(true, 4, FRAME_MS, false, false), (Strip::Idle, 0, false));
+    assert_eq!(koala_frame(false, 4, FRAME_MS, true, true), (Strip::Idle, 0, false));
 }
 
 #[test]
