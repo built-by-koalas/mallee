@@ -4,7 +4,7 @@ use ed25519_dalek::SigningKey;
 use std::{collections::BTreeMap, path::Path};
 use zeroize::Zeroizing;
 
-const MISSING: &str = "no relay session in the OS keychain; run mallee relay login";
+pub(super) const MISSING: &str = "no relay session in the OS keychain; run mallee relay login";
 const UNAVAILABLE: &str = "cannot read the OS keychain";
 const FAILED: &str = "cannot update the relay session in the OS keychain";
 

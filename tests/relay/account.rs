@@ -1,0 +1,226 @@
+//! Accounts, organizations, devices and thread membership as the apps' screens use them.
+use super::live_api::route;
+use super::*;
+use mallee::relay::ui::{
+    AccountInfo, Names, OrgAction, Role, ShareWith, has_local_relay, pin_remote, probe_remote, probe_remote_over,
+    remotes, sign_in_over, sign_up_over, signed_in, unpin_remote,
+};
+use std::cell::RefCell;
+
+/// A person with a verified first device who is in no organization.
+fn person(s: &Server, name: &str) -> Client {
+    Server::signup(s.path(), name)
+}
+fn change(c: &Client, s: &Server, change: OrgAction) -> Result<(), String> {
+    c.session.change_org_over(c.root(), "lab", change, &route(s))
+}
+fn share(name: &str) -> OrgAction {
+    OrgAction::ThreadShare { thread: "l".into(), kind: ShareWith::Account, target: name.into() }
+}
+fn me(c: &Client) -> AccountInfo {
+    c.session.account_info(c.root())
+}
+
+#[test]
+fn a_probe_writes_nothing_and_only_a_compared_origin_is_pinned() {
+    let s = Server::new();
+    let home = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!has_local_relay(home.path()));
+    // Nobody without a relay is asked about the keychain, and asking creates nothing.
+    assert!(signed_in(home.path()).unwrap().is_none());
+    let found = probe_remote_over("koalas", "relay@box", &route(&s)).unwrap();
+    assert_eq!(found.origin, s.ada.credentials()["origin"].as_str().unwrap());
+    assert!(std::fs::read_dir(home.path()).unwrap().next().is_none(), "a probe wrote something");
+    pin_remote(home.path(), &found).unwrap();
+    assert!(has_local_relay(home.path()));
+    assert_eq!(remotes(home.path()).unwrap(), std::slice::from_ref(&found));
+    assert!(pin_remote(home.path(), &found).unwrap_err().contains("exists"));
+    unpin_remote(home.path(), "koalas").unwrap();
+    assert!(remotes(home.path()).unwrap().is_empty());
+    for target in ["-oProxyCommand=true", "a b", ""] {
+        assert!(probe_remote("koalas", target).unwrap_err().contains("SSH destination"));
+    }
+}
+
+#[test]
+fn a_member_sees_their_own_devices_and_an_admin_sees_everyones_with_groups_gathered() {
+    let s = Server::new();
+    let bo = s.register("bo");
+    for g in ["core", "mac"] {
+        change(&s.ada, &s, OrgAction::GroupCreate { group: g.into() }).unwrap();
+    }
+    for name in ["ada", "bo"] {
+        change(&s.ada, &s, OrgAction::GroupAdd { group: "core".into(), account: name.into() }).unwrap();
+    }
+    let all = s.ada.session.org_over(s.ada.root(), "lab", &route(&s)).unwrap();
+    assert_eq!(all.role, Role::Owner);
+    let roles: Vec<_> = all.members.iter().map(|m| (m.name.as_str(), m.role)).collect();
+    assert_eq!(roles, [("ada", Role::Owner), ("bo", Role::Member)]);
+    let groups: Vec<_> = all.groups.iter().map(|g| (g.name.as_str(), g.members.len())).collect();
+    assert_eq!(groups, [("core", 2), ("mac", 0)]);
+    let own = bo.session.org_over(bo.root(), "lab", &route(&s)).unwrap();
+    assert_eq!(own.role, Role::Member);
+    assert!(own.members.is_empty());
+    assert!(own.devices.iter().all(|d| d.name == "bo" && d.fingerprint == Some(bo.fingerprint())));
+    assert_eq!(own.threads.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["l"]);
+    // An admin's list names a member's device. A member falls back to a short ID, never to a guess.
+    let (ada_id, bo_id) = (me(&s.ada).account, me(&bo).account);
+    let names = Names::new(Some(&me(&s.ada)), &[all]);
+    assert_eq!(names.who(&bo_id, &bo.fingerprint()), "bo");
+    let names = Names::new(Some(&me(&bo)), &[own]);
+    assert_eq!(names.who(&bo_id, "any device"), "bo");
+    assert_eq!(names.who(&ada_id, &s.ada.fingerprint()), format!("account {}…", &ada_id[..4]));
+}
+
+#[test]
+fn a_new_device_joins_by_its_full_fingerprint_and_the_kit_is_shown_once_and_typed_back() {
+    let s = Server::new();
+    let result = run(s.path(), &["signup", "cy", "--password-stdin"], PASSWORD.as_bytes());
+    assert!(result.status.success());
+    let first = Client::login(s.path(), "cy");
+    let devices = |c: &Client| c.session.own_devices_over(c.root(), &route(&s)).unwrap();
+    assert!(devices(&first).is_empty());
+    let shown = RefCell::new(Vec::new());
+    let init = |reply: &dyn Fn(&str) -> String| {
+        let fp = first.fingerprint();
+        let prompt = |p: Prompt<'_>| match p {
+            Prompt::Save(kit) => {
+                shown.borrow_mut().push(kit.to_owned());
+                Ok(reply(kit).into())
+            }
+            _ => Err("unexpected prompt".into()),
+        };
+        first.session.change_devices_over(first.root(), Roster::Init(&fp), prompt, &route(&s))
+    };
+    let error = init(&|_| "not the kit".into()).unwrap_err();
+    assert!(error.contains("Nothing changed") && !error.contains(&shown.borrow()[0]), "{error}");
+    assert!(devices(&first).is_empty());
+    init(&|kit| kit.into()).unwrap();
+    assert_eq!(shown.borrow().len(), 2);
+    let second = Client::login(s.path(), "cy");
+    let none = |_: Prompt<'_>| Err("unexpected prompt".to_owned());
+    let (a, b) = (first.fingerprint(), second.fingerprint());
+    second.session.change_devices_over(second.root(), Roster::Request(&a), none, &route(&s)).unwrap();
+    assert_eq!(devices(&first).len(), 1, "a request alone adds nothing");
+    let wrong = "0".repeat(64);
+    assert!(first.session.change_devices_over(first.root(), Roster::Approve(&wrong), none, &route(&s)).is_err());
+    first.session.change_devices_over(first.root(), Roster::Approve(&b), none, &route(&s)).unwrap();
+    let mut listed: Vec<_> = devices(&first).into_iter().map(|d| (d.fingerprint, d.current)).collect();
+    listed.sort();
+    let mut expected = vec![(a, true), (b.clone(), false)];
+    expected.sort();
+    assert_eq!(listed, expected);
+    first.session.change_devices_over(first.root(), Roster::Retire(&b), none, &route(&s)).unwrap();
+    assert_eq!(devices(&first).len(), 1);
+}
+
+#[test]
+fn a_shared_thread_waits_until_the_device_is_let_in() {
+    let s = Server::new();
+    let bo = person(&s, "bo");
+    let refresh = || bo.session.refresh_over(bo.root(), None, &route(&s)).unwrap();
+    let invite = || bo.session.thread_invite_over(bo.root(), "lab/l", &route(&s)).unwrap();
+    change(&s.ada, &s, OrgAction::Invite { account: "bo".into() }).unwrap();
+    let row = &refresh().orgs[0];
+    assert_eq!((row.org.as_str(), row.role, row.approved), ("lab", None, false));
+    change(&bo, &s, OrgAction::Accept {}).unwrap();
+    let device = bo.session.device().unwrap();
+    change(&s.ada, &s, OrgAction::Approve { account: "bo".into(), device }).unwrap();
+    change(&s.ada, &s, share("bo")).unwrap();
+    let step = |c: &Client, m: Membership<'_>| c.session.change_thread_over(c.root(), m, &route(&s));
+    // Bo's own thread is readable at once and must not hide the one that waits.
+    change(&bo, &s, OrgAction::ThreadCreate { thread: "own".into() }).unwrap();
+    step(&bo, Membership::Init { org: "lab", thread: "own" }).unwrap();
+    let seen = refresh();
+    assert_eq!(seen.waiting, ["lab/l"]);
+    assert!(seen.index.threads.iter().all(|t| t.verified == (t.log == "lab/own")));
+    assert!(invite().is_none());
+    let (a, b) = (s.ada.fingerprint(), bo.fingerprint());
+    let (org, thread) = ("lab", "l");
+    step(&s.ada, Membership::Invite { org, thread, account: "bo", fingerprint: &b }).unwrap();
+    assert_eq!(invite().unwrap().issuer.fingerprint, a);
+    step(&bo, Membership::Accept { org, thread, issuer_fingerprint: &a }).unwrap();
+    let people = || s.ada.session.thread_people_over(s.ada.root(), "lab/l", &route(&s)).unwrap();
+    let before = people();
+    assert_eq!((before.epoch, before.members.len(), before.members[0].you), (1, 1, true));
+    assert!(before.invited[0].accepted && before.invited[0].device.fingerprint == b);
+    step(&s.ada, Membership::Rotate { org, thread }).unwrap();
+    assert_eq!((people().epoch, people().members.len(), people().invited.len()), (2, 2, 0));
+    let seen = refresh();
+    assert!(seen.waiting.is_empty());
+    assert!(seen.index.threads.iter().any(|t| t.log == "lab/l" && t.verified && !t.frozen));
+}
+
+#[test]
+fn a_member_can_leave_a_thread_but_not_take_anyone_else_out() {
+    let s = Server::new();
+    let bo = s.register("bo");
+    let cam = s.register("cam");
+    let unshare = |name: &str| OrgAction::ThreadUnshare {
+        thread: "l".into(),
+        kind: ShareWith::Account,
+        target: name.into(),
+    };
+    let access = |c: &Client| {
+        c.session.org_over(c.root(), "lab", &route(&s)).unwrap().threads.iter().any(|t| t.name == "l" && t.access)
+    };
+    assert!(change(&bo, &s, unshare("cam")).is_err());
+    assert!(change(&bo, &s, OrgAction::Remove { account: "bo".into() }).is_err());
+    assert!(access(&cam) && access(&bo));
+    bo.session.leave_thread_over(bo.root(), "lab/l", &route(&s)).unwrap();
+    assert!(access(&cam) && !access(&bo));
+    // A group's grant is not Cam's to give up, and leaving says so instead of claiming it worked.
+    change(&s.ada, &s, OrgAction::GroupCreate { group: "core".into() }).unwrap();
+    change(&s.ada, &s, OrgAction::GroupAdd { group: "core".into(), account: "cam".into() }).unwrap();
+    let group = OrgAction::ThreadShare { thread: "l".into(), kind: ShareWith::Group, target: "core".into() };
+    change(&s.ada, &s, group).unwrap();
+    let error = cam.session.leave_thread_over(cam.root(), "lab/l", &route(&s)).unwrap_err();
+    assert!(error.contains("through a group"), "{error}");
+    assert!(access(&cam));
+}
+
+#[test]
+#[ignore = "requires an unlocked native keychain, uses a disposable temporary data root"]
+fn signing_in_keeps_one_session_with_its_keys_and_signing_out_forgets_it() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Root(tempfile::TempDir);
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let data = self.0.path().parent().unwrap();
+            let _ = relay(data).args(["logout", "--local", "--forget-all-devices"]).output();
+        }
+    }
+    let s = Server::new();
+    let data = tempfile::tempdir().unwrap();
+    let root = Root(tempfile::Builder::new().prefix("mallee").rand_bytes(0).tempdir_in(data.path()).unwrap());
+    let home = root.0.path();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let password = zeroize::Zeroizing::new(PASSWORD.to_owned());
+    let wrong = zeroize::Zeroizing::new("some other long password".to_owned());
+    sign_up_over("dee", &password, &route(&s)).unwrap();
+    let error = sign_in_over(home, "dee", &wrong, &route(&s)).err().unwrap();
+    assert!(error.contains("refused") && !error.contains(wrong.as_str()), "{error}");
+    let found = probe_remote_over("koalas", "relay@box", &route(&s)).unwrap();
+    pin_remote(home, &found).unwrap();
+    let session = sign_in_over(home, "dee", &password, &route(&s)).unwrap();
+    let info = session.account_info(home);
+    assert_eq!((info.name.as_str(), info.remote.as_deref()), ("dee", Some("koalas")));
+    assert!(info.fingerprint.is_some());
+    let again = signed_in(home).unwrap().unwrap();
+    assert_eq!(again.account_info(home), info);
+    assert!(sign_in_over(home, "dee", &password, &route(&s)).err().unwrap().contains("already signed in"));
+    session.sign_out_over(home, &route(&s)).unwrap();
+    assert!(signed_in(home).unwrap().is_none());
+}
+
+#[test]
+fn a_session_whose_pin_is_gone_is_not_taken_for_this_machines_own_relay() {
+    let (s, other) = (Server::new(), Server::new());
+    let here = |server: &Server| server.path().join("mallee");
+    assert_eq!(s.ada.session.remote(&here(&s)), Ok(None), "its own relay");
+    assert!(s.ada.session.remote(&here(&other)).unwrap_err().contains("no longer pinned"));
+    let info = s.ada.session.account_info(&here(&other));
+    assert!(info.remote.is_none() && info.unpinned.is_some());
+}

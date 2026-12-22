@@ -295,7 +295,7 @@ Lists print one JSON object per line to stdout locally or stderr in pipe mode.
 | `group create lab backend` · `group list lab` | Administrators create groups and list all memberships. Members see their own. |
 | `group add lab backend bo` · `group remove lab backend bo` | Add or remove an organization member. |
 | `thread create lab demo` · `thread list lab` | Any approved member can start a private thread. Administrators see all thread names. `access` indicates permission to read and append. |
-| `thread share lab demo group backend` · `thread unshare lab demo account bo` | Administrators grant or withdraw access using either `group <name>` or `account <name>`. A member needs an administrator to share even a thread they created. |
+| `thread share lab demo group backend` · `thread unshare lab demo account bo` | Administrators grant or withdraw access using either `group <name>` or `account <name>`. A member needs an administrator to share even a thread they created. A member can always give up their own `account` grant. |
 | `org audit lab` | Owners and admins can read successful changes in order, with server time, actor, public device key and action. |
 
 Owners and admins manage group and thread access for everyone, including other admins.

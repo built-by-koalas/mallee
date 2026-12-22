@@ -592,7 +592,7 @@ impl Shell {
             commands.extend([("Open shell", svg!("term"), Command::Shell), ("New shell", svg!("term"), Command::NewShell)]);
         }
         if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
-            commands.push(("Show Claude's plan", svg!("note"), Command::ShowPlan));
+            commands.push(("Show the plan", svg!("note"), Command::ShowPlan));
         }
         for (title, icon, command) in commands {
             let shell = matches!(command, Command::Shell | Command::NewShell);
