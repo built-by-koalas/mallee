@@ -972,8 +972,9 @@ struct App {
     pub(crate) sub_pick: usize,
     /// a slow action waits a frame, so its note is on screen while it runs
     later: Option<Box<dyn FnOnce(&mut App)>>,
-    /// what is asked of `mallee web` now (browser.rs)
+    /// the browser is being opened, and the address to open by hand where it can't be (browser.rs)
     browsing: Option<std::thread::JoinHandle<()>>,
+    address: Option<browser::Address>,
     input: compose::Composer,
     scroll: usize,
     shown_id: String,
@@ -1173,6 +1174,7 @@ impl App {
             host_panes: Default::default(),
             later: None,
             browsing: None,
+            address: None,
             files,
             files_read: std::cell::Cell::new(Instant::now()),
             unfold_tools: false,
@@ -2615,6 +2617,7 @@ impl App {
                 Msg::Everywhere(q, found) if q == self.input.text.trim().to_lowercase() => self.found = found,
                 Msg::Everywhere(..) => {}
                 Msg::NotesNew(new) => self.notes_new = new,
+                Msg::Browser(said, address) => self.browser_said(said, address),
                 Msg::Recap(kind, text) => self.recap_open = text.is_some() && kind == recap::Kind::Whole,
                 Msg::Freed(path, thread, said) => self.freed(path, thread, said),
                 Msg::Place(q, v) => {
@@ -2781,6 +2784,7 @@ impl App {
                 ["links"] => return self.thread_links(),
                 ["web"] => return self.open_in_browser(),
                 ["web", "stop"] => return self.stop_browser(),
+                ["web", ..] => return self.session.note = "/web opens this thread in the browser, /web stop closes mallee there".into(),
                 ["projects" | "open"] => return self.pending_projects = Some(projects::Start::Projects),
                 ["koala"] => return self.koala_agent(),
                 ["worktrees"] => return self.pending_projects = Some(projects::Start::Trees(None)),
@@ -6140,6 +6144,8 @@ impl App {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
+        // (a click beside it would take away what can't be shown again)
+        if self.address.is_some() { return; }
         let card = self.sub_card.clone();
         if matches!(m.kind, MouseEventKind::Down(_)) { (self.home_pick, self.sub_card, self.entered) = (None, None, false); }
         if let Some(help) = &mut self.help {
@@ -6587,6 +6593,7 @@ impl App {
         if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc) || !key.modifiers.is_empty() {
             self.home_pick = None;
         }
+        if self.address.is_some() { return self.address_key(key); }
         if let Some(edit) = &mut self.layout_edit {
             if let Some(search) = &mut edit.search && matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End) {
                 match key.code {
@@ -8407,13 +8414,14 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             view::draw(app, f);
             // a shell no longer on the screen has the keys no more
             match app.tabs.typing.as_ref().map(|t| t.cursor) {
-                Some(Some(at)) if app.help.is_none() && app.layout_edit.is_none() => f.set_cursor_position(at),
+                Some(Some(at)) if app.help.is_none() && app.layout_edit.is_none() && app.address.is_none() => f.set_cursor_position(at),
                 _ => app.tabs.typing = None,
             }
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
             if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(app, f); }
             if let Some(help) = &mut app.help { view::help(help, &app.keys, f); }
             if let Some(edit) = &app.layout_edit { view::layout_editor(app, edit, f); }
+            if let Some(address) = &app.address { browser::draw(address, &app.keys, f); }
             // In another host, paint only Mallee's own cells and leave its tmux settings alone.
             if app.host_socket.is_none() && let Some(bg) = view::background(app.layout.background) {
                 for cell in &mut f.buffer_mut().content {
@@ -8569,6 +8577,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         }
                     }
                 }
+                Term::Paste(_) if app.address.is_some() => {}
                 Term::Paste(text) if app.help.is_some() || app.layout_edit.is_some() => {
                     if let Some(query) = app.layout_edit.as_mut().and_then(|edit| edit.search.as_mut()) {
                         query.insert(text.lines().next().unwrap_or_default());

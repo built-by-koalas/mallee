@@ -361,7 +361,7 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
 /// Whether something is drawn over the thread (or the Inbox) at this width, all of it or a part: each thing that is, is
 /// named here. What lies under it was not shown. (An overlay takes the question's place, a docked sidebar pushes it aside.)
 pub(super) fn covered(app: &App, width: u16) -> bool {
-    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some()
+    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some() || app.address.is_some()
         || app.tabs_listed() || crate::right::over(app) || left_over(app, width) || left_open(app, width) && (app.sidebar.menu.is_some() || app.sidebar.pick.is_some())
 }
 
