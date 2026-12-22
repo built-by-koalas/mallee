@@ -155,6 +155,9 @@ fn sends(dir: &Path) {
     mallee(&["sub", "ask", "stream", "ask"]).unwrap();
     let asked = |name: &str| until("its question", || sub::observe(&pane(name)).1);
     let (typed, stream) = (asked("typed"), asked("stream"));
+    // an answer names the question it is for, by the id printed with it
+    let id = |name: &str| mallee(&["sub", "read", name]).unwrap().split_once("--ask ").unwrap().1.split(' ').next().unwrap().to_owned();
+    let (typed_id, stream_id) = (id("typed"), id("stream"));
 
     net("offline");
     let before = (heard("lab"), std::fs::read_to_string(Path::new(&pane("stream").stream).join("in.jsonl")).unwrap());
@@ -166,8 +169,8 @@ fn sends(dir: &Path) {
     assert_eq!(can_send("mini").unwrap_err().to_string(), words);
     assert_eq!(pane("typed").can_send().unwrap_err().to_string(), words);
     refused(mallee(&["sub", "ask", "stream", "lost"]));
-    refused(mallee(&["sub", "answer", "typed", "2"]));
-    refused(mallee(&["sub", "answer", "stream", "1"]));
+    refused(mallee(&["sub", "answer", "typed", "--ask", &typed_id, "2"]));
+    refused(mallee(&["sub", "answer", "stream", "--ask", &stream_id, "1"]));
     refused(mallee(&["sub", "interrupt", "stream"]));
     refused(mux::say(&pane("typed").id, "claude", "lost").map(|()| String::new()));
     refused(asks::reply(&pane("typed").id, "claude", &typed.asks, &asks::Reply::Choices(vec![2])).map(|()| String::new()));
@@ -213,7 +216,7 @@ fn sends(dir: &Path) {
 
     // back: the same send goes, and with it the word that it is offline
     net("up");
-    mallee(&["sub", "answer", "typed", "2"]).unwrap();
+    mallee(&["sub", "answer", "typed", "--ask", &typed_id, "2"]).unwrap();
     until("the answer", || heard("lab").contains("picked 2").then_some(()));
     assert_eq!(can_send("mini"), Ok(()));
     // slow, a login refused, and a command failing there are not offline
