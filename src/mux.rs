@@ -586,6 +586,13 @@ pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
 }
 
+/// Whether this pane's agent is a sub of the one in `main`, or a sub of its sub.
+pub fn is_sub_of(pane: &str, main: &str) -> bool {
+    // (tmux takes no name for the pane it is asked from)
+    let parent = |p: &String| Some(p).filter(|p| !p.is_empty()).map(|p| tagged(p, "parent"));
+    std::iter::successors(Some(pane.to_string()), parent).skip(1).take(8).any(|p| p == main)
+}
+
 /// The conversation its agent is in, as its terminal's labels say, "" while they do not. An opencode's hooks alone say it:
 /// one remembered from before may be another by now.
 pub fn in_conversation(pane: &str, agent: &str) -> String {
