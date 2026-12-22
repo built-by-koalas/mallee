@@ -551,7 +551,9 @@ impl Home {
                 return;
             }
             if a.id == json!(REOPEN) {
-                if !failed { if let Some(far) = &mut self.phone.far { far.ready = true; } return; }
+                // the phone may have gone on to a thread of another machine
+                let Some(far) = self.phone.far.as_mut().filter(|f| f.machine == name) else { return };
+                if !failed { far.ready = true; return; }
                 self.phone.out.push(json!({"event": "note", "text": line["error"]}));
                 self.phone.far = None;
                 self.phone.afresh = true;
@@ -841,6 +843,43 @@ mod tests {
             s.state.asks = Some(a);
             Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], starting: None }.tell_leave(&s, &mut asks, "/srv/shop");
             assert_eq!((asks["kind"].as_str(), asks.get("once")), (Some("permission"), None), "{asks}");
+        }
+    }
+
+    /// A host with box and attic connected, what each is sent, and `open`ed there as a phone does.
+    fn two_machines() -> (Home, Session, mpsc::Receiver<String>, mpsc::Receiver<String>) {
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read) = (true, true);
+        home.links = vec![Link::new("box".into()), Link::new("attic".into())];
+        let (box_, attic) = (far(&mut home, &mut s, "box"), far(&mut home, &mut s, "attic"));
+        (home, s, box_, attic)
+    }
+
+    fn hears(home: &mut Home, s: &mut Session, name: &str, line: Value) -> Vec<Value> {
+        home.news(s, News::There(name.into(), Word::Said(line)));
+        home.tick(s).0
+    }
+
+    fn methods(sent: &mpsc::Receiver<String>) -> Vec<String> {
+        sent.try_iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()["method"].as_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_late_answer_of_one_machine_says_nothing_of_a_thread_open_on_another() {
+        for late in [json!({"id": REOPEN, "error": "gone"}), json!({"id": REOPEN, "result": true})] {
+            let (mut home, mut s, _first, _attic) = two_machines();
+            ask(&mut home, &mut s, 1, "open", json!({"thread": "@box/claude:c"}));
+            hears(&mut home, &mut s, "box", json!({"id": 1, "result": true}));
+            // box comes back, and the phone goes on to attic before it has opened its thread again
+            home.news(&mut s, News::There("box".into(), Word::Down(Reach::Offline, "no route".into())));
+            let _box = far(&mut home, &mut s, "box");
+            ask(&mut home, &mut s, 2, "open", json!({"thread": "@attic/claude:t2"}));
+            hears(&mut home, &mut s, "attic", json!({"id": 2, "result": true}));
+            home.news(&mut s, News::There("attic".into(), Word::Down(Reach::Offline, "no route".into())));
+            home.tick(&mut s);
+            assert!(hears(&mut home, &mut s, "box", late.clone()).is_empty(), "{late}");
+            let open = home.phone.far.as_ref().map(|f| (f.thread.as_str(), f.ready));
+            assert_eq!(open, Some(("@attic/claude:t2", false)), "{late}");
         }
     }
 }
