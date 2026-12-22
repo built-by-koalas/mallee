@@ -1412,11 +1412,13 @@ mod tests {
     #[test]
     fn a_row_fills_its_width_and_no_more_however_deep_or_wide_its_name() {
         for label in ["review-50", "修正検索の空の結果を直す", "🐨🐨 keep the koalas awake"] {
-            for item in [Item::Agent("%1".into()), Item::Checkout("/w".into()), Item::Other("/w".into()), Item::Project("/w".into()), Item::Search, Item::Koala] {
+            for item in [Item::Agent("%1".into()), Item::Checkout("/w".into()), Item::Other("/w".into()), Item::Project("/w".into()), Item::Search, Item::Koala,
+                Item::Label, Item::Hidden("/w".into()), Item::Section { project: "/w".into(), name: label.into() }] {
                 for (depth, width) in (0..6).flat_map(|d| (8..60).map(move |w| (d, w))) {
                     let mut row = Row::new(item.clone(), label);
                     (row.depth, row.sub, row.agent, row.glyph) = (depth, depth > 1, Some("codex".into()), Some(sub::State::Working));
                     (row.count, row.open, row.selected) = (Some(12), Some(true), true);
+                    row.aside = (depth % 2 == 1).then(|| "until reply".into());
                     let line = row.line(width, true, "⌃K");
                     assert_eq!(line.width(), width, "{item:?} {depth} deep: {line}");
                 }

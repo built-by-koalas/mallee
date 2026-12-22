@@ -2886,7 +2886,7 @@ def sidebar_hidden(root: Path):
             to(t, "Hidden")
             t.keys("Space")
         t.expect("until reply")
-        to(t, "Parent thread")
+        to(t, "Parent thr")   # cut: "until reply" has the room first
         t.keys(".")
         t.expect("Unhide")
         t.keys(*back)
@@ -2940,7 +2940,7 @@ def sidebar_ungrouped(root: Path):
     (config / "keys.toml").write_text("[sidebar]\noptions = 'x'\ndown = ['t', 'down']\n")
     t = Terminal(home, cwd=repo)
     t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "16")
-    t.expect("More ▾", absent="THREADS")
+    t.expect(READY, absent="THREADS")
     t.keys("C-q", "e")
     t.expect("THREADS")
     t.keys("x")
@@ -2953,7 +2953,7 @@ def sidebar_ungrouped(root: Path):
     t.keys(*"tttttttttt")
     t.expect("Mark all read")
     t.keys("C-q", "b")
-    t.expect("More ▾", absent="THREADS")
+    t.expect(READY, absent="THREADS")
     t.keys("typed")
     t.expect("❯  typed")
     print("PASS  one list focused with no thread in hand, and no menu left on keys once it is hidden")
@@ -2964,9 +2964,9 @@ def sidebar_overlay(root: Path):
     home, repo = root / "home", root / "orchard"
     repo.mkdir(parents=True)
     t = Terminal(home, cwd=repo)
-    t.expect("More ▾")
+    t.expect(READY)
     t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "24")
-    t.expect("More ▾", absent="PROJECTS")
+    t.expect(READY, absent="PROJECTS")
 
     def opened():
         t.keys("C-q", "e")
@@ -2974,15 +2974,15 @@ def sidebar_overlay(root: Path):
         time.sleep(.2)
         screen = t.expect("PROJECTS")
         lines = screen.splitlines()
-        assert all(line[31:32] == "│" for line in lines[:23]) and "More ▾" in screen and "Esc close" in lines[23], screen
+        assert all(line[32:33] == "│" for line in lines[:23]) and READY in screen and "Esc close" in lines[23], screen
 
     opened()
     t.keys("Escape")
-    t.expect("More ▾", absent="PROJECTS")
+    t.expect(READY, absent="PROJECTS")
     opened()
-    click = b"\033[<0;78;2M\033[<0;78;2m"  # on More ▾, which only goes back
+    click = b"\033[<0;78;1M\033[<0;78;1m"  # on ◨, which only goes back
     t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in click))
-    assert "Agent commands" not in t.expect("More ▾", absent="PROJECTS")
+    assert "Changes" not in t.expect(READY, absent="PROJECTS")
     opened()
     t.keys("z")
     t.expect("❯  z", absent="PROJECTS")
