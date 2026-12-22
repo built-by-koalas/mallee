@@ -195,6 +195,30 @@ while words := sys.stdin.readline().strip():
     print("\033[2J\033[H❯ ", flush=True)
 '''
 
+OPENCODE = r'''#!/usr/bin/env python3
+# opencode 2: its sessions are asked of itself, and no hook says which one a pane has
+import json, os, sys, time
+from pathlib import Path
+home, data = Path.home(), Path(os.environ["XDG_DATA_HOME"]) / "opencode"
+kept = lambda: [json.loads(f.read_text()) for f in sorted(data.glob("ses_*.json"))]
+if sys.argv[1:2] == ["api"]: sys.exit(print(json.dumps(dict(data=[s["info"] for s in kept()], cursor={}))))
+if sys.argv[1:3] == ["session", "export"]: sys.exit(print(json.dumps(next(s for s in kept() if s["info"]["id"] == sys.argv[3]))))
+pane = os.environ["TMUX_PANE"][1:]
+data.mkdir(parents=True, exist_ok=True)
+def keep(id, words, at):
+    info = dict(id=id, title="", location=dict(directory=os.getcwd()), time=dict(created=at, updated=at + 9, busy=at, idle=at + 9))
+    messages = [dict(type="user", text=words, time=dict(created=at)), dict(type="assistant", time=dict(created=at), content=[dict(type="text", text="Reply to " + words)])]
+    (data / (id + ".json")).write_text(json.dumps(dict(info=info, messages=messages)))
+    (data / "opencode.db").write_text(id)
+print("❯ ", flush=True)
+while words := sys.stdin.readline().strip():
+    now = int(time.time() * 1000)
+    keep("ses_old" + pane, words, now - 3600000)
+    keep("ses_new" + pane, words, now)
+    with (home / ("chat-" + home.name + "-" + pane + ".input")).open("a") as log: print(words, file=log)
+'''
+
+
 class Phone:
     def __init__(self, home):
         self.child = subprocess.Popen([binary, "connect", "--koala", "--sessions"], cwd=home, env=tui_terminal.environment(home),
@@ -275,6 +299,7 @@ def prepare(root):
             shutil.copy(home / "bin" / name, h / "bin" / name) if h != home else None
             (h / "bin" / name).chmod(0o700)
         (h / "bin/agy").write_text(AGY)
+        (h / "bin/opencode").write_text(OPENCODE)
         (h / ".local/bin/mallee").symlink_to(binary)
     old = root / "old"
     old.mkdir()
@@ -578,7 +603,7 @@ def start_part(home, repo, box, phone):
 
 
 def hookless_part(home, repo, phone, lead):
-    """An agent that says nothing of itself: agy's box is its call's, however often drawn."""
+    """Agents that say nothing of themselves: agy's box is its call's, however often drawn; opencode's thread is found."""
     now = str(int(time.time()))
     pane = agent(home, str(repo) + ".cart", "Weigh the apples", program="agy", parent=lead, name="apples", task="Weigh the apples", since=now)
     thread = row(phone.home(lambda h: (row(h, "Weigh the apples") or {"thread": ""})["thread"].startswith("agy:")), "Weigh the apples")["thread"]
@@ -601,7 +626,19 @@ def hookless_part(home, repo, phone, lead):
     keys = home / f"agy-{pane[1:]}.keys"
     wait_for(lambda: keys.exists() and keys.read_bytes() == b"1", "the key did not arrive once")
     phone.until(lambda r: r.get("turn", {}).get("text") == "Weighed")
-    print("PASS  agy's box stays one question through its redraws, and the same command asked again is another")
+    # opencode: one mallee gave a task, one with none
+    sub = agent(home, str(repo) + ".cart", "Sort the pears", program="opencode", parent=lead, name="pears", task="Sort the pears", since=now)
+    main = agent(home, repo, "Pick the plums", program="opencode", since=now)
+    phone.home(lambda h: any(t["thread"] == "opencode:ses_new" + sub[1:] and t["live"] for t in h["threads"]))
+    for pane, words in ((sub, "Sort the pears"), (main, "Pick the plums")):
+        id = "ses_new" + pane[1:]
+        listed = phone.home(lambda h: any(t["live"] and t["thread"] in ("opencode:" + id, f"pane:{mux(home, 'display', '-pt', pane, '#{pane_pid}')}:{pane}") for t in h["threads"]))
+        thread = next(t["thread"] for t in listed["threads"] if t["live"] and (t["thread"] == "opencode:" + id or t["thread"].endswith(":" + pane)))
+        assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+        phone.until(lambda r: r.get("event") == "state" and r["target"] and r["target"]["conv"] == id)
+        phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to " + words)
+        phone.home(lambda h: any(t["thread"] == "opencode:" + id and t["live"] for t in h["threads"]))
+    print("PASS  agy's box stays one question through its redraws, and the same command asked again is another; opencode's thread is found without a hook")
 
 
 def exercise(root):

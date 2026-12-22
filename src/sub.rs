@@ -327,7 +327,8 @@ pub fn place_sessions(subs: &mut [mux::Pane]) {
 /// Match against an existing timeline without starting another provider scan per sub.
 pub fn place_sessions_with(subs: &mut [mux::Pane], threads: &[readers::Conversation]) {
     let mut taken: Vec<String> = subs.iter().map(|p| p.agent_session.clone()).filter(|s| !s.is_empty()).collect();
-    let born = |c: &readers::Conversation| std::fs::metadata(&c.file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    // opencode's has no file: when it was begun is its reader's to say
+    let born = |c: &readers::Conversation| u64::try_from(readers::thread::begun(c)).unwrap_or(0);
     let mut order: Vec<_> = subs.iter_mut().filter(|p| p.agent_session.is_empty()).collect();
     order.sort_by_key(|p| std::cmp::Reverse(p.since));
     for p in order {
@@ -338,6 +339,26 @@ pub fn place_sessions_with(subs: &mut [mux::Pane], threads: &[readers::Conversat
         if let Some((_, c)) = matches.map(|c| (born(c), c)).filter(|(at, _)| *at >= after).min_by_key(|(at, _)| *at) {
             taken.push(c.id.clone());
             p.agent_session = c.id.clone();
+        }
+    }
+}
+
+/// opencode 2 has no hook to say its session. Where a sub's task did not tell it: of those begun in a pane's
+/// folder since mallee started it, and before mallee started another there, the latest at work that no pane has.
+/// ponytail: one the person runs in that folder outside mallee can be taken for it, as `mallee sub read` would.
+pub fn place_opencode(panes: &mut [mux::Pane], threads: &[readers::Conversation]) {
+    let open = |p: &mux::Pane| p.agent == "opencode" && p.machine.is_empty() && p.stream.is_empty() && p.since.is_some_and(|at| at > 0);
+    let mut starts: Vec<(usize, i64)> = panes.iter().enumerate().filter(|(_, p)| open(p) && p.conversation().is_empty())
+        .filter_map(|(i, p)| Some((i, i64::try_from(p.since?).ok()?))).collect();
+    if starts.is_empty() { return; }
+    starts.sort_by_key(|(_, at)| *at);
+    for c in threads.iter().filter(|c| c.agent == "opencode") {
+        if panes.iter().any(|p| p.conversation() == c.id) { continue; }
+        let begun = readers::thread::begun(c);
+        let mut before = starts.iter().rev().filter(|(i, at)| *at <= begun + 2 && panes[*i].in_directory(&c.cwd));
+        // two started in one second: neither is told apart
+        if let Some((i, at)) = before.next() && before.next().is_none_or(|(_, other)| other != at) && panes[*i].agent_session.is_empty() {
+            panes[*i].agent_session.clone_from(&c.id);
         }
     }
 }
@@ -1430,6 +1451,23 @@ mod tests {
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
+    }
+
+    #[test]
+    fn opencodes_thread_is_the_one_begun_since_its_pane_and_before_the_next() {
+        let pane = |id: &str, since: u64, cwd: &str| mux::Pane { id: id.into(), agent: "opencode".into(), cwd: cwd.into(), since: Some(since), ..Default::default() };
+        // with no session listed its time is its last write
+        let thread = |id: &str, at: i64, cwd: &str| readers::Conversation { agent: "opencode", id: id.into(), active: at, cwd: cwd.into(), ..Default::default() };
+        let placed = |mut panes: Vec<mux::Pane>, threads: &[readers::Conversation]| {
+            place_opencode(&mut panes, threads);
+            panes.into_iter().map(|p| p.agent_session).collect::<Vec<_>>()
+        };
+        let threads = [thread("second", 210, "/app"), thread("elsewhere", 150, "/web"), thread("first", 110, "/app"), thread("before", 50, "/app")];
+        assert_eq!(placed(vec![pane("%1", 100, "/app"), pane("%2", 200, "/app"), pane("%3", 140, "/web")], &threads), ["first", "second", "elsewhere"]);
+        assert_eq!(placed(vec![pane("%1", 300, "/app")], &threads), [""], "none begun yet");
+        assert_eq!(placed(vec![pane("%1", 100, "/app"), pane("%2", 100, "/app")], &threads), ["", ""], "not told apart");
+        let known = mux::Pane { conv: "second".into(), ..pane("%2", 200, "/app") };
+        assert_eq!(placed(vec![pane("%1", 100, "/app"), known], &threads), ["first", ""]);
     }
 
     #[test]
