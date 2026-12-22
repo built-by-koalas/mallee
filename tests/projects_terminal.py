@@ -1931,6 +1931,11 @@ exec sleep 60"""
     t.tmux("send-keys", "-t", t.target, "-H", "1c")
     t.expect(f"{first.name} full")
     t.keys("2")
+    # it could begin words of your own: marked, and sent by Enter
+    t.expect("Confirm choice 2")
+    time.sleep(.5)
+    assert not (first / "selected").exists()
+    t.keys("Enter")
     t.expect(f"{other.name} quick")
     assert (first / "selected").read_text() == "2" and not (other / "selected").exists()
     t.click(f"{other.name} quick")
