@@ -20,29 +20,50 @@ pub fn ids(list: &str) -> Vec<String> {
 
 /// A list of threads, kept.
 pub fn keep_ids(list: &str, ids: &[String]) -> Result<(), String> {
-    let file = file(list);
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(file, ids.iter().map(|i| format!("{i}\n")).collect::<String>()).map_err(|e| e.to_string())
+    change(list, |kept| *kept = ids.to_vec()).map(drop)
 }
 
-/// One thread put first on a list ("pinned", "archived", "muted"), or taken off it. The list is
-/// read again first: another mallee may have changed it since.
-pub fn set(list: &str, id: &str, on: bool) -> Result<Vec<String>, String> {
+/// A list changed as it is on disk now, and what it became. One lock for every list, so no mallee writes over
+/// another's change; put in place whole, so none reads half of one.
+pub fn change(list: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<Vec<String>, String> {
+    use std::io::Write;
+    let said = |e: std::io::Error| format!("{list}: {e}");
+    let file = file(list);
+    let dir = file.parent().ok_or("no folder for the kept lists")?;
+    std::fs::create_dir_all(dir).map_err(said)?;
+    let lock = std::fs::File::options().create(true).append(true).open(dir.join("kept.lock")).map_err(said)?;
+    lock.lock().map_err(said)?;
+    // Your own link to it stays one.
+    let file = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+    // A list that can't be read is not an empty one.
+    if let Err(e) = std::fs::read_to_string(&file) && e.kind() != std::io::ErrorKind::NotFound { return Err(said(e)); }
     let mut ids = ids(list);
-    ids.retain(|i| i != id);
-    if on {
-        ids.insert(0, id.to_owned());
-    }
-    keep_ids(list, &ids).map(|()| ids)
+    change(&mut ids);
+    let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap_or(dir)).map_err(said)?;
+    tmp.write_all(ids.iter().map(|i| format!("{i}\n")).collect::<String>().as_bytes()).map_err(said)?;
+    tmp.persist(&file).map_err(|e| said(e.error))?;
+    Ok(ids)
+}
+
+/// One thread put first on a list ("pinned", "archived", "muted"), or taken off it.
+pub fn set(list: &str, id: &str, on: bool) -> Result<Vec<String>, String> {
+    change(list, |ids| {
+        ids.retain(|i| i != id);
+        if on {
+            ids.insert(0, id.to_owned());
+        }
+    })
 }
 
 /// A value a thread, one "id\tvalue" a line, in ~/.config/mallee/<list>: "sections" (its section's
 /// name; a project's sections are ordered as they first appear), "hidden" (when it was last
 /// active, hidden until it replies), "names" (what you renamed it to), "sidebar" (list options).
 pub fn values(list: &str) -> Vec<(String, String)> {
-    ids(list).iter().filter_map(|l| l.split_once('\t')).map(|(id, v)| (id.to_owned(), v.to_owned())).collect()
+    pairs(&ids(list))
+}
+
+fn pairs(lines: &[String]) -> Vec<(String, String)> {
+    lines.iter().filter_map(|l| l.split_once('\t')).map(|(id, v)| (id.to_owned(), v.to_owned())).collect()
 }
 
 /// One thread's value set, last in the list, or taken off with None (or nothing but spaces).
@@ -52,23 +73,23 @@ fn put(all: &mut Vec<(String, String)>, id: &str, value: Option<&str>) {
     all.extend(value.map(|v| (id.to_owned(), v)));
 }
 
-fn keep_values(list: &str, all: Vec<(String, String)>) -> Result<Vec<(String, String)>, String> {
-    keep_ids(list, &all.iter().map(|(i, v)| format!("{i}\t{v}")).collect::<Vec<_>>()).map(|()| all)
+fn change_values(list: &str, with: impl FnOnce(&mut Vec<(String, String)>)) -> Result<Vec<(String, String)>, String> {
+    change(list, |lines| {
+        let mut all = pairs(lines);
+        with(&mut all);
+        *lines = all.iter().map(|(i, v)| format!("{i}\t{v}")).collect();
+    }).map(|lines| pairs(&lines))
 }
 
-/// One thread's value set or taken off, the list read again first.
+/// One thread's value set or taken off.
 pub fn set_value(list: &str, id: &str, value: Option<&str>) -> Result<Vec<(String, String)>, String> {
-    let mut all = values(list);
-    put(&mut all, id, value);
-    keep_values(list, all)
+    change_values(list, |all| put(all, id, value))
 }
 
 /// Every thread of one value (a section) moved to just before the first of another, as sections
 /// are ordered by hand.
 pub fn move_before(list: &str, value: &str, other: &str) -> Result<Vec<(String, String)>, String> {
-    let mut all = values(list);
-    before(&mut all, value, other);
-    keep_values(list, all)
+    change_values(list, |all| before(all, value, other))
 }
 
 fn before(all: &mut Vec<(String, String)>, value: &str, other: &str) {
@@ -175,6 +196,15 @@ impl ListOptions {
 
     pub fn keep(&self) -> Result<(), String> {
         keep_ids("sidebar", &self.lines())
+    }
+
+    /// Some of them changed, the others left as they are kept now.
+    pub fn change(with: impl FnOnce(&mut Self)) -> Result<(), String> {
+        change("sidebar", |lines| {
+            let mut options = Self::from(&pairs(lines));
+            with(&mut options);
+            *lines = options.lines();
+        }).map(drop)
     }
 }
 
