@@ -226,8 +226,8 @@ def card(root: Path) -> None:
 
 
 def codex_refused(root: Path) -> None:
-    """Every codex approval is sent to codex's own Terminal; a digit, a click and Enter send nothing.
-    A plain codex question is still answered from the card, proving none of the three arrived late."""
+    """No codex approval gets a yes: its card offers codex's own Terminal, and a no that is Escape alone. A digit sends
+    nothing. A plain codex question is still answered from the card, proving that nothing else arrived late."""
     home, repo, _, program = prepare(root, "codex")
     program.write_text(AGENT)
     program.chmod(0o700)
@@ -236,17 +236,23 @@ def codex_refused(root: Path) -> None:
     t = Terminal(home, cwd=repo)
     t.expect(READY)
     t.keys("/agent codex", "Enter", "ask me", "Enter")
-    t.expect("Yes, proceed")
-    for way in (lambda: t.keys("1"), lambda: click(t, "Yes, proceed"), lambda: t.keys("Enter")):
-        way()
+    t.expect("Don't run it", absent="Yes, proceed")
+    for digit in "12":
+        t.keys(digit)
         t.expect("opens its own terminal, where this one is answered")
         assert agent.got() == b"", agent.got()
+    click(t, "Don't run it")
+    agent.gets(b"\x1b")
+    agent.ask("echo refused-by-key")
+    t.expect("echo refused-by-key")
+    t.keys("Down", "Enter")
+    agent.gets(b"\x1b\x1b")
     # a plain question (no approval) follows: any late key from above would stand before b"2"
     agent.ask_raw(codex_question())
     t.expect("Which colour?")
     t.keys("2")
-    agent.gets(b"2")
-    print("PASS  a codex approval sends nothing on a digit, a click on Yes, or Enter; a plain question takes 2")
+    agent.gets(b"\x1b\x1b2")
+    print("PASS  a codex approval sends nothing on a digit, and Escape alone for its no; a plain question takes 2")
 
 
 def open_inbox(root: Path, settings: str = "") -> tuple[Terminal, Agent, Agent]:

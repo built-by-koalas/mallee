@@ -115,10 +115,10 @@ impl Opened {
         };
         asks["kind"] = json!(if question { "question" } else { "permission" });
         if question { return; }
-        // `reply` would refuse either, so neither is offered (claude's cut box is told by its transcript)
+        // `reply` would refuse a yes, so none is offered (claude's cut box is told by its transcript)
         let there = stream.is_none() && s.agent != "claude" && asks::unread(&s.agent, a);
         if let Some(n) = once.filter(|_| !there) { asks["once"] = json!(n); }
-        if let Some(n) = deny.filter(|_| !there) { asks["deny"] = json!(n); }
+        if let Some(n) = if there { asks::no(&s.agent, a).map(|n| n as usize) } else { deny } { asks["deny"] = json!(n); }
         let turns = || s.live.values().map(|t| &**t);
         let given = stream.as_ref().and_then(|p| p.as_ref()).is_some_and(|p| asks::leave::said_whole(&a.text, &p.input));
         let command = match stream {

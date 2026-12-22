@@ -4,7 +4,7 @@ use super::{Asks, own_key};
 use crate::readers::Turn;
 
 /// Its words without the key drawn after them ("Yes, proceed (y)").
-fn label(option: &str) -> &str {
+pub(super) fn label(option: &str) -> &str {
     let option = option.trim();
     match option.rsplit_once(" (") {
         Some((words, key)) if key.strip_suffix(')').is_some_and(|k| (1..=3).contains(&k.len())) => words.trim_end(),

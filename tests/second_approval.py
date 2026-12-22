@@ -20,7 +20,7 @@ signal.signal(signal.SIGWINCH, draw)
 draw()
 while key := os.read(0, 1):
     log.write(key)
-    if key in b"1\n\r":
+    if key in b"1\n\r\x1b":
         now = next(asked, None)
         if now is None: break
         draw()
@@ -56,11 +56,17 @@ def exercise(root):
         first, said = seen("late")
         assert "$ ls build" in said, said
         on = env.pop("MALLEE_TEST_CODEX_APPROVALS")
-        for n in "12":
-            code, said = sub("answer", "late", "--ask", first, n)
-            assert code and "answered in codex's own terminal" in said and log.read_bytes() == b"", said
+        code, said = sub("answer", "late", "--ask", first, "1")
+        assert code and "answered in codex's own terminal" in said and log.read_bytes() == b"", said
+        _, refused = codex("ships")
+        shown, _ = seen("ships")
+        code, said = sub("answer", "ships", "--ask", shown, "2")
+        time.sleep(.5)
+        assert code == 0 and refused.read_bytes() == b"\x1b", (said, refused.read_bytes())
+        code, said = sub("answer", "ships", "--ask", shown, "2")
+        assert code and "changed" in said and refused.read_bytes() == b"\x1b", said
         env["MALLEE_TEST_CODEX_APPROVALS"] = on
-        print("PASS  as it ships, codex's approval gets no key, a no neither")
+        print("PASS  as it ships, codex's approval gets no yes; its no is Escape alone, once, and none for the second")
         code, said = sub("answer", "late", "1")
         assert code and "Say which question" in said and first in said and log.read_bytes() == b"", said
         code, said = sub("answer", "late", "--ask", first, "1")
@@ -83,7 +89,10 @@ def exercise(root):
         shown, _ = seen("cut")
         code, said = sub("answer", "cut", "--ask", shown, "1")
         assert code and "whole command" in said and log.read_bytes() == b"", said
-        print("PASS  a command that can't be read whole gets no key")
+        code, said = sub("answer", "cut", "--ask", shown, "2")
+        time.sleep(.5)
+        assert code == 0 and log.read_bytes() == b"\x1b", (said, log.read_bytes())
+        print("PASS  a command that can't be read whole gets no yes; its no is Escape alone")
         _, log = codex("rule", "rule")
         shown, _ = seen("rule")
         code, said = sub("answer", "rule", "--ask", shown, "1")

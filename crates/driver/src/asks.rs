@@ -142,7 +142,7 @@ const CODEX_APPROVALS: bool = false;
 fn codex_approvals() -> bool { CODEX_APPROVALS || cfg!(debug_assertions) && std::env::var_os("MALLEE_TEST_CODEX_APPROVALS").is_some() }
 
 /// An approval answered in the agent's own terminal only: `cut`, one of codex's, or opencode's with an "Always allow" that
-/// Enter could take (see `answer`): only its no could be given from here, and that alone is not worth a list of choices.
+/// Enter could take (see `answer`): only its no can be given from here.
 pub fn unread(agent: &str, a: &Asks) -> bool {
     cut(agent, a) || agent == "codex" && approval(agent, a) && !codex_approvals()
         || agent == "opencode" && a.across && a.options.iter().any(|o| o == "Always allow")
@@ -495,7 +495,9 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
         !leave && (s.starts_with("Ask  ") && s.ends_with("Submit") || review && s.starts_with('←') && s.contains("Submit"))
     }).map(|(i, _)| i);
     // one of several asked together, or with boxes to tick, marks its answers up there as they are given
-    if leave || bar.is_none() && asks.ticked.is_empty() && tabs(screen).is_empty() { asks.drawn = body(agent, above, &asks.options); }
+    // codex's own question about its plan has no box: a heading further up is the plan's or the conversation's
+    let plan = words_as_codex(agent) && above[..end].last().is_some_and(|l| l.trim() == "Implement this plan?") && asks.options[0].starts_with("Yes, implement this plan");
+    if !plan && (leave || bar.is_none() && asks.ticked.is_empty() && tabs(screen).is_empty()) { asks.drawn = body(agent, above, &asks.options); }
     asks.text = if let Some(i) = bar {
         let lines = above[i + 1..].iter().map(|s| s.trim()).filter(|s| !s.is_empty());
         lines.collect::<Vec<_>>().join(if review { "\n" } else { " " })
@@ -1206,6 +1208,12 @@ mod tests {
         for agent in ["codex", "claude", ""] {
             let plan = by(agent, "  Do you want to keep the old file?\n\n  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back\n").unwrap();
             assert!(plan.text == "Implement this plan?" && !unread(agent, &plan), "{agent}: {plan:?}");
+            // said further up, in the words of an approval and with a …
+            let said = "  Would you like to keep the old file?\n\n  - Move it …\n\n";
+            let after = by(agent, &format!("{said}  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back\n")).unwrap();
+            assert!(after.text == "Implement this plan?" && !approval(agent, &after) && !unread(agent, &after), "{agent}: {after:?}");
+            let runs = by(agent, "  Would you like to run the following command?\n\n  $ rm -rf …\n\n  Implement this plan?\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
+            assert!(unread(agent, &runs), "a command that ends in the plan's words is still a command: {runs:?}");
         }
         assert!(file("/etc/passwd").text.contains("/etc/passwd") && !unread("agy", &file("/etc/passwd")));
         for left in ["⋯ (12 lines hidden)", "↓ 12 more lines"] { assert!(unread("agy", &file(&format!("/etc/passwd\n{left}"))), "{left}"); }

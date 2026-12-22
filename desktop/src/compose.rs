@@ -798,6 +798,13 @@ impl ThreadView {
         }
     }
 
+    /// A no to the request that can't be answered here: `n` is the choice that says it.
+    fn refuse_asking(&mut self, n: u64, cx: &mut Context<Self>) {
+        if let Some(q) = self.compose.open.clone().filter(|q| refused(&q.pane, &q.question).is_some()) {
+            self.dispatch(Action::Answer(Box::new(q), mallee::asks::Reply::Choices(vec![n]), vec![]), None, cx);
+        }
+    }
+
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
         let c = &self.compose;
         if c.going.as_ref().is_some_and(|g| g.call.is_off()) {
@@ -1197,6 +1204,8 @@ impl ThreadView {
         let mut body = self.question_heading(text, format!("{name} asks"), "◆", t.wait, &status, t);
         if let Some(Refused { says, command }) = refused(&q.pane, &q.question) {
             let stopping = c.sending && !c.waits();
+            // the one answer that goes from here (mallee::asks::no)
+            let no = mallee::asks::no(&q.pane.agent, a).filter(|_| q.question.request.is_none() && q.question.verified());
             return body.child(div().debug_selector(|| "refused".into()).text_color(t.t2).child(says)).child(
                 div()
                     .mt(px(12.))
@@ -1206,6 +1215,13 @@ impl ThreadView {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
                         this.notice(format!("Copied: {command}"), cx);
                     })))
+                    .children(no.map(|n| {
+                        form::button("refuse-asking", "Don’t run it", Look::Plain, !c.sending, t).on_click(cx.listener(move |this, _, _, cx| {
+                            if this.compose.revision == rev {
+                                this.refuse_asking(n, cx);
+                            }
+                        }))
+                    }))
                     .child(form::button("stop-asking", if stopping { "Stopping…" } else { "Stop turn" }, Look::Plain, !stopping, t).on_click(cx.listener(move |this, _, _, cx| {
                         if this.compose.revision == rev {
                             this.stop_asking(cx);
