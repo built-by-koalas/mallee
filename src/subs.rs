@@ -13,6 +13,8 @@ pub const CHANGED: &str = "The question changed. Nothing was sent.";
 
 /// A reply's rows shown before "Show all".
 const FOLDED: usize = 3;
+/// A question's rows shown in the thread before all of it is asked for: its choices stay in sight at 80x24.
+const ASKED: usize = 5;
 /// The narrowest thread two replies are read side by side in.
 const BESIDE: usize = 90;
 
@@ -218,9 +220,22 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
     let form = crate::Question { pick: Some(pick - 1), ..Default::default() };
     form.air.set(match asked.options.len() { 0 => 0, 1..=5 => 2, _ => 1 });
-    for (line, hit) in view::question_body(&form, &asked, None, inner as u16, crate::tui::Notes::All, usize::MAX) {
+    let lay = || view::question_body(&form, &asked, None, inner as u16, crate::tui::Notes::All, usize::MAX);
+    let mut body = lay();
+    // the text cut, never the question it is known by; once opened it stays so
+    let long = view::question_text(&body);
+    let whole = format!("ask|{}|{}", s.key, question.map_or(0, |q| q.key()));
+    let cut = long > ASKED + 1 && !app.opened_folds.contains(&whole);
+    if cut {
+        if form.air.replace(0) > 0 { body = lay(); }
+        body.drain(ASKED..=long);
+    }
+    for (i, (line, hit)) in body.into_iter().enumerate() {
         let key = match (hit, pane, quick) { (Some(crate::Hit::Answer(n)), Some(p), Some(q)) => Some(format!("pick|{}|{}|{n}", p.id, q.key())), _ => None };
         rows.push((line, key));
+        if cut && i + 1 == ASKED {
+            rows.push((Line::styled(format!("{} · Show all ›", view::more_lines(long - ASKED)), Style::new().fg(Color::Yellow)), Some(whole.clone())));
+        }
     }
     if let Some(p) = pane {
         if app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && question.is_some_and(|q| q.key() != *asked)) {
@@ -229,7 +244,10 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         let button = Style::new().fg(Color::Black).bg(view::accent()).bold();
         let own = question.is_some_and(|q| q.asks.options.get(pick - 1).is_some() && crate::asks::own_key(&q.asks, &p.agent) == Some(pick.to_string()));
         let (label, key) = if app.sending_choice.contains(&p.id) { ("Sending…".to_string(), None) }
-            else if let Some(q) = quick.filter(|_| !own) {
+            else if quick.is_some() && !own && cut && sub::grants(&asked, pick as u64) {
+                // a yes only to what was shown whole
+                (" Show all of it first ".to_string(), Some(whole.clone()))
+            } else if let Some(q) = quick.filter(|_| !own) {
                 // no enter's mark: enter is the message box's
                 let whole = format!(" Send to {}{host} ", s.name);
                 // where it goes gives way before whom it goes to
@@ -454,6 +472,38 @@ mod tests {
             app.open_row(&format!("send|{}|{}|1", pane.id, question("Delete the old log?").key()));
             assert_eq!(app.session.note, CHANGED);
             assert!(app.sending_choice.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_subs_long_question_is_cut_over_its_choices_and_a_yes_waits_for_all_of_it() {
+        crate::plan_comments::alone("subs::tests::a_subs_long_question_is_cut_over_its_choices_and_a_yes_waits_for_all_of_it", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let command: Vec<String> = (1..=40).map(|n| format!("   rm -rf build/part-{n:02}")).collect();
+            let question = sub::Question { asks: crate::types::Asks { prompt: Some("seen".into()), text: format!("Bash command\n{}\nDo you want to proceed?", command.join("\n")),
+                options: vec!["Yes".into(), "No".into()], ..Default::default() }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            let mut s = Sub::running(&pane, None);
+            s.live = Some((pane, Some(sub::Tab { question: Some(question.clone()), ..tab.unwrap() })));
+            let draw = |app: &App| {
+                let (mut out, mut keys) = (Vec::new(), Vec::new());
+                asks(app, &s, &question.asks.text, 60, &mut Page { out: &mut out, keys: &mut keys });
+                (out.iter().map(text).collect::<Vec<_>>(), keys)
+            };
+            let (rows, keys) = draw(&app);
+            assert!(rows.len() <= 14, "{rows:#?}");
+            let more = rows.iter().position(|r| r.contains("37 more lines · Show all")).unwrap();
+            assert!(rows[more + 1].contains("1  Yes"));
+            assert!(rows.iter().any(|r| r.contains("Show all of it first")) && !keys.iter().any(|k| k.starts_with("send|")));
+            // the no can be sent as it is
+            app.sub_answer = Some(("%docs".into(), question.key(), 2));
+            assert!(draw(&app).1.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")));
+            app.sub_answer = None;
+            app.open_row(keys.iter().find(|k| k.starts_with("ask|")).unwrap());
+            let (rows, keys) = draw(&app);
+            assert!(rows.iter().any(|r| r.contains("part-40")) && !rows.iter().any(|r| r.contains("more lines")));
+            assert!(keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|1")));
         });
     }
 

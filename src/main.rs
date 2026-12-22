@@ -665,6 +665,11 @@ struct Question {
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
+    /// rows PageUp and PageDown go: all but one of those its text has
+    page: std::cell::Cell<usize>,
+    /// how far its text was shown, row after row from the first, at that width; and that all of it was, once
+    read: std::cell::Cell<(u16, usize)>,
+    whole: std::cell::Cell<bool>,
     /// blank rows its card has room for: 1 over what sends the answer, 2 between the choices as well
     air: std::cell::Cell<u8>,
     missing_since: Option<Instant>,
@@ -692,7 +697,14 @@ impl Question {
 
     fn scroll(&self, rows: isize) {
         self.follow.set(false);
-        self.offset.set(self.offset.get().saturating_add_signed(rows).min(self.overflow.get()));
+        // several keys before one drawing pass no row by unshown
+        let far = if self.whole.get() { self.overflow.get() } else { self.overflow.get().min(self.read.get().1) };
+        self.offset.set(self.offset.get().saturating_add_signed(rows).min(far));
+    }
+
+    fn turn_page(&self, up: bool) {
+        let rows = self.page.get().max(1) as isize;
+        self.scroll(if up { -rows } else { rows });
     }
 
     fn back(&mut self) {
@@ -3003,10 +3015,21 @@ impl App {
 
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
+        if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
         self.question.sending = true;
         self.question.error = None;
         self.session.note.clear();
         self.session.answer(answer, self.question.ticks.clone());
+    }
+
+    /// Whether `n` is a yes to more than was shown of the question; its card says so then, and shows where it left off.
+    fn unread(&mut self, n: u64) -> bool {
+        let q = &mut self.question;
+        if q.whole.get() || !self.session.state.asks.as_ref().is_some_and(|a| sub::grants(a, n)) { return false; }
+        q.follow.set(false);
+        q.offset.set(q.offset.get().min(q.read.get().1));
+        q.error = Some(self.keys.questions.hint(&self.keys, KeyCode::PageDown, "shows the rest. A yes is only to what was shown whole"));
+        true
     }
 
     fn answer(&mut self, n: u64) {
@@ -3053,6 +3076,7 @@ impl App {
                 return;
             }
             let (note, words) = (asks::takes_note(a), words.text.clone());
+            if note && self.unread(n) { return; }
             self.answer_words = Some((self.session.target().epoch, words.clone()));
             return self.reply(if note { asks::Reply::Note(n, words) } else { asks::Reply::Words(words) });
         }
@@ -3146,7 +3170,7 @@ impl App {
                 KeyCode::Esc => self.question.back(),
                 KeyCode::Enter => self.submit_question(),
                 KeyCode::Up | KeyCode::Down => { field.vertical(key == KeyCode::Up); }
-                KeyCode::PageUp | KeyCode::PageDown => self.question.scroll(if key == KeyCode::PageUp { -4 } else { 4 }),
+                KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(key == KeyCode::PageUp),
                 _ => field.field_key(key),
             }
             return;
@@ -3163,7 +3187,7 @@ impl App {
         match action.unwrap_or(KeyCode::Null) {
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
             KeyCode::Down => self.question.pick = Some((i + 1).min(a.options.len() - 1)),
-            KeyCode::PageUp | KeyCode::PageDown => self.question.scroll(if action == Some(KeyCode::PageUp) { -4 } else { 4 }),
+            KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
             KeyCode::Left if !a.tabs.is_empty() => self.question_tab(a.tab.saturating_sub(1)),
             KeyCode::Tab if asks::takes_note(a) => self.question.type_words(""),
             KeyCode::Right | KeyCode::Tab if !a.tabs.is_empty() => self.question_tab(a.tab + 1),

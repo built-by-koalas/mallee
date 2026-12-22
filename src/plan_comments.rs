@@ -236,6 +236,7 @@ fn types(app: &mut App, keys: &str) {
 /// A question on the screen, its card with the keys.
 fn drawn(app: &mut App, asks: Asks) {
     app.question.given = true;
+    app.question.whole.set(true);
     *app.question.shown.borrow_mut() = Some((app.session.pane(), asks.clone(), 0));
     app.session.state.asks = Some(asks);
 }
@@ -395,5 +396,75 @@ fn words_for_an_agent_whose_folder_is_gone_stay_in_the_composer() {
         app.take_up("old", false);
         assert_eq!((app.input.text.as_str(), &app.session.note, app.session.live.len()), ("not sent yet", &why, 1));
         assert!(app.session.starting.is_none());
+    });
+}
+
+/// The screen as 80x24 shows it, each row its words.
+fn screen(app: &mut App) -> Vec<String> {
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    t.draw(|f| view::draw(app, f)).unwrap();
+    let b = t.backend().buffer();
+    (0..24).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect::<String>()).collect()
+}
+
+/// An approval of a command of 40 lines.
+fn long_approval() -> Asks {
+    let command: Vec<String> = (1..=40).map(|n| format!("   rm -rf build/part-{n:02}")).collect();
+    Asks { prompt: Some("long".into()), text: format!("Bash command\n\n{}\n\nDo you want to proceed?", command.join("\n")),
+        options: ["Yes", "Yes, and don't ask again", "No, and say what to do"].map(String::from).into(), selected: 1, numbered: true, ..Default::default() }
+}
+
+#[test]
+fn a_yes_to_a_long_command_waits_until_all_of_it_was_on_the_screen() {
+    alone("a_yes_to_a_long_command_waits_until_all_of_it_was_on_the_screen", || {
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(long_approval());
+        app.question.given = true;
+        let has = |rows: &[String], words: &str| rows.iter().any(|r| r.contains(words));
+        let choices = |rows: &[String]| has(rows, "1  Yes") && has(rows, "2  Yes, and") && has(rows, "3  No, and") && has(rows, "Send to");
+        let first = screen(&mut app);
+        assert!(choices(&first) && has(&first, "part-01") && !has(&first, "part-40"), "{first:#?}");
+        let says = first.iter().position(|r| r.contains("more lines · ") && r.contains("shows all")).unwrap();
+        assert!(first[says + 1].contains("1  Yes"), "right over the choices");
+        // a yes by its number, by enter and by a click: not sent
+        types(&mut app, "1");
+        assert!(!app.question.sending && app.question.error.is_some());
+        types(&mut app, "\n");
+        click(&mut app, Hit::Answer(2));
+        click(&mut app, Hit::Submit);
+        assert!(!app.question.sending);
+        // read to its end, keys coming faster than the screen is drawn pass nothing by; the choices stay where they are
+        let mut seen: Vec<String> = first.clone();
+        for _ in 0..40 {
+            if app.question.whole.get() { break; }
+            for _ in 0..3 { app.question_key(KeyCode::PageDown); }
+            let now = screen(&mut app);
+            assert!(choices(&now), "{now:#?}");
+            seen.extend(now);
+        }
+        for n in 1..=40 { assert!(has(&seen, &format!("part-{n:02}")), "line {n} was never shown"); }
+        assert!(app.question.whole.get());
+        // back at its top it was still read
+        for _ in 0..9 { app.question_key(KeyCode::PageUp); }
+        assert!(has(&screen(&mut app), "part-01"));
+        assert_eq!(app.session.state.asks.as_ref().unwrap().text, long_approval().text, "only what is drawn is cut");
+        types(&mut app, "1\n");
+        assert!(app.question.sending);
+    });
+}
+
+#[test]
+fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
+    alone("a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew", || {
+        let (mut app, _tx) = app();
+        app.session.state.asks = Some(long_approval());
+        app.question.given = true;
+        screen(&mut app);
+        app.question.whole.set(true);
+        app.session.state.asks.as_mut().unwrap().text.push_str("\n\nNow?");
+        screen(&mut app);
+        assert!(!app.question.whole.get());
+        types(&mut app, "3\n");
+        assert!(app.question.sending);
     });
 }

@@ -1080,6 +1080,15 @@ pub(crate) fn permission(a: &Asks) -> bool {
     asks_leave || leave_options
 }
 
+/// Whether choosing `n` lets the agent do what it asks leave for: any choice of an approval that isn't plainly a no.
+pub fn grants(a: &Asks, n: u64) -> bool {
+    let Some(option) = (n as usize).checked_sub(1).and_then(|i| a.options.get(i)) else { return false };
+    let first = |o: &str| o.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’')).find(|w| !w.is_empty()).unwrap_or("").to_lowercase();
+    let yes = |o: &String| matches!(first(o).as_str(), "yes" | "allow" | "approve" | "always" | "accept" | "proceed" | "trust");
+    let no = ["no", "reject", "deny", "don't", "don’t", "cancel", "back", "exit", "quit", "skip", "decline", "abort", "stop"];
+    (permission(a) || a.options.iter().any(yes)) && !no.contains(&first(option).as_str())
+}
+
 /// Status in increasing order of urgency when a parent represents several agents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State { Idle, Done, Working, Failed, Waiting }
@@ -1694,6 +1703,20 @@ mod tests {
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
+    }
+
+    #[test]
+    fn only_a_no_can_be_said_to_an_approval_unread() {
+        let grants = |text: &str, options: &[&str]| {
+            let a = Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() };
+            (1..=options.len() as u64).map(|n| grants(&a, n)).collect::<Vec<_>>()
+        };
+        assert_eq!(grants("Do you want to proceed?", &["Yes", "Yes, and don't ask again", "No, and tell Claude what to do"]), [true, true, false]);
+        assert_eq!(grants("Would you like to run it?\n\n$ ls", &["Yes, just this once", "No, continue without running it"]), [true, false]);
+        assert_eq!(grants("Allow rm -rf out?", &["Allow once", "Always allow", "Reject"]), [true, true, false]);
+        assert_eq!(grants("Can I proceed?", &["Trust and continue", "Back to menu"]), [true, false]);
+        assert_eq!(grants("Which suite?", &["Unit", "All"]), [false, false]);
+        assert!(!super::grants(&Asks::default(), 1));
     }
 
     #[test]

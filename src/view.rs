@@ -308,6 +308,13 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     rows
 }
 
+/// How many of a question's rows its text takes, before the blank one over its choices.
+pub(super) fn question_text(rows: &[(Line, Option<Hit>)]) -> usize {
+    rows.iter().position(|(_, h)| h.is_some()).unwrap_or(rows.len()).saturating_sub(1)
+}
+
+pub(super) fn more_lines(n: usize) -> String { format!("{n} more line{}", if n == 1 { "" } else { "s" }) }
+
 fn answer_rows(app: &App, w: u16) -> usize {
     written(app).map_or(0, |words| words.layout(w.saturating_sub(2) as usize).0.len().min(4))
 }
@@ -355,12 +362,29 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     }
     let editing = answer_rows(app, w).min(bottom.saturating_sub(y + 2) as usize);
     let room = bottom.saturating_sub(y + 1) as usize - editing;
-    let rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
-    let max = rows.len().saturating_sub(room);
+    let mut rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
+    let text = question_text(&rows);
+    // too long for the screen: its text goes by over the choices, which stay. Where they leave it no two rows, all goes by
+    let win = room.saturating_sub(rows.len() - text);
+    let pinned = rows.len() > room && win >= 2;
+    let (win, max) = if pinned { (win, text - win) } else { (room, rows.len().saturating_sub(room)) };
+    // read so far: as it is laid out now, and of this question
+    if q.shown.borrow().as_ref().is_none_or(|(pane, was, _)| *pane != app.session.pane() || !crate::asks::same_content(was, a)) {
+        q.whole.set(false);
+        q.read.set((w, 0));
+        q.offset.set(0);
+    } else if q.read.get().0 != w && !q.whole.get() {
+        q.read.set((w, 0));
+        q.offset.set(0);
+    }
+    q.page.set(if pinned { win - 1 } else { 4 });
     let mut skip = q.offset.get().min(max);
     let pick = q.pick.map_or(a.selected.max(1), |i| i as u64 + 1);
     let on = |(_, h): &(_, Option<Hit>)| *h == Some(Hit::Answer(pick));
-    if let Some(first) = rows.iter().position(on) {
+    if pinned {
+        q.follow.set(false);
+        q.offscreen.set(false);
+    } else if let Some(first) = rows.iter().position(on) {
         if q.follow.replace(false) {
             let last = rows.iter().rposition(on).unwrap_or(first);
             skip = skip.max((last + 1).saturating_sub(room)).min(first);
@@ -370,7 +394,21 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     q.offset.set(skip);
     q.overflow.set(max);
     *q.shown.borrow_mut() = Some((app.session.pane(), a.clone(), pick));
-    for (i, (line, target)) in rows.into_iter().skip(skip).take(room).enumerate() {
+    let read = q.read.get().1;
+    let read = if skip <= read { read.max((skip + win).min(text)) } else { read };
+    q.read.set((w, read));
+    if read >= text { q.whole.set(true); }
+    let left = text.saturating_sub(skip + win);
+    if pinned {
+        let choices = rows.split_off(text + 1);
+        let key = |k, what| app.keys.questions.hint(&app.keys, k, what);
+        use ratatui::crossterm::event::KeyCode;
+        // in the place of the blank row over the choices
+        let says = if left > 0 { Line::styled(cut(&format!("{} · {}", more_lines(left), key(KeyCode::PageDown, "shows all")), w as usize), Style::new().fg(Color::Yellow)) }
+            else { Line::styled(cut(&format!("All {text} lines shown · {}", key(KeyCode::PageUp, "goes back")), w as usize), grey()) };
+        rows = rows.drain(skip..skip + win).chain([(says, None)]).chain(choices).collect();
+    } else { rows.drain(..skip); }
+    for (i, (line, target)) in rows.into_iter().take(room).enumerate() {
         let row = y + i as u16;
         if let Some(t) = target { hit(app, x, row, w, 1, t); }
         put(frame, x, row, w, line);
@@ -412,7 +450,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     actions(app, frame, x, row, w, &items);
     let used = items.iter().map(|(s, _)| shown(s) + 2).sum::<usize>();
     if max > 0 {
-        let range = format!("{}–{} / {}", skip + 1, skip + room, max + room);
+        let range = format!("{}–{} / {}", skip + 1, skip + win, max + win);
         if used + shown(&range) <= w as usize { put_right(frame, x, row, w, Line::styled(range, grey())); }
     } else if !app.session.mode.is_empty() {
         let chip = Line::from(mode_chip(app));
@@ -2667,7 +2705,10 @@ fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
         let room = height.saturating_sub(5 + composer_chips(app));
         let limit = if prefs.rows == 0 { room } else { room.min(prefs.rows) } as usize;
         let fixed = 1 + (!a.tabs.is_empty()) as usize + answer_rows(app, w);
-        let rows = question_body(&app.question, a, app.session.own_key(), w, prefs.notes, limit.saturating_sub(fixed));
+        let lay = || question_body(&app.question, a, app.session.own_key(), w, prefs.notes, limit.saturating_sub(fixed));
+        let mut rows = lay();
+        // its blank rows go before any of its words do
+        if rows.len() + fixed > limit && app.question.air.replace(0) > 0 { rows = lay(); }
         return (rows.len() + fixed).min(limit) as u16;
     }
     if app.input.text.is_empty() || app.overlay != Overlay::None {
