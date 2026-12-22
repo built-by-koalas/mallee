@@ -4,7 +4,7 @@ use super::*;
 use mallee::relay::client::Session;
 use mallee::relay::ui::{
     AgentState, Calls, EXCERPT_CHARS, EXCERPT_LINES, Handoff, LiveSubscription, LiveUpdate, PublishOutcome, Render, Route,
-    remotes, watch_thread, watch_thread_over,
+    remotes, watch_thread, watch_thread_over, draft_kept,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -399,6 +399,7 @@ fn a_reviewed_post_is_sent_queued_or_refused_but_never_guessed() {
     assert!(publish(&bo, b"hello", "0000000000000000", &route(&s)).is_err());
     // An unknown remote is refused before anything is queued.
     let err = bo.session.publish_reviewed(bo.root(), "lab/l", b"hello", &good, Some("nope")).unwrap_err();
+    assert!(!draft_kept(&err), "nothing was queued: {err}");
     assert!(err.contains("no relay remote named nope"), "{err}");
     assert_eq!(drafts(&bo), 0);
     assert!(started(&s).is_empty(), "a stale review must not reach the relay");
@@ -419,7 +420,7 @@ fn a_reviewed_post_is_sent_queued_or_refused_but_never_guessed() {
     let last = code(&bo, b"removed");
     unshare(&s);
     let err = publish(&bo, b"removed", &last, &route(&s)).unwrap_err();
-    assert!(err.contains("refused") && err.contains("is kept on this device"), "{err}");
+    assert!(err.contains("refused") && draft_kept(&err), "{err}");
     assert_eq!(drafts(&bo), 1);
     assert!(bo.session.sync_thread_over(bo.root(), "lab/l", &route(&s)).is_err());
 

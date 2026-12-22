@@ -5,13 +5,14 @@ use super::{
     api::{Aside, NewKey, Step, ThreadStep},
     form::{Line, fingerprint, Look, button, hex, small},
     initial,
+    post::Posting,
     steps::{Done, Failed, Offer, Steps},
 };
-use crate::Theme;
+use crate::{Theme, compose::input::Input};
 use gpui::{
-    Context, Div, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment, ListState, Task, Window, div, list, prelude::*, px,
+    Context, Div, Entity, EventEmitter, FocusHandle, FollowMode, FontWeight, ListAlignment, ListState, Task, Window, div, list, prelude::*, px,
 };
-use mallee::relay::ui::{LiveUpdate, Names, Org, OrgAction, Post, PresencePeer, Reader, Role as Rank, ShareWith, ThreadInvite, ThreadPeople, ThreadRow, valid_name};
+use mallee::relay::ui::{Drafts, LiveUpdate, Names, Org, OrgAction, Post, PresencePeer, Reader, Role as Rank, ShareWith, ThreadInvite, ThreadPeople, ThreadRow, valid_name};
 use std::time::Duration;
 
 /// How often this device says it is here, at most.
@@ -35,8 +36,8 @@ pub(crate) enum Link {
 
 pub(crate) struct Team {
     pub log: String,
-    me: Me,
-    relay: Entity<Relay>,
+    pub(super) me: Me,
+    pub(super) relay: Entity<Relay>,
     pub steps: Entity<Steps>,
     pub link: Link,
     pub row: Option<ThreadRow>,
@@ -49,6 +50,15 @@ pub(crate) struct Team {
     pub(super) names: Names,
     /// A new key that was refused, until who is in it was read again.
     refused: Option<NewKey>,
+    pub(super) draft: Input,
+    pub(super) focus: FocusHandle,
+    pub posting: Posting,
+    /// What came of the last post, and whether that is bad.
+    pub said: Option<(String, bool)>,
+    /// The review lists every device and its fingerprint, not the people alone.
+    pub(super) showing_devices: bool,
+    /// Posts queued on this device.
+    pub drafts: Option<Drafts>,
     /// Who is in it, shown over the posts.
     pub showing_people: bool,
     /// Whom to share it with: an account, or `#group`.
@@ -58,12 +68,14 @@ pub(crate) struct Team {
     device: Entity<Line>,
     /// The newest post marked as read, or tried.
     marked: i64,
-    list: ListState,
+    pub(super) list: ListState,
     /// Ends the subscription when the view goes.
     live: Option<Aside>,
     tasks: Vec<Task<()>>,
     /// The newest look at who is in it: an older one must not answer after it.
     pub(super) looking: Option<Task<()>>,
+    /// The newest review being read, likewise.
+    pub(super) preparing: Option<Task<()>>,
 }
 
 /// What decides whether this device can read and post, and with whom.
@@ -72,6 +84,10 @@ fn standing(row: &ThreadRow) -> (u32, bool, bool, bool) {
 }
 
 impl EventEmitter<Left> for Team {}
+
+/// The person wants this post quoted for their agent.
+pub(crate) struct Hand(pub i64);
+impl EventEmitter<Hand> for Team {}
 
 /// Sync only what the relay may take: held drafts wait for the person.
 fn ready(row: &ThreadRow) -> bool {
@@ -103,7 +119,17 @@ impl Team {
         .detach();
         let list = ListState::new(1, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
+        let mut draft = Input::default();
+        if let Some(words) = relay.read(cx).unsent.get(&log) {
+            draft.replace(None, words);
+        }
         let mut view = Self {
+            draft,
+            focus: cx.focus_handle().tab_stop(true),
+            posting: Posting::Writing,
+            said: None,
+            showing_devices: false,
+            drafts: None,
             names: Names::new(&me.info),
             refused: None,
             log,
@@ -126,6 +152,7 @@ impl Team {
             live: None,
             tasks: vec![],
             looking: None,
+            preparing: None,
         };
         view.follow(cx);
         view.look(cx);
@@ -134,7 +161,7 @@ impl Team {
 
     #[cfg(any(test, all(debug_assertions, feature = "proof")))]
     pub fn settled(&self, cx: &gpui::App) -> bool {
-        self.steps.read(cx).busy.is_none()
+        self.steps.read(cx).busy.is_none() && !matches!(self.posting, Posting::Preparing | Posting::Sending)
     }
 
     fn org_name(&self) -> &str {
@@ -226,6 +253,9 @@ impl Team {
             LiveUpdate::Snapshot { reader, row } => {
                 self.list.reset(reader.posts.len() + 1);
                 self.list.set_follow_mode(FollowMode::Tail);
+                if self.row.as_ref().is_some_and(|old| standing(old) != standing(&row)) {
+                    self.audience_changed(cx);
+                }
                 self.names.learn(reader.posts.iter().map(|p| (p.author.clone(), None)));
                 (self.reader, self.row) = (Some(reader), Some(row));
             }
@@ -262,14 +292,18 @@ impl Team {
         cx.notify();
     }
 
-    fn changed(&mut self, row: ThreadRow, cx: &mut Context<Self>) {
+    pub(super) fn changed(&mut self, row: ThreadRow, cx: &mut Context<Self>) {
         let epoch = self.row.as_ref().is_some_and(|old| standing(old) != standing(&row));
         if let Some(reader) = &mut self.reader {
             (reader.quarantined, reader.frozen) = (row.quarantined, row.frozen);
         }
+        let drafts = self.row.as_ref().is_some_and(|old| (old.drafts, old.held) != (row.drafts, row.held));
         self.relay.update(cx, |r, cx| r.now(&row.log, Some(row.clone()), cx));
         self.row = Some(row);
         if epoch {
+            self.audience_changed(cx);
+        }
+        if epoch || drafts {
             self.look(cx);
         }
     }
@@ -318,9 +352,11 @@ impl Team {
     /// Who is in it, their names, and an invitation for this device if it is not.
     pub(super) fn look(&mut self, cx: &mut Context<Self>) {
         let (log, org) = (self.log.clone(), self.org_name().to_owned());
-        let read = self.me.ask(move |api| (api.people(&log).ok(), api.invite(&log), api.org(&org), api.names(&log)));
+        let read = self.me.ask(move |api| {
+            (api.people(&log).ok(), api.invite(&log), api.org(&org), api.names(&log), api.drafts(&log).ok())
+        });
         self.looking = Some(cx.spawn(async move |this, cx| {
-            let Some((people, invite, org, names)) = read.get().await else { return };
+            let Some((people, invite, org, names, drafts)) = read.get().await else { return };
             this.update(cx, |v, cx| {
                 v.looking = None;
                 // Offline, what was read before stays.
@@ -336,6 +372,11 @@ impl Team {
                     v.invite = invite;
                 }
                 v.org = org.ok().or(v.org.take());
+                if let (Some(old), Some(new)) = (&v.drafts, &drafts)
+                    && (old.epoch, &old.head) != (new.epoch, &new.head)
+                {
+                    v.audience_changed(cx);
+                }
                 // A new key was refused: offer it again to whoever it would be for now.
                 let refused = v.refused.take().filter(|_| fresh);
                 if refused.is_some_and(|old| old != v.new_key()) && v.can_rotate() {
@@ -346,6 +387,11 @@ impl Team {
                 if matches!(&v.steps.read(cx).offer, Some(Offer { step: Step::Leave(_), .. })) {
                     v.leave(cx);
                 }
+                if let Some(d) = &drafts {
+                    v.meet(d.recipients.iter().chain(d.drafts.iter().flat_map(|h| h.added.iter().chain(&h.removed))));
+                }
+                v.drafts = drafts;
+                v.tail();
                 cx.notify();
             })
             .ok();
@@ -642,7 +688,9 @@ impl Team {
         here.into_iter().map(|id| self.names.who(id)).collect()
     }
 
-    fn post(&self, p: &Post, t: &Theme) -> Div {
+    fn post(&self, p: &Post, t: &Theme, cx: &Context<Self>) -> Div {
+        let seq = p.seq;
+        let sound = self.row.as_ref().is_some_and(|r| !r.quarantined && !r.locked);
         let who = if p.author == self.me.info.account { "You".to_owned() } else { self.names.who(&p.author) };
         let face = if p.author == self.me.info.account { &*self.me.info.name } else { &who };
         let body = match (&p.body, &p.rejected) {
@@ -656,6 +704,7 @@ impl Team {
         };
         div()
             .debug_selector(|| format!("post-{}", p.seq))
+            .group("post")
             .relative()
             .pt(px(6.))
             .pb(px(18.))
@@ -666,16 +715,27 @@ impl Team {
                     .gap(px(8.))
                     .text_size(px(13.))
                     .child(div().font_weight(FontWeight::MEDIUM).child(who))
-                    .when(p.new && !p.mine, |d| d.child(div().text_color(t.tint_t).child("New"))),
+                    .when(p.new && !p.mine, |d| d.child(div().text_color(t.tint_t).child("New")))
+                    .child(div().flex_1())
+                    .when(sound && p.body.is_some() && p.rejected.is_none(), |d| {
+                        d.child(
+                            button(format!("hand-{seq}"), "Quote for my agent", Look::Link, true, t)
+                                .h(px(18.))
+                                .opacity(0.)
+                                .group_hover("post", |s| s.opacity(1.))
+                                .focus_visible(|s| s.opacity(1.))
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Hand(seq)))),
+                        )
+                    }),
             )
             .child(div().pt(px(2.)).text_size(px(15.)).line_height(px(23.)).child(body))
     }
 
-    fn item(&self, i: usize, t: &Theme, cx: &Context<Self>) -> Div {
+    fn item(&self, i: usize, mono: &'static str, t: &Theme, cx: &Context<Self>) -> Div {
         let posts = self.reader.as_ref().map_or(&[][..], |r| &r.posts);
         let content = match posts.get(i) {
-            Some(p) => self.post(p, t),
-            None => self.end(posts.is_empty(), t, cx),
+            Some(p) => self.post(p, t, cx),
+            None => self.end(posts.is_empty(), mono, t, cx),
         };
         div()
             .w_full()
@@ -684,11 +744,6 @@ impl Team {
             .px(px(52.))
             .when(i == 0, |d| d.pt(px(24.)))
             .child(div().w_full().max_w(px(720.)).min_w_0().child(content))
-    }
-
-    fn end(&self, empty: bool, t: &Theme, _: &Context<Self>) -> Div {
-        let quiet = empty && self.link == Link::Live;
-        div().pb(px(24.)).when(quiet, |d| d.child(small("No posts yet.", t)))
     }
 }
 
@@ -717,7 +772,7 @@ impl Render for Team {
                     .child(self.steps.clone())
                     .when(self.showing_people, |d| d.child(self.people(mono, cx))),
             );
-        let posts = list(self.list.clone(), cx.processor(move |v, i, _, cx| v.item(i, &theme, cx).into_any())).flex_1().min_h_0();
+        let posts = list(self.list.clone(), cx.processor(move |v, i, _, cx| v.item(i, mono, &theme, cx).into_any())).flex_1().min_h_0();
         div().debug_selector(|| "team-page".into()).size_full().flex().flex_col().text_size(px(13.5)).child(top).child(posts)
     }
 }

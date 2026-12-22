@@ -240,6 +240,16 @@ impl Compose {
         new.map(|sent| sent.unread = true).count() > 0
     }
 
+    /// Puts quoted words before the draft, which stays unsent. Never where a question or a permission is answered.
+    pub(crate) fn quote(&mut self, words: &str) -> Result<(), String> {
+        if self.replaced || self.sending || self.asking() || self.state == State::Waiting || self.draft.marked.is_some() {
+            return Err("Your agent is asking you something or is busy with a message. Answer it first, then quote the post again.".into());
+        }
+        self.draft.prepend(&format!("{}\n\n", words.trim_end()));
+        self.focus_on_open = true;
+        Ok(())
+    }
+
     pub(crate) fn unfinished(&self) -> bool {
         self.sending
             || self.awaiting_advance.is_some()

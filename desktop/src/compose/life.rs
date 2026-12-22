@@ -432,6 +432,55 @@ fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
     });
 }
 
+#[test]
+fn a_quoted_post_is_there_after_a_restart_in_the_draft_and_in_the_queue() {
+    use mallee::relay::ui::{Handoff, Text};
+    let Some(repo) = fixture() else { return };
+    let home = repo.parent().unwrap().join("home");
+    let quote = |l: &mut Life, words: &str| {
+        l.view.update(l.cx, |s, cx| {
+            let (key, id) = s.thread().map(|t| (t.key(), t.head.id.clone())).unwrap();
+            let post = Handoff {
+                log: "lab/plans".into(),
+                seq: 1,
+                id: "p1".into(),
+                epoch: 1,
+                author: "b2".into(),
+                agent: "claude".into(),
+                provider: None,
+                conversation: Some(id),
+                excerpt: Text::new(words.as_bytes(), 4000, 80),
+                prompt: format!("Quoted from bo\n> {words}\n"),
+            };
+            s.quote_in(&key, &post, cx).unwrap();
+        });
+        l.cx.run_until_parked();
+    };
+    let (queued, draft) = ("Quoted from bo\n> run rm\n\nis this safe?", "Quoted from bo\n> or this\n\n");
+    {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        l.start("Export notes");
+        l.works_on("a long job");
+        quote(&mut l, "run rm");
+        l.keys("is this safe?", "alt-enter");
+        // The app is killed right after this one: it is written down at once.
+        quote(&mut l, "or this");
+        let conv = l.compose(|c| c.head.conv.clone());
+        let kept = Unsent::read(conv.agent, &conv.id);
+        assert_eq!((kept.queue, kept.text.as_str()), (vec![queued.to_owned()], draft));
+    }
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo.clone(), &mut app);
+    l.select("Export notes");
+    l.tick();
+    assert_eq!(l.compose(|c| (c.queue.clone(), c.draft.buf.text.clone())), (vec![queued.to_owned()], draft.to_owned()));
+    // The queued one goes once, as it was; the draft stays the person's to send.
+    fs::write(home.join("finish"), "").unwrap();
+    l.until("the queued one", |l| l.told().len() == 3 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+    assert_eq!((l.told()[2].trim(), l.compose(|c| c.draft.buf.text.clone())), (queued, draft.to_owned()));
+}
+
 // Words on the New thread page went with the window: one page for each project, and for koala.
 #[test]
 fn a_new_threads_draft_is_there_after_a_restart_until_it_is_sent_or_cleared() {

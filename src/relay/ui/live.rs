@@ -54,6 +54,14 @@ pub struct PresencePeer {
     pub expires: i64,
 }
 
+const KEPT: &str = "is kept on this device and was not confirmed as sent";
+
+/// `error` came from publishing a post that is now queued as a draft. Never publish its text again: the draft may
+/// still go out. After any other error nothing was queued.
+pub fn draft_kept(error: &str) -> bool {
+    error.ends_with(KEPT)
+}
+
 /// What happened to a reviewed post that was encrypted and queued.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -290,7 +298,7 @@ impl Session {
         parts(log)?;
         let id = self.post_reviewed(root, log, review_code, body)?;
         let synced = self.once(root, route, |input, out| self.sync(root, log, input, out));
-        let kept = |e: String| format!("{e}. Draft {id:?} is kept on this device and was not confirmed as sent");
+        let kept = |e: String| format!("{e}. Draft {id:?} {KEPT}");
         // One snapshot: another sync may commit this draft at any moment, moving it from the queue to the log.
         let look = || -> Result<_, String> {
             let db = self.client(root, log)?;

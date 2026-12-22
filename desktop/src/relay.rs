@@ -4,6 +4,7 @@ mod account;
 mod api;
 pub(crate) mod form;
 mod org;
+mod post;
 mod share;
 mod sign_in;
 mod steps;
@@ -14,7 +15,7 @@ use api::{Api, Door};
 use account::{Account, OpenOrg};
 use form::blocking;
 use gpui::{Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, Role, Task, WeakEntity, div, prelude::*, px, rgb};
-use mallee::relay::ui::{AccountInfo, Calls, OrgRow, Refreshed, ThreadRow, session_over};
+use mallee::relay::ui::{AccountInfo, AgentState, Calls, Handoff, OrgRow, Refreshed, ThreadRow, session_over};
 use org::OrgPage;
 use share::Share;
 use sign_in::SignIn;
@@ -41,6 +42,8 @@ pub(crate) struct Relay {
     stuck: Option<String>,
     /// The team thread on screen, which follows itself.
     open: Option<WeakEntity<Team>>,
+    /// What is typed in each team thread and not posted, in memory alone.
+    unsent: std::collections::HashMap<String, String>,
 }
 
 /// A team thread's sidebar row.
@@ -135,7 +138,7 @@ impl Relay {
             })
             .ok();
         });
-        Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), open: None, page: None, leaving: None, stuck: None }
+        Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), open: None, unsent: Default::default(), page: None, leaving: None, stuck: None }
     }
 
     fn enter(&mut self, me: Me, cx: &mut Context<Self>) {
@@ -190,6 +193,7 @@ impl Relay {
         (self.seen, self.offline, self.rounds, self.note) = (None, None, None, why);
         // One still signing out must not end the next session, nor say it failed there.
         (self.leaving, self.stuck) = (None, None);
+        self.unsent.clear();
         cx.notify();
     }
 
@@ -491,10 +495,55 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        cx.subscribe(&page, |shell, page, team::Hand(seq), cx| shell.quote_post(page, *seq, cx)).detach();
         if let Some(relay) = &self.relay {
             relay.update(cx, |r, _| r.open = Some(page.downgrade()));
         }
         self.show_page(Page::Team(page), cx);
+    }
+
+    /// Quotes a post into the draft of the thread that was open, as another person's words. The person sends it.
+    fn quote_post(&mut self, page: Entity<Team>, seq: i64, cx: &mut Context<Self>) {
+        let Some(target) = self.thread().filter(|_| self.document.is_some()) else {
+            return page.update(cx, |v, cx| v.say("Open the agent's thread first, then quote the post from here.".into(), cx));
+        };
+        let (key, agent, id) = (target.key(), target.head.agent.clone(), target.head.id.clone());
+        let (me, log) = page.read_with(cx, |v, _| (v.me.clone(), v.log.clone()));
+        let quoted = me.ask(move |api| api.handoff(&log, seq, &agent, Some(id.as_str()).filter(|id| !id.is_empty())));
+        cx.spawn(async move |this, cx| {
+            let Some(quoted) = quoted.get().await else { return };
+            this.update(cx, |shell, cx| {
+                // The person went elsewhere meanwhile, maybe to write to that agent.
+                if !matches!(&shell.page, Some(Page::Team(open)) if *open == page) {
+                    return;
+                }
+                if let Err(e) = quoted.and_then(|q| shell.quote_in(&key, &q, cx)) {
+                    page.update(cx, |v, cx| v.say(e, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Checked again right before: the same conversation, and nothing it asks.
+    pub(crate) fn quote_in(&mut self, key: &crate::catalog::ThreadKey, quoted: &Handoff, cx: &mut Context<Self>) -> Result<(), String> {
+        const CHANGED: &str = "Your agent's thread changed meanwhile. Quote the post again.";
+        let thread = self.thread().filter(|t| t.key() == *key).ok_or(CHANGED)?;
+        let doc = self.document.clone().filter(|d| d.read(cx).belongs_to(thread)).ok_or(CHANGED)?;
+        let pending_prompt = doc.read_with(cx, |v, _| v.compose.asking() || v.compose.state == mallee::sub::State::Waiting);
+        quoted.check(&AgentState { conversation: Some(thread.head.id.as_str()).filter(|id| !id.is_empty()), pending_prompt })?;
+        doc.update(cx, |v, cx| {
+            v.compose.quote(&quoted.prompt)?;
+            // As for any draft: nothing to keep it by before the agent has a conversation.
+            let lost = if v.compose.head.conv.id.is_empty() { " A restart before then loses it." } else { "" };
+            v.notice(format!("Quoted, not sent. Add your own words and send it when you want.{lost}"), cx);
+            v.keep(cx);
+            Ok::<_, String>(())
+        })?;
+        self.page = None;
+        cx.notify();
+        Ok(())
     }
 
     pub(crate) fn leave_team(&mut self, log: String, cx: &mut Context<Self>) {
