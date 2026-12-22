@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
-import { href, route, type Route } from "./route.ts";
+import { href, route, threadOf, type Route } from "./route.ts";
 import type { FromServer, ThreadId } from "./wire.ts";
 import { apply, ask, close, find, refuse, type World } from "./world.ts";
 import "./theme.css";
@@ -46,6 +46,8 @@ class Page implements Does {
 
   retry = (): void => this.link.retry();
 
+  ask: Link["ask"] = (method, params, key) => this.link.ask(method, params, key);
+
   open = (thread: ThreadId, take: boolean): void => {
     this.world = ask(this.world, thread);
     const { asks } = this.world;
@@ -66,8 +68,9 @@ class Page implements Does {
 
   private show(to: Route): void {
     this.route = to;
-    if (to.at === "thread") {
-      const thread = find(this.world.threads, to.thread)?.thread ?? to.thread;
+    const id = threadOf(to);
+    if (id !== undefined) {
+      const thread = find(this.world.threads, id)?.thread ?? id;
       if (this.world.open?.thread !== thread) this.open(thread, false);
     } else if (this.world.open) {
       this.world = close(this.world);
@@ -79,7 +82,8 @@ class Page implements Does {
   private stands(status: Status): void {
     this.status = status;
     if (status.at === "up") this.upSince = Date.now();
-    if (status.at === "up" && this.route.at === "thread") this.open(this.world.open?.thread ?? this.route.thread, false);
+    const thread = this.world.open?.thread ?? threadOf(this.route);
+    if (status.at === "up" && thread !== undefined) this.open(thread, false);
     this.draw();
   }
 
@@ -87,8 +91,8 @@ class Page implements Does {
     this.world = apply(this.world, line);
     const open = this.world.open;
     // Its agent named the conversation: the address follows, without a step of its own for Back.
-    if (open && this.route.at === "thread" && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {
-      this.route = { at: "thread", thread: open.thread };
+    if (open && (this.route.at === "thread" || this.route.at === "changes") && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {
+      this.route = { ...this.route, thread: open.thread };
       history.replaceState(undefined, "", href(this.route));
     }
     this.look();
@@ -111,7 +115,7 @@ class Page implements Does {
     const { left } = this;
     this.left = undefined;
     if (left === undefined || (document.activeElement !== document.body && document.activeElement?.checkVisibility())) return;
-    const to = this.route.at === "thread" ? ".main h1" : `.side a[href="${CSS.escape(left)}"]`;
+    const to = this.route.at !== "list" ? ".main h1" : `.side a[href="${CSS.escape(left)}"]`;
     document.querySelector<HTMLElement>(to)?.focus();
   }
 
