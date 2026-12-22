@@ -452,6 +452,14 @@ fn only_an_expected_redraw_can_advance_a_pane_counter() {
 }
 
 #[test]
+fn a_yes_is_to_the_command_and_folder_it_was_shown_with() {
+    let shown = |command: &str, cwd: &str| json!({"request": "one-hook", "text": "Run it?", "options": ["Yes", "No"], "whole": true, "command": command, "cwd": cwd});
+    let first = shown("ls build", "~/shop");
+    assert!(unchanged(&first, &first));
+    assert!(!unchanged(&first, &shown("rm -rf build", "~/shop")) && !unchanged(&first, &shown("ls build", "~")));
+}
+
+#[test]
 fn groks_review_is_the_same_question_however_often_it_is_drawn() {
     let at = |n| Appearance { owner: "p:grok".into(), generation: Some(n), called: false };
     let review = Asks { text: mallee_driver::asks::GROK_PLAN.into(), ..Default::default() };
