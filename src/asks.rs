@@ -324,8 +324,13 @@ fn all_read(pane: &str) -> bool { crate::tmux::unread(pane).is_none_or(|n| n == 
 /// Whether this question has an answer that its agent hasn't shown to have taken: its next question would take a second
 /// one. However long that is: then it is finished in its own terminal. Asked under the pane's input lock.
 fn waits_for_agent(pane: &str, agent: &str, a: &Asks) -> bool {
+    !crate::mux::tagged(pane, "tried").is_empty() && (!all_read(pane) || held(pane, agent, a))
+}
+
+/// Whether an answer from here would be refused for that, told with the question before anyone presses.
+pub(crate) fn held(pane: &str, agent: &str, a: &Asks) -> bool {
     let was = crate::mux::tagged(pane, "tried");
-    !was.is_empty() && (!all_read(pane) || still_answered(&was, &answered_at(pane, agent, a)))
+    !was.is_empty() && still_answered(&was, &answered_at(pane, agent, a))
 }
 
 /// Whoever reads a pane tells when the question it was answered at is gone: another or none on its screen, at each look
@@ -706,16 +711,20 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
             }
             let live = current()?;
             asks_it()?;
+            // A number that went may have been the answer, whatever is marked: then it is waited for below
+            let still = || format!("{agent} still asks this, or asks it again. Look before you answer. Finish this in Terminal.");
+            let waits = a.numbered && matches!(agent, "claude" | "codex" | "opencode") || picks;
+            let went = prompt.answers.get();
             // Horizontal and hotkey-only pickers have no cursor in the captured text.
-            if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" {
-                return Err("The menu moved. Check the selected option.".into());
+            if keys == ["Enter"] && live.selected != n && !live.across && live.keys.is_empty() && agent != "opencode" && !(waits && went) {
+                return Err(if went { still() } else { "The menu moved. Check the selected option.".into() });
             }
             let changed = previous.replace(live.selected) != live.selected;
             let redraw = changed && (keys == ["Enter"] || !live.numbered);
             // The number was the answer, or may have been, and the box can be slow to go: an Enter would be the next question's,
             // wherever the mark stands and however long the wait. With no hook to name each question, one standing there now
             // may be another in the same words that nobody has seen
-            if keys == ["Enter"] && (a.numbered && matches!(agent, "claude" | "codex" | "opencode") || picks) {
+            if keys == ["Enter"] && waits {
                 prompt.check(redraw)?;
                 for _ in 0..20 {
                     std::thread::sleep(Duration::from_millis(100));
@@ -728,8 +737,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
                     prompt.answers.set(false);
                     return Err("It may only be marked now. Look, then choose it again.".into());
                 }
-                return Err(if picks { ANSWERED.into() }
-                    else { format!("{agent} still asks this, or asks it again. Look before you answer. Finish this in Terminal.") });
+                return Err(if picks { ANSWERED.into() } else { still() });
             }
             if keys.iter().all(|k| matches!(*k, "Up" | "Down" | "Left" | "Right")) { prompt.keys(keys, redraw) } else { prompt.answer(keys, redraw) }
         });
@@ -914,12 +922,14 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     let agent = Late::new(dir, "codex", json!({"asked": [asked], "moves": [asked, marked], "again": [asked], "gone": ["Working"]}));
     agent.hook("one");
     let first = agent.asks();
+    assert!(!held(&agent.pane, agent.agent, &first));
     // two at the same moment
     let both = std::thread::scope(|t| [t.spawn(|| agent.answer(&first, 1)), t.spawn(|| agent.answer(&first, 1))].map(|t| t.join().unwrap()));
     assert_eq!(both.iter().filter(|said| **said == late).count(), 1, "{both:?}");
     // whoever sees it gone can say where it was answered
     let said = |a: &Asks, from: &str| assert_eq!(answered_from(&crate::mux::tagged(&agent.pane, "moved_on")), Some(json!({"request": a.prompt, "where": from})));
     said(&first, "elsewhere");
+    assert!(held(&agent.pane, agent.agent, &first), "told before anyone presses");
     // a no would be its next question's as well, and so would an answer under another name while the first lies unread
     assert_eq!(agent.answer(&first, 2), late);
     agent.hook("two");
@@ -944,6 +954,7 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
         agent.put("mode", "asked");
     };
     gone();
+    assert!(!held(&agent.pane, agent.agent, &agent.asks()));
     agent.put("then", "gone");
     let _ = agent.answer(&agent.asks(), 1);
     assert_eq!(crate::mux::tagged(&agent.pane, "tried"), "");
@@ -962,6 +973,11 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     gone();
     let _ = agent.answer(&agent.asks(), 1);
     agent.typed("1111");
+    // a choice that isn't the one marked is told in the same words as one that is
+    gone();
+    let said = [1, 2].map(|n| { agent.hook(&format!("late {n}")); let said = agent.answer(&agent.asks(), n); gone(); said });
+    assert!(said[0].as_ref().is_err_and(|e| e.contains("still asks this")) && said[0] == said[1], "{said:?}");
+    agent.typed("111112");
     the_look_after_an_answer_keeps_nobody_waiting(dir, asked);
 }
 

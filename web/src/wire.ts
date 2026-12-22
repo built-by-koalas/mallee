@@ -131,6 +131,10 @@ export interface Question {
   change?: { id: string; path: string } & (
     | { tool: "Edit"; old: string; new: string; /** each place in the file that reads `old` */ all: boolean }
     | { tool: "Write"; new: string; replaces: boolean });
+  /** one like it was answered here, and its agent hasn't shown to have taken that: a press now is refused as `answered`, and
+   *  its own terminal can answer it. Also of the question one has just answered, until it is gone. It comes and goes while the
+   *  question is the same: no part of which one it is, and not compared */
+  held?: true;
   /** the option, from 1, that allows this one time, and the one that refuses: missing where mallee isn't sure */
   once?: number;
   deny?: number;

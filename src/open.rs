@@ -114,6 +114,8 @@ impl Opened {
         // a stream's request itself, while it is still the one shown
         let stream = s.target().opened.filter(|p| !p.stream.is_empty())
             .map(|p| crate::headless::pending(Path::new(&p.stream)).filter(|p| Some(&p.id) == a.prompt.as_ref()));
+        // no part of which question it is: it goes with the next look
+        if stream.is_none() && asks::held(&s.pane(), &s.agent, a) { asks["held"] = json!(true); }
         let unread = matches!(stream, Some(None));
         let (once, deny) = asks::leave::once_and_deny(&s.agent, a);
         let once = once.filter(|_| !unread && !asks::unchecked(a));
