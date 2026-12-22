@@ -3265,6 +3265,8 @@ while True:
     t.expect("Message claude", absent="Waiting for claude")
     t.click("Keep it")
     t.expect("❯ 2")
+    # (chosen, the word of the change goes and Send moves up: a click on it counts once it has stood still)
+    time.sleep(.9)
     t.click("Send 2 to docs")
     for _ in range(100):
         if (root / "sent").exists(): break
