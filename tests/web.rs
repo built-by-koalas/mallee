@@ -129,12 +129,15 @@ impl Web {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
+    /// The tmux session mallee keeps the shop's agents in: a pane in one of any other name is no agent of this folder.
+    fn session(&self) -> String { mallee::tmux::session(self.dir.join("shop").to_str().unwrap()) }
+
     /// The kept thread's agent, running in a pane as mallee starts one.
     fn agent(&self) {
-        let (shop, agent) = (self.dir.join("shop"), self.dir.join("bin/agent"));
-        let pane = self.tmux(&["new-session", "-dP", "-F", "#{pane_id}", "-s", "mallee-shop", "-x", "120", "-y", "40", "-c", shop.to_str().unwrap(), agent.to_str().unwrap()]);
-        self.tmux(&["set", "-t", "mallee-shop", "@mallee", "1"]);
-        for (key, value) in [("@mallee", "1"), ("@mallee_started", "1"), ("@mallee_space", "mallee-shop"), ("@mallee_agent", "claude"), ("@mallee_session", "c1"), ("@mallee_state", "done")] {
+        let (shop, agent, session) = (self.dir.join("shop"), self.dir.join("bin/agent"), self.session());
+        let pane = self.tmux(&["new-session", "-dP", "-F", "#{pane_id}", "-s", &session, "-x", "120", "-y", "40", "-c", shop.to_str().unwrap(), agent.to_str().unwrap()]);
+        self.tmux(&["set", "-t", &session, "@mallee", "1"]);
+        for (key, value) in [("@mallee", "1"), ("@mallee_started", "1"), ("@mallee_space", session.as_str()), ("@mallee_agent", "claude"), ("@mallee_session", "c1"), ("@mallee_state", "done")] {
             self.tmux(&["set", "-p", "-t", &pane, key, value]);
         }
         soon("the agent did not start", || self.tmux(&["capture-pane", "-pt", &pane]).contains('❯') && self.dir.join("typed").exists());
@@ -347,7 +350,7 @@ fn a_window_gets_the_list_then_a_thread_and_can_do_nothing_more() {
         assert_eq!(web.call(stream, method, json!({"thread": "claude:c1", "text": "x"}))["code"], "unsupported", "{method}");
     }
     assert_eq!(web.call(&json!("another"), "home", json!({}))["code"], "stream");
-    let there = json!({"machine": "box", "project": web.dir.join("shop"), "agent": "claude", "model": "", "effort": "", "text": "Fix the cart"});
+    let there = json!({"machine": "elsewhere", "project": web.dir.join("shop"), "agent": "claude", "model": "", "effort": "", "text": "Fix the cart"});
     assert_eq!(web.press(stream, "start", there, Some("start-there"))["code"], "unsupported", "only this computer");
     assert_eq!(web.call(stream, "open", json!({"thread": "claude:nobody"}))["code"], "gone");
 
@@ -396,7 +399,7 @@ fn a_running_agent_is_one_windows_at_a_time_and_nothing_is_typed_to_it() {
     let (first, second) = (live(&mut one), live(&mut two));
     let open = |stream: &Value| web.call(stream, "open", json!({"thread": "claude:c1"}));
     // a phone of an older mallee has it, then a mallee in some terminal, whose program has any name: beside that it opens
-    let pane = web.tmux(&["list-panes", "-t", "mallee-shop", "-F", "#{pane_id}"]);
+    let pane = web.tmux(&["list-panes", "-t", &web.session(), "-F", "#{pane_id}"]);
     let mut other = Command::new("sleep").arg("120").spawn().unwrap();
     let owner = other.id().to_string();
     for tag in ["@mallee_follower", "@mallee_phone"] { web.tmux(&["set", "-p", "-t", &pane, tag, &owner]); }
@@ -438,7 +441,7 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
 
     assert!(web.call(&stream, "say", say("No key", &target))["error"].is_string());
     let (mut other, mut there) = (target.clone(), target.clone());
-    (other["pid"], there["machine"]) = (json!(1), json!("box"));
+    (other["pid"], there["machine"]) = (json!(1), json!("elsewhere"));
     assert_eq!(web.press(&stream, "say", say("To another", &other), Some("say-other"))["code"], "gone");
     assert_eq!(web.press(&stream, "say", say("To another machine", &there), Some("say-there"))["code"], "unsupported");
     assert_eq!(sent(), "");
