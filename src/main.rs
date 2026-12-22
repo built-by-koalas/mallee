@@ -4683,7 +4683,7 @@ impl App {
         let Some(&(asked, _)) = choices.first() else {
             // meant for a question that is gone: not for the message box, nor to stop the agent. However many come (Enter
             // held or pressed again would send the draft there): Esc, a click or a letter gives the keys back
-            if action == Some(KeyCode::Esc) {
+            if action.unwrap_or(key) == KeyCode::Esc {
                 self.sub_card = None;
                 self.session.note.clear();
                 return true;
