@@ -138,6 +138,16 @@ struct Appearance {
 }
 
 impl Appearance {
+    /// What it is about says which question it is. An agy's of which nobody knows that is as on a tmux that doesn't count:
+    /// answered here, where the person sees it, and offered to nobody else. By its redraws it would be another every 2 seconds.
+    fn about(self, agent: &str, about: Option<String>) -> Self {
+        match about {
+            Some(about) => Self { owner: format!("{}:{about}", self.owner), generation: None, called: true },
+            None if agent == "agy" => Self { generation: None, ..self },
+            None => self,
+        }
+    }
+
     fn nonce(&self) -> String {
         format!("{}:{:?}", self.owner, self.generation)
     }
@@ -154,10 +164,7 @@ fn appearance(pane: &str, agent: &str, a: &Asks) -> Option<Appearance> {
     let now = steady(redraws(pane)?, a);
     let about = if before_its_task(pane, agent, a) { Some("before its task".into()) }
         else if agent == "agy" { leave::called(pane, a) } else { None };
-    Some(match about {
-        Some(about) => Appearance { owner: format!("{}:{about}", now.owner), generation: None, called: true },
-        None => now,
-    })
+    Some(now.about(agent, about))
 }
 
 /// Whether a sub asks this before it was ever told anything: mallee still holds its first task. Only whether to trust
@@ -602,6 +609,14 @@ fn a_yes_is_to_the_command_and_folder_it_was_shown_with() {
     let first = shown("ls build", "~/shop");
     assert!(unchanged(&first, &first));
     assert!(!unchanged(&first, &shown("rm -rf build", "~/shop")) && !unchanged(&first, &shown("ls build", "~")));
+}
+
+#[test]
+fn an_agys_question_is_the_same_however_often_it_is_drawn() {
+    let drawn = |agent: &str, n| Appearance { owner: "p".into(), generation: Some(n), called: false }.about(agent, None);
+    assert_eq!(drawn("agy", 1).nonce(), drawn("agy", 2).nonce());
+    assert!(!drawn("agy", 1).called, "and still nobody knows which it is: not offered elsewhere");
+    assert_ne!(drawn("pi", 1).nonce(), drawn("pi", 2).nonce());
 }
 
 #[test]
