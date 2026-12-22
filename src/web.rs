@@ -427,7 +427,7 @@ impl Server {
         self.stopping.store(true, SeqCst);
         // what began before that has this; what comes after sees that it is too late
         drop(self.acts.write());
-        for stream in self.streams.lock().unwrap().values() { stream.stdin.lock().unwrap().take(); }
+        for stream in self.streams.lock().unwrap().values() { stream.close(); }
         let late = Instant::now() + Duration::from_secs(35);
         while self.windows.try_write().is_err() && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
     }
@@ -637,7 +637,7 @@ impl Server {
     fn out(&self, streams: &mut HashMap<String, Arc<Stream>>, name: &str) {
         let Some(stream) = self.leaves(streams, name) else { return };
         let _ = stream.out.set(json!({"event": "over", "code": "let_go", "error": "This window was let go: another was opened."}));
-        stream.stdin.lock().unwrap().take();
+        stream.close();
     }
 
     /// No longer a window's; its thread is, until its child has ended.
@@ -877,6 +877,12 @@ impl Stream {
         })
     }
 
+    /// Its child is to end. Not waited for: one that hangs while it is told something would hold up every window.
+    fn close(self: &Arc<Self>) {
+        let stream = self.clone();
+        std::thread::spawn(move || stream.stdin.lock().unwrap().take());
+    }
+
     fn tell(&self, request: &Value) -> bool {
         self.stdin.lock().unwrap().as_mut().is_some_and(|to| to.write_all(format!("{request}\n").as_bytes()).is_ok())
     }
@@ -1006,6 +1012,34 @@ mod tests {
         let told: Vec<bool> = std::fs::read_to_string(&heard).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["params"]["visible"] == true).collect();
         // (the second of each two is what the child goes by)
         assert_eq!(told.chunks(2).map(|two| two[1]).collect::<Vec<_>>(), seen);
+    }
+
+    #[test]
+    fn a_child_that_hangs_holds_up_neither_the_next_window_nor_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        for stops in [false, true] {
+            let server = server(dir.path());
+            let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+            let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
+                asks: Mutex::default(), agents: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
+            server.streams.lock().unwrap().insert("one".into(), window.clone());
+            // it is being told something, and doesn't take it
+            let told = window.stdin.lock().unwrap();
+            let (done, comes) = mpsc::channel();
+            let in_time = std::thread::scope(|s| {
+                let server = &server;
+                s.spawn(move || {
+                    if stops { server.stop(); } else { server.room(&mut server.streams.lock().unwrap(), "one", true); }
+                    let _ = done.send(());
+                });
+                let in_time = comes.recv_timeout(Duration::from_secs(5)).is_ok();
+                drop(told);
+                in_time
+            });
+            assert!(in_time, "stops: {stops}");
+            // and once it takes it, it ends
+            child.wait().unwrap();
+        }
     }
 
     #[test]
