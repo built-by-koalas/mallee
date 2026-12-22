@@ -1415,6 +1415,8 @@ pub struct Session {
     /// whether its pane has said yet what its hooks say; and that it came to rest by its screen alone before that
     hook_read: bool,
     rest_unread: bool,
+    /// a turn from elsewhere is in the transcript, and it was not seen at work: one can be shorter than a look at it
+    unseen_turn: bool,
     /// the last message went to claude while it worked
     steered: bool,
     /// the last turn ended (not stopped): when, and how long it took
@@ -2101,6 +2103,7 @@ impl Session {
             stop_seen: Default::default(),
             hook_read: false,
             rest_unread: false,
+            unseen_turn: false,
             steered: false,
             done: None,
             model_chosen: 0,
@@ -2211,6 +2214,8 @@ impl Session {
                     self.stopped = None; // it writes again
                     self.note.clear();
                 }
+                self.unseen_turn |= last > 0 && !self.busy && self.pending.is_none() && turns.iter().any(|t| t.n > last && t.kind == "asked")
+                    && self.stopped.is_none_or(|s| s.elapsed() > Duration::from_secs(2));
                 // a whole transcript come (to an empty thread, or over its end read first): its map built at once,
                 // its nodes full. Put in one by one they were left half empty (11 MB of a long thread's)
                 let mut whole: Option<(Vec<(u64, Box<Turn>)>, BTreeMap<u64, Box<Turn>>)> = (turns.len() >= 256 && turns.len() > self.live.len())
@@ -2430,6 +2435,14 @@ impl Session {
             self.dirty = true;
         }
         self.state = state;
+        // stopped, and gone on from elsewhere: what waits may go. (At work after all, it is refused as it is to be typed)
+        if self.unseen_turn && self.hook_read && !self.state.interrupted && self.state.asks.is_none() {
+            self.unseen_turn = false;
+            if !self.busy {
+                if self.stopped.take().is_some() { self.note.clear(); }
+                self.rested = !self.phone();
+            }
+        }
         self.settle();
         if !self.phone() { self.tell_subs(); }
         // The first words, held while it asked, go once that is answered.
@@ -2915,7 +2928,7 @@ impl Session {
         self.stopped = None;
         self.hook.clear();
         self.title.clear();
-        (self.hook_read, self.rest_unread) = (false, false);
+        (self.hook_read, self.rest_unread, self.unseen_turn) = (false, false, false);
     }
 
 
@@ -4161,6 +4174,29 @@ mod tests {
     fn a_question_from_another_machine_is_known_by_its_prompt() {
         let ask = |prompt: &str| InboxPreview { question: Some("Run ls?".into()), prompt: Some(prompt.into()), ..Default::default() }.detail(false).asks.unwrap();
         assert!(asks::same(&ask("p1"), &ask("p1")) && !asks::same(&ask("p1"), &ask("p2")));
+    }
+
+    #[test]
+    fn a_turn_from_elsewhere_too_short_to_be_seen_lets_what_waits_go() {
+        let asked = |n| Turn { n, kind: "asked".into(), ..Default::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        s.take(Msg::Pane(0, "done".into(), String::new()));
+        s.take(Msg::Turns(0, vec![asked(1)]));
+        s.stopped = Some(Instant::now() - Duration::from_secs(3));
+        // its turn is read before the screen is without the banner
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        s.take(Msg::Turns(0, vec![asked(2)]));
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        assert!(s.stopped.is_some() && !s.rested);
+        s.see(WindowState::default());
+        assert!(s.stopped.is_none() && s.rested);
+        // seen at work, its end says it
+        s.rested = false;
+        s.take(Msg::Turns(0, vec![asked(3)]));
+        s.see(WindowState { working: true, ..Default::default() });
+        s.take(Msg::Pane(0, "busy".into(), String::new()));
+        assert!(s.busy && !s.rested);
     }
 
     #[test]
