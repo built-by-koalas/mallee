@@ -1252,6 +1252,7 @@ fn a_thread_answers_once_all_of_the_question_was_on_the_screen() {
 fn a_window_never_said_to_be_in_front_answers_by_keys_and_none_sent_before_the_question_was_drawn() {
     let mut app = TestAppContext::single();
     app.set_global(Theme::dark());
+    app.set_global(sight::NoManager);
     let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
     cx.simulate_resize(size(px(1000.), px(600.)));
     doc.update_in(cx, |v, window, cx| window.focus(&v.compose.focus, cx));
