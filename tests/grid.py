@@ -175,6 +175,8 @@ def check(shot: Shot) -> None:
         shot.want(end == shot.rows - 3, "the jobs popup not one blank row over the status line", end)
         shot.want(shot.words(end).rindex("╯") == cols - MARGIN - 1, "the jobs popup not at the right margin", end)
         shot.want(shot.words(end).index("╰") >= left, "the jobs popup over the sidebar", end)
+    # a page has no message box; what it has in the thread's place starts one blank row under the rule
+    elif name.startswith("page-"): shot.main(left, cols, marks=True)
     elif name == "tabs-waiting":
         shot.main(left, cols)
         end = max(y for y in range(shot.rows) if shot.words(y)[left + MARGIN] == "▌")
