@@ -289,7 +289,7 @@ impl Thread {
 
     pub fn tray(&self) -> &'static str {
         let from = self.from();
-        if self.state != "open" {
+        if self.standing() != "open" {
             "done"
         } else if from == "person" && self.for_ == "me" {
             "just_you"
@@ -301,7 +301,7 @@ impl Thread {
     }
 
     pub fn actions(&self, agent: bool) -> Vec<&'static str> {
-        match (self.state.as_str(), agent) {
+        match (self.standing(), agent) {
             ("open", true) => vec!["open", "reply", "address"],
             ("open", false) => vec!["open", "reply", "address", "wontfix"],
             ("addressed", true) => vec!["open", "reply", "evidence"],
@@ -315,9 +315,18 @@ impl Thread {
         self.posts.first().map_or("", |p| p.body.as_str())
     }
 
+    /// Its state; for one whose line is gone (detached), the state it had with it.
+    pub fn standing(&self) -> &str {
+        match self.state.as_str() {
+            "detached" if self.detached_from.is_empty() => "open",
+            "detached" => &self.detached_from,
+            state => state,
+        }
+    }
+
     /// open, or addressed and waiting to be confirmed
     pub fn live(&self) -> bool {
-        self.state == "open" || self.state == "addressed"
+        matches!(self.standing(), "open" | "addressed")
     }
 }
 
@@ -365,15 +374,15 @@ impl Review {
     }
 
     pub fn open(&self) -> usize {
-        self.threads.iter().filter(|t| t.state == "open" || t.state == "detached").count()
+        self.threads.iter().filter(|t| t.standing() == "open").count()
     }
 
     pub fn blockers(&self) -> usize {
-        self.threads.iter().filter(|t| t.severity == "blocker" && (t.state == "open" || t.state == "detached")).count()
+        self.threads.iter().filter(|t| t.severity == "blocker" && t.standing() == "open").count()
     }
 
     pub fn to_confirm(&self) -> usize {
-        self.threads.iter().filter(|t| t.state == "addressed").count()
+        self.threads.iter().filter(|t| t.standing() == "addressed").count()
     }
 
     pub fn moved(&self) -> usize {

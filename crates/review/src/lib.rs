@@ -124,6 +124,12 @@ pub struct Thread {
     pub side: String,
     /// open, addressed, resolved, wontfix or detached
     pub state: String,
+    /// its state, or for a detached one the state it had with its line
+    #[serde(deserialize_with = "nullable")]
+    pub standing: String,
+    /// the line it was written on, as it was
+    #[serde(deserialize_with = "nullable")]
+    pub anchor_text: String,
     /// issue, suggestion, note, praise or question
     #[serde(rename = "type", deserialize_with = "nullable")]
     pub kind: String,
@@ -191,6 +197,37 @@ fn a_checkouts_review_is_its_own_through_links_and_stale_pointers() {
     let gitdir = String::from_utf8(std::process::Command::new("git").args(["rev-parse", "--absolute-git-dir"]).current_dir(top.join("w")).output().unwrap().stdout).unwrap();
     std::fs::write(Path::new(gitdir.trim()).join("mallee-review/current"), "gone").unwrap();
     assert_eq!(Reviews::at(top.join("w")).checkout_state().unwrap().map(|s| s.slug), Some(slug));
+    let _ = std::fs::remove_dir_all(top);
+}
+
+#[test]
+fn a_finding_whose_line_changed_stands_as_it_did_and_can_be_fixed() {
+    let top = std::env::temp_dir().join(format!("mallee-review-outdated-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    std::fs::create_dir_all(&top).unwrap();
+    let write = |line: &str| std::fs::write(top.join("a.txt"), format!("one\n{line}\nthree\n")).unwrap();
+    write("two");
+    for args in [&["init", "-qb", "main"][..], &["add", "."], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(&top).status().unwrap().success());
+    }
+    write("corn");
+    let on = Reviews::at(&top);
+    on.open(&Open::Worktree).unwrap();
+    for words in ["first", "second"] {
+        on.add(&Add { file: "a.txt".into(), line: 2, kind: Some("issue".into()), body: words.into(), ..Default::default() }).unwrap();
+    }
+    on.resolve("t2").unwrap();
+    write("maize");
+    let state = on.open(&Open::Worktree).unwrap();
+    let is = |t: &Thread| (t.state.clone(), t.standing.clone(), t.tray == "done", t.fixable);
+    assert_eq!(is(&state.threads[0]), ("detached".into(), "open".into(), false, true));
+    assert_eq!(is(&state.threads[1]), ("detached".into(), "resolved".into(), true, false));
+    assert_eq!((state.verdict.open, state.files[0].threads), (1, 1), "one settled is not open again");
+    let task = on.fix(&[]).unwrap();
+    assert!(task.contains("t1 (a.txt:2)") && !task.contains("t2 (") && task.ends_with("a.txt:2 as it was (> its line):\n```\n  one\n> corn\n  three\n```"), "{task}");
+    on.address("t1", "it is maize now").unwrap();
+    let state = on.open(&Open::Worktree).unwrap();
+    assert_eq!((state.threads[0].standing.as_str(), state.verdict.open, state.verdict.confirm), ("addressed", 0, 1));
     let _ = std::fs::remove_dir_all(top);
 }
 

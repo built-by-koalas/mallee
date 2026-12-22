@@ -266,9 +266,6 @@ impl Review {
     /// finding anchored on the code as the fix leaves it.
     pub fn address(&mut self, repo: &Repo, id: &str, author: &Author, note: &str) -> Result<Thread> {
         let t = self.thread_mut(id)?.clone();
-        if t.state == "detached" {
-            return Err(refuse(format!("{id} lost the code it was written about; restore its anchor first"), ""));
-        }
         if note.is_empty() {
             return Err(refuse(format!("say what you changed: `mallee review address {id} -m \"…\"`"), ""));
         }
