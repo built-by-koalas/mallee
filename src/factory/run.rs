@@ -110,6 +110,16 @@ pub struct Attempt {
     pub(super) review: Option<String>,
     /// for a review of a checkout or a range, what that was as it began
     pub(super) seen: Option<String>,
+    /// for a step that only reads, the checkout as it began
+    pub(super) before: Option<Checkout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Checkout {
+    pub branch: String,
+    pub head: String,
+    /// a hash of each file that is not as the commit has it
+    pub files: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,7 +270,16 @@ impl std::str::FromStr for Pick {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Answered { pub key: AskKey, pub title: String, pub pick: Pick, pub reason: String, pub at: i64 }
+pub struct Answered {
+    pub key: AskKey,
+    pub title: String,
+    pub pick: Pick,
+    pub reason: String,
+    pub at: i64,
+    /// what the question was about: its `Ask::bound`
+    #[serde(default)]
+    pub bound: Vec<String>,
+}
 
 /// Why an answer was not taken. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,11 +338,11 @@ fn scrub(run: &mut Run) {
     for e in run.prepared.iter_mut().chain(run.steps.iter_mut().flat_map(|s| &mut s.attempts).flat_map(|a| &mut a.evidence)) {
         if let Evidence::Command { excerpt, .. } = e { clean(excerpt); }
     }
-    for p in &mut run.path { clean(&mut p.why); }
-    for f in &mut run.fixed { clean(&mut f.what); }
-    for a in &mut run.answered { clean(&mut a.reason); }
+    for p in &mut run.path { clean(&mut p.why); clean(&mut p.file); }
+    for f in &mut run.fixed { clean(&mut f.what); clean(&mut f.file); }
+    for a in &mut run.answered { std::iter::once(&mut a.reason).chain(&mut a.bound).for_each(clean); }
     if let Some(a) = &mut run.ask {
-        for s in [&mut a.title, &mut a.question, &mut a.why].into_iter().chain(&mut a.diff) { clean(s); }
+        for s in [&mut a.title, &mut a.question, &mut a.why].into_iter().chain(&mut a.diff).chain(&mut a.bound) { clean(s); }
     }
 }
 
@@ -407,15 +426,24 @@ impl Store {
         let name = format!("factory-{}", run.id);
         self.update(|r| { r.launched = now(); Ok::<_, String>(()) })?;
         // tmux shows a process that just died as alive for a moment, and `start` leaves a live job be. Only the
-        // owner's lock says that one has it.
-        for _ in 0..20 {
-            crate::jobs::start(&run.root, &name, &line)?;
+        // owner's lock says that one has it. A launch can fail, and tmux's server go with all it ran: tried again.
+        let began = std::time::Instant::now();
+        loop {
+            let launched = crate::jobs::start(&run.root, &name, &line);
             std::thread::sleep(std::time::Duration::from_millis(100));
             if self.carried() || self.read()?.state.over() { return Ok(()); }
+            if began.elapsed().as_secs() < 2 { continue; }
+            let why = match launched.and_then(|_| crate::jobs::list()) {
+                Err(e) => e,
+                Ok(all) => match all.into_iter().find(|j| j.run.name == name && j.run.wt == run.root) {
+                    // slow to start is not dead
+                    Some(j) if j.status.live() => return Ok(()),
+                    Some(j) => format!("Its process ended as it started ({}). {}", j.status.label(), crate::jobs::output(&j, "-").unwrap_or_default().trim()),
+                    None => "Its terminal went as it started".into(),
+                },
+            };
+            if began.elapsed().as_secs() >= 5 { return Err(why); }
         }
-        // slow to start is not dead
-        if crate::jobs::list()?.iter().any(|j| j.run.name == name && j.run.wt == run.root && j.status.live()) { return Ok(()); }
-        Err("Its process ended as it started".into())
     }
 
     /// The state with what only a look at its process can say.
@@ -541,13 +569,20 @@ fn reachable(store: &Store, run: &Run) -> Result<(), String> { store.ensure(run)
 /// Stop a run at any time. Its process halts what is running and keeps the work: `Stopping` until it has.
 pub fn stop(dir: &Path, id: &str) -> Result<Run, String> {
     let store = Store::at(dir, id)?;
-    let mut before = false;
+    let (mut before, mut over) = (false, false);
     let run = store.update(|r| {
-        if r.state.over() { return Err("This run is already over".to_string()); }
+        if r.state.over() { over = true; return Ok::<_, String>(()); }
         before = r.stop;
         (r.stop, r.state) = (true, RunState::Stopping);
         Ok(())
     })?;
+    if over {
+        return Err(match super::carry::close_resting(id) {
+            Ok(0) => "This run is already over".into(),
+            Ok(n) => format!("This run is already over. Closed {n} agent{} it had left open", if n == 1 { "" } else { "s" }),
+            Err(e) => format!("This run is already over. {e}"),
+        });
+    }
     // Asked again, with nothing having come to do it: the process that would cannot live.
     let dead = before && now() - run.launched > LAUNCH_S && !store.carried();
     let failed = if dead { Err("its process ends as it starts".into()) } else { store.ensure(&run) };

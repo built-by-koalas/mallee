@@ -30,7 +30,11 @@ pub fn carry(dir: &Path, id: &str) -> Result<(), String> {
     let mut c = Carrier { store, watch: None, since: Instant::now(), owed: Duration::ZERO, silent: None };
     loop {
         let run = c.store.read()?;
-        if run.state.over() { return Ok(()); }
+        if run.state.over() {
+            // What could not be closed is closed when the run is stopped again.
+            let _ = close_resting(id);
+            return Ok(());
+        }
         match c.step(run) {
             Ok(()) => { c.known()?; }
             // What failed is a look or a write, not the work. Say so, start nothing, and look again.
@@ -61,6 +65,8 @@ pub(super) fn git(dir: &str, args: &[&str]) -> Result<String, String> {
 /// A command as a person types it: quotes only where a word needs them.
 pub fn shown_line(argv: &[String]) -> String { argv.iter().map(|a| crate::tmux::quote(a)).collect::<Vec<_>>().join(" ") }
 
+const DIRTY: &str = "The worktree has changes that are not committed, so they are not in what was checked";
+
 fn short(commit: &str) -> &str { commit.get(..7).unwrap_or(commit) }
 
 fn first_line(text: &str) -> String { proof::redact(text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default()).chars().take(200).collect() }
@@ -73,6 +79,8 @@ struct Live {
     dirty: bool,
     /// each plan's version now, by its note
     notes: Vec<(String, i64)>,
+    /// for a workflow that edits nothing, what it reviews, as `Attempt::seen` has it
+    reviewed: Option<String>,
     /// what the last review holds, whoever filed it and whatever an agent says of it
     blockers: usize,
     warnings: usize,
@@ -84,10 +92,14 @@ fn plan_of(a: &Attempt) -> Option<(&str, i64)> {
 
 fn look(run: &Run) -> Result<Live, String> {
     let mut live = Live::default();
-    let Some(wt) = run.worktree.as_deref().filter(|_| run.setup.workflow.edits()) else { return Ok(live) };
-    let branch = run.setup.branch.as_deref().ok_or("This run has no branch")?;
-    live.head = Some(git(wt, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?);
-    live.dirty = mallee_branches::dirty(Path::new(wt))?;
+    let Some(wt) = run.worktree.as_deref() else { return Ok(live) };
+    if run.setup.workflow.edits() {
+        let branch = run.setup.branch.as_deref().ok_or("This run has no branch")?;
+        live.head = Some(git(wt, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?);
+        live.dirty = mallee_branches::dirty(Path::new(wt))?;
+    } else if run.steps.iter().any(|s| s.passed && s.attempts.last().is_some_and(|a| a.seen.is_some())) {
+        live.reviewed = exact(wt, &run.setup.input.change)?;
+    }
     let mut slugs: Vec<&str> = run.steps.iter().filter_map(|s| plan_of(s.attempts.last()?).map(|(slug, _)| slug)).collect();
     slugs.dedup();
     if !slugs.is_empty() {
@@ -125,6 +137,12 @@ fn editor(run: &Run) -> Option<usize> { run.setup.workflow.steps.iter().rpositio
 fn drift(run: &mut Run, live: &Live) -> bool {
     let Some(at) = run.index() else { return false };
     for i in 0..at {
+        if live.reviewed.is_some() && run.steps[i].passed && run.steps[i].attempts.last().is_some_and(|a| a.seen.is_some() && a.seen != live.reviewed) {
+            let line = "What was reviewed has changed. What rested on that review no longer counts";
+            go(run, i, line);
+            run.returned = Some(line.into());
+            return true;
+        }
         let Some((slug, version)) = run.steps[i].attempts.last().filter(|_| run.steps[i].passed).and_then(plan_of) else { continue };
         let Some((_, now_at)) = live.notes.iter().find(|(s, _)| s == slug) else { continue };
         if *now_at == version { continue; }
@@ -163,9 +181,20 @@ fn end(run: &mut Run, state: AttemptState, line: &str) {
     }
 }
 
+/// The check that has not passed on the very commit the run is about, up to step `i`.
+fn unproven(run: &Run, i: usize) -> Option<String> {
+    run.setup.workflow.steps.iter().zip(&run.steps).take(i + 1).filter(|(_, r)| r.skipped.is_none()).find_map(|(s, r)| {
+        let Some(Gate::Tests { regression, checks }) = &s.gate else { return None };
+        let held = |name: &str| r.attempts.last().is_some_and(|a| a.evidence.iter().any(|e| matches!(e, Evidence::Command { name: n, commit, exit: Some(0), expected: true, .. } if n == name && Some(commit) == run.head.as_ref())));
+        regression.iter().chain(checks).find(|name| !held(name)).map(|name| format!("{name} has not passed at {}", short(run.head.as_deref().unwrap_or_default())))
+    })
+}
+
 fn pass(run: &mut Run, line: &str) {
-    end(run, AttemptState::Passed, line);
     let Some(i) = run.index() else { return };
+    let last = i + 1 == run.steps.len();
+    if (last || matches!(run.setup.workflow.steps[i].gate, Some(Gate::Tests { .. }))) && let Some(why) = unproven(run, i) { return pause(run, &why); }
+    end(run, AttemptState::Passed, line);
     run.steps[i].passed = true;
     (run.returned, run.ask, run.state) = (None, None, RunState::Working);
     if let Some(next) = run.steps.get(i + 1) { run.at = Some(next.id.clone()); return; }
@@ -241,6 +270,20 @@ fn ask(run: &mut Run, kind: AskKind, title: String, question: String, recommend:
     run.state = RunState::NeedsYou;
 }
 
+/// Each file agents left as evidence so far, by name with a hash of what it holds now, and those that are gone.
+fn files(run: &Run) -> (Vec<String>, Vec<String>) {
+    let (mut there, mut gone) = (vec![], vec![]);
+    for e in run.steps.iter().take(run.index().map_or(0, |i| i + 1)).filter_map(|s| s.attempts.last()).flat_map(|a| &a.evidence) {
+        let Evidence::File { path } = e else { continue };
+        let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+        match std::fs::read(path) {
+            Ok(bytes) => there.push(format!("{name} {}", &notes::hash(&bytes)[..12])),
+            Err(_) => gone.push(format!("The evidence {name} is gone")),
+        }
+    }
+    (there, gone)
+}
+
 /// The current step's person gate, drawn from what is there now.
 fn approve(run: &mut Run, live: &Live) {
     let Some(i) = run.index() else { return };
@@ -264,11 +307,14 @@ fn approve(run: &mut Run, live: &Live) {
     if after {
         what = short(run.head.as_deref().unwrap_or_default()).to_owned();
         bound.push(format!("head {what}"));
-        if live.dirty { against.push("The worktree has changes that are not committed, so they are not in what was checked".to_owned()); }
+        if live.dirty { against.push(DIRTY.to_owned()); }
         if live.blockers > 0 { against.push(format!("The review has {} open blocker{}", live.blockers, if live.blockers == 1 { "" } else { "s" })); }
     } else if bound.is_empty() && against.is_empty() && step.owner != STARTER {
         against.push("The plan's note is gone".into());
     }
+    let (there, gone) = files(run);
+    bound.extend(there);
+    against.extend(gone);
     bound.extend(against.iter().cloned());
     let mut question = if after { format!("Accept {what}? {}", step.done) } else { format!("Approve {what}? {}", step.done) };
     if after && !run.fixed.is_empty() {
@@ -313,21 +359,26 @@ fn proven(run: &Run) -> String {
     text
 }
 
-/// A question about the branch or the plan drawn again, when either has changed since. From the carrier while it
+/// A question about the change, the plan or the evidence drawn again, when any has changed since. From the carrier while it
 /// waits, and before any answer is taken.
 pub(super) fn refresh(store: &Store) -> Result<Run, String> {
     let run = store.read()?;
     let Some(ask) = run.ask.as_ref().filter(|a| matches!(a.kind, AskKind::Approve | AskKind::Judge | AskKind::Checks)) else { return Ok(run) };
     let live = look(&run)?;
     store.update(|r| {
-        if r.ask.as_ref().is_some_and(|a| a.key == ask.key) && !drift(r, &live) && ask.kind == AskKind::Approve { approve(r, &live); }
+        if r.ask.as_ref().is_none_or(|a| a.key != ask.key) || drift(r, &live) { return Ok(()); }
+        match ask.kind {
+            AskKind::Judge => doubt(r, &ask.why, &live),
+            AskKind::Checks => ask_checks(r, ask.diff.clone().unwrap_or_default(), &live),
+            _ => approve(r, &live),
+        }
         Ok(())
     })
 }
 
 /// The person's answer, applied. `ask` was live and offers `pick`.
 pub(super) fn answered(run: &mut Run, ask: &Ask, pick: Pick, reason: String) {
-    run.answered.push(Answered { key: ask.key.clone(), title: ask.title.clone(), pick, reason: reason.clone(), at: now() });
+    run.answered.push(Answered { key: ask.key.clone(), title: ask.title.clone(), pick, reason: reason.clone(), at: now(), bound: ask.bound.clone() });
     run.ask = None;
     run.state = if run.at.is_some() { RunState::Working } else { RunState::Preparing };
     let to = run.index().and_then(|i| run.setup.workflow.steps[i].on_fail.clone());
@@ -434,7 +485,17 @@ impl Carrier {
         match run.attempt().filter(|a| a.ended.is_none()).map(|a| a.state) {
             None => self.dispatch(&run, &panes),
             Some(AttemptState::Launching) => self.reconcile(&run, &panes),
-            Some(AttemptState::Checking) => self.judge(&run),
+            // Its agent may have been done long ago, before another process carried the run.
+            Some(AttemptState::Checking) => {
+                let live = look(&run)?;
+                let testing = run.index().is_some_and(|i| matches!(run.setup.workflow.steps[i].gate, Some(Gate::Tests { .. })));
+                let mut held = true;
+                let run = self.update(|r| {
+                    // a check under way may be writing: tests look again once theirs are over
+                    if drift(r, &live) { held = false; } else if live.dirty && !testing { held = false; pause(r, DIRTY); }
+                })?;
+                if held { self.judge(&run) } else { Ok(()) }
+            }
             Some(AttemptState::Waiting) => {
                 let live = look(&run)?;
                 self.update(|r| approve(r, &live)).map(|_| ())
@@ -520,11 +581,11 @@ impl Carrier {
                 args.extend(files.iter().map(String::as_str));
                 let diff = git(&wt, &args)?;
                 let hash = notes::hash(diff.as_bytes());
-                if run.own_checks.as_ref().is_none_or(|c| c.hash != hash || !c.allowed) { return self.ask_checks(files, diff, hash); }
+                if run.own_checks.as_ref().is_none_or(|c| c.hash != hash || !c.allowed) { return self.ask_checks(files, diff, hash, &live); }
             }
         }
         let number = run.steps[i].attempts.len() as u32 + 1;
-        let mut next = Attempt { number, sub: None, state: AttemptState::Waiting, line: String::new(), started: now(), ended: None, added: 0, removed: 0, evidence: vec![], from: run.head.clone(), review: None, seen: None };
+        let mut next = Attempt { number, sub: None, state: AttemptState::Waiting, line: String::new(), started: now(), ended: None, added: 0, removed: 0, evidence: vec![], from: run.head.clone(), review: None, seen: None, before: None };
         let By::Agent { choice, mode, .. } = &run.setup.steps[i].by else {
             // the person's own step: the next look draws its question
             return self.update(|r| r.steps[i].attempts.push(next)).map(|_| ());
@@ -547,6 +608,7 @@ impl Carrier {
                 Err(e) => return self.update(|r| pause(r, &format!("The review could not be opened: {e}"))).map(|_| ()),
             }
         }
+        if !editing { next.before = Some(checkout(&wt)?); }
         let words = prompt(run, i, number, next.review.as_deref(), &wt)?;
         (next.state, next.sub) = (AttemptState::Launching, None);
         // The one who made the change is told what came of it. Everyone else is new to it each time.
@@ -635,6 +697,8 @@ impl Carrier {
         let outcome = watch.step(run.worktree.as_deref().unwrap_or(&run.root), p, &s.name);
         // From its hooks, else the transcript the watch just matched. Saved now: its pane may be gone at the next look.
         let id = Some(p.conversation().to_owned()).filter(|c| !c.is_empty()).unwrap_or_else(|| mux::tagged(&p.id, "conv"));
+        // One that its hooks do not say, and that has not answered yet: its process may.
+        let id = if id.is_empty() && s.conversation.is_none() { crate::session::said_session(p.pid, &p.agent).unwrap_or_default() } else { id };
         if !id.is_empty() && s.conversation.as_ref() != Some(&id) {
             self.update(|r| if let Some(s) = r.attempt_mut().and_then(|a| a.sub.as_mut()) { s.conversation = Some(id); })?;
         }
@@ -692,10 +756,12 @@ impl Carrier {
         let editing = edits(&run.setup.workflow, &step.owner);
         let from = run.attempt().and_then(|a| a.from.clone());
         let mut stat = (0, 0);
-        let wrong = if run.setup.workflow.edits() && live.dirty { Some(format!("{who} left changes that are not committed")) }
+        // Whoever changed it, a step that only reads was not on what it began with.
+        let left = match run.attempt().and_then(|a| a.before.as_ref()) { Some(was) => changed(was, &checkout(wt)?), None => None };
+        let wrong = if editing && live.dirty { Some(format!("{who} left changes that are not committed")) }
             else if editing && live.head == from { Some(format!("{who} made no commit")) }
             else if !editing && live.head != run.head { Some(format!("{who} committed to the branch, which is not its to change")) }
-            else { None };
+            else { left.map(|what| format!("{who} may only read, and the worktree changed during its step: {what}")) };
         if editing && let (Some(a), Some(b)) = (&from, &live.head) { stat = mallee_branches::lines_changed(Path::new(wt), a, b)?; }
         if wrong.is_none() && step.gate == Some(Gate::Person) && report.said == Some(Said::Pass) {
             if report.body.is_empty() { return self.update(|r| pause(r, &format!("{who} wrote nothing to approve"))).map(|_| ()); }
@@ -722,7 +788,7 @@ impl Carrier {
                 Some(Said::Pass) => pass(r, ""),
                 Some(Said::Fail) if step.gate == Some(Gate::Review) => if let Some(a) = r.attempt_mut() { a.state = AttemptState::Checking },
                 Some(Said::Fail) if step.gate.is_some() => fail(r, if line.is_empty() { "It did not hold" } else { &line }),
-                Some(Said::Unsure) if judged => doubt(r, &line),
+                Some(Said::Unsure) if judged => doubt(r, &line, &live),
                 _ => pause(r, if line.is_empty() { "It could not be done" } else { &line }),
             }
         }).map(|_| ())
@@ -733,11 +799,14 @@ impl Carrier {
         match run.setup.workflow.steps[i].gate.clone() {
             Some(Gate::Tests { regression, checks }) => self.tests(run, regression, checks),
             Some(Gate::Review) => self.review(run),
-            Some(Gate::Judgment { .. }) => self.update(|r| {
-                // a yes with nothing to show for it is not one
-                let shown = r.attempt().is_some_and(|a| a.evidence.iter().any(|e| matches!(e, Evidence::File { .. })));
-                if shown { pass(r, "") } else { doubt(r, "It says yes, and links nothing that shows it") }
-            }).map(|_| ()),
+            Some(Gate::Judgment { .. }) => {
+                let live = look(run)?;
+                self.update(|r| {
+                    // a yes with nothing to show for it is not one
+                    let shown = r.attempt().is_some_and(|a| a.evidence.iter().any(|e| matches!(e, Evidence::File { .. })));
+                    if shown { pass(r, "") } else { doubt(r, "It says yes, and links nothing that shows it", &live) }
+                }).map(|_| ())
+            }
             Some(Gate::Person) | None => Err("This step has nothing to judge".into()),
         }
     }
@@ -785,7 +854,9 @@ impl Carrier {
             self.cleared(&wt, &job);
             if !held { return Ok(()); }
         }
-        self.update(|r| pass(r, "")).map(|_| ())
+        // The branch can have moved while they ran.
+        let live = look(run)?;
+        self.update(|r| if !drift(r, &live) { if live.dirty { pause(r, DIRTY) } else { pass(r, "") } }).map(|_| ())
     }
 
     /// What this review of these commits holds, not what its reviewer or another says of it.
@@ -883,23 +954,27 @@ impl Carrier {
     }
 
     /// The change edits what checks it: nothing may go green on it until the person has seen how.
-    fn ask_checks(&mut self, files: Vec<String>, diff: String, hash: String) -> Result<(), String> {
+    fn ask_checks(&mut self, files: Vec<String>, diff: String, hash: String, live: &Live) -> Result<(), String> {
         const MOST: usize = 100_000;
         let mut shown: String = diff.chars().take(MOST).collect();
         if shown.len() < diff.len() { shown += "\n… the rest is in the worktree"; }
         self.update(|r| {
-            let Some(i) = r.index() else { return };
-            let step = r.setup.workflow.steps[i].clone();
-            let mut options = vec![option(Pick::Approve, "Go on with these changes", format!("Runs {} with them", step.title), true)];
-            if let Some(to) = &step.on_fail { let to = name(r, to); options.push(option(Pick::SendBack, format!("Send back to {to}"), format!("{to} runs again with your reason"), true)); }
-            options.push(stopping());
-            let bound = std::iter::once(format!("head {}", short(r.head.as_deref().unwrap_or_default()))).chain(files.iter().cloned()).collect();
-            let why = "A change that edits its own checks can pass without being right".into();
-            ask(r, AskKind::Checks, "The change edits what checks it".into(), format!("It changes {}, which the checks or the review go by. Go on?", files.join(", ")), None, why, bound, options);
-            if let Some(a) = &mut r.ask { a.diff = Some(shown); }
             r.own_checks = Some(OwnChecks { files, hash, allowed: false });
+            ask_checks(r, shown, live);
         }).map(|_| ())
     }
+}
+
+fn ask_checks(run: &mut Run, diff: String, live: &Live) {
+    let (Some(i), Some(files)) = (run.index(), run.own_checks.as_ref().map(|c| c.files.clone())) else { return };
+    let step = run.setup.workflow.steps[i].clone();
+    let mut options = if live.dirty { vec![] } else { vec![option(Pick::Approve, "Go on with these changes", format!("Runs {} with them", step.title), true)] };
+    if let Some(to) = &step.on_fail { let to = name(run, to); options.push(option(Pick::SendBack, format!("Send back to {to}"), format!("{to} runs again with your reason"), true)); }
+    options.push(stopping());
+    let bound = std::iter::once(format!("head {}", short(run.head.as_deref().unwrap_or_default()))).chain(files.iter().cloned()).chain(live.dirty.then(|| DIRTY.into())).collect();
+    let why = "A change that edits its own checks can pass without being right".into();
+    ask(run, AskKind::Checks, "The change edits what checks it".into(), format!("It changes {}, which the checks or the review go by. Go on?", files.join(", ")), None, why, bound, options);
+    if let Some(a) = &mut run.ask { a.diff = Some(diff); }
 }
 
 /// Stopped, with what could not be cleaned up in words.
@@ -921,14 +996,26 @@ fn processes() -> Result<Vec<(u32, u32)>, String> {
     }).collect())
 }
 
-/// Ends every pane that carries the run's mark, with all they started, and sees that they ended. What did not, in words.
+/// Closes the run's own agents that are at rest, and says how many. One at work stays, and so does what the run did not start.
+pub(super) fn close_resting(run: &str) -> Result<usize, String> {
+    let resting: Vec<String> = mux::try_all_panes()?.into_iter().filter(|p| p.factory == run && !p.agent.is_empty() && sub::at_rest(p)).map(|p| p.id).collect();
+    if resting.is_empty() { return Ok(0); }
+    let left = end_panes(run, |id| resting.iter().any(|r| r == id));
+    if left.is_empty() { Ok(resting.len()) } else { Err(left.join(". ")) }
+}
+
+/// Ends every pane that carries the run's mark.
+fn put_down(run: &str) -> Vec<String> { end_panes(run, |_| true) }
+
+/// Ends the panes of the run's mark that `which` takes, with all they started, and sees that they ended. What did not, in words.
 // ponytail: found by parent, so a program that detached before this look, its parent gone, is not. cgroups would see it on Linux.
-fn put_down(run: &str) -> Vec<String> {
+fn end_panes(run: &str, which: impl Fn(&str) -> bool) -> Vec<String> {
+    let mine = || mux::factory_panes(run).map(|mut all| { all.retain(|(_, id, _)| which(id)); all });
     let mut left = vec![];
     // Again, for what an agent was opening as it was ended.
     for _ in 0..3 {
         left.clear();
-        let panes = match mux::factory_panes(run) { Ok(p) => p, Err(e) => return vec![format!("Mallee could not look for what it left running: {e}")] };
+        let panes = match mine() { Ok(p) => p, Err(e) => return vec![format!("Mallee could not look for what it left running: {e}")] };
         if panes.is_empty() { return left; }
         let mut kin: Vec<u32> = panes.iter().map(|p| p.2).filter(|p| *p > 1).collect();
         let all = match processes() { Ok(all) => all, Err(e) => { left.push(e); vec![] } };
@@ -946,8 +1033,33 @@ fn put_down(run: &str) -> Vec<String> {
         std::thread::sleep(LOOK / 5);
         left.extend(alive().iter().map(|pid| format!("Process {pid} did not end")));
     }
-    if let Ok(panes) = mux::factory_panes(run) { left.extend(panes.iter().map(|(_, id, _)| format!("Terminal {id} did not close"))); }
+    if let Ok(panes) = mine() { left.extend(panes.iter().map(|(_, id, _)| format!("Terminal {id} did not close"))); }
     left
+}
+
+/// A checkout as it is: where it is, and every file that differs from its commit.
+fn checkout(wt: &str) -> Result<Checkout, String> {
+    let mut files = std::collections::BTreeMap::new();
+    for args in [&["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "HEAD"][..], &["ls-files", "-z", "--others", "--exclude-standard", "--full-name", ":/"], &["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "--cached"]] {
+        for path in git(wt, args)?.split('\0').filter(|p| !p.is_empty()) {
+            // named by two of them when it is staged, which counts too
+            files.entry(path.to_owned()).and_modify(|h: &mut String| h.push('+')).or_insert_with(|| std::fs::read(Path::new(wt).join(path)).map_or("gone".into(), |b| notes::hash(&b)));
+        }
+    }
+    Ok(Checkout { branch: git(wt, &["rev-parse", "--abbrev-ref", "HEAD"])?, head: git(wt, &["rev-parse", "HEAD"])?, files })
+}
+
+/// What changed in a checkout between two looks, in words.
+fn changed(was: &Checkout, is: &Checkout) -> Option<String> {
+    let mut all = vec![];
+    if was.branch != is.branch { all.push(format!("it is on {}, not {}", is.branch, was.branch)); }
+    if was.head != is.head { all.push(format!("{} is now at {}", is.branch, short(&is.head))); }
+    let mut files: Vec<&str> = was.files.keys().chain(is.files.keys()).filter(|f| was.files.get(*f) != is.files.get(*f)).map(String::as_str).collect();
+    files.sort_unstable();
+    files.dedup();
+    all.extend(files.iter().take(5).map(|f| (*f).to_owned()));
+    if files.len() > 5 { all.push(format!("{} more", files.len() - 5)); }
+    (!all.is_empty()).then(|| all.join(", "))
 }
 
 /// What a review of a checkout or a range looks at, as it is now. None for a pull request, whose commits were fetched.
@@ -973,7 +1085,7 @@ fn exact(wt: &str, change: &Open) -> Result<Option<String>, String> {
 /// A file an agent names as evidence, when it is one it left in its attempt's own folder. Redacted if it is text.
 fn shown(dir: &Path, named: &str) -> Result<Option<String>, String> {
     let (Ok(dir), Ok(path)) = (dir.canonicalize(), dir.join(named).canonicalize()) else { return Ok(None) };
-    if !path.starts_with(&dir) || !path.is_file() { return Ok(None); }
+    if !path.starts_with(&dir) || !path.is_file() || path.to_string_lossy().contains(char::is_control) { return Ok(None); }
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if bytes.is_empty() { return Ok(None); }
     if let Ok(text) = std::str::from_utf8(&bytes) {
@@ -986,16 +1098,18 @@ fn shown(dir: &Path, named: &str) -> Result<Option<String>, String> {
 fn attempt_step(run: &Run) -> &str { run.at.as_deref().unwrap_or_default() }
 
 /// An uncertain judgment, for the person to make from the same evidence.
-fn doubt(run: &mut Run, why: &str) {
+fn doubt(run: &mut Run, why: &str, live: &Live) {
     let Some(i) = run.index() else { return };
     let step = run.setup.workflow.steps[i].clone();
     let Some(Gate::Judgment { question }) = &step.gate else { return };
     if let Some(a) = run.attempt_mut() { a.state = AttemptState::Waiting; }
     let next = run.steps.get(i + 1).map_or_else(|| run.setup.ends.clone(), |s| format!("Goes on to {}", name(run, &s.id)));
-    let mut options = vec![option(Pick::Yes, "Yes", next, true)];
+    let (there, mut against) = files(run);
+    if live.dirty { against.push(DIRTY.into()); }
+    let mut options = if against.is_empty() { vec![option(Pick::Yes, "Yes", next, true)] } else { vec![] };
     if let Some(to) = &step.on_fail { let to = name(run, to); options.push(option(Pick::No, "No", format!("{to} runs again with your reason"), true)); }
     options.push(stopping());
-    let bound = run.head.iter().map(|h| format!("head {}", short(h))).collect();
+    let bound = run.head.iter().map(|h| format!("head {}", short(h))).chain(there).chain(against).collect();
     ask(run, AskKind::Judge, format!("{} is not sure", step.title), question.clone(), None, why.into(), bound, options);
 }
 

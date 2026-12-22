@@ -84,6 +84,27 @@ const PASS: &str = "echo 'Result: pass'; echo 'Summary: Done.'\n";
 /// The test alone, then a fix. Told again, it only adds to the fix.
 const FIX: &str = "if [ ! -e test.sh ]; then echo 'grep -q right value' > test.sh; git add -A; git commit -qm test; fi\necho right > value; echo x >> tries; git add -A; git commit -qm fix\necho 'Result: pass'; echo 'Summary: Fixed.'\n";
 
+/// A workflow that edits nothing, with a plan and a question at its end.
+const LOOK: &str = r#"
+[[workflows.look.steps]]
+id = "plan"
+owner = "planner"
+done = "Say what to look at."
+gate = { kind = "person", who = "starter" }
+
+[[workflows.look.steps]]
+id = "review"
+owner = "reviewer"
+done = "Record findings."
+gate = { kind = "review" }
+
+[[workflows.look.steps]]
+id = "decide"
+owner = "starter"
+done = "Decide on it."
+gate = { kind = "person", who = "starter" }
+"#;
+
 impl Lab {
     fn new(setup: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
@@ -102,7 +123,7 @@ impl Lab {
         std::fs::write(lab.repo.join("value"), "wrong\n").unwrap();
         std::fs::write(lab.repo.join("suite.sh"), "test -s value || exit 1\n[ -e \"$HOME/suite\" ] && . \"$HOME/suite\"\nexit 0\n").unwrap();
         let file = include_str!("../src/factory/bug_fix.toml").replace("regression = { argv = []", "regression = { argv = [\"sh\", \"test.sh\"]").replace("suite = { argv = []", "suite = { argv = [\"sh\", \"suite.sh\"]");
-        std::fs::write(lab.repo.join(".mallee/factory.toml"), file).unwrap();
+        std::fs::write(lab.repo.join(".mallee/factory.toml"), file + LOOK).unwrap();
         if !setup.is_empty() { 
             std::fs::create_dir_all(lab.repo.join(".git/mallee")).unwrap();
             std::fs::write(lab.repo.join(".git/mallee/config.toml"), setup).unwrap();
@@ -140,11 +161,23 @@ impl Lab {
 
     const BUG: [&str; 8] = ["bug_fix", "--goal", "value is wrong", "--provided", "--branch", "right-value", "--agent", "claude"];
 
-    fn start(&self) -> String {
-        let seen = self.json(&[&["factory", "preview"], &Self::BUG[..]].concat());
+    fn start(&self) -> String { self.start_with(&Self::BUG) }
+
+    fn start_with(&self, what: &[&str]) -> String {
+        let seen = self.json(&[&["factory", "preview"], what].concat());
         assert_eq!(seen["preview"]["gaps"], serde_json::json!([]));
-        let run = self.json(&[&["factory", "start"], &Self::BUG[..], &["--confirm", seen["stamp"].as_str().unwrap()]].concat());
+        let run = self.json(&[&["factory", "start"], what, &["--confirm", seen["stamp"].as_str().unwrap()]].concat());
         run["id"].as_str().unwrap().into()
+    }
+
+    /// The person writes this into a note.
+    fn note(&self, slug: &str, text: &str) {
+        let out = self.command(&["notes", "write", slug]).stdin(std::fs::File::open({ let f = self.dir.join("words"); std::fs::write(&f, text).unwrap(); f }).unwrap()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    fn tag(&self, pane: &str, name: &str, value: &str) {
+        assert!(Command::new("tmux").arg("-S").arg(self.dir.join("mux")).args(["set", "-pt", pane, name, value]).status().unwrap().success());
     }
 
     /// Every terminal, how it ended, and its last lines: what a run that got nowhere leaves to go by.
@@ -279,9 +312,7 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let written = String::from_utf8_lossy(&written.stdout);
     assert!(written.contains("Change value to right.") && !written.contains("Looking around first."), "the plan, not the way there: {written}");
     assert!(lab.told("plan").contains("runs regression, `sh test.sh`"), "a plan names the test that is run");
-    let said = std::process::Command::new("sh").args(["-c", "printf 'Change value to right, and nothing else.' | \"$0\" notes write \"$1\"", env!("CARGO_BIN_EXE_mallee"), &note])
-        .current_dir(&lab.repo).env("HOME", &lab.dir).env("XDG_CONFIG_HOME", lab.dir.join("config")).env("XDG_DATA_HOME", lab.dir.join("data")).output().unwrap();
-    assert!(said.status.success(), "{said:?}");
+    lab.note(&note, "Change value to right, and nothing else.");
     let refused = lab.refused(&["factory", "answer", &key(&first), "approve"]);
     assert!(refused.contains("has changed") && refused.contains("Plan v2"), "{refused}");
     assert_eq!(lab.launched("fix"), 0);
@@ -315,8 +346,25 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     assert_eq!(run["head"], head.as_str());
     assert_eq!((lab.launched("fix"), lab.launched("test"), lab.launched("review")), (1, 2, 2), "checked again, not fixed again");
     assert_eq!(last(&run, "test")["evidence"][2]["commit"], head.as_str());
-    lab.answer(&run, "approve", "");
+    // what was shown is altered: that question no longer stands, and the next names what is there now
+    let shown = |r: &Value| r["ask"]["bound"].as_array().unwrap().iter().find_map(|b| b.as_str().unwrap().strip_prefix("proof.txt ").map(str::to_owned)).unwrap();
+    std::fs::write(last(&run, "try")["evidence"][0]["path"].as_str().unwrap(), "saw something else").unwrap();
+    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("Nothing was sent"));
+    let altered = lab.asked(&id, "accept", "approve");
+    assert_ne!(shown(&run), shown(&altered));
+    assert_eq!(run["ask"]["title"], altered["ask"]["title"], "the same question again");
+    // one of its agents is at work as the run ends
+    let busy = last(&run, "reproduce")["sub"]["pane"].as_str().unwrap();
+    lab.tag(busy, "@mallee_state", "busy");
+    lab.answer(&altered, "approve", "");
     let run = lab.until(&id, "end", |r| r["state"]["kind"] == "finished");
+    lab.until(&id, "its agents at rest closed", |_| lab.alive(&id).len() == 1);
+    assert!(lab.alive(&id)[0].starts_with(busy), "the one at work stays: {:?}", lab.alive(&id));
+    assert!(lab.refused(&["factory", "stop", &id]).ends_with("already over\n"));
+    assert_eq!(lab.alive(&id).len(), 1);
+    lab.tag(busy, "@mallee_state", "idle");
+    assert!(lab.refused(&["factory", "stop", &id]).contains("already over. Closed 1 agent it had left open"));
+    assert_eq!(lab.alive(&id), [""; 0]);
     assert_eq!(run["state"]["ends"], "Ready for PR");
     assert!(run["pr_draft"].as_str().unwrap().contains("value is wrong"));
     assert_eq!(git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]), run["setup"]["branch"].as_str().unwrap());
@@ -368,8 +416,8 @@ fn a_dead_process_is_replaced_once_and_nothing_is_launched_twice() {
     lab.kill(&id);
     // tmux still shows a live job in its place for a moment
     lab.until(&id, "its terminal free", |_| lab.try_mallee(&["run", &format!("factory-{id}"), "--", "sleep", "1"]).status.success());
-    let windows: Vec<_> = (0..2).map(|_| lab.command(&["factory", "open", &id]).spawn().unwrap()).collect();
-    for mut w in windows { assert!(w.wait().unwrap().success()); }
+    let windows: Vec<_> = (0..2).map(|_| lab.command(&["factory", "open", &id]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()).collect();
+    for w in windows { let out = w.wait_with_output().unwrap(); assert!(out.status.success(), "{out:?}\n{}", lab.terminals()); }
     lab.until(&id, "a process that has it", |r| r["state"]["kind"] == "working");
     let all = Command::new("ps").args(["-A", "-o", "args="]).output().unwrap();
     assert_eq!(String::from_utf8(all.stdout).unwrap().lines().filter(|l| l.ends_with(&format!("factory carry {id}")) && !l.contains("sh -c")).count(), 1, "one process carries it");
@@ -407,6 +455,7 @@ fn a_tool_permission_waits_for_the_person() {
 
 /// Waits for a question after `before`'s.
 fn next(lab: &Lab, id: &str, before: &Value) -> Value { lab.until(id, "next question", |r| !r["ask"].is_null() && r["ask"]["key"] != before["ask"]["key"]) }
+fn picks(run: &Value) -> Vec<&str> { run["ask"]["options"].as_array().map(|o| o.iter().map(|o| o["pick"].as_str().unwrap()).collect()).unwrap_or_default() }
 fn asks(run: &Value) -> (&str, &str) { (run["ask"]["key"]["step"].as_str().unwrap(), run["ask"]["kind"].as_str().unwrap()) }
 
 #[test]
@@ -434,6 +483,14 @@ fn what_proves_nothing_asks_and_uses_no_return() {
     assert_eq!(asks(&run), ("try", "judge"));
     assert!(lab.refused(&["factory", "answer", &key(&run), "yes"]).contains("Say why"));
     assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("no such option"));
+    // nor can one be given while the worktree is not what was judged
+    let stray = Path::new(run["worktree"].as_str().unwrap()).join("stray");
+    std::fs::write(&stray, "x").unwrap();
+    assert!(lab.refused(&["factory", "answer", &key(&run), "yes", "--reason", "I looked"]).contains("Nothing was sent"));
+    let dirty = lab.show(&id);
+    assert!(dirty["ask"]["title"] == run["ask"]["title"] && picks(&dirty) == ["no", "stop"] && dirty["ask"]["bound"].to_string().contains("not committed"), "{:#}", dirty["ask"]);
+    std::fs::remove_file(&stray).unwrap();
+    let run = lab.until(&id, "the question as it was", |r| picks(r).contains(&"yes"));
     lab.answer(&run, "yes", "I looked");
     assert_eq!(asks(&next(&lab, &id, &run)), ("accept", "approve"));
 }
@@ -530,6 +587,15 @@ fn a_change_that_edits_its_own_checks_never_goes_green_by_itself() {
     lab.answer(&run, "send_back", "Leave the suite alone");
     let run = next(&lab, &id, &run);
     assert_eq!((asks(&run), lab.launched("fix"), lab.launched("test")), (("test", "checks"), 2, 0));
+    // not while the files that check it are being changed again
+    let suite = Path::new(run["worktree"].as_str().unwrap()).join("suite.sh");
+    let was = std::fs::read(&suite).unwrap();
+    std::fs::write(&suite, "exit 0 # again\n").unwrap();
+    assert!(lab.refused(&["factory", "answer", &key(&run), "approve", "--reason", "I read both"]).contains("Nothing was sent"));
+    let dirty = lab.show(&id);
+    assert!(dirty["ask"]["title"] == run["ask"]["title"] && picks(&dirty) == ["send_back", "stop"] && dirty["ask"]["diff"] == run["ask"]["diff"], "{:#}", dirty["ask"]);
+    std::fs::write(&suite, was).unwrap();
+    let run = lab.until(&id, "the question as it was", |r| picks(r).contains(&"approve"));
     // let through, it is said again where the change is accepted
     lab.answer(&run, "approve", "I read both");
     let run = next(&lab, &id, &run);
@@ -649,4 +715,105 @@ fn each_review_is_a_new_pass_and_a_warning_needs_a_reason() {
     let run = lab.until(&id, "end", |r| r["state"]["kind"] == "finished");
     let proof = std::fs::read_to_string(last(&run, "try")["evidence"][0]["path"].as_str().unwrap()).unwrap();
     assert_eq!(proof.trim(), "saw it, TOKEN=[redacted]");
+}
+
+#[test]
+fn a_step_that_only_reads_leaves_nothing_behind() {
+    let lab = Lab::new("");
+    std::fs::write(lab.repo.join("value"), "other\n").unwrap();
+    git(&lab.repo, &["commit", "-qam", "second"]);
+    // the review is of two commits, so nothing in the checkout is part of it
+    for (does, said) in [("echo x > stray", "stray"), ("git switch -qc elsewhere", "it is on elsewhere, not main"), ("git commit -q --allow-empty -m more", "elsewhere is now at")] {
+        lab.play("review", &format!("{does}\n{PASS}"));
+        let id = lab.start_with(&["review_only", "--goal", "Look at it", "--agent", "claude", "--range", "main~1..main"]);
+        let run = lab.asked(&id, "review", "paused");
+        let question = run["ask"]["question"].as_str().unwrap();
+        assert!(question.contains("may only read") && question.contains(said), "{question}");
+        lab.answer(&run, "stop", "");
+        lab.until(&id, "stop", |r| r["state"]["kind"] == "stopped");
+    }
+}
+
+#[test]
+fn a_workflow_that_edits_nothing_asks_again_when_what_it_rests_on_changes() {
+    let lab = Lab::new("");
+    std::fs::write(lab.repo.join("value"), "other\n").unwrap();
+    let id = lab.start_with(&["look", "--goal", "Look at it", "--agent", "claude"]);
+    let plan = lab.asked(&id, "plan", "approve");
+    lab.answer(&plan, "approve", "");
+    let run = lab.asked(&id, "decide", "approve");
+    // the plan
+    lab.note(last(&run, "plan")["evidence"][0]["slug"].as_str().unwrap(), "Look at all of it.");
+    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("Plan v2"));
+    let again = lab.show(&id);
+    assert_eq!((asks(&again), &again["ask"]["title"]), (("plan", "approve"), &plan["ask"]["title"]), "the same question again");
+    assert_eq!(again["answered"][0]["key"], plan["ask"]["key"], "and the answer that no longer counts is kept");
+    assert_eq!((&again["answered"][0]["bound"], &again["ask"]["bound"]), (&serde_json::json!(["Plan v1"]), &serde_json::json!(["Plan v2"])), "with what it was given for");
+    lab.answer(&again, "approve", "");
+    let run = lab.asked(&id, "decide", "approve");
+    assert_eq!(lab.launched("review"), 2);
+    // the files
+    std::fs::write(lab.repo.join("value"), "another\n").unwrap();
+    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("Nothing was sent"));
+    let again = lab.asked(&id, "decide", "approve");
+    assert_eq!((lab.launched("review"), &again["ask"]["title"]), (3, &run["ask"]["title"]));
+    lab.answer(&again, "approve", "");
+    lab.until(&id, "end", |r| r["state"]["kind"] == "finished");
+}
+
+#[test]
+fn tests_pass_only_on_the_commit_they_ran_on() {
+    let lab = Lab::new("");
+    let id = lab.start();
+    let run = lab.asked(&id, "plan", "approve");
+    lab.answer(&run, "approve", "");
+    let run = lab.asked(&id, "accept", "approve");
+    let wt = PathBuf::from(run["worktree"].as_str().unwrap());
+    // as saved after its last check, by a process that died before it said so
+    let cut = || {
+        lab.kill(&id);
+        lab.edit(&id, |r| {
+            (r["ask"], r["state"], r["at"], r["launched"]) = (Value::Null, serde_json::json!({ "kind": "working" }), "test".into(), 0.into());
+            for s in r["steps"].as_array_mut().unwrap().iter_mut().filter(|s| ["test", "review", "try"].contains(&s["id"].as_str().unwrap())) { s["passed"] = false.into(); }
+            let test = r["steps"].as_array_mut().unwrap().iter_mut().find(|s| s["id"] == "test").unwrap();
+            let a = test["attempts"].as_array_mut().unwrap().last_mut().unwrap();
+            (a["state"], a["ended"]) = ("checking".into(), Value::Null);
+        });
+    };
+    cut();
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", "outside"]);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    lab.json(&["factory", "open", &id]);
+    let run = lab.asked(&id, "accept", "approve");
+    let attempts = step(&run, "test")["attempts"].as_array().unwrap();
+    assert_eq!((attempts[0]["state"].as_str(), attempts.len()), (Some("inconclusive"), 2), "what passed on another commit is not a pass");
+    assert_eq!(attempts[1]["evidence"][2]["commit"], head.as_str());
+    cut();
+    std::fs::write(wt.join("stray"), "x").unwrap();
+    lab.json(&["factory", "open", &id]);
+    let run = lab.asked(&id, "test", "paused");
+    assert!(run["ask"]["question"].as_str().unwrap().contains("not committed"));
+}
+
+#[test]
+fn a_launch_that_fails_once_is_tried_again_and_a_slow_one_is_waited_for() {
+    let lab = Lab::new("");
+    let real = String::from_utf8(Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout).unwrap();
+    // the first launch is refused, and tmux's server dies under the second
+    script(&lab.dir.join("bin/tmux"), &format!(r#"#!/bin/sh
+case "$*" in *"factory carry"*)
+  echo x >> "$HOME/tries"
+  case $(grep -c x "$HOME/tries") in
+    1) echo "not now" >&2; exit 1;;
+    2) {0} "$@"; {0} -S "$MALLEE_MUX_TMUX_SOCKET" kill-server; exit 0;;
+  esac;;
+esac
+exec {0} "$@"
+"#, real.trim()));
+    // the third takes its time to be the owner
+    script(&lab.dir.join("bin/sh"), "#!/bin/sh\ncase \"$*\" in *\"factory carry\"*) sleep 5;; esac\nexec /bin/sh \"$@\"\n");
+    let id = lab.start();
+    assert_eq!(lab.show(&id)["steps"][1]["attempts"], serde_json::json!([]), "it was not waited for to the end");
+    lab.asked(&id, "plan", "approve");
+    assert_eq!((std::fs::read_to_string(lab.dir.join("tries")).unwrap().lines().count(), lab.launched("reproduce")), (3, 1));
 }

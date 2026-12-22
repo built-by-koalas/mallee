@@ -838,6 +838,9 @@ fn idle(p: &mux::Pane) -> bool {
     matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || tag(&p.id, "reported").starts_with(&format!("{sent}:")))
 }
 
+/// At rest, or ended: nothing under way, nothing asked, no task waiting to be told.
+pub(crate) fn at_rest(p: &mux::Pane) -> bool { matches!(phase(p).0, Phase::Resting | Phase::Ended(_)) && tag(&p.id, "pending").is_empty() }
+
 fn describe(a: &Asks, agent: &str, request: Option<&str>) -> serde_json::Value {
     let mut q = asks::describe(a, agent);
     if let Some(id) = request {

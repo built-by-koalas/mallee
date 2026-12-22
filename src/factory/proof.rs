@@ -149,8 +149,34 @@ pub(super) fn redact(text: &str) -> String {
     redact_with(text, own)
 }
 
+/// Text without terminal escapes and control characters, but for newlines and tabs: they can hide a secret from
+/// `redact`, or words from who reads them.
+fn plain(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text.chars().peekable());
+    while let Some(c) = rest.next() {
+        let kind = match c {
+            '\u{1b}' => match rest.peek() { Some(k @ ('[' | ']' | 'P' | 'X' | '^' | '_')) => { let k = *k; rest.next(); k } Some(' '..='~') => '(', _ => continue },
+            '\u{9b}' => '[',
+            '\u{90}' | '\u{98}' | '\u{9d}'..='\u{9f}' => ']',
+            '\n' | '\t' => { out.push(c); continue; }
+            c if c.is_control() => continue,
+            c => { out.push(c); continue; }
+        };
+        // To its end, and never past the line: one that is cut off hides no more than that.
+        while let Some(c) = rest.next_if(|c| *c != '\n') {
+            let over = match kind {
+                '[' => ('@'..='~').contains(&c),
+                '(' => ('0'..='~').contains(&c),
+                _ => c == '\u{7}' || c == '\u{9c}' || c == '\u{1b}' && rest.next_if_eq(&'\\').is_some(),
+            };
+            if over { break; }
+        }
+    }
+    out
+}
+
 fn redact_with(text: &str, own: impl Iterator<Item = String>) -> String {
-    let mut text = text.to_owned();
+    let mut text = plain(text);
     for value in own { text = text.replace(&value, HIDDEN); }
     let (mut out, mut key) = (vec![], false);
     for line in text.split('\n') {
@@ -278,6 +304,15 @@ mod tests {
         assert_eq!((r.said, r.summary.as_str(), r.evidence), (Some(Said::Pass), "A came back.", vec!["proof/a.txt".into(), "proof/b.png".into()]));
         assert!(r.body.ends_with("Then it worked."));
         for none in ["All good, it passes.", "Result: probably pass", "Result: pass, fail or unsure", ""] { assert_eq!(report(none).said, None, "{none}"); }
+    }
+
+    #[test]
+    fn escapes_hide_no_secret_and_are_not_kept() {
+        let clean = |t: &str| redact_with(t, std::iter::empty());
+        assert_eq!(clean("Authorization: \u{1b}[1mBear\u{1b}[32mer\u{1b}[0m \u{1b}[4mabc.def-ghi\u{1b}[0m end"), "Authorization: Bearer [redacted] end");
+        for (text, want) in [("\u{1b}]0;a title\u{7}one\r\n\ttwo", "one\n\ttwo"), ("\u{1b}]8;;http://x\u{1b}\\link\u{1b}]8;;\u{1b}\\", "link"), ("a\u{8}b\u{9b}31mc\u{1b}(Bd\u{1b}7e", "abcde"), ("\u{1b}]never ends\nnext", "\nnext"), ("naïve ❯ 日本", "naïve ❯ 日本")] {
+            assert_eq!(clean(text), want, "{text:?}");
+        }
     }
 
     #[test]
