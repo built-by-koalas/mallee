@@ -58,6 +58,7 @@ summary.row { padding-left: 32px; }
 
 .top { flex: none; display: flex; align-items: center; gap: 6px; height: 39px; padding: 0 20px; border-bottom: 1px solid var(--line); }
 .top h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who { flex: 0 1 auto; min-width: 0; color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .back { display: none; }
 .bar { flex: none; display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 20px; border-top: 1px solid var(--line); color: var(--t2); font-size: 13px; }
 .place { display: flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; }
