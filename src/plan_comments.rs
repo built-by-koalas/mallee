@@ -425,7 +425,7 @@ fn a_thread_not_gone_to_takes_no_words_and_is_not_kept() {
         let owner = || tmux(&["show-options", "-pqv", "-t", &pane, "@mallee_follower"]);
         let (mut app, _tx) = app();
         let me = std::process::id().to_string();
-        app.session.queue = vec!["it waits".into()];
+        app.session.queue = vec!["it waits".to_string().into()];
         app.session.tabs = vec![mallee::sub::Tab { pane: pane.clone(), agent: "codex".into(), name: "docs".into(), ..Default::default() }];
         app.to_tab(0);
         let free = owner();
