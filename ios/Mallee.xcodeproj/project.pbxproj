@@ -30,6 +30,11 @@
 		994D59576A26440B81807823 /* Koalas.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF96BCC4422F44CEAB06F128 /* Koalas.swift */; };
 		FE07E79D852A48DDDDF86B3C /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87623A8EA7E3090D94852F80 /* ProtocolTests.swift */; };
 		1F073882FB194C14B827EC47 /* MarkdownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C2DDEB665BA4D32AE89DCBF /* MarkdownTests.swift */; };
+		5D773C3572326EE4530830A3 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01B3769C31F45D773C357232 /* Theme.swift */; };
+		38607DDE43540D06082889A5 /* Home.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5858FDB3430B38607DDE4354 /* Home.swift */; };
+		A26E6F216F274DC2C48F8737 /* Sample.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47A1E20A4A2CA26E6F216F27 /* Sample.swift */; };
+		F1271EFB00AD08AA9EF447A9 /* HomeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6BD8E922D15F1271EFB00AD /* HomeTests.swift */; };
+		98347E3D6030ABB851F38A55 /* FlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0DFE06013798347E3D6030 /* FlowTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -73,6 +78,11 @@
 		B9F94A87AB40FF8DB634C821 /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationView.swift; sourceTree = "<group>"; };
 		CA5F8F14366997020400D06D /* MalleeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MalleeApp.swift; sourceTree = "<group>"; };
 		F913AD60898001442C9A9FD1 /* Chat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chat.swift; sourceTree = "<group>"; };
+		01B3769C31F45D773C357232 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		5858FDB3430B38607DDE4354 /* Home.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Home.swift; sourceTree = "<group>"; };
+		47A1E20A4A2CA26E6F216F27 /* Sample.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sample.swift; sourceTree = "<group>"; };
+		C6BD8E922D15F1271EFB00AD /* HomeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeTests.swift; sourceTree = "<group>"; };
+		7B0DFE06013798347E3D6030 /* FlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -106,6 +116,9 @@
 				31E054AF4A85D6C1B9DB2E19 /* Protocol.swift */,
 				081F3E340DF7BE89273EB998 /* SSH.swift */,
 				52E9CB3731E5E002FC642432 /* Steps.swift */,
+				01B3769C31F45D773C357232 /* Theme.swift */,
+				5858FDB3430B38607DDE4354 /* Home.swift */,
+				47A1E20A4A2CA26E6F216F27 /* Sample.swift */,
 			);
 			path = Mallee;
 			sourceTree = "<group>";
@@ -114,6 +127,7 @@
 			isa = PBXGroup;
 			children = (
 				03B8F3402B08DD3681EF907A /* ChatTests.swift */,
+				7B0DFE06013798347E3D6030 /* FlowTests.swift */,
 			);
 			path = MalleeUITests;
 			sourceTree = "<group>";
@@ -146,6 +160,7 @@
 				87623A8EA7E3090D94852F80 /* ProtocolTests.swift */,
 				8C2DDEB665BA4D32AE89DCBF /* MarkdownTests.swift */,
 				71AED4839FB1418012C2097D /* SSHTests.swift */,
+				C6BD8E922D15F1271EFB00AD /* HomeTests.swift */,
 			);
 			path = MalleeTests;
 			sourceTree = "<group>";
@@ -287,6 +302,7 @@
 				FE07E79D852A48DDDDF86B3C /* ProtocolTests.swift in Sources */,
 				1F073882FB194C14B827EC47 /* MarkdownTests.swift in Sources */,
 				5D34E360AB777A32CA822808 /* SSHTests.swift in Sources */,
+				F1271EFB00AD08AA9EF447A9 /* HomeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -295,6 +311,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				CB94C10B017942ACF69B31AA /* ChatTests.swift in Sources */,
+				98347E3D6030ABB851F38A55 /* FlowTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -314,6 +331,9 @@
 				7EB5C446C96B634633B49BA7 /* Protocol.swift in Sources */,
 				A060F1E25FAF6195785B1584 /* SSH.swift in Sources */,
 				683C0B533313539764BFD2A4 /* Steps.swift in Sources */,
+				5D773C3572326EE4530830A3 /* Theme.swift in Sources */,
+				38607DDE43540D06082889A5 /* Home.swift in Sources */,
+				A26E6F216F274DC2C48F8737 /* Sample.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

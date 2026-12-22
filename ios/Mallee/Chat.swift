@@ -18,6 +18,14 @@ final class Chat {
     private var windows: [Worktree.Window] = []
     private(set) var koalas: [Koala] = []
     private(set) var agents: [Agent] = []
+    private(set) var hasHome = false
+    private(set) var list: ThreadList?
+    // The thread on screen, and the ones it was opened from. Both outlive a dropped link, so reconnecting returns here.
+    private(set) var thread: String?
+    private var trail: [String] = []
+    // Asked for, not yet answered. Until the host agrees the earlier thread stays open and its events still count.
+    private var wanted: (thread: String, trail: [String])?
+    var watched = true
     var choosing = false
     private var chooseOnConnect = false
     private(set) var loadingList = false
@@ -94,17 +102,20 @@ final class Chat {
     var empty: Bool {
         transcript.turns.isEmpty && pending == nil && !working && session?.asks == nil && session?.sign_in != true
     }
-    var onHome: Bool { connected && !opening && !loadingList && session?.target == nil }
+    var onHome: Bool {
+        if hasHome && thread == nil && !opening && session?.target == nil { return true }
+        return connected && !opening && !loadingList && thread == nil && session?.target == nil
+    }
     var navigating: Bool {
-        requests.values.contains { $0 == .new || $0 == .select || $0 == .home } || session?.starting == true
+        requests.values.contains { $0 == .new || $0 == .select || $0 == .home || $0 == .open } || session?.starting == true
     }
     var canNavigate: Bool {
         connected && !loadingList && !navigating && !requests.values.contains(.say)
             && !requests.values.contains(.answer) && !requests.values.contains(.interrupt)
     }
     var canSend: Bool {
-        connected && !loadingList && session?.target != nil && !opening && !navigating && !transcript.replaying
-            && !working && !answering && session?.sign_in != true
+        connected && !loadingList && (session?.target != nil || thread != nil) && !opening && !navigating && !transcript.replaying
+            && (!working || (hasHome && pending == nil)) && !answering && session?.sign_in != true
     }
 
     func connect(to target: Machine? = nil, newKoala: Bool = false) {
@@ -169,6 +180,7 @@ final class Chat {
         retry = nil
         retries = 0
         expected = nil
+        wanted = nil
         opening = false
         loadingList = false
         write?.cancel()
@@ -192,6 +204,10 @@ final class Chat {
         suspend()
         machine = nil
         chooseOnConnect = false
+        hasHome = false
+        list = nil
+        thread = nil
+        trail = []
         interruptedSend = nil
         message = ""
         writeIn = nil
@@ -255,6 +271,48 @@ final class Chat {
         }
     }
 
+    var row: AgentThread? { list?.rows.first { $0.thread == thread } }
+
+    func open(_ id: String, from parent: String? = nil) {
+        guard hasHome, canNavigate, id != thread else { return }
+        show(id, trail: parent.map { trail + [$0] } ?? [])
+    }
+
+    private func show(_ id: String, trail: [String]) {
+        expected = nil
+        wanted = (id, trail)
+        opening = true
+        request(.open, ThreadID(thread: id))
+    }
+
+    // A helper goes back to the thread it was opened from.
+    func back() {
+        if let parent = trail.last, canNavigate { show(parent, trail: trail.dropLast()) }
+        else if canNavigate { home() }
+        else if !connected && !connecting { leave() } // Nothing to let go of. The last list stays readable.
+    }
+
+    // The same thread under its lasting id. Everything kept under the first one moves along.
+    private func rename(_ old: String, to new: String) {
+        thread = new
+        trail = trail.map { $0 == old ? new : $0 }
+        if editor == .thread(old) { editor = .thread(new) }
+        if let edit = edits.removeValue(forKey: .thread(old)) { edits[.thread(new)] = edit }
+    }
+
+    private func leave() {
+        thread = nil
+        trail = []
+        moveEditor(to: nil)
+        transcript = Transcript()
+    }
+
+    private func markRead() {
+        guard watched, let thread, list?.threads.contains(where: { $0.thread == thread && $0.state == .unread }) == true,
+              !requests.values.contains(.read) else { return }
+        request(.read, ThreadID(thread: thread))
+    }
+
     func home() {
         guard canNavigate else { return }
         retry?.cancel()
@@ -298,8 +356,9 @@ final class Chat {
     }
 
     func receive(_ packet: Packet) throws {
-        if case .greeting = packet, !greeted {
+        if case .greeting(let hello) = packet, !greeted {
             greeted = true
+            hasHome = hello.home != nil
             if let link {
                 request(.ping, [String: String]())
                 heartbeat = Task { [weak self, pingInterval] in
@@ -327,6 +386,9 @@ final class Chat {
                     message = ""
                     writeIn = nil
                     interruptedSend = nil
+                    list = nil
+                    thread = nil
+                    trail = []
                     defaults.removeObject(forKey: "conversation")
                 }
                 defaults.set(try JSONEncoder().encode(connectingTo), forKey: "machine")
@@ -336,6 +398,10 @@ final class Chat {
             connectingTo = nil
             connected = true
             loadingList = true
+            if hasHome { request(.watch, ["changes": true]) }
+        case .threads(let threads):
+            list = threads.applied(to: list)
+            markRead()
         case .windows(let list):
             windows = list
             transcript.bind(list)
@@ -353,6 +419,10 @@ final class Chat {
                 choosing = true
                 return
             }
+            if hasHome {
+                if let thread { show(thread, trail: trail) } else { moveEditor(to: nil) }
+                return
+            }
             let saved = defaults.data(forKey: "conversation").flatMap { try? JSONDecoder().decode(KoalaTarget.self, from: $0) }
             if let active = koalas.first(where: \.current) ?? koalas.first(where: { $0.target == saved }) {
                 select(active.target)
@@ -362,7 +432,18 @@ final class Chat {
             }
         case .state(let state):
             let previous = session
-            if let target = state.target {
+            if let opened = thread {
+                guard let thread = state.thread, thread == opened || state.was == opened else { return }
+                if thread != opened { rename(opened, to: thread) }
+                if let target = state.target {
+                    guard target.pid > 0, !target.pane.isEmpty else { throw ConnectionError.incompatible }
+                }
+                if wanted == nil {
+                    if opening { notice = nil }
+                    opening = false
+                }
+                moveEditor(to: .thread(thread))
+            } else if let target = state.target {
                 guard target.pane == state.pane, target.agent == state.agent, target.conv == state.conv,
                       target.pid > 0, !target.pane.isEmpty else { throw ConnectionError.incompatible }
                 if let expected, !requests.values.contains(.select) {
@@ -430,6 +511,7 @@ final class Chat {
             }
         case .reply(let id, let error, let withdrawn, let code, let through):
             guard let method = requests.removeValue(forKey: id) else { return }
+            if method == .read || method == .watch { return }
             if let error {
                 if method == .say { recoverDraft() }
                 if method == .answer { answeredQuestion = nil }
@@ -438,20 +520,30 @@ final class Chat {
                     expected = nil
                     opening = false
                 }
-                if code == .gone {
+                if method == .open {
+                    wanted = nil
+                    opening = false
+                    if session == nil { leave() } // A fresh link has no earlier thread to stay on.
+                }
+                if code == .gone && thread == nil && method != .open {
                     defaults.removeObject(forKey: "conversation")
                     if method != .select { home() }
                 }
                 notice = error
-            } else if method == .home || method == .select || method == .new {
+            } else if method == .home || method == .select || method == .new || method == .open {
                 if method != .select || editor != expected || editor?.conv.isEmpty == true { moveEditor(to: nil) }
                 session = nil
                 selected = []
                 answeredQuestion = nil
                 transcript = Transcript()
+                thread = method == .open ? wanted?.thread : nil
+                trail = method == .open ? wanted?.trail ?? [] : []
+                wanted = nil
                 opening = method != .home
-                notice = nil
+                // Going home after a refusal keeps the reason on screen.
+                if method != .home { notice = nil }
                 if method != .select { defaults.removeObject(forKey: "conversation") }
+                markRead()
             } else if method == .interrupt && withdrawn {
                 recoverDraft()
             } else if method == .say {
@@ -482,9 +574,10 @@ final class Chat {
 
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canSend, !text.isEmpty, let target = session?.target else { return }
+        guard canSend, !text.isEmpty else { return }
+        let target = session?.target
         if let question = session?.asks {
-            guard question.request != nil, question.custom else {
+            guard let target, question.request != nil, question.custom else {
                 notice = "Choose an answer first."
                 return
             }
@@ -492,12 +585,13 @@ final class Chat {
             writtenAnswer = writeIn
             request(.answer, question.written(text, selected: selected, target: target))
         } else {
+            let steering = hasHome && working
             interruptedSend = nil
             sentAfterTurn = transcript.turns.lazy.filter { !$0.before }.map(\.n).max()
-            if target.conv.isEmpty { sentAfterTurn = 0 }
+            if let target, target.conv.isEmpty { sentAfterTurn = 0 }
             sending = text
             draft = ""
-            request(.say, Say(target: target, text: text))
+            request(.say, Say(target: target, thread: thread, text: text, steer: steering ? true : nil))
         }
     }
 
@@ -518,13 +612,13 @@ final class Chat {
             stopAfterSend = true
             return
         }
-        request(.interrupt, Selection(target: target))
+        request(.interrupt, Selection(target: target, thread: thread))
     }
 
     @discardableResult
     private func request(_ method: Method, _ params: some Encodable) -> Int? {
         guard let connection = link else { return nil }
-        if method != .ping && method != .select { notice = nil }
+        if ![.ping, .select, .watch, .read].contains(method) { notice = nil }
         requestID += 1
         let message = Request(id: requestID, method: method, params: params)
         requests[requestID] = method

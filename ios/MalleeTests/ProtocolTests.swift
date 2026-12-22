@@ -833,7 +833,7 @@ private func assertJSON(_ bytes: Data, _ expected: String) throws {
     #expect(String(decoding: sorted, as: UTF8.self) == expected)
 }
 
-@MainActor private final class MemoryTransport: ChatTransport {
+@MainActor final class MemoryTransport: ChatTransport {
     let incoming = AsyncStream<Data>.makeStream()
     let outgoing = AsyncStream<Data>.makeStream()
     var command: String?

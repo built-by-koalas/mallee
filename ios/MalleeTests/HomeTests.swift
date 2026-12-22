@@ -1,0 +1,258 @@
+import Foundation
+import Testing
+@testable import Mallee
+
+// A connected chat on a host with a thread list, and what it sent.
+@MainActor final class Phone {
+    let wire = MemoryTransport()
+    let chat: Chat
+    private let suite = UUID().uuidString
+
+    init(greeting: String = #"{"connect":1,"koala":1,"sessions":true,"home":1,"host":"MacBook"}"#) throws {
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let wire = wire
+        chat = Chat(defaults: defaults) { wire }
+        chat.connect(to: Machine(host: "test.invalid", user: "tester"))
+        try receive(greeting, #"{"event":"opened"}"#, #"{"event":"koalas","koalas":[]}"#)
+    }
+
+    func close() {
+        chat.suspend()
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+    }
+
+    func receive(_ lines: String...) throws {
+        for line in lines { try chat.receive(packet(line)) }
+    }
+
+    struct Call: Decodable {
+        struct Parameters: Decodable {
+            var thread: String?
+            var text: String?
+            var steer: Bool?
+            var target: KoalaTarget?
+            var n: [Int]?
+            var question: Question?
+            var key: String?
+            var version: String?
+            var changes: Bool?
+        }
+        let id: Int
+        let method: String
+        let params: Parameters
+    }
+
+    func next() async throws -> Call {
+        for await data in wire.outgoing.stream { return try JSONDecoder().decode(Call.self, from: data) }
+        throw ConnectionError.closed
+    }
+
+    // The next call that isn't the greeting's own ping and watch.
+    func call() async throws -> Call {
+        while true {
+            let call = try await next()
+            if call.method != "ping" && call.method != "watch" { return call }
+        }
+    }
+
+    func state(_ thread: String, target: String? = "%4", busy: Bool = false, more: String = "") -> String {
+        let place = target.map { #","target":{"pane":"\#($0)","pid":42,"agent":"claude","conv":"c","machine":"box"}"# } ?? ""
+        return #"{"event":"state","agent":"claude","busy":\#(busy),"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"c","pane":"\#(target ?? "")","model":"","effort":"","thread":"\#(thread)"\#(place)\#(more)}"#
+    }
+}
+
+private func threads(_ json: String) throws -> [AgentThread] {
+    try JSONDecoder().decode([AgentThread].self, from: Data(json.utf8))
+}
+
+@Test func homeGroupsThreadsAndShowsHelpersOnlyWhenTheyAsk() throws {
+    let all = try threads(#"""
+    [{"thread":"old","machine":"box","agent":"pi","title":"Old one","state":"idle","active":10},
+     {"thread":"new","machine":"MacBook","agent":"pi","title":"New one","state":"failed","active":20},
+     {"thread":"run","machine":"MacBook","project":"mallee","agent":"claude","title":"Build","state":"working","helpers":2,"active":5},
+     {"thread":"quiet","parent":"run","machine":"MacBook","agent":"codex","name":"types","state":"working"},
+     {"thread":"ask","parent":"run","machine":"MacBook","worktree":"arusha","agent":"agy","name":"factory-review","state":"asks","asks":"Stop the run?"},
+     {"thread":"later","machine":"box","agent":"claude","title":"Read me","state":"unread","doing":"all tests pass","project":"mallee"},
+     {"thread":"future","machine":"box","agent":"claude","title":"From a newer host","state":"dreaming"}]
+    """#)
+    let home = HomeSection.all(all)
+    #expect(home.map(\.section) == [.asks, .working, .unread, .earlier])
+    #expect(home.map { $0.threads.map(\.thread) } == [["ask"], ["run"], ["later"], ["new", "old", "future"]])
+    let ask = try #require(home[0].threads.first)
+    #expect(ask.headline == "Stop the run?" && ask.detail == "factory-review · arusha on MacBook")
+    #expect(home[1].threads[0].detail == "mallee · MacBook · 2 helpers")
+    #expect(home[2].threads[0].detail == "mallee · box · all tests pass")
+    #expect(HomeSection.all(all, machine: "box").flatMap(\.threads).map(\.thread) == ["later", "old", "future"])
+    #expect(HomeSection.all(all, query: "BUILD").flatMap(\.threads).map(\.thread) == ["run"])
+}
+
+@Test func aMachineSaysWhyItIsMissing() throws {
+    guard case .threads(let list) = try packet(#"{"event":"home","host":"MacBook","machines":[{"name":"MacBook","state":"ok","said":""},{"name":"box","state":"offline","said":"box: No answer."},{"name":"fedora","state":"old","said":"its mallee is older"},{"name":"new","state":"asleep"}],"threads":[]}"#)
+    else { Issue.record("Expected the thread list"); return }
+    #expect(list.machines.map(\.trouble) == [nil, "box is offline. No answer.", "fedora needs a newer mallee.",
+                                               "This app can’t tell how new is doing."])
+}
+
+@Test func anEmptyListNamesWhatHidesTheRest() {
+    #expect(HomeSection.empty(machine: nil, query: "", onlyAsks: false) == "No threads yet")
+    #expect(HomeSection.empty(machine: "box", query: "", onlyAsks: false) == "No threads on box")
+    #expect(HomeSection.empty(machine: "box", query: "", onlyAsks: true) == "Nothing needs you on box")
+    #expect(HomeSection.empty(machine: nil, query: "", onlyAsks: true) == "Nothing needs you")
+    #expect(HomeSection.empty(machine: "box", query: "x", onlyAsks: false) == "Nothing on box matches “x”")
+}
+
+@Test func agesAreShortOnScreenAndWholeWordsForVoiceOver() {
+    #expect([30, 370, 3700, 180_000].map(Age.short) == ["now", "6m", "1h", "2d"])
+    #expect(Age.spoken(370).contains("6") && !Age.spoken(370).contains("6m"))
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func openingAndReadingAThreadFollowsTheHost() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    #expect(phone.chat.onHome)
+    #expect(try await phone.next().method == "ping")
+    #expect(try await phone.next().method == "watch")
+    try phone.receive(#"{"event":"home","host":"MacBook","machines":[],"threads":[{"thread":"a","machine":"box","agent":"claude","title":"A","state":"unread"}]}"#)
+    phone.chat.open("a")
+    let open = try await phone.call()
+    #expect(open.method == "open" && open.params.thread == "a")
+    #expect(phone.chat.thread == nil)
+    try phone.receive(#"{"id":\#(open.id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("a"))
+    #expect(phone.chat.thread == "a" && !phone.chat.opening && !phone.chat.onHome)
+    let read = try await phone.call()
+    #expect(read.method == "read" && read.params.thread == "a")
+    phone.chat.back()
+    let home = try await phone.call()
+    #expect(home.method == "home")
+    try phone.receive(#"{"id":\#(home.id),"result":true}"#)
+    #expect(phone.chat.onHome && phone.chat.thread == nil)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aRefusedOpenKeepsTheEarlierThreadAndItsTurns() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    phone.chat.open("a")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("a"))
+    phone.chat.open("helper", from: "a")
+    let refused = try await phone.call()
+    try phone.receive(#"{"event":"turn","turn":{"n":1,"kind":"said","text":"Still here","status":"","at":"","note":""}}"#, phone.state("a"))
+    #expect(phone.chat.opening)
+    try phone.receive(#"{"id":\#(refused.id),"error":"box went offline.","code":"gone"}"#)
+    #expect(phone.chat.thread == "a" && !phone.chat.opening && phone.chat.notice == "box went offline.")
+    #expect(phone.chat.transcript.turns.map(\.text) == ["Still here"])
+    // A helper that does open goes back to its parent.
+    phone.chat.open("helper", from: "a")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("helper"))
+    phone.chat.back()
+    let back = try await phone.call()
+    #expect(back.method == "open" && back.params.thread == "a")
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aThreadAtRestResumesWithItsIdAndAWorkingOneIsSteered() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    phone.chat.open("rest")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("rest", target: nil))
+    phone.chat.draft = "Go on"
+    phone.chat.send()
+    let resume = try await phone.call()
+    #expect(resume.method == "say" && resume.params.thread == "rest" && resume.params.target == nil && resume.params.steer == nil)
+    // It became live since. The words come back as a draft and nothing is sent again.
+    try phone.receive(#"{"id":\#(resume.id),"error":"That thread is running now.","code":"gone"}"#, phone.state("rest", busy: true))
+    #expect(phone.chat.draft == "Go on" && phone.chat.thread == "rest" && phone.chat.sending == nil)
+    phone.chat.send()
+    let steer = try await phone.call()
+    #expect(steer.params.steer == true && steer.params.target?.machine == "box" && steer.params.thread == "rest")
+}
+
+@MainActor @Test func anOlderHostKeepsItsKoalaListAndIsNeverSteered() throws {
+    let phone = try Phone(greeting: #"{"connect":1,"koala":1,"sessions":true}"#)
+    defer { phone.close() }
+    #expect(!phone.chat.hasHome && phone.chat.onHome)
+    phone.chat.open("a")
+    #expect(!phone.chat.opening && phone.chat.canNavigate)
+    let target = KoalaTarget(pane: "%4", pid: 42, agent: "claude", conv: "c")
+    try phone.receive(#"{"event":"koalas","koalas":[{"target":{"pane":"%4","pid":42,"agent":"claude","conv":"c"},"model":"","effort":"","title":"","doing":"","busy":true,"waiting":false,"current":false}]}"#)
+    phone.chat.select(target)
+    #expect(phone.chat.opening)
+    try phone.receive(#"{"id":2,"result":true}"#, #"{"event":"state","agent":"claude","busy":true,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"c","pane":"%4","model":"","effort":"","target":{"pane":"%4","pid":42,"agent":"claude","conv":"c"}}"#)
+    #expect(phone.chat.working && !phone.chat.canSend)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aThreadThatGetsItsLastingIdKeepsItsDraftAndTrail() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    for id in ["pane:4", "helper"] {
+        phone.chat.open(id, from: id == "helper" ? "pane:4" : nil)
+        try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state(id))
+        if id == "pane:4" { phone.chat.draft = "Half a thought" }
+    }
+    phone.chat.back()
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("pane:4"))
+    #expect(phone.chat.draft == "Half a thought")
+    try phone.receive(phone.state("claude:c", more: #","was":"pane:4""#))
+    #expect(phone.chat.thread == "claude:c" && phone.chat.draft == "Half a thought")
+    // Without `was` it is another thread, and changes nothing here.
+    try phone.receive(phone.state("claude:other", busy: true))
+    #expect(phone.chat.thread == "claude:c" && !phone.chat.working)
+    phone.chat.send()
+    #expect(try await phone.call().params.thread == "claude:c")
+}
+
+@Test func awayMachinesAreLastSeenAndLeftOutThreadsAreCounted() throws {
+    let list = try JSONDecoder().decode(ThreadList.self, from: Data(#"""
+    {"host":"MacBook","machines":[{"name":"MacBook","state":"ok","more":1},{"name":"box","state":"offline","more":12},{"name":"fedora","state":"old"}],
+     "threads":[{"thread":"a","machine":"box","project":"mallee","agent":"claude","title":"Ask","state":"asks","asks":"Run it?","doing":"x"},
+      {"thread":"b","machine":"fedora","agent":"claude","title":"Work","state":"working","doing":"tests"},
+      {"thread":"c","machine":"box","agent":"claude","title":"New","state":"unread"},
+      {"thread":"h","parent":"a","machine":"box","agent":"claude","name":"h","state":"asks","asks":"Me?"},
+      {"thread":"d","machine":"MacBook","agent":"claude","title":"Here","state":"asks","asks":"Go?"}]}
+    """#.utf8))
+    let home = HomeSection.all(list.rows)
+    #expect(home.map(\.section) == [.asks, .unread, .earlier])
+    #expect(home.map { $0.threads.map(\.thread) } == [["d"], ["c"], ["a", "b"]])
+    #expect(home[2].threads.map(\.headline) == ["Ask", "Work"])
+    #expect(home[2].threads.map(\.detail) == ["mallee · box is offline", "fedora needs a newer mallee"])
+    #expect(list.machines.map(\.left) == ["1 older thread on MacBook is not listed.", "12 older threads on box are not listed.", nil])
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aListTakesChangesAndAWholeOneReplacesIt() async throws {
+    func home(_ rows: [(String, String)], _ more: String = "") -> String {
+        let threads = rows.map { #"{"thread":"\#($0.0)","machine":"MacBook","agent":"claude","title":"\#($0.1)","state":"working"}"# }
+        return #"{"event":"home","host":"MacBook","machines":[{"name":"MacBook","state":"ok"}],"threads":[\#(threads.joined(separator: ","))]\#(more)}"#
+    }
+    let phone = try Phone()
+    defer { phone.close() }
+    var titles: [String: String] { Dictionary(uniqueKeysWithValues: (phone.chat.list?.threads ?? []).map { ($0.thread, $0.title ?? "") }) }
+    while true {
+        let call = try await phone.next()
+        if call.method == "watch" { #expect(call.params.changes == true); break }
+    }
+    try phone.receive(home([("x", "Too early")], #","changes":true"#))
+    #expect(phone.chat.list == nil)
+    try phone.receive(home([("a", "One"), ("b", "Two"), ("pane:4", "Three")]))
+    try phone.receive(home([("b", "Second"), ("c", "New")], #","changes":true,"gone":["a"]"#))
+    #expect(titles == ["b": "Second", "c": "New", "pane:4": "Three"])
+
+    // The open thread gets its lasting id: the list may say so before the thread does.
+    phone.chat.open("pane:4")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("pane:4"))
+    try phone.receive(home([("claude:c", "Three")], #","changes":true,"gone":["pane:4"]"#))
+    #expect(phone.chat.thread == "pane:4")
+    try phone.receive(phone.state("claude:c", more: #","was":"pane:4""#))
+    #expect(phone.chat.row?.title == "Three" && titles.count == 3)
+
+    phone.chat.connect()
+    try phone.receive(#"{"connect":1,"koala":1,"sessions":true,"home":1,"host":"MacBook"}"#, #"{"event":"opened"}"#, home([("z", "Only one")]))
+    #expect(titles == ["z": "Only one"])
+}
+
+private let homeFixture = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "home.jsonl")
+
+// The host's own test writes this file. Each of its lines must mean something to this app.
+@Test(.enabled(if: FileManager.default.fileExists(atPath: homeFixture.path()))) func decodesTheRustThreadStream() throws {
+    let packets = try String(contentsOf: homeFixture, encoding: .utf8).split(separator: "\n").map { try packet(String($0)) }
+    #expect(packets.allSatisfy { if case .other = $0 { false } else { true } })
+    let lists = packets.compactMap { if case .threads(let list) = $0 { list } else { nil } }
+    #expect(lists.contains { !$0.threads.isEmpty && !HomeSection.all($0.rows).isEmpty })
+}
