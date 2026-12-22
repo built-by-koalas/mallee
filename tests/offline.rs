@@ -523,42 +523,48 @@ fn app(dir: &Path) {
     std::thread::sleep(Duration::from_secs(8));
     assert_eq!((count("held words"), count("one"), count("two")), (1, 1, 0));
 
-    // an answer that comes back late leaves the row you have moved to, and the next digit answers no other
+    // an answer that comes back late leaves the question you have moved to, and the next digit answers no other
     let other = dir.join("mac/src/garden.other");
     assert!(Command::new("git").args(["worktree", "add", "-q", "-b", "other"]).arg(&other).status().unwrap().success());
     net("up");
     mallee(&other, &["sub", "start", "claude", "--name", "near", "begin"]);
     mallee(&other, &["sub", "ask", "near", "ask yes"]);
     mallee(&side, &["sub", "ask", "typed", "ask"]);
-    let key = |k: &str| { tmux(&["send-keys", "-t", "=app:", "-l", k]); std::thread::sleep(Duration::from_millis(400)); };
+    let key = |k: &str| { tmux(&["send-keys", "-t", "=app:", k]); std::thread::sleep(Duration::from_millis(400)); };
+    // as its hook does: the question is named, else the Inbox leaves it to its thread
+    let names = |id: &str| for (k, v) in [("permission", "one"), ("state", "asks")] { mux::tag(id, k, v); };
+    names(&mux::all_panes().into_iter().find(|p| p.name == "near").unwrap().id);
     types("/dash");
     enter();
-    shows("Which size?", 15);
-    // both read: till then the one not yet read is listed at rest, and G could be on it
-    for question in ["Yes", "Basic"] {
-        let began = Instant::now();
-        while !screen().contains(question) {
-            assert!(began.elapsed() < Duration::from_secs(15), "no {question}\n{}", screen());
-            key("g");
-            for _ in 0..3 { if !screen().contains(question) { key("j"); } }
-        }
+    // the one on the machine has no hooks here: its screen alone says that it asks, and it is listed for that
+    shows("2 items", 15);
+    let began = Instant::now();
+    while !screen().contains("1  Yes") {
+        assert!(began.elapsed() < Duration::from_secs(15), "no Yes\n{}", screen());
+        key("C-l");
     }
+    names(&typed.id);
+    // (read again, named, before it is turned to: one that changes in hand takes no key)
+    std::thread::sleep(Duration::from_secs(4));
+    key("C-l");
+    shows("1  Basic", 5);
     slow();
     key("1");
-    shows("Sending", 2);
-    key("G");
-    let began = Instant::now();
-    while screen().contains("Which size?") {
-        assert!(began.elapsed() < Duration::from_secs(2), "still on the answered row\n{}", screen());
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    shows("Answered typed", 15);
+    shows("Send “Basic” to claude on mini", 2);
+    key("Enter");
+    shows("Sending to claude", 2);
+    key("C-l");
+    shows("1  Yes", 2);
+    assert!(!screen().contains("1  Basic"), "still on the answered one\n{}", screen());
+    shows("Sent to claude on mini", 15);
     key("1");
     std::thread::sleep(Duration::from_secs(2));
     assert!(heard().contains("picked"), "{}", heard());
     let near = std::fs::read_to_string(dir.join("mac/heard")).unwrap();
-    assert!(!near.contains("picked") && !screen().contains("Which size?"), "{near}\n{}", screen());
-    key("q");
+    assert!(!near.contains("picked") && screen().contains("1  Yes") && !screen().contains("1  Basic"), "{near}\n{}", screen());
+    // (its hook says that it went on)
+    mux::tag(&typed.id, "state", &typed.state);
+    key("Escape");
 
     // an answer it gives by itself does not hold the screen either
     mallee(&side, &["sub", "ask", "typed", "ask yes"]);

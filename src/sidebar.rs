@@ -1068,7 +1068,10 @@ impl App {
                 machine: if remote { p.machine.clone() } else { String::new() },
                 path: if p.worktree.is_empty() && (remote || source.is_none()) && !p.cwd.is_empty() { p.cwd.clone() } else { path.into() },
             };
-            let key = inbox_key("local", path, &p.id);
+            // Its screen is read under the checkout here that lists it: a sub's own folder can be on another machine.
+            let listed = self.world.iter().flat_map(|w| w.worktrees.iter().chain(&w.inbox))
+                .find(|w| w.windows.iter().any(|x| x.pane == p.id)).map_or(path, |w| &w.path);
+            let key = inbox_key("local", listed, &p.id);
             let tab = self.session.tabs.iter().find(|tab| tab.pane == p.id);
             let detail = self.details.get(&key);
             if detail.is_some_and(|d| d.asks.is_some() || d.sign_in) { t.row.glyph = Some(sub::State::Waiting); }

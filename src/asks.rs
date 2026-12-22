@@ -135,9 +135,21 @@ struct Appearance {
     /// the owner says by itself which question it is (the call its transcript waits on, or that it comes before its
     /// task): enough without a counter, and each answered once
     called: bool,
+    /// it is the same however often it is drawn: only its answers, counted, tell it from the next in the same words
+    still: bool,
 }
 
 impl Appearance {
+    /// What it is about says which question it is. An agy's of which nobody knows that is as on a tmux that doesn't count:
+    /// answered here, where the person sees it, and offered to nobody else. By its redraws it would be another every 2 seconds.
+    fn about(self, agent: &str, about: Option<String>) -> Self {
+        match about {
+            Some(about) => Self { owner: format!("{}:{about}", self.owner), generation: None, called: true, still: true },
+            None if agent == "agy" => Self { generation: None, still: true, ..self },
+            None => self,
+        }
+    }
+
     fn nonce(&self) -> String {
         format!("{}:{:?}", self.owner, self.generation)
     }
@@ -154,10 +166,7 @@ fn appearance(pane: &str, agent: &str, a: &Asks) -> Option<Appearance> {
     let now = steady(redraws(pane)?, a);
     let about = if before_its_task(pane, agent, a) { Some("before its task".into()) }
         else if agent == "agy" { leave::called(pane, a) } else { None };
-    Some(match about {
-        Some(about) => Appearance { owner: format!("{}:{about}", now.owner), generation: None, called: true },
-        None => now,
-    })
+    Some(now.about(agent, about))
 }
 
 /// Whether a sub asks this before it was ever told anything: mallee still holds its first task. Only whether to trust
@@ -187,7 +196,7 @@ fn answered(pane: &str, id: &str) -> usize {
 /// The id of `a` as it stands on the pane, and how often it was answered before.
 fn standing_id(pane: &str, agent: &str, a: &Asks, now: &Appearance) -> (String, usize) {
     let id = prompt_id(a, agent, &now.nonce());
-    let before = if now.called { answered(pane, &id) } else { 0 };
+    let before = if now.still { answered(pane, &id) } else { 0 };
     match before {
         0 => (id, 0),
         n => (prompt_id(a, agent, &format!("{}:{n}", now.nonce())), n),
@@ -210,7 +219,7 @@ fn redraws(pane: &str) -> Option<Appearance> {
     if mux::under() != mallee_mux::Mux::Tmux {
         let request = mux::tagged(pane, "permission");
         return (!request.is_empty() && mux::tagged(pane, "state") == "asks")
-            .then(|| Appearance { owner: format!("{pane}:{request}"), generation: None, called: false });
+            .then(|| Appearance { owner: format!("{pane}:{request}"), generation: None, called: false, still: false });
     }
     let stamp = crate::tmux::run(&["display", "-p", "-t", pane, concat!(
         "#{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{@mallee_agent}:#{@mallee_session}:",
@@ -220,11 +229,11 @@ fn redraws(pane: &str) -> Option<Appearance> {
     let mut fields = stamp.trim_end_matches(['\r', '\n']).rsplitn(4, '\t');
     let (generation, request, state, owner) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
     if state == "asks" && !request.is_empty() {
-        Some(Appearance { owner: format!("{owner}:{request}"), generation: None, called: false })
+        Some(Appearance { owner: format!("{owner}:{request}"), generation: None, called: false, still: false })
     } else {
         // A tmux without pane_output_generation (Ubuntu's 3.4) leaves only the pane and its agent:
         // enough to answer here, where the person sees the screen, as before. pane_prompt refuses it.
-        Some(Appearance { owner: owner.into(), generation: generation.parse().ok(), called: false })
+        Some(Appearance { owner: owner.into(), generation: generation.parse().ok(), called: false, still: false })
     }
 }
 
@@ -256,7 +265,7 @@ impl<'a> Prompt<'a> {
     // ponytail: the last 8 are kept. One asked about an older call doesn't come back
     fn used(&self) {
         let now = self.stamp.borrow();
-        if !now.called || self.told.replace(true) { return; }
+        if !now.still || self.told.replace(true) { return; }
         let id = prompt_id(&self.asks, &self.agent, &now.nonce());
         let was = crate::mux::tagged(self.pane, "answered");
         let mut ids: Vec<&str> = was.split_whitespace().collect();
@@ -586,7 +595,7 @@ fn only_a_folders_trust_can_come_before_the_task() {
 
 #[test]
 fn only_an_expected_redraw_can_advance_a_pane_counter() {
-    let stamp = |s: &str, n| Appearance { owner: s.into(), generation: n, called: false };
+    let stamp = |s: &str, n| Appearance { owner: s.into(), generation: n, called: false, still: false };
     let old = stamp("pane", Some(12));
     assert!(old.accepts(&old, false));
     assert!(old.accepts(&stamp("pane", Some(13)), true));
@@ -605,8 +614,16 @@ fn a_yes_is_to_the_command_and_folder_it_was_shown_with() {
 }
 
 #[test]
+fn an_agys_question_is_the_same_however_often_it_is_drawn() {
+    let drawn = |agent: &str, n| Appearance { owner: "p".into(), generation: Some(n), called: false, still: false }.about(agent, None);
+    assert_eq!(drawn("agy", 1).nonce(), drawn("agy", 2).nonce());
+    assert!(!drawn("agy", 1).called, "and still nobody knows which it is: not offered elsewhere");
+    assert_ne!(drawn("pi", 1).nonce(), drawn("pi", 2).nonce());
+}
+
+#[test]
 fn groks_review_is_the_same_question_however_often_it_is_drawn() {
-    let at = |n| Appearance { owner: "p:grok".into(), generation: Some(n), called: false };
+    let at = |n| Appearance { owner: "p:grok".into(), generation: Some(n), called: false, still: false };
     let review = Asks { text: mallee_driver::asks::GROK_PLAN.into(), ..Default::default() };
     let other = Asks { text: "Allow this?".into(), ..Default::default() };
     assert_eq!(steady(at(1), &review), steady(at(9), &review));
