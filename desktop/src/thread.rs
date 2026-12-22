@@ -413,6 +413,7 @@ pub struct ThreadView {
     pub(crate) initial: SharedString,
     pub(crate) loaded: bool,
     follow: Option<Task<()>>,
+    _quit: gpui::Subscription,
 }
 
 impl ThreadView {
@@ -437,6 +438,7 @@ impl ThreadView {
 
     // Keep the editor and the destination of an in-flight delivery, without keeping the file reader.
     pub(crate) fn suspend(&mut self) {
+        self.compose.keep().ok();
         self.follow = None;
         self.doc = Document::default();
         self.children.clear();
@@ -539,6 +541,12 @@ impl ThreadView {
                         view.loaded = true;
                         cx.notify();
                     }
+                    if view.compose.mark_unread() {
+                        view.update_tail(false, cx);
+                    }
+                    if let Err(why) = view.compose.keep() {
+                        view.notice(why, cx);
+                    }
                     view.list.logical_scroll_top().item_ix < 5
                 }) else {
                     break;
@@ -561,6 +569,10 @@ impl ThreadView {
             initial,
             loaded: false,
             follow: Some(task),
+            _quit: cx.on_app_quit(|v, _| {
+                v.compose.keep().ok();
+                async {}
+            }),
         }
     }
 }

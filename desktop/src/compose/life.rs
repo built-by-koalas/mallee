@@ -316,3 +316,78 @@ fn a_queue_held_by_a_stop_says_so_and_can_be_sent() {
     l.until("both", |l| l.told().len() == 4);
     assert_eq!(l.told()[2..], ["queued one", "queued two"]);
 }
+
+// 3. Unsent words were kept only as long as the window.
+#[test]
+fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
+    let Some(repo) = fixture() else { return };
+    let home = repo.parent().unwrap().join("home");
+    // Each run ends as one that is killed: nothing is told to quit.
+    let run = |go: &dyn Fn(&mut Life)| {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        go(&mut l);
+        l.tick();
+        l.tick();
+    };
+    let open = |l: &mut Life| {
+        l.select("Export notes");
+        l.tick();
+    };
+    let steer = |l: &mut Life, words: &str| {
+        l.keys(words, "enter");
+        l.until("the steering", |l| l.compose(|c| !c.sending && c.pending.len() == 1));
+    };
+    run(&|l| {
+        l.start("Export notes");
+        l.works_on("a long job");
+        steer(l, "then the tests");
+        l.keys("queued one", "alt-enter");
+        l.keys("a draft I have not sent", "left");
+        let pr = mallee::compose::Attachment::Pr { number: 68, title: "Release".into() };
+        l.view.update(l.cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, _| v.compose.draft.buf.attached.push(pr)));
+    });
+    // Its agent worked on meanwhile: it has the one, which is not said to be unread, and gets the other after it.
+    run(&|l| {
+        open(l);
+        let there = l.compose(|c| (c.draft.buf.text.clone(), c.draft.buf.attached.len(), c.queue.clone(), c.pending.len()));
+        assert_eq!(there, ("a draft I have not sent".into(), 1, vec!["queued one".into()], 1));
+        assert!(l.cx.debug_bounds("unread-0").is_none());
+        fs::write(home.join("finish"), "").unwrap();
+        l.until("both", |l| l.told().len() == 4 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+        assert_eq!(l.told(), ["Export notes", "a long job", "then the tests", "queued one"]);
+        assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "a draft I have not sent");
+        l.view.update(l.cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, _| v.compose.draft = Input::default()));
+        l.works_on("another long job");
+        // The same words as an earlier turn's.
+        steer(l, "then the tests");
+        l.keys("queued two", "alt-enter");
+    });
+    let pane = mux::all_panes().remove(0);
+    assert!(Command::new("kill").args(["-9", &pane.pid.to_string()]).status().unwrap().success());
+    // Its agent died meanwhile: both wait for the person.
+    run(&|l| {
+        l.until("its end", |l| {
+            l.read();
+            l.rows() == [("Export notes".to_owned(), State::Failed)]
+        });
+        open(l);
+        l.until("what it did not read", |l| l.cx.debug_bounds("unread-0").is_some());
+        for _ in 0..20 {
+            l.tick();
+        }
+        assert_eq!((l.told().len(), l.compose(|c| c.queue.clone())), (5, vec!["queued two".to_owned()]));
+        assert!(l.compose(|c| c.held()).is_some());
+        l.click("unread-send-0");
+        l.until("both", |l| l.told().len() == 7 && l.compose(|c| c.state == State::Done && !c.unfinished()));
+        assert_eq!(l.told()[5..], ["then the tests", "queued two"]);
+        // Typed and at once left for another thread.
+        l.keys("gone again", "secondary-a");
+        l.tick();
+        l.cx.simulate_keystrokes("backspace");
+    });
+    run(&|l| {
+        open(l);
+        assert!(l.compose(|c| !c.unfinished()), "{}", l.says());
+    });
+}

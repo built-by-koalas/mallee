@@ -9,7 +9,7 @@ use attach::{Attach, Attaching};
 use delivery::{Action, Live, Open};
 use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
 use input::Input;
-use mallee::{mux::Pane, sub::State, types::ConversationHead};
+use mallee::{drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
 use stage::Stage;
 use std::{
     sync::Arc,
@@ -47,12 +47,17 @@ pub(crate) struct Compose {
     /// What waits for the agent's turn to end (⌥⏎), sent one at a time as each turn ends.
     pub(crate) queue: Vec<String>,
     hold: Hold,
+    /// The conversation its unsent words are kept for, and those last written down.
+    kept: (String, Unsent),
 }
 
 /// A message on its way, until its turn shows in the thread.
 #[derive(Clone, Debug)]
 struct Sent {
     words: gpui::SharedString,
+    at: i64,
+    /// Sent before the app was last ended: whether it arrived is not known.
+    restored: bool,
     /// Its agent ended with no turn for it: it had it at most in its prompt.
     unread: bool,
 }
@@ -70,6 +75,17 @@ pub(crate) enum Hold {
 
 /// How long a sent message may take to show as a turn.
 const TURN_GRACE: Duration = Duration::from_secs(5);
+
+/// Not in tests, but for those with a home of their own.
+fn keeps_words() -> bool {
+    !cfg!(test) || std::env::var_os("MALLEE_DESKTOP_FIXTURE").is_some()
+}
+
+impl Drop for Compose {
+    fn drop(&mut self) {
+        self.keep().ok();
+    }
+}
 
 impl Compose {
     pub fn new(head: ConversationHead, cx: &Context<ThreadView>) -> Self {
@@ -97,7 +113,52 @@ impl Compose {
             attach: Attach::default(),
             queue: vec![],
             hold: Hold::No,
+            kept: Default::default(),
         }
+        .restored()
+    }
+
+    /// With what was unsent when the app last had this conversation open. The queue waits for a turn, or the person.
+    fn restored(mut self) -> Self {
+        let conv = &self.head.conv;
+        if conv.id.is_empty() || !keeps_words() {
+            return self;
+        }
+        let was = Unsent::read(conv.agent, &conv.id);
+        self.draft.buf.set(was.text.clone());
+        self.draft.buf.attached.clone_from(&was.attached);
+        self.queue.clone_from(&was.queue);
+        if !self.queue.is_empty() {
+            self.hold = Hold::Turn;
+        }
+        let sent = |(words, at): &(String, i64)| Sent { words: words.clone().into(), at: *at, unread: false, restored: true };
+        self.pending = was.pending.iter().map(sent).collect();
+        self.kept = (conv.id.clone(), was);
+        self
+    }
+
+    /// Writes down what is unsent, where that changed: often, for the app may be ended at any time.
+    pub(crate) fn keep(&mut self) -> Result<(), String> {
+        let conv = &self.head.conv;
+        if conv.id.is_empty() || !keeps_words() {
+            return Ok(());
+        }
+        let now = Unsent {
+            text: self.draft.buf.text.clone(),
+            attached: self.draft.buf.attached.clone(),
+            queue: self.queue.clone(),
+            pending: self.pending.iter().map(|sent| (sent.words.to_string(), sent.at)).collect(),
+        };
+        if self.kept.0 == conv.id && self.kept.1 == now || self.kept.0.is_empty() && now == Unsent::default() {
+            return Ok(());
+        }
+        let was = std::mem::replace(&mut self.kept, (conv.id.clone(), now)).0;
+        let written = self.kept.1.write(conv.agent, &conv.id);
+        // The agent went on in another conversation, and the words with it.
+        if written.is_ok() && !was.is_empty() && was != conv.id {
+            Unsent::default().write(conv.agent, &was).ok();
+        }
+        written.map_err(|e| format!("Your unsent words can't be kept for a restart: {e}"))
     }
 
     /// Who a message from here reaches, as "claude on fedora".
@@ -138,10 +199,18 @@ impl Compose {
         }
     }
 
-    /// The agent ended: what it was sent and shows no turn for, it never read. True when that is new.
-    fn mark_unread(&mut self) -> bool {
-        let ended = self.state == State::Failed && !self.sending;
-        let new = self.pending.iter_mut().filter(|sent| ended && !sent.unread);
+    /// The agent ended: what it was sent and shows no turn for, it never read. So with one from before a restart,
+    /// where no agent runs or it rests. Asked once the thread is read. True when that is new.
+    pub(crate) fn mark_unread(&mut self) -> bool {
+        if self.sending {
+            return false;
+        }
+        let ended = self.state == State::Failed;
+        let (none, rests) = (self.pane.is_none(), matches!(self.state, State::Idle | State::Done));
+        let late = mallee::now() - TURN_GRACE.as_secs() as i64;
+        let new = self.pending.iter_mut().filter(|sent| {
+            !sent.unread && (ended || sent.restored && (none || rests && sent.at <= late))
+        });
         new.map(|sent| sent.unread = true).count() > 0
     }
 
@@ -225,8 +294,14 @@ impl Compose {
         if self.pending.is_empty() {
             return;
         }
+        // A thread opened again is read from its start: the same words said earlier are another message.
+        let here = self.pane.as_ref().is_none_or(|p| p.machine.is_empty());
+        let since = |t: &mallee::readers::Turn, sent: &Sent| match t.at.parse::<jiff::Timestamp>() {
+            Ok(at) if here || sent.restored => at.as_second() >= sent.at - 1,
+            _ => !sent.restored,
+        };
         for t in turns.filter(|t| t.kind == "asked") {
-            if let Some(i) = self.pending.iter().position(|sent| t.text.trim() == sent.words.trim()) {
+            if let Some(i) = self.pending.iter().position(|sent| t.text.trim() == sent.words.trim() && since(t, sent)) {
                 self.pending.remove(i);
             }
         }
@@ -265,13 +340,9 @@ impl ThreadView {
             _ => true,
         };
         if !changed && live.state == c.state {
-            if c.mark_unread() {
-                self.update_tail(false, cx);
-            }
             return self.send_queued(cx);
         }
         c.state = live.state;
-        c.mark_unread();
         c.since = Some(mallee::now());
         if let Some(s) = c.session.as_mut() {
             s.observe_turn(live.state);
@@ -569,7 +640,10 @@ impl ThreadView {
         };
         if let Some(text) = said {
             let words = gpui::SharedString::from(text);
-            self.compose.pending.push(Sent { words: words.clone(), unread: false });
+            self.compose.pending.push(Sent { words: words.clone(), at: mallee::now(), restored: false, unread: false });
+            if let Err(why) = self.compose.keep() {
+                self.notice(why, cx);
+            }
             sent = Some(words);
             if pane.is_none() || self.compose.state == State::Failed && delivery::resumable(&head, pane.as_deref()) {
                 self.notice(format!("Taking it up with {}…", head.agent), cx);
