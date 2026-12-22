@@ -882,7 +882,11 @@ fn lab(role: Rank) -> World {
 #[test]
 fn an_owner_approves_a_device_by_fingerprint_and_changes_roles_and_groups() {
     let mut app = TestAppContext::single();
-    let (fake, _, cx) = signed_in(lab(Rank::Owner), &mut app);
+    let mut world = lab(Rank::Owner);
+    // bo has an approved device as well: without one the relay makes nobody an administrator.
+    let devices = &mut world.org.as_mut().unwrap().devices;
+    devices.push(OrgDevice { signing: "laptop-of-bo".into(), approved: true, ..devices[0].clone() });
+    let (fake, _, cx) = signed_in(world, &mut app);
     click(cx, "accept-den");
     assert_eq!(steps(&fake), [Step::Org("den".into(), OrgAction::Accept {})]);
     click(cx, "org-row");
@@ -934,6 +938,90 @@ fn members_and_admins_are_offered_only_what_the_relay_lets_them_do() {
         assert_eq!(cx.debug_bounds("more-cam").is_some(), removes_admin, "{role:?}");
         assert!(cx.debug_bounds("more-ada").is_none() && cx.debug_bounds("remove-bo").is_none());
     }
+}
+
+/// The relay takes no role from another owner and removes none, whoever asks. An owner steps down while there is another.
+#[test]
+fn another_owner_has_no_role_or_remove_and_stepping_down_gives_up_ownership() {
+    let page = |role, change: &dyn Fn(&mut Org)| {
+        let mut app = TestAppContext::single();
+        let mut world = lab(role);
+        let org = world.org.as_mut().unwrap();
+        org.members.push(Member { name: named("dee"), role: Rank::Owner });
+        let of = |name: &str| OrgDevice { name: named(name), signing: format!("key-of-{name}"), fingerprint: Some(OTHER.into()), approved: true, requires_owner: false };
+        org.devices.extend([OrgDevice { fingerprint: Some(OWN.into()), ..of("ada") }, of("dee")]);
+        change(org);
+        let (fake, view, cx) = signed_in(world, &mut app);
+        click(cx, "org-row");
+        assert!(cx.debug_bounds("member-dee").is_some());
+        (app, fake, view, cx)
+    };
+    let there = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).is_some();
+
+    let (_app, fake, view, cx) = page(Rank::Owner, &|_| {});
+    assert!(!there(cx, "role-of-dee") && !there(cx, "more-dee"));
+    assert!(there(cx, "role-of-cam") && there(cx, "more-cam") && !there(cx, "more-ada"));
+    assert!(!there(cx, "role-of-bo"), "no approved device: the relay leaves bo a member");
+    click(cx, "role-of-cam");
+    assert!(there(cx, "role-member") && !there(cx, "role-owner"), "nor does it make cam an owner without one");
+    cx.simulate_keystrokes("escape");
+    click(cx, "role-of-ada");
+    click(cx, "role-admin");
+    let page_of = view.read_with(cx, |s, _| if let Some(Page::Org(p)) = &s.page { p.clone() } else { panic!() });
+    page_of.read_with(cx, |p, cx| {
+        let steps = p.steps.read(cx);
+        let offer = steps.offer.as_ref().unwrap();
+        assert_eq!((&*offer.ask, offer.yes, offer.danger), ("Give up ownership of lab and become an admin?", "Give up ownership", true));
+    });
+    assert!(steps(&fake).is_empty(), "asked about first");
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [Step::Org("lab".into(), OrgAction::Role { account: "ada".into(), role: Rank::Admin })]);
+
+    // The other owner has no approved device: there is nobody to leave it to.
+    let (_app, _, _, cx) = page(Rank::Owner, &|org| org.devices.retain(|d| *d.name != *"dee"));
+    assert!(!there(cx, "role-of-ada") && there(cx, "role-of-cam"));
+
+    // Back on a device another owner has yet to approve: no role is this one's to change, and no device to approve.
+    let (_app, _, _, cx) = page(Rank::Owner, &|org| {
+        for d in org.devices.iter_mut().filter(|d| *d.name == *"ada") {
+            d.requires_owner = true;
+        }
+    });
+    for id in ["role-of-ada", "role-of-cam", "approve-bo"] {
+        assert!(!there(cx, id), "{id}");
+    }
+    assert!(there(cx, "more-cam"));
+
+    // An administrator manages members only, and no device of another administrator or an owner, their own neither.
+    let (_app, _, _, cx) = page(Rank::Admin, &|_| {});
+    assert!(there(cx, "more-bo") && there(cx, "approve-bo") && !there(cx, "more-dee") && !there(cx, "more-cam"));
+    click(cx, "member-dee");
+    assert!(there(cx, "devices-dee") && !there(cx, "withdraw-dee-key-of-dee"));
+
+    // Nor one of a member that needs an owner.
+    let (_app, _, _, cx) = page(Rank::Admin, &|org| org.devices.iter_mut().filter(|d| *d.name == *"bo").for_each(|d| d.requires_owner = true));
+    click(cx, "member-bo");
+    assert!(there(cx, "devices-bo") && !there(cx, "approve-bo-key-of-bo"));
+
+    // An owner's only device stays, and so does another owner's.
+    let (_app, _, _, cx) = page(Rank::Owner, &|_| {});
+    click(cx, "member-ada");
+    assert!(there(cx, "devices-ada") && !there(cx, "withdraw-ada-key-of-ada"));
+    click(cx, "member-dee");
+    assert!(there(cx, "devices-dee") && !there(cx, "withdraw-dee-key-of-dee"));
+
+    // With a second one either can go. An owner who recovered is approved by another, though the relay calls their
+    // device approved.
+    let (_app, fake, _, cx) = page(Rank::Owner, &|org| {
+        let ada = org.devices.iter().find(|d| *d.name == *"ada").unwrap().clone();
+        org.devices.push(OrgDevice { signing: "laptop-of-ada".into(), fingerprint: Some("e".repeat(64)), ..ada });
+        org.devices.iter_mut().filter(|d| *d.name == *"dee").for_each(|d| d.requires_owner = true);
+    });
+    click(cx, "member-ada");
+    assert!(there(cx, "withdraw-ada-key-of-ada") && there(cx, "withdraw-ada-laptop-of-ada"));
+    click(cx, "approve-dee");
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [Step::Org("lab".into(), OrgAction::Approve { account: "dee".into(), device: "key-of-dee".into() })]);
 }
 
 #[test]

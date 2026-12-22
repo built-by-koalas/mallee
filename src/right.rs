@@ -851,11 +851,10 @@ mod tests {
             Row::Change(file("tests/store_atomic.rs", Change::Added, 52, 0), Group::Branch),
             Row::Change(file("src/notes.rs", Change::Modified, 6, 3), Group::Branch),
         ];
-        let local = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
         assert_eq!(Section::Changes.heading("atomic-save", "box", 30).to_string(), "Changes  atomic-save · box");
-        assert_eq!(Section::Changes.heading("sydney", "local", 40).to_string(), format!("Changes  sydney · {local}"));
-        assert_eq!(Section::Files.heading("sydney", "", 40).to_string(), format!("Files  sydney · {local}"));
-        assert_eq!(Section::Review.heading("sydney", "local", 40).to_string(), format!("Review  sydney · {local}"));
+        assert_eq!(Section::Changes.heading("sydney", "local", 40).to_string(), "Changes  sydney · this computer");
+        assert_eq!(Section::Files.heading("sydney", "", 40).to_string(), "Files  sydney · this computer");
+        assert_eq!(Section::Review.heading("sydney", "local", 40).to_string(), "Review  sydney · this computer");
         let all = count(&branch, Group::Branch, true).to_string();
         assert_eq!(all, "3 files · +96 \u{2212}12");
         assert!(!all.contains('-'));

@@ -25,7 +25,7 @@ pub(super) const LOOK: Duration = Duration::from_secs(2);
 /// What follows the machines, and what they last said of each project by its root.
 #[derive(Default)]
 pub(crate) struct There {
-    projects: HashMap<String, Followed>,
+    pub(super) projects: HashMap<String, Followed>,
     pub(super) follows: Option<Sender<Vec<String>>>,
     /// The machines ssh cannot reach, by name: what the Inbox, Machines and the worktree filter all go by, as each
     /// thread on one does (`Pane::watch_machine`).
@@ -34,8 +34,8 @@ pub(crate) struct There {
 }
 
 #[derive(Default)]
-struct Followed {
-    machines: Vec<Machine>,
+pub(super) struct Followed {
+    pub(super) machines: Vec<Machine>,
     /// When each agent that asks was first heard to.
     since: HashMap<String, i64>,
 }
@@ -232,10 +232,10 @@ impl There {
         }
     }
 
-    /// Whether the machine began or stopped answering, or has other worktrees of the project than before.
-    fn hear(&mut self, root: &str, machine: Machine) -> bool {
+    /// Whether the machine began or stopped answering, or has other worktrees or branches of the project than before.
+    pub(super) fn hear(&mut self, root: &str, machine: Machine) -> bool {
         let Some(f) = self.projects.get_mut(root) else { return false };
-        let key = |m: &Machine| (m.answers, m.worktrees.iter().map(|w| w.path.clone()).collect::<Vec<_>>());
+        let key = |m: &Machine| (m.answers, m.worktrees.iter().map(|w| (w.path.clone(), w.branch.clone())).collect::<Vec<_>>());
         // That it is being asked is no news: what it then says is.
         let (new, asked) = (key(&machine), machine.answers.is_none() && machine.detail.is_empty());
         let changed = match f.machines.iter_mut().find(|m| m.name == machine.name) {
