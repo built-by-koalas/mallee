@@ -61,6 +61,7 @@ pub mod transcript;
 pub mod terminal_link;
 pub mod tmux;
 pub mod types;
+pub mod worktrees;
 
 pub use session::*;
 
