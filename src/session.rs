@@ -1874,7 +1874,9 @@ impl Session {
         }
         let read = || tmux::screen(&target.pane, &self.agent);
         if let Some(request) = permission.as_ref().filter(|_| ready(&read())) { thread::sleep(mux::undrawn(request)); }
-        let screen = settled(read, |screen| ready(screen) && tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok());
+        let empty = |screen: &str| tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok();
+        let mut screen = settled(read, |screen| ready(screen) && empty(screen));
+        while ready(&screen) && !empty(&screen) && crate::acts::just_sent(&target.pane) { screen = settled(read, |screen| ready(screen) && empty(screen)); }
         if !ready(&screen) { return Err(Busy(CHECK.into())); }
         tmux::check_phone_input(&target.pane, &self.agent, &screen).map_err(Draft)?;
         let canonical = tmux::line_input(&target.pane).map_err(Busy)?;
