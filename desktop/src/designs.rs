@@ -230,6 +230,8 @@ pub(crate) struct DesignsView {
     picked: Option<Spot>,
     /// A comment of the thread shown beside its pin.
     open: Option<i64>,
+    /// The comment just sent and its element: the picture has no mark for it until it is drawn again.
+    sent: Option<(i64, Spot)>,
     writing: Option<Writing>,
     input: Input,
     /// Kept words were put back: Enter alone saves them.
@@ -275,6 +277,7 @@ impl DesignsView {
             hover: None,
             picked: None,
             open: None,
+            sent: None,
             writing: None,
             input: Input::default(),
             back: false,
@@ -792,14 +795,15 @@ impl DesignsView {
                 self.act(move |d| d.reply(&slug, id, &words, "you"), |v, _| v.stop_writing(), cx);
             }
             Writing::Comment(spot) => {
-                let spot = spot.clone();
+                let (spot, on) = (spot.clone(), spot.clone());
                 self.act(
                     move |d| {
                         spot.check(d, &slug)?;
                         d.comment(&slug, &spot.frame, &spot.path, &words, "you", spot.base)
                     },
-                    |v, id| {
+                    move |v, id| {
                         v.stop_writing();
+                        v.sent = Some((id, on));
                         (v.open, v.picked, v.tool) = (Some(id), None, Tool::Select);
                     },
                     cx,
