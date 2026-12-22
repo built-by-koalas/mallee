@@ -79,6 +79,8 @@ pub enum Msg {
     /// A checked write reached the bound pane. Transcript and stop confirmation follow separately.
     Delivered(u64),
     SendFailed(u64, String),
+    /// a reply about a plan is no longer on its way; what came of it was said before
+    PlanReplied,
     InterruptFailed(u64, Instant, String),
     /// Where a carried conversation went.
     Made(String),
@@ -95,6 +97,13 @@ pub enum Msg {
     /// an agent come to run in this worktree just after mallee began (mallee opening its windows again
     /// after a move, mallee's first): its pane and which agent
     Join(String, String),
+}
+
+/// Says PlanReplied once dropped, however the thread that has it ends.
+struct Replying(Sender<Msg>);
+
+impl Drop for Replying {
+    fn drop(&mut self) { let _ = self.0.send(Msg::PlanReplied); }
 }
 
 /// Runs something slow (typing into tmux) off the screen's thread; a failure comes back as a note.
@@ -639,6 +648,7 @@ pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut pub
     loop {
         let (roots, snapshot) = sources();
         let next = Instant::now() + Duration::from_secs(10);
+        let looks = crate::attention::looks();
         for (i, &agent) in readers::AGENTS.iter().enumerate() {
             if !pending.insert(i) { continue; }
             let (send, roots) = (send.clone(), roots.clone());
@@ -651,7 +661,9 @@ pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut pub
         let mut changed = true;
         while let Some(wait) = next.checked_duration_since(Instant::now()) {
             // Coalesce fast local reads into a single paint.
-            let wait = if changed { wait.min(Duration::from_millis(80)) } else { wait };
+            // someone looks again: all of it is read at once
+            if crate::attention::looks() != looks { break; }
+            let wait = wait.min(Duration::from_millis(if changed { 80 } else { 250 }));
             if let Ok((i, threads)) = results.recv_timeout(wait) {
                 pending.remove(&i);
                 if let Some(threads) = threads { latest.insert(i, recent(threads).collect::<Vec<_>>()); }
@@ -1180,6 +1192,8 @@ pub struct Session {
     /// a part read since from before)
     /// the version of the plan Start was sent for, until it fails
     plan_starting: Option<(u64, String)>,
+    /// replies about a plan on their way
+    plan_replies: usize,
     /// the next message asks pi for a plan (it has no plan mode)
     pub plan_next: bool,
     /// the message on its way took plan_next: given back if it does not arrive
@@ -1425,7 +1439,9 @@ impl Session {
         let to = target.recipient.as_deref().cloned().unwrap_or_else(|| mux::Pane { id: target.pane.clone(), agent: agent.clone(), ..Default::default() });
         let through = self.state.asks.clone();
         let answered = through.is_some();
+        self.plan_replies += 1;
         thread::spawn(move || {
+            let _replying = Replying(tx.clone());
             let say = |words: &str| match &target.recipient {
                 _ if agent == "codex" && codex_locked(&mux::capture(&to.id)) => Err(CODEX_LOCKED.into()),
                 Some(p) => mux::say_to(p, words),
@@ -1687,6 +1703,7 @@ impl Session {
             before_revision: 0,
             live: BTreeMap::new(),
             plan_starting: None,
+            plan_replies: 0,
             plan_next: false,
             plan_asked: false,
             plan_read: Default::default(),
@@ -1731,6 +1748,7 @@ impl Session {
 
     // The JSON stream needs the turns changed in a batch, including edits to older tool calls.
     pub(crate) fn take_with_changes(&mut self, msg: Msg, mut changed: impl FnMut(u64, Option<Turn>)) -> Option<Msg> {
+        if matches!(msg, Msg::PlanReplied) { self.plan_replies -= 1; return None; }
         self.plan_read.take();
         // from the agent as it was before a switch, too: Start can be pressed again
         if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
@@ -2600,6 +2618,14 @@ impl Session {
         });
     }
 
+    /// Something said here is still on its way, or its subs' news is still to be passed on: only this mallee
+    /// does either. (An agent at work needs no mallee.)
+    pub fn unfinished(&self) -> bool {
+        self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.recapping || !self.queue.is_empty()
+            || matches!(self.warm, Some(Warm::Starting(..))) || self.plan_replies > 0 || !self.sub_news.is_empty()
+            || self.tabs.iter().skip(1).any(|t| t.state == "working")
+    }
+
     pub fn working(&self) -> bool {
         self.busy && self.stopped.is_none() && self.state.asks.is_none() && !self.state.sign_in
     }
@@ -3006,6 +3032,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_is_on_its_way_from_here_is_unfinished_and_a_turn_is_not() {
+        let new = || { let (tx, rx) = std::sync::mpsc::channel(); Session::new("/x".into(), "claude".into(), Default::default(), tx, rx) };
+        assert!(!new().unfinished());
+        let tab = |state| sub::Tab { state, ..Default::default() };
+        let each: [(&str, fn(&mut Session), bool); 9] = [
+            ("an agent starting", |s| s.starting = Some(Starting { agent: "claude".into(), model: String::new(), effort: String::new(), words: None, replaces: None, conv: None }), true),
+            ("one warming up", |s| s.warm = Some(Warm::Starting(String::new(), String::new(), String::new())), true),
+            ("words not yet in the thread", |s| s.pending = Some("hi".into()), true),
+            ("a first task", |s| s.first = Some("hi".into()), true),
+            ("a queued message", |s| s.queue.push("hi".into()), true),
+            ("a recap", |s| s.recapping = true, true),
+            ("a sub's news", |s| s.sub_news.push(Default::default()), true),
+            ("one warmed up", |s| s.warm = Some(Warm::Ready(String::new(), String::new(), String::new(), String::new())), false),
+            ("nothing", |_| {}, false),
+        ];
+        for (what, with, unfinished) in each {
+            let mut s = new();
+            with(&mut s);
+            assert_eq!(s.unfinished(), unfinished, "{what}");
+        }
+        let mut s = new();
+        s.tabs = vec![tab("working"), tab("resting")];
+        assert!(!s.unfinished(), "the main agent's own turn goes on without mallee");
+        s.tabs[1].state = "working";
+        assert!(s.unfinished(), "a sub at work reports here");
+    }
+
+    #[test]
     fn koala_carries_the_project_as_a_single_argument_on_launch_and_resume() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/agent".into(), "claude".into(), Default::default(), tx, rx);
@@ -3225,6 +3279,27 @@ mod tests {
     }
 
     #[test]
+    fn a_start_through_the_plans_approval_is_unfinished_until_it_is_sent() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: "codex".into(), ..Default::default() }));
+        let mut s = Session::new("/x".into(), "codex".into(), target, tx, rx);
+        s.live.insert(1, Box::new(Turn { n: 1, kind: "said".into(), plan: Some("# Plan".into()), ..Default::default() }));
+        s.state.asks = Some(Default::default());
+        s.reply_plan(crate::plan::Reply::Start).unwrap();
+        assert!(s.pending.is_none() && s.unfinished(), "on its way");
+        // what came of it is heard first, then that it is over
+        let came = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(came, Msg::Answered(..)));
+        s.take(came);
+        assert!(s.unfinished(), "its answer may still be to keep");
+        let over = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        s.take(over);
+        // as after one that went through, which stays marked as sent
+        s.plan_starting = Some(s.plan_now().unwrap().key());
+        assert!(!s.unfinished());
+    }
+
+    #[test]
     fn a_message_that_was_to_ask_for_a_plan_still_does_when_sent_again() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "pi".into(), Arc::default(), tx, rx);
@@ -3381,9 +3456,11 @@ pub fn next_queued(queue: &mut Vec<String>, busy: bool, asking: bool) -> Option<
 
 /// The agent and model last chosen, kept as two lines, for mallee started with none named.
 pub fn remember(agent: &str, model: &str) {
-    let f = config_file("last");
-    let _ = f.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(&f, format!("{agent}\n{model}\n"));
+    let _ = choose(agent, model);
+}
+/// The same, picked in Settings: said when it could not be kept.
+pub fn choose(agent: &str, model: &str) -> Result<(), String> {
+    crate::files::write(&config_file("last"), &format!("{agent}\n{model}\n"))
 }
 pub fn last_chosen() -> Option<(String, String)> {
     let t = std::fs::read_to_string(config_file("last")).ok()?;

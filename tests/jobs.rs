@@ -1,6 +1,7 @@
+mod lab;
 use std::process::{Command, Output};
 
-struct Home(tempfile::TempDir);
+struct Home(lab::Lab);
 
 impl Home {
     fn call(&self, folder: &str, args: &[&str]) -> Output {
@@ -24,15 +25,9 @@ impl Home {
     }
 }
 
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = Command::new("tmux").arg("-S").arg(self.0.path().join("tmux")).arg("kill-server").output();
-    }
-}
-
 #[test]
 fn jobs_stay_in_their_checkout_keep_status_and_do_not_mix_runs() {
-    let h = Home(tempfile::tempdir().unwrap());
+    let h = Home(lab::Lab::new());
     let sub = "checkout café";
     std::fs::create_dir(h.0.path().join(sub)).unwrap();
     assert!(h.ok("", &["jobs"]).is_empty());
@@ -137,7 +132,7 @@ fn jobs_stay_in_their_checkout_keep_status_and_do_not_mix_runs() {
 
 #[test]
 fn recipe_directories_and_environment_are_scoped_and_literal() {
-    let h = Home(tempfile::tempdir().unwrap());
+    let h = Home(lab::Lab::new());
     let cwd = "packages #1; echo";
     std::fs::create_dir(h.0.path().join(cwd)).unwrap();
     std::os::unix::fs::symlink("..", h.0.path().join("away")).unwrap();
@@ -162,7 +157,7 @@ fn recipe_directories_and_environment_are_scoped_and_literal() {
 
 #[test]
 fn a_stale_menu_cannot_stop_or_erase_a_replacement_and_history_keeps_the_branch() {
-    let h = Home(tempfile::tempdir().unwrap());
+    let h = Home(lab::Lab::new());
     let git = |args: &[&str]| {
         let out = Command::new("git").current_dir(h.0.path()).args(["-c", "user.email=test@example.org", "-c", "user.name=Test"]).args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -197,7 +192,7 @@ fn a_stale_menu_cannot_stop_or_erase_a_replacement_and_history_keeps_the_branch(
 
 #[test]
 fn fast_reruns_keep_only_the_current_log_and_exit_code() {
-    let h = Home(tempfile::tempdir().unwrap());
+    let h = Home(lab::Lab::new());
     for (command, code, log) in [
         ("seq 1 80; exit 17", 17, "80\n"),
         ("printf 'Pane is dead (user text)'", 0, "Pane is dead (user text)\n"),
@@ -212,7 +207,7 @@ fn fast_reruns_keep_only_the_current_log_and_exit_code() {
 
 #[test]
 fn competing_starts_leave_one_inspectable_run_for_a_new_or_existing_name() {
-    let h = Home(tempfile::tempdir().unwrap());
+    let h = Home(lab::Lab::new());
     for attempt in 1..=2 {
         let start = std::sync::Barrier::new(2);
         let launch = || {

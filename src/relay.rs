@@ -557,7 +557,10 @@ fn send(out: &mut impl Write, frame: &impl Serialize) -> Result<(), String> {
 }
 
 /// Frames queue for a writer thread. A reader that leaves the queue full past `patience` is cut off,
-/// so it cannot hold a relay worker. Memory stays under 64 frames of 96 KiB.
+/// so it cannot hold a relay worker. Keeping the queue small bounds both memory (4 frames of 96 KiB)
+/// and how many frames are buffered ahead of a logout or revocation check.
+const PACED_QUEUE: usize = 4;
+
 struct Paced {
     queue: Option<mpsc::SyncSender<Vec<u8>>>,
     done: mpsc::Receiver<()>,
@@ -566,7 +569,7 @@ struct Paced {
 
 impl Paced {
     fn new(mut out: impl Write + Send + 'static, patience: Duration) -> Self {
-        let (queue, frames) = mpsc::sync_channel::<Vec<u8>>(64);
+        let (queue, frames) = mpsc::sync_channel::<Vec<u8>>(PACED_QUEUE);
         let (finished, done) = mpsc::channel();
         std::thread::spawn(move || {
             for frame in frames {

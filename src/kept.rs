@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use crate::files;
 use mallee_threads::Conversation;
 
 fn file(list: &str) -> PathBuf {
@@ -15,22 +16,23 @@ fn file(list: &str) -> PathBuf {
 
 /// Threads by id, one a line in ~/.config/mallee/<list>: "pinned", or "archived" (hidden from the sidebar, not deleted).
 pub fn ids(list: &str) -> Vec<String> {
-    std::fs::read_to_string(file(list)).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+    read(list).unwrap_or_default()
+}
+
+fn read(list: &str) -> Result<Vec<String>, String> {
+    Ok(files::read(&file(list))?.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
 }
 
 /// A list of threads, kept.
 pub fn keep_ids(list: &str, ids: &[String]) -> Result<(), String> {
-    let file = file(list);
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(file, ids.iter().map(|i| format!("{i}\n")).collect::<String>()).map_err(|e| e.to_string())
+    files::write(&file(list), &ids.iter().map(|i| format!("{i}\n")).collect::<String>())
 }
 
 /// One thread put first on a list ("pinned", "archived", "muted"), or taken off it. The list is
 /// read again first: another mallee may have changed it since.
 pub fn set(list: &str, id: &str, on: bool) -> Result<Vec<String>, String> {
-    let mut ids = ids(list);
+    let _turn = files::turn(&file(list))?;
+    let mut ids = read(list)?;
     ids.retain(|i| i != id);
     if on {
         ids.insert(0, id.to_owned());
@@ -42,7 +44,11 @@ pub fn set(list: &str, id: &str, on: bool) -> Result<Vec<String>, String> {
 /// name; a project's sections are ordered as they first appear), "hidden" (when it was last
 /// active, hidden until it replies), "names" (what you renamed it to), "sidebar" (list options).
 pub fn values(list: &str) -> Vec<(String, String)> {
-    ids(list).iter().filter_map(|l| l.split_once('\t')).map(|(id, v)| (id.to_owned(), v.to_owned())).collect()
+    pairs(ids(list))
+}
+
+fn pairs(lines: Vec<String>) -> Vec<(String, String)> {
+    lines.iter().filter_map(|l| l.split_once('\t')).map(|(id, v)| (id.to_owned(), v.to_owned())).collect()
 }
 
 /// One thread's value set, last in the list, or taken off with None (or nothing but spaces).
@@ -58,7 +64,8 @@ fn keep_values(list: &str, all: Vec<(String, String)>) -> Result<Vec<(String, St
 
 /// One thread's value set or taken off, the list read again first.
 pub fn set_value(list: &str, id: &str, value: Option<&str>) -> Result<Vec<(String, String)>, String> {
-    let mut all = values(list);
+    let _turn = files::turn(&file(list))?;
+    let mut all = pairs(read(list)?);
     put(&mut all, id, value);
     keep_values(list, all)
 }
@@ -66,7 +73,8 @@ pub fn set_value(list: &str, id: &str, value: Option<&str>) -> Result<Vec<(Strin
 /// Every thread of one value (a section) moved to just before the first of another, as sections
 /// are ordered by hand.
 pub fn move_before(list: &str, value: &str, other: &str) -> Result<Vec<(String, String)>, String> {
-    let mut all = values(list);
+    let _turn = files::turn(&file(list))?;
+    let mut all = pairs(read(list)?);
     before(&mut all, value, other);
     keep_values(list, all)
 }

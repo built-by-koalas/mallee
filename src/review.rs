@@ -464,7 +464,8 @@ fn through_tmux() -> bool {
                 }
                 ON.store(on, Ordering::Relaxed);
                 was = front;
-                std::thread::sleep(std::time::Duration::from_secs(5));
+                // a terminal come in front says so by its focus or its size
+                mallee::attention::wait(std::time::Duration::from_secs(60), std::time::Duration::from_secs(600));
             }
         });
     });
@@ -958,7 +959,7 @@ pub struct Review {
     pub side: Side,
     /// words being written: a finding on the line in hand, or a reply to the finding in hand
     pub writing: Option<String>,
-    held_comment: String,
+    pub held_comment: String,
     picking: Option<(Choices, usize)>,
     /// the finding being filed is for the agent: its note says how it is handed over
     pub for_agent: bool,
