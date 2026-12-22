@@ -178,6 +178,8 @@ fn trusts_a_folder(agent: &str, a: &Asks) -> bool {
 
 /// How often this question was answered from here, where what it is about says which it is: once more in the same words,
 /// about the same, is another question.
+// ponytail: known gap: answered in its own terminal nobody counts it, so the same call asking once more in the same words
+// still takes the id it was read with before. It allows what was read, for the very call it was read of
 fn answered(pane: &str, id: &str) -> usize {
     crate::mux::tagged(pane, "answered").split_whitespace().filter(|was| id.starts_with(*was)).count()
 }
