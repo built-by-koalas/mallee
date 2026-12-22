@@ -31,9 +31,10 @@ struct Kept {
     past: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     never: Vec<String>,
-    /// the time of the message it was gone on from last, and the key of the words that did
-    #[serde(skip_serializing_if = "Option::is_none")]
-    gone_on: Option<(String, String)>,
+    /// the times of the messages it was gone on from, and the key of the words that did. All of them: a window that is
+    /// behind can ask from an earlier one
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gone_on: Vec<(String, String)>,
 }
 
 /// Words that left the box. Written down before any of them is typed, and only the page takes them out: once a turn has
@@ -207,18 +208,18 @@ impl Words {
             if k.never.iter().any(|n| n == key) { return Err(super::refused(GIVEN_BACK, if thread == "new" { "not_started" } else { "changed" })); }
             // once from each place, whoever says it, also while nobody knows whether that arrived
             let goes_on = p["goes_on"].as_str().map(|at| (at.to_owned(), key.to_owned()));
-            if let (Some(new), Some(was)) = (&goes_on, &k.gone_on) && new.0 == was.0 && new.1 != was.1 { return Err(super::refused(crate::serve::WENT_ON, "went_on")); }
+            if goes_on.iter().any(|new| k.gone_on.iter().any(|was| new.0 == was.0 && new.1 != was.1)) { return Err(super::refused(crate::serve::WENT_ON, "went_on")); }
             if let Some(s) = k.sent.iter_mut().find(|s| s.key == key) {
                 // (tried again, they can be there; and the box has gone on since)
                 if s.failed.take().is_some() {
-                    if goes_on.is_some() { k.gone_on = goes_on; }
+                    k.goes_on(goes_on);
                     return Ok(None);
                 }
                 return Ok(Some(s.through.map_or_else(super::maybe, |n| json!({"result": {"through": n}}))));
             }
             if k.used(key) { return Ok(Some(super::maybe())); }
             remember(&mut k.past, key);
-            if goes_on.is_some() { k.gone_on = goes_on; }
+            k.goes_on(goes_on);
             let done = |s: &Sent| has(&p["done"], &s.key);
             let again = k.sent.iter().any(|s| done(s) && (s.unsure() || s.again));
             k.sent.retain(|s| !done(s));
@@ -314,7 +315,7 @@ impl Words {
         let (old, mut new) = (read(other)?, read(file)?);
         for key in old.past { remember(&mut new.past, &key); }
         for key in old.never { remember(&mut new.never, &key); }
-        new.gone_on = new.gone_on.or(old.gone_on);
+        new.goes_on(old.gone_on);
         drafts::keep(file, &new).map_err(|e| e.to_string())
     }
 
@@ -338,7 +339,7 @@ impl Words {
         new.sent.splice(0..0, old.sent.into_iter().filter(|o| new.sent.iter().all(|n| n.key != o.key)).collect::<Vec<_>>());
         for key in old.past { remember(&mut new.past, &key); }
         for key in old.never { remember(&mut new.never, &key); }
-        new.gone_on = new.gone_on.or(old.gone_on);
+        new.goes_on(old.gone_on);
         drafts::keep(to, &new).and_then(|()| std::fs::remove_file(from)).map_err(|e| e.to_string())
     }
 
@@ -393,7 +394,13 @@ impl Kept {
     fn fails(&mut self, key: &str, why: &str) {
         let Some(s) = self.sent.iter_mut().find(|s| s.key == key) else { return };
         s.fails(why);
-        if s.failed.is_some() && self.gone_on.as_ref().is_some_and(|g| g.1 == key) { self.gone_on = None; }
+        if s.failed.is_some() { self.gone_on.retain(|g| g.1 != key); }
+    }
+
+    /// The last thousand, as with the keys.
+    fn goes_on(&mut self, from: impl IntoIterator<Item = (String, String)>) {
+        for new in from { if !self.gone_on.contains(&new) { self.gone_on.push(new); } }
+        self.gone_on.drain(..self.gone_on.len().saturating_sub(1000));
     }
 
     /// These words are no draft any more, if they are all of it.
@@ -770,6 +777,16 @@ mod tests {
         page.heard("go-two", json!({"error": "It is at work.", "code": "busy"}));
         assert_eq!(goes(&page, "a", "go-three", "t2"), Ok(GO));
         assert_eq!(goes(&page, "b", "go-two", "t2"), went);
+        // a window that is behind asks from an earlier place, and is refused by the child: what is taken stays so
+        assert_eq!(goes(&page, "c", "go-late", "t0"), Ok(GO));
+        page.heard("go-late", super::super::refused(crate::serve::WENT_ON, "went_on"));
+        for at in ["t1", "t2"] { assert_eq!(goes(&page, "b", "go-more", at), went, "{at}"); }
+        // under two names, each gone on from: once they are one thread both are taken
+        for (thread, at) in [("pane:7:%2", "u1"), ("claude:c2", "u2")] {
+            page.words.leaves(thread, &json!({"goes_on": at}), &format!("go-from-{at}"), "Go on", "", ANY).unwrap();
+        }
+        page.words.moved("pane:7:%2", "claude:c2").unwrap();
+        for at in ["u1", "u2"] { assert_eq!(page.words.leaves("claude:c2", &json!({"goes_on": at}), "go-again", "Go on", "", ANY).unwrap_err()["code"], "went_on", "{at}"); }
         // words of one's own go whenever
         assert_eq!(page.ask("b", "say", "own-one", json!({"text": "Fix the cart"})), Ok(GO));
     }
