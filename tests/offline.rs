@@ -54,6 +54,9 @@ fn the_terminal_app_stays_live_and_keeps_what_it_could_not_send() { in_a_lab(app
 #[test]
 fn a_turn_is_stopped_only_where_its_machine_is_reached() { in_a_lab(stops); }
 
+#[test]
+fn a_claude_with_a_clock_in_its_status_line_is_seen_to_have_stopped() { in_a_lab(clock); }
+
 /// Run again as a process of its own, in a home, a tmux and a machine made for it.
 fn in_a_lab(run: fn(&Path)) {
     if let Some(dir) = std::env::var_os("MALLEE_TEST_OFFLINE") { return run(Path::new(&dir)); }
@@ -386,6 +389,31 @@ fn stops(dir: &Path) {
     net("up");
     sub::stop_turn(&typed).unwrap();
     until("the key", || (!mux::alive(&id)).then_some(()));
+}
+
+/// A claude stopped at its question that doesn't say so: a clock under its message box is no sign of work, one above it is.
+fn clock(dir: &Path) {
+    script(&dir.join("asks"), r#"#!/bin/sh
+printf '\033[2J\033[HWhich size?\n❯ 1. Basic\n  2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+stty raw -echo; dd bs=1 count=1 >/dev/null 2>&1
+rule=────────────────────────────────────────
+printf '\033[2J'
+while :; do
+    now=$(date +%T); above=; under=
+    [ "$1" = above ] && above=$now || under=$now
+    printf '\033[H❯ make it %s\r\n\r\n%s\r\n❯ \r\n%s\r\n  shop %s\r\n' "$above" "$rule" "$rule" "$under"
+    sleep .5
+done
+"#);
+    for at in ["under", "above"] {
+        let run = format!("'{}' {at}", dir.join("asks").display());
+        let id = mallee::tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", at, &run]).unwrap().trim().to_owned();
+        for (k, v) in [("agent", "claude"), ("state", "asks")] { mux::tag(&id, k, v); }
+        let pane = || mux::all_panes().into_iter().find(|p| p.id == id).unwrap();
+        let shown = until("its question", || sub::observe(&pane()).1);
+        let stopped = sub::stop_asking(&pane(), &shown);
+        assert_eq!((stopped.is_ok(), pane().state.as_str()), if at == "under" { (true, "done") } else { (false, "asks") }, "{at}: {stopped:?}");
+    }
 }
 
 /// The real app in a terminal of the test's own tmux.

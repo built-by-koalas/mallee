@@ -488,8 +488,9 @@ pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
             _ => false,
         };
         // not every sign of work is known: unless it says that it stopped, its screen must stand still too
-        if !says_so && screen != last { rests = None; }
-        last = screen;
+        let still = without_status(&p.agent, &screen);
+        if !says_so && still != last { rests = None; }
+        last = still;
         let wait = Duration::from_millis(if says_so { 500 } else { 2000 });
         if rests.get_or_insert_with(Instant::now).elapsed() < wait { continue; }
         // else it would be taken to ask, or to work, for good; not over what a message typed meanwhile made it say
@@ -497,6 +498,17 @@ pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("{} hasn't stopped yet. It may be asking something else.", p.agent))
+}
+
+/// A screen without what stands under claude's message box: a clock in the person's own status line there never stands still.
+fn without_status(agent: &str, screen: &str) -> String {
+    let lines: Vec<&str> = screen.lines().collect();
+    // (between two rules, and marked: another rule on its screen is no box's)
+    let marked = |r: &std::ops::Range<usize>| r.start > 0 && lines[r.clone()].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with('❯'));
+    match tmux::editor("claude", &lines).filter(|r| agent == "claude" && marked(r)) {
+        Some(r) => lines[..r.end].join("\n"),
+        None => screen.to_owned(),
+    }
 }
 
 /// opencode's page after a no to one of its own subagents' requests, where nothing is refused until it is sent; or a
