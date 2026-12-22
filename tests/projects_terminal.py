@@ -1870,7 +1870,7 @@ def hook_health(root: Path):
     assert json.loads(codex.read_text())["private"] == "SECRET" and plugin.read_text() == "hand written\n"
     assert not json.loads(hooks("--json"))["auto_install"]
     t.keys("Enter")
-    t.expect("Auto-install off · 0/5 files current")
+    t.expect("Auto-install off · 0/6 files current")
     t.keys("Escape")
     t.expect("stay here", absent="Agent hooks")
     print("PASS  hook status, filter, refresh, disabled marker and independent provider recovery")
