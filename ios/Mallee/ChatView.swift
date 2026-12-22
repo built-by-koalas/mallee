@@ -69,7 +69,7 @@ struct ChatView: View {
         .alert("SSH public key copied", isPresented: $copied) {
             Button("OK") {}
         } message: {
-            Text("Add the entire line, including restrict, to ~/.ssh/authorized_keys on the machine, then connect.")
+            Text("Put the entire line in ~/.ssh/authorized_keys on the machine, in place of any older line that ends in \(Identity.comment), then connect.")
         }
     }
 

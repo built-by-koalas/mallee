@@ -169,7 +169,8 @@ enum KeyHistory: CaseIterable { case fresh, upgrade, downgradeThenUpgrade }
     }
 }
 
-@Test func copiedSSHKeyRestrictsForwardingAndPTYs() {
+@Test func copiedSSHKeyRunsOnlyMalleeWithoutForwardingOrPTYs() {
     let key = NIOSSHPrivateKey(ed25519Key: .init()).publicKey
-    #expect(Identity.authorizedKey(key) == "restrict " + String(openSSHPublicKey: key) + " mallee-iphone")
+    #expect(Identity.authorizedKey(key) == Identity.only + String(openSSHPublicKey: key) + " mallee-iphone")
+    #expect(Identity.only.hasPrefix(#"restrict,command=""#) && Identity.only.hasSuffix(#"mallee connect --koala --sessions --phone" "#))
 }

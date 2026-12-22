@@ -3,10 +3,16 @@ import NIOPosix
 import SwiftUI
 
 extension Identity {
-    // Everything the Mac needs, as one line to paste. The key is base64, so the quotes hold for any shell.
-    static func setup(_ key: String) -> String {
-        "mkdir -p ~/.ssh && printf '\\n%s\\n' '\(key)' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
-    }
+    // Everything the machine needs, as one line to paste. It takes out the older lines of this key and adds the new one.
+    // Every other line stays byte for byte, in a new file that takes the old one's place only when all went well. A link,
+    // or a file someone else keeps, is left alone. No single quote, "!" or doubled backslash, so that any login shell
+    // hands it to sh as it stands. tests/phone_key.rs runs it from here.
+    static func setup(_ key: String) -> String { "sh -c '\(replace)' mallee '\(key)' '\(others)'" }
+
+    static let replace = #"set -eu; umask 077; cd "$HOME"; f=.ssh/authorized_keys; stop() { echo "Nothing was changed: $1 Put this line there by hand, in place of any older one that ends in mallee-iphone:" >&2; printf "%s\n" "$line" >&2; exit 1; }; line=$1; mkdir -p .ssh; [ -O .ssh ] || stop "~/.ssh belongs to someone else."; if [ -L $f ]; then stop "~/$f is a link."; fi; if [ -e $f ]; then [ -f $f ] && [ -O $f ] && [ -w $f ] || stop "~/$f is not yours to write."; if grep -qiE "^#.*(managed by|do not edit|generated)" $f; then stop "~/$f is kept by another program."; fi; fi; old=$(mktemp $f.XXXXXX); trap "rm -f $old" 0; new=$(mktemp $f.XXXXXX); trap "rm -f $old $new" 0; if [ -e $f ]; then cat $f > $old; fi; key=${line% *}; LC_ALL=C awk -v key="${key##* }" "$2" $old > $new; printf "%s\n" "$line" >> $new; if [ -e $f ]; then cmp -s $f $old || stop "~/$f changed meanwhile."; ln $old $f.old 2>/dev/null || :; fi; chmod 700 .ssh; mv -f $new $f; echo "Done. With its key the phone can run only mallee here.""#
+
+    // The lines that are not this key's: its type and key stand first, or after the options. What is quoted isn't looked at.
+    static let others = #"{ s = $0; sub(/\r$/, "", s); b = sprintf("%c", 92); gsub(b b "\"", "", s); gsub(/"[^"]*"/, "", s); n = split(s, w, /[ \t]+/); i = w[1] == "" ? 2 : 1; if (w[i] ~ /^#/) { print; next } for (j = i; j <= i + 1; j++) if (w[j] == "ssh-ed25519" && w[j + 1] == key) next; print }"#
 }
 
 extension ConnectionError {
@@ -23,7 +29,7 @@ extension ConnectionError {
             return "\(host) is there but refused SSH. On a Mac, turn on Remote Login in System Settings, General, Sharing. Check the port too."
         case is IOError: return silent
         case ChannelError.connectTimeout: return silent
-        case ConnectionError.remote(let said) where said.contains("mallee") && said.contains("not found"):
+        case ConnectionError.remote(let said) where said.contains("mallee") && (said.contains("not found") || said.contains("env:")):
             return "Mallee is not installed on \(host). Install it there, then connect again."
         case ConnectionError.remote(let said) where said.contains("cd:"):
             return "The project folder was not found on \(host). Check the path, or leave it empty."
@@ -108,7 +114,7 @@ struct ConnectView: View {
             title("Let this phone in")
             Text("This phone made its own key, and the secret half never leaves it. Open Terminal on your Mac, paste this line and press Return.")
                 .sized(16).lineSpacing(3).foregroundStyle(Color.second)
-            Text("With this key the phone can run any command on that Mac as you, not only mallee. To take it back, delete the line that ends in \(Identity.comment) from ~/.ssh/authorized_keys.")
+            Text("With this key the phone can run only mallee on that computer. Through mallee it can start agents and answer them, and they run commands as you. To take it back, delete the line that ends in \(Identity.comment) from ~/.ssh/authorized_keys.")
                 .sized(16).lineSpacing(3)
             if let key {
                 let line = Identity.setup(key)

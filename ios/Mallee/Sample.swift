@@ -14,7 +14,7 @@ extension Identity {
     // What goes into authorized_keys on the machine.
     static func line() async throws -> String {
         #if DEBUG
-        if UserDefaults.standard.string(forKey: "sample") != nil { return "restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISampleSampleSampleSampleSampleSampleSample mallee-iphone" }
+        if UserDefaults.standard.string(forKey: "sample") != nil { return only + "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISampleSampleSampleSampleSampleSampleSample mallee-iphone" }
         #endif
         return authorizedKey(try await key().publicKey)
     }

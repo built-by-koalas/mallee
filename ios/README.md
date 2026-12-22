@@ -6,7 +6,7 @@ See what your agents are doing on every machine, answer them, start new work, an
 
 1. On the host, have Git, tmux, a signed-in coding agent, and a Mallee build with [`connect --koala --sessions`](../docs/commands.md#a-chat-over-ssh). To install this checkout, run `cargo install --locked --path .` at the repository root. The app looks in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the SSH account’s PATH, in that order.
 2. In Xcode 27, open `ios/Mallee.xcodeproj`, select **Mallee** and run on an iOS 26 iPhone or simulator. Xcode resolves SwiftNIO and SwiftNIO SSH. For a physical phone, select your signing team.
-3. Set an iPhone passcode, open the app and tap **Connect your Mac**. The phone makes its own key. Paste the line it shows into Terminal on the machine, signed in as the user the phone will use: it adds the key to `~/.ssh/authorized_keys`. Replace any older line there for this key that does not start with `restrict`. On a Mac also turn on Remote Login in System Settings, General, Sharing.
+3. Set an iPhone passcode, open the app and tap **Connect your Mac**. The phone makes its own key. Paste the line it shows into Terminal on the machine, signed in as the user the phone will use: it puts the key in `~/.ssh/authorized_keys` in place of any older line for it, and leaves every other line as it is (the file as it was stays in `authorized_keys.old`). If that file is a link or another program keeps it, nothing is changed and you are shown the line to add by hand. On a Mac also turn on Remote Login in System Settings, General, Sharing.
 4. Tap **I pasted it**, then enter the host, username, port and project folder. A path such as `~/src/shop` sets the default checkout for new koalas. Leaving it blank uses the SSH account’s starting directory. On a simulator, `127.0.0.1` can reach the Mac’s SSH server if it’s enabled.
 5. Compare the displayed SHA256 fingerprint with the machine’s own before tapping **Trust and connect**. The app shows the command to run there. A changed host key blocks the connection. Find out why before using **Forget connection** to pair again.
 
@@ -21,10 +21,10 @@ If an older build created a second key after a downgrade, upgrading again protec
 Keep the [OpenSSH restrictions](https://man.openbsd.org/sshd.8#restrict) on the key. The app uses one SSH command and needs no PTY or forwarding. An example line looks like this, with your own key in place of the placeholder.
 
 ```text
-restrict ssh-ed25519 YOUR_PUBLIC_KEY mallee-iphone
+restrict,command="exec env \"PATH=$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" mallee connect --koala --sessions --phone" ssh-ed25519 YOUR_PUBLIC_KEY mallee-iphone
 ```
 
-`restrict` still permits remote commands. Use an account with only the access your agents need. A connected app stays usable until it disconnects. After you leave the app the link closes at once, or with notifications on, when iOS ends the short time it gives. To revoke access, remove the line on the host and close any active session. **Forget connection** only clears the saved host and conversation on the phone.
+With this line the key can run only mallee: of what the phone asks for, mallee reads the project folder and refuses anything else. Through mallee the phone can still start agents and answer them, and they run commands as you. A line from before, with `restrict` alone, lets the key run any command until you replace it. Use an account with only the access your agents need. A connected app stays usable until it disconnects. After you leave the app the link closes at once, or with notifications on, when iOS ends the short time it gives. To revoke access, remove the line on the host and close any active session. **Forget connection** only clears the saved host and conversation on the phone.
 
 ## Threads
 
