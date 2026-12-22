@@ -492,17 +492,27 @@ fn the_inbox_answers_only_the_command_it_showed() {
     let (view, cx) = shell(Catalog { projects: vec![project], koala, unread: HashMap::new() }, &mut app);
     click(cx, "sidebar-inbox");
     let asks = |i: &Inbox, command: &str| i.question(&pane.id).is_some_and(|q| q.asks.text.ends_with(command));
-    let read = |cx: &mut VisualTestContext, command: &str| {
-        view.update(cx, |s, cx| s.sync_inbox(cx));
-        until(cx, &view, |i| asks(i, command));
+    // Read again and again, as the catalog has it done: one look can find the box half drawn.
+    let read_until = |cx: &mut VisualTestContext, ready: &dyn Fn(&Inbox) -> bool| {
+        for _ in 0..300 {
+            view.update(cx, |s, cx| s.sync_inbox(cx));
+            cx.run_until_parked();
+            if view.read_with(cx, |s, cx| ready(s.inbox.as_ref().unwrap().read(cx))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let now = view.read_with(cx, |s, cx| s.inbox.as_ref().unwrap().read(cx).question(&pane.id).map(|q| q.asks.text.clone()));
+        panic!("the Inbox never read it: {now:?}, on the screen:\n{}", mux::capture(&pane.id));
     };
+    let read = |cx: &mut VisualTestContext, command: &str| read_until(cx, &|i| asks(i, command));
     let picked = |cx: &mut VisualTestContext| view.read_with(cx, |s, cx| s.inbox.as_ref().unwrap().read(cx).open.as_ref().map(|(_, stage)| stage.pick));
     let told = |cx: &mut VisualTestContext, why: &str| {
         until(cx, &view, |i| i.sending.is_none() && i.note.as_ref().is_some_and(|(_, note)| note.contains(why)));
     };
 
     // The command is on the open line, above what approves it, which nothing before that does.
-    until(cx, &view, |i| asks(i, "$ ls build"));
+    read(cx, "$ ls build");
     assert!(cx.debug_bounds("inbox-send").is_none() && cx.debug_bounds("inbox-question-rest").is_none());
     cx.simulate_keystrokes("enter");
     let (command, yes) = (cx.debug_bounds("inbox-question-rest").unwrap(), cx.debug_bounds("inbox-answer-1").unwrap());
@@ -545,15 +555,15 @@ fn the_inbox_answers_only_the_command_it_showed() {
     cx.simulate_keystrokes("1");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
-    until(cx, &view, |i| i.sending.is_none() && (i.sent.is_some() || i.note.is_some()));
+    // Not for "sent": the next box, read in the same step, has taken its place by then.
+    until(cx, &view, |i| i.sending.is_none());
     read(cx, "$ rm -rf build");
     assert_ne!(picked(cx), Some(Some(1)));
     assert_eq!(received(), b"1");
 
     // One whose heading is off the screen offers no answer and says where it is given.
     show(repo, &pane, "cut");
-    view.update(cx, |s, cx| s.sync_inbox(cx));
-    until(cx, &view, |i| i.question(&pane.id).is_some_and(|q| !q.asks.text.contains("rm -rf")));
+    read_until(cx, &|i| i.question(&pane.id).is_some_and(|q| !q.asks.text.contains("rm -rf")));
     if picked(cx).is_none() {
         cx.simulate_keystrokes("enter");
     }
