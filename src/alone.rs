@@ -1003,9 +1003,12 @@ pub fn projects(file: &std::path::Path) -> Vec<String> {
 /// The projects an app started from a launcher shows: the folder it started in when that is a project
 /// (a launcher starts it in / or the home folder, which are not), then those mallee was opened in; with
 /// none of those, the projects agents have worked in (`found`, the latest first), so a machine where
-/// mallee only ever ran agents still shows them.
+/// mallee only ever ran agents still shows them. The home folder is one only where mallee was opened in it.
 pub fn app_projects(cwd: &std::path::Path, saved: Vec<String>, home: &std::path::Path, found: impl FnOnce() -> Vec<String>) -> Vec<String> {
-    let real = |p: &String| !p.is_empty() && std::path::Path::new(p) != std::path::Path::new("/") && std::path::Path::new(p) != home;
+    // by either path: one of them can go through a link
+    let at = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let (home, known) = (at(home), saved.clone());
+    let real = |p: &String| !p.is_empty() && p != "/" && (known.contains(p) || at(std::path::Path::new(p)) != home);
     let mut roots: Vec<String> = Vec::new();
     for root in std::iter::once(project(cwd)).chain(saved) {
         if real(&root) && !roots.contains(&root) {
@@ -1468,5 +1471,19 @@ mod tests {
         let w = worktrees_for(&root.to_string_lossy(), None, false);
         assert_eq!((w[1].dirty, w[1].ahead, w[1].added, w[1].deleted), (true, 0, 0, 0));
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn the_home_folder_is_no_project_by_any_of_its_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().canonicalize().unwrap();
+        let (home, link, a) = (at.join("home"), at.join("link"), at.join("a"));
+        for d in [&home, &a] { std::fs::create_dir(d).unwrap(); }
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        for (cwd, home) in [(&home, &link), (&link, &home)] {
+            assert_eq!(app_projects(cwd, vec![s(&a)], home, Vec::new), vec![s(&a)]);
+        }
+        assert_eq!(app_projects(&home, vec![s(&a), s(&home)], &link, Vec::new), vec![s(&home), s(&a)], "mallee was opened in it");
     }
 }
