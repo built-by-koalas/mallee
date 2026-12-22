@@ -258,6 +258,8 @@ pub(crate) const SWITCHING: &str = ":switching:";
 
 /// Why nothing starts in a folder that is gone: tmux would open the pane in the home folder, without a word.
 pub fn folder(dir: &str) -> Result<(), String> {
+    // agy's, ended before it wrote down its folder (readers::agy::pending)
+    if dir.is_empty() { return Err("mallee doesn't know which folder this thread ran in. Nothing was started.".into()); }
     if std::path::Path::new(dir).is_dir() { Ok(()) } else { Err(format!("The folder {dir} is gone. Nothing was started.")) }
 }
 

@@ -68,6 +68,7 @@ fn an_agent_is_never_started_in_the_home_folder_for_one_that_is_gone() {
     }
     let refused = Err(format!("The folder {} is gone. Nothing was started.", gone.display()));
     assert_eq!((start(&gone), resume(&gone)), (refused.clone(), refused));
+    assert_eq!(resume(Path::new("")), Err("mallee doesn't know which folder this thread ran in. Nothing was started.".into()));
     assert!(mallee::mux::all_panes().is_empty());
     assert!(mallee::mux::open(&gone.to_string_lossy(), &gone.to_string_lossy(), "claude", &["claude".into()]).is_err(), "mallee sub and mallee thread resume");
 }
