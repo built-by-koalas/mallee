@@ -5622,9 +5622,7 @@ fn main() {
                 start.insert(0, "start".into());
                 start.insert(2, "--new".into());
                 start.push(prompt);
-                let started = mallee::sub::run(&start);
-                mallee_mux::tmux::let_go();
-                if let Err(e) = started { eprintln!("mallee review pass: {e}"); std::process::exit(1) }
+                if let Err(e) = mallee::sub::run(&start) { eprintln!("mallee review pass: {e}"); std::process::exit(1) }
                 return;
             }
             Ok(out) => return if !out.is_empty() { println!("{out}") },
@@ -5632,10 +5630,7 @@ fn main() {
         }
     }
     trace("began");
-    let ended = run();
-    // Any command can have attached a control client. One lost at its exit crashes tmux 3.7b's server.
-    mallee_mux::tmux::let_go();
-    if let Err(e) = ended {
+    if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1);
     }
