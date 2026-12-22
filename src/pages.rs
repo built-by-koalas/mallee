@@ -42,6 +42,25 @@ pub enum Kind {
     People,
 }
 
+impl Kind {
+    /// The sign and name on its tab: the sidebar's sign where it has a row there.
+    pub(super) fn tab(&self) -> (&'static str, &str) {
+        match self {
+            Kind::Inbox => ("⌸", "Inbox"),
+            Kind::Factory => ("⚙", "Factory"),
+            Kind::Run(id) => ("⚙", id),
+            Kind::Notes => ("≡", "Notes"),
+            Kind::Note(slug, _) => ("≡", slug),
+            Kind::Designs => ("⧉", "Designs"),
+            Kind::Machines => ("⌂", "Machines"),
+            Kind::Settings => ("", "Settings"),
+            Kind::Welcome => ("♣", "Welcome"),
+            Kind::SignIn => ("♣", "Mallee Relay · Sign in"),
+            Kind::People => ("◇", "Members & groups"),
+        }
+    }
+}
+
 /// What a page did with a key or a click. Where it leads somewhere else it only says so: the app has it keep its
 /// words first, and where that fails nothing opens and the page stays.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +80,8 @@ pub enum Did {
 pub trait Page {
     /// Under the tab line, `area` wide and high; its clicks with `view::hit` as Hit::Page(n), n its own.
     fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect);
+    /// The name on its tab, where its kind doesn't say it: a run's title, the design shown. From memory, as it draws.
+    fn title(&self) -> Option<String> { None }
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did;
     fn click(&mut self, _app: &mut App, _n: u32) -> Did { Did::Kept }
     fn scroll(&mut self, _app: &mut App, _down: bool) {}
@@ -523,6 +544,37 @@ mod tests {
             app.input.insert("beans");
             app.filter_changed();
             assert!(app.pick == 0 && app.session.said_in.is_empty(), "searched anew");
+        });
+    }
+
+    #[test]
+    fn a_page_has_a_tab_after_the_threads_and_its_x_closes_it() {
+        crate::plan_comments::alone("pages::tests::a_page_has_a_tab_after_the_threads_and_its_x_closes_it", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let shown = |app: &mut App, stuck| app.page = Some((Kind::Designs, Box::new(Field { words: "beans".into(), stuck, ..Default::default() })));
+            shown(&mut app, true);
+            let screen: Vec<char> = drawn(&mut app).chars().collect();
+            let tabs: String = screen.iter().take(100).collect();
+            assert!(tabs.contains("Designs") && tabs.contains('×'), "{tabs}");
+            let close = app.hits.borrow().iter().find(|(_, h)| *h == Hit::CloseDocument(1)).map(|(r, _)| *r).expect("its ×");
+            let t = ratatui::layout::Position { x: close.x - 2, y: 0 };
+            assert!(app.hits.borrow().iter().any(|(r, h)| *h == Hit::Document(1) && r.contains(t)));
+            assert_eq!(app.tabs.strip.open, [Tab::Thread], "it is drawn, not one of the thread's");
+            crate::plan_comments::click(&mut app, Hit::Document(1));
+            crate::plan_comments::click(&mut app, Hit::CloseDocument(1));
+            assert!(app.page.is_some(), "its words can't be kept: it stays");
+            // ⌃Q X closes the tab in front, never one behind it
+            app.tabs.strip.open.push(Tab::File("Cargo.toml".into()));
+            app.tabs.strip.active = 1;
+            shown(&mut app, false);
+            app.document_key('X');
+            assert!(app.page.is_none() && app.tabs.strip.open.len() == 2);
+            shown(&mut app, false);
+            crate::plan_comments::click(&mut app, Hit::CloseDocument(2));
+            assert!(app.page.is_none() && app.tabs.strip.open.len() == 2);
+            shown(&mut app, false);
+            app.document_key('n');
+            assert!(app.page.is_none() && app.tabs.strip.active == 0, "after the last tab comes the first");
         });
     }
 

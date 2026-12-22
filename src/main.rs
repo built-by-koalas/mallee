@@ -5899,7 +5899,7 @@ impl App {
         // a click that is not one of these is the thread's (the head stays drawn over a page): the page goes first
         let beside = match hit {
             None | Some(Hit::Page(_) | Hit::Left(_) | Hit::SideMenu(..) | Hit::SideAll(_) | Hit::SideKey(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::ShowKeys | Hit::Leader(_)) => true,
-            Some(Hit::Choice(_) | Hit::Timeline(_) | Hit::Archive | Hit::Back | Hit::Search | Hit::Draft(..)) => self.overlay != Overlay::None,
+            Some(Hit::Choice(_) | Hit::Timeline(_) | Hit::Archive | Hit::Back | Hit::Search | Hit::Draft(..) | Hit::Document(_) | Hit::CloseDocument(_)) => self.overlay != Overlay::None,
             _ => false,
         };
         if !beside && !self.leave_page() { return; }
@@ -6105,7 +6105,7 @@ impl App {
             Char(c @ ('b' | 'e' | 'f' | 'w')) => self.leader_key(c),
             Char(c @ ('g' | 'X')) => self.document_key(c),
             // the thread's tabs; with only the thread, the host's tabs as before
-            Char(c @ ('n' | 'p')) if !self.only_thread() => self.document_key(c),
+            Char(c @ ('n' | 'p')) if !self.only_thread() || self.page.is_some() => self.document_key(c),
             Enter => self.open_tab_list(),
             Char(c @ ('C' | 'T')) => self.terminal_key(c),
             Char(':') => self.open_palette(),

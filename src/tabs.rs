@@ -462,6 +462,13 @@ impl App {
     }
 
     pub(super) fn document_key(&mut self, c: char) {
+        // a page's tab is the last, and in front: X closes it, not one behind it, and n and p go on from it
+        if self.page.is_some() && matches!(c, 'X' | 'n' | 'p') {
+            if self.overlay != Overlay::None { return; }
+            let to = if c == 'n' { 0 } else { self.tabs.strip.open.len() - 1 };
+            if c == 'X' { self.leave_page(); } else { self.select_tab(to); }
+            return;
+        }
         if self.overlay != Overlay::None || self.dash || self.mid_comment() || !self.leave_page() { return; }
         self.sync_review_tab();
         match c {
@@ -506,6 +513,7 @@ impl App {
         match hit {
             Some(Hit::Document(i)) if i == self.tabs.strip.active && !self.split_review() && self.page.is_none() => return true,
             Some(Hit::Document(i)) => self.select_tab(i),
+            Some(Hit::CloseDocument(i)) if i == self.tabs.strip.open.len() => { self.leave_page(); }
             Some(Hit::CloseDocument(i)) => self.close_tab(i),
             Some(Hit::Palette) => self.open_palette(),
             Some(Hit::Term(act)) => self.term_act(act),
@@ -647,22 +655,31 @@ impl App {
                 labels[0].detail = Some(format!(" {}{}", t.place, labels[0].detail.take().unwrap_or_default()));
             }
         }
+        // a page's, after them all: only drawn, never one of the thread's
+        if let Some((kind, page)) = &self.page {
+            let (sign, name) = kind.tab();
+            let prefix = if sign.is_empty() { vec![] } else { vec![Span::styled(sign, DIM)] };
+            labels.push(Label { prefix, name: page.title().unwrap_or_else(|| name.into()), detail: None });
+        }
         labels
     }
+
+    /// The tab in front, by its place among the labels: a page's while one is shown.
+    fn front(&self) -> usize { if self.page.is_some() { self.tabs.strip.open.len() } else { self.tabs.strip.active } }
 
     /// Whether tab `i` is on screen: the active one, or the terminal beside the thread.
     fn in_front(&self, i: usize) -> bool {
         let row = &self.tabs.strip;
-        i == row.active || self.split_terminal() && self.split_tab() == row.open.get(i)
+        i == self.front() || self.page.is_none() && self.split_terminal() && self.split_tab() == row.open.get(i)
     }
 
     /// The tabs from `x`; where they end, for what the title row says after them.
     pub(super) fn tab_line(&self, frame: &mut Frame, x: u16, width: u16, labels: Vec<Label>) -> u16 {
         let width = self.checkout_label(frame, x, width);
         self.tabs.line.set(Rect::new(x, 0, width, 1));
-        let row = &self.tabs.strip;
+        let front = self.front();
         let widths: Vec<_> = labels.iter().enumerate().map(|(i, l)| l.width(self.in_front(i) && i > 0)).collect();
-        let plan = layout(width as usize, &widths, row.active);
+        let plan = layout(width as usize, &widths, front);
         let end = x + width;
         let mut at = x;
         let button = |frame: &mut Frame, at: &mut u16, text: String, hit: Hit| {
@@ -702,12 +719,12 @@ impl App {
             }
             // the rule under the tab in front is lit; under the terminal beside the thread, only heavier
             if active && area.width > 0 && frame.area().height > 1 && matches!(self.overlay, Overlay::None | Overlay::Modes | Overlay::Split(_)) {
-                let style = if i == row.active { Style::new().fg(view::accent()) } else { DIM };
+                let style = if i == front { Style::new().fg(view::accent()) } else { DIM };
                 frame.render_widget(Span::styled("━".repeat(area.width as usize + 2), style), Rect::new(at - 1, crate::grid::RULE, area.width + 2, 1));
             }
             at += w.min(area.width + GAP as u16);
         }
-        let after = row.open.len() - plan.visible.end;
+        let after = widths.len() - plan.visible.end;
         if after > 0 { button(frame, &mut at, format!("{after}›{:GAP$}", ""), Hit::Document(plan.visible.end)); }
         button(frame, &mut at, "+".into(), Hit::Palette);
         at
@@ -789,7 +806,7 @@ impl App {
 
     pub(super) fn tab_action_space(&self, width: u16, labels: &[Label]) -> u16 {
         // the branch and machine controls take what the tabs leave, never room they need: the tabs and their +
-        if !self.only_thread() {
+        if !self.only_thread() || self.page.is_some() {
             let tabs = labels.iter().enumerate().map(|(i, l)| l.width(self.in_front(i) && i > 0)).sum::<usize>() as u16 + 2;
             return (width / 2).min(width.saturating_sub(tabs));
         }
@@ -803,7 +820,7 @@ impl App {
 
     // The coordinator's folder and the checkout its commands act on can be different.
     fn checkout_label(&self, frame: &mut Frame, x: u16, width: u16) -> u16 {
-        if !self.only_thread() || self.current_sub().is_some() { return width; }
+        if !self.only_thread() || self.page.is_some() || self.current_sub().is_some() { return width; }
         let text = if let Some(project) = &self.opened_in {
             let root = &self.session.root;
             let mut text = format!("koala in {}", view::home_path(root));
