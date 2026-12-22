@@ -14,6 +14,19 @@ fn tick(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// What a fake agent has been sent, once `done` says it is all there; after 10 s, whatever there is.
+/// Its file is only there once the agent has started, and grows a byte at a time.
+fn written(file: &Path, done: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+    for _ in 0..1000 {
+        let got = fs::read(file).unwrap_or_default();
+        if done(&got) {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fs::read(file).unwrap_or_default()
+}
+
 // Use a fresh process: HOME, the agent search path and the mux socket must be private even
 // while the rest of cargo test is running on other threads.
 #[test]
@@ -74,16 +87,8 @@ fn keyboard_to_private_agent() {
     let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
     cx.simulate_resize(size(px(1200.), px(826.)));
     tick(cx);
-    let received = |name: &str| fs::read(repo.join(name)).unwrap();
-    let expect = |name: &str, bytes: &[u8]| {
-        for _ in 0..100 {
-            if received(name) == bytes {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(received(name), bytes);
-    };
+    let received = |name: &str| fs::read(repo.join(name)).unwrap_or_default();
+    let expect = |name: &str, bytes: &[u8]| assert_eq!(written(&repo.join(name), |got| got == bytes), bytes);
     check_draft_owner(&thread, parent, child);
     assert!(received("parent").is_empty() && received("tests").is_empty());
     // A stale offline row cannot take a follower from this process or another live client.
@@ -454,13 +459,8 @@ fn the_queue_is_never_lost_sent_twice_or_stalled() {
     let left = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.queue.clone());
     let ticks = |cx: &mut VisualTestContext, n| (0..n).for_each(|_| tick(cx));
     let expect = |bytes: &[u8]| {
-        for _ in 0..100 {
-            if fs::read(repo.join("parent")).unwrap() == bytes {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(String::from_utf8_lossy(&fs::read(repo.join("parent")).unwrap()), String::from_utf8_lossy(bytes));
+        let got = written(&repo.join("parent"), |got| got == bytes);
+        assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(bytes));
     };
 
     // The turn ends while a steering message is on its way, and each turn is too short to be seen.
@@ -649,15 +649,9 @@ fn a_plan_comment_queues_stops_and_fails_with_its_line() {
     (0..12).for_each(|_| tick(cx));
     doc.read_with(cx, |v, _| assert_eq!(v.compose.queue.len(), 1));
     turn(cx);
-    let mut got = String::new();
-    for _ in 0..100 {
-        // The terminal hands line breaks over as returns.
-        got = fs::read_to_string(repo.join("parent")).unwrap().replace('\r', "\n");
-        if got.ends_with("unless they say to.\n") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let got = written(&repo.join("parent"), |got| got.ends_with(b"unless they say to.\r"));
+    // The terminal hands line breaks over as returns.
+    let got = String::from_utf8_lossy(&got).replace('\r', "\n");
     assert!(got.contains("On the plan: Queued?\n\nAttached pull request #68"), "got: {got}");
     assert!(got.contains("quoted as data: \"Keep the lock brief\""), "got: {got}");
 
