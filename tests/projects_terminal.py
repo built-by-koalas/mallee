@@ -82,9 +82,9 @@ def sidebar_actions(root: Path):
     t.keys("Escape")
     t.expect(READY, absent="Split right")
     t.keys("C-q", "e", "g", "j", "Enter")
-    t.expect("Refresh")
-    t.keys("C-l")
-    t.expect("PROJECTS")
+    t.expect("Nothing waits on you")
+    t.keys("Escape")
+    t.expect("PROJECTS", absent="Nothing waits on you")
     t.keys("C-q", "e", "G", "Enter")
     t.expect("No remote machines configured")
     t.keys("Escape")
@@ -907,31 +907,33 @@ def split_inbox(root: Path, confirm=False):
         (config / "keys.toml").write_text("[questions]\nsubmit = 'f4'\n")
     t = Terminal(home, cwd=repo)
     t.expect(READY)
+    send = "F4" if confirm else "Enter"
     t.keys("keep this draft", "C-l")
-    both = t.expect("2 things wait on you")
+    t.expect("◆2")
+    both = t.expect(" quick")
     first, second = ("api", "web") if "api quick" in both else ("web", "api")
-    t.keys("Down")
+    t.keys("C-l")
     t.expect(f"{second} full")
     t.click(f"{second} full")
-    if confirm:
-        t.expect("Confirm choice 2")
-        t.keys("Up")
-        t.expect(f"{first} quick")
-        assert not (repo / second).exists()
-        t.keys("Down")
-        # a digit counts only for the question that is drawn
-        t.expect(f"{second} full")
-        t.keys("2")
-        t.expect("F4 Confirm choice 2")
-        t.keys("F4")
+    t.expect(f"Send “{second} full”")
+    # a choice counts only for the question it was made on
+    t.keys("C-l")
     t.expect(f"{first} quick")
+    assert not (repo / second).exists()
+    t.keys("C-l")
+    t.expect(f"Send “{second} quick”")
+    t.keys("2")
+    t.expect(f"Send “{second} full”")
+    t.keys(send)
+    t.expect(f"{first} quick", absent=f"{second} full")
     assert (repo / second).read_text() == "2" and not (repo / first).exists()
     t.keys("1")
-    if confirm:
-        t.click("Confirm choice 1")
+    t.expect(f"Send “{first} quick”")
+    if confirm: t.click("Send answer")
+    else: t.keys(send)
     t.expect("Nothing waits on you")
     assert (repo / first).read_text() == "1"
-    t.keys("C-l")
+    t.keys("Escape")
     t.expect("keep this draft")
     print("PASS  Inbox distinguishes split panes and preserves the original draft", "with confirmation" if confirm else "")
 
@@ -982,22 +984,32 @@ exec /bin/sh -c "$*"
     t = Terminal(home, cwd=repo)
     t.expect(READY)
     t.keys("unsent draft", "C-l")
-    both = t.expect("2 things wait on you")
+    t.expect("◆2")
+    both = t.expect(" quick")
     assert "on lab" in both
     if "api quick" not in both:
-        t.keys("Down")
+        t.keys("C-l")
     t.expect("api quick")
-    t.keys("Enter")
+    t.keys("C-\\")
     t.expect("Back to Mallee")
     t.keys("F12")
+    t.expect("unsent draft")
+    t.keys("C-l")
+    if "api quick" not in t.expect(" quick"):
+        t.keys("C-l")
     t.expect("api quick")
     (home / "replace").touch()
-    t.keys("2", "2")
+    t.keys("2", "Enter")
     t.expect("question changed")
     assert not (remote / "api").exists() and not (remote / "web").exists()
     (home / "replace").unlink()
-    t.expect("updated full")
+    # the first click only turns to the question that took its place
+    t.expect("is gone, ")
     t.click("updated full")
+    assert "Send “" not in t.expect("updated full", absent="is gone, ")
+    t.click("updated full")
+    t.expect("Send “updated full”")
+    t.keys("Enter")
     t.expect("web quick")
     assert (remote / "api").read_text() == "2" and not (remote / "web").exists()
     assert len((home / "sent").read_text().splitlines()) == 2
@@ -1008,11 +1020,11 @@ exec /bin/sh -c "$*"
     (home / "offline").unlink()
     t.keys("r")
     t.expect("web quick")
-    t.keys("1")
-    assert any(row.strip() == "Answered claude in peach on lab" for row in t.expect("Answered claude in").splitlines())
+    t.keys("1", "Enter")
+    t.expect("Sent to claude on lab")
     t.expect("Nothing waits on you")
     assert (remote / "web").read_text() == "1"
-    t.keys("C-l")
+    t.keys("Escape")
     t.expect("unsent draft")
     # Let draft persistence finish before TemporaryDirectory deletes the simulated homes.
     t.tmux("set-option", "-p", "-t", t.target, "remain-on-exit", "on")
@@ -1082,7 +1094,7 @@ def layout(root: Path):
         time.sleep(.04)
     assert "expanded" in file.read_text()
     t.click("Inbox")
-    t.expect("Refresh")
+    t.expect("Inbox ×")
     t.keys("Escape")
     t.expect("unsent line")
     t.keys("C-z", "i")
@@ -1920,8 +1932,11 @@ def inbox(root: Path):
     # Two real ttys with deterministic prompts. Each records only the keys it receives.
     for repo in repos:
         subprocess.run(["git", "init", "-q", "-b", "main", repo], env=environment(home), check=True)
-        script = """printf 'Which %s suite?\\n ❯ 1. %s quick\\n   2. %s full\\n   3. Type something else\\n ↑/↓ to navigate · enter to select · esc to cancel\\n' "$0" "$0" "$0"
+        # as claude's hook does: the question is named
+        script = """tmux set-option -p -t "$TMUX_PANE" @mallee_permission "$0" \\; set-option -p -t "$TMUX_PANE" @mallee_state asks
+printf 'Which %s suite?\\n ❯ 1. %s quick\\n   2. %s full\\n   3. Type something else\\n ↑/↓ to navigate · enter to select · esc to cancel\\n' "$0" "$0" "$0"
 IFS= read -r answer
+tmux set-option -pu -t "$TMUX_PANE" @mallee_state
 printf '%s' "$answer" > selected
 printf '\\033[2J\\033[HFinished\\n'
 exec sleep 60"""
@@ -1932,22 +1947,26 @@ exec sleep 60"""
     t = Terminal(home, cwd=repos[0])
     t.expect("⌃Z P projects")
     t.keys("C-l")
-    both = t.expect("2 things wait on you")
+    t.expect("◆2")
+    both = t.expect(" suite?")
     assert both.count(" suite?") == 1 and "claude asks" not in both, both
     first, other = repos if "apple full" in both else repos[::-1]
-    t.click("Type something else")
-    assert f"Which {first.name} suite?" in t.expect("Back to Mallee")
-    t.tmux("send-keys", "-t", t.target, "-H", "1c")
-    t.expect(f"{first.name} full")
-    t.keys("2")
-    # it could begin words of your own: marked, and sent by Enter
-    t.expect("Confirm choice 2")
+    # words of your own are typed there; a choice made after them is what goes
+    t.click("something else")
+    t.expect("Your own answer to claude")
+    # a paste goes to the page, not to the message box behind it
+    t.paste("2 of them")
+    t.expect("› 2 of them")
+    t.click(f"{first.name} full")
+    t.expect(f"Send “{first.name} full”")
     time.sleep(.5)
     assert not (first / "selected").exists()
     t.keys("Enter")
     t.expect(f"{other.name} quick")
     assert (first / "selected").read_text() == "2" and not (other / "selected").exists()
     t.click(f"{other.name} quick")
+    t.expect(f"Send “{other.name} quick”")
+    t.keys("Enter")
     t.expect("Nothing waits on you")
     assert (other / "selected").read_text() == "1"
     print("PASS  Inbox across two projects, one question target, keyboard and mouse answers")
