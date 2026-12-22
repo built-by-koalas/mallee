@@ -131,11 +131,27 @@ fn known(agent: &str) -> bool { ["claude", "codex", "agy", "grok", "opencode", "
 
 const HEADINGS: [&str; 3] = ["Would you like to ", "Requesting permission for:", "Do you want to approve "];
 
+/// Whether codex's approvals are answered from here. Not until that was tried with the real codex: until then each is
+/// answered in its own terminal. What answers them stays, and is tested with this set in a debug build.
+const CODEX_APPROVALS: bool = false;
+
+fn codex_approvals() -> bool { CODEX_APPROVALS || cfg!(debug_assertions) && std::env::var_os("MALLEE_TEST_CODEX_APPROVALS").is_some() }
+
+/// An approval answered in the agent's own terminal only: `cut`, one of codex's, or opencode's with an "Always allow" that
+/// Enter could take (see `answer`): only its no could be given from here, and that alone is not worth a list of choices.
+pub fn unread(agent: &str, a: &Asks) -> bool {
+    cut(agent, a) || agent == "codex" && approval(agent, a) && !codex_approvals()
+        || agent == "opencode" && a.across && a.options.iter().any(|o| o == "Always allow")
+}
+
+/// Choices are numbered past what one key says: of "10", opencode takes the 1 at once.
+pub const PAST_NINE: &str = "Choose this option in Terminal. Nothing was answered.";
+
 /// An approval whose command or edit is not all on the screen: the top of its box has scrolled off, or the agent cut
 /// its command short. Nobody can say which one it is.
 // ponytail: a command with a … of its own counts as cut; it is answered in Terminal. codex draws no edge: with its
 // heading scrolled off, a line of the command in the same words is taken for it. Only its transcript could tell.
-pub fn unread(agent: &str, a: &Asks) -> bool {
+pub fn cut(agent: &str, a: &Asks) -> bool {
     if a.drawn.is_empty() && a.text == GROK_UNREAD { return true; }
     if approval(agent, a) && (agent == "codex" || agent != "claude" && codex_or_agy(&a.options)) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
     // claude's: to proceed, to make this edit, to create or overwrite this file
@@ -635,6 +651,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
     if n < 1 || n as usize > asks.options.len() {
         return Err("That option is no longer available".into());
     }
+    if n > 9 && (asks.numbered || !asks.ticked.is_empty()) { return Err(PAST_NINE.into()); }
     // several taken together: its number ticks it, and no Enter (that takes the one the cursor is on)
     if !asks.ticked.is_empty() {
         return keys(&[&n.to_string()]);
@@ -644,33 +661,46 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
         keys(&[&n.to_string()])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
         return match by(agent, &read()) {
-            Some(now) if still(&now, &asks) && !unread(agent, &now) => keys(&["Enter"]),
+            Some(now) if still(&now, &asks) && !cut(agent, &now) => keys(&["Enter"]),
             _ => Ok(()),
         };
     }
-    // each option has a key of its own; one that only moves to it (grok's) is taken with Enter
+    // each option has a key of its own; one that only moves to it (of grok's approval) is taken with Enter, seen there.
+    // Elsewhere Enter has a meaning of its own: at grok's trust of a folder it is a yes
     if let Some(key) = asks.keys.get(n as usize - 1) {
         keys(&[key])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
         return match by(agent, &read()) {
-            Some(now) if still(&now, &asks) => keys(&["Enter"]),
+            Some(now) if still(&now, &asks) && now.text.starts_with("grok asks to") => {
+                if now.selected == n { keys(&["Enter"]) } else { Err("The menu moved. Check the selected option.".into()) }
+            }
             _ => Ok(()),
         };
     }
-    let enter = || match by(agent, &read()) {
-        Some(now) if still(&now, &asks) && !unread(agent, &now) => keys(&["Enter"]),
+    let press = |key: &str| match by(agent, &read()) {
+        Some(now) if still(&now, &asks) && !cut(agent, &now) => keys(&[key]),
         _ => Err("The question changed; nothing was answered".into()),
     };
-    // side by side: back to the first, then over to it
+    // opencode's choices go round, and which is marked is a colour only (the mouse passing over one marks it): arrows can
+    // end on any of them. Escape is its no. Enter takes the marked one, "Always allow" at once and for good, so it goes
+    // only where there is none: at worst it is a no
+    // ponytail: most of its boxes have one, so their yes is given in Terminal; a capture with colours could tell the mark
     if asks.across {
-        for _ in 0..asks.options.len() {
-            keys(&["Left"])?;
-        }
-        for _ in 1..n {
-            keys(&["Right"])?;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        return enter();
+        return match asks.options[n as usize - 1].as_str() {
+            "Reject" => {
+                // its box as high as the window would only shrink: that one is `unread`
+                press("Escape")?;
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                // a sub of its own refused, it asks what to say to that first
+                let now = read();
+                if now.contains("Reject permission") || by(agent, &now).is_some_and(|q| still(&q, &asks)) {
+                    return Err("The no isn't finished. Finish it in Terminal.".into());
+                }
+                Ok(())
+            }
+            "Allow once" if asks.options == ["Allow once", "Reject"] => press("Enter"),
+            _ => Err("Answer this one in Terminal. Nothing was answered.".into()),
+        };
     }
     let mut at = asks.selected;
     let mut moves = 0;
@@ -684,7 +714,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
         moves += 1;
     }
     std::thread::sleep(std::time::Duration::from_millis(80));
-    enter()
+    press("Enter")
 }
 
 /// A number toggles a checkbox without moving into its text field.
@@ -739,14 +769,10 @@ pub fn keys(a: &Asks, n: u64) -> Vec<String> {
     if let Some(k) = a.keys.get(i - 1) {
         return vec![k.clone()];
     }
-    let mut ks: Vec<String> = vec![];
-    if a.across {
-        ks.extend(std::iter::repeat_n("Left".to_string(), a.options.len()));
-        ks.extend(std::iter::repeat_n("Right".to_string(), i - 1));
-    } else {
-        let step = if n < a.selected { "Up" } else { "Down" };
-        ks.extend(std::iter::repeat_n(step.to_string(), n.abs_diff(a.selected) as usize));
-    }
+    // side by side, no keys lead to one for sure: `answer` has to look
+    if a.across { return vec![]; }
+    let step = if n < a.selected { "Up" } else { "Down" };
+    let mut ks = vec![step.to_string(); n.abs_diff(a.selected) as usize];
     ks.push("Enter".into());
     ks
 }
@@ -1103,7 +1129,9 @@ mod tests {
     fn codex_asks_leave_in_more_words_than_to_run_a_command() {
         let grant = |what: &str| format!("  Would you like to grant these permissions?\n\n  Permission rule: {what}\n\n› 1. Yes, grant these permissions for this turn (y)\n  2. Yes, grant these permissions for this session (a)\n  3. No, continue without permissions (n)\n\n  Press enter to confirm or esc to cancel\n");
         let (one, other) = (by("codex", &grant("read /srv/a")).unwrap(), by("codex", &grant("write /")).unwrap());
-        assert!(other.text.contains("write /") && !still(&one, &other) && approval("codex", &other) && !unread("codex", &other), "{other:?}");
+        assert!(other.text.contains("write /") && !still(&one, &other) && approval("codex", &other) && !cut("codex", &other), "{other:?}");
+        // whole, and still not answered from here
+        assert!(unread("codex", &other));
         // its heading off the screen, and one with choices nobody knows
         assert!(unread("codex", &by("codex", grant("write /").split_once('?').unwrap().1).unwrap()));
         let new = by("codex", &grant("write /").replace("Yes, grant these permissions", "Sure").replace("No, continue", "Go on")).unwrap();
@@ -1114,7 +1142,7 @@ mod tests {
     fn codexs_network_box_is_known_by_its_other_choices_too() {
         let screen = "  Do you want to approve network access to \"example.com\"?\n\n  Reason: fetch it\n\n› 1. Yes, just this once (y)\n  2. No, continue without running it (n)\n\n  Press enter to confirm or esc to cancel\n";
         let whole = by("codex", screen).unwrap();
-        assert!(whole.text.contains("example.com") && approval("codex", &whole) && !unread("codex", &whole), "{whole:?}");
+        assert!(whole.text.contains("example.com") && approval("codex", &whole) && !cut("codex", &whole), "{whole:?}");
         assert!(unread("codex", &by("codex", screen.split_once('?').unwrap().1).unwrap()));
     }
 
@@ -1157,6 +1185,65 @@ mod tests {
     }
 
     #[test]
+    fn no_key_takes_another_choice_than_the_one_picked() {
+        let none = |k: &[&str]| -> Result<(), String> { panic!("{k:?}") };
+        let list = |ticks: &str| format!("Which one?\n{}\nEnter to select · ↑/↓ to navigate · Esc to cancel\n", (1..=12).map(|n| format!("{} {n}. {ticks}Plum {n}\n", if n == 1 { "❯" } else { " " })).collect::<String>());
+        for ticks in ["", "[ ] "] {
+            assert_eq!(by("claude", &list(ticks)).unwrap().options.len(), 12);
+            assert_eq!(answer("claude", 10, || list(ticks), none), Err(PAST_NINE.into()));
+        }
+        // grok, slow to redraw: its Enter only where the mark was seen on the pick, and none after its no to a folder
+        let grok = |second: bool| format!("  ┃  ›  Tidy up\n  ┃  │ rm -rf build\n  ┃\n  ┃  2 ({}) Yes, proceed\n  ┃  3 ({}) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n", if second { '○' } else { '●' }, if second { '●' } else { '○' });
+        let folder = "   Do you trust the contents of this directory?\n        /srv/a\n      Yes, proceed                 y\n      No, quit                     n\n".to_string();
+        for (screen, moves, pressed) in [(grok(false), false, vec!["3"]), (grok(false), true, vec!["3", "Enter"]), (folder, false, vec!["n"])] {
+            let went = std::cell::RefCell::new(vec![]);
+            let said = answer("grok", 2, || if moves && !went.borrow().is_empty() { grok(true) } else { screen.clone() }, |k: &[&str]| { went.borrow_mut().push(k.join(" ")); Ok(()) });
+            assert_eq!(*went.borrow(), pressed);
+            assert_eq!(said.is_err(), pressed == ["3"]);
+        }
+    }
+
+    #[test]
+    fn opencode_never_takes_more_than_was_picked() {
+        // as the real one (2.5.1): the choices go round, and the plain screen doesn't say which is marked
+        for options in [vec!["Allow once", "Always allow", "Reject"], vec!["Allow once", "Reject"]] {
+            for (marked, picked) in (0..options.len()).flat_map(|m| (0..options.len()).map(move |p| (m, p))) {
+                let (mark, took) = (std::cell::Cell::new(marked), std::cell::RefCell::new(None));
+                let read = || {
+                    if took.borrow().is_some() { return "  ┃\n  ┃  Build · Kimi\n".to_string(); }
+                    format!("  ┃  △ Permission required\n  ┃\n  ┃  $ rm -rf build\n  ┃\n  ┃   {}      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n", options.join("   "))
+                };
+                let said = answer("opencode", picked as u64 + 1, read, |keys: &[&str]| {
+                    for key in keys {
+                        match *key {
+                            "Left" => mark.set((mark.get() + options.len() - 1) % options.len()),
+                            "Right" => mark.set((mark.get() + 1) % options.len()),
+                            "Escape" => { took.replace(Some("Reject")); }
+                            "Enter" => { took.replace(Some(options[mark.get()])); }
+                            other => panic!("{other}"),
+                        }
+                    }
+                    Ok(())
+                });
+                let took = *took.borrow();
+                assert!(took.is_none_or(|t| t == options[picked] || t == "Reject"), "{} picked, {} marked: {took:?}", options[picked], options[marked]);
+                assert_eq!(said.is_ok(), took.is_some());
+                // its no always goes, its yes where nothing can be allowed for good
+                if options[picked] == "Reject" { assert_eq!(took, Some("Reject")); }
+                if options[picked] == "Allow once" { assert_eq!(took.is_some(), options.len() == 2); }
+            }
+        }
+        // as high as the window, Escape only makes its box smaller: not pressed, and no no is told
+        let high = "  ┃  △ Permission required\n  ┃\n  ┃  $ ls\n  ┃\n  ┃   Allow once   Reject      ctrl+f minimize  ⇆ select  enter confirm\n  ┃\n\n";
+        assert!(answer("opencode", 2, || high.into(), |k: &[&str]| panic!("{k:?}")).is_err());
+        // a sub's no is asked about first
+        let asked = std::cell::Cell::new(false);
+        let screen = "  ┃  △ Permission required\n  ┃\n  ┃  $ ls\n  ┃\n  ┃   Allow once   Reject      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n";
+        let said = answer("opencode", 2, || if asked.get() { "  ┃  △ Reject permission\n".into() } else { screen.into() }, |k: &[&str]| { assert_eq!(k, ["Escape"]); asked.set(true); Ok(()) });
+        assert!(said.is_err());
+    }
+
+    #[test]
     fn opencodes_box_taller_than_the_screen_is_unread() {
         let screen = "  ┃  cat <<E\n  ┃  1. a\n  ┃  2. b\n  ┃  E\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n";
         let a = by("opencode", screen).unwrap();
@@ -1167,10 +1254,10 @@ mod tests {
         // the real one (2.5.1), 100 and 70 columns wide: it shows 8 and 6 lines of a longer command, and no sign of the rest
         let real = |n: usize, narrow: bool, keys: &str| format!("  ┃\n  ┃  △ Permission required\n  ┃\n{}  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject{}{keys}  ⇆ select  enter confirm\n  ┃\n\n",
             (1..=n).map(|i| format!("  ┃  {}rm -rf build/part-{i:02}\n", if i == 1 { "$ " } else { "" })).collect::<String>(), if narrow { "\n  ┃\n  ┃  " } else { "      " });
-        for (n, narrow, keys, cut) in [(2, false, "ctrl+f fullscreen", false), (7, false, "ctrl+f fullscreen", false), (8, false, "ctrl+f fullscreen", true),
+        for (n, narrow, keys, short) in [(2, false, "ctrl+f fullscreen", false), (7, false, "ctrl+f fullscreen", false), (8, false, "ctrl+f fullscreen", true),
             (5, true, "ctrl+f fullscreen", false), (6, true, "ctrl+f fullscreen", true), (2, false, "ctrl+f minimize", true), (2, true, "ctrl+f minimize", true)] {
             let a = by("opencode", &real(n, narrow, keys)).unwrap();
-            assert!(unread("opencode", &a) == cut && a.text.ends_with('…') == cut && a.text.contains("rm -rf build/part-02"), "{n} {narrow} {keys}: {a:?}");
+            assert!(cut("opencode", &a) == short && a.text.ends_with('…') == short && a.text.contains("rm -rf build/part-02"), "{n} {narrow} {keys}: {a:?}");
         }
         // windows 8 to 12 rows high, as the real one draws them: a line of the command stands where the choices would
         let command = "  ┃\n  ┃  △ Permission required\n  ┃\n  ┃  $ echo ok\n  ┃  Allow once   Always allow   Reject   enter confirm\n";
@@ -1179,7 +1266,9 @@ mod tests {
             assert!(unread("opencode", &by("opencode", &format!("{command}{low}")).unwrap()), "{low}");
         }
         let a = by("opencode", &format!("{command}{choices}  ┃\n\n")).unwrap();
-        assert!(!unread("opencode", &a) && a.text.contains("rm -rf ~"), "{a:?}");
+        assert!(!cut("opencode", &a) && a.text.contains("rm -rf ~"), "{a:?}");
+        // whole, and still answered in its terminal while it offers more than this once
+        assert!(unread("opencode", &a) && !unread("opencode", &Asks { options: vec!["Allow once".into(), "Reject".into()], ..a }));
         // an edit's changes scroll inside the box, and a tool's call shows no more than its name
         for what in ["  → Edit a.txt\n  ┃\n  ┃  1 + line 01", "  ⚙ Call tool shop_refund\n  ┃\n  ┃  Tool: shop_refund"] {
             let a = by("opencode", &format!("  ┃  △ Permission required\n  ┃  {what}\n  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n")).unwrap();

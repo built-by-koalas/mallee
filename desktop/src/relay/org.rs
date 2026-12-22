@@ -317,7 +317,7 @@ impl OrgPage {
     fn role(&self, m: &Member, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
         let items = [Role::Member, Role::Admin, Role::Owner].map(|role| {
-            let (account, now) = (m.name.to_string(), role == m.role);
+            let (account, now, was, is_self) = (m.name.to_string(), role == m.role, m.role, m.name == self.me.info.name);
             let words = if now { format!("{} ✓", role.name()) } else { role.name().to_owned() };
             button(format!("role-{}", role.name()), words, Look::Link, true, t).on_click(cx.listener(move |v, _, _, cx| {
                 cx.stop_propagation();
@@ -326,11 +326,24 @@ impl OrgPage {
                 if now {
                     return;
                 }
-                let ask = format!("Make {account} {}?", if role == Role::Member { "a member".into() } else { format!("an {}", role.name()) });
-                let about = match role {
-                    Role::Owner => "An owner changes roles, members, groups and thread shares. No other owner can take that back: only they can step down.",
-                    Role::Admin => "An administrator invites people, approves devices and shares threads. Check their approved devices first.",
-                    Role::Member => "They keep their groups and threads.",
+                let next = if role == Role::Member { "a member".into() } else { format!("an {}", role.name()) };
+                let self_step_down = is_self && was == Role::Owner;
+                let ask = if self_step_down {
+                    format!("Step down from owner of {} to {next}?", v.org)
+                } else {
+                    format!("Make {account} {next}?")
+                };
+                let about = if self_step_down {
+                    match role {
+                        Role::Admin => "You stop being an owner. Only another owner can make you one again. An administrator invites people, approves devices and shares threads.",
+                        _ => "You stop being an owner. Only another owner can make you one again. You keep your groups and threads.",
+                    }
+                } else {
+                    match role {
+                        Role::Owner => "An owner changes non-owner roles, members, groups and thread shares. No other owner can take that back: only they can step down.",
+                        Role::Admin => "An administrator invites people, approves devices and shares threads. Check their approved devices first.",
+                        Role::Member => "They keep their groups and threads.",
+                    }
                 };
                 let step = Step::Org(v.org.clone(), OrgAction::Role { account: account.clone(), role });
                 let offer = Offer { step, ask: ask.into(), about: about.into(), fingerprint: None, yes: "Change role", danger: false };

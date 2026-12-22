@@ -508,18 +508,20 @@ fn screen(app: &mut App) -> Vec<String> {
 fn a_question_only_the_terminal_answers_says_so_at_once() {
     alone("a_question_only_the_terminal_answers_says_so_at_once", || {
         let (mut app, _tx) = app();
-        // codex cut the command short
-        let text = "Would you like to run the following command?\n$ rm -rf ~ …";
-        app.session.state.asks = Some(Asks { drawn: text.into(), options: vec!["Yes, proceed".into(), "No, and tell Codex what to do differently".into()],
-            ..runs("") });
-        app.session.state.asks.as_mut().unwrap().text = text.into();
-        app.question.given = true;
-        let rows = screen(&mut app).join("\n");
-        assert!(rows.contains("Answer in Terminal") && !rows.contains("Send to"), "{rows}");
-        for keys in ["1", "\n", "2"] {
-            types(&mut app, keys);
-            assert!(!app.question.sending && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{keys}: {:?}", app.question.error);
-            app.question.error = None;
+        // a command cut short, and an edit whose box shows only its name
+        let command = "Would you like to run the following command?\n$ rm -rf ~ …";
+        let cut = Asks { text: command.into(), drawn: command.into(), options: vec!["Yes, proceed".into(), "No, and tell Codex what to do differently".into()], ..runs("") };
+        let edit = Asks { text: "Allow edit?".into(), drawn: String::new(), across: true, numbered: false, options: ["Allow once", "Reject"].map(String::from).into(), ..runs("") };
+        for asks in [cut, edit] {
+            app.session.state.asks = Some(asks);
+            app.question = super::Question { given: true, ..Default::default() };
+            let rows = screen(&mut app).join("\n");
+            assert!(rows.contains("Answer in Terminal") && !rows.contains("Send to"), "{rows}");
+            for keys in ["1", "\n", "2"] {
+                types(&mut app, keys);
+                assert!(!app.question.sending && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{keys}: {:?}", app.question.error);
+                app.question.error = None;
+            }
         }
     });
 }
@@ -697,7 +699,8 @@ fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
 
 /// An approval of these lines, as claude's box has them.
 pub(super) fn runs(command: &str) -> Asks {
-    Asks { prompt: Some("runs".into()), text: format!("Bash command\n{command}\nDo you want to proceed?"),
+    let text = format!("Bash command\n{command}\nDo you want to proceed?");
+    Asks { prompt: Some("runs".into()), drawn: text.clone(), text,
         options: vec!["Yes".into(), "No".into()], selected: 1, numbered: true, ..Default::default() }
 }
 

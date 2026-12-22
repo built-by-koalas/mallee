@@ -59,8 +59,8 @@ impl SignIn {
         let line = |this: &Entity<Line>, cx: &mut Context<Self>, go: fn(&mut Self, &mut Context<Self>)| {
             cx.subscribe(this, move |v, _, _: &Entered, cx| go(v, cx)).detach();
         };
-        let name = Line::new("Name it", "lowercase name", "koalas", cx);
-        let target = Line::new("Relay address", "as in ssh relay@box", "relay@box", cx);
+        let name = Line::new("Name it", "lowercase name", "lab", cx);
+        let target = Line::new("Relay address", "as in ssh relay@relay.example.net", "relay@relay.example.net", cx);
         let account = Line::new("Account", "lowercase name", "", cx);
         let password = Line::secret("Password", cx);
         let again = Line::secret("Password again", cx);

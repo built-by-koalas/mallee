@@ -703,7 +703,7 @@ fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
 }
 
 pub(crate) fn say_locked(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    if under() != Mux::Tmux { return under().say(pane, agent, text); }
+    if under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text); }
     let owner = all_panes().into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
     say_to_locked(&owner, text)
@@ -716,27 +716,49 @@ pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
 
 fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
-    if under() != Mux::Tmux {
-        let panes = all_panes();
-        // its Enter would take the choice marked there
-        if owner.current(&panes)?.state == "asks" || crate::asks::on_screen(agent, &capture(pane)).is_some() {
-            return Err("The agent is no longer at a chat prompt. Check Terminal.".into());
-        }
-        return under().say(pane, agent, text);
-    }
+    if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text); }
     tmux::check_draft(pane, agent)?;
     crate::sub::at_prompt(owner)?;
     mallee_mux::tmux::say_checked(pane, agent, text, || {
         let panes = all_panes();
         let p = owner.current(&panes)?;
         let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane])?;
-        if screen.trim().is_empty() || p.state == "asks" || crate::asks::on_screen(agent, &screen).is_some()
-            || crate::sub::background_question(p, &screen) || crate::live::sign_in(&screen)
-            || (agent == "codex" && crate::session::codex_locked(&screen)) {
-            return Err("The agent is no longer at a chat prompt. Check Terminal.".into());
-        }
+        if !takes_words(Some(p), agent, &screen) { return Err(NO_PROMPT.into()); }
         Ok(())
     })
+}
+
+const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal.";
+
+/// Whether words typed on this screen are a message: at a question, the Enter after them would take its marked choice.
+fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
+    !(screen.trim().is_empty() || p.is_some_and(|p| p.state == "asks" || crate::sub::background_question(p, screen))
+        || crate::asks::on_screen(agent, screen).is_some() || crate::live::sign_in(screen)
+        || (agent == "codex" && crate::session::codex_locked(screen)))
+}
+
+/// A message typed and sent outside tmux, looked at before the paste and before Enter as there.
+// ponytail: hc's send presses Enter itself, so a question that comes up just then can still get it. Ghostty reads no
+// screen out: all that is known there is what the agent's hooks say
+fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> Result<(), String> {
+    let mux = under();
+    let ready = || {
+        let panes = all_panes();
+        let p = match owner {
+            Some(owner) => Some(owner.current(&panes)?),
+            None => panes.iter().find(|p| p.id == pane && p.agent == agent),
+        };
+        let takes = if mux == Mux::Ghostty { p.is_none_or(|p| p.state != "asks") } else { takes_words(p, agent, &capture(pane)) };
+        if takes { Ok(()) } else { Err(NO_PROMPT.to_string()) }
+    };
+    ready()?;
+    if mux == Mux::Hc { return mux.say(pane, agent, text); }
+    let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
+    mux.paste(pane, text)?;
+    // a moment for the paste to land before Enter submits it
+    std::thread::sleep(std::time::Duration::from_millis(if agent == "codex" { 400 } else { 80 }));
+    ready().map_err(partial)?;
+    mux.keys(pane, &["Enter"]).map_err(partial)
 }
 
 /// Ends the terminal and its program.
@@ -788,6 +810,15 @@ pub fn shut_out() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_are_a_message_only_where_the_agent_does_not_ask() {
+        let approval = "  Would you like to run the following command?\n\n  $ rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n";
+        let rest = format!("• Done.\n{0}\n› \n{0}\n  GPT-6.3-Astra · ~/src/shop\n", "─".repeat(120));
+        assert!(!takes_words(None, "codex", approval) && !takes_words(None, "codex", " \n") && takes_words(None, "codex", &rest));
+        let asks = Pane { agent: "codex".into(), state: "asks".into(), ..Default::default() };
+        assert!(!takes_words(Some(&asks), "codex", &rest) && takes_words(Some(&Pane { state: "done".into(), ..asks.clone() }), "codex", &rest));
+    }
 
     #[test]
     fn an_opencode_is_not_started_beside_one_that_may_show_its_conversation() {
