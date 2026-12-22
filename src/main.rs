@@ -658,6 +658,8 @@ struct Question {
     /// its words have gone to the agent
     sent: bool,
     paused: Option<compose::Composer>,
+    /// the number typed that marks its choice, or begins words of your own
+    digit: Option<char>,
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
@@ -686,6 +688,7 @@ impl Question {
 
     fn back(&mut self) {
         self.on_plan = false;
+        self.digit = None;
         if let Some(field) = self.words.take() { self.paused = (!field.text.is_empty()).then_some(field); }
         self.error = None;
     }
@@ -693,6 +696,7 @@ impl Question {
     fn type_words(&mut self, text: &str) {
         let field = self.words.get_or_insert_with(|| self.paused.take().unwrap_or_default());
         self.error = None;
+        if let Some(c) = self.digit.take() { field.insert(&c.to_string()); }
         field.insert(text);
     }
 }
@@ -1615,6 +1619,12 @@ impl App {
         };
     }
 
+    /// Whether a number typed for this row's question marks its choice, for ↵ to send: choices are confirmed, or it
+    /// could begin words of your own.
+    pub fn marks_first(&self, r: &DashRow) -> bool {
+        self.layout.questions.preview() || self.details.get(&r.key).and_then(|d| d.asks.as_ref()).is_some_and(|a| asks::own_key(a, &r.agent).is_some())
+    }
+
     fn confirm_inbox(&mut self) {
         let Some((key, expected, n)) = self.inbox_pick.take() else { return };
         if self.inbox_choices.get() > 0 && let Some(row) = self.dash_rows().get(self.dash_pick)
@@ -1705,7 +1715,7 @@ impl App {
                         }
                         return self.dash_key(KeyCode::Enter.into());
                     }
-                    if self.layout.questions.preview() {
+                    if self.marks_first(&r) {
                         if let Some(a) = self.details.get(&r.key).and_then(|d| d.asks.clone()) {
                             self.inbox_pick = Some((r.key, a, n));
                         }
@@ -2841,6 +2851,7 @@ impl App {
         self.question.pick = Some(i);
         self.question.follow.set(true);
         self.question.error = None;
+        self.question.digit = None;
         if self.session.own_key() == Some(n.to_string()) {
             self.question.type_words("");
             self.question.on_plan = false;
@@ -2925,6 +2936,10 @@ impl App {
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
+        if let KeyCode::Char(c) = key && self.question.digit.is_some() && action != Some(KeyCode::Enter) {
+            return self.question.type_words(&c.to_string());
+        }
+        self.question.digit = None;
         self.question.follow.set(true);
         match action.unwrap_or(KeyCode::Null) {
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
@@ -2938,8 +2953,13 @@ impl App {
             KeyCode::Backspace if multi => self.question.reset_checks(),
             KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
             _ => if let KeyCode::Char(c) = key {
-                // a number answers, as in the Inbox: at once, or picked first where a choice is confirmed
-                if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) { self.answer(n.into()); }
+                // a number answers, as in the Inbox: at once only where it can be nothing else ("10 minutes")
+                if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
+                    if own && !multi {
+                        self.question.pick = Some(n as usize - 1);
+                        self.question.digit = Some(c);
+                    } else { self.answer(n.into()); }
+                }
                 else if own { self.question.type_words(&c.to_string()); }
             }
         }
@@ -5345,7 +5365,11 @@ impl App {
                 self.dash_card = false;
                 if self.dash_pick == i { self.dash_key(KeyCode::Enter.into()); } else { self.dash_pick = i; }
             }
-            Some(Hit::InboxAnswer(n)) => self.dash_key(KeyCode::Char(char::from_digit(n as u32, 10).unwrap()).into()),
+            Some(Hit::InboxAnswer(n)) => {
+                self.dash_key(KeyCode::Char(char::from_digit(n as u32, 10).unwrap()).into());
+                // a click can be nothing but the choice
+                if self.inbox_pick.is_some() && !self.layout.questions.preview() { self.confirm_inbox(); }
+            }
             Some(Hit::InboxConfirm) => self.confirm_inbox(),
             Some(Hit::RefreshInbox) => self.refresh_inbox(),
             Some(Hit::MalleeAgent) => self.koala_agent(),
@@ -5419,6 +5443,7 @@ impl App {
             Some(Hit::Submit) => self.submit_question(),
             Some(Hit::AnswerBack) if !self.question.sending => self.question.back(),
             Some(Hit::AddNote) if !self.question.sending && self.session.state.asks.as_ref().is_some_and(asks::takes_note) => {
+                self.question.digit = None;
                 self.question.follow.set(true);
                 self.question.type_words("");
             }

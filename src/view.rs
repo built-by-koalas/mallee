@@ -5045,6 +5045,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         let a = app.details.get(&row.key)?.asks.as_ref()?;
         (&row.key == key && crate::asks::same(a, expected)).then_some(*n)
     });
+    let marks = rows.get(app.dash_pick).is_some_and(|r| app.marks_first(r));
     let inline = rows.get(app.dash_pick).filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref())
         .filter(|a| a.tabs.is_empty() && a.ticked.is_empty() && (1..=9).contains(&a.options.len()))
         .map(|a| {
@@ -5057,7 +5058,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
             }
             lines
         })
-        .filter(|body| body.len() + 10 + usize::from(app.layout.questions.preview() && preview.is_none()) <= bottom as usize);
+        .filter(|body| body.len() + 10 + usize::from(marks && preview.is_none()) <= bottom as usize);
     let fit = (bottom.saturating_sub(5) as usize).saturating_sub(inline.as_ref().map_or(6, |body| body.len() + 4)).max(1);
     // the agents in one column, their times right-aligned in another, whatever each says
     let aw = rows.iter().map(|r| r.agent.chars().count()).max().unwrap_or(0);
@@ -5193,7 +5194,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
     if !card {
         let hint = match app.inbox_choices.get() {
             0 => String::new(),
-            count if app.layout.questions.preview() => format!("1–{count} preview · "),
+            count if marks => format!("1–{count} preview · "),
             1 => "1 answer · ".into(),
             count => format!("1–{count} answer · "),
         };
