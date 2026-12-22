@@ -277,7 +277,7 @@ impl Shell {
             if !same && doc.read(cx).compose.unfinished() {
                 // One with a queue keeps watching its agent, to send as each turn ends.
                 if doc.read(cx).compose.queue.is_empty() {
-                    doc.update(cx, |v, _| v.suspend());
+                    doc.update(cx, |v, cx| v.suspend(cx));
                 }
                 drafts.push(doc.clone());
             }

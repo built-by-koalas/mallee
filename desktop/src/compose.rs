@@ -49,6 +49,9 @@ pub(crate) struct Compose {
     hold: Hold,
     /// The conversation its unsent words are kept for, and those last written down.
     kept: (String, Unsent),
+    /// The plan line the draft comments on, as last kept; and whether it is from before a restart, not yet found.
+    pub(crate) line: Option<((u64, String), usize, String)>,
+    pub(crate) line_restored: bool,
 }
 
 /// A message on its way, until its turn shows in the thread.
@@ -77,7 +80,7 @@ pub(crate) enum Hold {
 const TURN_GRACE: Duration = Duration::from_secs(5);
 
 /// Not in tests, but for those with a home of their own.
-fn keeps_words() -> bool {
+pub(crate) fn keeps_words() -> bool {
     !cfg!(test) || std::env::var_os("MALLEE_DESKTOP_FIXTURE").is_some()
 }
 
@@ -114,6 +117,8 @@ impl Compose {
             queue: vec![],
             hold: Hold::No,
             kept: Default::default(),
+            line: None,
+            line_restored: false,
         }
         .restored()
     }
@@ -127,6 +132,8 @@ impl Compose {
         let was = Unsent::read(conv.agent, &conv.id);
         self.draft.buf.set(was.text.clone());
         self.draft.buf.attached.clone_from(&was.attached);
+        self.line.clone_from(&was.line);
+        self.line_restored = was.line.is_some();
         self.queue.clone_from(&was.queue);
         if !self.queue.is_empty() {
             self.hold = Hold::Turn;
@@ -143,8 +150,12 @@ impl Compose {
         if conv.id.is_empty() || !keeps_words() {
             return Ok(());
         }
+        // A comment at the plan's own approval has a field of its own.
+        let comment = if self.on_plan { self.words.buf.text.trim() } else { "" };
+        let text = [comment, &self.draft.buf.text].into_iter().filter(|words| !words.is_empty()).collect::<Vec<_>>().join("\n");
         let now = Unsent {
-            text: self.draft.buf.text.clone(),
+            line: self.line.clone().filter(|_| !text.is_empty() || !self.draft.buf.attached.is_empty()),
+            text,
             attached: self.draft.buf.attached.clone(),
             queue: self.queue.clone(),
             pending: self.pending.iter().map(|sent| (sent.words.to_string(), sent.at)).collect(),
@@ -427,6 +438,27 @@ impl ThreadView {
         (words, comment)
     }
 
+    /// What is unsent, written down with the plan line it comments on.
+    pub(crate) fn keep(&mut self, cx: &mut Context<Self>) {
+        self.compose.line.clone_from(&self.plan.picked);
+        if let Err(why) = self.compose.keep() {
+            self.notice(why, cx);
+        }
+    }
+
+    /// Once the thread is read after a restart: the line commented on is found in the plan as it is now, else the
+    /// words name it.
+    pub(crate) fn find_line(&mut self) {
+        if !std::mem::take(&mut self.compose.line_restored) || self.plan.picked_line().is_some() {
+            return;
+        }
+        let Some((_, _, line)) = self.plan.picked.take() else { return };
+        self.plan.repick(&line);
+        if self.plan.picked_line().is_none() {
+            self.compose.draft.prepend(&format!("On “{line}”: "));
+        }
+    }
+
     /// Queued, and sent by the person now: one the queue would hold until a next turn that may never come.
     fn send_now(&mut self, i: usize, cx: &mut Context<Self>) {
         if i < self.compose.queue.len() && self.takes_message(cx) {
@@ -641,9 +673,7 @@ impl ThreadView {
         if let Some(text) = said {
             let words = gpui::SharedString::from(text);
             self.compose.pending.push(Sent { words: words.clone(), at: mallee::now(), restored: false, unread: false });
-            if let Err(why) = self.compose.keep() {
-                self.notice(why, cx);
-            }
+            self.keep(cx);
             sent = Some(words);
             if pane.is_none() || self.compose.state == State::Failed && delivery::resumable(&head, pane.as_deref()) {
                 self.notice(format!("Taking it up with {}…", head.agent), cx);

@@ -36,7 +36,13 @@ until, waiting, held = None, [], b""
 def start(text):
     global until
     with (home / "told").open("a") as f: f.write(json.dumps(text) + "\n")
-    keep("user", text); tag("state", "busy"); draw("✻ Working… (esc to interrupt)\r\n\r\n❯ ")
+    keep("user", text)
+    if "plan" in text:
+        plan = home / ".claude/plans/plan-for-review.md"
+        plan.parent.mkdir(exist_ok=True)
+        plan.write_text("# Save plan\n\n- Keep the lock brief\n- Rename last\n")
+        keep("assistant", [{"type": "tool_use", "id": "call_plan", "name": "Write", "input": {"file_path": str(plan), "content": "# Plan"}}])
+    tag("state", "busy"); draw("✻ Working… (esc to interrupt)\r\n\r\n❯ ")
     until = float("inf") if "long" in text else time.time() + .3
 def rest(said):
     global until

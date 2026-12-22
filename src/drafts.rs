@@ -92,8 +92,11 @@ pub fn checkpoint(active: &mut Option<Draft>, scope: &Path, input: &Composer) ->
 
 /// What a thread of the desktop holds that its agent does not have, kept until it is sent or cleared.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Unsent {
     pub text: String,
+    /// The plan line the text comments on: the plan's version and file, which line, and its words.
+    pub line: Option<((u64, String), usize, String)>,
     pub attached: Vec<Attachment>,
     pub queue: Vec<String>,
     /// Sent, and when, with no turn seen for it yet.

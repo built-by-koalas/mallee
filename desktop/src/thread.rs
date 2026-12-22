@@ -437,8 +437,8 @@ impl ThreadView {
     }
 
     // Keep the editor and the destination of an in-flight delivery, without keeping the file reader.
-    pub(crate) fn suspend(&mut self) {
-        self.compose.keep().ok();
+    pub(crate) fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.keep(cx);
         self.follow = None;
         self.doc = Document::default();
         self.children.clear();
@@ -544,9 +544,8 @@ impl ThreadView {
                     if view.compose.mark_unread() {
                         view.update_tail(false, cx);
                     }
-                    if let Err(why) = view.compose.keep() {
-                        view.notice(why, cx);
-                    }
+                    view.find_line();
+                    view.keep(cx);
                     view.list.logical_scroll_top().item_ix < 5
                 }) else {
                     break;
@@ -555,9 +554,10 @@ impl ThreadView {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
             }
         });
+        let plan = crate::plan::PlanState { picked: compose.line.clone(), ..Default::default() };
         Self {
             compose,
-            plan: crate::plan::PlanState::default(),
+            plan,
             id,
             file,
             list,
@@ -569,8 +569,8 @@ impl ThreadView {
             initial,
             loaded: false,
             follow: Some(task),
-            _quit: cx.on_app_quit(|v, _| {
-                v.compose.keep().ok();
+            _quit: cx.on_app_quit(|v, cx| {
+                v.keep(cx);
                 async {}
             }),
         }

@@ -391,3 +391,45 @@ fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
         assert!(l.compose(|c| !c.unfinished()), "{}", l.says());
     });
 }
+
+// The words of a comment on a plan came back without the line they are on.
+#[test]
+fn a_plan_comments_line_is_there_after_a_restart() {
+    let Some(repo) = fixture() else { return };
+    let plan = repo.parent().unwrap().join("home/.claude/plans/plan-for-review.md");
+    let run = |go: &dyn Fn(&mut Life)| {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        go(&mut l);
+        l.tick();
+        l.tick();
+    };
+    let on = |l: &mut Life| {
+        l.select("A plan first");
+        l.until("the thread", |l| l.view.read_with(l.cx, |s, cx| s.document.as_ref().unwrap().read(cx).loaded));
+        l.view.read_with(l.cx, |s, cx| {
+            let v = s.document.as_ref().unwrap().read(cx);
+            (v.compose.draft.buf.text.clone(), v.plan.picked_line().map(str::to_owned))
+        })
+    };
+    run(&|l| {
+        l.start("A plan first");
+        l.until("the plan", |l| l.cx.debug_bounds("plan-line-2").is_some());
+        l.click("plan-line-2");
+        l.keys("How brief?", "left");
+    });
+    let line = || Some("Keep the lock brief".to_owned());
+    run(&|l| assert_eq!(on(l), ("How brief?".into(), line())));
+    // Written anew meanwhile, with that line further down.
+    fs::write(&plan, "# Save plan\n\n- Fsync\n- Keep the lock brief\n").unwrap();
+    run(&|l| assert_eq!(on(l), ("How brief?".into(), line())));
+    // Without it, the words say which it was; once.
+    fs::write(&plan, "# Save plan\n\n- Fsync\n").unwrap();
+    run(&|l| assert_eq!(on(l), ("On “Keep the lock brief”: How brief?".into(), None)));
+    run(&|l| {
+        assert_eq!(on(l), ("On “Keep the lock brief”: How brief?".into(), None));
+        l.cx.simulate_keystrokes("enter");
+        l.until("the words", |l| l.told().len() == 2);
+        assert!(l.told()[1].contains("On “Keep the lock brief”: How brief?"));
+    });
+}
