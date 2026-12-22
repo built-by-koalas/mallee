@@ -350,7 +350,7 @@ pub(super) fn covered(app: &App, width: u16) -> bool {
 /// Keep the current step and the submit button visible while the options scroll.
 /// The rows of the question in hand, and how many its text takes. One that takes no yes from here says why, over its
 /// own terminal and its no: with the choices, so that it stays where the text scrolls.
-fn laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::Notes, room: usize) -> (Vec<(Line<'static>, Option<Hit>)>, usize) {
+fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::Notes, room: usize) -> (Vec<(Line<'static>, Option<Hit>)>, usize) {
     let there = app.there();
     app.question.bare.set(there.is_some());
     let Some(no) = there else {
@@ -399,7 +399,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     }
     let editing = answer_rows(app, w).min(bottom.saturating_sub(y + 2) as usize);
     let room = bottom.saturating_sub(y + 1) as usize - editing;
-    let (mut rows, text) = laid(app, a, w, app.layout.questions.notes, room);
+    let (mut rows, text) = question_laid(app, a, w, app.layout.questions.notes, room);
     let there = app.there();
     // one row too many: the blank one over the choices goes, never a line for a row that says one is missing
     if rows.len() == room + 1 { rows.remove(text); }
@@ -2763,7 +2763,7 @@ fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
         let room = height.saturating_sub(3 + grid::top(height) + footer_spacing(height).1 + composer_chips(app));
         let limit = if prefs.rows == 0 { room } else { room.min(prefs.rows) } as usize;
         let fixed = 1 + (!a.tabs.is_empty()) as usize + answer_rows(app, w);
-        let lay = || laid(app, a, w, prefs.notes, limit.saturating_sub(fixed)).0;
+        let lay = || question_laid(app, a, w, prefs.notes, limit.saturating_sub(fixed)).0;
         let mut rows = lay();
         // its blank rows go before any of its words do
         if rows.len() + fixed > limit && app.question.air.replace(0) > 0 { rows = lay(); }
