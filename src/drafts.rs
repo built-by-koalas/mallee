@@ -46,6 +46,10 @@ impl Draft {
         })
     }
 
+    pub fn is_of(&self, scope: &Path) -> bool {
+        self.scope == scope
+    }
+
     /// Its file named for what became of the words, so a mallee opened later knows.
     pub fn mark(&mut self, as_: Kept) -> io::Result<()> {
         let id = match as_ {

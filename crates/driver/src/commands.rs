@@ -144,7 +144,8 @@ pub fn description(text: &str) -> String {
 }
 
 /// What an agent may do without asking, named the same for every agent, and each agent's own flags for it.
-/// `ask` (or nothing) is the agent's default; a mode it has no flag for is refused, not ignored.
+/// Nothing is the agent's default, which may be auto; `ask` is asking whatever that default is. A mode it has
+/// no flag for is refused, not ignored.
 pub const MODES: [&str; 4] = ["ask", "edits", "plan", "auto"];
 
 pub fn modes(agent: &str) -> &'static [&'static str] {
@@ -158,7 +159,15 @@ pub fn modes(agent: &str) -> &'static [&'static str] {
 pub fn mode_flags(agent: &str, mode: &str) -> Result<Vec<String>, String> {
     let f = |x: &[&str]| Ok(x.iter().map(|s| s.to_string()).collect());
     match (agent, mode) {
-        (_, "" | "ask") => Ok(Vec::new()),
+        (_, "") => Ok(Vec::new()),
+        ("claude", "ask") => f(&["--permission-mode", "manual"]),
+        ("grok", "ask") => f(&["--permission-mode", "default"]),
+        // its config may leave approvals to a reviewer of its own, or its sandbox open
+        ("codex", "ask") => f(&["-a", "on-request", "-s", "read-only", "-c", "approvals_reviewer=user"]),
+        // auto is its own default
+        ("agy", "ask") => f(&["--settings", r#"{"agentMode":"","toolPermission":"request-review"}"#]),
+        // pi has no permissions: it never asks. opencode has no flag: see `with_mode`
+        (_, "ask") => Ok(Vec::new()),
         ("claude", "edits") => f(&["--permission-mode", "acceptEdits"]),
         ("claude", "plan") => f(&["--permission-mode", "plan"]),
         ("claude", "auto") => f(&["--permission-mode", "auto"]),
@@ -170,5 +179,36 @@ pub fn mode_flags(agent: &str, mode: &str) -> Result<Vec<String>, String> {
         ("opencode", "auto") => f(&["--auto"]),
         ("grok", "auto") => f(&["--always-approve"]),
         _ => Err(format!("{agent} has no {mode} mode (it has {})", modes(agent).join(", "))),
+    }
+}
+
+/// opencode lets commands and edits go ahead unless told otherwise, and has no flag for it. This makes it ask
+/// for what is allowed, also when it accepts on its own, and leaves what is denied so. Beside what its line has
+/// set already (its model): it reads one config, and only on a server of its own.
+fn opencode_asking(mut argv: Vec<String>) -> Vec<String> {
+    const KEY: &str = "OPENCODE_CONFIG_CONTENT=";
+    let at = argv.iter().position(|w| w.starts_with(KEY)).unwrap_or_else(|| { argv.splice(0..0, ["env".into(), format!("{KEY}{{}}")]); 1 });
+    let mut config: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&argv[at][KEY.len()..]).unwrap_or_default();
+    let deny = |what: &str| serde_json::json!({ "action": "experimental.tool.auto", "resource": what, "effect": "deny" });
+    config.insert("policies".into(), serde_json::json!([deny("shell:*"), deny("edit:*")]));
+    argv[at] = format!("{KEY}{}", serde_json::Value::Object(config));
+    if !argv.iter().any(|w| w == "--standalone") { argv.push("--standalone".into()); }
+    argv
+}
+
+/// An agent's command, in a mode.
+pub fn with_mode(agent: &str, mode: &str, mut argv: Vec<String>) -> Result<Vec<String>, String> {
+    argv.extend(mode_flags(agent, mode)?);
+    Ok(if (agent, mode) == ("opencode", "ask") { opencode_asking(argv) } else { argv })
+}
+
+/// What an agent started in a mode asks the person, said to them before it starts.
+pub fn asks(agent: &str, mode: &str) -> String {
+    match (agent, mode) {
+        ("pi", _) => "pi never asks: its commands and edits go ahead without you".into(),
+        ("codex", _) => "codex asks you before edits, and before commands that write or use the network".into(),
+        (_, "edits") => format!("{agent} asks you before commands your own rules do not allow. Its edits go ahead"),
+        (_, "plan") => format!("{agent} asks you before commands your own rules do not allow, and edits nothing"),
+        _ => format!("{agent} asks you before commands and edits your own rules do not allow"),
     }
 }

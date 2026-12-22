@@ -283,36 +283,11 @@ pub fn parse(text: &str) -> Result<Layout, String> {
 
 pub fn load() -> Result<Layout, String> { parse(&source()?) }
 
-/// Patch values in place so edits from Layout and agents keep comments and inherited defaults.
-fn patch(table: &mut dyn toml_edit::TableLike, old: &toml::Table, new: &toml::Table) -> Result<(), String> {
-    for (name, value) in new {
-        if old.get(name) == Some(value) { continue; }
-        if let Some(fields) = value.as_table() {
-            if !table.contains_key(name) { table.insert(name, toml_edit::table()); }
-            let nested = table.get_mut(name).and_then(|i| i.as_table_like_mut()).ok_or_else(|| format!("Expected a table for {name}"))?;
-            patch(nested, old[name].as_table().ok_or("Invalid layout")?, fields)?;
-        } else {
-            let mut next = value.to_string().parse::<toml_edit::Value>().map_err(|e| e.to_string())?;
-            if let Some(prev) = table.get_mut(name).and_then(|i| i.as_value_mut()) {
-                *next.decor_mut() = prev.decor().clone();
-                if prev.is_array() && prev.clone().decorated("", "").to_string().contains('#') {
-                    return Err(format!("Edit {name} in tui.toml to preserve its comments"));
-                }
-                *prev = next;
-            } else {
-                table.insert(name, toml_edit::Item::Value(next));
-            }
-        }
-    }
-    for name in old.keys().filter(|n| !new.contains_key(*n)) { table.remove(name); }
-    Ok(())
-}
-
 fn edited(text: &str, before: &Layout, after: &Layout) -> Result<String, String> {
     let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| e.to_string())?;
     let old = toml::Table::try_from(before).map_err(|e| e.to_string())?;
     let new = toml::Table::try_from(after).map_err(|e| e.to_string())?;
-    patch(doc.as_table_mut(), &old, &new)?;
+    mallee::patch::patch(doc.as_table_mut(), &old, &new)?;
     let out = doc.to_string();
     if &parse(&out)? != after { return Err("Could not preserve the layout. Reload and try again.".into()); }
     Ok(out)
