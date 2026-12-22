@@ -100,6 +100,11 @@ impl Compose {
         };
         now.queue.retain_mut(&mut keeps);
         now.pending.retain_mut(|(words, _)| keeps(words));
+        // Its agent has these whole: nothing waits for the quote.
+        now.said.retain_mut(|words| {
+            *words = without(words, self.quotes.iter()).unwrap_or_else(|| std::mem::take(words));
+            !words.is_empty()
+        });
         now
     }
 
@@ -211,8 +216,9 @@ mod tests {
             // Let in again, and another post quoted: the first is still not written down.
             let c = &mut v.compose;
             c.quote("lab", "Quoted from bo\n> another").unwrap();
-            let now = c.unquoted(Unsent { text: c.draft.buf.text.clone(), pending: vec![(format!("{post}\n\nagain"), 0)], ..Default::default() });
+            let now = c.unquoted(Unsent { text: c.draft.buf.text.clone(), pending: vec![(format!("{post}\n\nagain"), 0)], said: vec![post.into(), format!("{post}\n\nsent"), "own".into()], ..Default::default() });
             assert_eq!((now.text.as_str(), now.pending[0].0.as_str(), now.quoted), ("mine", "again", true));
+            assert_eq!((now.said, now.short), (vec!["sent".to_owned(), "own".into()], vec!["again".to_owned()]));
         });
     }
 

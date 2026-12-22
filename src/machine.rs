@@ -110,19 +110,29 @@ pub fn can_send(machine: &str) -> Result<(), Offline> {
 }
 
 pub(crate) fn known(machine: &str, ssh: &str) -> Result<(), Offline> {
-    static LOOKED: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
-    const AGAIN: Duration = Duration::from_secs(30);
     let Some(off) = offline(machine, ssh) else { return Ok(()) };
-    if now().saturating_sub(off.checked) >= AGAIN.as_secs() {
-        // one look at a time, and no sooner after one that came to nothing
-        let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
-        if looked.get(ssh).is_none_or(|t| t.elapsed() >= AGAIN) {
-            looked.insert(ssh.into(), std::time::Instant::now());
-            let ssh = ssh.to_string();
-            std::thread::spawn(move || drop(probe(&ssh)));
-        }
-    }
+    look_again(ssh, off.checked, Duration::from_secs(30));
     Err(off)
+}
+
+/// As `known`, for a page open on it: one that answered is looked at again too, 15 s after it last did.
+pub(crate) fn watched(machine: &str, ssh: &str) -> Result<(), Offline> {
+    let f = found(ssh);
+    look_again(ssh, f.seen.max(f.lost).unwrap_or(0) / 1000, Duration::from_secs(15));
+    offline(machine, ssh).map_or(Ok(()), Err)
+}
+
+/// Looks at a machine in the background when the last look (seconds since 1970) is `after` ago.
+fn look_again(ssh: &str, last: u64, after: Duration) {
+    static LOOKED: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
+    if now().saturating_sub(last) < after.as_secs() { return; }
+    // one look at a time, and no sooner after one that came to nothing
+    let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+    if looked.get(ssh).is_none_or(|t| t.elapsed() >= after) {
+        looked.insert(ssh.into(), std::time::Instant::now());
+        let ssh = ssh.to_string();
+        std::thread::spawn(move || drop(probe(&ssh)));
+    }
 }
 
 /// The same, asked of ssh now: for a send, off any screen's thread. A slow answer changes nothing.

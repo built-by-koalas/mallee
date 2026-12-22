@@ -26,7 +26,13 @@ def opt(*names): return next((sys.argv[sys.argv.index(n) + 1] for n in names if 
 sid = opt("--session-id", "--resume", "-r") or str(uuid.uuid4())
 folder = home / ".claude/projects" / "".join(c if c.isascii() and c.isalnum() else "-" for c in cwd)
 folder.mkdir(parents=True, exist_ok=True)
-def tag(k, v): subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set-option", "-pt", os.environ["TMUX_PANE"], "@mallee_" + k, v])
+if "--continue" in sys.argv:
+    past = sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
+    if not past: print("No conversation found to continue"); sys.exit(1)
+    sid = past[-1].stem
+def tag(k, v):
+    if "TMUX_PANE" not in os.environ: return  # on another machine no hook of its reaches this one
+    subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set-option", "-pt", os.environ["TMUX_PANE"], "@mallee_" + k, v])
 def keep(role, text):
     now = time.time()
     at = time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime(now)) + f"{int(now * 1000) % 1000:03}Z"
@@ -52,6 +58,7 @@ def rest(said):
     keep(*said); tag("state", "done"); draw("? for shortcuts\r\n❯ ")
     if waiting: start(waiting.pop(0))
 tty.setraw(0); os.write(1, b"\033[?2004h"); tag("session", sid); draw("? for shortcuts\r\n❯ ")
+if "--" in sys.argv: start(sys.argv[-1])
 while True:
     if until and (time.time() > until or (home / "finish").exists()):
         rest(("assistant", "Done.")); (home / "finish").unlink(missing_ok=True)
@@ -71,6 +78,19 @@ while True:
         if text: (waiting.append if until else start)(text)
 ''')
     agent.chmod(0o700)
+    # "box" is a machine behind this ssh, with a home of its own; while $BOX/away is there it can't be reached.
+    box = root / "box"
+    (box / "shop").mkdir(parents=True)
+    (box / ".bash_profile").write_text(f"PATH={home}/bin:/usr/bin:/bin\n")
+    env.update(BOX=str(box))
+    ssh = home / "bin/ssh"
+    ssh.write_text('''#!/bin/bash
+while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -O) exit 255;; -*) shift;; *) shift; break;; esac; done
+[ "$1" = -- ] && shift
+if [ -e "$BOX/away" ]; then echo "ssh: connect to host box port 22: Connection timed out" >&2; exit 255; fi
+cd "$BOX"; exec env -i HOME="$BOX" SHELL=/bin/bash TERM=xterm LANG=C.UTF-8 PATH=/usr/bin:/bin sh -c "$*"
+''')
+    ssh.chmod(0o700)
     subprocess.run([sys.argv[1], "--exact", sys.argv[2], "--nocapture"], env=env, cwd=repo, timeout=120, check=True)
 
 

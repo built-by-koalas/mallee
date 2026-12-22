@@ -39,8 +39,11 @@ pub(crate) struct Compose {
     pub(crate) replaced: bool,
     pub(crate) awaiting_advance: Option<Task<()>>,
     pending: Vec<Sent>,
-    /// Without a transcript nothing retires a delivered message: only the latest stays in view.
-    sent: Option<gpui::SharedString>,
+    /// Without a transcript nothing retires a delivered message: the latest stays in view, and on another machine,
+    /// whose transcript is not read here, all of them.
+    said: Vec<gpui::SharedString>,
+    /// Why its machine can't be reached now.
+    pub(crate) offline: Option<String>,
     /// When this view first saw the current question or state, for agents without a transcript time.
     pub(crate) since: Option<i64>,
     pub(crate) notice: Option<(String, Task<()>)>,
@@ -130,7 +133,8 @@ impl Compose {
             replaced: false,
             awaiting_advance: None,
             pending: vec![],
-            sent: None,
+            said: vec![],
+            offline: None,
             since: None,
             notice: None,
             attach: Attach::default(),
@@ -165,6 +169,7 @@ impl Compose {
         }
         let sent = |(words, at): &(String, i64)| Sent { words: words.clone().into(), at: *at, unread: false, restored: true };
         self.pending = was.pending.iter().map(sent).collect();
+        self.said = was.said.iter().map(|words| words.clone().into()).collect();
         self.short.clone_from(&was.short);
         if was.quoted {
             self.notice = Some((quotes::NOT_KEPT.into(), Task::ready(())));
@@ -174,14 +179,21 @@ impl Compose {
     }
 
     /// What its unsent words are kept by. Taken up in a second worktree a conversation keeps its id and has another
-    /// transcript, or none yet: those are two threads, each with an agent of its own.
+    /// transcript, or none yet: those are two threads, each with an agent of its own. One on another machine is known
+    /// by its terminal here.
     pub(super) fn key(&self) -> String {
         let conv = &self.head.conv;
-        match conv.file.to_string_lossy() {
+        match (&self.pane, conv.file.to_string_lossy()) {
+            (Some(p), _) if self.elsewhere() => format!("{} on {} since {}", p.id, p.machine, p.since.unwrap_or(0)),
             _ if conv.id.is_empty() => String::new(),
-            file if file.is_empty() => format!("{}\0{}", conv.id, conv.cwd),
-            file => format!("{}\0{file}", conv.id),
+            (_, file) if file.is_empty() => format!("{}\0{}", conv.id, conv.cwd),
+            (_, file) => format!("{}\0{file}", conv.id),
         }
+    }
+
+    /// Its conversation is on another machine, and not read here.
+    fn elsewhere(&self) -> bool {
+        self.head.conv.id.is_empty() && self.pane.as_ref().is_some_and(|p| !p.machine.is_empty())
     }
 
     /// Writes down what is unsent, where that changed: often, for the app may be ended at any time.
@@ -199,6 +211,7 @@ impl Compose {
             attached: self.draft.buf.attached.clone(),
             queue: self.queue.clone(),
             pending: self.pending.iter().map(|sent| (sent.words.to_string(), sent.at)).collect(),
+            said: if self.elsewhere() { self.said.iter().map(|words| words.to_string()).collect() } else { vec![] },
             ..Default::default()
         });
         now.line.take_if(|_| now.text.is_empty() && now.attached.is_empty());
@@ -243,7 +256,9 @@ impl Compose {
     /// Why the queue does not go by itself, where it doesn't.
     pub(super) fn held(&self) -> Option<String> {
         let agent = &self.head.agent;
-        if self.state == State::Failed {
+        if self.offline.is_some() {
+            Some(format!("Waits for {}", self.pane.as_ref().map_or("", |p| &p.machine)))
+        } else if self.state == State::Failed {
             Some(format!("Waits: {agent} stopped"))
         } else if self.session.as_ref().is_some_and(|s| s.stopped.is_some()) {
             Some(format!("Waits: you stopped {agent}"))
@@ -382,6 +397,11 @@ impl ThreadView {
         if !same {
             self.compose.pane = pane.cloned();
             self.compose.session = None;
+            // Only its terminal says whose words were kept.
+            if self.compose.elsewhere() && self.compose.kept.0.is_empty() && !self.compose.unfinished() {
+                let bound = std::mem::replace(&mut self.compose, Compose::new(thread.head.clone(), cx));
+                self.compose = bound.restored();
+            }
             self.refresh_live(Live { state: thread.state, open: None }, cx);
         }
     }
@@ -453,7 +473,7 @@ impl ThreadView {
         };
         // One short of its quote is the person's to send, and those after it wait their turn.
         let short = c.queue.first().is_some_and(|words| c.short.contains(words));
-        let busy = !matches!(c.state, State::Idle | State::Done) || stopped || held || short || c.sending || c.replaced;
+        let busy = !matches!(c.state, State::Idle | State::Done) || stopped || held || short || c.sending || c.replaced || c.offline.is_some();
         let asking = c.asking();
         if let Some(next) = mallee::session::next_queued(&mut c.queue, busy, asking) {
             self.dispatch(Action::Say(next), None, cx);
@@ -752,7 +772,7 @@ impl ThreadView {
                     s.observe_turn(c.state);
                 }
                 // Taken up again in a new pane, unless the thread got another meanwhile.
-                let same = |a: &Option<Arc<Pane>>, b: &Option<Arc<Pane>>| a.as_ref().map(|p| &p.id) == b.as_ref().map(|p| &p.id);
+                let same = |a: &Option<Arc<Pane>>, b: &Option<Arc<Pane>>| a.as_ref().map(|p| (&p.id, p.pid)) == b.as_ref().map(|p| (&p.id, p.pid));
                 if !same(&pane, &was) && (c.pane.is_none() || same(&c.pane, &was)) {
                     // Its own state is seen at the next look.
                     (c.pane, c.state) = (pane, State::Idle);
@@ -768,7 +788,10 @@ impl ThreadView {
                         {
                             c.pending.remove(i);
                             // Answered at the agent's own approval, it is no message in the thread.
-                            c.sent = typed.then_some(words);
+                            if !c.elsewhere() {
+                                c.said.clear();
+                            }
+                            c.said.extend(typed.then_some(words));
                         }
                         if (answering || approving) && c.revision == revision {
                             if approving {
@@ -854,19 +877,33 @@ impl ThreadView {
                 div().text_color(t.t3).text_size(px(13.)).pb(px(8.)).child("Click or press Tab to continue here."),
             );
         }
-        for text in c.sent.iter().chain(c.pending.iter().filter(|sent| !sent.unread).map(|sent| &sent.words)) {
-            footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(self.plan_person_body(text, &[], t)));
+        let line = |id: &'static str, says: String| {
+            div().debug_selector(move || id.into()).pb(px(18.)).text_size(px(14.)).text_color(t.t2).child(says)
+        };
+        let machine = c.pane.as_ref().map_or("", |p| p.machine.as_str());
+        if c.elsewhere() {
+            footer = footer.child(line("elsewhere", format!("This conversation is on {machine} and isn't shown here yet, only what you send.")));
+        }
+        for (i, text) in c.said.iter().chain(c.pending.iter().filter(|sent| !sent.unread).map(|sent| &sent.words)).enumerate() {
+            let words = self.person().debug_selector(move || format!("said-{i}"));
+            footer = footer.child(words.pb(px(24.)).text_color(t.t2).child(self.plan_person_body(text, &[], t)));
         }
         for (i, sent) in c.pending.iter().enumerate().filter(|(_, sent)| sent.unread) {
             let says = format!("Not read by {}", c.head.agent);
             let ids = ["unread", "unread-send", "unread-drop"];
             footer = footer.child(self.unsent(ids, i, &sent.words, says, Some(("Send again", Self::send_again)), ("Let it go", Self::let_go), t, cx));
         }
+        let resumable = delivery::resumable(&c.head, c.pane.as_deref());
+        if let Some(offline) = &c.offline {
+            let then = if c.state == State::Failed && resumable { format!(" Then your next message starts {} again.", c.head.agent) } else { String::new() };
+            footer = footer.child(line("machine-offline", format!("{offline} What you write stays here until {machine} is back.{then}")));
+        }
         let queue = || c.queue.iter().enumerate().map(|(i, words)| self.queued(i, words, t, cx));
         if let Some(q) = &c.open {
             return footer.children(queue()).child(self.ask(q, t, cx));
         }
-        if c.working() {
+        // What it does on a machine that doesn't answer is not known.
+        if c.working() && c.offline.is_none() {
             let agent = &c.head.agent;
             footer = footer.child(
                 div()
@@ -891,16 +928,16 @@ impl ThreadView {
             );
         }
         let working = c.working();
-        if c.state == State::Failed {
+        if c.state == State::Failed && c.offline.is_none() && !c.sending {
             let agent = &c.head.agent;
-            let says = if delivery::resumable(&c.head, c.pane.as_deref()) {
+            let says = if resumable && c.elsewhere() {
+                format!("{agent} ended, or the connection to {machine} was lost. Your next message starts it again there, in the same conversation.")
+            } else if resumable {
                 format!("{agent} stopped. Your next message starts it again.")
             } else {
                 format!("{agent} has ended and can't be taken up again from here. Start a new thread to go on.")
             };
-            footer = footer.child(
-                div().debug_selector(|| "agent-stopped".into()).pb(px(18.)).text_size(px(14.)).text_color(t.t2).child(says),
-            );
+            footer = footer.child(line("agent-stopped", says));
         }
         footer.children(queue()).children(self.plan_comment_bar(t, cx)).child(
             self.person()
