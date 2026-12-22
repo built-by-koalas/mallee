@@ -230,12 +230,12 @@ impl NewThread {
         self.menu_chip("chip-workflow", Menu::Workflow, cx)
             .when(title.is_some(), |c| c.bg(t.sel).text_color(t.t1))
             .child(icon!("stack", t.t2).size(px(13.)))
-            .child(title.unwrap_or_else(|| "Factory off".into()))
+            .child(div().min_w_0().truncate().child(title.unwrap_or_else(|| "Factory off".into())))
             .child(icon!("updown", t.t3).size(px(11.)))
     }
 
     pub(super) fn start_button(&self, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
-        button("new-send", if self.starting.is_some() { "Starting…" } else { "Start" }, Look::Main, self.starting.is_none(), t).ml(px(4.)).on_click(cx.listener(|v, _, _, cx| v.send(cx)))
+        button("new-send", if self.starting.is_some() { "Starting…" } else { "Start" }, Look::Main, self.starting.is_none(), t).flex_none().ml(px(4.)).on_click(cx.listener(|v, _, _, cx| v.send(cx)))
     }
 
     /// The picked workflow under the words: a line on the whole, its steps, what is missing where it is missing.

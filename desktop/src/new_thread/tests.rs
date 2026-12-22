@@ -1228,3 +1228,36 @@ fn no_key_reaches_the_message_from_the_opening_of_the_list_to_its_close() {
     press(cx, "escape");
     view.update(cx, |s, cx| assert!(!s.follow_new_thread(cx)));
 }
+
+/// In the smallest window the chips take another line and what sends stays in it, with the lists above them; with room
+/// they are on one. A long branch is cut short.
+#[test]
+fn the_bars_chips_and_what_sends_fit_the_smallest_window() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, "/dev/null/app");
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    let all = ["chip-checkout", "chip-workflow", "chip-agent", "chip-model", "chip-effort", "new-send"];
+    let at = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
+    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+    cx.run_until_parked();
+    assert!(all.iter().all(|id| at(cx, id).center().y == at(cx, "new-send").center().y));
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    for branch in [None, Some("a-very-long-branch-name-that-says-everything-about-the-change-and-then-more".to_owned())] {
+        n.update(cx, |v, cx| {
+            v.tree = branch;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for id in all {
+            let b = at(cx, id);
+            assert!(b.right() <= px(640.) && b.bottom() <= px(400.), "{id}: {b:?}");
+        }
+        for (chip, list) in [("chip-checkout", "worktree-picker"), ("chip-agent", "new-menu")] {
+            click(cx, chip);
+            let (list, top) = (at(cx, list), at(cx, "chip-checkout").top());
+            assert!(list.bottom() <= top && list.top() >= px(0.) && list.right() <= px(640.), "{chip}: {list:?}, {top:?}");
+            cx.simulate_keystrokes("escape");
+        }
+    }
+}

@@ -563,6 +563,7 @@ impl NewThread {
             .aria_expanded(on)
             .flex()
             .flex_none()
+            .max_w_full()
             .items_center()
             .gap(px(5.))
             .px(px(7.))
@@ -584,21 +585,18 @@ impl NewThread {
         let checkout = div()
             .flex()
             .gap(px(4.))
+            .min_w_0()
             .child(folder(&self.project))
-            .when_some(branch.filter(|_| !self.koala), |d, b| d.child(div().text_color(t.t3).child("/")).child(b));
+            .when_some(branch.filter(|_| !self.koala), |d, b| d.child(div().text_color(t.t3).child("/")).child(div().min_w_0().truncate().child(b)));
         let ready = !self.blank();
-        div()
+        // On more lines where one has no room for them; what sends stays beside them.
+        let chips = div()
             .flex()
-            .flex_none()
+            .flex_wrap()
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .h(px(36.))
-            .border_t_1()
-            .border_color(t.line)
-            .pl(px(14.))
-            .pr(px(10.))
             .gap(px(4.))
-            .text_size(px(13.))
-            .text_color(t.t2)
             .when(self.project.is_empty(), |bar| {
                 bar.child(
                     div()
@@ -636,7 +634,21 @@ impl NewThread {
                     .px(px(7.))
                     .child(icon!("laptop", t.t2).size(px(13.)))
                     .child(mallee::places::this_host()),
-            )
+            );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .min_h(px(36.))
+            .py(px(5.))
+            .border_t_1()
+            .border_color(t.line)
+            .pl(px(14.))
+            .pr(px(10.))
+            .gap(px(4.))
+            .text_size(px(13.))
+            .text_color(t.t2)
+            .child(chips)
             .child(if self.factory.picked.is_some() { self.start_button(t, cx) } else {
                 div()
                     .id("new-send")
@@ -644,6 +656,7 @@ impl NewThread {
                     .role(Role::Button)
                     .aria_label(if self.koala { "Start koala" } else { "Start the agent" })
                     .ml(px(4.))
+                    .flex_none()
                     .size(px(24.))
                     .rounded(px(6.))
                     .flex()
@@ -669,7 +682,8 @@ impl NewThread {
         let pop = div()
             .debug_selector(|| "new-menu".into())
             .absolute()
-            .bottom(px(44.))
+            .bottom_full()
+            .mb(px(8.))
             .w(px(300.))
             .p(px(6.))
             .rounded(px(12.))
@@ -865,6 +879,9 @@ impl Render for NewThread {
             .text_size(prose(16., cx))
             .line_height(prose(23., cx))
             .child(column);
+        // Under the open list, over what takes the next click away from the page and the bar. One in the sidebar or the
+        // panel closes the list too: it would hold on to the keyboard.
+        let shade = || self.places.is_some().then(|| div().absolute().inset_0().occlude());
         let root = div()
             .relative()
             .size_full()
@@ -878,26 +895,27 @@ impl Render for NewThread {
             .on_action(cx.listener(|v, _: &crate::Previous, _, cx| v.tab(-1, cx)))
             .children(welcome)
             .child(page)
-            .child(self.bar(cx))
-            .children(self.menu.map(|m| self.menu(m, cx)))
-            // Over what takes the next click away from the page. One in the sidebar or the panel closes it too: it would
-            // hold on to the keyboard.
-            .children(self.places.clone().map(|places| {
-                let list = div().absolute().left(px(14.)).right(px(8.)).bottom(px(44.)).max_h(window.viewport_size().height - px(100.));
+            .children(shade())
+            .child(
                 div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .child(list.flex().flex_col().items_start().child(
-                        div()
-                            .max_w_full()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .on_mouse_down_out(cx.listener(|v, _, window, cx| v.close_places(window, cx)))
-                            .child(places),
-                    ))
-            }));
+                    .relative()
+                    .flex_none()
+                    .child(self.bar(cx))
+                    .children(self.menu.map(|m| self.menu(m, cx)))
+                    .children(shade())
+                    .children(self.places.clone().map(|places| {
+                        let list = div().absolute().left(px(14.)).right(px(8.)).bottom_full().mb(px(8.)).max_h(window.viewport_size().height - px(130.));
+                        list.flex().flex_col().items_start().child(
+                            div()
+                                .max_w_full()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .on_mouse_down_out(cx.listener(|v, _, window, cx| v.close_places(window, cx)))
+                                .child(places),
+                        )
+                    })),
+            );
         self.bind_field(root, cx)
     }
 }
