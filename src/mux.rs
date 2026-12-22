@@ -848,12 +848,21 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
         let Some(typed) = typed.filter(|_| !lines) else { return Ok(()) };
         // a slow agent draws the words late: Enter before that would be part of them
         let look = || ready().map(|()| tmux::screen(pane, agent));
-        if tmux::arrived(agent, typed, look, |screen| tmux::pasted(agent, screen, typed) != Some(false))? { return ready(); }
+        if tmux::arrived(agent, typed, look, |screen| stands(pane, agent, screen, typed))? { return ready(); }
         Err("The prompt changed after paste.".into())
     });
     // (a long paste takes longer than the mark is news)
     if said.is_ok() { crate::acts::mark(pane, act); }
     said
+}
+
+/// Whether the words typed stand in the agent's message box, as far as that can be read. Seen there, a question answered
+/// before them is gone, however short a while ago: its key was read before they were, and where a message is written none
+/// stands. Its hold goes now, under the lock and before the Enter: the next question can be in the same words.
+fn stands(pane: &str, agent: &str, screen: &str, words: &str) -> bool {
+    let seen = tmux::pasted(agent, screen, words);
+    if seen == Some(true) { untag(pane, "tried"); }
+    seen != Some(false)
 }
 
 const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal.";
@@ -938,7 +947,7 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
     // ponytail: a draft is seen only once they are pasted, for how kitty and rex say a dim suggestion was not tried; and
     // with a picture's path among them, which an agent can draw as it likes, they are not looked for
     let look = || ready().map(|()| capture(pane));
-    if !tmux::names_image(text, true) && !tmux::arrived(agent, text, look, |screen| tmux::pasted(agent, screen, text) != Some(false)).map_err(partial)? {
+    if !tmux::names_image(text, true) && !tmux::arrived(agent, text, look, |screen| stands(pane, agent, screen, text)).map_err(partial)? {
         return Err(partial("The prompt changed after paste.".into()));
     }
     ready().map_err(partial)?;
@@ -1145,6 +1154,45 @@ mod tests {
             let _ = tmux::run(&["kill-server"]);
             assert!(waits && went, "{waits} {went}");
             assert_eq!(kept, (true, String::new()));
+        });
+    }
+
+    #[test]
+    fn words_seen_in_the_message_box_end_the_hold_of_the_question_before_them() {
+        apart("words_seen_in_the_message_box_end_the_hold_of_the_question_before_them", || {
+            let rule = "─".repeat(40);
+            let there = resting("own", "");
+            let tty = tmux::run(&["display-message", "-p", "-t", &there.id, "#{pane_tty}"]).unwrap();
+            let draw = |screen: &str, shows: &str| {
+                std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}")).unwrap();
+                for _ in 0..100 {
+                    if capture(&there.id).contains(shows) { return; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("never drawn: {shows}");
+            };
+            let rest = |words: &str| format!("⏺ Done.\r\n{rule}\r\n❯ {words}\r\n{rule}\r\n  ⏸ manual mode on\r\n");
+            tag(&there.id, "tried", "a w d me.1");
+            // the box answered still stands: nothing is typed, and it stays held
+            draw(" Bash command\r\n\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n", "Do you want");
+            let refused = say(&there.id, "claude", "WORDS").is_err() && typed("own").is_empty();
+            let held = tagged(&there.id, "tried");
+            // gone: held till the words are seen
+            draw(&rest(""), "manual mode on");
+            let id = there.id.clone();
+            let sends = std::thread::spawn(move || say(&id, "claude", "WORDS"));
+            for _ in 0..100 {
+                if typed("own").contains("WORDS") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            let unseen = tagged(&there.id, "tried");
+            draw(&rest("WORDS"), "❯ WORDS");
+            let said = sends.join().unwrap();
+            let seen = tagged(&there.id, "tried");
+            let _ = tmux::run(&["kill-server"]);
+            assert!(refused);
+            assert_eq!((held.as_str(), unseen.as_str(), said, seen.as_str()), ("a w d me.1", "a w d me.1", Ok(()), ""));
         });
     }
 
