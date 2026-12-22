@@ -8420,7 +8420,7 @@ mod tests {
     #[test]
     fn host_tab_sends_title_last_so_trailing_semicolon_cannot_split_commands() {
         let args = super::host_tab_args("/tmp/s", "%1", std::ffi::OsStr::new("/w"), "done", "claude", "shop", "box", "fix a; b;");
-        assert_eq!(args.len(), 45);
+        assert_eq!(args.len(), 8 + 5 * 7);
         assert_eq!(args[args.len() - 2], "@mallee_tab");
         assert_eq!(args[args.len() - 1], "fix a; b;");
     }
