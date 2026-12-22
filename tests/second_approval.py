@@ -58,7 +58,7 @@ def exercise(root):
         on = env.pop("MALLEE_TEST_CODEX_APPROVALS")
         for n in "12":
             code, said = sub("answer", "late", "--ask", first, n)
-            assert code and "doesn't answer codex's approvals yet" in said and log.read_bytes() == b"", said
+            assert code and "answered in codex's own terminal" in said and log.read_bytes() == b"", said
         env["MALLEE_TEST_CODEX_APPROVALS"] = on
         print("PASS  as it ships, codex's approval gets no key, a no neither")
         code, said = sub("answer", "late", "1")
