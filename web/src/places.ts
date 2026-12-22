@@ -26,6 +26,17 @@ export interface Chosen {
   where?: "";
 }
 
+/** The one an address names: by its id, as for one that was just added, or by its name. Two can have one name. */
+const called = (projects: Machine["projects"], name: string | undefined): Machine["projects"][number] | undefined =>
+  projects.find((p) => p.id === name) ?? projects.find((p) => p.name === name);
+
+/** Whether a start nobody knows of was in the project this address names, or it names none. */
+export function repeats(told: Places, host: string | undefined, name: string | undefined, project: string | undefined): boolean {
+  const { projects } = places(told, host, undefined, [], {});
+  const its = projects.find((p) => p.id === project);
+  return its !== undefined && (name === undefined || called(projects, name) === its);
+}
+
 export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>): Chosen {
   // (only this computer: another one is refused)
   const here = told.machines.find((m) => m.name === host) ?? told.machines[0];
@@ -33,7 +44,7 @@ export function places(told: Places, host: string | undefined, name: string | un
   const agents = (here?.agents ?? []).filter((a) => a.installed);
   // (where it isn't known whether somebody is signed in, it can be tried)
   const usable = agents.filter((a) => a.signed_in !== false);
-  const project = projects.find((p) => p.id === picked.project) ?? projects.find((p) => p.name === name) ?? (name === undefined ? projects[0] : undefined);
+  const project = projects.find((p) => p.id === picked.project) ?? called(projects, name) ?? (name === undefined ? projects[0] : undefined);
   // (one asked for that isn't there is none: the words must not go to work in another folder)
   // The agent that was started last in this project, by the person: a helper's was somebody else's choice.
   const last = rows.filter((r) => r.project === project?.name && r.parent === undefined && !r.koala).toSorted((a, b) => b.active - a.active)[0];
