@@ -673,6 +673,19 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
     say_locked(pane, agent, text)
 }
 
+/// Why words are not typed to an agent that left the conversation they were written for.
+pub const ANOTHER: &str = "is in another conversation now";
+
+/// Types a message into the agent and sends it, if it is in this conversation: asked under the lock it is typed under,
+/// and by what is typed again before its Enter.
+pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result<(), String> {
+    let _input = input_lock(pane, agent)?;
+    let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
+        .ok_or("The agent changed or exited. Check Terminal.")?;
+    if owner.conversation() != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
+    say_to_locked(&owner, text)
+}
+
 /// Desktop input already runs off the UI thread. Wait through a phone paste
 /// instead of dropping a queued message or sub report on lock contention.
 fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {

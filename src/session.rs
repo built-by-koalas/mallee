@@ -53,8 +53,8 @@ pub enum Msg {
     /// what the dashboard's reader read of each worktree here
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),
-    /// words said to a dashboard row's agent: its target, the words, and whether they were
-    Told(String, String, Result<(), String>),
+    /// words said to a dashboard row's agent: which message, its target, and whether they were
+    Told(u64, String, Result<(), String>),
     /// turns of the conversation followed under this epoch
     Turns(u64, Vec<Turn>),
     /// the name the agent gave the conversation followed under this epoch

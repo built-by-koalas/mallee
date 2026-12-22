@@ -532,22 +532,6 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
     });
 }
 
-/// Words said to a dashboard row's agent, alone, off the screen's thread: by its pane here, as the
-/// dashboard's reader found it, or on another machine by the mallee there. How it went comes as
-/// `Msg::Told`; false when there is no agent to tell.
-fn tell(details: &HashMap<String, Detail>, tx: &Sender<Msg>, root: &str, r: &DashRow, words: &str) -> bool {
-    let Some(d) = details.get(&r.key) else { return false };
-    let pane = if r.machine == "local" { d.pane.clone() } else { r.pane.clone() };
-    if pane.is_empty() { return false; }
-    let (tx, root, r, words) = (tx.clone(), root.to_string(), r.clone(), words.to_string());
-    thread::spawn(move || {
-        let said = if r.machine == "local" { mux::say(&pane, &r.agent, &words) }
-            else { alone::ask(&r.target, &root, "inbox-tell", &[&pane, &r.agent, &words]).map(|_| ()) };
-        let _ = tx.send(Msg::Told(r.target, words, said));
-    });
-    true
-}
-
 /// Starts an agent in a new pane and waits, off the screen's thread, until
 /// its screen has settled: drawn, and the same for a moment.
 /// How well a query matches: its letters in order, case aside; the lower the
@@ -2003,9 +1987,10 @@ impl App {
         if !matches!(cmd, "places" | "go" | "dash" | "remove" | "all" | "next" | "auto") {
             return None;
         }
-        if self.world.is_none() {
+        let says = matches!(cmd, "all" | "next");
+        if self.world.is_none() || says && !self.next_read {
             // its words are not lost
-            if matches!(cmd, "all" | "next") { self.input.set(format!("/{}", words.join(" "))); }
+            if says { self.input.set(format!("/{}", words.join(" "))); }
             self.session.note = format!("/{cmd}: the worktrees are still being read");
             return Some(());
         }
@@ -2032,6 +2017,7 @@ impl App {
             ["all", said @ ..] if !said.is_empty() => {
                 let to: Vec<DashRow> = self.dash_rows().into_iter().filter(|r| !r.here && !r.foreign && r.up && !r.window.is_empty()).collect();
                 if to.is_empty() {
+                    self.input.set(format!("/{}", words.join(" ")));
                     self.session.note = "no other agent to tell".into();
                     return Some(());
                 }
@@ -2040,7 +2026,10 @@ impl App {
             // said to one agent once it has stopped working
             ["next", target, said @ ..] if !said.is_empty() => self.say_next(target, said.join(" ")),
             ["go", target] => self.go_there(target),
-            _ => self.session.note = "/go <worktree>[@<machine>] · /places · /dash · /all · /next · /remove · /auto".into(),
+            _ => {
+                if says { self.input.set(format!("/{}", words.join(" "))); }
+                self.session.note = "/go <worktree>[@<machine>] · /places · /dash · /all <words> · /next <worktree> <words> · /remove · /auto".into();
+            }
         }
         Some(())
     }
@@ -2510,7 +2499,7 @@ impl App {
                     if self.dash { self.refresh_inbox(); }
                     self.session.dirty = true;
                 }
-                Msg::Told(target, words, said) => self.told(target, words, said),
+                Msg::Told(id, target, said) => self.told(id, target, said),
                 Msg::Details(d) if self.dash || self.session.home() || !self.queued.is_empty() => self.update_details(d, false),
                 _ => {}
             }
@@ -2527,6 +2516,11 @@ impl App {
     }
 
     fn submit(&mut self) {
+        // words taken back are kept by no other command
+        let first = self.input.text.split_whitespace().next().unwrap_or_default();
+        if self.next_taken.is_some() && first.starts_with('/') && !matches!(first, "/next" | "/all") {
+            return self.session.note = "What you took back is still here: send it with /next or /all, or clear it first".into();
+        }
         if self.queue_waits_for_you() && !self.unqueue(0) { return; }
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
@@ -5200,6 +5194,7 @@ impl App {
                 "Links and bookmarked files" => self.thread_links(),
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
+                "Stop the turn, the agent or the thread" => self.open_stop(),
                 "Places on every machine" => self.open_places(),
                 "The agent's own screen" => self.own_screen(),
                 SPLIT_TERMINAL => self.tool(Hit::Terminal),
@@ -7928,7 +7923,7 @@ mod tests {
         app.take_back();
         assert_eq!((app.input.text.as_str(), app.queued.len(), app.session.note.as_str()), ("", 2, "near is being told now"));
         // one that may have arrived stays, to be looked at, and is taken back in its turn
-        app.told("near".into(), "go on".into(), Err(format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT)));
+        app.told(app.queued[1].id, "near".into(), Err(format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT)));
         app.queued.push(q("near", Telling::Waits(std::time::Instant::now())));
         assert!(app.session.note.ends_with("alt ↑ takes back what waits, the last first."), "{}", app.session.note);
         app.take_back();
