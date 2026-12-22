@@ -1118,6 +1118,8 @@ fn a_thread_answers_only_the_command_it_showed() {
     seen(cx);
     assert!(cx.debug_bounds("refused").is_some());
     assert!(cx.debug_bounds("answer-1").is_none() && cx.debug_bounds("send-answer").is_none());
+    // Its no can go from here.
+    assert!(cx.debug_bounds("refuse-asking").is_some());
     cx.simulate_keystrokes("1 enter");
     doc.update_in(cx, |v, window, cx| {
         v.stage(1, window, cx);

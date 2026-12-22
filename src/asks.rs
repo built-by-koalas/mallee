@@ -341,6 +341,51 @@ pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, 
         .ok_or_else(|| "The question changed. Check the agent’s screen.".to_string())
 }
 
+/// Why a request that is `unread` gets no yes from here.
+pub fn elsewhere(agent: &str, a: &Asks) -> String {
+    if mallee_driver::asks::cut(agent, a) { return "The whole command isn't on the screen. Open this conversation in Terminal to answer.".into(); }
+    format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")
+}
+
+/// The choice, from 1, that is the no to a request that is `unread`: the one answer it takes from here (`refuse`). None
+/// where Escape isn't known to be the agent's no.
+// ponytail: Escape was never tried at grok's boxes nor at agy's (one of agy's says "esc Skip", others nothing), so their
+// no is given in Terminal. Once somebody has seen that it refuses there, the agent goes in the list below.
+pub fn no(agent: &str, a: &Asks) -> Option<u64> {
+    if !matches!(agent, "claude" | "codex" | "opencode") || !a.tabs.is_empty() || !a.ticked.is_empty() { return None; }
+    // codex's leave for a tool says it in a word that is a no only there
+    let tool = agent == "codex" && mallee_driver::asks::approval(agent, a) && a.options.first().is_some_and(|o| o.starts_with("Allow"));
+    let n = if tool { a.options.iter().position(|o| leave::label(o) == "Cancel").map(|i| i + 1) } else { leave::once_and_deny(agent, a).1 };
+    n.map(|n| n as u64)
+}
+
+/// A no to a request nobody here has seen whole. Escape and nothing else: a number or Enter could be a yes to one that
+/// came in its place, Escape is a no to that one too.
+fn refuse(prompt: &Prompt<'_>, expected: &Asks) -> Result<(), String> {
+    let (pane, agent) = (prompt.pane, prompt.agent.as_str());
+    let screen = look(pane, agent, expected).ok_or(CHANGED)?.0;
+    // its box says what Escape does there; opencode's doesn't, and it is its Reject (mallee_driver::asks::answer)
+    let says = agent == "opencode" || screen.lines().rev().filter(|l| !l.trim().is_empty()).take(6).any(|l| { let l = l.to_lowercase(); l.contains("esc to ") || l.contains("(esc)") });
+    if !says || codex::noting(&screen) || crate::tmux::line_input(pane)? { return Err("Say no in Terminal. Nothing was answered.".into()); }
+    let before = permission(pane);
+    prompt.keys(&["Escape"], false)?;
+    // time for what it draws next: half drawn, it could pass for no question at all
+    std::thread::sleep(Duration::from_millis(400));
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(100));
+        let screen = crate::mux::capture(pane);
+        if screen.trim().is_empty() { continue; }
+        let Some(now) = on_screen(agent, &screen) else {
+            // a sub of opencode's own refused, it asks what to say to that first
+            if crate::sub::wants_reason(agent, &screen) { continue; }
+            return Ok(());
+        };
+        // the next request. A box of opencode's as high as the window only shrinks at Escape, and is the same one then
+        if before.is_some() && permission(pane) != before || agent != "opencode" && !same_content(&now, expected) { return Ok(()); }
+    }
+    Err(format!("{agent} still asks. Check in Terminal whether the no was taken."))
+}
+
 /// Re-read the pane just before sending. Never type a stale choice into the agent's next prompt.
 pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<(), String> {
     reply_for(pane, agent, expected, reply, None)
@@ -366,8 +411,10 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     let asks_it = || if asked.is_none_or(|is| is()) { Ok(()) } else { Err(CHANGED.to_string()) };
     asks_it()?;
     let told = asked.is_some() && agent == "claude";
-    if !told && mallee_driver::asks::cut(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
-    if !told && mallee_driver::asks::unread(agent, expected) { return Err(format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")); }
+    if !told && unread(agent, expected) {
+        if no(agent, expected).is_none_or(|n| *reply != Reply::Choices(vec![n])) { return Err(elsewhere(agent, expected)); }
+        return refuse(&Prompt::new(pane, agent, expected)?, expected);
+    }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
@@ -595,6 +642,31 @@ fn an_approval_is_for_the_command_its_box_draws() {
     assert_eq!(own.options[0], "👩\u{200d}💻", "claude's own question stays as its transcript has it");
     let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
     assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::cut("codex", &a) && mallee_driver::asks::unread("codex", &a));
+}
+
+#[test]
+fn a_request_that_is_not_read_whole_has_one_no() {
+    let ask = |options: &[&str], text: &str| Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), numbered: true, ..Default::default() };
+    let tool = ["Allow", "Allow for this session", "Cancel"];
+    for (agent, a, want) in [
+        ("claude", ask(&["Yes", "Yes, and don't ask again", "No, and tell Claude what to do differently (esc)"], "Bash command\nrm …\nDo you want to proceed?"), Some(3)),
+        ("codex", ask(&["Yes, proceed (y)", "No, and tell Codex what to do differently (esc)"], "Would you like to run the following command?"), Some(2)),
+        ("codex", ask(&tool, "Allow shop to run tool \"refund\"?"), Some(3)),
+        // its list scrolled, or a question of its own with such a choice
+        ("codex", ask(&tool[..2], "Allow shop to run tool \"refund\"?"), None),
+        ("codex", ask(&["Keep", "Cancel"], "Which?"), None),
+        ("opencode", ask(&["Allow once", "Always allow", "Reject"], "Allow $ ls"), Some(3)),
+        ("grok", ask(&["Yes, proceed", "No, reject"], "grok asks to go on"), None),
+        // a no in words known here, but not that Escape says it
+        ("agy", ask(&["Yes, run command", "No, cancel"], "Requesting permission for:\nrm …\n\nRun this command?"), None),
+        ("agy", ask(&["Yes, allow access", "No, deny access"], "Allow access to this file?"), None),
+        ("pi", ask(&["Yes", "No"], "Do you want to proceed?"), None),
+    ] {
+        assert_eq!(no(agent, &a), want, "{agent} {a:?}");
+        assert!(want.is_none_or(|n| !crate::sub::grants(&a, n)), "{agent} {a:?}");
+    }
+    let tabs = Asks { tabs: vec![("Q1".into(), false), ("Q2".into(), false)], ..ask(&tool, "Allow shop to run tool \"refund\"?") };
+    assert_eq!(no("codex", &tabs), None);
 }
 
 #[test]

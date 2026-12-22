@@ -671,6 +671,8 @@ struct Question {
     whole: std::cell::Cell<bool>,
     /// blank rows its card has room for: 1 over what sends the answer, 2 between the choices as well
     air: std::cell::Cell<u8>,
+    /// its choices are mallee's own (`App::there`), and have no numbers
+    bare: std::cell::Cell<bool>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     /// the question last drawn, of which pane, and the choice in hand on it: what a key or a click answers
@@ -3060,9 +3062,16 @@ impl App {
         self.to_tab((at + by).rem_euclid(n) as usize);
     }
 
+    /// Whether the question in hand takes no yes from here, and then the choice that is its no, where one can be sent. Its
+    /// card has two rows then: its own terminal (`pick` 0, the one in hand), and that no.
+    pub(crate) fn there(&self) -> Option<Option<u64>> {
+        let a = self.session.state.asks.as_ref()?;
+        asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
+    }
+
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
-        if self.session.state.asks.as_ref().is_some_and(|a| asks::unread(&self.session.agent, a)) {
+        if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
         if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
@@ -3106,6 +3115,12 @@ impl App {
     fn submit_question(&mut self) {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
+        if let Some(no) = self.there() {
+            return match no.filter(|_| self.question.pick == Some(1)) {
+                Some(n) => self.reply(asks::Reply::Choices(vec![n])),
+                None => self.own_screen(),
+            };
+        }
         // the choice as it was drawn: the agent's own cursor may have moved since
         let drawn = self.question.shown.borrow().as_ref().map(|(_, _, n)| *n);
         let n = self.question.pick.map_or(drawn.unwrap_or(a.selected.max(1)), |i| i as u64 + 1);
@@ -3222,6 +3237,19 @@ impl App {
                 KeyCode::Up | KeyCode::Down => { field.vertical(key == KeyCode::Up); }
                 KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(key == KeyCode::PageUp),
                 _ => field.field_key(key),
+            }
+            return;
+        }
+        if let Some(no) = self.there() {
+            let action = self.keys.questions.action(key);
+            match action.unwrap_or(KeyCode::Null) {
+                KeyCode::Up => self.question.pick = Some(0),
+                KeyCode::Down if no.is_some() => self.question.pick = Some(1),
+                KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
+                KeyCode::Enter => self.submit_question(),
+                KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
+                // no number: one meant for the agent's own list would be another answer here
+                _ => self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered")),
             }
             return;
         }
@@ -6012,6 +6040,10 @@ impl App {
                 let Some((a, m)) = self.session.recent_models().get(k).cloned() else { return };
                 self.ribbon_to(&a, &m);
                 self.overlay_key(enter);
+            }
+            Some(Hit::Answer(n)) if self.there().is_some() => {
+                self.question.pick = Some(usize::from(n == 2));
+                self.submit_question();
             }
             Some(Hit::Answer(n)) => self.answer(n),
             Some(Hit::Submit) => self.submit_question(),

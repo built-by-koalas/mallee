@@ -501,7 +501,7 @@ pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
 
 /// opencode's page after a no to one of its own subagents' requests, where nothing is refused until it is sent; or a
 /// request whose choices are off the screen.
-fn wants_reason(agent: &str, screen: &str) -> bool {
+pub(crate) fn wants_reason(agent: &str, screen: &str) -> bool {
     agent == "opencode" && screen.lines().any(|l| l.trim_start().starts_with('┃') && (l.contains("Reject permission") || l.contains("△ Permission required")))
 }
 
