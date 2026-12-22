@@ -1518,3 +1518,67 @@ test("loaded again with a message that never arrived, where another window wrote
   for (const { text } of mallee.of("draft") as { text: string }[]) assert.match(text, /Sent/, "no save leaves out what stands only here");
   assert.equal(mallee.draft, "Theirs\n\nBefore\n\nSent");
 });
+
+test("a start that can have begun is not called unsent, before its answer and without one", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  const slow = later();
+  mallee.told["start"] = slow.answer;
+  desk.type("new", "Plan the shop");
+  void desk.starts({ machine: "macbook", project: "p1", agent: "claude", model: "", effort: "", text: "Plan the shop" });
+  await pass(10);
+  assert.deepEqual(desk.unsaid("new"), { text: "Plan the shop", sure: false });
+  slow.give({ error: "The connection was lost on the way.", code: "maybe" });
+  await pass(10);
+  assert.deepEqual(desk.unsaid("new"), { text: "Plan the shop", sure: false });
+});
+
+test("on their way as the window was loaded again, and mallee can't be asked: the words are given back, perhaps not sent", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  const notes = memory();
+  notes.write(JSON.stringify({ notes: { a: [{ key: "k", text: "Count the till" }] }, typed: {} }));
+  mallee.told["kept"] = { error: "Not connected.", code: "stream" };
+  const desk = new Desk(mallee.ask, () => {}, notes);
+  await desk.load("a");
+  assert.deepEqual([desk.unsaid("a"), desk.unsaved()], [{ text: "Count the till", sure: false }, ["a"]]);
+});
+
+test("typed in one thread with no connection, and another opened: the first is still told as not saved", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  mallee.told["draft"] = { error: "Not connected. Nothing was sent.", code: "stream" };
+  desk.type("a", "Weigh the pears");
+  await desk.load("b");
+  await pass(1000);
+  assert.deepEqual([desk.unsaved(), desk.unsaid("a").text], [["a"], "Weigh the pears"]);
+});
+
+test("'Go on' with no answer: closed or loaded again, its words get into no box and no draft", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  const notes = memory();
+  const desk = new Desk(mallee.ask, () => {}, notes);
+  await desk.load("a");
+  const ended = open();
+  ended.entries = [{ id: "1", before: false, turn: read(JSON.stringify({ n: 1, kind: "asked", text: "Count", at: "2026-01-01T10:00:00Z" })) }];
+  desk.look(ended, true);
+  mallee.told["say"] = new Promise(() => {});
+  desk.goOn(ended);
+  for (let i = 0; i < 9; i++) await new Promise(setImmediate);
+  assert.equal(mallee.of("say").length, 1);
+  const again = { read: () => kept, write: () => {} };
+  const kept = notes.read();
+  desk.closes();
+  await new Promise(setImmediate);
+  assert.equal(mallee.of("draft").some((p) => p["left"] !== undefined), false);
+  const anew = new Desk(mallee.ask, () => {}, again);
+  await anew.load("a");
+  assert.deepEqual([anew.box("a").text, anew.box("a").sent.length, mallee.draft], ["", 0, ""]);
+});
+
+test("a 'Go on' that was refused in another window is nobody's words", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  mallee.keeps.sent = [{ key: "g", text: "Go on from where you stopped.", seen: 1, failed: "Somebody has gone on." }];
+  await desk.load("a");
+  await pass(1000);
+  assert.deepEqual([desk.box("a").sent.length, mallee.draft, mallee.keeps.sent.length], [0, "", 0]);
+});

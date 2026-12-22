@@ -48,7 +48,7 @@ export function App({ world, status, route, projects, now, does }: Shown & { doe
       <main class="whole sheet">
         <Lands><h1 tabIndex={-1}>Go on in the new page</h1></Lands>
         <p class="lead">{status.why ?? "mallee was started again, or this address was already used. This page can’t reach it any more."}</p>
-        <Unsaid of={does.desk.unsaid(threadOf(route) ?? (route.at === "new" ? NEW : ""))} />
+        {[...new Set([threadOf(route) ?? (route.at === "new" ? NEW : ""), ...does.desk.unsaved()])].map((thread) => <Unsaid key={thread} of={does.desk.unsaid(thread)} />)}
         <p class="lead">To open the new page:</p>
         <ol class="ways">
           <li><span>{terminal.lead}<b>{terminal.app}</b>. <small>{terminal.detail}</small></span></li>

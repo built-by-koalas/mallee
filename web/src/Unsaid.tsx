@@ -24,8 +24,8 @@ export function Copy({ text, says }: { text: string; says: string }) {
 export function Unsaid({ of: { text, sure } }: { of: { text: string; sure: boolean } }) {
   if (text.trim() === "") return null;
   return (
-    <section class="unsaid" aria-label={sure ? "Not sent" : "Perhaps not sent"}>
-      <div class="card"><p class="count">{sure ? "Not sent" : "Perhaps not sent"}</p><p class="words" tabIndex={0}>{text}</p></div>
+    <section class="unsaid" aria-label={sure ? "Not sent from this window" : "Perhaps not sent"}>
+      <div class="card"><p class="count">{sure ? "Not sent from this window" : "Perhaps not sent"}</p><p class="words" tabIndex={0}>{text}</p></div>
       <Copy text={text} says="Copy the words" />
     </section>
   );

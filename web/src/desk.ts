@@ -89,6 +89,8 @@ interface Note {
   text: string;
   /** Sent in the place of one of which nobody knew: if this one never arrived, that one still stands there. */
   unsure?: true;
+  /** Said by "Go on": no draft gets it. */
+  from?: string;
 }
 
 /** A draft until mallee surely has it. `over`: those that can be there in its place. `done`: keys it has the words of, or
@@ -112,6 +114,8 @@ const EMPTY: Kept = { text: "", sent: [], queue: [], worked: false, taking: [], 
 const UNREAD = "Mallee can’t read what is kept for this thread now. Nothing was sent.";
 /** After the last key, until the draft is saved. */
 const PAUSE = 500;
+/** What "Go on" says. */
+const GO_ON = "Go on from where you stopped.";
 /** Until words with no sign of them are said to have none. */
 const LATE = 4000;
 /** Until one that waits is tried again where its agent was busy after all, or perhaps isn't done. */
@@ -346,11 +350,13 @@ export class Desk {
     const box = this.kept(thread);
     const typed = before === undefined ? this.prior[thread] : undefined;
     const { draft, queue, never = [] } = told.result;
-    const sent = told.result.sent.filter((s) => !typed?.done.includes(s.key));
+    // (a "Go on" that was refused in another window is nobody's words. ponytail: known by them, until mallee tells it)
+    const idle = told.result.sent.filter((s) => s.failed !== undefined && s.text === GO_ON && !box.sent.some((b) => b.key === s.key)).map((s) => s.key);
+    const sent = told.result.sent.filter((s) => !typed?.done.includes(s.key) && !idle.includes(s.key));
     const none = (key: string): boolean => never.includes(key);
     for (const { key } of former) this.out.delete(key);
     const back = box.queue.filter((w) => none(w.id)).map((w) => w.text);
-    this.set(thread, { queue: this.withMine(box, queue), sent: this.withTheirs(thread, box, sent, none), taking: box.taking.filter((id) => queue.some((w) => w.id === id)), done: [...box.done, ...(typed?.done ?? []), ...never, ...sent.filter((s) => s.failed !== undefined && !this.out.has(s.key)).map((s) => s.key)] });
+    this.set(thread, { queue: this.withMine(box, queue), sent: this.withTheirs(thread, box, sent, none), taking: box.taking.filter((id) => queue.some((w) => w.id === id)), done: [...box.done, ...(typed?.done ?? []), ...never, ...idle, ...sent.filter((s) => s.failed !== undefined && !this.out.has(s.key)).map((s) => s.key)] });
     if (this.others(thread, told.result, words(...back))) {
       this.set(thread, { text: words(...back, this.kept(thread).text) });
       let again = false;
@@ -362,9 +368,9 @@ export class Desk {
     if (box.saved === before && !((this.notes[this.at(thread)] ?? []).some((w) => this.out.has(w.key)) && before !== undefined)) {
       // Mallee has neither to say of these, so another window is done with them, and put them back: that draft looks like the
       // one there was here before they went, and is the newest.
-      const given = former.filter((n) => !none(n.key) && !told.result.sent.some((s) => s.key === n.key) && !queue.some((w) => w.id === n.key) && has(draft, n.text)).map((n) => n.key);
+      const given = former.filter((n) => n.from === undefined && !none(n.key) && !told.result.sent.some((s) => s.key === n.key) && !queue.some((w) => w.id === n.key) && has(draft, n.text)).map((n) => n.key);
       // Those that never went are in the draft, unless their window was gone before it was saved.
-      const lost = former.filter((n) => none(n.key) && !n.unsure && !box.sent.some((s) => s.key === n.key) && !box.queue.some((w) => w.id === n.key)).reduce((d, n) => restored(d, n.text), given.length > 0 ? both(draft, typed?.text ?? "") : noted(draft, typed, queue));
+      const lost = former.filter((n) => n.from === undefined && none(n.key) && !n.unsure && !box.sent.some((s) => s.key === n.key) && !box.queue.some((w) => w.id === n.key)).reduce((d, n) => restored(d, n.text), given.length > 0 ? both(draft, typed?.text ?? "") : noted(draft, typed, queue));
       const { [thread]: _, ...prior } = this.prior;
       this.prior = prior;
       this.set(thread, { saved: draft, asked: [], stale: false, lost: told.result.lost, ...this.joined(thread, box, lost, named, given, queue, before !== undefined && told.result.lost !== box.lost) });
@@ -409,7 +415,7 @@ export class Desk {
     const over = this.over(thread, box);
     // (one that stands there as it is stays there, where mallee takes nothing of this window's out)
     const stands = (text: string): boolean => has(draft, text) && !over.some((o) => o.trim() !== "" && has(draft, o));
-    const noted = words(...lost.filter((f) => !f.unsure && !stands(f.text)).map((f) => f.text), box.saved === undefined ? (this.prior[thread]?.text ?? "") : "");
+    const noted = words(...lost.filter((f) => !f.unsure && f.from === undefined && !stands(f.text)).map((f) => f.text), box.saved === undefined ? (this.prior[thread]?.text ?? "") : "");
     const { back, done } = this.all(thread, box);
     for (const id of back.keys()) if (queue.some((w) => w.id === id)) back.delete(id); // (it waits still)
     const own = words(noted, this.unsent(box));
@@ -455,7 +461,7 @@ export class Desk {
       if (s.failed !== undefined) continue;
       setTimeout(() => void this.doubts(thread, s), LATE);
     }
-    return [...news.map(({ key, text, seen, through, failed }): Sent => ({ key, text, through: through ?? seen, ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
+    return [...news.map(({ key, text, seen, through, failed }): Sent => ({ key, text, through: through ?? seen, ...(text === GO_ON && { from: "" }), ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
   }
 
   /** One from another window that no turn has yet. That window heard no answer, but mallee may know by now. */
@@ -697,20 +703,31 @@ export class Desk {
   goOn(open: Open): void {
     const { sent, goes } = this.kept(open.thread);
     const from = goesFrom(open);
-    if (from !== undefined && mayWrite(open) && sent.length === 0 && !goes?.length) void this.say(open, "Go on from where you stopped.", undefined, from);
+    if (from !== undefined && mayWrite(open) && sent.length === 0 && !goes?.length) void this.say(open, GO_ON, undefined, from);
   }
 
   /** What the person wrote in it that no agent is known to have, for where it can't be sent from any more. `sure`: none of
    *  it was sent. Else it says so, or the person sends it twice. */
   unsaid(thread: ThreadId): { text: string; sure: boolean } {
+    const at = this.at(thread);
     const { sent, queue, text, saved } = this.kept(thread);
     const left = sent.filter((s) => s.from === undefined);
     // (over a reload, and not compared yet with what mallee has)
-    const noted = saved === undefined ? (this.prior[this.at(thread)]?.text ?? "") : "";
+    const noted = saved === undefined ? (this.prior[at]?.text ?? "") : "";
+    // (on their way as this window was loaded again: only the note has them)
+    const former = (this.notes[at] ?? []).filter((n) => n.from === undefined && !sent.some((s) => s.key === n.key) && !queue.some((w) => w.id === n.key));
+    // (a start keeps its words in the box, and can have begun)
+    const start = at === NEW && this.begin.at !== "failed" ? this.start : undefined;
+    const begun = start && !sent.some((s) => s.key === start.key) && !has(words(noted, text), start.params.text) ? [start.params.text] : [];
     return {
-      text: words(noted, ...left.map((s) => s.text), ...queue.map((w) => w.text), text),
-      sure: noted.trim() === "" && left.every((s) => s.at === "waits" || s.at === "failed") && queue.every((w) => w.held === undefined && !this.out.has(w.id)),
+      text: words(...former.map((n) => n.text), ...begun, noted, ...left.map((s) => s.text), ...queue.map((w) => w.text), text),
+      sure: start === undefined && former.length === 0 && noted.trim() === "" && left.every((s) => s.at === "waits" || s.at === "failed") && queue.every((w) => w.held === undefined && !this.out.has(w.id)),
     };
+  }
+
+  /** Threads with words that mallee isn't known to have: gone with this window. */
+  unsaved(): ThreadId[] {
+    return [...new Set([...Object.keys(this.typed), ...Object.keys(this.notes), ...(this.start ? [NEW] : [])])];
   }
 
   private goes(thread: ThreadId, key: string): Pick<Kept, "goes"> {
@@ -721,7 +738,7 @@ export class Desk {
   private async say(open: Open, text: string, old?: Sent, from = old?.from): Promise<void> {
     const { thread } = open;
     const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), ...(from !== undefined && { from }) };
-    this.note(thread, sent.key, text, sent.unsure);
+    this.note(thread, sent.key, text, sent.unsure, from);
     this.set(thread, { sent: [...this.kept(thread).sent, sent], ...this.goes(thread, sent.key) });
     await this.inLine(thread, () => this.says(open, sent, old));
   }
@@ -764,7 +781,7 @@ export class Desk {
 
   /** Each `say` and `queue` on its way, but for one in the place of another that still stands there. */
   private unanswered(thread: ThreadId): { key: string; text: string }[] {
-    return (this.notes[this.at(thread)] ?? []).filter((n) => this.out.has(n.key) && !n.unsure).map(({ key, text }) => ({ key, text }));
+    return (this.notes[this.at(thread)] ?? []).filter((n) => this.out.has(n.key) && !n.unsure && n.from === undefined).map(({ key, text }) => ({ key, text }));
   }
 
   private inLine(thread: ThreadId, work: () => Promise<void>): Promise<void> {
@@ -774,9 +791,9 @@ export class Desk {
     return now;
   }
 
-  private note(thread: ThreadId, key: string, text: string, unsure?: true): void {
+  private note(thread: ThreadId, key: string, text: string, unsure?: true, from?: string): void {
     const at = this.at(thread);
-    this.notes = { ...this.notes, [at]: [...(this.notes[at] ?? []), { key, text, ...(unsure && { unsure }) }] };
+    this.notes = { ...this.notes, [at]: [...(this.notes[at] ?? []), { key, text, ...(unsure && { unsure }), ...(from !== undefined && { from }) }] };
     this.remember();
   }
 
