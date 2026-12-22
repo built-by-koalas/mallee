@@ -328,6 +328,8 @@ pub struct Refreshed {
     pub index: Index,
     /// Threads shared with this account whose signed membership does not hold this device yet, as `org/thread`.
     pub waiting: Vec<String>,
+    /// Every thread the relay lets this account read. One left behind is in `index` and not here.
+    pub readable: Vec<String>,
 }
 
 /// Names for the devices of signed memberships. A name is the relay's word and is not signed, so show the
@@ -728,7 +730,8 @@ impl Session {
             }
         }
         let index = self.threads(root)?;
-        let waiting = logs.into_iter().filter(|log| !index.threads.iter().any(|t| t.log == *log && t.verified)).collect();
-        Ok(Refreshed { orgs, index, waiting })
+        let unverified = |log: &&String| !index.threads.iter().any(|t| t.log == **log && t.verified);
+        let waiting = logs.iter().filter(unverified).cloned().collect();
+        Ok(Refreshed { orgs, index, waiting, readable: logs })
     }
 }

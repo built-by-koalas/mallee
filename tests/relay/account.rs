@@ -140,6 +140,7 @@ fn a_shared_thread_waits_until_the_device_is_let_in() {
     let seen = refresh();
     assert_eq!(seen.waiting, ["lab/l"]);
     assert!(seen.index.threads.iter().all(|t| t.verified == (t.log == "lab/own")));
+    assert_eq!(seen.readable, ["lab/l", "lab/own"]);
     assert!(invite().is_none());
     let (a, b) = (s.ada.fingerprint(), bo.fingerprint());
     let (org, thread) = ("lab", "l");
