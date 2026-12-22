@@ -116,8 +116,8 @@ impl App {
     }
 
     /// What was read of the agents here is old where nobody reads their screens: neither shown, nor waited for.
-    fn drop_old_details(&mut self) {
-        if !(self.dash || self.session.home() || !self.queued.is_empty()) { self.details.retain(|key, _| !key.starts_with("local:")); }
+    pub(super) fn drop_old_details(&mut self) {
+        if !self.reads_agents() { self.details.retain(|key, _| !key.starts_with("local:")); }
     }
 
     /// Once, as the worktrees are known: what waited when Mallee ended waits again.

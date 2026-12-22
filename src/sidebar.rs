@@ -108,11 +108,13 @@ pub struct Thread {
     pub order: Option<i64>,
     /// The folder it runs in: its worktree, once that was worked out (`App::locate`).
     pub at: Key,
+    /// The pane of this computer's it lives in; "" for one that only was, or on another machine.
+    pub pane: String,
 }
 
 impl Thread {
     pub fn new(row: Row) -> Self {
-        Self { row, active: None, pinned: false, running: false, children: vec![], section: None, hidden: false, order: None, at: Key::default() }
+        Self { row, active: None, pinned: false, running: false, children: vec![], section: None, hidden: false, order: None, at: Key::default(), pane: String::new() }
     }
 
     pub fn history(h: &ConversationHead, pinned: bool) -> Self {
@@ -139,6 +141,7 @@ impl Thread {
         row.agent = Some(pane.agent.clone());
         row.glyph = sub::State::word(&pane.state).or(row.glyph).or(Some(sub::State::Done));
         thread.running = true;
+        thread.pane.clone_from(&pane.id);
         thread
     }
 
@@ -196,6 +199,16 @@ pub fn nest(agents: Vec<(&str, Option<&str>, Thread)>) -> Vec<Thread> {
         }).collect()
     }
     take(None, &mut children)
+}
+
+/// A thread as the Inbox lists it: its project's folder ("" for koala's) and the name of the one that started it.
+pub(super) struct Listed {
+    pub row: Row,
+    pub pane: String,
+    pub at: Key,
+    pub active: Option<i64>,
+    pub project: String,
+    pub under: String,
 }
 
 #[derive(Default)]
@@ -558,7 +571,7 @@ impl App {
 
     /// Neither the multiplexer nor another project's transcript index should block the keys.
     pub(super) fn refresh_sidebar(&mut self) {
-        let open = self.left_at.is_some() || self.dash || view::left_open(self, self.cols);
+        let open = self.left_at.is_some() || self.dash || self.on_inbox() || view::left_open(self, self.cols);
         let state = &mut self.sidebar;
         if state.reading.as_ref().is_some_and(|j| j.is_finished()) && let Some(j) = state.reading.take()
             && let Ok(panes) = j.join() && panes != state.panes
@@ -747,7 +760,7 @@ impl App {
         }
         for mut t in nest(agents) {
             if t.row.item == Item::Koala {
-                if t.row.selected || !koala.row.selected { koala.row = t.row; }
+                if t.row.selected || !koala.row.selected { (koala.row, koala.pane) = (t.row, t.pane); }
                 koala.children.append(&mut t.children);
             } else if let Some(&i) = owners.get(&t.row.item) {
                 projects[i].threads.push(t);
@@ -793,6 +806,24 @@ impl App {
             projects[i].only = self.only(&projects, &projects[i].path);
         }
         (koala, projects)
+    }
+
+    /// Every thread and sub that waits on you or ended since you looked, in no order: the Inbox's.
+    pub(super) fn inbox_threads(&self) -> Vec<Listed> {
+        fn take(t: Thread, project: &str, under: &str, out: &mut Vec<Listed>) {
+            let run = matches!(t.row.item, Item::Run(_));
+            // (a run says for itself what it asks)
+            let under_it = if run { String::new() } else { t.row.label.clone() };
+            for child in t.children { take(child, project, &under_it, out); }
+            if !run && (t.row.unread || t.row.glyph == Some(sub::State::Waiting)) {
+                out.push(Listed { row: t.row, pane: t.pane, at: t.at, active: t.active, project: project.into(), under: under.into() });
+            }
+        }
+        let (koala, projects) = self.left_tree();
+        let mut out = vec![];
+        take(koala, "", "", &mut out);
+        for p in projects { for t in p.threads { take(t, &p.path, "", &mut out); } }
+        out
     }
 
     fn left_rows(&self) -> Vec<Row> {

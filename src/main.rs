@@ -1587,13 +1587,18 @@ impl App {
         let _ = self.refresh_machines.try_send(());
     }
 
+    pub(crate) fn on_inbox(&self) -> bool { matches!(self.page, Some((pages::Kind::Inbox, _))) }
+
+    /// Whether what the agents here show is read now.
+    pub(crate) fn reads_agents(&self) -> bool { self.dash || self.on_inbox() || self.session.home() || !self.queued.is_empty() }
+
     /// What the dashboard's reader reads: the worktrees here, while it is up.
     fn sync_watch(&mut self) {
         let places = self.dash_rows().into_iter()
             .filter(|r| (!r.foreign || !r.pane.is_empty()) && r.up && r.machine == "local")
             .map(|r| Watched { remote: r.machine != "local", pane: r.pane, target: r.key, path: r.path, window: r.window, agent: r.agent }).collect();
         // home lists the agents that need you, as the dashboard does: read while either shows, or words wait for one
-        *self.watch.lock().unwrap() = (self.dash || self.session.home() || !self.queued.is_empty(), self.checkout().to_string_lossy().into_owned(), places);
+        *self.watch.lock().unwrap() = (self.reads_agents(), self.checkout().to_string_lossy().into_owned(), places);
     }
 
     /// Where the row in hand stands among `rows`: the one place it is given a number, for the rows sort
@@ -2559,7 +2564,7 @@ impl App {
                     self.session.dirty = true;
                 }
                 Msg::Told(id, target, said) => self.told(id, target, said),
-                Msg::Details(d) if self.dash || self.session.home() || !self.queued.is_empty() => self.update_details(d, false),
+                Msg::Details(d) if self.reads_agents() => self.update_details(d, false),
                 _ => {}
             }
         }

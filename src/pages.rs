@@ -24,7 +24,7 @@ mod welcome;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// every question that waits, on every machine: ⌃L and its row come here once it is written; ⌃L on it is its own key to close
+    /// every question that waits, on every machine: ⌃L and its row come here; ⌃L on it goes to the next that waits
     Inbox,
     /// a new factory run set up, previewed and started
     Factory,
@@ -135,6 +135,7 @@ impl App {
         // (a shell beside the thread had the keys)
         self.tabs.typing = None;
         self.page = Some((kind.clone(), page));
+        if self.on_inbox() { self.sync_watch(); }
         self.session.dirty = true;
         true
     }
@@ -154,7 +155,11 @@ impl App {
     pub(super) fn leave_page(&mut self) -> bool {
         let Some((kind, mut page)) = self.page.take() else { return true };
         let goes = page.leave(self);
-        if !goes { self.page = Some((kind, page)); } else { self.close_right_of_page(); }
+        if !goes { self.page = Some((kind, page)); } else {
+            self.close_right_of_page();
+            // (the agents' screens are read for it alone, unless something else asks for them)
+            if kind == Kind::Inbox { self.drop_old_details(); self.sync_watch(); }
+        }
         self.session.dirty = true;
         goes
     }
