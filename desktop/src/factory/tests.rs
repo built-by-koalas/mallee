@@ -918,6 +918,14 @@ fn the_factory_menu_has_the_keyboard_and_a_start_keeps_the_words_typed_since() {
     settle(cx);
     settle(cx);
     new.read_with(cx, |v, _| assert_eq!(v.words(), "Keep my draft!"));
+    // Enter takes the option, and starts no run from the line.
+    for chip in ["chip-model", "chip-effort"] {
+        click(cx, "field-Branch");
+        click(cx, chip);
+        cx.simulate_input("z");
+        cx.simulate_keystrokes("enter");
+        new.read_with(cx, |v, cx| assert!(v.menu.is_none() && v.said().is_empty() && !v.is_starting() && v.shown_run().is_some_and(|p| p.input.branch.as_deref() == Some("keep-my-draft")), "{:?}", v.up_to_date(cx)));
+    }
     // A start that fails gives the words back, before those typed since; one that works leaves only those.
     let mut run = waiting();
     run.root = garden.0.to_string_lossy().into();
@@ -959,6 +967,42 @@ fn a_run_takes_the_branch_named_for_a_new_worktree() {
     assert_eq!(branch(cx).as_deref(), Some("keep-it"));
     make(cx, "or-this");
     assert_eq!(branch(cx).as_deref(), Some("or-this"));
+    // Factory off: the worktree is an agent's to be made again, and not left out without a word.
+    let tree = |cx: &mut VisualTestContext| new.read_with(cx, |v, _| v.new_tree().cloned());
+    let pick = |cx: &mut VisualTestContext, workflow| {
+        new.update(cx, |v, cx| v.pick_workflow(workflow, cx));
+        settle(cx);
+    };
+    assert_eq!(tree(cx), None);
+    pick(cx, None);
+    assert_eq!(tree(cx).as_deref(), Some("or-this"));
+    // A review makes none, and says so.
+    pick(cx, Some((factory::Origin::BuiltIn, factory::REVIEW_ONLY.into())));
+    until(cx, |cx| new.read_with(cx, |v, cx| v.up_to_date(cx)));
+    make(cx, "and-that");
+    new.read_with(cx, |v, _| assert!(v.new_tree().is_none() && v.said().contains("makes no worktree"), "{}", v.said()));
+    pick(cx, None);
+    assert_eq!(tree(cx).as_deref(), Some("and-that"));
+}
+
+/// A run has no terminal of its own: the worktree it asks from was among those without agents.
+#[test]
+fn a_runs_worktree_has_its_mark_while_it_works_or_asks() {
+    let garden = Garden::new("mark");
+    garden.git(&["worktree", "add", "-q", "-b", "side", "side"]);
+    let root = garden.0.to_string_lossy().into_owned();
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    let mut run = waiting();
+    (run.root, run.worktree) = (root.clone(), Some(format!("{root}/side")));
+    run.steps.iter_mut().flat_map(|s| &mut s.attempts).for_each(|a| a.sub = None);
+    for (state, waits, works) in [(RunState::NeedsYou, 1, 0), (RunState::Working, 0, 1), (RunState::Stopped { why: "you".into() }, 0, 0)] {
+        run.state = state;
+        took(&view, &mut run, cx);
+        view.update(cx, |s, cx| s.narrow(&root, cx));
+        let side = view.read_with(cx, |s, _| s.worktree_entries().into_iter().find(|e| e.name == "side").unwrap());
+        assert_eq!((side.waiting, side.running, side.agents.is_empty()), (waits, works, waits + works == 0));
+    }
 }
 
 #[test]

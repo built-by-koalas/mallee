@@ -651,6 +651,7 @@ impl Shell {
             self.toggle_palette(window, cx);
         }
         let items = self.inbox_items();
+        self.leave_menus(window, cx);
         let back = self.close_worktrees(window, cx);
         let inbox = cx.new(|cx| Inbox::new(items, back, cx));
         cx.subscribe_in(&inbox, window, |shell, _, event: &Event, window, cx| match event {

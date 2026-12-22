@@ -570,6 +570,61 @@ fn menu_keys_leave_shortcuts_and_threads_without_an_id_alone_and_esc_closes_the_
     assert!(cx.debug_bounds("options-menu").is_none());
 }
 
+/// The keys went to what lay behind the menu, or came up under it.
+#[test]
+fn a_menu_gives_way_to_what_comes_up_and_lets_no_key_behind_it() {
+    let (_home, _one) = private_home();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, vec![thread("1", "Rotate relay keys", State::Idle, Day::Today), thread("2", "Match comments", State::Idle, Day::Today)], vec![]);
+    cx.update(|_, cx| {
+        cx.bind_keys(crate::bindings(cfg!(target_os = "macos")));
+        cx.on_action(crate::palette::open);
+        cx.on_action(crate::inbox::open);
+        cx.on_action(|_: &crate::Close, cx| crate::close(cx));
+    });
+    let menu = |cx: &mut VisualTestContext, ask: bool| {
+        right_click(cx, "Rotate relay keys");
+        if ask {
+            cx.simulate_keystrokes("r");
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("menu-scrim").is_some());
+    };
+    let open = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("menu-scrim").is_some()
+    };
+    for ask in [false, true] {
+        // Tab stays in it.
+        menu(cx, ask);
+        let focus = cx.update(|window, cx| window.focused(cx));
+        cx.simulate_keystrokes("tab shift-tab tab");
+        assert!(open(cx));
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), focus);
+        // ⌘W closes the menu, not the window or a tab behind it.
+        cx.simulate_keystrokes("secondary-w");
+        assert!(!open(cx) && cx.update(|_, cx| cx.windows().len()) == 1);
+        menu(cx, ask);
+        cx.simulate_keystrokes("ctrl-l");
+        assert!(!open(cx) && view.read_with(cx, |s, _| s.inbox.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        menu(cx, ask);
+        cx.simulate_keystrokes(crate::PALETTE_KEY);
+        assert!(!open(cx) && view.read_with(cx, |s, _| s.palette.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // A notification's thread comes up with nothing over it.
+        menu(cx, ask);
+        view.update_in(cx, |s, window, cx| {
+            s.told.insert("2".into(), (None, ThreadKey::Pane("%2".into())));
+            s.open_told("2", window, cx);
+        });
+        assert!(!open(cx));
+        assert_eq!(view.read_with(cx, |s, _| s.selected.clone()), Some(ThreadKey::Pane("%2".into())));
+    }
+}
+
 #[test]
 fn a_menu_and_its_submenu_are_used_by_arrow_keys() {
     let _home = private_home();

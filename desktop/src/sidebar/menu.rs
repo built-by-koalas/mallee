@@ -423,6 +423,17 @@ impl Shell {
         cx.notify();
     }
 
+    /// Another panel or thread comes up: a menu or ask still open would lie over it, its keys going elsewhere. Whether
+    /// one was; the keyboard is nobody's then.
+    pub(crate) fn leave_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.is_some() || self.list_options.is_some() || self.prompt.is_some();
+        if open {
+            self.close_menus(cx);
+            window.blur(cx);
+        }
+        open
+    }
+
     pub(crate) fn open_menu(&mut self, key: ThreadKey, sub: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus(cx);
         let focus = cx.focus_handle();
@@ -1095,6 +1106,9 @@ impl Shell {
                 .inset_0()
                 .occlude()
                 .debug_selector(|| "menu-scrim".into())
+                // Tab moves in a menu, and never to what is behind it.
+                .on_action(cx.listener(|s, _: &crate::Next, window, cx| _ = s.menu_step("down", window, cx)))
+                .on_action(cx.listener(|s, _: &crate::Previous, window, cx| _ = s.menu_step("up", window, cx)))
                 .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, cx| s.close_menus(cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(|s, _, _, cx| s.close_menus(cx)))
                 .child(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(content))),
