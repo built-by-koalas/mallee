@@ -801,8 +801,12 @@ fn a_thread_that_is_refused_leaves_what_was_written_in_the_field() {
         let mut app = open("c1", PANE);
         let conv = Conversation { agent: "claude", id: "c9".into(), cwd: here, ..Default::default() };
         app.session.heads = vec![head(conv, &[])];
+        app.put_words_back();
         app.input.set("one");
+        // (as words put back and not touched since)
+        app.put_back = Some(app.input.clone());
         app.take_up("c9", false);
+        app.put_words_back();
         for name in ["a", "b"] { tmux(&["kill-session", "-t", name]); }
         assert!(app.session.note.contains("ambiguous"), "{}", app.session.note);
         assert_eq!((app.input.text.as_str(), app.session.target().conversation.as_str()), ("one", "c1"));

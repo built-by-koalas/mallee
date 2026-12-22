@@ -2242,14 +2242,19 @@ impl App {
         if !hand_to_mine && (h.pane.is_empty() || !mux::alive(&h.pane)) && self.offers_terminal(&h.conv) { return; }
         // in another window here, or to be asked for
         if !hand_to_mine && !h.pane.is_empty() && mux::held_elsewhere(&h.pane) { return self.open_checkout(h.cwd.into(), Some(h.id)); }
+        let kept_for = self.kept_for.clone();
         let Some(draft) = self.put_away() else { return };
         let epoch = self.session.target().epoch;
         self.session.take_up(h, hand_to_mine);
         // refused all the same: this thread stays, and what was written in it
-        if !hand_to_mine && self.session.starting.is_none() && self.session.target().epoch == epoch && let Some(path) = draft {
-            let why = std::mem::take(&mut self.session.note);
-            self.load_draft(&path);
-            self.session.note = why;
+        if !hand_to_mine && self.session.starting.is_none() && self.session.target().epoch == epoch {
+            // (nothing is put back anew: why it was refused stays to be read)
+            self.kept_for = kept_for;
+            if let Some(path) = draft {
+                let why = std::mem::take(&mut self.session.note);
+                self.load_draft(&path);
+                self.session.note = why;
+            }
         }
     }
 
