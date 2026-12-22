@@ -3807,7 +3807,7 @@ impl App {
 
     /// What waited when Mallee ended waits again. It goes by itself once the agent was at work and rests, or by ⏎.
     fn queue_back(&mut self) {
-        let mut files: Vec<(drafts::Draft, (Vec<String>, Vec<drafts::Queued>))> = Vec::new();
+        let mut files: Vec<(drafts::Draft, _)> = Vec::new();
         for scope in std::iter::once(self.here("terminal-queues")).chain(self.left("terminal-queues")) {
             // each window's own file, held while it is open: no two send the same message
             for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
