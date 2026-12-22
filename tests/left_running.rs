@@ -308,7 +308,7 @@ fn a_home_keeps_its_agent_when_another_tab_is_closed() {
     std::fs::write(lab.root.join("home/config/mallee/last"), "codex\n\n").unwrap();
     let host = lab.open("--here");
     lab.sees("What should codex work on?");
-    lab.keys(&["C-q", "C"]);
+    lab.keys(&["C-q", "c"]);
     lab.sees("New thread with");
     lab.keys(&["5"]);
     lab.sees("What should agy work on?");
