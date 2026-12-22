@@ -16,6 +16,7 @@ fn tick(cx: &mut VisualTestContext) {
 
 /// The question is on the screen, and stays there long enough to be read.
 fn seen(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     cx.executor().advance_clock(sight::READ);
     cx.run_until_parked();
@@ -1114,6 +1115,7 @@ fn a_thread_answers_once_all_of_the_question_was_on_the_screen() {
     app.set_global(Theme::dark());
     let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
     cx.simulate_resize(size(px(1000.), px(600.)));
+    cx.update(|window, _| window.activate_window());
     let ask = |cx: &mut VisualTestContext, text: String| {
         let asks = mallee::types::Asks { text, options: vec!["Yes".into(), "No".into()], prompt: Some("a".into()), ..Default::default() };
         let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
@@ -1153,4 +1155,33 @@ fn a_thread_answers_once_all_of_the_question_was_on_the_screen() {
         v.submit(cx);
         assert!(!v.compose.sending);
     });
+}
+
+/// Under ⌘K or the Inbox a question that came is not read, however long it is there.
+#[test]
+fn a_question_under_the_palette_or_the_inbox_is_not_read() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (shell, cx) = app.add_window_view(|_, cx| crate::Shell {
+        document: Some(cx.new(|cx| ThreadView::new(Conversation::default(), cx))),
+        hidden: true,
+        ..Default::default()
+    });
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    let doc = shell.read_with(cx, |s, _| s.document.clone().unwrap());
+    let read = |cx: &mut VisualTestContext| doc.read_with(cx, |v, cx| v.compose.stage.sight.read(cx).is_ok());
+    for (n, toggle) in [crate::Shell::toggle_palette, crate::Shell::toggle_inbox].into_iter().enumerate() {
+        shell.update_in(cx, |s, window, cx| toggle(s, window, cx));
+        let asks = mallee::types::Asks { text: format!("$ ls {n}"), options: vec!["Yes".into(), "No".into()], prompt: Some(n.to_string()), ..Default::default() };
+        let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
+        doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: Some(open) }, cx));
+        seen(cx);
+        seen(cx);
+        assert!(cx.debug_bounds("answer-1").is_some() && !read(cx), "{n}: drawn, and covered");
+        shell.update_in(cx, |s, window, cx| toggle(s, window, cx));
+        cx.run_until_parked();
+        assert!(!read(cx), "{n}: just uncovered");
+        seen(cx);
+        assert!(read(cx), "{n}: read");
+    }
 }

@@ -658,7 +658,7 @@ impl ThreadView {
     /// An answer to a question that was not on the screen, or not long enough, does nothing but say so. One
     /// taller than the page moves towards its top.
     fn refuse(&mut self, why: &str, cx: &mut Context<Self>) {
-        if !self.compose.stage.sight.whole() {
+        if self.compose.stage.sight.cut() {
             self.list.scroll_by(-(self.list.viewport_bounds().size.height - px(40.)).max(px(40.)));
         }
         self.notice(why.into(), cx);

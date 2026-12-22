@@ -216,7 +216,7 @@ impl Inbox {
     /// taller than the list moves on by a page.
     fn refuse(&mut self, why: &str, cx: &mut Context<Self>) {
         let Some((id, stage)) = &self.open else { return };
-        if !stage.sight.whole() {
+        if stage.sight.cut() {
             let mut to = self.scroll.offset();
             to.y -= (self.scroll.bounds().size.height - px(40.)).max(px(40.));
             self.scroll.set_offset(to);
