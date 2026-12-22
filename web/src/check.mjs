@@ -395,6 +395,28 @@ const rules = {
     await p.waitForTimeout(200);
     assert.equal(await p.evaluate(() => window.moves + document.getAnimations().filter((a) => a.playState === "running").length), 0);
   },
+  async "who scrolls up from the end isn't taken back, also where something is drawn before that is heard"() {
+    const p = await open("/t/till?sample=long");
+    await p.locator(".log .scroll").waitFor();
+    await p.waitForTimeout(600);
+    const went = await p.evaluate(async () => {
+      const scroll = document.querySelector(".log .scroll");
+      // The page hears of it late, as where the next frame is slow.
+      const late = (e) => e.stopImmediatePropagation();
+      document.addEventListener("scroll", late, true);
+      const before = scroll.scrollTop;
+      scroll.scrollTop -= 300;
+      const at = scroll.scrollTop;
+      const words = document.querySelector("textarea");
+      words.value = "One key";
+      words.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((done) => setTimeout(done, 400));
+      document.removeEventListener("scroll", late, true);
+      return { up: before - at, back: scroll.scrollTop - at };
+    });
+    assert.deepEqual(went, { up: 300, back: 0 });
+    await p.getByRole("button", { name: /To the latest/ }).waitFor();
+  },
   async "a long thread read back and down again keeps its place, and never draws all of it"() {
     const p = await open("/t/till?sample=long");
     await p.locator(".log .scroll").waitFor();
