@@ -3496,7 +3496,13 @@ impl App {
 
     /// Something is on its way out of here this moment: nothing here ends, or gives its agent up, before it has gone.
     fn sending(&self) -> bool {
-        self.outgoing.is_some() || self.answering() || !self.sending_choice.is_empty() || self.later.is_some() || self.new_wt.busy
+        self.outgoing.is_some() || self.going()
+    }
+
+    /// The same, but for a message its agent has taken and whose turn is not known here (it may have dropped a letter of
+    /// it): never found, it would keep another mallee waiting for good. It is on the disk as sent: see `keep_yours`.
+    fn going(&self) -> bool {
+        self.session.sending() || self.answering() || !self.sending_choice.is_empty() || self.later.is_some() || self.new_wt.busy
     }
 
     /// What must hold before the thread here is left or stopped, or this mallee ends: nothing of yours is on its way, and
@@ -3567,7 +3573,7 @@ impl App {
     /// mallee: the next one follows them.)
     fn lets_go(&mut self) -> Option<Result<(), String>> {
         let s = &self.session;
-        if self.sending() || s.sending() || s.recapping || matches!(s.warm, Some(Warm::Starting(..))) { return None; }
+        if self.going() || s.recapping || matches!(s.warm, Some(Warm::Starting(..))) { return None; }
         let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
         let queue = self.keep_queue();
         self.keep_comment();
@@ -3597,7 +3603,7 @@ impl App {
                 Some(Err(why)) => hosted::answer(pane, Some(&why)),
                 None => {}
             }
-        } else if self.sending() || self.session.sending() {
+        } else if self.going() {
         } else if !self.queued.is_empty() || Self::commenting(&self.parked) {
             let back = self.host_socket.as_deref().map_or(String::new(), hosted::back);
             hosted::answer(pane, Some(&format!("{back}half-written words are there")));
