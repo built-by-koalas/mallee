@@ -107,7 +107,7 @@ const words = (...parts: string[]): string => parts.filter((p) => p.trim() !== "
 
 /** Whether nothing was sent, for sure. All of them stand here: a new one has to be thought about. */
 const SURE: Record<Code, boolean> = {
-  gone: true, changed: true, occupied: true, busy: true, own_screen: true, draft: true, unsaved: true, another_turn: true, held: true, not_started: true, unsupported: true, stream: true,
+  gone: true, changed: true, occupied: true, busy: true, own_screen: true, draft: true, unsaved: true, another_turn: true, held: true, unsure: true, not_started: true, unsupported: true, stream: true,
   key: false, maybe: false, answered: false,
 };
 /** An error without a code can be half typed. */

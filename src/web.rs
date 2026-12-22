@@ -365,7 +365,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "answered" | "not_started" | "unsupported" | "unsaved" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "stream"))
 }
 
 fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
@@ -526,7 +526,14 @@ impl Server {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
         }
         if method == "visible" {
-            if let Some(stream) = self.streams.lock().unwrap().get(&ask.stream) { *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now); }
+            let stream = self.streams.lock().unwrap().get(&ask.stream).cloned();
+            if let Some(stream) = stream {
+                // its child looks around less while nobody sees it. (Kept before another can tell it: of two at once both keep
+                // the same. Not under `away`'s own lock, which whoever makes room for a window waits for)
+                let mut child = stream.stdin.lock().unwrap();
+                if let Some(to) = child.as_mut() { let _ = to.write_all(format!("{}\n", json!({"id": 0, "method": "visible", "params": {"visible": p["visible"] != false}})).as_bytes()); }
+                *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now);
+            }
             return json!({"result": true});
         }
         let Some(mut params) = passed(method, p) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
@@ -975,6 +982,30 @@ mod tests {
         for (thread, key) in [("claude:c2", "typed-one"), ("claude:c3", "at-rest-one")] { assert_eq!(sent(thread), json!([{"key": key, "text": "Plan the shop", "seen": 0}]), "nobody knows"); }
         drop(stream);
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_window_and_its_child_agree_whether_it_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, heard) = (server(dir.path()), dir.path().join("heard"));
+        // in the child's place, one that writes down what it is told
+        let mut child = Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::fs::File::create(&heard).unwrap()).spawn().unwrap();
+        let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
+            asks: Mutex::default(), agents: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
+        server.streams.lock().unwrap().insert("one".into(), window.clone());
+        // hidden and seen at the same moment, over and over
+        let seen: Vec<bool> = (0..100).map(|_| {
+            std::thread::scope(|s| for visible in [false, true] {
+                let server = &server;
+                s.spawn(move || assert_eq!(server.act(&Ask { stream: "one".into(), method: "visible".into(), params: json!({"visible": visible}), key: None }, "")["result"], true));
+            });
+            window.away.lock().unwrap().is_none()
+        }).collect();
+        drop(window.stdin.lock().unwrap().take());
+        child.wait().unwrap();
+        let told: Vec<bool> = std::fs::read_to_string(&heard).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["params"]["visible"] == true).collect();
+        // (the second of each two is what the child goes by)
+        assert_eq!(told.chunks(2).map(|two| two[1]).collect::<Vec<_>>(), seen);
     }
 
     #[test]
