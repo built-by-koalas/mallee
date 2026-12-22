@@ -589,7 +589,7 @@ mod tests {
             pane.parent = app.session.pane();
             app.sidebar.panes = vec![pane];
             app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
-            app.session.state.working = true;
+            app.session.busy = true;
             let no = crate::Hit::Row(view::row_id(&format!("pick|%docs|{}|2", question.key())));
             let mut at = |lines: usize| {
                 app.session.state.live.writing = (0..lines).map(|n| format!("- line {n}\n")).collect();

@@ -2413,7 +2413,9 @@ impl App {
             }
             if let Msg::Answered(e, _, result) = &msg && *e == self.session.target().epoch && std::mem::take(&mut self.question.pending) {
                 self.question.stale |= result.is_err();
-                if result.is_err() { self.question.error = Some(CHOOSE_AGAIN.into()); } else { self.question.error.take_if(|e| e == ON_ITS_WAY); }
+                // (the same question still, drawn anew: why it was refused is said above, and stays)
+                if result.is_ok() { self.question.error.take_if(|e| e == ON_ITS_WAY); }
+                else if self.question.error.as_ref() != result.as_ref().err() { self.question.error = Some(CHOOSE_AGAIN.into()); }
             }
             let mine = self.session.target().epoch;
             let answered = matches!(&msg, Msg::Answered(e, ..) if *e == mine).then(|| matches!(msg, Msg::Answered(_, _, Err(_))));
