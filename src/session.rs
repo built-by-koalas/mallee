@@ -332,7 +332,7 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-fn matches_conversation(p: &mux::Pane, c: &Conversation) -> bool {
+pub fn matches_conversation(p: &mux::Pane, c: &Conversation) -> bool {
     p.agent == c.agent && !c.id.is_empty() && p.conversation() == c.id && p.in_directory(&c.cwd)
 }
 
@@ -1367,9 +1367,9 @@ impl Session {
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
         // said before the thread on screen is cleared for it
         if !runs && let Err(e) = mux::folder(&h.cwd) { return self.note = e; }
-        if runs && selected.is_empty() {
-            // left for another thread and not let go: still this session's to come back to
-            let claimed = if self.left.contains(&h.pane) { mux::claim(&h.pane, None) } else { mux::claim_available(&h.pane) };
+        if runs && (selected.is_empty() || self.phone_lease.is_none()) {
+            // picked with its agent, or left for another thread and not let go: this session's to come back to
+            let claimed = if !selected.is_empty() || self.left.contains(&h.pane) { mux::claim(&h.pane, None) } else { mux::claim_available(&h.pane) };
             match claimed {
                 Ok(true) => {}
                 Ok(false) => return self.note = "This agent already has a chat open.".into(),
@@ -1383,11 +1383,7 @@ impl Session {
             self.agent = h.agent.clone();
             self.model = h.model.clone();
             self.skills = slash::skills(&self.agent, &self.root);
-            if selected.is_empty() {
-                self.retarget_with(h.pane.clone(), tmux::terminal(&h.pane));
-            } else {
-                self.retarget(h.pane.clone());
-            }
+            self.retarget(h.pane.clone());
             return self.found(h);
         }
         self.note = format!("taking it up with {}…", h.agent);
@@ -2411,9 +2407,13 @@ impl Session {
         left
     }
 
+    /// Kept, though not in hand: come back to, or given up to a mallee that asks.
+    pub fn sets_aside(&mut self, pane: String) {
+        self.left.insert(pane);
+    }
+
+    /// Follows this pane's agent, claimed before (`mux::claim`: of two mallees one has it) or on a phone's lease.
     pub fn retarget(&mut self, pane: String) {
-        // Explicit terminal switches can also take over a watched pane.
-        if !pane.is_empty() && self.phone_lease.is_none() { mux::tag(&pane, "follower", &std::process::id().to_string()); }
         let terminal = tmux::terminal(&pane);
         self.retarget_with(pane, terminal);
     }

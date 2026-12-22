@@ -98,8 +98,9 @@ fn alone(me: u32, gone: bool, since: Option<u64>) -> String {
 
 /// The one way a mallee ends by itself, with all of it kept before: its host closes its pane in the same step in
 /// which it finds `alone` to hold, so no terminal can come in between. Returns only where this mallee stays, and
-/// it stays wherever that can't be made certain.
-pub fn leave(socket: &str, gone: bool, since: Option<u64>) {
+/// it stays wherever that can't be made certain. `warm`, an agent nothing was said to, ends after this mallee and
+/// not before: where it stays, so does that one.
+pub fn leave(socket: &str, gone: bool, since: Option<u64>, warm: Option<&str>) {
     let tty = || std::io::IsTerminal::is_terminal(&std::io::stdin());
     let pane = std::env::var("TMUX_PANE").unwrap_or_default();
     // The mallee that opened the host tells its name once its own terminal is let go of: while that one runs, the
@@ -108,12 +109,26 @@ pub fn leave(socket: &str, gone: bool, since: Option<u64>) {
     let opener = opener.trim();
     // (a client lost as this one ends would crash the agents' server)
     if tty() && pane.starts_with('%') && !opener.is_empty() && !mux::followed_elsewhere(opener) && mallee_mux::tmux::keep(false) {
+        let after = warm.and_then(ended_after);
         ask(socket, &["if-shell", "-F", "-t", &pane, &alone(std::process::id(), gone, since), &format!("kill-pane -t {pane}")]);
         // ended by the loss of its pane; where that is ignored, by itself
         if !tty() { std::process::exit(0); }
+        if let Some(mut after) = after {
+            let _ = after.kill();
+            let _ = after.wait();
+        }
     }
     mallee_mux::tmux::keep(true);
     STATE.store(STAYS, Relaxed);
+}
+
+/// Ends this agent's pane once this mallee is gone: a shell waits for the end of the pipe that only this one holds, in a
+/// group of its own, so that the loss of the terminal doesn't end it too.
+fn ended_after(pane: &str) -> Option<std::process::Child> {
+    let mut run = Command::new("/bin/sh");
+    run.args(["-c", r#"trap "" HUP; read -r _; exec tmux -S "$1" kill-pane -t "$2""#, "sh", &mallee_mux::tmux::socket(), pane]);
+    std::os::unix::process::CommandExt::process_group(&mut run, 0);
+    run.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok()
 }
 
 /// Listens for another mallee that asks for an agent of this one's (`mux::ask_free`): refused at once where a

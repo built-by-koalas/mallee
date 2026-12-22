@@ -22,7 +22,7 @@ pub mod compose;
 pub mod drafts;
 pub mod env;
 pub mod factory;
-mod files;
+pub mod files;
 pub mod handoff;
 pub mod hc;
 pub mod herdr;
