@@ -381,6 +381,12 @@ impl App {
         self.right = Some(Sidebar::new(root, section));
     }
 
+    /// ◨ clicked: opened beside the thread, what you type next still goes where it went.
+    pub(super) fn click_right(&mut self) {
+        self.toggle_right();
+        self.on_agent = self.right.is_some() && self.review.is_none() && self.cols >= DOCKED;
+    }
+
     pub(super) fn close_right(&mut self) {
         if let Some(panel) = self.right.take() {
             if panel.section == Section::Notes { self.note_open = None; }

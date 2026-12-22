@@ -5023,6 +5023,7 @@ impl App {
 
     fn tool(&mut self, action: Hit) {
         match action {
+            Hit::Leader('i') => self.click_right(),
             Hit::Leader(c) => self.leader_key(c),
             Hit::Control(c) => {
                 self.left_at = None;
