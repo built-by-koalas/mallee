@@ -872,12 +872,20 @@ impl Render for NewThread {
             // Over what takes the next click away from the page. One in the sidebar or the panel closes it too: it would
             // hold on to the keyboard.
             .children(self.places.clone().map(|places| {
-                let list = div().absolute().left(px(14.)).bottom(px(44.)).max_h(window.viewport_size().height - px(100.));
+                let list = div().absolute().left(px(14.)).right(px(8.)).bottom(px(44.)).max_h(window.viewport_size().height - px(100.));
                 div()
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .child(list.flex().flex_col().child(places).on_mouse_down_out(cx.listener(|v, _, window, cx| v.close_places(window, cx))))
+                    .child(list.flex().flex_col().items_start().child(
+                        div()
+                            .max_w_full()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .on_mouse_down_out(cx.listener(|v, _, window, cx| v.close_places(window, cx)))
+                            .child(places),
+                    ))
             }));
         self.bind_field(root, cx)
     }

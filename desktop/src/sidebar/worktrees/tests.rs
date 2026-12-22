@@ -513,6 +513,15 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     press(cx, "escape escape");
     click(cx, "Show all worktrees");
     assert!(!shows(cx, "worktree-chip") && !shows(cx, "worktree-gone"));
+    // In the smallest window the list is as wide as there is room.
+    let wide = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(size(px(640.), px(400.)));
+    click(cx, "worktrees");
+    let at = cx.debug_bounds("worktree-picker").unwrap();
+    assert!(at.right() <= px(640.) && at.size.width > px(300.), "{at:?}");
+    press(cx, "escape");
+    cx.simulate_resize(wide);
+    cx.run_until_parked();
 
     // Older threads are not left behind a folded Earlier; an empty worktree says so.
     find(cx, "kilwa");

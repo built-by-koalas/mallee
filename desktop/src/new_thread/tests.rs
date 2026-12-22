@@ -1163,6 +1163,15 @@ fn no_key_reaches_the_message_from_the_opening_of_the_list_to_its_close() {
         }
     }
 
+    // In the smallest window it is as wide as there is room.
+    let wide = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    click(cx, "chip-checkout");
+    let at = cx.debug_bounds("worktree-picker").unwrap();
+    assert!(at.right() <= px(640.) && at.size.width > px(300.), "{at:?}");
+    press(cx, "escape");
+    cx.simulate_resize(wide);
+
     // The row picked by hand goes before Enter comes: Enter takes no other in its place, and the words after it are
     // the search's.
     let cwd = |cx: &mut VisualTestContext| n.read_with(cx, |v, _| v.cwd.clone());
