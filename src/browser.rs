@@ -247,6 +247,30 @@ mod tests {
                 app.key(KeyCode::Char('1').into());
                 assert!(!app.question.sending);
             }
+            // the one in front has its answer from there already as it is first seen here: its mark holds the one after it as well
+            let (mut app, tx) = new();
+            hears(&mut app, &tx, Some(&a), "");
+            hears(&mut app, &tx, Some(&b), &second);
+            app.closed = Some(Instant::now() - Duration::from_millis(800));
+            hears(&mut app, &tx, Some(&c), &second);
+            app.key(KeyCode::Char('1').into());
+            assert!(!app.question.sending);
+            // the same words asked again, their box drawn over and over: they are held once. Answered here, the next is not
+            let (mut app, tx) = new();
+            hears(&mut app, &tx, Some(&a), "");
+            hears(&mut app, &tx, None, &first);
+            assert!(app.closed.take().is_some());
+            for id in ["1", "2", "3"] {
+                hears(&mut app, &tx, Some(&Asks { prompt: Some(id.into()), ..a.clone() }), &first);
+                assert!(app.closed.is_none(), "{id}");
+            }
+            app.key(KeyCode::Char('1').into());
+            assert!(app.question.sending, "{:?}", app.question.error);
+            hear(&mut app, &tx, Msg::Answered(0, Box::new(Asks { prompt: Some("3".into()), ..a.clone() }), Ok(Some(1))));
+            assert!(app.session.state.asks.is_none() && app.closed.is_none());
+            hears(&mut app, &tx, Some(&b), &here(&a));
+            app.key(KeyCode::Char('1').into());
+            assert!(app.question.sending, "{:?}", app.question.error);
             // several questions in one: their next tab, come to from here or from there
             let set = |tab: usize| Asks { tabs: vec![("Checks".into(), true), ("Runner".into(), false), ("Style".into(), false)], tab, ..runs(&format!("tab {tab}")) };
             assert!(goes(&[(Some(&set(0)), ""), (Some(&set(1)), &here(&set(0)))]));

@@ -2508,7 +2508,7 @@ impl App {
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
             }
-            let (starts, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), self.session.pane());
+            let (starts, looked, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), matches!(msg, Msg::State(..)), self.session.pane());
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
             let msg = self.session.take(msg);
             // words for a thread whose agent ended, and none may be started for them
@@ -2521,7 +2521,8 @@ impl App {
             if changing && asked.is_none() && self.session.state.asks.is_some() && self.came.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                 self.question.met = true;
             }
-            if changing { self.answered_elsewhere(asked.as_ref()); }
+            // (an answer from here, heard of, comes before the look that finds its own mark)
+            if looked { self.answered_elsewhere(asked.as_ref()); }
             if let Some(q) = refused { self.back_in_queue(&q); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
                 // (its terminal would take the keys meant for the page)
@@ -3278,13 +3279,14 @@ impl App {
     fn answered_elsewhere(&mut self, was: Option<&types::Asks>) {
         let (now, mark) = (self.session.state.asks.as_ref(), &self.session.state.moved_on);
         let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now));
-        if let Some(was) = was && now.is_none_or(|now| !asks::same(was, now)) && asks::by_another(mark) && *mark != self.marks.1
-            && (*mark != self.marks.0 || asks::marks(mark, was)) {
+        // (the same one, drawn anew under another id: it is not gone)
+        if anew { return; }
+        if let Some(was) = was && asks::by_another(mark) && *mark != self.marks.1 && (*mark != self.marks.0 || asks::marks(mark, was)) {
             self.closed = Some(Instant::now());
-            // each holds one question. (one drawn anew, or gone from the screen for a moment, is not over)
-            if now.is_some() && !anew { self.marks.1 = mark.clone(); }
+            // each holds one question. (one gone from the screen for a moment is not over, nor one in front that has its answer already)
+            if now.is_some_and(|now| !asks::marks(mark, now)) { self.marks.1 = mark.clone(); }
         }
-        if now.is_some() && !anew { self.marks.0 = mark.clone(); }
+        if now.is_some() { self.marks.0 = mark.clone(); }
     }
 
     /// Whether `n` is a yes to more than was shown of the question; its card says so then, and shows where it left off.
