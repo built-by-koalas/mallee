@@ -149,12 +149,18 @@ fn agents(root: &str, machines: &[Machine]) -> Vec<Away> {
     out
 }
 
-/// Those agents for the worktree filter, by what each machine says now, else by what the picker last read.
+/// Those agents for the worktree filter, by what each machine says now, else by what the picker last read. None of a
+/// machine that is asked again or can't be read: what waited there then may be answered since.
 pub(crate) fn placed(there: &There, root: &str, read: &[Machine]) -> Vec<Agent> {
     let now = there.projects.get(root).map(|f| f.machines.as_slice()).unwrap_or_default();
-    let now: Vec<Machine> = read.iter().map(|m| now.iter().find(|n| n.name == m.name && n.answers == Some(true)).unwrap_or(m).clone()).collect();
+    let known = read.iter().filter_map(|m| match now.iter().find(|n| n.name == m.name) {
+        Some(n) if n.answers == Some(true) => Some(n),
+        Some(n) if n.answers.is_none() && !there.offline.contains_key(&n.name) => None,
+        _ => Some(m),
+    });
+    let known: Vec<Machine> = known.cloned().collect();
     let agent = |a: Away| Agent { id: a.id, parent: None, agent: a.agent, at: a.at, state: a.state, live: true };
-    agents(root, &now).into_iter().map(agent).collect()
+    agents(root, &known).into_iter().map(agent).collect()
 }
 
 impl There {
@@ -211,14 +217,11 @@ impl There {
 
     /// Whether a machine the picker read answers, by what is known of it now.
     pub fn answers(&self, root: &str, read: &Machine) -> Option<bool> {
-        let up = |f: &Followed| f.machines.iter().any(|m| m.name == read.name && m.answers == Some(true));
         if self.offline.contains_key(&read.name) {
-            Some(false)
-        } else if self.projects.get(root).is_some_and(up) {
-            Some(true)
-        } else {
-            read.answers
+            return Some(false);
         }
+        let now = self.projects.get(root).and_then(|f| f.machines.iter().find(|m| m.name == read.name));
+        now.and_then(|m| m.answers).or(read.answers)
     }
 
     pub fn forget(&mut self, machine: &str) {

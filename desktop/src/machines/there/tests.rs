@@ -30,6 +30,29 @@ fn two_projects_that_are_one_folder_there_show_its_agent_once() {
 }
 
 #[test]
+fn what_the_filter_read_of_a_machine_before_is_not_shown_as_now() {
+    let asks = says(r#""question":"Which format?","prompt":"p1","options":["CSV","JSON"]"#);
+    let machine = |answers, detail: &str| {
+        let worktrees = serde_json::from_str(&asks).unwrap();
+        Machine { name: "box".into(), answers, detail: detail.into(), worktrees, ..Default::default() }
+    };
+    let read = [machine(Some(true), "")];
+    let mut there = There::default();
+    let filter = |there: &There| (placed(there, "/a", &read).len(), there.answers("/a", &read[0]));
+    assert_eq!(filter(&there), (1, Some(true)), "nobody follows it: what was read is all there is");
+    there.projects.insert("/a".into(), Followed::default());
+    for (now, shows) in [
+        (machine(Some(true), ""), (1, Some(true))),
+        (machine(None, ""), (0, Some(true))),
+        (machine(None, "its mallee said nothing"), (0, Some(true))),
+        (machine(Some(false), ""), (1, Some(false))),
+    ] {
+        there.hear("/a", now);
+        assert_eq!(filter(&there), shows);
+    }
+}
+
+#[test]
 fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_machine_is_said() {
     if !private() {
         return;
@@ -165,7 +188,7 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     // Back: what it said before may be long answered, so it is asked, and says it again though it is the same.
     view.update(cx, |s, cx| {
         s.hear_offline(HashMap::new(), cx);
-        assert!(s.there.agents().is_empty() && s.worktree_entries().iter().all(|e| !e.unreachable));
+        assert!(s.there.agents().is_empty() && s.worktree_entries().iter().all(|e| !e.unreachable && e.waiting == 0));
         assert_eq!(s.there.unread().iter().map(Unread::words).collect::<Vec<_>>(), ["Asking box who waits there…"]);
     });
     wait!("box to say it again", waiting(cx) == 1 && unread(cx).is_empty());

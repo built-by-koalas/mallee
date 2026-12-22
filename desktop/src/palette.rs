@@ -407,7 +407,9 @@ impl Field for Palette {
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Drawn after what is behind it, which may have taken the keyboard: a thread that opened by itself does.
+        // It gets it back at the end: what had it before can be gone.
         if !self.focus.contains_focused(window, cx) {
+            self.back = window.focused(cx).or(self.back.take());
             window.focus(&self.focus, cx);
         }
         let t = cx.global::<Theme>();

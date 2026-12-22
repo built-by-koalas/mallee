@@ -364,6 +364,8 @@ fn a_thread_that_opens_behind_the_inbox_or_the_palette_gets_none_of_its_keys() {
         doc.read_with(cx, |v, _| assert!(v.compose.draft.buf.text.is_empty() && !v.compose.sending));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+        // Closed, the thread that came has the keyboard, not the page it took the place of.
+        assert!(cx.update(|window, cx| doc.read(cx).compose.focus.is_focused(window)));
     }
 }
 
