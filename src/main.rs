@@ -770,12 +770,16 @@ struct App {
     draft: Option<drafts::Draft>,
     /// Keep the autosave locked while waiting for the agent's transcript.
     outgoing: Option<(drafts::Draft, compose::Composer)>,
+    /// it was the first of its thread, as far as was known
+    outgoing_new: bool,
+    /// the process of the pane followed, asked once
+    pane_pid: std::cell::RefCell<(String, u32)>,
     /// the conversation whose kept words were looked for, and those put in the field by themselves
     kept_for: Option<PathBuf>,
     put_back: Option<compose::Composer>,
-    /// what waits in the queue as it is on disk, and under which conversation (which pane, before it has an id)
+    /// what waits in the queue as it is on disk, and under which conversation
     queue_draft: Option<drafts::Draft>,
-    queue_kept: (PathBuf, String, Vec<String>),
+    queue_kept: (PathBuf, Vec<String>),
     /// the files its words were taken from
     queue_took: Vec<String>,
     /// the comment half written in the review shown, as it is on disk
@@ -966,6 +970,8 @@ impl App {
             overlay: Overlay::None,
             draft: None,
             outgoing: None,
+            outgoing_new: false,
+            pane_pid: Default::default(),
             kept_for: None,
             put_back: None,
             queue_draft: None,
@@ -2110,8 +2116,7 @@ impl App {
                         let body = input.clone().sent();
                         // A conversation taken up again is read from its start: a turn with no time is this one only
                         // where the thread was new, or the turns before it were here when it was sent.
-                        let new = draft.is_of(&self.thread_path("terminal-drafts", ""));
-                        let after = |t: &Turn| draft.before(&t.at).unwrap_or(new || self.session.sent_after > 0 && t.n > self.session.sent_after);
+                        let after = |t: &Turn| draft.before(&t.at).unwrap_or(self.outgoing_new || self.session.sent_after > 0 && t.n > self.session.sent_after);
                         if turns.iter().any(|t| t.kind == "asked" && !self.session.live.contains_key(&t.n) && after(t) && says(&t.text, &body))
                             && let Some((draft, _)) = self.outgoing.take()
                             && let Err(e) = draft.delivered()
@@ -2332,6 +2337,7 @@ impl App {
             if let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input) {
                 return self.session.note = format!("Cannot send · draft not saved: {e}");
             }
+            self.outgoing_new = self.session.target().conversation.is_empty();
             self.outgoing = self.draft.take().map(|mut d| {
                 if let Err(e) = d.mark(drafts::Kept::Sent) { log(format!("mark a sent draft: {e}")); }
                 (d, self.input.clone())
@@ -3049,7 +3055,33 @@ impl App {
     }
 
     fn draft_path(&self) -> PathBuf {
-        self.thread_path("terminal-drafts", &self.session.target().conversation)
+        self.here("terminal-drafts")
+    }
+
+    /// Where what is kept of the thread here is. Before it has an id, it is its agent's: this process in this pane.
+    fn here(&self, folder: &str) -> PathBuf {
+        let t = self.session.target();
+        if !t.conversation.is_empty() || t.pane.is_empty() { return self.thread_path(folder, &t.conversation); }
+        let mut known = self.pane_pid.borrow_mut();
+        if known.0 != t.pane || known.1 == 0 { *known = (t.pane.clone(), mux::pid(&t.pane).unwrap_or(0)); }
+        self.unnamed(folder, &t.pane, known.1)
+    }
+
+    fn unnamed(&self, folder: &str, pane: &str, pid: u32) -> PathBuf {
+        let mut name = self.thread_path(folder, "").into_os_string();
+        name.push(format!("@{}", Self::path_of(&self.session.root, "", &format!("{pane} {pid}")).file_name().unwrap_or_default().to_string_lossy()));
+        name.into()
+    }
+
+    /// On the page of a new thread: what is kept of threads whose agent is gone and whose id was never known.
+    fn left(&self, folder: &str) -> Vec<PathBuf> {
+        if !self.session.home() || !self.session.target().conversation.is_empty() { return vec![]; }
+        let mut scopes = drafts::under(&self.thread_path(folder, ""));
+        if scopes.is_empty() { return scopes; }
+        let Ok(panes) = mux::try_all_panes() else { return vec![] };
+        let run: Vec<PathBuf> = panes.iter().map(|p| self.unnamed(folder, &p.id, p.pid)).collect();
+        scopes.retain(|s| !run.contains(s));
+        scopes
     }
 
     /// Another tab writing in the conversation this draft path is of: its pane, and what its tab says.
@@ -3222,7 +3254,7 @@ impl App {
             return self.session.note = "Draft recovered · check Terminal before sending again".into();
         }
         let scope = self.draft_path();
-        match self.kept(&scope) {
+        match self.kept() {
             Ok(paths) if paths.is_empty() => self.session.note = match Self::held_in(&scope) {
                 Some((_, tab)) => format!("The draft is in another tab · {tab}"),
                 None => "No saved draft here".into(),
@@ -3230,7 +3262,7 @@ impl App {
             Ok(paths) if paths.len() == 1 => self.load_draft(&paths[0]),
             Ok(paths) => {
                 self.draft_choices = paths.into_iter().enumerate().map(|(i, path)| {
-                    let preview = drafts::read(&scope, &path).map_or_else(|e| e.to_string(), |(_, input)| {
+                    let preview = drafts::read(&path.with_extension(""), &path).map_or_else(|e| e.to_string(), |(_, input)| {
                         if input.text.is_empty() { return format!("{} attachments", input.images.len()); }
                         input.text.chars().take(80).map(|c| if c.is_control() { ' ' } else { c }).collect()
                     });
@@ -3266,18 +3298,20 @@ impl App {
     /// A thread, or the page of a new one, opened: what was typed there and not sent is in the field again.
     /// Several of them, or one that may have been sent, are chosen by you (⌃Z D).
     fn put_words_back(&mut self) {
-        // an agent joined whose conversation is not known yet has not the new thread's words
-        if self.session.target().conversation.is_empty() && !self.session.home() { return; }
         let scope = self.draft_path();
+        // sent before its thread was there: with that thread now
+        if let Some((draft, _)) = &mut self.outgoing && !draft.is_of(&scope) && let Err(e) = draft.move_to(&scope) { log(format!("move a sent draft: {e}")); }
         // typed before the conversation was found: saved as its words now, not at the next letter
         if self.draft.as_ref().is_some_and(|d| !d.is_of(&scope)) && !self.untouched()
             && let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input)
         {
             self.session.note = format!("Draft not saved: {e}");
         }
+        // its conversation is not known yet: its words come back with that
+        if self.session.target().conversation.is_empty() && !self.session.home() { return; }
         if self.kept_for.as_ref() == Some(&scope) {
             // its turn came after all
-            if self.session.note.starts_with("Delivery unconfirmed") && self.kept(&scope).is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
+            if !self.session.home() && self.session.note.starts_with("Delivery unconfirmed") && self.kept().is_ok_and(|p| p.iter().all(|p| drafts::kind(p) != drafts::Kept::Sent)) {
                 self.session.note.clear();
                 self.session.dirty = true;
             }
@@ -3293,61 +3327,59 @@ impl App {
             self.draft = None;
         }
         self.kept_for = Some(scope.clone());
+        let t = self.session.target();
+        if !t.conversation.is_empty() && !t.pane.is_empty() {
+            let pid = mux::pid(&t.pane).unwrap_or(0);
+            for folder in ["terminal-drafts", "terminal-queues"] {
+                if let Err(e) = drafts::move_all(&self.unnamed(folder, &t.pane, pid), &self.here(folder)) { log(format!("move what was kept: {e}")); }
+            }
+        }
         self.queue_back();
-        let mut paths = self.kept(&scope).unwrap_or_default();
+        let mut paths = self.kept().unwrap_or_default();
         paths.retain(|path| drafts::kind(path) != drafts::Kept::Cleared);
         let unconfirmed = paths.iter().any(|p| drafts::kind(p) == drafts::Kept::Sent);
-        if let [path] = &paths[..] && drafts::kind(path) == drafts::Kept::Unsent && self.input == compose::Composer::default()
+        let (own, left): (Vec<_>, Vec<_>) = paths.iter().partition(|p| p.file_stem() == scope.file_name());
+        if let [path] = own[..] && drafts::kind(path) == drafts::Kept::Unsent && self.input == compose::Composer::default()
             && self.session.starting.is_none() && self.session.pending.is_none() && self.session.first.is_none() {
             self.load_draft(path);
             self.put_back = Some(self.input.clone());
+            if !left.is_empty() { self.session.note = self.keys.hint("ctrl-z d", "recover private draft"); }
         } else if unconfirmed || !paths.is_empty() && self.session.note.is_empty() {
             let hint = self.keys.hint("ctrl-z d", "recover private draft");
             self.session.note = if unconfirmed { format!("Delivery unconfirmed · {hint}") } else { hint };
         }
     }
 
-    /// The agent here while its conversation has no id yet: this program in this pane, not a later one of the same number.
-    fn owner(&self) -> String {
-        let pane = self.session.pane();
-        if pane.is_empty() { pane } else { format!("{pane} {}", mux::pid(&pane).unwrap_or(0)) }
-    }
-
     /// What waited when Mallee ended waits again. It goes by itself once the agent was at work and rests, or by ⏎.
     fn queue_back(&mut self) {
-        let id = self.session.target().conversation;
-        let owner = self.owner();
-        // under the conversation, or left from when it had no id yet
         let mut files = Vec::new();
-        for id in if id.is_empty() { vec![""] } else { vec![id.as_str(), ""] } {
-            let scope = self.thread_path("terminal-queues", id);
+        for scope in std::iter::once(self.here("terminal-queues")).chain(self.left("terminal-queues")) {
             // each window's own file, held while it is open: no two send the same message
             for path in drafts::available(&scope).unwrap_or_default().iter().rev() {
-                let Ok((file, words)) = drafts::read(&scope, path) else { continue };
-                files.push((id.to_string(), file, words));
+                files.extend(drafts::read(&scope, path));
             }
         }
-        // a file says whose it was, then the files its words were taken from, should they be here still
-        let taken: Vec<String> = files.iter().flat_map(|(_, _, w)| w.text.lines().skip(1).map(String::from)).collect();
-        let (mut merged, mut nobodys) = (Vec::new(), Vec::new());
-        for (from, file, words) in files {
-            let whose = words.text.lines().next().unwrap_or("");
-            let mine = !from.is_empty() || !owner.is_empty() && whose == owner;
-            if taken.contains(&file.name()) { merged.push(file); continue; }
-            if !mine && (!self.session.home() || !id.is_empty() || whose.split_once(' ').is_some_and(|(pane, pid)| mux::pid(pane).is_some_and(|p| p.to_string() == pid))) { continue; }
-            let mut queue = words.images;
-            self.taken_off(&from, &file, &mut queue);
-            if mine { self.session.queue.extend(queue); } else { nobodys.extend(queue); }
+        // a file names those its words were taken from, should they be here still
+        let taken: Vec<String> = files.iter().flat_map(|(_, w)| w.text.lines().map(String::from)).collect();
+        let (mut merged, mut waits) = (Vec::new(), Vec::new());
+        for (file, words) in files {
+            if !taken.contains(&file.name()) {
+                let mut queue = words.images;
+                self.taken_off(&file, &mut queue);
+                waits.extend(queue);
+            }
             merged.push(file);
         }
         if merged.is_empty() { return; }
-        // its agent is gone and its conversation never known: yours to send or not (⌃Z D), never by itself to another
-        let page = self.draft_path();
-        for words in nobodys {
-            let mut input = compose::Composer::default();
-            input.set(words);
-            if let Err(e) = drafts::sent(&page, &input) { return self.session.note = format!("Queue not read: {e}"); }
-        }
+        if self.session.home() && self.session.target().conversation.is_empty() {
+            // its agent is gone and its conversation never known: yours to send or not (⌃Z D), never by itself to another
+            let page = self.draft_path();
+            for words in waits {
+                let mut input = compose::Composer::default();
+                input.set(words);
+                if let Err(e) = drafts::sent(&page, &input) { return self.session.note = format!("Queue not read: {e}"); }
+            }
+        } else { self.session.queue.extend(waits); }
         self.session.dirty = true;
         self.queue_took.extend(merged.iter().map(drafts::Draft::name));
         if self.keep_queue() {
@@ -3357,10 +3389,12 @@ impl App {
 
     /// Mallee ended between writing a message down as sent and taking it off its queue, or between the queue and the
     /// field: it is in one of them only. One that may have been sent does not wait to go again.
-    fn taken_off(&self, conversation: &str, file: &drafts::Draft, queue: &mut Vec<String>) {
-        let scope = self.thread_path("terminal-drafts", conversation);
-        for path in drafts::available(&scope).unwrap_or_default() {
-            let Ok((draft, input)) = drafts::read(&scope, &path) else { continue };
+    fn taken_off(&self, file: &drafts::Draft, queue: &mut Vec<String>) {
+        // beside it, or offered on this page already
+        let mut paths = drafts::available(&config_file("terminal-drafts").join(file.scope().file_name().unwrap_or_default())).unwrap_or_default();
+        paths.extend(drafts::available(&self.draft_path()).unwrap_or_default());
+        for path in paths {
+            let Ok((draft, input)) = drafts::read(&path.with_extension(""), &path) else { continue };
             let body = input.sent();
             let Some(i) = queue.iter().position(|q| says(q, &body)) else { continue };
             match drafts::kind(&path) {
@@ -3373,19 +3407,18 @@ impl App {
 
     /// The queue written down as it is now; false when it could not be.
     fn keep_queue(&mut self) -> bool {
-        let id = self.session.target().conversation;
-        let scope = self.thread_path("terminal-queues", &id);
-        let key = (scope.clone(), if id.is_empty() { self.session.pane() } else { String::new() }, self.session.queue.clone());
-        if self.queue_kept.2 == key.2 && (key.2.is_empty() || self.queue_kept == key) { return true; }
+        let queue = self.session.queue.clone();
+        if queue.is_empty() && self.queue_kept.1.is_empty() { return true; }
+        let scope = self.here("terminal-queues");
+        if self.queue_kept == (scope.clone(), queue.clone()) { return true; }
         let mut words = compose::Composer::default();
-        if key.2.is_empty() { self.queue_took.clear(); } else {
+        if queue.is_empty() { self.queue_took.clear(); } else {
             self.queue_took.extend(self.queue_draft.iter().filter(|d| !d.is_of(&scope)).map(drafts::Draft::name));
-            let owner = if id.is_empty() { self.owner() } else { String::new() };
-            words.set(std::iter::once(&owner).chain(&self.queue_took).cloned().collect::<Vec<_>>().join("\n"));
-            words.images = key.2.clone();
+            words.set(self.queue_took.join("\n"));
+            words.images = queue.clone();
         }
         match drafts::checkpoint(&mut self.queue_draft, &scope, &words) {
-            Ok(()) => { self.queue_kept = key; true }
+            Ok(()) => { self.queue_kept = (scope, queue); true }
             Err(e) => { self.session.note = format!("Queue not saved: {e}"); false }
         }
     }
@@ -3448,6 +3481,7 @@ impl App {
         self.session.rested = false;
         let mut input = compose::Composer::default();
         input.set(words.clone());
+        self.outgoing_new = self.session.target().conversation.is_empty();
         match drafts::sent(&self.draft_path(), &input) {
             Ok(d) => self.outgoing = Some((d, input)),
             Err(e) => return self.session.note = format!("Queue not sent: {e}"),
@@ -3463,15 +3497,16 @@ impl App {
     }
 
     /// The words kept here, less those whose turn is seen.
-    fn kept(&self, scope: &Path) -> std::io::Result<Vec<PathBuf>> {
-        let mut paths = drafts::available(scope)?;
-        paths.retain(|path| drafts::kind(path) != drafts::Kept::Sent || !self.arrived(scope, path));
+    fn kept(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        for scope in std::iter::once(self.draft_path()).chain(self.left("terminal-drafts")) { paths.extend(drafts::available(&scope)?); }
+        paths.retain(|path| drafts::kind(path) != drafts::Kept::Sent || !self.arrived(path));
         Ok(paths)
     }
 
     /// Whether a sent draft has its turn in the conversation: it is let go of then.
-    fn arrived(&self, scope: &Path, path: &Path) -> bool {
-        let Ok((draft, input)) = drafts::read(scope, path) else { return false };
+    fn arrived(&self, path: &Path) -> bool {
+        let Ok((draft, input)) = drafts::read(&path.with_extension(""), path) else { return false };
         let body = input.sent();
         let there = self.session.live.values().any(|t| t.kind == "asked" && says(&t.text, &body)
             && draft.before(&t.at) == Some(true));
@@ -3479,7 +3514,9 @@ impl App {
     }
 
     fn load_draft(&mut self, path: &Path) {
-        match drafts::read(&self.draft_path(), path) {
+        let scope = path.with_extension("");
+        if scope != self.draft_path() && !self.left("terminal-drafts").contains(&scope) { return self.session.note = "Cannot recover draft: Conversation changed".into(); }
+        match drafts::read(&scope, path) {
             Ok((mut draft, input)) => {
                 if drafts::kind(path) != drafts::Kept::Unsent && let Err(e) = draft.mark(drafts::Kept::Unsent) {
                     return self.session.note = format!("Cannot recover draft: {e}");

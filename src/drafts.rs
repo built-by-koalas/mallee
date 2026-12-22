@@ -53,8 +53,22 @@ impl Draft {
         self.file.metadata()?.modified()
     }
 
+    /// Told apart from every other, whatever scope it is moved to.
     pub fn name(&self) -> String {
-        name(&self.path)
+        self.path.extension().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    pub fn scope(&self) -> &Path {
+        &self.scope
+    }
+
+    /// The same words, as last written down, kept for another scope.
+    pub fn move_to(&mut self, scope: &Path) -> io::Result<()> {
+        let path = scope.with_extension(self.name());
+        step();
+        fs::rename(&self.path, &path)?;
+        (self.scope, self.path) = (scope.into(), path);
+        Ok(())
     }
 
     /// Whether a turn of this time came after these words were last written down, as they are when sent. None for
@@ -98,8 +112,20 @@ impl Drop for Draft {
     }
 }
 
-pub fn name(path: &Path) -> String {
-    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+/// The scopes named after this one, with an @.
+pub fn under(scope: &Path) -> Vec<PathBuf> {
+    let name = format!("{}@", scope.file_name().unwrap_or_default().to_string_lossy());
+    let entries = fs::read_dir(scope.parent().expect("draft directory")).into_iter().flatten().flatten();
+    let mut scopes: Vec<PathBuf> = entries.map(|e| e.path().with_extension("")).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&name))).collect();
+    scopes.sort();
+    scopes.dedup();
+    scopes
+}
+
+/// What nobody holds in one scope, moved to another.
+pub fn move_all(from: &Path, to: &Path) -> io::Result<()> {
+    for path in available(from)? { claim(from, &path)?.move_to(to)?; }
+    Ok(())
 }
 
 fn claim(scope: &Path, path: &Path) -> io::Result<Draft> {

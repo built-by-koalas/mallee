@@ -219,6 +219,74 @@ fn a_message_for_a_thread_with_no_id_yet_goes_to_no_other() {
 }
 
 #[test]
+fn a_draft_for_a_thread_with_no_id_yet_stays_with_it() {
+    alone("killed::a_draft_for_a_thread_with_no_id_yet_stays_with_it", || {
+        let typed = |app: &mut App, words: &str| {
+            let scope = app.draft_path();
+            app.input.set(words);
+            drafts::checkpoint(&mut app.draft, &scope, &app.input).unwrap();
+        };
+        let set_up = |then: (&'static str, &'static str)| move || {
+            let mut app = open("", PANE);
+            typed(&mut app, "one");
+            drop(app);
+            open(then.0, then.1)
+        };
+        // another new thread: there to choose, not in its field
+        at_every_step(set_up(("", "")), App::put_words_back, |n, app| {
+            drop(app);
+            let mut app = open("", "");
+            app.put_words_back();
+            assert_eq!(app.input.text, "", "step {n}");
+            assert!(app.session.note.contains("recover private draft"), "{}", app.session.note);
+            app.recover_draft();
+            assert_eq!(app.input.text, "one", "step {n}");
+        });
+        // the page's own words come back, and the others are still there to choose
+        let own = set_up(("", ""))();
+        drop(own);
+        let mut app = open("", "");
+        typed(&mut app, "two");
+        drop(app);
+        let mut app = open("", "");
+        app.put_words_back();
+        assert_eq!(app.input.text, "two");
+        assert!(app.session.note.contains("recover private draft"), "{}", app.session.note);
+        drop(app);
+        // another agent's thread has nothing of it; its own has it in the field
+        at_every_step(set_up(("c2", "another pane")), App::put_words_back, |_, app| assert_eq!((app.input.text.as_str(), app.session.note.as_str()), ("", "")));
+        at_every_step(set_up(("c1", PANE)), App::put_words_back, |n, app| {
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert_eq!(app.input.text, "one", "step {n}");
+        });
+        // the first message, sent from the page of a new thread: with the thread it began
+        at_every_step(|| {
+            let mut app = open("", "");
+            typed(&mut app, "one");
+            app.submit();
+            assert!(app.outgoing.is_some());
+            app
+        }, |app| {
+            app.session.target.lock().unwrap().pane = PANE.into();
+            app.put_words_back();
+            app.session.target.lock().unwrap().conversation = "c1".into();
+            app.put_words_back();
+        }, |n, app| {
+            drop(app);
+            let all = std::fs::read_dir(mallee::config_file("terminal-drafts")).unwrap().count();
+            assert_eq!(all, 1, "step {n}");
+            if n < 2 { return; }
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            assert_eq!(places(&app, "one"), (0, 1), "step {n}");
+            assert!(app.session.note.starts_with("Delivery unconfirmed"));
+        });
+    });
+}
+
+#[test]
 fn a_turn_said_before_is_not_the_one_just_sent() {
     alone("killed::a_turn_said_before_is_not_the_one_just_sent", || {
         let sends = |live: bool, conversation: &str| {
