@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from tui_terminal import Terminal, end_servers, environment, prepare
+from tui_terminal import Terminal, end_servers, ends_cleanly, environment, prepare
 
 # claude as mallee sees it: its prompt, hooks, transcript, steering, and that, stopped, it goes on at once with what steered it.
 # "work" goes on until Esc, ⌃C or the file finish; "ask" asks a question; any other turn is short.
@@ -382,6 +382,12 @@ def ended(root: Path):
     g.t.expect("goes on")
     g.say("go on please")
     g.t.expect("Done: then the corn", absent="waits")
+    # The same words again are another message, though their turn is in what is read again.
+    g.signal_agent(signal.SIGKILL)
+    g.t.expect("goes on")
+    g.say("go on please")
+    until(lambda: g.told().count("go on please") == 2, "the same words again")
+    g.t.expect("Message claude")
     # Nothing typed: what waits goes.
     g.works("work on the fence")
     g.say("then the gate", key="M-Enter")
@@ -390,7 +396,7 @@ def ended(root: Path):
     g.t.expect("sends · alt ↑")
     g.t.keys("Enter")
     g.t.expect("Done: then the gate", absent="waits")
-    g.tells("Plant the peas", "water the beans", "work on the beds", "go on please", "then the corn", "work on the fence", "then the gate")
+    g.tells("Plant the peas", "water the beans", "work on the beds", "go on please", "then the corn", "go on please", "work on the fence", "then the gate")
     print("PASS  a message to an agent that ended takes the conversation up again, what waited after it, each once")
 
 
@@ -433,6 +439,7 @@ def comment(root: Path):
 CHECKS = [steered, esc, shell, inbox, unsent, queued, ended, comment]
 
 if __name__ == "__main__":
+    ends_cleanly()
     for check in CHECKS:
         if sys.argv[2:] and check.__name__ not in sys.argv[2:]: continue
         with tempfile.TemporaryDirectory(prefix="mallee-words-", dir="/tmp") as directory:

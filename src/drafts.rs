@@ -33,6 +33,19 @@ impl Draft {
         fs::remove_file(&self.path)
     }
 
+    /// Whether a turn of this time came after these words were last written down, as they are when sent. None for
+    /// one with no time. In whole seconds where its transcript has no finer.
+    pub fn before(&self, turn: &str) -> Option<bool> {
+        let sent = self.file.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
+        Some(match turn.split_once('.') {
+            Some((_, fine)) => {
+                let ms: String = fine.chars().take_while(char::is_ascii_digit).chain("000".chars()).take(3).collect();
+                crate::types::seconds(turn)? * 1000 + ms.parse::<i64>().ok()? >= sent
+            }
+            None => crate::types::seconds(turn)? >= sent / 1000,
+        })
+    }
+
     /// Its file named for what became of the words, so a mallee opened later knows.
     pub fn mark(&mut self, as_: Kept) -> io::Result<()> {
         let id = match as_ {
@@ -225,6 +238,23 @@ mod tests {
         checkpoint(&mut draft, &found, &input)?;
         draft.unwrap().delivered()?;
         assert!(available(&unknown)?.is_empty() && available(&found)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_same_words_said_before_are_another_message() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut draft = None;
+        let mut input = Composer::default();
+        input.set("go on");
+        checkpoint(&mut draft, &dir.path().join("checkout"), &input)?;
+        let draft = draft.unwrap();
+        let modified = |at: &str| draft.file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(crate::types::seconds(at).unwrap() as u64 * 1000 + 500));
+        modified("2026-12-22T07:42:34Z")?;
+        for (turn, after) in [("2026-12-22T07:42:34.501Z", true), ("2026-12-22T07:42:34.4Z", false), ("2026-12-22T07:42:33Z", false), ("2026-12-22T07:42:34Z", true)] {
+            assert_eq!(draft.before(turn), Some(after), "{turn}");
+        }
+        assert_eq!(draft.before(""), None);
         Ok(())
     }
 

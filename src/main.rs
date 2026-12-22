@@ -2099,13 +2099,14 @@ impl App {
         self.ask_notes_new();
         self.refresh_sidebar();
         while let Ok(msg) = self.session.rx.try_recv() {
-            if let Some((_, input)) = &self.outgoing {
+            if let Some((draft, input)) = &self.outgoing {
                 let epoch = self.session.target().epoch;
                 match &msg {
                     Msg::Turns(e, turns) if *e == epoch => {
                         let body = input.clone().sent();
                         // a comment on the plan, or an ask for one, is said with its words first
-                        if turns.iter().any(|t| t.kind == "asked" && !self.session.live.contains_key(&t.n)
+                        // (a conversation taken up again is read from its start)
+                        if turns.iter().any(|t| t.kind == "asked" && !self.session.live.contains_key(&t.n) && draft.before(&t.at) != Some(false)
                             && (t.text.trim() == body.trim() || matches!(mallee::plan::said(&t.text), Some(Said::Comment { words, .. } | Said::Asked(words)) if words.trim() == body.trim()) || t.text.split_once(handoff::SAID).is_some_and(|(_, words)| words.trim() == body.trim())))
                             && let Some((draft, _)) = self.outgoing.take()
                             && let Err(e) = draft.delivered()
@@ -3357,12 +3358,10 @@ impl App {
 
     /// Whether a sent draft has its turn in the conversation: it is let go of then.
     fn arrived(&self, scope: &Path, path: &Path) -> bool {
-        let Ok(sent) = path.metadata().and_then(|m| m.modified()) else { return false };
-        let sent = sent.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let Ok((draft, input)) = drafts::read(scope, path) else { return false };
         let body = input.sent();
         let there = self.session.live.values().any(|t| t.kind == "asked" && t.text.trim() == body.trim()
-            && mallee::types::seconds(&t.at).is_some_and(|at| at >= sent - 1));
+            && draft.before(&t.at) == Some(true));
         there && draft.delivered().is_ok()
     }
 
