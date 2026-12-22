@@ -753,6 +753,7 @@ impl Picker {
     }
 
     pub fn set(&mut self, entries: Vec<Entry>, live: usize, cx: &mut Context<Self>) {
+        let was_at = self.at;
         let was = self.lines().get(self.at).copied();
         let key = self.tree(was.as_ref()).map(|e| e.key.clone());
         (self.entries, self.live) = (entries, live);
@@ -769,6 +770,9 @@ impl Picker {
         // The menu is its row's: it goes with a row that is no longer picked, and never acts out of sight.
         let picked = self.tree(lines.get(self.at)).cloned();
         self.menu = self.menu.take().and(picked).filter(|e| Some(&e.key) == key.as_ref());
+        if self.at < lines.len() && self.at != was_at {
+            self.scroll.scroll_to_item(self.at);
+        }
         cx.notify();
     }
 
