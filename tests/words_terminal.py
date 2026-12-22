@@ -259,7 +259,39 @@ def shell(root: Path):
     print("PASS  a terminal that opens has the keys, beside the thread, with no room there, and as a tab")
 
 
-CHECKS = [steered, esc, shell]
+def inbox(root: Path):
+    g = Garden(root)
+    window = lambda: g.t.tmux("display-message", "-p", "-t", "=run1:", "#{window_index}").strip()
+    g.t.target = "=run1:"
+    first = window()
+    g.say("ask which suite")
+    g.t.expect("Which suite should I run?")
+    g.t.click("New thread")
+    until(lambda: window() != first, "the new thread's tab")
+    second = window()
+    g.t.expect("What should")
+    g.t.keys("-l", "words in another thread")
+    g.t.expect("words in another thread")
+    # The Inbox's way to the one that asks leaves this tab as it was.
+    g.t.keys("C-l")
+    g.t.expect("Which suite")
+    g.t.keys("Enter")
+    until(lambda: window() == first, "the first thread's tab")
+    assert "words in another thread" in g.t.tmux("capture-pane", "-pt", f"=run1:{second}"), g.t.tmux("capture-pane", "-pt", f"=run1:{second}")
+    # New thread is that one again, not an empty one.
+    g.t.click("New thread")
+    until(lambda: window() == second, "the new thread with words")
+    assert len(g.t.tmux("list-windows", "-t", "=run1:").splitlines()) == 2
+    g.t.expect("words in another thread")
+    # A new thread opened besides says where the words are.
+    g.t.tmux("new-window", "-t", "=run1:", "-c", str(g.repo), str(Path(sys.argv[1]).resolve()), "--here", "--new")
+    g.t.expect("What should", absent="words in another")
+    g.t.keys("C-z", "d")
+    g.t.expect(f"The draft is in another tab · {second}:mallee")
+    print("PASS  the Inbox closes behind you, New thread goes to the one with words, and a draft in another tab says where")
+
+
+CHECKS = [steered, esc, shell, inbox]
 
 if __name__ == "__main__":
     for check in CHECKS:

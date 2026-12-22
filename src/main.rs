@@ -1448,6 +1448,11 @@ impl App {
         }
     }
 
+    /// Gone to another tab from it: this one shows its thread again, with what was typed there.
+    fn leave_inbox(&mut self) {
+        if self.dash && self.session.note.is_empty() { self.toggle_dash(); }
+    }
+
     fn refresh_inbox(&mut self) {
         self.inbox_checking = self.refresh_projects.send(()).is_ok();
         let _ = self.refresh_machines.try_send(());
@@ -1634,7 +1639,10 @@ impl App {
                 Some(r) if !r.pane.is_empty() && r.machine != "local" && r.up => self.go_pane(&r.target, &r.pane),
                 Some(r) if !r.pane.is_empty() && r.machine == "local" => {
                     match self.details.get(&r.key) {
-                        Some(d) if !d.thread.is_empty() => self.open_checkout(r.path.into(), Some(d.thread.clone())),
+                        Some(d) if !d.thread.is_empty() => {
+                            self.open_checkout(r.path.into(), Some(d.thread.clone()));
+                            self.leave_inbox();
+                        }
                         // Trust and sign-in prompts can precede the first transcript.
                         Some(d) if !d.pane.is_empty() && mux::under() == mallee_mux::Mux::Tmux => self.show_terminal(&d.pane.clone()),
                         _ => self.session.note = "Waiting for this agent's terminal · r to refresh".into(),
@@ -1651,7 +1659,8 @@ impl App {
                 Some(r) => {
                     self.finished.remove(&r.key);
                     self.keep_unread();
-                    self.go_there(&r.target)
+                    self.go_there(&r.target);
+                    self.leave_inbox();
                 }
                 None => {}
             },
@@ -3009,10 +3018,27 @@ impl App {
         self.thread_path("terminal-drafts", &self.session.target().conversation)
     }
 
+    /// Another tab writing in the conversation this draft path is of: its pane, and what its tab says.
+    fn held_in(path: &Path) -> Option<(String, String)> {
+        let name = path.file_name()?.to_str()?;
+        let mine = std::env::var("TMUX_PANE").ok()?;
+        let out = Command::new("tmux").args(["list-panes", "-s", "-F", "#{?pane_dead,,#{@mallee_draft}}\t#{pane_id}\t#{?@mallee_tab,#{@mallee_tab},#{window_index}:#{window_name}}"]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+            let mut cols = l.splitn(3, '\t');
+            let (draft, pane, tab) = (cols.next()?, cols.next()?, cols.next()?);
+            (draft == name && pane != mine).then(|| (pane.to_string(), tab.to_string()))
+        })
+    }
+
     fn thread_path(&self, folder: &str, id: &str) -> PathBuf {
+        Self::path_of(&self.session.root, folder, id)
+    }
+
+    /// Where what is kept of one conversation in a checkout is; "" is a new thread's.
+    fn path_of(root: &Path, folder: &str, id: &str) -> PathBuf {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
-        hash.update(self.session.root.as_os_str().as_encoded_bytes());
+        hash.update(root.as_os_str().as_encoded_bytes());
         hash.update([0]);
         hash.update(id.as_bytes());
         let name: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -3158,7 +3184,10 @@ impl App {
         }
         let scope = self.draft_path();
         match drafts::available(&scope) {
-            Ok(paths) if paths.is_empty() => self.session.note = "No saved draft here".into(),
+            Ok(paths) if paths.is_empty() => self.session.note = match Self::held_in(&scope) {
+                Some((_, tab)) => format!("The draft is in another tab · {tab}"),
+                None => "No saved draft here".into(),
+            },
             Ok(paths) if paths.len() == 1 => self.load_draft(&paths[0]),
             Ok(paths) => {
                 self.draft_choices = paths.into_iter().enumerate().map(|(i, path)| {
@@ -6404,6 +6433,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     // what the terminal was last told (state and title): told again only when it changes
     let mut told = String::new();
     let mut tabbed = String::new();
+    let mut writing = String::new();
     // the picture the review shows: another in the same cells is written whole (see below)
     let mut pictured = String::new();
     let in_tmux = std::env::var_os("TMUX").is_some(); // tmux would take the title for its window's name
@@ -6675,6 +6705,15 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         .arg(app.checkout()).args([";", "set", "-pq", "-t", &pane, "@mallee_tab", &tab]).output();
                 }
                 tabbed = tab;
+            }
+        }
+        // where unsent words are, for mallee in another tab
+        if let Ok(pane) = std::env::var("TMUX_PANE") {
+            let words = !app.input.text.trim_start().starts_with('/') && (!app.input.text.trim().is_empty() || !app.input.images.is_empty());
+            let now = words.then(|| app.draft_path()).and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+            if now != writing {
+                let _ = Command::new("tmux").args(["set", "-pq", "-t", &pane, "@mallee_draft", &now]).output();
+                writing = now;
             }
         }
         if let Some(slow) = app.later.take() {
