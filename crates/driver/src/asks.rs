@@ -144,6 +144,9 @@ pub fn unread(agent: &str, a: &Asks) -> bool {
         || agent == "opencode" && a.across && a.options.iter().any(|o| o == "Always allow")
 }
 
+/// None of grok's radio buttons is filled on the screen: which one Enter would take can't be read.
+const UNMARKED: &str = "Which choice is marked can't be read. Answer this in Terminal. Nothing was answered.";
+
 /// Choices are numbered past what one key says: of "10", opencode takes the 1 at once.
 pub const PAST_NINE: &str = "Choose this option in Terminal. Nothing was answered.";
 
@@ -266,7 +269,7 @@ fn grok_approval(screen: &str) -> Option<Asks> {
     Some(Asks {
         text,
         drawn,
-        selected: opts.iter().position(|o| o.2).unwrap_or(0) as u64 + 1,
+        selected: opts.iter().position(|o| o.2).map_or(0, |i| i as u64 + 1),
         keys: opts.iter().map(|o| o.0.to_string()).collect(),
         options: opts.into_iter().map(|o| o.1).collect(),
         numbered: false,
@@ -429,13 +432,14 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
             lines[i + 1..end].iter().filter(|l| drawn(l) && !hint(l)).map(|l| l.trim_matches(FRAME)).collect::<Vec<_>>().join(" ")
         })
         .collect();
-    // options whose cursor is drawn only in colour (grok's radio buttons, none filled; opencode's
-    // list, "↑↓ select  enter submit" under it): the first is where the cursor starts
+    // options whose cursor is drawn only in colour (opencode's list, "↑↓ select  enter submit" under it): the first is
+    // where the cursor starts. Not grok's radio buttons with none filled: which is marked isn't known (selected 0)
+    let radio = at.first().is_some_and(|&i| lines[i].contains("(○)"));
     let hinted = |i: usize| lines[i + 1..lines.len().min(i + 12)].iter().any(|l| hint(l));
-    if cursor == 0 && (at.first().is_some_and(|&i| lines[i].contains("(○)")) || (opts.len() >= 2 && hinted(last))) {
+    if cursor == 0 && !radio && opts.len() >= 2 && hinted(last) {
         cursor = 1;
     }
-    let mut asks = (opts.len() >= 2 && cursor > 0).then(|| (first, last, Asks { text: String::new(), options: opts.clone(), selected: cursor, numbered: true, notes, across: false, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() }));
+    let mut asks = (opts.len() >= 2 && (cursor > 0 || radio)).then(|| (first, last, Asks { text: String::new(), options: opts.clone(), selected: cursor, numbered: true, notes, across: false, keys: Vec::new(), own: String::new(), ticked: Vec::new(), ..Default::default() }));
     // or the options around the last line the cursor is on, drawn with no numbers, a hint under them
     if let Some(at) = lines.iter().rposition(|l| listed(l).is_some() && numbered(l).is_none()) {
         let (column, item) = listed(lines[at]).unwrap();
@@ -656,6 +660,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
     if !asks.ticked.is_empty() {
         return keys(&[&n.to_string()]);
     }
+    if asks.numbered && asks.selected == 0 { return Err(UNMARKED.into()); }
     if asks.numbered {
         // claude takes the number as the answer; codex moves its cursor there and waits for Enter
         keys(&[&n.to_string()])?;
@@ -841,7 +846,8 @@ mod tests {
         assert_eq!(a.options.len(), 3);
         assert!(a.options[0].starts_with("Switch to Grok 4.7"));
         assert!(a.numbered);
-        assert_eq!(a.selected, 1);
+        assert_eq!(a.selected, 0, "none is filled");
+        assert_eq!(answer("grok", 1, || screen.into(), |k: &[&str]| panic!("{k:?}")), Err(UNMARKED.into()));
         assert_eq!(a.text, "Buy credits or switch to a Grok model to continue.");
         assert!(!a.notes.iter().any(|n| n.contains("navigate")), "grok's hint is not an option's note");
         assert_eq!(a.own, "");
@@ -1050,6 +1056,10 @@ mod tests {
         assert_eq!(a.text, "grok asks to: Compile model_line snippet outside repo\nmkdir -p /tmp/x\nAuto-review can't approve this action on its own.");
         assert_eq!(a.options, ["Yes, proceed", "No, reject (type to add feedback)"]);
         assert_eq!((a.keys, a.selected), (vec!["2".to_string(), "3".to_string()], 1u64));
+        // none filled: its own key still goes, and no Enter after it, for the mark was not seen there
+        let pressed = std::cell::RefCell::new(vec![]);
+        let said = answer("grok", 1, || screen.replace('●', "○"), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) });
+        assert!(said.is_err() && *pressed.borrow() == ["2"], "{said:?} {:?}", pressed.borrow());
     }
 
     /// One approval, as each agent draws it for `command`.
