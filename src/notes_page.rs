@@ -32,6 +32,8 @@ struct Places {
     mine: PathBuf,
     /// the repository's designs folder
     designs: Option<PathBuf>,
+    /// the project an app serves them for; none: the folder this is run in
+    root: Option<PathBuf>,
     key: String,
 }
 
@@ -52,18 +54,44 @@ pub fn run(mine: bool, slug: Option<String>, browser: bool) -> Result<(), String
 
 /// The notes server, opened at `page` (`/` the notes, `/design` the canvas) with `open` after its key.
 pub(crate) fn serve(name: &str, page: &str, open: &str, browser: bool) -> Result<(), String> {
+    let (listener, places, url) = listen(None, page)?;
+    let url = format!("{url}{open}");
+    println!("{name}: {url}\n(⌃C to stop)");
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    if browser { let _ = std::process::Command::new(opener).arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn(); }
+    answer(&listener, places);
+    Ok(())
+}
+
+/// The canvas of the project at `root`, for an app to open: its address, the same each time, served from a thread
+/// for as long as the app runs.
+pub(crate) fn canvas(root: &Path) -> Result<String, String> {
+    static SERVED: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(vec![]);
+    let mut served = SERVED.lock().map_err(|e| e.to_string())?;
+    if let Some((_, url)) = served.iter().find(|(r, _)| r == root) { return Ok(url.clone()); }
+    let (listener, places, url) = listen(Some(root), "/design")?;
+    std::thread::spawn(move || answer(&listener, places));
+    served.push((root.to_path_buf(), url.clone()));
+    Ok(url)
+}
+
+/// A port of this machine's for a project's notes and designs, and the address of `page` there, with its key.
+fn listen(root: Option<&Path>, page: &str) -> Result<(TcpListener, Places, String), String> {
+    let at = root.unwrap_or(Path::new("."));
     let places = Places {
-        repo: crate::notes::repo_dir(),
+        repo: crate::notes::repo_dir_in(at),
         mine: crate::notes::global_dir(),
-        designs: crate::design::repo_dir_in(Path::new(".")),
+        designs: crate::design::repo_dir_in(at),
+        root: root.map(Path::to_path_buf),
         key: random::<16>()?.iter().map(|b| format!("{b:02x}")).collect(),
     };
     let listener = (7427..7447).find_map(|p| TcpListener::bind(("127.0.0.1", p)).ok()).ok_or("no free port from 7427")?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let url = format!("http://127.0.0.1:{port}{page}?k={}{open}", places.key);
-    println!("{name}: {url}\n(⌃C to stop)");
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    if browser { let _ = std::process::Command::new(opener).arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn(); }
+    let url = format!("http://127.0.0.1:{port}{page}?k={}", places.key);
+    Ok((listener, places, url))
+}
+
+fn answer(listener: &TcpListener, places: Places) {
     let places = std::sync::Arc::new(places);
     for stream in listener.incoming().flatten() {
         let places = places.clone();
@@ -71,7 +99,6 @@ pub(crate) fn serve(name: &str, page: &str, open: &str, browser: bool) -> Result
             let _ = handle(stream, &places);
         });
     }
-    Ok(())
 }
 
 fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
@@ -194,7 +221,10 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, pl
         ("GET", "/api/design/editing") => {
             let slug = q("slug");
             let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
-            Ok(json!(crate::design::editing(&slug, &d.html, &mallee_threads::thread::folders())))
+            Ok(json!(match &places.root {
+                Some(root) => crate::design::editing_in(root, &slug, &d.html),
+                None => crate::design::editing(&slug, &d.html, &mallee_threads::thread::folders()),
+            }))
         }
         ("POST", "/api/design/comment") => {
             let (slug, frame, path, base) = clicked(&designs)?;
