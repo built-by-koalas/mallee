@@ -782,6 +782,21 @@ mod tests {
     }
 
     #[test]
+    fn files_are_read_again_only_while_one_is_named() {
+        crate::plan_comments::alone("right::tests::files_are_read_again_only_while_one_is_named", || {
+            let app = &mut crate::sizes::app("thread");
+            for (text, reads) in [("mail a@b.com", false), ("read @compost.md ", false), ("read @compost.md and water", false), ("read @comp", true), ("@", true)] {
+                let before = std::time::Instant::now() - std::time::Duration::from_secs(3);
+                while std::sync::Arc::strong_count(&app.files) > 1 { std::thread::sleep(std::time::Duration::from_millis(5)); }
+                app.files_read.set(before);
+                app.input.set(text);
+                app.menu();
+                assert_eq!(app.files_read.get() != before, reads, "{text}");
+            }
+        });
+    }
+
+    #[test]
     fn a_sidebar_docks_at_full_size_and_covers_a_small_terminal() {
         assert_eq!((width(160), width(100), width(99), width(81), width(80)), (53, 33, 99, 81, 80));
     }

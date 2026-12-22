@@ -2072,7 +2072,7 @@ impl App {
             }
             slash::complete(&self.input.text, &self.session.agent, &self.session.model, &self.session.agents, &self.session.skills)
         } else {
-            if self.input.text.contains('@') { self.read_files(); }
+            if slash::naming(&self.input.text).is_some_and(|(_, q)| !q.contains(char::is_whitespace)) { self.read_files(); }
             slash::files(&self.input.text, &self.files.lock().unwrap())
         }
     }

@@ -266,15 +266,20 @@ pub fn complete(input: &str, agent: &str, current: &str, agents: &[AgentInfo], s
     out
 }
 
+/// The file being named at the end, after an @ that starts a word: where the @ is, and what is typed of it.
+pub fn naming(input: &str) -> Option<(usize, &str)> {
+    let start = input.rmatch_indices('@').map(|(i, _)| i)
+        .find(|&i| i == 0 || input[..i].ends_with(char::is_whitespace))?;
+    let q = &input[start + 1..];
+    (!q.contains('\n') && !q.ends_with(char::is_whitespace)).then_some((start, q))
+}
+
 /// What the last word, when it starts with @, can go on with: the next
 /// folder or file under the folder typed so far, so the path opens a folder
 /// at a time; a folder ends in / and taking it goes into it. When nothing in
 /// that folder matches, any file whose path holds what is typed.
 pub fn files(input: &str, all: &[String]) -> Vec<Item> {
-    let Some(start) = input.rmatch_indices('@').map(|(i, _)| i)
-        .find(|&i| i == 0 || input[..i].ends_with(char::is_whitespace)) else { return vec![] };
-    let q = &input[start + 1..];
-    if q.contains('\n') || q.ends_with(char::is_whitespace) { return vec![]; }
+    let Some((start, q)) = naming(input) else { return vec![] };
     let (dir, part) = q.rsplit_once('/').map_or(("", q), |(d, p)| (d, p));
     let dir = if dir.is_empty() { String::new() } else { format!("{dir}/") };
     let item = |path: String, label: String, file: bool| Item {
