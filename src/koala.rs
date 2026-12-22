@@ -177,8 +177,11 @@ pub(crate) fn snapshot(root: &str) -> Value {
             if !c.model.is_empty() { model = c.model; }
         }
         let waiting = detail.sign_in || detail.asks.is_some() || p.state == "asks";
+        // on one row, and seen to be cut
+        let asked = detail.asks.as_ref().map(|a| crate::sub::on_one_row(&a.text))
+            .map(|all| if all.chars().count() > 180 { all.chars().take(179).chain(['…']).collect() } else { all });
         let doing = if detail.sign_in { "Sign in on the machine" }
-            else if let Some(a) = &detail.asks { &a.text }
+            else if let Some(asked) = &asked { asked }
             else if !detail.doing.is_empty() { &detail.doing }
             else if !detail.said.is_empty() { &detail.said }
             else { &last };

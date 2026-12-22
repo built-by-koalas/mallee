@@ -235,11 +235,12 @@ fn sends(dir: &Path) {
     // what mallee holds to send stays held: the queue, first words, its subs' news, a sub's task
     net("offline");
     let mut queue = session(pane("typed").id);
-    queue.queue = vec!["queued words".into(), "after it".into()];
+    queue.queue = ["queued words", "after it"].map(|w| w.to_string().into()).into();
     queue.observe_turn(sub::State::Working);
     queue.see(Default::default());
+    sends_queued(&mut queue);
     returned(&mut queue);
-    assert_eq!(queue.queue, ["queued words", "after it"]);
+    assert_eq!(waiting(&queue), ["queued words", "after it"]);
     let mut first = session(pane("typed").id);
     (first.first, first.first_after) = (Some("first words".into()), Some(Instant::now()));
     first.see(Default::default());
@@ -253,7 +254,7 @@ fn sends(dir: &Path) {
     assert_eq!(news.sub_news.len(), 1);
     // and is not tried over and over meanwhile
     let asks = calls("");
-    for s in [&mut queue, &mut first, &mut news] { for _ in 0..5 { s.see(Default::default()); } }
+    for s in [&mut queue, &mut first, &mut news] { for _ in 0..5 { s.see(Default::default()); sends_queued(s); } }
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(calls(""), asks);
     let kept_since = Instant::now();
@@ -329,10 +330,22 @@ fn sends(dir: &Path) {
     std::thread::sleep(Duration::from_secs(31).saturating_sub(kept_since.elapsed()));
     for (s, words) in [(&mut queue, "queued words\n"), (&mut first, "first words\n"), (&mut news, "near came to this\n")] {
         s.see(Default::default());
+        sends_queued(s);
         until(words, || heard("lab").contains(words).then_some(()));
     }
-    assert_eq!(queue.queue, ["after it"]);
+    assert_eq!(waiting(&queue), ["after it"]);
     assert_eq!(heard("lab").matches("queued words\n").count(), 1);
+}
+
+fn waiting(s: &Session) -> Vec<&str> { s.queue.iter().map(|q| q.words.as_str()).collect() }
+
+/// As the screen does, which writes it down first (main.rs).
+fn sends_queued(s: &mut Session) {
+    if s.rested && !s.tries_later() && !s.queue.is_empty() {
+        s.rested = false;
+        let next = s.queue.remove(0);
+        s.send_queued(next);
+    }
 }
 
 /// Its stop key is ⌃C, which ends the stand-in agent: one still running had no key pressed.

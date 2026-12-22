@@ -188,8 +188,6 @@ fn a_host_with_nothing_to_lose_ends_and_its_agent_and_draft_stay() {
     lab.open("claude --here --thread a1b2c3d4-0000-4000-8000-000000000001");
     lab.sees("All done here.");
     until("its socket taken away", || (!host.exists()).then_some(()));
-    assert!(!lab.screen().contains("half a thought"));
-    lab.keys(&["C-z", "d"]);
     lab.sees("half a thought");
 }
 
@@ -230,21 +228,28 @@ fn an_agent_whose_own_screen_is_open_outlives_its_host() {
 
 #[test]
 fn a_terminal_gone_without_a_hang_up_ends_mallee_as_a_hang_up_does() {
+    // what was being written is kept: a message, or an answer
+    for (say, sees, typed) in [("fix it", "All done here.", "half a thought"), ("ask", "Which test suite?", "half an answer")] { gone(say, sees, typed); }
+}
+
+fn gone(say: &str, sees: &str, typed: &str) {
     let lab = Lab::new();
     let left = lab.root.join("left");
     lab.tmux(&lab.terminal(), &["new-session", "-d", "-x", "120", "-y", "34", "/bin/sh"]);
     // a shell that runs only this: dash at a prompt ends with its terminal, before it says how mallee ended
-    lab.keys(&[&format!("exec /bin/sh -c 'trap \"\" HUP; MALLEE_START=here {} claude --here --say \"fix it\"; echo $? > {}'", env!("CARGO_BIN_EXE_mallee"), left.display()), "Enter"]);
-    lab.sees("All done here.");
-    lab.keys(&["half a thought"]);
-    until("the draft", || lab.kept().concat().contains("half a thought").then_some(()));
+    lab.keys(&[&format!("exec /bin/sh -c 'trap \"\" HUP; MALLEE_START=here {} claude --here --say \"{say}\"; echo $? > {}'", env!("CARGO_BIN_EXE_mallee"), left.display()), "Enter"]);
+    lab.sees(sees);
+    // (an agent's first question is read anew once its thread is found)
+    if say == "ask" { std::thread::sleep(Duration::from_secs(4)); }
+    lab.keys(&[typed]);
+    lab.sees(typed);
     let agents = lab.agents();
     assert_eq!(agents.len(), 1);
     lab.close();
     let code = until("its end", || std::fs::read_to_string(&left).ok().filter(|s| s.ends_with('\n')));
     assert_eq!(code.trim(), "129", "ended, not aborted");
     assert_eq!(lab.agents(), agents, "its agent went with it");
-    assert!(lab.kept().concat().contains("half a thought"));
+    assert!(lab.kept().concat().contains(typed), "{:?}", lab.kept());
     until("its client let go", || lab.tmux(&lab.root.join("agents"), &["list-clients"]).is_empty().then_some(()));
 }
 
@@ -528,7 +533,7 @@ fn a_mallee_open_as_the_agents_server_dies_carries_on() {
     assert!(Command::new("kill").args(["-KILL", pid.trim()]).status().unwrap().success());
     until("the server's end", || lab.agents().is_empty().then_some(()));
     // it looks on, and hears its keys
-    lab.sees("claude exited");
+    lab.sees("claude ended");
     lab.keys(&["/model opus"]);
     lab.sees("/model opus");
 }

@@ -13,6 +13,8 @@ pub const CHANGED: &str = "The question changed. Nothing was sent.";
 
 /// A reply's rows shown before "Show all".
 const FOLDED: usize = 3;
+/// A question's rows shown in the thread before all of it is asked for: its choices stay in sight at 80x24.
+const ASKED: usize = 5;
 /// The narrowest thread two replies are read side by side in.
 const BESIDE: usize = 90;
 
@@ -87,7 +89,7 @@ pub fn block(app: &App, style: view::Content<'_>, subs: &[&Sub], width: usize, p
                 let mut line = Line::from(vec![Span::styled("│ ", view::branch())]);
                 line.spans.extend(sub_line(s, now, width.saturating_sub(4)).spans);
                 if let (Now::Asks(text), true) = (now, line.width() + 12 < width) {
-                    line.spans.push(Span::raw(format!(" · {}", view::cut(text.lines().next().unwrap_or(""), width.saturating_sub(line.width() + 5)))));
+                    line.spans.push(Span::raw(format!(" · {}", view::cut(&sub::on_one_row(text), width.saturating_sub(line.width() + 5)))));
                 }
                 into(app, s, line, page);
             }
@@ -200,9 +202,32 @@ fn nested(app: &App, s: &Sub, depth: usize, width: usize, page: &mut Page<'_>) {
     }
 }
 
+/// The bar at the left of a sub's question.
+fn bar() -> Span<'static> { Span::styled("▌ ", Style::new().fg(Color::Yellow).bg(ASKS)) }
+
+/// Whether the line is one of a sub's question.
+pub fn asked(line: &Line) -> bool { line.spans.first().is_some_and(|s| *s == bar()) }
+
+fn framed(line: Line<'static>, inner: usize) -> Line<'static> {
+    let mut spans = vec![bar()];
+    spans.extend(view::filled(line, inner + 2, ASKS).spans);
+    Line::from(spans)
+}
+
+fn button(label: &str, inner: usize) -> Line<'static> {
+    Line::from(Span::styled(view::cut(label, inner), Style::new().fg(Color::Black).bg(view::accent()).bold()))
+}
+
+fn opens_label(name: &str) -> String { format!(" Open {name} to answer ") }
+
+/// A Send button's line as one that opens the sub's thread.
+pub fn opens(line: &Line, name: &str) -> Line<'static> {
+    let inner = line.width().saturating_sub(4);
+    framed(button(&opens_label(name), inner), inner)
+}
+
 /// A sub's question where the sub is: whose it is, its choices, and where the answer goes.
 fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
-    let bar = Style::new().fg(Color::Yellow).bg(ASKS);
     let (pane, question) = match &s.live { Some((p, Some(t))) => (Some(p), t.question.as_ref()), Some((p, None)) => (Some(p), None), None => (None, None) };
     let host = pane.map_or(String::new(), |p| format!(" on {}", host_label(&p.machine)));
     // its ground reaches the column's right edge, its words stop two before that
@@ -218,32 +243,44 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
     let form = crate::Question { pick: Some(pick - 1), ..Default::default() };
     form.air.set(match asked.options.len() { 0 => 0, 1..=5 => 2, _ => 1 });
-    for (line, hit) in view::question_body(&form, &asked, None, inner as u16, crate::tui::Notes::All, usize::MAX) {
+    let lay = || view::question_body(&form, &asked, None, inner as u16, crate::tui::Notes::All, usize::MAX);
+    let mut body = lay();
+    // the text cut, never the question it is known by; once opened it stays so
+    let long = view::question_text(&body);
+    let whole = format!("ask|{}|{}", s.key, question.map_or(0, |q| q.key()));
+    let fits = long <= ASKED + 1;
+    let cut = !fits && !app.opened_folds.contains(&whole);
+    if cut {
+        if form.air.replace(0) > 0 { body = lay(); }
+        body.drain(ASKED..=long);
+    }
+    for (i, (line, hit)) in body.into_iter().enumerate() {
         let key = match (hit, pane, quick) { (Some(crate::Hit::Answer(n)), Some(p), Some(q)) => Some(format!("pick|{}|{}|{n}", p.id, q.key())), _ => None };
         rows.push((line, key));
+        if cut && i + 1 == ASKED {
+            rows.push((Line::styled(format!("{} · Show all ›", view::more_lines(long - ASKED)), Style::new().fg(Color::Yellow)), Some(whole.clone())));
+        }
     }
     if let Some(p) = pane {
         if app.sub_changed.as_ref().is_some_and(|(id, asked)| *id == p.id && question.is_some_and(|q| q.key() != *asked)) {
             rows.push((view::one_row(vec![Span::styled(CHANGED, Style::new().fg(Color::Yellow))], inner), None));
         }
-        let button = Style::new().fg(Color::Black).bg(view::accent()).bold();
         let own = question.is_some_and(|q| q.asks.options.get(pick - 1).is_some() && crate::asks::own_key(&q.asks, &p.agent) == Some(pick.to_string()));
         let (label, key) = if app.sending_choice.contains(&p.id) { ("Sending…".to_string(), None) }
-            else if let Some(q) = quick.filter(|_| !own) {
+            // anything but a no to a text cut here is said in its own thread, which knows what of it was shown
+            else if let Some(q) = quick.filter(|_| !own && (fits || !sub::grants(&asked, pick as u64))) {
                 // no enter's mark: enter is the message box's
                 let whole = format!(" Send to {}{host} ", s.name);
                 // where it goes gives way before whom it goes to
                 (if Span::raw(&whole).width() > inner { format!(" Send to {} ", s.name) } else { whole }, Some(format!("send|{}|{}|{pick}", p.id, q.key())))
-            } else { (format!(" Open {} to answer ", s.name), Some(format!("tab|{}", p.id))) };
-        rows.push((Line::from(Span::styled(view::cut(&label, inner), button)), key));
+            } else { (opens_label(&s.name), Some(format!("tab|{}", p.id))) };
+        rows.push((button(&label, inner), key));
     }
     rows.insert(0, (Line::default(), None));
     rows.push((Line::default(), None));
     for (line, key) in rows {
-        let line = view::filled(line, inner + 2, ASKS);
-        let mut spans = vec![Span::styled("▌ ", bar)];
-        spans.extend(line.spans);
-        match key { Some(key) => page.action(Line::from(spans), key), None => page.out.push(Line::from(spans)) }
+        let line = framed(line, inner);
+        match key { Some(key) => page.action(line, key), None => page.out.push(line) }
     }
 }
 
@@ -454,6 +491,96 @@ mod tests {
             app.open_row(&format!("send|{}|{}|1", pane.id, question("Delete the old log?").key()));
             assert_eq!(app.session.note, CHANGED);
             assert!(app.sending_choice.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_subs_long_question_is_cut_over_its_choices_and_a_yes_waits_for_all_of_it() {
+        crate::plan_comments::alone("subs::tests::a_subs_long_question_is_cut_over_its_choices_and_a_yes_waits_for_all_of_it", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let command: Vec<String> = (1..=40).map(|n| format!("   rm -rf build/part-{n:02}")).collect();
+            let question = sub::Question { asks: crate::types::Asks { prompt: Some("seen".into()), text: format!("Bash command\n{}\nDo you want to proceed?", command.join("\n")),
+                options: vec!["Yes".into(), "No".into()], ..Default::default() }, request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            let mut s = Sub::running(&pane, None);
+            s.live = Some((pane, Some(sub::Tab { question: Some(question.clone()), ..tab.unwrap() })));
+            let draw = |app: &App| {
+                let (mut out, mut keys) = (Vec::new(), Vec::new());
+                asks(app, &s, &question.asks.text, 60, &mut Page { out: &mut out, keys: &mut keys });
+                (out.iter().map(text).collect::<Vec<_>>(), keys)
+            };
+            let (rows, keys) = draw(&app);
+            assert!(rows.len() <= 14, "{rows:#?}");
+            let more = rows.iter().position(|r| r.contains("37 more lines · Show all")).unwrap();
+            assert!(rows[more + 1].contains("1  Yes"));
+            assert!(rows.iter().any(|r| r.contains("Open docs to answer")) && !keys.iter().any(|k| k.starts_with("send|")));
+            // the no can be sent as it is
+            app.sub_answer = Some(("%docs".into(), question.key(), 2));
+            assert!(draw(&app).1.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")));
+            app.sub_answer = None;
+            app.open_row(keys.iter().find(|k| k.starts_with("ask|")).unwrap());
+            let (rows, keys) = draw(&app);
+            assert!(rows.iter().any(|r| r.contains("part-40")) && !rows.iter().any(|r| r.contains("more lines")));
+            // opened it is for reading: its last rows alone may be in view
+            assert!(keys.iter().any(|k| k == "tab|%docs") && !keys.iter().any(|k| k.starts_with("send|")));
+        });
+    }
+
+    #[test]
+    fn a_subs_yes_goes_from_the_thread_only_with_its_question_in_view() {
+        crate::plan_comments::alone("subs::tests::a_subs_yes_goes_from_the_thread_only_with_its_question_in_view", || {
+            // the button as drawn at 80 columns and this height, with its key
+            let under = |over: fn(&mut App), command: &str, n: u64, h: u16| {
+                let (mut app, _tx) = crate::plan_comments::app();
+                let question = sub::Question { asks: crate::plan_comments::runs(command), request: None, custom: false };
+                let (mut pane, tab) = running("docs", "asks", "");
+                pane.parent = app.session.pane();
+                app.sidebar.panes = vec![pane];
+                app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
+                app.sub_answer = Some(("%docs".into(), question.key(), n));
+                (app.cols, app.reading) = (80, 74);
+                app.layout_thread();
+                over(&mut app);
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
+                t.draw(|f| view::draw(&mut app, f)).unwrap();
+                let rows: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+                // its own line may go into it too: the button is the last
+                let key = app.folds.iter().map(|(_, k)| k).rfind(|k| k.starts_with("send|") || k.starts_with("tab|%docs")).map(|k| app.drawn_key(k)).unwrap_or_default();
+                (rows, key.split('|').next().unwrap_or_default().to_owned())
+            };
+            let long = (1..=40).map(|n| format!("rm -rf build/part-{n:02}")).collect::<Vec<_>>().join("\n");
+            for (command, n, h, says, does) in [("rm -rf ~", 1, 60, "Send to docs", "send"), ("rm -rf ~", 1, 16, "Open docs to answer", "tab"),
+                ("rm -rf ~", 2, 16, "Send to docs", "send"), (&long, 1, 24, "Open docs to answer", "tab"), (&long, 1, 60, "Open docs to answer", "tab"), (&long, 2, 24, "Send to docs", "send")] {
+                let (rows, key) = under(|_| (), command, n, h);
+                assert!(rows.contains(says) && key == does, "{n} at {h}: {key} {rows}");
+            }
+            // first drawn with something over it: a click on what is left of its Send opens the sub's thread
+            let overs: [(&str, fn(&mut App)); 2] = [("the agents' panel", |a| a.overlay = crate::Overlay::Subs), ("a long note", |a| a.session.note = "one\ntwo\nthree".into())];
+            for (name, over) in overs { assert_eq!(under(over, "rm -rf ~", 1, 60).1, "tab", "{name}"); }
+        });
+    }
+
+    #[test]
+    fn a_subs_two_commands_are_two_in_its_card_and_under_the_fold() {
+        crate::plan_comments::alone("subs::tests::a_subs_two_commands_are_two_in_its_card_and_under_the_fold", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = sub::Question { asks: crate::plan_comments::runs("echo\nrm -rf ~"), request: None, custom: false };
+            for name in ["docs", "tests"] {
+                let (mut pane, tab) = running(name, "asks", &question.asks.text);
+                pane.parent = app.session.pane();
+                app.sidebar.panes.push(pane);
+                app.session.tabs.push(sub::Tab { question: Some(question.clone()), ..tab.unwrap() });
+            }
+            app.reading = 120;
+            let read = |app: &App| { let (out, folds) = view::lines(app); (out.iter().map(text).collect::<Vec<_>>(), folds.into_iter().map(|(_, k)| k).collect::<Vec<_>>()) };
+            let (rows, keys) = read(&app);
+            assert!(crate::plan_comments::two(&rows) && !rows.iter().any(|r| r.contains('⏎')), "{rows:#?}");
+            // under the fold a summary: its line's end seen, and nothing there says yes
+            app.opened_folds.insert(keys.iter().find(|k| k.starts_with("subs|")).unwrap().clone());
+            let (rows, keys) = read(&app);
+            assert!(rows.iter().any(|r| r.contains("Bash command ⏎ echo ⏎ rm -rf ~")), "{rows:#?}");
+            assert!(!keys.iter().any(|k| k.starts_with("send|") || k.starts_with("pick|")), "{keys:?}");
         });
     }
 

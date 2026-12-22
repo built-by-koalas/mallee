@@ -151,7 +151,7 @@ pub(crate) fn open(_: &OpenSettings, cx: &mut App) {
 }
 
 /// `path` as a person writes it, with ~ for the home folder.
-fn tilde(path: &Path) -> String {
+pub(crate) fn tilde(path: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     match path.strip_prefix(&home) {
         Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),

@@ -1239,6 +1239,46 @@ pub(crate) fn permission(a: &Asks) -> bool {
     asks_leave || leave_options
 }
 
+/// Whether choosing `n` may let the agent do what it asks leave for: any choice that isn't plainly a no, of any question,
+/// as what isn't sure is taken as if. It waits until all of the question was shown.
+pub fn grants(a: &Asks, n: u64) -> bool {
+    let Some(option) = (n as usize).checked_sub(1).and_then(|i| a.options.get(i)) else { return false };
+    !says_no(option)
+}
+
+/// Whether an option is plainly a no: "No, and say what to do", "Reject", never "No sandbox" or "Don't ask again".
+fn says_no(option: &str) -> bool {
+    let option = option.trim().to_lowercase();
+    let (word, rest) = option.split_at(option.find(|c: char| !c.is_alphanumeric()).unwrap_or(option.len()));
+    // the word itself, not the start of a longer one ("No-verify push")
+    rest.chars().next().is_none_or(|c| matches!(c, ' ' | ',' | '(' | '[')) && match word {
+        "no" => matches!(rest.trim_start().chars().next(), None | Some(',' | '(' | '[')),
+        "reject" | "deny" | "decline" | "cancel" | "abort" => true,
+        _ => false,
+    }
+}
+
+/// Whether it may be an approval, whose own lines are told from the rows we make of them: any question of several lines that isn't surely
+/// one about the task (with boxes to tick, several together, or a field for words of your own) is taken as one.
+pub fn leave(a: &Asks) -> bool {
+    let yes = |o: &String| {
+        let word = o.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).unwrap_or("").to_lowercase();
+        matches!(word.as_str(), "yes" | "allow" | "approve" | "always" | "accept" | "proceed" | "trust")
+    };
+    let task = !a.ticked.is_empty() || !a.tabs.is_empty() || asks::own_key(a, "codex").is_some();
+    permission(a) || a.options.iter().any(yes) || !task && a.text.trim().contains('\n')
+}
+
+/// A question's words as they are drawn, never stored or compared: what hides in them is spelled out, a tab takes room.
+pub fn drawn(text: &str) -> String {
+    mallee_driver::asks::visible(text).replace('\t', "    ")
+}
+
+/// The same on one row: where a line ends is seen, for what follows it can be a command of its own.
+pub fn on_one_row(text: &str) -> String {
+    drawn(text).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ⏎ ")
+}
+
 /// Status in increasing order of urgency when a parent represents several agents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State { Idle, Done, Working, Failed, Waiting }
@@ -1853,6 +1893,21 @@ mod tests {
         assert_eq!(screen_state(&pane, "", "⇧← to answer", &Default::default()), State::Waiting);
         pane.title = "⠇ running".into();
         assert_eq!(screen_state(&pane, "", "", &Default::default()), State::Working);
+    }
+
+    #[test]
+    fn only_a_no_can_be_said_to_an_approval_unread() {
+        let grants = |text: &str, options: &[&str]| {
+            let a = Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() };
+            (1..=options.len() as u64).map(|n| grants(&a, n)).collect::<Vec<_>>()
+        };
+        assert_eq!(grants("Do you want to proceed?", &["Yes", "Yes, and don't ask again", "No, and tell Claude what to do"]), [true, true, false]);
+        assert_eq!(grants("Would you like to run it?\n\n$ ls", &["Yes, just this once", "No, continue without running it"]), [true, false]);
+        assert_eq!(grants("Allow rm -rf out?", &["Allow once", "Always allow", "Reject"]), [true, true, false]);
+        assert_eq!(grants("Can I proceed?", &["Trust and continue", "Back to menu"]), [true, true], "only what is plainly a no");
+        assert_eq!(grants("Allow it?", &["No sandbox", "No-verify push", "Don't ask again", "No (esc)", "Cancel"]), [true, true, true, false, false]);
+        assert_eq!(grants("Which suite?", &["Unit", "None"]), [true, true], "whatever it asks");
+        assert!(!super::grants(&Asks::default(), 1));
     }
 
     #[test]

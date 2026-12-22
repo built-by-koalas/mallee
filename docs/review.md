@@ -39,7 +39,7 @@ Drag the line between the conversation and the review, or between files and diff
 
 ## Comment and send it back
 
-Select a line and press **c** to comment. Then type `/fix` in the conversation to send what the review found to the agent.
+Select a line and press **c** to comment. **Esc** puts it aside, and **c** goes on with it. A reply put aside waits on its finding the same way. Then type `/fix` in the conversation to send what the review found to the agent.
 
 Agents file and answer findings themselves with `mallee review` (`mallee review help` lists every verb): an agent can **add** a finding, **reply** to one, or mark it **addressed**. Resolving findings and giving the verdict stay yours:
 

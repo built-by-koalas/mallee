@@ -179,6 +179,8 @@ struct Shell {
     /// Where the person is and each thread's tabs, as last written down for the next start.
     kept: restart::Kept,
     resume: restart::Resume,
+    /// Files of kept words that could not be read, where they are now, until the person closes the line that says so.
+    unread_files: Vec<std::path::PathBuf>,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
     /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
@@ -523,8 +525,32 @@ fn threads_read_at_once_all_come_off_the_unread_file() {
     std::fs::remove_file(&file).unwrap();
 }
 
+impl Shell {
+    /// Says which kept words could not be read, and where they are.
+    fn unread_line(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.unread_files.is_empty() {
+            return None;
+        }
+        let t = cx.global::<Theme>();
+        let files: Vec<_> = self.unread_files.iter().map(|file| settings::tilde(file)).collect();
+        let says = format!("Mallee couldn't read some of what it kept, such as unsent words. Nothing was deleted: {}", files.join(", "));
+        let close = sidebar::button(div().flex_none().p(px(6.)).rounded(px(4.)), "unread-files-close".into(), "unread-files-close", false, t)
+            .aria_label("Close")
+            .child(icon!("x", t.t2).size(px(10.)))
+            .on_click(cx.listener(|shell, _, _, cx| {
+                shell.unread_files.clear();
+                cx.notify();
+            }));
+        let line = div().flex().flex_none().items_center().gap(px(10.)).px(px(16.)).py(px(8.)).border_b_1().border_color(t.line);
+        Some(line.child(div().flex_1().min_w_0().child(says)).child(close))
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(restart::Keeps(dir)) = cx.try_global() {
+            self.unread_files.extend(mallee::drafts::untold(dir));
+        }
         let width = window.viewport_size().width;
         let wide = width >= px(1100.);
         self.narrow = width < px(960.);
@@ -567,6 +593,7 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .child(bar)
+                    .children(self.unread_line(cx))
                     .child(
                         div().flex().flex_1().min_h_0()
                             .child(content)
@@ -699,10 +726,63 @@ fn a_launched_app_takes_the_login_shells_path_first() {
     assert_eq!(login_path("<path></path>", "/usr/bin"), None);
 }
 
+const ALREADY_OPEN: &str = "Mallee is already open";
+
+/// All that a second app shows.
+struct AlreadyOpen;
+
+impl Render for AlreadyOpen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.global::<Theme>();
+        div().size_full().flex().items_center().justify_center().bg(t.bg).text_color(t.t1).text_size(px(14.)).child(ALREADY_OPEN)
+    }
+}
+
+/// Says so on the terminal it was started from, else in a small window for a few seconds. Reads and writes no words.
+fn say_already_open() {
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return eprintln!("{ALREADY_OPEN}");
+    }
+    gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed).run(|cx| {
+        cx.bind_keys(bindings(cfg!(target_os = "macos")));
+        #[cfg(target_os = "linux")]
+        theme::add_fonts(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_global(Prefs::read());
+        settings::dress(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(360.), px(140.)), cx))),
+            is_resizable: false,
+            app_id: Some("mallee-desktop".into()),
+            titlebar: Some(TitlebarOptions { title: Some("Mallee".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            appearance(window, cx);
+            cx.new(|_| AlreadyOpen)
+        })
+        .detach_and_log_err(cx);
+        cx.activate(true);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("mallee-desktop {}", mallee::VERSION);
         return;
+    }
+    // Before anything kept is read.
+    match restart::only_one(&mallee::config_file(""), restart::ENDING) {
+        // To the end of the process: the last words are written as the app quits.
+        Ok(Some(held)) => std::mem::forget(held),
+        Ok(None) => return say_already_open(),
+        // As on a disk without locks: better open than not at all.
+        Err(e) => eprintln!("mallee-desktop can't tell whether another is open: {e}"),
     }
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         adopt_login_path();

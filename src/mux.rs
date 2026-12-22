@@ -514,6 +514,13 @@ pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
 }
 
+/// The conversation its agent is in, as its terminal's labels say, "" while they do not. An opencode's hooks alone say it:
+/// one remembered from before may be another by now.
+pub fn in_conversation(pane: &str, agent: &str) -> String {
+    let said = tagged(pane, "session");
+    if said.is_empty() { last_conv(pane, agent) } else { said }
+}
+
 /// Whether an agent's conversation is only the one its window says (`session`, by mallee's plugin in opencode). The
 /// one mallee last saw there (`conv`) says nothing of it, for /new leaves that; where none is said, none is known.
 pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
@@ -576,6 +583,19 @@ fn moved(was: &Option<String>, mut now: impl FnMut() -> Option<String>, wait: im
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
     let _input = input_lock(pane, agent)?;
     say_locked(pane, agent, text)
+}
+
+/// Why words are not typed to an agent that left the conversation they were written for.
+pub const ANOTHER: &str = "is in another conversation now";
+
+/// Types a message into the agent and sends it, if it is in this conversation: asked under the lock it is typed under,
+/// and by what is typed again before its Enter.
+pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result<(), String> {
+    let _input = input_lock(pane, agent)?;
+    let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
+        .ok_or("The agent changed or exited. Check Terminal.")?;
+    if owner.conversation() != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
+    say_to_locked(&owner, text)
 }
 
 /// Desktop input already runs off the UI thread. Wait through a phone paste
@@ -645,6 +665,13 @@ pub fn there(pane: &str) -> bool {
 /// The process the terminal runs (its shell, or the agent it was opened with).
 pub fn pid(pane: &str) -> Option<u32> {
     under().pid(pane)
+}
+
+/// When the server the panes are in began: a later one counts its panes from the start again. "" where only tmux
+/// would say, None when it cannot.
+pub fn server_began() -> Option<String> {
+    if under() != Mux::Tmux { return Some(String::new()); }
+    tmux::run(&["display-message", "-p", "#{start_time}"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// The folder the terminal is in now, "" when it cannot say.

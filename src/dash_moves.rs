@@ -302,3 +302,87 @@ fn a_digit_answers_what_was_last_drawn_in_hand_or_nobody() {
         assert!(answered > 50 && kept > 50, "{answered} answered, {kept} kept");
     });
 }
+
+#[test]
+fn two_commands_are_two_in_the_inbox_and_its_summary_takes_no_answer() {
+    alone("two_commands_are_two_in_the_inbox_and_its_summary_takes_no_answer", || {
+        let screen = |app: &mut App, h: u16| {
+            let mut t = Terminal::new(TestBackend::new(140, h)).unwrap();
+            t.draw(|f| super::view::draw(app, f)).unwrap();
+            let b = t.backend().buffer();
+            (0..h).map(|y| (0..140).map(|x| b[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>()
+        };
+        let (mut app, tx) = dashboard();
+        let ask = Detail { pane: "%2".into(), asks: Some(super::plan_comments::runs("echo\nrm -rf ~")), ..Default::default() };
+        hear(&mut app, &tx, Msg::Details([(inbox_key("local", "/w/near", "%2"), ask)].into()));
+        let rows = screen(&mut app, 40);
+        assert!(super::plan_comments::two(&rows) && rows.iter().any(|r| r.contains("1  Yes")), "{rows:#?}");
+        // no room for all of it: one row, and a yes by its number goes nowhere
+        let rows = screen(&mut app, 16);
+        assert!(rows.iter().any(|r| r.contains("echo ⏎ rm -rf ~")) && !rows.iter().any(|r| r.contains("1  Yes")), "{rows:#?}");
+        app.dash_key(KeyCode::Char('1').into());
+        assert!(sent(&app).is_empty() && app.inbox_pick.is_none());
+    });
+}
+
+/// `near` here or `far` on another machine asks to run this, by this prompt.
+fn asks_to_run(app: &mut App, tx: &mpsc::Sender<Msg>, there: bool, prompt: &str, command: &str) {
+    let asks = Asks { prompt: Some(prompt.into()), ..super::plan_comments::runs(command) };
+    if there {
+        let inbox = json!({"said": "", "doing": "", "sign_in": false, "question": asks.text, "prompt": prompt, "options": asks.options, "notes": [], "own": ""});
+        far(app, tx, json!([{"kind": "agent", "name": "claude", "agent": "claude", "pane": "%3", "inbox": inbox}]));
+    } else {
+        hear(app, tx, Msg::Details([(inbox_key("local", "/w/near", "%2"), Detail { pane: "%2".into(), asks: Some(asks), ..Default::default() })].into()));
+    }
+}
+
+#[test]
+fn an_answer_given_as_the_question_changes_goes_to_neither() {
+    alone("an_answer_given_as_the_question_changes_goes_to_neither", || {
+        let digit = |app: &mut App| app.dash_key(KeyCode::Char('1').into());
+        let click = |app: &mut App| super::plan_comments::click(app, Hit::InboxAnswer(1));
+        let enter = |app: &mut App| app.dash_key(KeyCode::Enter.into());
+        let confirm = |app: &mut App| super::plan_comments::click(app, Hit::InboxConfirm);
+        // its choice marked first, where choices are confirmed
+        let ways: [(&str, bool, &dyn Fn(&mut App)); 4] = [("digit", false, &digit), ("click", false, &click), ("enter", true, &enter), ("confirm", true, &confirm)];
+        for there in [false, true] {
+            // another command, or the same one asked again
+            for (prompt, command) in [("p1", "rm -rf ~"), ("p2", "ls")] {
+                for (name, marked, way) in ways {
+                    let (mut app, tx) = dashboard();
+                    app.layout.questions.confirm = marked;
+                    asks_to_run(&mut app, &tx, there, "p1", "ls");
+                    draw(&mut app);
+                    if marked {
+                        digit(&mut app);
+                        assert!(app.inbox_pick.is_some(), "{name}, there: {there}");
+                        draw(&mut app);
+                    }
+                    asks_to_run(&mut app, &tx, there, prompt, command);
+                    way(&mut app);
+                    assert!(app.sending_choice.is_empty() && app.inbox_pick.is_none() && app.session.note.contains("changed"), "{name}, there: {there}, {prompt} {command}: {}", app.session.note);
+                }
+            }
+        }
+        // drawn, it is answered
+        let (mut app, tx) = dashboard();
+        asks_to_run(&mut app, &tx, false, "p1", "ls");
+        press(&mut app, '1');
+        assert_eq!(sent(&app), ["near"]);
+    });
+}
+
+#[test]
+fn a_question_that_came_under_help_is_not_answered_in_the_inbox() {
+    alone("a_question_that_came_under_help_is_not_answered_in_the_inbox", || {
+        let (mut app, tx) = dashboard();
+        app.help = Some(super::Help::default());
+        asks_to_run(&mut app, &tx, false, "p1", "rm -rf ~");
+        draw(&mut app);
+        app.help = None;
+        app.dash_key(KeyCode::Char('1').into());
+        assert!(app.sending_choice.is_empty());
+        press(&mut app, '1');
+        assert_eq!(sent(&app), ["near"]);
+    });
+}

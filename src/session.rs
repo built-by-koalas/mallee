@@ -25,7 +25,7 @@ use crate::{agents, asks, handoff, hc, live, memory, mux, recap, slash, sub, thr
 #[derive(Clone)]
 pub enum Held {
     /// of the queue: as it waited there, as it is said (an ask for a plan), and whether it took `plan_next`
-    Queued(String, String, bool),
+    Queued(crate::drafts::Queued, String, bool),
     /// first words, held while it started or asked
     First(String),
     /// what its subs came to: each its pane, key and words
@@ -53,8 +53,8 @@ pub enum Msg {
     /// what the dashboard's reader read of each worktree here
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),
-    /// words said to a dashboard row's agent: its target, the words, and whether they were
-    Told(String, String, Result<(), String>),
+    /// words said to a dashboard row's agent: which message, its target, and whether they were
+    Told(u64, String, Result<(), String>),
     /// turns of the conversation followed under this epoch
     Turns(u64, Vec<Turn>),
     /// the name the agent gave the conversation followed under this epoch
@@ -174,6 +174,9 @@ pub struct InboxPreview {
     options: Vec<String>,
     notes: Vec<String>,
     own: String,
+    /// the conversation it is in, "" where not known (or from an older Mallee)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    thread: String,
 }
 
 impl InboxPreview {
@@ -182,7 +185,7 @@ impl InboxPreview {
         if screen.trim().is_empty() { return; }
         let d = detail_of(&win.agent, &screen);
         win.working = d.working;
-        let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, ..Default::default() };
+        let mut preview = Self { said: d.said, doing: d.doing, sign_in: d.sign_in, thread: mux::in_conversation(&win.pane, &win.agent), ..Default::default() };
         if let Some(a) = asks::on_pane(&win.pane, &win.agent, &screen) {
             if a.tabs.is_empty() && a.ticked.is_empty() {
                 if (1..=a.options.len()).any(|n| asks::quick_choice(&a, &win.agent, n as u64)) {
@@ -200,9 +203,10 @@ impl InboxPreview {
 
     pub fn detail(self, working: bool) -> Detail {
         let asks = self.question.map(|text| types::Asks {
-            text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
+            // the same words asked again are another question
+            prompt: self.prompt.clone(), text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
         });
-        Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, prompt: self.prompt, ..Default::default() }
+        Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, prompt: self.prompt, thread: self.thread, ..Default::default() }
     }
 }
 
@@ -866,6 +870,11 @@ impl Session {
         self.frozen.iter().map(|f| f.count).sum()
     }
 
+    /// The end of the conversation as its transcript has it now, for one no longer followed.
+    pub fn read_again(&self) -> Vec<Turn> {
+        self.conv.clone().map_or(vec![], |c| readers::Follower::from_end(c, END_FIRST).0.changes())
+    }
+
     /// No conversation's turns.
     pub fn clear_turns(&mut self) {
         self.plan_read.take();
@@ -1250,7 +1259,9 @@ pub struct Session {
     pub pending: Option<String>,
     pub sent: Option<Instant>,
     /// what waits for the agent's turn to end (alt enter)
-    pub queue: Vec<String>,
+    pub queue: Vec<crate::drafts::Queued>,
+    /// a turn ended and none has begun since: what waits may go
+    pub rested: bool,
     /// the repository's conversations, for ↑
     pub heads: Vec<ConversationHead>,
     /// the agent's mode, as its screen last said it (it says none while it asks), and the one in hand on its list
@@ -1261,6 +1272,8 @@ pub struct Session {
     pub stopped: Option<Instant>,
     /// Stop was requested but the agent has not yet returned to its prompt.
     pub stopping: Option<Instant>,
+    /// the last message went to claude while it worked
+    steered: bool,
     /// the last turn ended (not stopped): when, and how long it took
     pub done: Option<(Instant, u64)>,
     /// when a model was last chosen (seconds since 1970): replies before it do not say the model
@@ -1431,8 +1444,13 @@ impl Session {
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
         if self.disconnected() && self.starting.is_none() {
-            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, "Agent exited · Reconnect or /resume".into()));
-            return;
+            // its conversation taken up again, these words said to it once it runs
+            if let Some(c) = self.conv.clone() { self.take_up(head(c, &[]), false); }
+            if self.home() && self.starting.is_none() {
+                let why = if self.conv.is_some() { std::mem::take(&mut self.note) } else { "Agent exited · Reconnect or /resume".into() };
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, why));
+                return;
+            }
         }
         if let Some(h) = self.hand_next.take() {
             return self.hand_now(h, text);
@@ -1552,6 +1570,7 @@ impl Session {
             },
         };
         let nth = self.sends + 1; // as record_send counts it
+        crate::drafts::step();
         thread::spawn(move || {
             if let Err(e) = target.check_input().and_then(|_| send()) {
                 let _ = tx.send(match held {
@@ -1561,10 +1580,11 @@ impl Session {
                 });
             } else {
                 if let Some(Held::News(news)) = held { for (pane, key, _) in news { mux::tag(&pane, "reported", &key); } }
-                if target.recipient.is_some() { let _ = tx.send(Msg::Delivered(target.epoch)); }
+                let _ = tx.send(Msg::Delivered(target.epoch));
             }
         });
         self.record_send(text, answer, owned);
+        crate::drafts::step();
     }
 
     /// A phone prompt may never double as a choice in a newly appeared permission dialog.
@@ -1671,6 +1691,7 @@ impl Session {
 
     fn record_send(&mut self, text: &str, answer: Option<u64>, owned: bool) {
         self.sends += 1;
+        self.steered = self.agent == "claude" && self.busy && answer.is_none() && !owned;
         self.stopping = None;
         self.stopped = None;
         self.failed = None;
@@ -1735,6 +1756,7 @@ impl Session {
             first_after: None,
             stopped: None,
             stopping: None,
+            steered: false,
             done: None,
             model_chosen: 0,
             busy: false,
@@ -1771,6 +1793,7 @@ impl Session {
             pending: None,
             sent: None,
             queue: Vec::new(),
+            rested: false,
             said_at_end: Vec::new(),
             said_last: String::new(),
             resting_since: None,
@@ -1846,6 +1869,8 @@ impl Session {
                     // What was sent is in the transcript once a new turn of
                     // yours is: the agent may have dropped a character of it.
                     if turn.kind == "asked" && turn.n > last {
+                        // seen before the screen said it was stopped
+                        if self.stopping.is_some() && self.steered && self.pending.is_some() { self.goes_on(); }
                         self.pending = None;
                     }
                     if turn.kind != "asked" {
@@ -1945,6 +1970,8 @@ impl Session {
                         // it is to ask for a plan still, whatever you sent since
                         self.plan_next |= plan;
                         self.queue.insert(0, next);
+                        // tried again once `retry` is over, or as the turn of what you sent since ends
+                        self.rested |= nth == self.sends && !self.busy;
                     }
                     Held::News(news) => drop(self.sub_news.splice(0..0, news)),
                 }
@@ -1973,11 +2000,8 @@ impl Session {
                 }
                 // it is not at work: it is gone; what it last said is why
                 if self.stopped.is_none() || self.busy {
-                    self.note = if last.is_empty() {
-                        format!("{} exited · /resume to reconnect", self.agent)
-                    } else {
-                        format!("{} ended: {last}", self.agent)
-                    };
+                    self.note = format!("{} ended · your next message goes on", self.agent);
+                    if !last.is_empty() { self.note += &format!(" · {last}"); }
                 }
                 // A prompt waiting for trust or sign-in belonged only to the old pane.
                 self.first = None;
@@ -2338,7 +2362,8 @@ impl Session {
         let (tx, sent) = (self.tx.clone(), Instant::now());
         thread::spawn(move || {
             let stop = || {
-                let _input = mux::input(&t.pane)?;
+                // after a message still being typed in
+                let _input = mux::queued_input(&t.pane)?;
                 t.check_input()?;
                 // a menu the last look missed closes, as its own words say; anything else is a turn to stop
                 let screen = mux::capture(&t.pane);
@@ -2375,10 +2400,19 @@ impl Session {
         self.dirty = true;
     }
 
+    /// claude, stopped, begins at once on the message that was steering it: its next turn, not a rest.
+    fn goes_on(&mut self) {
+        self.stopping = None;
+        self.sent = Some(Instant::now());
+        self.since = self.sent;
+        self.dirty = true;
+    }
+
     fn confirm_stop(&mut self) {
         self.stopping = None;
         self.stopped = Some(Instant::now());
-        self.note = "Interrupted".into();
+        // why the last message did not go says more
+        if self.note.is_empty() { self.note = "Interrupted".into(); }
         self.awaiting = false;
         self.busy = false;
         self.pending = None;
@@ -2742,6 +2776,7 @@ impl Session {
     pub fn settle(&mut self) {
         let was = self.busy;
         let just_sent = self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
+        if self.state.interrupted && self.stopping.is_some() && self.steered && self.pending.is_some() { return self.goes_on(); }
         if self.state.interrupted && (!just_sent || self.stopping.is_some()) && self.state.asks.is_none() {
             if self.hook == "busy" {
                 if !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
@@ -2852,17 +2887,19 @@ impl Session {
                 self.awaiting = false;
                 self.why_no_reply();
             }
-            self.send_queued();
-        } else if !self.busy && self.pending.is_none() && self.retry.is_some_and(|t| Instant::now() >= t) {
-            self.send_queued();
+            self.rested = !self.busy && !self.phone();
         }
     }
 
-    fn send_queued(&mut self) {
-        if self.phone() || self.home() || self.retry.is_some_and(|t| Instant::now() < t) { return; }
-        let Some(next) = next_queued(&mut self.queue, self.busy, self.state.asks.is_some()) else { return };
+    /// What mallee sends by itself could not go: not tried again yet.
+    pub fn tries_later(&self) -> bool {
+        self.retry.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// What was first in the queue, said now that its turn came. Refused, it is first there again (`Msg::Unsent`).
+    pub fn send_queued(&mut self, next: crate::drafts::Queued) {
         self.retry = None;
-        let words = self.planned(next.clone());
+        let words = self.planned(next.words.clone());
         self.send_held(&words, Some(Held::Queued(next, words.clone(), self.plan_asked)));
     }
 
@@ -2871,7 +2908,7 @@ impl Session {
     pub fn tell_subs(&mut self) {
         // said to the main agent, while it is the one shown
         let on_main = self.tabs.first().is_none_or(|t| t.pane == self.pane());
-        if self.sub_news.is_empty() || self.retry.is_some_and(|t| Instant::now() < t) || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
+        if self.sub_news.is_empty() || self.tries_later() || (self.rested && !self.queue.is_empty()) || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
             return;
         }
         let parent = self.pane();
@@ -3135,7 +3172,7 @@ mod tests {
             ("one warming up", |s| s.warm = Some(Warm::Starting(String::new(), String::new(), String::new())), true),
             ("words not yet in the thread", |s| s.pending = Some("hi".into()), true),
             ("a first task", |s| s.first = Some("hi".into()), true),
-            ("a queued message", |s| s.queue.push("hi".into()), true),
+            ("a queued message", |s| s.queue.push("hi".to_string().into()), true),
             ("a recap", |s| s.recapping = true, true),
             ("a sub's news", |s| s.sub_news.push(Default::default()), true),
             ("one warmed up", |s| s.warm = Some(Warm::Ready(String::new(), String::new(), String::new(), String::new())), false),
@@ -3250,21 +3287,21 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
         let at = s.target().epoch;
-        s.queue = vec!["after it".into()];
+        s.queue = vec!["after it".to_string().into()];
         // its pane ends before the send is refused
         s.take(Msg::Ended(at, String::new()));
-        s.take(Msg::Unsent(at, 0, Held::Queued("queued".into(), "queued".into(), false), "mini is offline.".into()));
+        s.take(Msg::Unsent(at, 0, Held::Queued("queued".to_string().into(), "queued".into(), false), "mini is offline.".into()));
         s.take(Msg::Unsent(at, 0, Held::News(vec![("%1".into(), "k".into(), "news".into())]), "mini is offline.".into()));
         s.take(Msg::Unsent(at, 0, Held::First("for that pane".into()), "mini is offline.".into()));
-        assert_eq!((s.queue.len(), s.queue[0].as_str(), s.sub_news.len(), s.first.as_ref()), (2, "queued", 1, None));
+        assert_eq!((s.queue.len(), s.queue[0].words.as_str(), s.sub_news.len(), s.first.as_ref()), (2, "queued", 1, None));
         // what you sent since stays on its way
         s.record_send("sent since", None, false);
-        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into(), false), "mini is offline.".into()));
-        assert_eq!((s.pending.as_deref(), s.awaiting, s.queue[0].as_str()), (Some("sent since"), true, "before it"));
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".to_string().into(), "before it".into(), false), "mini is offline.".into()));
+        assert_eq!((s.pending.as_deref(), s.awaiting, s.queue[0].words.as_str()), (Some("sent since"), true, "before it"));
         // and an answer since does not keep them shown as on theirs
         s.record_send("before it", None, false);
         s.record_send("1", Some(1), false);
-        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into(), false), "mini is offline.".into()));
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".to_string().into(), "before it".into(), false), "mini is offline.".into()));
         assert_eq!((s.pending.as_deref(), s.awaiting), (None, true));
         // one that asked for a plan comes back as it was written, and asks for it again
         let mut pi = Session::new("/x".into(), "pi".into(), Default::default(), s.tx.clone(), std::sync::mpsc::channel().1);
@@ -3272,8 +3309,8 @@ mod tests {
         // even when you sent an ordinary message meanwhile
         let plain = pi.planned("thanks".into());
         assert_eq!(plain, "thanks");
-        pi.take(Msg::Unsent(pi.target().epoch, pi.sends, Held::Queued("add retries".into(), "add retries, as a plan".into(), true), "mini is offline.".into()));
-        assert_eq!((pi.queue[0].as_str(), pi.pending.as_ref(), pi.plan_next), ("add retries", None, true));
+        pi.take(Msg::Unsent(pi.target().epoch, pi.sends, Held::Queued("add retries".to_string().into(), "add retries, as a plan".into(), true), "mini is offline.".into()));
+        assert_eq!((pi.queue[0].words.as_str(), pi.pending.as_ref(), pi.plan_next), ("add retries", None, true));
         // a phone holds nothing here: it is told, and keeps its words
         let (tx, rx) = std::sync::mpsc::channel();
         let target = Arc::new(Mutex::new(Target { pane: "%none".into(), agent: "claude".into(), ..Default::default() }));
@@ -3294,7 +3331,7 @@ mod tests {
         s.first_after = Some(Instant::now());
         s.take(Msg::Ended(s.target().epoch, String::new()));
         assert!(s.pending.is_none() && s.first.is_none() && s.first_after.is_none());
-        assert!(s.note.contains("/resume"));
+        assert!(s.note.contains("goes on"));
     }
 
     #[test]
@@ -3496,6 +3533,37 @@ mod tests {
     }
 
     #[test]
+    fn claude_stopped_goes_on_with_the_message_that_steered_it() {
+        let banner = || WindowState { interrupted: true, ..Default::default() };
+        let steered = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+            s.record_send("work", None, false);
+            s.take(Msg::Turns(0, vec![Turn { n: 1, kind: "asked".into(), text: "work".into(), ..Default::default() }]));
+            s.take(Msg::Pane(0, "busy".into(), String::new()));
+            s.record_send("water them too", None, false);
+            s.stopping = Some(Instant::now());
+            s
+        };
+        let mut s = steered();
+        s.see(banner());
+        assert!(s.working() && s.stopping.is_none() && s.note.is_empty());
+        assert_eq!(s.pending.as_deref(), Some("water them too"), "still shown");
+        // it did not go on after all
+        s.sent = Some(Instant::now() - SENT_GRACE);
+        s.see(banner());
+        assert!(s.stopped.is_some() && s.note == "Interrupted");
+        // its next turn read before its screen
+        let mut s = steered();
+        s.take(Msg::Turns(0, vec![Turn { n: 3, kind: "asked".into(), text: "water them too".into(), ..Default::default() }]));
+        assert!(s.working() && s.stopping.is_none() && s.pending.is_none());
+        // why a message was refused stays in sight
+        s.take(Msg::SendFailed(0, "Unsent text in Terminal".into()));
+        s.see(banner());
+        assert_eq!(s.note, "Unsent text in Terminal");
+    }
+
+    #[test]
     fn a_late_stop_acknowledgement_cannot_clear_a_newer_turn() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
@@ -3565,6 +3633,12 @@ mod tests {
         // one asked for (/recap) is said all the same
         s.take(Msg::Recap(recap::Kind::Whole, Some("all of it".into())));
         assert!(s.recap.is_some());
+    }
+
+    #[test]
+    fn a_question_from_another_machine_is_known_by_its_prompt() {
+        let ask = |prompt: &str| InboxPreview { question: Some("Run ls?".into()), prompt: Some(prompt.into()), ..Default::default() }.detail(false).asks.unwrap();
+        assert!(asks::same(&ask("p1"), &ask("p1")) && !asks::same(&ask("p1"), &ask("p2")));
     }
 
     #[test]
