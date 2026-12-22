@@ -209,7 +209,7 @@ impl Session {
         keychain::load_with_device(root)
     }
 
-    /// Announce this device in `log` for 60 seconds and list the other devices here. Call it again within that
+    /// Announce this device in `log` for 90 seconds and list the other devices here. Call it again within that
     /// time to stay listed; a live subscription never announces. The thread needs a verified local copy.
     /// Blocks on the network, so call it off the UI thread.
     pub fn presence_peers(&self, root: &Path, log: &str, remote: Option<&str>) -> Result<Vec<PresencePeer>, String> {

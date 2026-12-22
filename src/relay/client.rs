@@ -1225,7 +1225,8 @@ fn exchange(
     }
 }
 
-pub(super) const PRESENCE_TTL: u32 = 60;
+/// Asked for again once a minute: the rest is for the way there, so that nobody drops out between two asks.
+pub(super) const PRESENCE_TTL: u32 = 90;
 
 pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     let (args, remote) = match args {

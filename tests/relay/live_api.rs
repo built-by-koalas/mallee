@@ -154,6 +154,9 @@ fn watching_keeps_this_devices_own_presence_and_lists_a_repeated_peer_once() {
     };
     let ada = s.ada.session.device().unwrap();
     assert!(here(&s.ada, &route(&s)).is_empty());
+    // She says it again once a minute, over a connection that may be slow.
+    let late = "SELECT count(*) FROM presence WHERE expires > unixepoch() + 75";
+    assert_eq!(s.db().query_row(late, [], |r| r.get::<_, i64>(0)).unwrap(), 1, "ada must still be here when she next says so");
     // Two connections, as after a reconnect.
     for _ in 0..2 {
         connected(&follow(&s, "ada", &s.ada, route(&s)));

@@ -419,7 +419,7 @@ a database. Use a stable, unique ID for each post. The CLI reserves
 | `mallee relay checkpoint <log>` | Emit an Ed25519-signed checkpoint of the local membership head and log digest for out-of-band peer comparison. |
 | `mallee relay checkpoint verify <log>` | Verify a peer's signed checkpoint JSON on stdin against the verified thread roster; quarantines the local thread if a split view or fork is detected. |
 | `mallee relay watch <log>` | Sync, print the verified local copy like `read`, then verify, store and print each live post as it arrives. Reconnects after a drop. |
-| `mallee relay presence <log>` | Announce this device in the thread for 60 seconds and print who is here. |
+| `mallee relay presence <log>` | Announce this device in the thread for 90 seconds and print who is here. |
 
 Sync checks the greeting before sending. It removes a queued post in the same transaction
 that saves its matching replay. It commits at most 64 replay events together, without
