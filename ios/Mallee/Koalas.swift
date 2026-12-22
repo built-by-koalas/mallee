@@ -6,7 +6,8 @@ struct KoalaList: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            // Not lazy: see ConversationView.
+            VStack(alignment: .leading, spacing: 0) {
                 Text("Koalas").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 Text(chat.machine?.host ?? "").foregroundStyle(.secondary).padding(.bottom, 18)
                 if chat.koalas.isEmpty {

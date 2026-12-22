@@ -225,7 +225,7 @@ impl<'a> Prompt<'a> {
 }
 
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
-pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
+pub fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     if a.ambiguous_tab || permission(pane).is_none() && appearance(pane, agent, a).is_none_or(|now| now.generation.is_none() && !now.called) { return None; }
     identity(pane, agent, a)
 }
@@ -247,10 +247,14 @@ fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
 
 pub(crate) fn squeezed(s: &str) -> String { s.split_whitespace().collect() }
 
-/// What a caller that answers later passes back, to say which question it saw.
-pub(crate) fn shown_id(pane: &str, agent: &str, a: &Asks, request: Option<&str>) -> String {
-    let nonce = request.map(String::from).or_else(|| permission(pane)).unwrap_or_default();
-    exact_id(&prompt_id(a, agent, &format!("{pane} {nonce}")), a)[..8].into()
+/// What a caller that answers later passes back, to say which question it saw. None: another in the same words would
+/// have the same, so it is answered in its terminal.
+pub(crate) fn shown_id(pane: &str, agent: &str, a: &Asks, request: Option<&str>) -> Option<String> {
+    let prompt = match request {
+        Some(request) => prompt_id(a, agent, &format!("{pane} {request}")),
+        None => pane_prompt(pane, agent, a)?,
+    };
+    Some(exact_id(&prompt, a)[..8].into())
 }
 
 /// The id of a question for a caller that has only the id to go by: a space in the command counts.
