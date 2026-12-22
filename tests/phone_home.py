@@ -546,6 +546,8 @@ def thread_part(home, repo, box, phone, panes):
     keys += b"1"
     at = len(phone.events)
     phone.turn("Reply to ask again")
+    wait_for(lambda: "? for shortcuts" in mux(home, "capture-pane", "-pt", asker) and mux(home, "display", "-pt", asker, "#{@mallee_state}").strip() == "done", "it did not come to rest")
+    phone.home(lambda h: next(t for t in h["threads"] if t["thread"] == shop["thread"])["state"] == "idle")
     settled(keys)
     assert not [r for r in phone.events[at:] if r.get("event") == "state" and r["asks"]], "the answered question came once more"
     # refused, then told what to do instead: once. A real question under that old mark gets no key

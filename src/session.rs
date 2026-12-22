@@ -1605,7 +1605,9 @@ impl Session {
                 && !asks::may_ask(&self.agent, screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
-        if (self.busy && !steer) || self.stopping.is_some() || self.state.asks.is_some() || self.state.sign_in || self.first.is_some() {
+        // the question just answered can still be what was last read: the screen looked at now says whether it is there
+        let asks = self.state.asks.is_some() && !self.answered_just_now(&serde_json::Value::Null);
+        if (self.busy && !steer) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
             return Err(CHECK.into());
         }
         let read = || tmux::screen(&target.pane, &self.agent);
