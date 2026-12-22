@@ -112,7 +112,6 @@ class Page implements Does {
     const { asks } = this.world;
     this.draw();
     if (this.status.at !== "up") return; // asked for once it is
-    this.desk.opens(thread);
     void this.link.ask("open", { thread, ...(take && { take: true }) }).then((told) => {
       // A stream that is over opens the thread again when it is back.
       if (!("error" in told) || told.code === "stream") {

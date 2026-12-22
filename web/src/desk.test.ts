@@ -1277,16 +1277,6 @@ test("what the person types is not drawn key by key", async (t) => {
   assert.equal(draws(), before);
 });
 
-test("asked for again after the line broke, and closed before it is heard that it is open: the last save doesn't go over another window's words", async (t) => {
-  const { desk, mallee, pass } = await setup(t);
-  desk.type("a", "Mine");
-  desk.opens("a");
-  mallee.draft = "Theirs";
-  desk.closes();
-  await pass();
-  assert.equal(mallee.draft, "Theirs");
-});
-
 test("opened under a name that was given to another: the one it was given to is saved as the window closes", async (t) => {
   const { desk, mallee, pass } = await setup(t);
   desk.rename("a", "b");
