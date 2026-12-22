@@ -776,6 +776,22 @@ fn takes_it_back(app: &mut App) {
 fn slow() -> String { format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT) }
 
 #[test]
+fn a_message_for_another_agent_that_cannot_be_read_is_said_and_stays() {
+    alone("killed::a_message_for_another_agent_that_cannot_be_read_is_said_and_stays", || {
+        let mut app = beside("t1");
+        app.say_next("side", "one".into());
+        let scope = app.next_scope();
+        drop(app);
+        let broken = scope.with_extension("0123456789abcdef");
+        std::fs::write(&broken, "[\"half").unwrap();
+        let app = beside("t1");
+        assert_eq!(for_side(&app), [("one", true)], "the others are there");
+        assert!(app.session.note.contains("can't be read") && app.session.note.contains("0123456789abcdef"), "{}", app.session.note);
+        assert_eq!(std::fs::read_to_string(broken).unwrap(), "[\"half");
+    });
+}
+
+#[test]
 fn words_for_another_agent_are_said_once_at_most() {
     alone("killed::words_for_another_agent_are_said_once_at_most", || {
         let set_up = || {
