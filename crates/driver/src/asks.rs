@@ -385,10 +385,12 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
             opts = vec![text];
             at = vec![i];
             cursor = 0;
-        } else if n == opts.len() + 1 {
+        } else if n == opts.len() + 1 && (agent != "codex" || at.last().is_some_and(|&p| lines[p + 1..i].iter().all(|l| !l.trim().is_empty()))) {
             opts.push(text);
             at.push(i);
         } else {
+            // codex's choices are one piece: with the first scrolled off, the rest never go on from a list it wrote
+            if agent == "codex" { (opts, at, cursor) = (Vec::new(), Vec::new(), 0); }
             continue;
         }
         last = i;
@@ -1116,6 +1118,11 @@ mod tests {
         for above in ["", "────────────────────────────────\n• I'll look.\n\n"] {
             let a = by("codex", &format!("{above}  Allow shop to run tool \"refund\"?\n\n› 1. Allow                   Run the tool and continue\n  2. Allow for this session  Run the tool and remember this choice for this session\n  3. Cancel                  Cancel this tool call\n\n  enter to submit | esc to cancel\n")).unwrap();
             assert!(approval("codex", &a) && unread("codex", &a), "{a:?}");
+        }
+        // its first choice scrolled off, under a list it wrote: that list's points are no choices
+        for list in ["  1. Read the file\n", "  1. Read the file\n  2. Pay it back\n  3. Say so\n"] {
+            let screen = format!("• Here is my plan:\n{list}\n  Question 1/1 (1 unanswered)\n  Allow shop to run tool \"refund\"?\n  › 2. Allow for this session  Run the tool and remember this choice for this session\n    3. Cancel                  Cancel this tool call\n  tab to add notes | enter to submit answer | esc to interrupt\n");
+            assert_eq!(by("codex", &screen), None, "{list}");
         }
         let bare = Asks { text: "Approve app tool call?".into(), options: ["Allow", "Allow for this session", "Cancel"].map(String::from).into(), ..Default::default() };
         assert!(unread("codex", &bare) && unread("codex", &Asks { numbered: true, own: "Tab".into(), ..bare.clone() }));
