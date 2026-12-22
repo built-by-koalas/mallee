@@ -247,7 +247,7 @@ fn claude_opens_its_last_thread_with_its_tabs_after_the_computer_restarts() {
     lab.sees("sow them in rows");
     // a new shell in the old one's tab
     lab.keys(&["C-q", "p"]);
-    lab.sees("this computer");
+    lab.sees("shell · /");
     assert!(!lab.screen().contains("said-42"));
 }
 
@@ -263,6 +263,35 @@ fn a_shell_open_as_its_terminal_was_closed_goes_on_in_the_next_mallee() {
     lab.ends(&host);
     let shells = lab.tmux(&lab.root.join("agents"), &["list-sessions", "-F", "#{session_name}"]);
     assert_eq!(shells.lines().filter(|s| s.starts_with("mallee-shell-")).collect::<Vec<_>>(), [shell]);
+}
+
+/// tmux keeps the pane of an agent that ended (3.8 without its process id): it gets no row beside the one that
+/// went on with its conversation, however often that happens.
+#[test]
+fn a_thread_whose_agent_ended_has_one_row_when_it_goes_on() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.root.join("agents");
+    // every agent's row, by its mark
+    let rows = || lab.screen().lines().skip(1).filter_map(|l| Some(l.split_once('│')?.0.trim().to_string())).filter(|l| l.contains('✳')).collect::<Vec<_>>();
+    let named = || until("its name", || { let r = rows(); LAST.set(format!("{r:?}")); r.iter().any(|r| r.ends_with("fix it")).then_some(()) });
+    for (n, words) in ["the corn", "the peas"].iter().enumerate() {
+        let was = lab.agents();
+        assert_eq!(was.len(), 1);
+        assert!(Command::new("kill").arg(was[0].split(' ').nth(1).unwrap()).status().unwrap().success());
+        lab.sees("claude ended");
+        named();
+        assert_eq!(rows().len(), 1, "{:?}", rows());
+        lab.keys(&[words, "Enter"]);
+        until("another agent", || { LAST.set(lab.screen()); (lab.agents().len() == 1 && lab.agents() != was).then_some(()) });
+        lab.sees("All done here.");
+        // the sidebar is read anew every few seconds
+        std::thread::sleep(Duration::from_secs(6));
+        let ended = lab.tmux(&agents, &["list-panes", "-a", "-F", "#{@mallee_agent} #{pane_dead}"]).lines().filter(|l| *l == "claude 1").count();
+        assert_eq!((ended, rows().len()), (n + 1, 1), "{:?}", rows());
+    }
 }
 
 const TAKE_UP: &str = "claude --here --thread a1b2c3d4-0000-4000-8000-000000000001";
