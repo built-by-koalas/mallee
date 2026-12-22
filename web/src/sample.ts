@@ -1,8 +1,9 @@
 // A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
 import type { Connect, Hears } from "./link.ts";
-import type { Calls, Method, OpenState, Row, Told, Turn } from "./wire.ts";
+import { CARDS, said } from "./cards/made-up.ts";
+import type { Calls, Method, OpenState, Question, Row, Told, Turn } from "./wire.ts";
 
-export const KINDS = ["shop", "empty", "many", "long", "slow", "lost", "off", "key", "taken", "gone", "quiet"] as const;
+export const KINDS = ["shop", "empty", "many", "long", "slow", "lost", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -98,6 +99,8 @@ export function sample(kind: Kind): Connect {
 class Host {
   private rows: Row[];
   private open: string | undefined;
+  /** `cards`: what each asks now. */
+  private asked = new Map<string, Question>();
   private timers: ReturnType<typeof setTimeout>[] = [];
   private up = false;
   private readonly kind: Kind;
@@ -107,6 +110,10 @@ class Host {
     this.kind = kind;
     this.hears = hears;
     this.rows = kind === "empty" ? [] : shop();
+    if (kind === "cards") {
+      this.rows = CARDS.map((c, i) => row(c.thread, c.title, { state: "asks", asks: c.asks.text, live: true, active: now() - i * min }));
+      this.asked = new Map(CARDS.map((c) => [c.thread, c.asks]));
+    }
     if (kind === "many") {
       for (let i = 0; i < 400; i++) this.rows.push(row(`n${i}`, `Count shelf ${i + 1}`, { active: now() - i * 11 * min, state: i % 50 === 7 ? "unread" : "idle" }));
     }
@@ -166,13 +173,16 @@ class Host {
   private state(): void {
     const r = this.rows.find((t) => t.thread === this.open);
     if (!r) return;
+    const asked = this.asked.get(r.thread);
     const state: OpenState = {
       event: "state", thread: r.thread, title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
       agent: r.agent, model: r.model, effort: r.effort, mode: "", busy: r.state === "working", stopping: false, interrupted: false, starting: false,
       sign_in: false, background: 0, writing: "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
       ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }] }),
-      ...(r.state === "asks" && {
+      ...(this.kind === "cards" && { target: { pane: "%1", pid: 7, agent: "claude", conv: r.thread, machine: "macbook" } }),
+      ...(asked && { asks: asked }),
+      ...(this.kind !== "cards" && r.state === "asks" && {
         asks: {
           request: "q1", kind: "question", text: "Which bed comes first?", options: ["The long bed", "The round bed"], notes: [], selected: 1, multi: false,
           ticked: [], tabs: [], tab: 0, custom: true, asked_by: { name: "", agent: r.agent }, machine: r.machine, cwd: "~/src/shop",
@@ -189,6 +199,7 @@ class Host {
       this.rows = this.rows.map((r) => (r.thread === thread && r.state === "unread" ? { ...r, state: "idle" } : r));
       this.after(50, () => this.home());
     }
+    if (method === "answer" && this.kind === "cards" && thread !== undefined) return (await this.answered(thread, params)) as Told<M>;
     if (method === "home") this.open = undefined;
     if (method === "open" && thread !== undefined) {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
@@ -197,8 +208,34 @@ class Host {
     return { result: true } as Told<M>;
   }
 
+  /** Each answer that came, for a test in the page: `window.answers`. */
+  private async answered(thread: string, params: unknown): Promise<Told<"answer">> {
+    const all: unknown[] = Reflect.get(globalThis, "answers") ?? [];
+    Reflect.set(globalThis, "answers", [...all, params]);
+    await new Promise((done) => setTimeout(done, 600));
+    const card = CARDS.find((c) => c.thread === thread);
+    if (card?.told) return card.told;
+    if (!card?.deaf) this.after(400, () => this.turns(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
+    return { result: true };
+  }
+
+  private turns(thread: string, asks: Question | undefined): void {
+    if (asks) this.asked.set(thread, asks);
+    else this.asked.delete(thread);
+    if (this.open === thread) this.state();
+  }
+
   private tell(thread: string): void {
     this.open = thread;
+    const card = this.kind === "cards" ? CARDS.find((c) => c.thread === thread) : undefined;
+    if (card) {
+      this.hears.line({ event: "opened", thread });
+      this.hears.line({ event: "reset", count: 1 });
+      this.hears.line({ event: "turn", turn: said(1, "One thing decides how I go on, so I’d rather ask than guess.", card.plan) });
+      this.state();
+      if (card.then?.ms !== undefined) this.after(card.then.ms, () => this.turns(thread, card.then?.asks));
+      return;
+    }
     this.hears.line({ event: "opened", thread });
     const turns = this.kind === "long" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" ? [] : words(thread);
     if (turns.length > 0) this.hears.line({ event: "reset", count: turns.length });
