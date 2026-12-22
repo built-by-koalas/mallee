@@ -3237,7 +3237,14 @@ while True:
     if now != shown:
         os.write(1, ("\033[2J\033[H" + now.replace("\n", "\r\n")).encode()); shown = now
     if select.select([0], [], [], .02)[0]:
-        with (here / "sent").open("ab") as f: f.write(os.read(0, 64))
+        key = os.read(0, 64)
+        # its mark goes down, and Enter ends its question (before the key is noted: the next question comes after that)
+        if b"\x1b[B" in key:
+            rows = now.split("\n")
+            now = "\n".join([rows[0], "  " + rows[1][2:], "> " + rows[2][2:], *rows[3:]])
+            (here / "screen").write_text(now)
+        if b"\r" in key: (here / "screen").write_text("Working\n")
+        with (here / "sent").open("ab") as f: f.write(key)
 ''')
     ask = lambda text, a, b: (root / "screen").write_text(f"{text}\n> {a}\n  {b}\n  ↑/↓ Navigate · enter Confirm\n")
     def sub(parent, name, who, state, *command):
@@ -3286,25 +3293,28 @@ while True:
     # (chosen, the word of the change goes and Send moves up: a click on it counts once it has stood still)
     time.sleep(.9)
     t.click("Send 2 to docs")
-    for _ in range(100):
-        if (root / "sent").exists(): break
-        time.sleep(.05)
-    else: raise AssertionError("the sub was not answered\n" + t.tmux("capture-pane", "-pt", t.target))
+    def answered(times):
+        """The second choice, whole: its mark moved there, then one Enter."""
+        got = lambda: (root / "sent").read_bytes() if (root / "sent").exists() else b""
+        for _ in range(200):
+            if got().count(b"\r") >= times: break
+            time.sleep(.05)
+        assert got() == b"\x1b[B\r" * times, (got(), t.tmux("capture-pane", "-pt", t.target))
+    answered(1)
     # the next by keys alone
     ask("Rotate the key?", "Yes, rotate it", "Not now")
     t.expect("Not now")
     t.expect("Tab or click to answer")
-    before = (root / "sent").read_bytes()
     t.keys("Tab")
     t.expect("Enter sends")
     t.keys("2")
     t.expect("Send 2 to docs")
     t.keys("Enter")
-    for _ in range(100):
-        if (root / "sent").read_bytes() != before: break
-        time.sleep(.05)
-    else: raise AssertionError("the sub was not answered by keys\n" + t.tmux("capture-pane", "-pt", t.target))
+    answered(2)
     print("PASS  a sub's question answered from the thread, and never the one that took its place")
+    # it asks again: what follows is seen with a question up
+    ask("Rotate the key?", "Yes, rotate it", "Not now")
+    t.expect("Not now")
     # windows too small for a sub, its question or the menu
     size = lambda x, y: (t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y)), time.sleep(.3))
     for x, y in ((40, 12), (9, 9), (5, 5), (3, 3), (1, 1)): size(x, y)
