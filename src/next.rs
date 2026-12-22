@@ -49,10 +49,22 @@ impl Queued {
         Some(Self { kept: Some(file), to, since, ..Self::new(&target, words.into(), telling) })
     }
 
-    fn keep(&mut self, scope: &Path) -> std::io::Result<()> {
+    fn kept_words(&self) -> std::io::Result<compose::Composer> {
         let mut kept = compose::Composer::default();
         kept.set(format!("{}\n{}", serde_json::to_string(&(self.since, &self.target, &self.to))?, self.words));
+        Ok(kept)
+    }
+
+    fn keep(&mut self, scope: &Path) -> std::io::Result<()> {
+        let kept = self.kept_words()?;
         drafts::checkpoint(&mut self.kept, scope, &kept)
+    }
+
+    fn keep_as(&mut self, scope: &Path, sent: bool) -> std::io::Result<()> {
+        // Named as sent from the start so a kill never leaves it waiting to go by itself.
+        let kept = self.kept_words()?;
+        self.kept = Some(drafts::keep_new(scope, &kept, sent)?);
+        Ok(())
     }
 
     fn mark(&mut self, as_: drafts::Kept) -> std::io::Result<()> {
@@ -161,7 +173,7 @@ impl App {
             let (pane, to) = (pane_of(&r, d), conversation(&r, d));
             let known = !pane.is_empty() && !to.is_empty();
             let mut q = Queued { to, ..Queued::new(&r.target, words.into(), Telling::Look) };
-            if let Err(e) = q.keep(&scope).and_then(|()| if known { q.mark(drafts::Kept::Sent) } else { Ok(()) }) {
+            if let Err(e) = q.keep_as(&scope, known) {
                 why = format!(" · not saved: {e}");
                 unkept.push(q);
                 continue;
