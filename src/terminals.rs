@@ -89,7 +89,7 @@ fn tmux_key(key: KeyEvent) -> Option<Vec<String>> {
 
 /// On a shell tab's tmux session: the mark of the mallee it is of, then the session's own id. So one that a
 /// session only inherits (`set -g`) is no mark of it.
-const OWNER: &str = "@mallee_shell";
+pub(super) const OWNER: &str = "@mallee_shell";
 
 /// This mallee's mark: its process id and a word no other has by chance.
 pub(super) fn mark() -> &'static str {

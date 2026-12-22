@@ -6789,6 +6789,34 @@ fn own_host() -> Option<String> {
     (name.starts_with("mallee-ui-") && Path::new(socket).file_name() == Some(name.as_ref())).then(|| socket.to_string())
 }
 
+/// Where the hosts' sockets are.
+fn host_folder() -> PathBuf {
+    let tmp = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
+    PathBuf::from(tmp).join(format!("tmux-{}", rustix::process::getuid().as_raw()))
+}
+
+/// Whether this terminal is shown in a mallee host already: a tab of it, a thread's Terminal tab, or a session of
+/// the agents' server open in one of its tabs. The name in MALLEE_UI_HOST alone says nothing: a tmux server hands it
+/// on to every shell long after that host is gone.
+fn in_a_host() -> bool {
+    if own_host().is_some() { return true; }
+    let Ok(pane) = std::env::var("TMUX_PANE") else { return false };
+    let said = |host: Option<&Path>, args: &[&str]| {
+        let mut tmux = Command::new("tmux");
+        if let Some(host) = host { tmux.arg("-S").arg(host); }
+        let out = tmux.args(args).stdin(std::process::Stdio::null()).output();
+        out.ok().filter(|o| o.status.success()).map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    if !said(None, &["show-options", "-qv", "-t", &pane, terminals::OWNER]).trim().is_empty() { return true; }
+    let clients = said(None, &["list-clients", "-t", &pane, "-F", "#{client_tty}"]);
+    if clients.trim().is_empty() { return false; }
+    let hosts = std::fs::read_dir(host_folder()).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("mallee-ui-"));
+    hosts.into_iter().any(|host| {
+        let panes = said(Some(&host.path()), &["list-panes", "-a", "-F", "#{pane_tty}"]);
+        panes.lines().any(|tty| clients.lines().any(|c| c == tty))
+    })
+}
+
 fn reload_host(setup: impl FnOnce(&mut Command)) -> Result<(), String> {
     // Only the server created by this launch. Never modify an inherited or nested tmux.
     let Some(socket) = own_host() else { return Ok(()) };
@@ -6883,7 +6911,7 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
     // in your own tmux too: mallee's host opens inside its pane, its tabs and keys apart from yours.
     // Not inside a mallee host already, nor when told to start right here (MALLEE_START=here).
     let inside = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
-    if (inside && (std::env::var_os("MALLEE_UI_HOST").is_some() || std::env::var("MALLEE_START").as_deref() == Ok("here")))
+    if (inside && (std::env::var("MALLEE_START").as_deref() == Ok("here") || in_a_host()))
         || mux::under() != mallee_mux::Mux::Tmux
     {
         return Ok(false);
@@ -6928,25 +6956,20 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
     shell_keys(&mut host, &keys::Keys::read().0);
     let status = host.status().map_err(|e| format!("mallee: could not start tmux: {e}"))?;
     // tmux leaves the socket after its last pane exits. Never unlink a detached session.
-    let tmp = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
-    if let Ok(uid) = Command::new("id").arg("-u").output()
-        && let Ok(uid) = String::from_utf8_lossy(&uid.stdout).trim().parse::<u32>()
-    {
-        let socket = PathBuf::from(tmp).join(format!("tmux-{uid}")).join(&name);
-        match std::os::unix::net::UnixStream::connect(&socket) {
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
-            // it stays for as long as it was told how to come back: not when the terminal is what went. Marked
-            // before the words, so none reads them of a host that may end; taken off where they weren't said
-            Ok(_) => if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                let mark = |args: &[&str]| Command::new("tmux").arg("-S").arg(&socket).args(args).status().is_ok_and(|s| s.success());
-                if mark(&["set", "-g", hosted::TOLD, "1"])
-                    && std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_err()
-                {
-                    mark(&["set", "-gu", hosted::TOLD]);
-                }
-            },
-            _ => {}
-        }
+    let socket = host_folder().join(&name);
+    match std::os::unix::net::UnixStream::connect(&socket) {
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => { let _ = std::fs::remove_file(socket); }
+        // it stays for as long as it was told how to come back: not when the terminal is what went. Marked
+        // before the words, so none reads them of a host that may end; taken off where they weren't said
+        Ok(_) => if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            let mark = |args: &[&str]| Command::new("tmux").arg("-S").arg(&socket).args(args).status().is_ok_and(|s| s.success());
+            if mark(&["set", "-g", hosted::TOLD, "1"])
+                && std::io::Write::write_all(&mut std::io::stderr(), format!("Resume with tmux -L {name} attach\n").as_bytes()).is_err()
+            {
+                mark(&["set", "-gu", hosted::TOLD]);
+            }
+        },
+        _ => {}
     }
     if !status.success() { return Err(format!("mallee: tmux exited with {status}")); }
     Ok(true)
