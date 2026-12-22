@@ -183,8 +183,10 @@ fn call(c: &Value, at: &str) -> Turn {
             let content = or(s("CodeContent"), s("Content"));
             let mut t = tool_turn("write", &json!({ "path": file, "content": content }), at);
             // one it asks the person's word on is its plan; its to-do list and its account of what it did are not
-            let asks = arg(&arg(args, "ArtifactMetadata"), "RequestFeedback");
-            let listed = ["/task.md", "/walkthrough.md"].iter().any(|n| t.file.ends_with(n));
+            let mut about = arg(args, "ArtifactMetadata");
+            if let Some(text) = about.as_str() { about = serde_json::from_str(text).unwrap_or_default(); }
+            let asks = arg(&about, "RequestFeedback");
+            let listed = matches!(t.file.rsplit('/').next(), Some("task.md" | "walkthrough.md"));
             if (asks == true || asks == "true") && !listed && !content.trim().is_empty() {
                 t.plan = Some(content.into());
             }

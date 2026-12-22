@@ -23,6 +23,8 @@ pub struct Plan {
     /// a file's: when it changed (ns); a turn's: which
     pub version: u64,
     pub started: bool,
+    /// the conversation's transcript, read again before a reply is sent
+    pub log: PathBuf,
 }
 
 /// What a person says about a plan.
@@ -63,17 +65,40 @@ impl Plan {
         }
     }
 
-    /// Whether it is as it was found: a file changed since is another version, not yet seen.
+    /// Whether it is as it was found, and still the one that waits: a file changed since, or a plan given
+    /// after it, is one not yet seen. Reads the whole transcript.
     fn current(&self) -> bool {
-        match &self.from { From::File(f) => changed(f) == Some(self.version), From::Turn(_) => true }
+        if let From::File(f) = &self.from && changed(f) != Some(self.version) { return false; }
+        // nothing to read again where there is no transcript
+        let Some(agent) = crate::agents::AGENTS.iter().find(|a| **a == self.agent && !self.log.as_os_str().is_empty()) else { return true };
+        let id = self.log.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let turns = readers::read(&readers::Conversation { agent, id, file: self.log.clone(), ..Default::default() });
+        // a transcript on another machine, or one not read by its file alone, has nothing more to say
+        find(&self.agent, &self.log, turns.iter()).is_none_or(|now| now.from == self.from && !now.started)
     }
 }
 
+/// The file opened once and checked as opened: one swapped after it was found, or a folder on the way to
+/// it, for a link, or for a pipe that would wait for a writer, is not read. Its path has no links (owned).
 fn read(file: &Path) -> Option<String> {
-    changed(file)?;
-    let mut text = String::new();
-    std::fs::File::open(file).ok()?.take(CAP).read_to_string(&mut text).ok()?;
-    Some(text)
+    let file = open_unlinked(file)?;
+    file.metadata().ok().filter(|m| m.is_file() && m.len() <= CAP)?;
+    let mut text = Vec::new();
+    file.take(CAP).read_to_end(&mut text).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn open_unlinked(file: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NOFOLLOW_ANY: i32 = 0x2000_0000; // sys/fcntl.h
+    std::fs::File::options().read(true).custom_flags(O_NOFOLLOW_ANY | rustix::fs::OFlags::NONBLOCK.bits() as i32).open(file).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn open_unlinked(file: &Path) -> Option<std::fs::File> {
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+    openat2(CWD, file, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty(), ResolveFlags::NO_SYMLINKS).ok().map(Into::into)
 }
 
 /// When a plan's file changed (ns); None for what is not one: a link, a folder, too long, not there.
@@ -101,7 +126,8 @@ fn folders(agent: &str, transcript: &Path) -> Vec<PathBuf> {
     match agent {
         "claude" => {
             dirs.push(readers::home().join(".claude").join("plans"));
-            dirs.extend(std::env::var_os("CLAUDE_CONFIG_DIR").map(|d| PathBuf::from(d).join("plans")));
+            // an account's own: <its home>/projects/<folder>/<id>.jsonl
+            dirs.extend(transcript.ancestors().nth(3).filter(|_| transcript.ancestors().nth(2).is_some_and(|p| p.ends_with("projects"))).map(|h| h.join("plans")));
             dirs.extend(transcript.parent().map(Path::to_path_buf));
         }
         "grok" => dirs.push(readers::home().join(".cursor").join("plans")),
@@ -113,18 +139,30 @@ fn folders(agent: &str, transcript: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// A path a transcript names, as a plan's: a file itself (no link, on the way to it neither out of the
+/// A path a transcript names, as a plan's, resolved: a file itself (no link, on the way to it neither out of the
 /// folder) in one of `dirs`.
 fn owned(file: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let file = Path::new(file);
     if !file.is_absolute() { return None; }
     changed(file)?;
     let real = file.canonicalize().ok()?;
-    dirs.iter().filter_map(|d| d.canonicalize().ok()).any(|d| real.starts_with(&d)).then(|| file.to_path_buf())
+    dirs.iter().filter_map(|d| d.canonicalize().ok()).any(|d| real.starts_with(&d)).then_some(real)
 }
 
 fn writes(t: &Turn) -> bool {
-    t.kind == "tool" && matches!(t.name.to_lowercase().as_str(), "write" | "edit" | "multiedit" | "strreplace" | "write_file" | "edit_file" | "patch")
+    t.kind == "tool" && matches!(t.name.to_lowercase().as_str(), "write" | "edit" | "multiedit" | "strreplace" | "write_file" | "edit_file" | "patch" | "apply_patch")
+}
+
+/// The file ending in `name` a command puts there: cp's or mv's last word, tee's, or what `>` goes to. One
+/// that only reads it does not give a plan.
+// ponytail: words by spaces, not a shell's reading; a path with spaces, or one written by a script, is missed
+fn put<'a>(command: &'a str, name: &str) -> Option<&'a str> {
+    let word = |w: &'a str| Some(w.trim_matches(['\'', '"', '(', ')'])).filter(|w| w.starts_with('/') && w.ends_with(name));
+    command.split(['\n', ';', '&', '|']).rev().find_map(|part| {
+        let to = part.split('>').skip(1).find_map(|t| word(t.split_whitespace().next()?));
+        let copies = || matches!(part.split_whitespace().next(), Some("cp" | "mv" | "tee" | "install")).then(|| word(part.split('>').next()?.split_whitespace().last()?)).flatten();
+        to.or_else(copies)
+    })
 }
 
 /// The file a turn says its agent's plan is in, for agents that say one so. One given as words in a
@@ -134,9 +172,8 @@ fn named<'a>(agent: &str, t: &'a Turn) -> Option<&'a str> {
     const NAME: &str = "/plan-for-review.md";
     match agent {
         // its plan plugin's file: written, or put there by a command
-        // ponytail: the last word of the command that ends in the name (cp's target); a path with spaces is missed
         "claude" if writes(t) && t.file.ends_with(NAME) => Some(&t.file),
-        "claude" if t.kind == "tool" => t.note.split(|c: char| c.is_whitespace() || "'\"<>;&|()".contains(c)).rfind(|w| w.ends_with(NAME) && w.starts_with('/')),
+        "claude" if t.kind == "tool" => put(&t.note, NAME),
         // the file grok keeps its plan in, which it edits when asked to revise it
         "grok" if writes(t) && t.file.ends_with(".plan.md") => Some(&t.file),
         _ => None,
@@ -162,17 +199,17 @@ where
     let dirs = std::cell::OnceCell::new();
     let own = |f: &str| owned(f, dirs.get_or_init(|| folders(agent, transcript)));
     let asked_in = asked_dir(agent);
-    let (n, given, from) = turns.clone().rev().find_map(|t| {
+    let (n, from) = turns.clone().rev().find_map(|t| {
         let given = t.plan.as_deref();
         let file = named(agent, t)
             .or_else(|| (given.is_some() || writes(t) && Path::new(&t.file).starts_with(&asked_in)).then_some(t.file.as_str()))
             .filter(|f| !f.is_empty());
         let from = file.and_then(&own).map(From::File).or_else(|| given.map(|p| From::Turn(p.to_string())))?;
-        Some((t.n, given.is_some(), from))
+        Some((t.n, from))
     })?;
-    // The last turn that changed it. A command naming claude's file may only read it: there its time alone tells.
+    // an edit of the same file since: a later change of it than the turn that gave it
     let file = match &from { From::File(f) => f.to_str(), From::Turn(_) => None };
-    let last = file.and_then(|f| turns.clone().rev().find(|t| writes(t) && t.file == f)).map_or(0, |t| t.n).max(if given { n } else { 0 });
+    let last = file.and_then(|f| turns.clone().rev().find(|t| writes(t) && own(&t.file).is_some_and(|o| o.as_path() == Path::new(f)))).map_or(n, |t| t.n.max(n));
     let version = match &from { From::File(f) => changed(f)?, From::Turn(_) => n };
     let started = turns.into_iter().any(|t| {
         // claude's own approval is its call's result
@@ -181,7 +218,7 @@ where
                 // ponytail: a turn's time is in seconds; a new version in Start's own second stays hidden
                 && (file.is_none() || crate::types::seconds(&t.at).is_none_or(|at| at >= (version / 1_000_000_000) as i64))
     });
-    Some(Plan { agent: agent.into(), from, version, started })
+    Some(Plan { agent: agent.into(), from, version, started, log: transcript.into() })
 }
 
 /// The plan waiting for the person: none once it is started.
@@ -325,22 +362,32 @@ pub fn deliver(pane: &mux::Pane, plan: &Plan, reply: &Reply, say: impl FnOnce(&s
             Through::Away(r) => {
                 asks::reply(id, agent, &a, &r)?;
                 std::thread::sleep(Duration::from_millis(400));
-                if asks::on_pane(id, agent, &mux::capture(id)).is_some() { return Err("The agent still asks. Your comment was not sent.".into()); }
+                unasked(pane, agent)?;
                 say(&words)
             }
         };
     }
+    // at grok's review a typed letter is a key: "a" approves. Seen but not read (a screen it draws anew) is no prompt
+    if agent == "grok" && screen.lines().rev().filter(|l| !l.trim().is_empty()).take(6).any(|l| l.contains("· plan approval")) { return Err("mallee cannot read grok's review of its plan. Answer it in Terminal. Nothing was sent.".into()); }
     // opencode's Plan agent refuses to build until it is switched
     if agent == "opencode" && *reply == Reply::Start { build(pane)?; }
     say(&words)
 }
 
+/// The agent's screen, or Err while it asks something: keys and Enter would answer that.
+fn unasked(pane: &mux::Pane, agent: &str) -> Result<String, String> {
+    let screen = mux::capture(&pane.id);
+    match asks::on_pane(&pane.id, agent, &screen) {
+        Some(_) => Err("Answer the pending question first. Nothing was sent.".into()),
+        None => Ok(screen),
+    }
+}
+
 /// opencode out of its Plan agent, seen on its screen before anything is said.
 fn build(pane: &mux::Pane) -> Result<(), String> {
-    let mode = || crate::live::mode("opencode", &mux::capture(&pane.id));
     let _input = mux::input(&pane.id)?;
     for _ in 0..4 {
-        match mode().as_deref() {
+        match crate::live::mode("opencode", &unasked(pane, "opencode")?).as_deref() {
             Some("build") => return Ok(()),
             // an agent of the person's own, or one mallee cannot read
             None => return Err("mallee cannot see which agent opencode is on. Switch it to Build in Terminal, then start.".into()),

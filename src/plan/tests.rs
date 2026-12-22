@@ -37,7 +37,7 @@ fn claudes_plan_file_shows_however_written_until_it_is_started() {
     let find = |t: &[Turn]| waiting("claude", &log, t.iter()).map(|p| p.key());
     assert_eq!(find(&[tool(1, "Write", "/tmp/a/notes.md", "")]), None, "a file of another name is no plan");
     let copied = tool(2, "Bash", "", &format!("cp /t/plan-for-review.md {file} && echo ok"));
-    assert_eq!(find(&[copied.clone()]), Some((T * 1_000_000_000, file.clone())));
+    assert_eq!(find(std::slice::from_ref(&copied)), Some((T * 1_000_000_000, file.clone())));
     let mut turns = vec![copied, asked(3, &start_words(&file), LATER), tool(4, "Bash", "", &format!("cat {file}")), tool(5, "Read", &file, "")];
     assert_eq!(find(&turns), None, "read again once started, not shown again");
     write(Path::new(&file), "# Plan 2", T + 100);
@@ -85,7 +85,7 @@ fn groks_plan_is_its_words_then_the_file_it_revises_until_it_is_approved() {
     // its plans folder is the person's: the file rule is tried on the folder itself
     assert_eq!(waiting("grok", &log, [&given].into_iter()).unwrap().from, From::Turn("# Add mul".into()));
     let file = write(&dir.0.join("a.plan.md"), "---\nname: Add\ntodos:\n  []\n---\n\n# Add mul, revised\n", T);
-    let revised = Plan { agent: "grok".into(), from: From::File(owned(&file, &[dir.0.clone()]).unwrap()), version: 1, started: false };
+    let revised = Plan { agent: "grok".into(), from: From::File(owned(&file, std::slice::from_ref(&dir.0)).unwrap()), version: 1, started: false, log: PathBuf::new() };
     assert_eq!(revised.text(), "# Add mul, revised\n", "its fields over it left out");
     let edit = tool(2, "StrReplace", &file, "");
     assert_eq!(named("grok", &edit), Some(file.as_str()));
@@ -142,6 +142,13 @@ fn a_path_from_a_transcript_is_only_a_file_of_this_conversation() {
         assert!(owned(dir.0.join(bad).to_str().unwrap(), mine).is_none(), "{bad}");
     }
     assert!(owned("p.md", mine).is_none(), "a path from nowhere");
+    // swapped after it was found: neither followed nor waited on
+    assert_eq!(read(Path::new(&file)).as_deref(), Some("x"));
+    assert_eq!(read(&dir.0.join("link.md")), None);
+    assert_eq!(read(&dir.0.join("sub/s.md")), None, "a folder on the way");
+    let pipe = dir.0.join("pipe.md");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    assert_eq!(read(&pipe), None);
     fs::File::create(dir.0.join("long.md")).unwrap().set_len(CAP + 1).unwrap();
     assert!(owned(dir.0.join("long.md").to_str().unwrap(), mine).is_none(), "too long");
 }
@@ -176,10 +183,44 @@ fn a_reply_goes_through_the_agents_own_approval_and_no_other_question() {
 }
 
 #[test]
+fn a_plan_replaced_or_started_since_it_was_shown_is_not_replied_to() {
+    let (dir, _) = session("replaced");
+    let log = dir.0.join("t.jsonl");
+    let line = |role: &str, text: &str| format!("{}\n", serde_json::json!({"type": "response_item", "timestamp": "2023-11-14T22:13:20Z", "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}));
+    let one = line("assistant", "<proposed_plan>\n# One\n</proposed_plan>");
+    let shown = Plan { agent: "codex".into(), from: From::Turn("# One".into()), version: 1, started: false, log: log.clone() };
+    fs::write(&log, &one).unwrap();
+    assert!(shown.current());
+    fs::write(&log, one.clone() + &line("assistant", "<proposed_plan>\n# Two\n</proposed_plan>")).unwrap();
+    assert!(!shown.current(), "another is asked about now");
+    fs::write(&log, one + &line("user", "Implement the plan.")).unwrap();
+    assert!(!shown.current(), "started in its own terminal");
+}
+
+#[test]
+fn a_command_gives_claudes_plan_only_where_it_writes_it() {
+    let f = "/p/plan-for-review.md";
+    for c in [format!("cp /t/a.md {f}"), format!("mkdir -p /p && cat > '{f}' <<'EOF'\n# P\nEOF"), format!("echo x | tee {f} >/dev/null")] {
+        assert_eq!(put(&c, "/plan-for-review.md"), Some(f), "{c}");
+    }
+    for c in [format!("cat {f}"), format!("ls -l {f} 2>/dev/null"), format!("cp {f} /t/a.md"), format!("grep x {f} > /t/out")] {
+        assert_eq!(put(&c, "/plan-for-review.md"), None, "{c}");
+    }
+}
+
+#[test]
+fn claudes_other_accounts_keep_their_plans_in_their_own_home() {
+    let (dir, _) = session("account");
+    for d in ["plans", "projects/x"] { fs::create_dir_all(dir.0.join(d)).unwrap(); }
+    let file = write(&dir.0.join("plans/plan-for-review.md"), "# P", T);
+    assert!(waiting("claude", &dir.0.join("projects/x/id.jsonl"), [&tool(1, "Write", &file, "")].into_iter()).is_some());
+}
+
+#[test]
 fn a_changed_or_started_plan_is_not_replied_to() {
     let (dir, _) = session("stale");
     let file = write(&dir.0.join("p.md"), "x", T);
-    let plan = Plan { agent: "pi".into(), from: From::File(file.clone().into()), version: T * 1_000_000_000, started: false };
+    let plan = Plan { agent: "pi".into(), from: From::File(file.clone().into()), version: T * 1_000_000_000, started: false, log: PathBuf::new() };
     let never = |_: &str| -> Result<(), String> { panic!("sent") };
     assert!(deliver(&mux::Pane::default(), &Plan { started: true, ..plan.clone() }, &Reply::Start, never).is_err());
     write(Path::new(&file), "y", T + 1);
