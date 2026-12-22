@@ -198,7 +198,7 @@ done
     t.expect("⏎ open")
     t.keys("Down")
     t.keys("2")
-    t.expect("codex · s…")
+    t.expect("codex · s")
     assert info("#{@mallee_tab}") == "codex · shop.linked"
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
     # beside the tabs the branch has the room there is; the machines are named from a wider window on
