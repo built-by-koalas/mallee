@@ -16,6 +16,8 @@ pub(super) struct Words {
     /// the last number of each window's stream in each thread, for as long as this runs: what hung on its way can come
     /// after its window, and what goes to two threads in any order. A page of an earlier start hasn't this one's key
     pub counts: Mutex<HashMap<(String, String), u64>>,
+    /// the messages taken back into a box since this started, and by which window's stream: said again, it is done already
+    pub backs: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -112,7 +114,7 @@ const GIVEN_BACK: &str = "These words were given back already. Nothing was sent.
 type May<'a> = &'a dyn Fn(&str) -> Result<(), Value>;
 
 impl Words {
-    pub fn new(dir: PathBuf, run: String) -> Self { Self { dir, run, names: Mutex::default(), counts: Mutex::default() } }
+    pub fn new(dir: PathBuf, run: String) -> Self { Self { dir, run, names: Mutex::default(), counts: Mutex::default(), backs: Mutex::default() } }
 
     /// The page's own words about them; `key` is that of what the person did, `may` whether this window can write there.
     /// None: not a method of these.
@@ -152,17 +154,24 @@ impl Words {
                     Ok(told)
                 })
             }
-            "draft" => text().and_then(|text| self.change_if(thread, may, |k, now| {
-                if self.older(stream, now, p) { return changed("Something was written after this. This draft was not kept."); }
-                for id in p["unqueue"].as_array().into_iter().flatten() {
-                    let Some(at) = k.queue.iter().position(|w| *id == *w.id && (!w.maybe || p["anyway"] == true)) else { return changed("This message may have been sent already, or doesn't wait any more. It stays where it is."); };
-                    let back = k.queue.remove(at).id;
-                    k.given_back(&back);
-                }
-                k.sent.retain(|s| !has(&p["done"], &s.key));
-                k.boxed(text, &p["left"])?;
-                Ok(json!(true))
-            })),
+            "draft" => text().and_then(|text| {
+                let ids = || p["unqueue"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                let told = self.change_if(thread, may, |k, now| {
+                    if self.older(stream, now, p) { return changed("Something was written after this. This draft was not kept."); }
+                    for id in ids() {
+                        // (this window took it back already, and never heard so)
+                        if k.queue.iter().all(|w| w.id != id) && self.backs.lock().unwrap().get(id).is_some_and(|by| by == stream) { continue; }
+                        let Some(at) = k.queue.iter().position(|w| w.id == id && (!w.maybe || p["anyway"] == true)) else { return changed("This message may have been sent already, or doesn't wait any more. It stays where it is."); };
+                        let back = k.queue.remove(at).id;
+                        k.given_back(&back);
+                    }
+                    k.sent.retain(|s| !has(&p["done"], &s.key));
+                    k.boxed(text, &p["left"], &p["over"])
+                })?;
+                // (only once it is written down)
+                for id in ids() { self.backs.lock().unwrap().insert(id.into(), stream.into()); }
+                Ok(told)
+            }),
             // its id is the key: asked again, it is the same message
             "queue" => text().and_then(|text| self.change_if(thread, may, |k, now| {
                 if text.trim().is_empty() { return Err(json!({"error": "There are no words."})); }
@@ -392,8 +401,8 @@ impl Kept {
 
     /// What is in the box now. `left`: words of the page that went before and that it has no answer about. Those that are not
     /// here by now go back into the box, before the rest, and never go. So they are in one place, whichever arrives, and in
-    /// whatever order.
-    fn boxed(&mut self, draft: String, left: &Value) -> Result<(), Value> {
+    /// whatever order. `over`: see `joined`; told is the draft where it is another one than was said.
+    fn boxed(&mut self, draft: String, left: &Value, over: &Value) -> Result<Value, Value> {
         let mut all = vec![];
         for w in left.as_array().into_iter().flatten() {
             let (Some(key), Some(words)) = (w["key"].as_str().filter(|k| super::is_key(k)), w["text"].as_str()) else { return Err(super::refused("Words on their way were not named. This draft was not kept.", "unsupported")) };
@@ -407,8 +416,12 @@ impl Kept {
         }
         all.push(draft);
         all.retain(|t| !t.is_empty());
-        self.draft = all.join("\n\n");
-        Ok(())
+        let said = all.join("\n\n");
+        self.draft = match over.as_array() {
+            Some(over) => joined(&self.draft, &over.iter().filter_map(Value::as_str).collect::<Vec<_>>(), &said),
+            None => said.clone(),
+        };
+        Ok(if self.draft == said { json!(true) } else { json!({"draft": self.draft}) })
     }
 
     /// These words were surely not sent: said so with them, and whoever wants to go on from there can.
@@ -426,6 +439,22 @@ impl Kept {
 
     /// These words are no draft any more, if they are all of it.
     fn no_draft(&mut self, text: &str) { if self.draft.trim() == text.trim() { self.draft.clear(); } }
+}
+
+/// What is in the box once a window has written `said` over one of `over`, which are all the texts it knows of here. Is it
+/// none of these by now, another window wrote: its words stay, before those that were said. Only what this one wrote before
+/// and has changed since goes, where it stands in one piece, and a paragraph of both stands once. Those of `said` stay together.
+fn joined(now: &str, over: &[&str], said: &str) -> String {
+    if over.contains(&now) { return said.into(); }
+    let all = format!("\n\n{now}\n\n");
+    // (it is there: said again, or another one put it there)
+    if !said.trim().is_empty() && all.contains(&format!("\n\n{said}\n\n")) { return now.into(); }
+    let own = over.iter().filter(|o| !o.trim().is_empty()).filter_map(|o| all.split_once(&format!("\n\n{o}\n\n")).map(|parts| (o.len(), parts))).max_by_key(|(len, _)| *len);
+    let (before, after) = own.map_or((all.as_str(), ""), |(_, parts)| parts);
+    let mut both: Vec<_> = said.split("\n\n").collect();
+    let mut rest = |part: &str| part.trim_matches('\n').split("\n\n").filter(|p| both.iter().position(|b| b == p).map(|at| both.swap_remove(at)).is_none()).collect::<Vec<_>>().join("\n\n");
+    let parts = [rest(before), said.to_owned(), rest(after)];
+    parts.into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 fn named(names: &HashMap<String, (String, Instant)>, thread: &str) -> String {
@@ -688,6 +717,69 @@ mod tests {
             page.words.moved("pane:7:%1", "claude:c1").unwrap();
             assert_eq!((page.kept("queue"), page.kept("sent").as_array().unwrap().len()), (json!([]), 1), "{method}");
         }
+    }
+
+    #[test]
+    fn a_draft_goes_over_what_its_window_knew_and_joins_what_another_wrote() {
+        for (now, over, said, is, why) in [
+            // nobody else wrote: as it was said, also where something was deleted, or an answer was lost
+            ("One\n\nTwo", vec!["One\n\nTwo"], "One", "One", "deleted"),
+            ("One", vec!["One"], "", "", "all deleted"),
+            ("One tw", vec!["One", "One tw"], "One two", "One two", "an answer was lost"),
+            ("", vec!["One"], "One two", "One two", "nothing is there"),
+            // another window wrote: both stay
+            ("Theirs", vec!["One"], "One two", "Theirs\n\nOne two", "both"),
+            ("Theirs", vec![""], "", "Theirs", "nothing said"),
+            ("Theirs", vec!["One"], "", "Theirs", "all deleted here"),
+            // it arrives again, or the one after it that knows no more than it did
+            ("Theirs\n\nOne two", vec!["One"], "One two", "Theirs\n\nOne two", "twice"),
+            ("One two\n\nTheirs", vec!["One"], "One two", "One two\n\nTheirs", "twice, in its order"),
+            ("Theirs\n\nOne two", vec!["One two"], "One two three", "Theirs\n\nOne two three", "typed on"),
+            ("One\n\nTheirs", vec!["One"], "", "Theirs", "its own deleted"),
+            ("Mine\n\nSaid\n\nMine", vec!["Mine"], "Said", "Mine\n\nSaid\n\nMine", "twice, and theirs has what was changed here"),
+            ("A\n\nOne\n\nTwo\n\nB", vec!["One", "One\n\nTwo"], "Three", "A\n\nThree\n\nB", "the longest it knew"),
+            // a paragraph of both stands once, as often as it is said, and what was said stays in one piece
+            ("Same\n\nTheirs", vec![""], "One\n\nSame\n\nTwo", "Theirs\n\nOne\n\nSame\n\nTwo", "of both"),
+            ("Yes", vec![""], "Yes\n\nNo\n\nYes", "Yes\n\nNo\n\nYes", "said twice"),
+            // part of a line is another line; and lines without a blank one between them are one paragraph
+            ("One two three", vec!["One two"], "One two 3", "One two three\n\nOne two 3", "part of a line"),
+            ("One\nTheirs", vec!["One"], "", "One\nTheirs", "part of a paragraph"),
+            ("가게\n\n장바구니", vec!["장바구니"], "장바구니를", "가게\n\n장바구니를", "other letters"),
+        ] { assert_eq!(joined(now, &over, said), is, "{why}"); }
+    }
+
+    #[test]
+    fn a_last_save_never_goes_over_another_windows_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        let draft = |stream: &str, p: Value| page.ask(stream, "draft", "", p);
+        // a page that doesn't say what it wrote over: as before
+        draft("a", json!({"text": "Fix the ca", "n": 1})).unwrap();
+        assert_eq!(draft("b", json!({"text": "The search", "over": ["Fix the ca"], "n": 1})), Ok(json!(true)));
+        // the first one closes, and what is on its way there is put before its own
+        let close = json!({"text": "Fix the cart", "over": ["Fix the ca"], "left": [{"key": "press-one", "text": "The tests"}], "n": 2});
+        for _ in 0..2 { assert_eq!(draft("a", close.clone()), Ok(json!({"draft": "The search\n\nThe tests\n\nFix the cart"}))); }
+        assert_eq!(page.kept("draft"), "The search\n\nThe tests\n\nFix the cart");
+    }
+
+    #[test]
+    fn a_message_is_taken_back_once_however_often_its_window_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude"});
+        for id in ["wait-one", "wait-two"] { page.ask("a", "queue", id, json!({"text": id, "draft": "Then", "target": target})).unwrap(); }
+        let back = |stream: &str, text: &str, over: Value, ids: Value| page.ask(stream, "draft", "", json!({"text": text, "over": over, "unqueue": ids}));
+        back("a", "Then\n\nwait-one", json!(["Then"]), json!(["wait-one"])).unwrap();
+        // no answer came, and it closes: with what was typed since, whether or not it knows what it had asked for
+        for over in [json!(["Then"]), json!(["Then", "Then\n\nwait-one"])] {
+            back("a", "Then this\n\nwait-one", over, json!(["wait-one"])).unwrap();
+            assert_eq!((page.kept("draft"), page.kept("queue").as_array().unwrap().len()), (json!("Then this\n\nwait-one"), 1));
+        }
+        // another window can have sent it since; and one that never waited, or is refused with it, isn't taken back either
+        for (stream, ids) in [("b", json!(["wait-one"])), ("a", json!(["wait-two", "no-such-one"]))] {
+            assert_eq!(back(stream, "wait-one", json!([""]), ids).unwrap_err()["code"], "changed");
+        }
+        assert_eq!((page.kept("draft"), page.kept("queue").as_array().unwrap().len()), (json!("Then this\n\nwait-one"), 1));
     }
 
     #[test]

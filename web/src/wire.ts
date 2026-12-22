@@ -331,12 +331,15 @@ export interface Calls {
   kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; never?: string[] } };
   /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough. In the same write `done` leave
    *  `sent` and `unqueue` leave the queue. Refused as `changed`, with nothing written: overtaken by a later one (`n`), another
-   *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`.
+   *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`. (One this window took back already is done.)
+   *  `over`: every text mallee can have from this window's view: the one it told or saved last, and those of each save since
+   *  with no answer. Is it none of these by now, another window wrote, and the two are joined: then `draft` is what is kept.
+   *  Without `over` it is written over.
    *  `left`: only in the last save of a window that closes: the words of each say, queue or start to this thread that has no
    *  answer yet, in their order. Those that didn't arrive are put before `text`, and never go: a later `kept` has their keys as
    *  `never`, and their words in `draft`. One to `unqueue` with no answer is named by its id: it still waits, or was
    *  taken back and its words are in `sent`, as doubtful. Not a `say` with `queued`, whose words still wait, nor one whose `done` names the same words */
-  draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; anyway?: true; n?: number }; result: true };
+  draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; anyway?: true; over?: string[]; n?: number }; result: true | { draft: string } };
   /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
    *  Its `key` is its id. `draft`: what is left in the box, in the same write; `n` as in `say` */
   queue: { params: { thread: ThreadId; target: Target; text: string; draft?: string; n?: number }; result: { id: string } };
