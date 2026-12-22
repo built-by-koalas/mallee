@@ -161,8 +161,8 @@ impl Words {
                 let told = self.change_if(thread, may, |k, now| {
                     if self.older(stream, now, p) { return changed("Something was written after this. This draft was not kept."); }
                     for id in ids() {
-                        // (this window took it back already, and never heard so)
-                        let known = self.backs.lock().unwrap().get(id).filter(|(by, _)| by == stream).map(|(_, words)| words.clone());
+                        // (this window took it back already, and never heard so. Not where it would be written over what is there)
+                        let known = self.backs.lock().unwrap().get(id).filter(|(by, _)| by == stream && p["over"].is_array()).map(|(_, words)| words.clone());
                         if let Some(words) = known && k.queue.iter().all(|w| w.id != id) {
                             // no more in the box: another window can have sent them since, so they don't go back there as unsent
                             if !holds(&k.draft, &words) {
@@ -459,7 +459,8 @@ fn holds(text: &str, words: &str) -> bool { !words.trim().is_empty() && format!(
 
 /// What is in the box once a window has written `said` over one of `over`, which are all the texts it knows of here. Is it
 /// none of these by now, another window wrote: its words stay, before those that were said. Only what this one wrote before
-/// and has changed since goes, where it stands in one piece, and a paragraph of both stands once. Those of `said` stay together.
+/// and has changed since goes, where it stands in one piece, and a paragraph it had before and still has stands once. One that
+/// both wrote stands twice: without it the other's words could say something else. Those of `said` stay together.
 fn joined(now: &str, over: &[&str], said: &str) -> String {
     if over.contains(&now) { return said.into(); }
     let all = format!("\n\n{now}\n\n");
@@ -467,7 +468,7 @@ fn joined(now: &str, over: &[&str], said: &str) -> String {
     if holds(now, said) { return now.into(); }
     let own = over.iter().filter(|o| !o.trim().is_empty()).filter_map(|o| all.split_once(&format!("\n\n{o}\n\n")).map(|parts| (o.len(), parts))).max_by_key(|(len, _)| *len);
     let (before, after) = own.map_or((all.as_str(), ""), |(_, parts)| parts);
-    let mut both: Vec<_> = said.split("\n\n").collect();
+    let mut both: Vec<_> = said.split("\n\n").filter(|p| over.iter().any(|o| holds(o, p))).collect();
     let mut rest = |part: &str| part.trim_matches('\n').split("\n\n").filter(|p| both.iter().position(|b| b == p).map(|at| both.swap_remove(at)).is_none()).collect::<Vec<_>>().join("\n\n");
     let parts = [rest(before), said.to_owned(), rest(after)];
     parts.into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
@@ -754,9 +755,10 @@ mod tests {
             ("One\n\nTheirs", vec!["One"], "", "Theirs", "its own deleted"),
             ("Mine\n\nSaid\n\nMine", vec!["Mine"], "Said", "Mine\n\nSaid\n\nMine", "twice, and theirs has what was changed here"),
             ("A\n\nOne\n\nTwo\n\nB", vec!["One", "One\n\nTwo"], "Three", "A\n\nThree\n\nB", "the longest it knew"),
-            // a paragraph of both stands once, as often as it is said, and what was said stays in one piece
-            ("Same\n\nTheirs", vec![""], "One\n\nSame\n\nTwo", "Theirs\n\nOne\n\nSame\n\nTwo", "of both"),
-            ("Yes", vec![""], "Yes\n\nNo\n\nYes", "Yes\n\nNo\n\nYes", "said twice"),
+            // a paragraph this one had before stands once, and what was said stays in one piece
+            ("Same\n\nTheirs", vec!["Same\n\nTwo"], "One\n\nSame\n\nTwo", "Theirs\n\nOne\n\nSame\n\nTwo", "had before"),
+            // but one that the other wrote as well belongs to its words
+            ("Ship today?\n\nNo", vec![""], "Ship Monday?\n\nNo", "Ship today?\n\nNo\n\nShip Monday?\n\nNo", "each its own"),
             // part of a line is another line; and lines without a blank one between them are one paragraph
             ("One two three", vec!["One two"], "One two 3", "One two three\n\nOne two 3", "part of a line"),
             ("One\nTheirs", vec!["One"], "", "One\nTheirs", "part of a paragraph"),
@@ -786,9 +788,11 @@ mod tests {
         for id in ["wait-one", "wait-two"] { page.ask("a", "queue", id, json!({"text": id, "draft": "Then", "target": target})).unwrap(); }
         let back = |stream: &str, text: &str, over: Value, ids: Value| page.ask(stream, "draft", "", json!({"text": text, "over": over, "unqueue": ids}));
         back("a", "Then\n\nwait-one", json!(["Then"]), json!(["wait-one"])).unwrap();
-        // no answer came, and it closes: with what was typed since, whether or not it knows what it had asked for
-        for over in [json!(["Then"]), json!(["Then", "Then\n\nwait-one"])] {
-            back("a", "Then this\n\nwait-one", over, json!(["wait-one"])).unwrap();
+        // (a page that doesn't say what it writes over is refused, as before)
+        assert_eq!(back("a", "Then this\n\nwait-one", Value::Null, json!(["wait-one"])).unwrap_err()["code"], "changed");
+        // no answer came, and it closes, with what was typed since
+        for _ in 0..2 {
+            back("a", "Then this\n\nwait-one", json!(["Then", "Then\n\nwait-one"]), json!(["wait-one"])).unwrap();
             assert_eq!((page.kept("draft"), page.kept("queue").as_array().unwrap().len()), (json!("Then this\n\nwait-one"), 1));
         }
         // another window can have sent it since; and one that never waited, or is refused with it, isn't taken back either
