@@ -249,6 +249,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Quit", "ctrl-d"),
 ];
 
+/// Another mallee is asked for this thread; the one in hand stays usable until it answers.
+struct Asking {
+    thread: String,
+    /// the pane in hand as it was asked for
+    from: String,
+    /// keys went somewhere since
+    typed: bool,
+}
+
 #[derive(Default)]
 struct Help {
     hooks: Option<hooks::Status>,
@@ -715,15 +724,6 @@ struct Selection {
 
 /// How many of a thread's last turns are laid out at first: a long one's earlier turns when it is read up to.
 const DEPTH: usize = 600;
-
-/// Another mallee is asked for this thread; the one in hand stays usable until it answers.
-struct Asking {
-    thread: String,
-    /// the pane in hand as it was asked for
-    from: String,
-    /// keys went somewhere since
-    typed: bool,
-}
 
 struct App {
     /// when mallee opened: the loading screen shows a while, till there is something to show
