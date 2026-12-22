@@ -8,6 +8,7 @@ import UserNotifications
     enum News: Equatable { case asks(AgentThread), done(AgentThread) }
 
     private let center = UNUserNotificationCenter.current()
+    private let add: (UNNotificationRequest) -> Void
     private weak var chat: Chat?
     private var last: [AgentThread] = []
     private var away = false
@@ -17,7 +18,8 @@ import UserNotifications
     private var peek: (thread: String, before: String?)?
     private var time = UIBackgroundTaskIdentifier.invalid
 
-    override init() {
+    init(add: @escaping (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0) }) {
+        self.add = add
         super.init()
         center.delegate = self
         let options: UNNotificationActionOptions = [.authenticationRequired, .foreground]
@@ -94,7 +96,10 @@ import UserNotifications
         let asker = [question.asked_by?.name ?? "", question.asked_by?.agent ?? ""].filter { !$0.isEmpty }
         let by = (asker + [machine]).joined(separator: " · ")
         guard !asker.isEmpty, by.count <= 40, command.count + cwd.count <= 120,
-              [by, command, cwd].allSatisfy({ !$0.contains("\n") && Plain.string($0) == $0 }) else { return nil }
+              [by, command, cwd].allSatisfy({
+                  // Right-to-left letters would be drawn in another order than the machine reads them.
+                  !$0.contains("\n") && Plain.string($0) == $0 && !$0.unicodeScalars.contains(where: Plain.isRightToLeft)
+              }) else { return nil }
         return (by, "\(command)\nin \(cwd)")
     }
 
@@ -113,7 +118,10 @@ import UserNotifications
             case .done(let thread):
                 post(thread.thread, title: thread.label + (thread.state == .failed ? " failed" : " is done"), subtitle: "", body: thread.doing ?? "")
             case .asks(let thread):
+                // The open thread can tell its question before the list does. The fuller notice stays.
+                if thread.thread == chat.thread, let request = chat.session?.asks?.request, request == told { continue }
                 post(thread.thread, title: thread.headline, subtitle: thread.detail, body: "")
+                rang.insert(thread.thread)
                 if chat.thread != thread.thread, peek == nil, chat.canNavigate, chat.draft.isEmpty {
                     peek = (thread.thread, chat.thread)
                     chat.open(thread.thread)
@@ -124,24 +132,26 @@ import UserNotifications
         if let id = chat.thread, let ask = chat.session?.asks, let request = ask.request, let shown = Self.approvable(ask), told != request {
             told = request
             // The agent’s own words can be long, and would push the command out of sight.
-            post(id, title: "Needs your OK", subtitle: shown.by, body: shown.body, request: request)
+            post(id, title: "Needs your OK", subtitle: shown.by, body: shown.body, request: request, sound: rang.remove(id) == nil)
         }
     }
     private var told: String?
+    // Threads whose plain notice made its sound. The one that takes its place is silent.
+    private var rang = Set<String>()
 
-    private func post(_ thread: String, title: String, subtitle: String, body: String, request: String? = nil) {
+    private func post(_ thread: String, title: String, subtitle: String, body: String, request: String? = nil, sound: Bool = true) {
         let content = UNMutableNotificationContent()
         content.title = Plain.string(title)
         content.subtitle = Plain.string(subtitle)
         content.body = Plain.string(body)
-        content.sound = .default
+        content.sound = sound ? .default : nil
         content.threadIdentifier = thread
         content.userInfo = ["thread": thread]
         if let request {
             content.categoryIdentifier = "run"
             content.userInfo["request"] = request
         }
-        center.add(UNNotificationRequest(identifier: thread, content: content, trigger: nil))
+        add(UNNotificationRequest(identifier: thread, content: content, trigger: nil))
     }
 
     // Not the async form: that one tells UIKit it is done from a background thread, and UIKit then ends the app.
@@ -171,9 +181,10 @@ import UserNotifications
         chat.notice = "Nothing was sent. Look at the question and answer it here."
     }
 
-    // Something may still be on its way. The link carries one move at a time.
+    // Something may still be on its way. The link carries one move at a time. UIKit waits for this, so not for long.
     private func go(to thread: String, _ chat: Chat) async {
-        for _ in 0..<50 where chat.connected && !chat.canNavigate { try? await Task.sleep(for: .milliseconds(100)) }
+        let end = ContinuousClock.now + .seconds(5)
+        while chat.connected && !chat.canNavigate && .now < end { try? await Task.sleep(for: .milliseconds(100)) }
         chat.visit(thread)
     }
 

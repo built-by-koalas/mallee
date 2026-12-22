@@ -15,31 +15,86 @@ struct Exchange: Identifiable {
 }
 
 extension Exchange {
-    // "Read 4 files, wrote 1, ran 2 commands". The agents name the same tools differently.
-    var summary: String {
-        var read = Set<String>(), wrote = Set<String>()
-        var ran = 0, other = 0
-        for step in steps {
-            let what = step.note.isEmpty ? step.text : step.note
-            switch step.name?.lowercased() {
-            case "read", "view", "view_file", "read_file": read.insert(what)
-            case "write", "edit", "multiedit", "notebookedit", "apply_patch", "write_to_file", "write_file", "edited": wrote.insert(what)
-            case "bash", "shell", "exec_command", "shell_command", "run_command": ran += 1
-            default: other += 1
+    // What the thread does right now. In one that is past every step has ended.
+    enum Moment { case past, working, asking }
+    // claude says the same of a command that was refused and of one stopped halfway.
+    enum Phase: CaseIterable { case done, running, wanted, stopped, refused }
+
+    func phase(of step: Turn, now: Moment, agent: String, refused: Set<String> = []) -> Phase {
+        switch step.status {
+        case "rejected": return .refused
+        case "interrupted", "error": return refused.contains(step.id) ? .refused : step.status == "error" ? .done : .stopped
+        case "ok": return .done
+        default:
+            // Only claude tells of every step how it ended. Of the others a step that something came after has.
+            guard now != .past, step.output?.isEmpty != false, agent == "claude" || step.id == steps.last?.id else { return .done }
+            return now == .asking ? .wanted : .running
+        }
+    }
+
+    // "Read 4 files, wrote 1, ran 2 commands, wants to run 1 command". Only what ran is said to have run.
+    func summary(now: Moment = .past, agent: String = "", refused: Set<String> = []) -> String {
+        func count(_ n: Int, _ noun: String) -> String { n == 1 ? "1 \(noun)" : "\(n) \(noun)s" }
+        let phases = Dictionary(grouping: steps) { phase(of: $0, now: now, agent: agent, refused: refused) }
+        var parts: [String] = []
+        for phase in Phase.allCases {
+            let steps = phases[phase] ?? []
+            for act in Turn.Act.allCases {
+                let same = steps.filter { $0.act == act }
+                guard !same.isEmpty else { continue }
+                let files = act == .read || act == .write
+                let n = files ? Set(same.map { $0.note.isEmpty ? $0.text : $0.note }).count : same.count
+                let read = phase == .done && act == .write && steps.contains { $0.act == .read }
+                let what = read ? String(n) : count(n, files ? "file" : act == .run ? "command" : parts.isEmpty ? "step" : "other step")
+                parts.append(phase == .stopped ? what + " refused or stopped" : [act.words(phase), what].filter { !$0.isEmpty }.joined(separator: " "))
             }
         }
-        func count(_ n: Int, _ noun: String) -> String { n == 1 ? "1 \(noun)" : "\(n) \(noun)s" }
-        var parts: [String] = []
-        if !read.isEmpty { parts.append("read " + count(read.count, "file")) }
-        if !wrote.isEmpty { parts.append("wrote " + (read.isEmpty ? count(wrote.count, "file") : String(wrote.count))) }
-        if ran > 0 { parts.append("ran " + count(ran, "command")) }
-        if other > 0 { parts.append(count(other, parts.isEmpty ? "step" : "other step")) }
         let text = parts.joined(separator: ", ")
         return text.prefix(1).uppercased() + text.dropFirst()
     }
 }
 
 extension Turn {
+    // The agents name the same tools differently.
+    enum Act: CaseIterable {
+        case read, write, run, other
+
+        func words(_ phase: Exchange.Phase) -> String {
+            let (past, now, plain) = switch self {
+            case .read: ("read", "reading", "read")
+            case .write: ("wrote", "writing", "write")
+            case .run: ("ran", "running", "run")
+            case .other: ("", "", "take")
+            }
+            return switch phase {
+            case .done, .stopped: past
+            case .running: now
+            case .wanted: "wants to " + plain
+            case .refused: "did not " + plain
+            }
+        }
+    }
+
+    var act: Act {
+        switch name?.lowercased() {
+        case "read", "view", "view_file", "read_file": .read
+        case "write", "edit", "multiedit", "notebookedit", "apply_patch", "write_to_file", "write_file", "edited": .write
+        case "bash", "shell", "exec_command", "shell_command", "run_command": .run
+        default: .other
+        }
+    }
+
+    // The host tells every step as done: "Ran cargo test". One that is not says what it is instead.
+    func title(_ phase: Exchange.Phase) -> String {
+        let told = text.isEmpty ? subject ?? name ?? kind : text
+        guard phase != .done, let space = told.firstIndex(of: " "),
+              ["Ran", "Read", "Edited", "Wrote", "Updated", "Created"].contains(told[..<space]) else { return told }
+        let rest = String(told[told.index(after: space)...])
+        guard phase != .stopped, act != .other else { return rest }
+        let words = act.words(phase)
+        return words.prefix(1).uppercased() + words.dropFirst() + " " + rest
+    }
+
     func stepDetail(in windows: [Worktree.Window]) -> String? {
         guard note.hasPrefix("mallee sub ") else { return nil }
         var words = String(decoding: note.utf8.prefix(512), as: UTF8.self).split(whereSeparator: \.isWhitespace)

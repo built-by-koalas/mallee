@@ -113,7 +113,7 @@ struct ReviewView: View {
                 Text("Stop \(at + 1) of \(review.stops.count)").sized(13, .semibold).foregroundStyle(Color.second)
                 Spacer()
                 if at > 0 {
-                    Button { move(-1) } label: { Text("Previous").sized(13, .semibold).foregroundStyle(Color.leaf).frame(minWidth: 44, minHeight: 44) }
+                    Button { move(-1) } label: { Text("Previous").sized(13, .semibold).foregroundStyle(Color.leaf).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                         .buttonStyle(.plain).padding(.vertical, -12).accessibilityLabel("Previous stop")
                 }
             }

@@ -90,7 +90,7 @@ struct ChatView: View {
             } else {
                 ConversationView(chat: chat) { page = $0 }
             }
-            if chat.notice != nil || chat.interruptedSend != nil {
+            if chat.notice != nil || (chat.interruptedSend != nil && !startedQuietly) {
                 HStack {
                     if let message = chat.notice {
                         Text(message).font(.footnote)
@@ -130,6 +130,7 @@ struct ChatView: View {
         }
     }
 
+    private var startedQuietly: Bool { if case .started = chat.interruptedSend { true } else { false } }
     private var planWaits: Bool { chat.session?.asks?.plan == true }
 
     private func answer(_ question: Question) {

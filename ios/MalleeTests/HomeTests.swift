@@ -185,10 +185,56 @@ private func threads(_ json: String) throws -> [AgentThread] {
         turn.name = name
         return turn
     }
-    func summary(_ steps: Turn...) -> String { Exchange(id: "1", steps: steps).summary }
+    func summary(_ steps: Turn...) -> String { Exchange(id: "1", steps: steps).summary() }
     #expect(summary(step("Read", "a"), step("read", "b"), step("Read", "a"), step("apply_patch", "c")) == "Read 2 files, wrote 1")
     #expect(summary(step("Edit", "a"), step("Bash", "b"), step("Grep", "c")) == "Wrote 1 file, ran 1 command, 1 other step")
     #expect(summary(step(nil, "a"), step(nil, "b")) == "2 steps")
+}
+
+@Test func onlyWhatRanIsSaidToHaveRun() {
+    func step(_ n: UInt64, _ status: String, _ name: String = "Bash") -> Turn {
+        var turn = Turn(n: n, kind: "tool", text: name == "Bash" ? "Ran rm -rf build" : "Edited a.rs", status: status, at: "", note: "c\(n)")
+        turn.name = name
+        return turn
+    }
+    func summary(_ steps: [Turn], _ now: Exchange.Moment, _ agent: String = "claude", refused: Set<String> = []) -> String {
+        Exchange(id: "1", steps: steps).summary(now: now, agent: agent, refused: refused)
+    }
+    let two = [step(1, "ok"), step(2, "")]
+    #expect(summary(two, .asking) == "Ran 1 command, wants to run 1 command")
+    #expect(summary([step(2, "")], .asking) == "Wants to run 1 command")
+    #expect(summary(two, .working) == "Ran 1 command, running 1 command")
+    #expect(summary(two, .past) == "Ran 2 commands")
+    #expect(summary([step(1, "ok"), step(2, "rejected")], .past) == "Ran 1 command, did not run 1 command")
+    #expect(summary([step(1, "rejected", "Edit")], .past) == "Did not write 1 file")
+    // Refused here, or refused or stopped somewhere else: claude writes the same for both.
+    #expect(summary([step(1, "interrupted")], .past, refused: ["1"]) == "Did not run 1 command")
+    #expect(summary([step(1, "interrupted")], .past) == "1 command refused or stopped")
+    // A command that failed did run. Agents that never tell how a step ended have only their last one open.
+    #expect(summary([step(1, "error")], .past) == "Ran 1 command")
+    #expect(summary([step(1, ""), step(2, "")], .asking, "agy") == "Ran 1 command, wants to run 1 command")
+    #expect(summary([step(1, ""), step(2, "")], .asking) == "Wants to run 2 commands")
+    #expect([.done, .running, .wanted, .refused, .stopped].map { step(1, "").title($0) }
+        == ["Ran rm -rf build", "Running rm -rf build", "Wants to run rm -rf build", "Did not run rm -rf build", "rm -rf build"])
+}
+
+@Test func theCommandIsNotSaidTwiceAndNothingElseIsLost() throws {
+    func heading(_ text: String, _ command: String) throws -> [String] {
+        let json = try #require(String(data: JSONEncoder().encode([text, command]), encoding: .utf8)).dropFirst().dropLast()
+        let parts = try JSONDecoder().decode([String].self, from: Data("[\(json)]".utf8))
+        var asks = try JSONSerialization.jsonObject(with: Data(#"{"options":[],"notes":[],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":true}"#.utf8)) as? [String: Any] ?? [:]
+        (asks["text"], asks["command"]) = (parts[0], parts[1])
+        let found = try JSONDecoder().decode(Question.self, from: JSONSerialization.data(withJSONObject: asks)).heading
+        return [found.title, found.rest]
+    }
+    let box = "Bash command\n Do it\n\n rm -rf build\n\n Do you want to proceed?"
+    #expect(try heading(box, "rm -rf build") == ["Do you want to proceed?", "Bash command\nDo it"])
+    #expect(try heading(" Bash command\n cd a\n   ls\n Go?", "cd a\n  ls") == ["Go?", "Bash command"])
+    // Not there whole, or not as rows of its own: the text as it is.
+    for command in ["rm -rf build && ls", "rm -rf", "rm -rf build\nls", "", "rm -rf build\u{A0}"] { #expect(try heading(box, command) == [box, ""]) }
+    #expect(try heading("rm -rf build", "rm -rf build") == ["rm -rf build", ""])
+    // Said twice, only one goes. Hidden characters stay to be spelled out.
+    #expect(try heading("ls\nls\nGo?\u{200B}", "ls") == ["Go?\u{200B}", "ls"])
 }
 
 private func question(_ fields: String, options: String = #""Yes","Yes, always","No""#) throws -> Question {
@@ -456,6 +502,165 @@ private func question(_ fields: String, options: String = #""Yes","Yes, always",
     // No turn will ever show these words, so the reply is all there is to wait for.
     try phone.receive(#"{"id":\#(try await phone.call().id),"result":{"through":0}}"#)
     #expect(phone.chat.pending == nil && phone.chat.draft.isEmpty)
+}
+
+@Test func anUnansweredStartStaysTheVerySameRequest() throws {
+    func places(_ box: String) throws -> Places {
+        try JSONDecoder().decode(Places.self, from: Data(#"""
+        {"machines":[{"name":"MacBook","state":"ok","projects":[{"id":"m","name":"m"}],"agents":[{"name":"claude","installed":true,"models":[],"efforts":[]}]},
+         {"name":"box","state":"\#(box)"\#(box == "ok" ? #","projects":[{"id":"b","name":"b"}],"agents":[{"name":"codex","installed":true,"models":[],"efforts":[]}]"# : "")}]}
+        """#.utf8))
+    }
+    var draft = NewThread(machine: "box", project: "b", agent: "codex", text: "Go", key: "k")
+    func change(_ edit: (inout NewThread) throws -> Void) rethrows {
+        let old = draft
+        try edit(&draft)
+        draft.rekey(from: old)
+    }
+    change { $0.unanswered = true }
+    try change { $0.settle(in: try places("connecting")) }
+    #expect(draft.key == "k" && draft.machine == "box" && draft.agent == "codex" && draft.project == "b" && draft.unanswered)
+    try change { $0.settle(in: try places("ok")) }
+    #expect(draft.key == "k" && draft.unanswered)
+    // Other words are other work.
+    change { $0.text = "Go on" }
+    #expect(draft.key != "k" && !draft.unanswered)
+    // Nothing is on its way, so a machine that is away gives its place to one that is ready.
+    let key = draft.key
+    try change { $0.settle(in: try places("offline")) }
+    #expect(draft.machine == "MacBook" && draft.agent.isEmpty && draft.project == nil && draft.key != key)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aNewThreadsWordsComeBackWhenItsAgentNeverGotThem() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    func start(_ id: String) async throws {
+        async let started = phone.chat.call(.start, NewThread(machine: "box", text: " Paint it "))
+        try phone.receive(#"{"id":\#(try await phone.call().id),"result":{"thread":"\#(id)"}}"#)
+        guard case .started(id) = try await started else { Issue.record("Expected the new thread"); return }
+    }
+    func open(_ id: String, _ turns: String..., more: String = "") async throws {
+        phone.chat.open(id)
+        try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":\#(turns.count)}"#)
+        for turn in turns { try phone.receive(turn) }
+        try phone.receive(phone.state(id, more: more))
+    }
+    let asked = #"{"event":"turn","turn":{"n":1,"kind":"asked","text":"Paint it","status":"","at":"","note":""}}"#
+    let failed = #"{"event":"send_failed","thread":"ID","error":"Answer the startup question first."}"#
+    // Before it is opened. The agent has named the conversation meanwhile.
+    try await start("pane:7")
+    try phone.receive(failed.replacing("ID", with: "pane:7"),
+                      #"{"event":"home","host":"MacBook","machines":[],"threads":[{"thread":"claude:x","was":"pane:7","machine":"box","agent":"claude","state":"idle"}]}"#)
+    try await open("claude:x")
+    #expect(phone.chat.draft == "Paint it" && phone.chat.notice == "Answer the startup question first.")
+    phone.chat.draft = ""
+    // While it is open.
+    try await start("b")
+    try await open("b")
+    #expect(phone.chat.draft.isEmpty && phone.chat.restorableDraft == nil && phone.chat.interruptedSend != nil)
+    try phone.receive(failed.replacing("ID", with: "b"))
+    #expect(phone.chat.draft == "Paint it" && phone.chat.interruptedSend == nil)
+    phone.chat.draft = ""
+    // Its turn is there: nothing is left to give back.
+    try await start("c")
+    try await open("c", asked)
+    #expect(phone.chat.interruptedSend == nil && phone.chat.draft.isEmpty)
+    // The link went before anyone knew.
+    try await start("d")
+    try await open("d")
+    phone.chat.suspend()
+    #expect(phone.chat.restorableDraft == "Paint it")
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func wordsAnsweredWhileAwayAreNotUnconfirmed() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    func open(_ id: String, _ turns: String...) async throws {
+        phone.chat.open(id)
+        try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":\#(turns.count)}"#)
+        for turn in turns { try phone.receive(turn) }
+        try phone.receive(phone.state(id))
+    }
+    func turn(_ n: Int, _ kind: String, _ text: String) -> String {
+        #"{"event":"turn","turn":{"n":\#(n),"kind":"\#(kind)","text":"\#(text)","status":"","at":"","note":""}}"#
+    }
+    try await open("a", turn(1, "asked", "Go on"), turn(2, "said", "Done"))
+    phone.chat.draft = "Go on"
+    phone.chat.send()
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":{"through":2}}"#)
+    try await open("b")
+    // The same words from before it was sent prove nothing.
+    try await open("a", turn(1, "asked", "Go on"), turn(2, "said", "Done"))
+    #expect(phone.chat.restorableDraft == "Go on")
+    try await open("b")
+    try await open("a", turn(1, "asked", "Go on"), turn(2, "said", "Done"), turn(3, "asked", "Go on"), turn(4, "said", "Done again"))
+    #expect(phone.chat.interruptedSend == nil && phone.chat.draft.isEmpty)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aCommentTheAgentNeverGotGoesBackToThePlan() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    phone.chat.open("a")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("a", target: nil))
+    let comment = PlanComment(thread: "a", version: "v", line: "2. Two", text: "Which?")
+    func send() async throws {
+        async let sent = phone.chat.call(.planComment, comment)
+        try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#)
+        _ = try await sent
+    }
+    let failed = #"{"event":"send_failed","thread":"a","error":"No pane."}"#
+    try await send()
+    try phone.receive(failed)
+    #expect(phone.chat.returned == .init(comment: comment, reason: "No pane.") && phone.chat.draft.isEmpty)
+    phone.chat.returned = nil
+    // Its turn came, so a later failure is not about it.
+    try await send()
+    try phone.receive(#"{"event":"turn","turn":{"n":1,"kind":"asked","text":"On the plan: Which?","status":"","at":"","note":""}}"#, failed)
+    #expect(phone.chat.returned == nil)
+    // Told after the person went home.
+    try await send()
+    phone.chat.back()
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, failed)
+    #expect(phone.chat.returned?.comment == comment && phone.chat.notice?.contains("No pane.") == true)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aDraftFollowsAThreadNamedWhileOnHome() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    phone.chat.open("pane:4")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("pane:4"))
+    phone.chat.draft = "Half a thought"
+    phone.chat.back()
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#,
+                      #"{"event":"home","host":"MacBook","machines":[],"threads":[{"thread":"claude:c","was":"pane:4","machine":"box","agent":"claude","state":"idle"}]}"#)
+    phone.chat.open("claude:c")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("claude:c"))
+    #expect(phone.chat.draft == "Half a thought")
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func anOlderHostOnTheSameMachineShowsItsKoalas() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    phone.chat.open("a")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("a"))
+    phone.chat.connect()
+    try phone.receive(#"{"connect":1,"koala":1,"sessions":true}"#, #"{"event":"opened"}"#, #"{"event":"koalas","koalas":[]}"#)
+    #expect(phone.chat.thread == nil && !phone.chat.hasHome && phone.chat.onHome)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aStepRefusedHereIsKnownNotToHaveRun() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    let asks = #","asks":{"text":"Run it?","options":["Yes","No"],"notes":[],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":true,"write_in":null,"request":"r1","kind":"permission","command":"ls","whole":true,"once":1,"deny":2}"#
+    phone.chat.open("a")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":1}"#,
+                      #"{"event":"turn","turn":{"n":3,"kind":"tool","name":"Bash","text":"Ran ls","status":"","at":"","note":"ls"}}"#, phone.state("a", more: asks))
+    #expect(phone.chat.moment == .asking)
+    phone.chat.answer(try #require(phone.chat.session?.asks), target: try #require(phone.chat.session?.target), choices: [2])
+    let call = try await phone.call()
+    #expect(phone.chat.refused.isEmpty)
+    try phone.receive(#"{"id":\#(call.id),"result":true}"#)
+    #expect(phone.chat.refused == ["3"])
 }
 
 private let homeFixture = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "home.jsonl")

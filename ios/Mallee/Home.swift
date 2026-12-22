@@ -252,7 +252,7 @@ struct HomeView<Account: View>: View {
             } else {
                 Button(action: start) {
                     HStack(spacing: 10) {
-                        Image(systemName: "plus").font(.system(size: 19, weight: .medium)).foregroundStyle(Color.ink)
+                        Image(systemName: "plus").font(.system(size: 19, weight: .medium)).foregroundStyle(Color.ink).accessibilityHidden(true)
                         Text("Ask koala, or start a thread").sized(16).foregroundStyle(Color.second)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
