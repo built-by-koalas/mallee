@@ -44,6 +44,7 @@ struct Answer<T> {
 pub(crate) enum Refusal {
     Gone,
     Occupied,
+    Changed,
     Unsupported(String),
     Message(String),
 }
@@ -57,6 +58,7 @@ impl Refusal {
         match self {
             Self::Gone => json!({"id": id, "code": "gone", "error": "The saved agent is no longer available in that pane."}),
             Self::Occupied => json!({"id": id, "code": "occupied", "error": "This chat is open on another connection. Retry after it disconnects."}),
+            Self::Changed => json!({"id": id, "code": "changed", "error": "The question changed or closed. Nothing was sent."}),
             Self::Unsupported(error) => json!({"id": id, "code": "unsupported", "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
@@ -468,14 +470,14 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             return Ok(Value::Array(heads));
         }
         "answer" => {
-            let a = s.state.asks.clone().ok_or("The agent is no longer asking")?;
-            let (expected, reply) = read_answer(a, &state(s)["asks"], p)?;
-            if s.target().opened.is_some_and(|p| !p.stream.is_empty()) {
-                let pane = mux::all_panes().into_iter().find(|q| q.id == s.pane()).ok_or(Refusal::Gone)?;
-                let request = expected.prompt.clone();
-                let question = crate::sub::Question { asks: Asks { prompt: None, ..expected }, request, custom: false };
-                crate::sub::answer_shown(&pane, &question, question.asks.ticked.clone(), reply)?;
-                return Ok(json!(true));
+            let opened = s.opened.is_some();
+            let a = s.state.asks.clone().ok_or_else(|| if opened { Refusal::Changed } else { "The agent is no longer asking".into() })?;
+            let shown = state(s)["asks"].take();
+            if opened && p["question"].is_object() && !crate::asks::unchanged(&p["question"], &shown) { return Err(Refusal::Changed); }
+            let (expected, reply) = read_answer(a, &shown, p)?;
+            if opened {
+                let request = p["question"]["request"].as_str().ok_or("This question can only be answered on its own screen.")?;
+                return if s.phone_answer(&expected, reply, request)? { Ok(json!(true)) } else { Err(Refusal::Changed) };
             }
             s.reply(&expected, &reply, p["question"]["request"].as_str())?;
         }
@@ -700,6 +702,12 @@ mod tests {
         // said while it works, then one that could not be typed
         say(&mut out, &Answer { id: json!(5), result: json!({"through": 2}) }).unwrap();
         say(&mut out, &json!({"event": "send_failed", "thread": "claude:5a77", "error": "Answer the startup question first. Your message is still in the composer.", "disconnected": false})).unwrap();
+        // what a permission lets run; one run on another machine, whose conversation is there
+        say(&mut out, &home.sample_leave(&mut s)).unwrap();
+        say(&mut out, &Answer { id: json!(9), result: true }).unwrap();
+        say(&mut out, &Refusal::Changed.reply(json!(10))).unwrap();
+        home.sample_elsewhere(&mut s);
+        Said { sent: true, ..Default::default() }.tell(&s, &mut out).unwrap();
         // at rest it has no target
         s.phone_home();
         say(&mut out, &Answer { id: json!(6), result: true }).unwrap();

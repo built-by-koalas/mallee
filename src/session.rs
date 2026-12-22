@@ -1514,6 +1514,35 @@ impl Session {
         Ok(())
     }
 
+    /// Answers what an opened thread asks, if it still does: a sub's or a stream's as `mallee sub answer` does.
+    /// False, nothing sent: it changed, closed, or was asked again.
+    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str) -> Result<bool, String> {
+        let target = self.target();
+        target.check_input()?;
+        let stream = target.opened.as_ref().is_some_and(|p| !p.stream.is_empty());
+        if !stream {
+            if asks::pane_prompt(&target.pane, &self.agent, a).as_deref() != Some(request) { return Ok(false); }
+            if tmux::line_input(&target.pane)? { return Err("Finish this line-mode question in Terminal.".into()); }
+            // several keys, and no hook that says it is still the same one between them
+            if asks::permission(&target.pane).is_none() && (!a.ticked.is_empty() || !matches!(reply, asks::Reply::Choices(_))) {
+                return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
+            }
+        }
+        let Some(pane) = mux::all_panes().into_iter().find(|p| p.id == target.pane) else { return Ok(false) };
+        let asks = types::Asks { prompt: (!stream).then(|| request.to_owned()), ..a.clone() };
+        let shown = sub::Question { asks, request: stream.then(|| request.to_owned()), custom: false };
+        let choice = match &reply {
+            asks::Reply::Choices(ns) if a.ticked.is_empty() => ns.first().copied(),
+            _ => None,
+        };
+        match sub::answer_shown(&pane, &shown, a.ticked.clone(), reply) {
+            Err(e) if e == sub::CHANGED => return Ok(false),
+            said => said?,
+        }
+        self.record_send("", choice, true);
+        Ok(true)
+    }
+
     pub fn question_tab(&self, i: usize) -> Result<(), String> {
         let Some(a) = &self.state.asks else { return Ok(()) };
         if i > a.tabs.len() || i == a.tab { return Ok(()); }
