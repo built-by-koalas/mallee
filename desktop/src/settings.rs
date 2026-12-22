@@ -17,6 +17,7 @@ use mallee::{
     agents::AgentInfo,
     config_file, kept,
     memory::{self, Fact},
+    notify,
 };
 use std::path::{Path, PathBuf};
 
@@ -117,6 +118,7 @@ pub(crate) struct Settings {
     menu: Option<Menu>,
     /// The agent and model a new thread starts with.
     start: (String, String),
+    notify: bool,
     places: Result<Vec<String>, String>,
     accounts: Vec<Account>,
     memory: Vec<Remembered>,
@@ -227,6 +229,7 @@ impl Settings {
             page: Page::General,
             menu: None,
             start: Default::default(),
+            notify: true,
             places: Ok(vec![]),
             accounts: vec![],
             memory,
@@ -241,6 +244,7 @@ impl Settings {
     /// Everything as its file has it now.
     fn read(&mut self, cx: &mut Context<Self>) {
         self.start = mallee::session::last_chosen().unwrap_or_else(|| ("claude".into(), String::new()));
+        self.notify = notify::on();
         self.places = mallee::branch::place_names();
         self.accounts = accounts::all(&accounts::builtin());
         for m in &mut self.memory {
@@ -406,6 +410,30 @@ impl Settings {
         });
         let shown = div().flex().items_center().gap(px(6.)).child(agent_icon(agent, 14., t)).child(agent_words(agent, model));
         let start = self.select(Menu::Agent, shown, choices.collect(), cx);
+        let on = self.notify;
+        let switch = div()
+            .id("notifications")
+            .debug_selector(|| "notifications".into())
+            .role(Role::Switch)
+            .aria_label("Notifications")
+            .aria_toggled(on.into())
+            .flex_none()
+            .w(px(30.))
+            .h(px(17.))
+            .p(px(2.))
+            .flex()
+            .when(on, |s| s.justify_end())
+            .rounded(px(9.))
+            .bg(if on { t.t1.opacity(0.25) } else { t.sel })
+            .cursor_pointer()
+            .child(div().size(px(13.)).rounded_full().bg(if on { t.t1 } else { t.t3 }))
+            .on_click(cx.listener(move |s, _, _, cx| s.done(notify::set_on(!on), cx)));
+        // macOS takes notifications only from an app in a bundle.
+        let when = if cfg!(target_os = "macos") && cx.app_path().is_err() {
+            "When an agent asks or finishes; only once mallee is installed as an app"
+        } else {
+            "When an agent asks or finishes while mallee is behind; muted threads stay quiet"
+        };
         let places = match &self.places {
             Ok(names) if names.is_empty() => "Named after the branch".into(),
             Ok(names) => names.join(", "),
@@ -418,6 +446,7 @@ impl Settings {
             row("Reading size", "Document prose in threads and notes", reading, t).into_any_element(),
             heading("Agents", t).into_any_element(),
             row("Default agent", "Used for New Thread; follows the last one started", start, t).into_any_element(),
+            row("Notifications", when, switch, t).into_any_element(),
             heading("Workspace", t).into_any_element(),
             row(
                 "Worktree names",

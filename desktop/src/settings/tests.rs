@@ -77,6 +77,10 @@ fn theme_reading_size_and_the_default_agent_are_kept_where_the_apps_read_them() 
     click(cx, model);
     assert_eq!(mallee::session::last_chosen(), Some(("codex".into(), "gpt-6.3".into())));
     settings.read_with(cx, |s, _| assert_eq!((s.menu, s.failed.clone()), (None, None)));
+    click(cx, "notifications");
+    assert!(!notify::on());
+    click(cx, "notifications");
+    assert!(notify::on());
     // Opened again it is the same window, and closing it leaves the app's.
     cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();

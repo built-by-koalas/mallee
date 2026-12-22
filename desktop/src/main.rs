@@ -46,6 +46,7 @@ mod panel;
 mod plan;
 mod jobs;
 mod new_thread;
+mod notify;
 mod notes;
 mod review;
 mod settings;
@@ -195,6 +196,7 @@ impl Shell {
                         shell.finished_since(&data);
                         shell.marks = sidebar::Marks::read();
                         shell.marks.take_back(&data);
+                        shell.notify_since(&data, cx);
                         let first = shell.data.replace(data).is_none();
                         if first && shell.in_notes {
                             shell.open_notes(cx);
@@ -655,6 +657,7 @@ fn main() {
             cx.on_action(new_thread::welcome::open);
             cx.set_global(Prefs::read());
             settings::dress(cx);
+            notify::start(cx);
             // Settings alone does not keep the app open.
             cx.on_window_closed(|cx, _| {
                 if !cx.windows().iter().any(|w| w.downcast::<Shell>().is_some()) {
