@@ -164,6 +164,8 @@ struct Shell {
     agents_read: Option<gpui::Task<()>>,
     /// The Machines place, shown instead of the thread.
     machines: Option<machines::Page>,
+    /// The agents other machines run in these projects.
+    there: machines::There,
     /// By pane: its agent's state when last listed, and the thread its last notification opens.
     states: HashMap<String, State>,
     told: HashMap<String, (Option<String>, ThreadKey)>,
@@ -234,6 +236,7 @@ impl Shell {
                         if first && shell.in_notes {
                             shell.open_notes(cx);
                         }
+                        shell.follow_there(cx);
                         shell.place_agents(cx);
                         shell.sync_inbox(cx);
                         shell.show_listed(cx);

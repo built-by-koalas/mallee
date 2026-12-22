@@ -6,7 +6,7 @@ use crate::{
     catalog::{State, Thread},
     compose::input::{Field, Input},
     icons::{agent_icon, state_glyph},
-    machines::{At, tilde},
+    machines::{At, placed, tilde},
 };
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Pixels, Role, ScrollHandle,
@@ -159,6 +159,7 @@ impl Shell {
         for (i, p) in data.projects.iter().enumerate() {
             if let Some(at) = self.worktrees.projects.get_mut(&p.root) {
                 at.agents = agents(&data.koala, &p.threads, i, &at.machines);
+                at.agents.extend(placed(&self.there, &p.root, &at.machines));
             }
         }
         let Some((_, picker)) = &self.worktrees.picker else { return };
@@ -271,6 +272,8 @@ impl Shell {
             at.machines.retain(|m| m.name != machine);
             at.follow();
         }
+        self.there.forget(machine);
+        self.sync_inbox(cx);
         self.place_agents(cx);
     }
 

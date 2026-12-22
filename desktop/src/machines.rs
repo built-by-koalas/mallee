@@ -23,6 +23,9 @@ use std::{
     path::Path,
 };
 
+mod there;
+pub(crate) use there::{Away, There, Unread, placed};
+
 /// One line of typing, with what it is for before it.
 pub(crate) struct Line {
     input: Input,
@@ -837,11 +840,17 @@ impl Shell {
                     s.ask_remove(name.clone(), cx);
                 }))
         });
+        let waits = self.there.agents().iter().filter(|a| a.at.machine == m.name && a.state == State::Waiting).count();
+        let waits = (waits > 0).then(|| if waits == 1 { "1 agent waits on you".into() } else { format!("{waits} agents wait on you") });
         let row = button(main_row(icon, &title).rounded(px(6.)), format!("machine-{}", m.name), &title, false, t)
             .group("machine")
             .aria_expanded(open)
-            .aria_label(format!("{title}, {state}"))
+            .aria_label(format!("{title}, {}{state}", waits.as_ref().map_or(String::new(), |w| format!("{w}, "))))
             .child(div().ml(px(3.)).min_w_0().truncate().text_size(px(14.)).text_color(t.t2).child(m.ssh.clone()))
+            .children(waits.map(|w| {
+                let words = div().flex().flex_none().items_center().gap(px(4.)).debug_selector(|| "machine-waits".into());
+                words.children(state_glyph(State::Waiting, t)).child(caption(w, t).text_color(t.wait))
+            }))
             .child(div().flex_1())
             .children(remove)
             .child(caption(state, t).flex_none())
@@ -978,17 +987,32 @@ impl Shell {
     fn worktree_row(&self, page: &Page, w: &Worktree, local: bool, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
         let name = if w.branch.is_empty() { &w.name } else { &w.branch };
         let open = page.stack.as_ref().is_some_and(|s| local && s.path == w.path);
+        let there = self.there.agents().into_iter().filter(|a| !local && a.at.machine == w.machine && a.at.path == w.path).collect::<Vec<_>>();
         // An agent on a machine keeps its terminal in a session here, but does not run here.
         let mut agents: Vec<&str> =
             w.windows.iter().filter(|w| w.machine.is_empty() && !w.agent.is_empty()).map(|w| w.agent.as_str()).collect();
         agents.dedup();
+        if !there.is_empty() {
+            agents.clear();
+        }
+        let asks = there.iter().find_map(|a| Some((a, a.question.as_ref()?)));
+        let words = asks.map(|(a, q)| format!("{} asks: {}", a.agent, q.asks.text.trim().lines().next().unwrap_or_default()));
         let row = child_row()
             .child(div().flex().flex_none().w(px(27.)).child(icon!("branch", t.t2).size(px(13.))))
             .child(div().min_w_0().truncate().child(name.clone()))
             .children(agents.into_iter().map(|a| agent_icon(a, 14., t)))
+            .children(there.iter().map(|a| {
+                div().flex().flex_none().items_center().gap(px(2.)).child(agent_icon(&a.agent, 14., t)).children(state_glyph(a.state, t))
+            }))
+            .children(words.map(|w| div().min_w_0().truncate().text_color(t.t2).child(w)))
             .child(div().flex_1())
-            .child(caption(work(w), t).flex_none());
+            .child(caption(if asks.is_some() { "Answer in Inbox".into() } else { work(w) }, t).flex_none());
         let id = format!("worktree-{}-{}", w.machine, w.path);
+        if asks.is_some() {
+            return button(row, id, &format!("worktree-{name}"), false, t)
+                .child(icon!("chev", t.t2).size(px(13.)))
+                .on_click(cx.listener(|s, _, window, cx| s.toggle_inbox(window, cx)));
+        }
         // ponytail: only worktrees here open their stack; one there needs a restack no lost connection can cut short.
         if !local {
             return row.id(id).debug_selector(|| format!("worktree-{name}")).child(div().flex_none().w(px(13.)));
