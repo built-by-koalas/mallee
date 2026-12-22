@@ -442,7 +442,7 @@ if __name__ == "__main__":
     ends_cleanly()
     for check in CHECKS:
         if sys.argv[2:] and check.__name__ not in sys.argv[2:]: continue
-        with tempfile.TemporaryDirectory(prefix="mallee-words-", dir="/tmp") as directory:
+        with tempfile.TemporaryDirectory(prefix="mw-", dir="/tmp") as directory:
             root = Path(directory).resolve()
             try:
                 check(root)
