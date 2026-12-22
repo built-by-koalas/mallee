@@ -33,7 +33,13 @@ impl Sight {
         let sight = self.clone();
         let drawn = move |all: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let hitbox = window.insert_hitbox(all, HitboxBehavior::Normal);
-            sight.0.borrow_mut().held = Some(NEW);
+            {
+                // A key can come between this draw and the look at it: until then what the last look found holds.
+                let mut seen = sight.0.borrow_mut();
+                if seen.part.is_none() && seen.whole.is_none() {
+                    seen.held = Some(NEW);
+                }
+            }
             // What lies over it is drawn after it.
             window.defer(cx, move |window, cx| {
                 let now = cx.background_executor().now();
