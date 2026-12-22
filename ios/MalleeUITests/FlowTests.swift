@@ -280,6 +280,24 @@ final class FlowTests: XCTestCase {
         see(app.staticTexts["Comment sent."])
     }
 
+    func testAReviewWalksItsStopsAndAsksForAFix() {
+        launch()
+        openAtomic("Review")
+        see(app.staticTexts["Stop 1 of 3"])
+        XCTAssertTrue(app.staticTexts["Removed line 213:   fs::write(&path, note.body())?;"].exists)
+        app.buttons["Ask codex to fix"].tap()
+        see(app.buttons["Sent to codex"])
+        app.buttons["Next stop"].tap()
+        see(app.staticTexts["Stop 2 of 3"])
+        XCTAssertFalse(button("to fix").exists)
+        app.buttons["Previous stop"].tap()
+        see(app.staticTexts["Stop 1 of 3"])
+        app.buttons["Next stop"].tap()
+        app.buttons["Next stop"].tap()
+        app.buttons["Done"].tap()
+        see(app.buttons["More"])
+    }
+
     func testShotsOfThePlan() {
         looks("plan") {
             openAtomic("Plan")
@@ -293,6 +311,13 @@ final class FlowTests: XCTestCase {
             see(button("Would you like to proceed?"))
             button("Would you like to proceed?").tap()
             see(button("Write each note to a temp file first."))
+        }
+    }
+
+    func testShotsOfTheReview() {
+        looks("review") {
+            openAtomic("Review")
+            see(app.staticTexts["Stop 1 of 3"])
         }
     }
 

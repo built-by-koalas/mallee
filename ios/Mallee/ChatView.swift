@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum ThreadPage { case plan }
+enum ThreadPage { case plan, review }
 
 struct ChatView: View {
     @Bindable var chat: Chat
@@ -25,6 +25,8 @@ struct ChatView: View {
             } else if let page, let thread = chat.thread {
                 switch page {
                 case .plan: PlanView(chat: chat, thread: thread) { self.page = nil }
+                case .review:
+                    ReviewView(chat: chat, thread: thread, agent: chat.session?.agent ?? chat.row?.agent ?? "the agent") { self.page = nil }
                 }
             } else {
                 screen
@@ -202,6 +204,7 @@ struct ChatView: View {
                 if let folder = session.cwd, !folder.isEmpty { Text(folder) }
             }
             if chat.session?.plan == true { Button("Plan", systemImage: "list.bullet.clipboard") { page = .plan } }
+            if chat.session?.review == true { Button("Review", systemImage: "checklist") { page = .review } }
             Button(chat.hasHome ? "New thread" : "New koala", systemImage: "square.and.pencil", action: newChat)
                 .disabled(!chat.canNavigate)
         } label: { Image(systemName: "ellipsis").roundButton() }
