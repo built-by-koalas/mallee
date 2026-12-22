@@ -38,7 +38,7 @@ pub(crate) fn mono(cx: &gpui::App) -> &'static str {
                 .get_font_for_id(fonts.resolve_font(&gpui::font(*name)))
                 .is_some_and(|f| f.family == *name)
         })
-        // The packages recommend DejaVu, which every Linux distribution carries.
+        // The packages require DejaVu, which every Linux distribution carries.
         .unwrap_or(if cfg!(target_os = "macos") { "Menlo" } else { "DejaVu Sans Mono" })
 }
 

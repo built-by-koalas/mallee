@@ -678,7 +678,9 @@ fn a_plan_comment_queues_stops_and_fails_with_its_line() {
     // One that fails comes back on its line.
     queue(cx, "Later?");
     let control = repo.join("parent.screen");
-    fs::write(&control, "4").unwrap();
+    // Whole at once: the agent ends if it reads the file while it is still empty.
+    fs::write(repo.join("parent.tmp"), "4").unwrap();
+    fs::rename(repo.join("parent.tmp"), &control).unwrap();
     while control.exists() {
         std::thread::sleep(Duration::from_millis(5));
     }

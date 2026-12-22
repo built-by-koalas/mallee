@@ -204,7 +204,7 @@ fn diff_since(root: &std::path::Path, path: &str, head: bool) -> Result<Vec<Row>
 
 /// `panes` reads mallee's agent windows too, which opens a tmux watcher.
 fn worktrees_for(root: &str, only: Option<&str>, panes: bool) -> Vec<places::Worktree> {
-    let Ok(mut all) = mallee_branches::Repo::open(std::path::Path::new(root)).and_then(|r| r.worktrees()) else { return vec![] };
+    let Ok((repo, mut all)) = mallee_branches::Repo::open(std::path::Path::new(root)).and_then(|r| { let all = r.worktrees()?; Ok((r, all)) }) else { return vec![] };
     if let Some(cwd) = only {
         let Some(path) = checkout_path(cwd, all.iter().map(|w| w.path.as_path())).map(|p| p.to_owned()) else { return vec![] };
         all.retain(|w| w.path == path);
@@ -212,9 +212,7 @@ fn worktrees_for(root: &str, only: Option<&str>, panes: bool) -> Vec<places::Wor
     let mut heads: std::collections::HashMap<_, _> = all.iter().filter_map(|w| Some((w.branch.as_deref()?, w.head.clone()))).collect();
     // A remote base such as origin/main need not have a checkout. Resolve it once per refresh.
     for w in all.iter().filter(|w| !w.main && w.branch.is_some() && !w.base.is_empty()) {
-        heads.entry(&w.base).or_insert_with(|| {
-            git(&w.path, &["rev-parse", "--verify", "--quiet", &w.base]).and_then(|s| String::from_utf8(s).ok()).unwrap_or_default().trim().into()
-        });
+        heads.entry(&w.base).or_insert_with(|| repo.commit(&w.base).unwrap_or_default());
     }
     // The poller keeps just its last set of successful comparisons. Dirty files are always live.
     type History = std::collections::HashMap<(String, String, std::path::PathBuf), Counts>;
@@ -254,7 +252,7 @@ fn worktrees_for(root: &str, only: Option<&str>, panes: bool) -> Vec<places::Wor
         for _ in 0..all.len().min(8) {
             s.spawn(|| loop {
                 let Some((w, (changed, counts, keep))) = jobs.lock().unwrap().next() else { break };
-                *changed = git(&w.path, &["status", "--porcelain"]).map_or(0, |out| out.iter().filter(|&&b| b == b'\n').count() as u64);
+                *changed = mallee_branches::changed(w);
                 let Some(branch) = w.branch.as_deref().filter(|_| !w.main) else { continue };
                 let key = comparison(w);
                 if let Some(pair) = &key {
@@ -306,6 +304,15 @@ fn windows(path: &str, panes: &[mux::Pane]) -> Vec<places::Window> {
             name: p.actor().into(), kind: "agent".into(), agent: p.agent.clone(), ..Default::default()
         })
         .collect()
+}
+
+/// The agents in worktrees already listed, read again without git.
+pub fn refresh_windows(list: &mut [places::Worktree]) {
+    let panes = mux::all_panes();
+    for w in list {
+        w.windows = windows(&w.path, &panes);
+        w.session = !w.windows.is_empty();
+    }
 }
 
 /// Other opened projects with live agents, without running status or diff in each checkout.
@@ -403,11 +410,7 @@ pub(crate) fn snapshots(dir: &str, mut say: impl FnMut(&str) -> bool, wait: impl
             list = worktrees(dir);
             git_read = Some(Instant::now());
         } else {
-            let panes = mux::all_panes();
-            for w in &mut list {
-                w.windows = windows(&w.path, &panes);
-                w.session = !w.windows.is_empty();
-            }
+            refresh_windows(&mut list);
         }
         for w in list.iter_mut().filter(|w| !w.path.contains("/.claude/worktrees/")) {
             for win in &mut w.windows { crate::session::InboxPreview::read(win); }

@@ -732,11 +732,10 @@ printf '\033[2J\033[HThinking high\n──────────\n \n───
         phone.close()
 
 
+tui_terminal.ends_cleanly()
 with tempfile.TemporaryDirectory(prefix="koala-", dir="/tmp") as temp:
     root = Path(temp).resolve()
     try:
         exercise(root)
     finally:
-        for socket in [*root.glob("home/tmux-*/mallee-ui-*"), root / "mux", root / "home/private.sock"]:
-            if socket.is_socket():
-                subprocess.run(["tmux", "-S", str(socket), "kill-server"], capture_output=True)
+        tui_terminal.end_servers(root)

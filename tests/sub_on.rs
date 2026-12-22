@@ -1,15 +1,9 @@
 //! `mallee sub start --on <machine>` end to end: ssh is a stand-in that runs the line in another home,
 //! and the agent there is a script that writes down where it ran.
+mod lab;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-
-struct Tmux(PathBuf);
-impl Drop for Tmux {
-    fn drop(&mut self) {
-        let _ = Command::new("tmux").arg("-S").arg(&self.0).arg("kill-server").output();
-    }
-}
 
 fn script(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
@@ -26,7 +20,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 #[test]
 fn a_sub_on_a_machine_works_in_that_machines_checkout_and_leaves_nothing_here() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = lab::Lab::new();
     let dir = temp.path().canonicalize().unwrap();
     let (mac, lab, bin) = (dir.join("mac"), dir.join("lab"), dir.join("bin"));
     for d in [mac.join("src/garden"), lab.join(".local/bin"), bin.clone()] { std::fs::create_dir_all(d).unwrap(); }
@@ -55,7 +49,6 @@ cd "$HOME" && exec sh -c "$*"
     script(&lab.join(".local/bin/claude"), "#!/bin/sh\n(pwd; git rev-parse HEAD; git branch --show-current) > \"$HOME/ran.tmp\"\nmv \"$HOME/ran.tmp\" \"$HOME/ran\"\necho ready\nexec sleep 60\n");
     script(&bin.join("claude"), "#!/bin/sh\nexit 1\n");
 
-    let _tmux = Tmux(dir.join("mux"));
     let mallee = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_mallee")).args(args).current_dir(&linked)
             .env("HOME", &mac).env("XDG_CONFIG_HOME", mac.join(".config")).env("SHELL", "/bin/sh")
