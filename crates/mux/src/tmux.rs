@@ -946,7 +946,7 @@ mod tests {
         std::fs::write(&img, "x").unwrap();
         let p = img.to_string_lossy().to_string();
         let (i, w) = images(&format!("what is {p} this?\nsee /no/such.png"));
-        assert_eq!(i, [p]);
+        assert_eq!(i, [p.clone()]);
         assert_eq!(w, "what is this?\nsee /no/such.png");
         assert_eq!(images("plain words"), (vec![], "plain words".into()));
         // one that isn't there is words here, and may be there for an agent elsewhere
