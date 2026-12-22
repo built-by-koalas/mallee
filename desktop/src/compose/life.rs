@@ -1169,8 +1169,11 @@ fn words_to_a_sub_started_again_count_as_sent_once_it_shows_them() {
     l.until("rest", |l| l.compose(|c| !c.sending && c.pending.is_empty() && !c.working()));
     ends(&mut l);
     let noted = l.away().with_file_name(".cache/mallee").join(format!("own-{OWN}"));
+    // By that name, which is all `ps` has of one that ended and is not collected yet.
+    let claude = l.away().with_file_name("claude");
+    std::os::unix::fs::symlink("/bin/sh", &claude).unwrap();
     let runs_on = |began: &str| {
-        let child = Command::new("sh").args(["-c", "while :; do sleep 1; done", "claude"]).spawn().unwrap();
+        let child = Command::new(&claude).args(["-c", "while :; do sleep 1; done"]).spawn().unwrap();
         let line = format!("echo {0} {began} > '{1}'", child.id(), noted.with_extension("pid").display());
         assert!(Command::new("sh").args(["-c", &line.replace("PID", &child.id().to_string())]).status().unwrap().success());
         child
@@ -1198,12 +1201,13 @@ fn words_to_a_sub_started_again_count_as_sent_once_it_shows_them() {
     l.keys("and last", "enter");
     l.until("the refusal", |l| l.compose(|c| !c.sending && c.draft.buf.text == "and last"));
     assert!(other.try_wait().unwrap().is_none() && l.says().contains("still running on box"), "{}", l.says());
+    // Ended, though nobody collected it: it no longer counts as running.
     other.kill().unwrap();
-    other.wait().unwrap();
     fs::remove_file(&noted).unwrap();
     l.cx.simulate_keystrokes("enter");
     l.until("the refusal", |l| l.says().contains("which conversation"));
     assert!(!mux::alive(&pane) && l.told_on_box().len() == 5, "{}", l.says());
+    other.wait().unwrap();
 }
 
 // Until it is at its prompt, what is typed goes to ssh or a login shell there.
