@@ -15,7 +15,7 @@ from tui_terminal import BIN, Terminal, ends_cleanly, environment, isolated, pre
 
 def named_subs(root):
     home, repo, _, agent = prepare(root)
-    agent.write_text('#!/bin/sh\necho "ready $TMUX_PANE"\nwhile read line; do echo "$line" >> "$HOME/$TMUX_PANE"; done\n')
+    agent.write_text('#!/bin/sh\necho "ready $TMUX_PANE"\necho "? for shortcuts"\nwhile read line; do echo "$line" >> "$HOME/$TMUX_PANE"; done\n')
     agent.chmod(0o700)
     env = dict(environment(home), TMUX_TMPDIR=str(root))
 
@@ -46,7 +46,7 @@ def named_subs(root):
     assert "mallee sub wait retry" in sub("ask", "retry", "by-name", cwd=root)
     assert "mallee sub wait retry" in sub("ask", sid, "by-id")
     log = home / pane
-    wait_for(lambda: log.read_text().splitlines() if log.exists() else [], ["by-name", "by-id"])
+    wait_for(lambda: log.read_text().splitlines() if log.exists() else [], ["Test relay", "by-name", "by-id"])
     assert sub("wait", sid, "retry", "--timeout", "0").count("still") == 1
     (home / "bin/pi").write_text(agent.read_text())
     sub("start", "pi", "--name", "search-pi", "Check retry")
@@ -194,7 +194,7 @@ def failed_sub(root):
                                 capture_output=True, text=True, timeout=10)
         assert result.returncode and "ended as it started" in result.stderr, result
         assert "started on its task" not in result.stdout, result
-    print("PASS  failed starts for command-line, headless and typed tasks")
+    print("PASS  failed starts, headless and typed")
 
 
 def gone_folder(root):

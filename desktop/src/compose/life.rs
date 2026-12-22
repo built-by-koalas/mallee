@@ -1016,7 +1016,7 @@ impl Life<'_> {
         let parent = self.start("Export notes");
         mallee::remote::machine::save("box", "box", None).unwrap();
         let there = self.away().with_file_name("shop").to_string_lossy().into_owned();
-        let ssh = mallee::sub::interactive_argv(["claude", "--session-id", OWN].map(String::from).to_vec(), None, "box", &there, OWN);
+        let ssh = mallee::sub::interactive_argv(["claude", "--session-id", OWN].map(String::from).to_vec(), "box", &there, OWN);
         let repo = self.repo.to_string_lossy().into_owned();
         let pane = mux::open(&repo, &repo, "claude", &ssh).unwrap();
         let since = mallee::now().to_string();

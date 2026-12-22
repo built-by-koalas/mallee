@@ -182,6 +182,32 @@ pub fn label(pane: &str, key: &str, value: &str) {
     let _ = run(&["set-option", "-p", "-t", pane, &format!("@{key}"), value]);
 }
 
+/// `label` for a person's words, however long: by stdin, as a command line can be read by any program here, and looked
+/// at after, for tmux says nothing of one it didn't take.
+pub fn label_words(pane: &str, key: &str, words: &str) -> Result<(), String> {
+    use std::io::Write;
+    let line = format!("set-option -p -t {pane} @{key} \"{}\"\n", in_quotes(words));
+    let mut set = crate::at::command(tmux().args(["source-file", "-"])).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("tmux: {e}"))?;
+    let wrote = set.stdin.take().map(|mut i| i.write_all(line.as_bytes())).transpose();
+    let ended = set.wait();
+    wrote.and(ended.map(|_| ())).map_err(|e| format!("tmux: {e}"))?;
+    if labelled(pane, key) == words.trim_end_matches('\n') { Ok(()) } else { Err(format!("tmux did not keep words on {pane}")) }
+}
+
+/// Words as they stand between double quotes in tmux's own files: on one line, for it drops what a line there begins with.
+fn in_quotes(words: &str) -> String {
+    let mut said = String::with_capacity(words.len());
+    for c in words.chars() {
+        match c {
+            '\n' => said.push_str("\\n"),
+            '\r' => said.push_str("\\r"),
+            '\\' | '"' | '$' | '~' => said.extend(['\\', c]),
+            c => said.push(c),
+        }
+    }
+    said
+}
+
 /// A pane's @<key>, "" when it has none.
 pub fn labelled(pane: &str, key: &str) -> String {
     run(&["display", "-p", "-t", pane, &format!("#{{@{key}}}")]).map(|o| o.trim_end_matches('\n').to_string()).unwrap_or_default()
@@ -819,6 +845,11 @@ mod tests {
         assert_eq!(named_socket().as_deref().unwrap(), sock.to_str().unwrap());
         run(&["new-session", "-d", "-s", "t", "-x", "80", "-y", "10", "cat"]).unwrap();
         let pane = run(&["display", "-p", "-t", "t", "#{pane_id}"]).unwrap().trim().to_string();
+        // a label takes words as they are, and more of them than a command line does
+        for words in ["it's \"$HOME\" \\n ~/x #{pane_id} #S; %1\n\n   # set in\n\ttab é ❯ \\".to_string(), "~ long".repeat(8000)] {
+            label_words(&pane, "mallee_words", &words).unwrap();
+            assert_eq!(labelled(&pane, "mallee_words"), words);
+        }
         // Leaving a quiet pane stops the reader without needing one last change to its screen.
         let current = std::sync::Arc::new(());
         let reading = std::sync::Arc::downgrade(&current);
