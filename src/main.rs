@@ -679,6 +679,7 @@ const ON_ITS_WAY: &str = "The answer before is still on its way.";
 /// Enter in a thread come to with its question up already.
 const CHOOSE_ONE: &str = "Nothing was sent. Choose an answer first.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
+const EARLY: &str = "That number came too soon and was not taken. Choose again.";
 pub(crate) const LOOK_AGAIN: &str = "It may have arrived. Look, then choose it again.";
 
 /// Question input never borrows the follow-up draft.
@@ -988,6 +989,10 @@ struct App {
     address: Option<browser::Address>,
     /// when the question in front went by another's answer
     closed: Option<Instant>,
+    /// when it went, by whoever's answer
+    gone: Option<Instant>,
+    /// a number was dropped as it came too soon: the Enter behind it is no choice
+    early: bool,
     /// the mark (`asks::mark`) on its pane as the question in front was first shown, and the last one that a question went by
     marks: (String, String),
     input: compose::Composer,
@@ -1191,6 +1196,8 @@ impl App {
             browsing: None,
             address: None,
             closed: None,
+            gone: None,
+            early: false,
             marks: Default::default(),
             files,
             files_read: std::cell::Cell::new(Instant::now()),
@@ -2549,6 +2556,8 @@ impl App {
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
                 if self.question.stale { self.question.error = Some(CHOOSE_AGAIN.into()); }
+                if self.early { self.question.error = Some(EARLY.into()); }
+                if self.session.state.asks.is_none() { self.gone = Some(Instant::now()); }
                 // the message box, or an answer in words, was being written; or it was answered, and nothing is left to choose
                 let writing = old.sent || old.sending || old.words.is_some() || self.ahead > 0 || !old.given && !self.input.text.is_empty();
                 if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
@@ -3283,6 +3292,7 @@ impl App {
         self.question.sending = true;
         // (from here on what is typed ahead is typed after the answer)
         self.ahead = 0;
+        self.early = false;
         self.question.error = None;
         self.session.note.clear();
         self.session.answer(answer, self.question.ticks.clone());
@@ -3340,6 +3350,9 @@ impl App {
         if self.question.sending || a.options.is_empty() { return; }
         // (an Enter held, or pressed twice: what it would send again, the agent could take for its next question)
         if self.question.refused && self.question.pick.is_none() { return self.question.error = Some(if self.question.held { asks::ANSWERED } else { LOOK_AGAIN }.into()); }
+        if self.early && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
+            return self.question.error = Some(EARLY.into());
+        }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
         if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_AGAIN.into());
@@ -6977,6 +6990,19 @@ impl App {
                 return self.dash_card = false;
             }
         }
+        // a number while no question can take it (an answer is on its way, the next one isn't drawn, or one went just now) is for one
+        // of them, not for a message. ("2 more things" loses its 2 there: it is said)
+        let soon = match &self.session.state.asks {
+            Some(a) => !a.options.is_empty() && (self.question.sending || !self.question_drawn()),
+            None => self.gone.is_some_and(|t| t.elapsed() < CLOSED),
+        };
+        if soon && key.modifiers.is_empty() && matches!(key.code, KeyCode::Char('0'..='9')) && self.input.text.is_empty()
+            && self.sub_card.is_none() && !self.dash {
+            (self.session.dirty, self.early, self.question.error) = (true, true, Some(EARLY.into()));
+            return self.session.note = EARLY.into();
+        }
+        // (any other key than Enter: they went on)
+        if key.code != KeyCode::Enter && std::mem::take(&mut self.early) { self.question.error.take_if(|e| e == EARLY); }
         if self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
             if self.question.sending && !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) {
                 return self.question.closing = Some(key.code);

@@ -321,6 +321,79 @@ fn esc_pressed_while_an_answer_is_on_its_way_closes_the_menu_that_stays_up() {
 }
 
 #[test]
+fn a_number_that_comes_too_soon_is_no_message_and_its_enter_no_yes() {
+    alone("a_number_that_comes_too_soon_is_no_message_and_its_enter_no_yes", || {
+        let next = Asks { prompt: Some("next".into()), ..runs("ls") };
+        let comes = |app: &mut App, tx: &mpsc::Sender<Msg>| hear(app, tx, Msg::State(0, WindowState { asks: Some(next.clone()), ..Default::default() }));
+        let ago = || Some(Instant::now() - Duration::from_millis(800));
+        let dropped = |app: &App| app.early && app.input.text.is_empty() && app.session.note == super::EARLY;
+        let sending = || {
+            let (mut app, tx) = app();
+            drawn(&mut app, approval());
+            types(&mut app, "1");
+            assert!(app.question.sending, "{:?}", app.question.error);
+            (app, tx)
+        };
+        for way in ["gone", "not drawn", "sending, heard, next", "sending, next, heard", "sending, heard, none for long, next"] {
+            let (mut app, tx) = if way.starts_with("sending") { sending() } else { app() };
+            match way {
+                "gone" => { drawn(&mut app, runs("npm test")); closes(&mut app, &tx); }
+                "not drawn" => { drawn(&mut app, runs("npm test")); comes(&mut app, &tx); }
+                _ => {}
+            }
+            types(&mut app, "2");
+            assert!(dropped(&app), "{way} {:?} {}", app.input.text, app.session.note);
+            match way {
+                "gone" => comes(&mut app, &tx),
+                "sending, heard, next" => { hear(&mut app, &tx, answered(Ok(Some(1)))); comes(&mut app, &tx); }
+                "sending, next, heard" => { comes(&mut app, &tx); hear(&mut app, &tx, answered(Ok(Some(1)))); }
+                "sending, heard, none for long, next" => {
+                    hear(&mut app, &tx, answered(Ok(Some(1))));
+                    closes(&mut app, &tx);
+                    app.gone = ago();
+                    comes(&mut app, &tx);
+                }
+                _ => {}
+            }
+            drawn(&mut app, next.clone());
+            for _ in 0..2 {
+                types(&mut app, "\n");
+                assert!(!app.question.sending && app.question.error.as_deref() == Some(super::EARLY), "{way} {:?}", app.question.error);
+            }
+            types(&mut app, "2");
+            assert!(app.question.sending && !app.early, "{way} {:?}", app.question.error);
+        }
+        // the price: a message begun with a number then loses it
+        let (mut app, _tx) = sending();
+        types(&mut app, "2 more");
+        assert_eq!((app.input.text.as_str(), app.early), (" more", false));
+        // no question came, and they wrote on: a later one takes Enter as ever
+        let (mut app, tx) = self::app();
+        drawn(&mut app, runs("npm test"));
+        closes(&mut app, &tx);
+        types(&mut app, "2");
+        assert!(dropped(&app));
+        types(&mut app, "s");
+        assert_eq!((app.input.text.as_str(), app.early), ("s", false));
+        app.input.clear();
+        comes(&mut app, &tx);
+        drawn(&mut app, next.clone());
+        types(&mut app, "\n");
+        assert!(app.question.sending, "{:?}", app.question.error);
+        // a while later, in a message begun, and at a question without choices a number is typed
+        for (gone, draft, open) in [(ago(), "", false), (Some(Instant::now()), "at ", false), (None, "", true)] {
+            let (mut app, tx) = self::app();
+            if open { app.session.state.asks = Some(Asks { text: "Which one?".into(), ..Default::default() }); }
+            else { drawn(&mut app, runs("npm test")); closes(&mut app, &tx); }
+            app.input.set(draft);
+            app.gone = gone;
+            types(&mut app, "2");
+            assert_eq!(app.input.text, format!("{draft}2"), "{open}");
+        }
+    });
+}
+
+#[test]
 fn enter_after_a_question_that_is_gone_sends_no_draft() {
     alone("enter_after_a_question_that_is_gone_sends_no_draft", || {
         let come = |given: bool| {
@@ -495,14 +568,14 @@ fn no_key_or_click_answers_a_question_that_was_not_on_the_screen() {
         types(&mut app, "2\n");
         click(&mut app, Hit::Answer(1));
         click(&mut app, Hit::Submit);
-        assert_eq!((app.question.sending, app.question.pick, app.input.text.as_str()), (false, None, "2\n"));
+        assert_eq!((app.question.sending, app.question.pick, app.input.text.as_str()), (false, None, ""));
         // drawn by the screen itself, it is answered
         let mut screen = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         screen.draw(|f| view::draw(&mut app, f)).unwrap();
         assert!(app.question_drawn());
         types(&mut app, "2\n");
         assert!(app.question.sending);
-        assert_eq!(app.input.text, "2\n");
+        assert_eq!(app.input.text, "");
         // gone and asked again, it is another
         hear(&mut app, &tx, Msg::State(0, WindowState { working: true, ..Default::default() }));
         assert!(!app.question_drawn());
