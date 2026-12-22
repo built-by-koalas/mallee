@@ -6,13 +6,14 @@
 //! Served on 127.0.0.1 only, and every call needs the key in the address it opens, so no other page can
 //! read or write your notes. JSON over HTTP; GET /api/events streams a line each time the notes change.
 //! `mallee design open` serves its canvas (/design) from this same server and stream.
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::local_http as http;
 use crate::notes::Notes;
 
 const PAGE: &str = include_str!("notes_page.html");
@@ -56,9 +57,8 @@ pub fn run(mine: bool, slug: Option<String>, browser: bool) -> Result<(), String
 pub(crate) fn serve(name: &str, page: &str, open: &str, browser: bool) -> Result<(), String> {
     let (listener, places, url) = listen(None, page)?;
     let url = format!("{url}{open}");
-    println!("{name}: {url}\n(⌃C to stop)");
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    if browser { let _ = std::process::Command::new(opener).arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn(); }
+    println!("{name}: {url}\n(If the browser shows nothing, open this address. ⌃C to stop)");
+    if browser && let Err(e) = http::open_browser(&url) { eprintln!("The browser could not be opened: {e}"); }
     answer(&listener, places);
     Ok(())
 }
@@ -83,74 +83,48 @@ fn listen(root: Option<&Path>, page: &str) -> Result<(TcpListener, Places, Strin
         mine: crate::notes::global_dir(),
         designs: crate::design::repo_dir_in(at),
         root: root.map(Path::to_path_buf),
-        key: random::<16>()?.iter().map(|b| format!("{b:02x}")).collect(),
+        key: http::key()?,
     };
-    let listener = (7427..7447).find_map(|p| TcpListener::bind(("127.0.0.1", p)).ok()).ok_or("no free port from 7427")?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let (listener, port) = http::listen(7427..7447)?;
     let url = format!("http://127.0.0.1:{port}{page}?k={}", places.key);
     Ok((listener, places, url))
 }
 
 fn answer(listener: &TcpListener, places: Places) {
-    let places = std::sync::Arc::new(places);
-    for stream in listener.incoming().flatten() {
-        let places = places.clone();
-        std::thread::spawn(move || {
-            let _ = handle(stream, &places);
-        });
-    }
+    http::answer(listener, move |stream| handle(stream, &places));
 }
 
 fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
-    let mut r = BufReader::new(stream.try_clone()?);
-    let mut line = String::new();
-    r.read_line(&mut line)?;
-    let mut parts = line.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
-    let (mut len, mut key) = (0usize, String::new());
-    loop {
-        let mut h = String::new();
-        if r.read_line(&mut h)? == 0 || h.trim().is_empty() { break; }
-        let (k, v) = h.split_once(':').unwrap_or((&h, ""));
-        match k.trim().to_ascii_lowercase().as_str() {
-            "content-length" => len = v.trim().parse().unwrap_or(0),
-            "x-mallee-key" => key = v.trim().to_string(),
-            _ => {}
-        }
-    }
-    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-    let q = |k: &str| query.split('&').find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == k).map(|(_, v)| unescape(v))).unwrap_or_default();
+    let Some(mut r) = http::Request::read(&stream)? else { return Ok(()) };
+    let (method, path, len) = (r.method.clone(), r.path.clone(), r.len);
+    let path = path.as_str();
     if let Some(page) = [("/", PAGE), ("/design", CANVAS)].iter().find(|(p, _)| *p == path).map(|(_, page)| page).filter(|_| method == "GET") {
         // the page itself holds nothing: it reads the notes with the key its address carries
-        let mut s = stream;
-        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", page.len())?;
-        return s.write_all(page.as_bytes());
+        return http::send(&stream, 200, "text/html; charset=utf-8", "Cache-Control: no-store\r\n", page.as_bytes());
     }
     if let Some((_, kind, text)) = LIBS.iter().find(|(p, _, _)| *p == path).filter(|_| method == "GET") {
-        let mut s = stream;
-        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: max-age=86400\r\nConnection: close\r\n\r\n", text.len())?;
-        return s.write_all(text.as_bytes());
+        return http::send(&stream, 200, &format!("{kind}; charset=utf-8"), "Cache-Control: max-age=86400\r\n", text.as_bytes());
     }
     // the key as a header (fetch) or in the address (EventSource cannot send headers)
-    if !same(&key, &places.key) && !(path == "/api/events" && same(&q("k"), &places.key)) {
-        return reply(stream, 401, &json!({"error": "open the address mallee notes open printed"}));
+    if !http::same(r.header("x-mallee-key"), &places.key) && !(path == "/api/events" && http::same(&r.q("k"), &places.key)) {
+        return reply(&stream, 401, &json!({"error": "open the address mallee notes open printed"}));
     }
     if path == "/api/events" {
         // the designs only for the canvas, which asks: the notes page has no use for their files read every second
-        return events(stream, places, query.split('&').any(|kv| kv == "designs"));
+        return events(stream, places, r.query.split('&').any(|kv| kv == "designs"));
     }
     if len > 4 * 1024 * 1024 {
-        return reply(stream, 413, &json!({"error": "too large"}));
+        return reply(&stream, 413, &json!({"error": "too large"}));
     }
-    let mut body = vec![0; len];
-    r.read_exact(&mut body)?;
+    let body = r.body()?;
+    let q = |k: &str| r.q(k);
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
     if path.starts_with("/api/design") {
         return match design(&method, path, &q, &body, places) {
-            Ok(v) => reply(stream, 200, &v),
-            Err(e) if e.contains(" now, not ") => reply(stream, 409, &json!({"error": e})),
-            Err(e) => reply(stream, 400, &json!({"error": e})),
+            Ok(v) => reply(&stream, 200, &v),
+            Err(e) if e.contains(" now, not ") => reply(&stream, 409, &json!({"error": e})),
+            Err(e) => reply(&stream, 400, &json!({"error": e})),
         };
     }
     let scope = if method == "GET" { q("scope") } else { s("scope") };
@@ -188,10 +162,10 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
         _ => Err("no such thing".into()),
     });
     match result {
-        Ok(v) => reply(stream, 200, &v),
+        Ok(v) => reply(&stream, 200, &v),
         // a write from an older version: 409, so the page offers to take the newer in
-        Err(e) if e.contains(" now, not ") => reply(stream, 409, &json!({"error": e})),
-        Err(e) => reply(stream, 400, &json!({"error": e})),
+        Err(e) if e.contains(" now, not ") => reply(&stream, 409, &json!({"error": e})),
+        Err(e) => reply(&stream, 400, &json!({"error": e})),
     }
 }
 
@@ -278,41 +252,4 @@ fn events(mut s: TcpStream, places: &Places, designs: bool) -> std::io::Result<(
     }
 }
 
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-fn reply(mut s: TcpStream, status: u16, v: &Value) -> std::io::Result<()> {
-    let body = v.to_string();
-    write!(s, "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", if status == 200 { "OK" } else { "Error" }, body.len())?;
-    s.write_all(body.as_bytes())
-}
-
-// the page's key, and a query's values as typed
-fn random<const N: usize>() -> Result<[u8; N], String> {
-    let mut b = [0u8; N];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| format!("urandom: {e}"))?;
-    Ok(b)
-}
-fn unescape(v: &str) -> String {
-    let b = v.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < b.len() => {
-                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
-                    Ok(x) => {
-                        out.push(x);
-                        i += 2;
-                    }
-                    Err(_) => out.push(b'%'),
-                }
-            }
-            c => out.push(c),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
+fn reply(s: &TcpStream, status: u16, v: &Value) -> std::io::Result<()> { http::reply(s, status, "", v) }
