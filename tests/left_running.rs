@@ -233,7 +233,8 @@ fn a_terminal_gone_without_a_hang_up_ends_mallee_as_a_hang_up_does() {
     let lab = Lab::new();
     let left = lab.root.join("left");
     lab.tmux(&lab.terminal(), &["new-session", "-d", "-x", "120", "-y", "34", "/bin/sh"]);
-    lab.keys(&[&format!("trap '' HUP; MALLEE_START=here {} claude --here --say 'fix it'; echo $? > {}", env!("CARGO_BIN_EXE_mallee"), left.display()), "Enter"]);
+    // a shell that runs only this: dash at a prompt ends with its terminal, before it says how mallee ended
+    lab.keys(&[&format!("exec /bin/sh -c 'trap \"\" HUP; MALLEE_START=here {} claude --here --say \"fix it\"; echo $? > {}'", env!("CARGO_BIN_EXE_mallee"), left.display()), "Enter"]);
     lab.sees("All done here.");
     lab.keys(&["half a thought"]);
     until("the draft", || lab.kept().concat().contains("half a thought").then_some(()));
