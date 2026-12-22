@@ -1127,10 +1127,21 @@ fn a_thread_answers_only_the_command_it_showed() {
         std::thread::sleep(Duration::from_millis(100));
     }
     doc.read_with(cx, |v, _| assert!(v.compose.sending && v.compose.queue == ["later"]));
+    let draws = |n: &str| {
+        let screen = repo.join("parent.screen");
+        fs::write(screen.with_extension("tmp"), n).unwrap();
+        fs::rename(screen.with_extension("tmp"), &screen).unwrap();
+    };
+    // Nor while something on its screen moves, whatever that is.
+    draws("10");
+    for _ in 0..25 {
+        tick(cx);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    doc.read_with(cx, |v, _| assert!(v.compose.sending));
+    assert_eq!(mux::tagged(&id, "state"), "busy");
     // At rest, though its hook never says so, it is: the queue waits for the person, who can write again.
-    let screen = repo.join("parent.screen");
-    fs::write(screen.with_extension("tmp"), "0").unwrap();
-    fs::rename(screen.with_extension("tmp"), &screen).unwrap();
+    draws("0");
     for _ in 0..500 {
         tick(cx);
         if doc.read_with(cx, |v, _| !v.compose.sending && !v.compose.asking() && v.compose.state == State::Done) {

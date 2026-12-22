@@ -453,7 +453,7 @@ pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
     if !live.stream.is_empty() { return interrupt(live); }
     mux::keys(&live.id, crate::slash::stop_keys_asking(&live.agent))?;
     drop(input);
-    let (began, mut rests) = (Instant::now(), None::<Instant>);
+    let (began, mut rests, mut last) = (Instant::now(), None::<Instant>, String::new());
     while began.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(100));
         let Ok(panes) = mux::try_all_panes() else { continue };
@@ -463,17 +463,26 @@ pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
             Err(e) => return Err(e),
         };
         let screen = mux::capture(&p.id);
-        // by its screen alone: claude and codex say nothing to their hooks when a turn is stopped
+        // by its screen: claude and codex say nothing to their hooks when a turn is stopped
         let looks = screen_state(now, "", &screen, &crate::detail_of(&p.agent, &screen));
         if looks != State::Idle || screen.trim().is_empty() || asking(&p.id, &p.agent, &screen).is_some() || wants_reason(&p.agent, &screen) {
             rests = None;
             continue;
         }
-        let stale = matches!(State::hook(&now.state), State::Waiting | State::Working);
-        let wait = if stale { 2000 } else { 500 };
-        if rests.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(wait) { continue; }
-        // else it would be taken to ask, or to work, for good
-        if stale { mux::tag(&p.id, "state", "done"); }
+        let hook = State::word(&now.state);
+        let stale = matches!(hook, Some(State::Waiting | State::Working));
+        let says_so = hook.is_some() && !stale || match p.agent.as_str() {
+            "codex" => crate::session::codex_status(&screen).1,
+            "claude" => crate::session::claude_interrupted(&screen),
+            _ => false,
+        };
+        // not every sign of work is known: unless it says that it stopped, its screen must stand still too
+        if !says_so && screen != last { rests = None; }
+        last = screen;
+        let wait = Duration::from_millis(if says_so { 500 } else { 2000 });
+        if rests.get_or_insert_with(Instant::now).elapsed() < wait { continue; }
+        // else it would be taken to ask, or to work, for good; not over what a message typed meanwhile made it say
+        if stale && tag(&p.id, "state") == now.state { mux::tag(&p.id, "state", "done"); }
         return Ok(());
     }
     Err(format!("{} hasn't stopped yet. It may be asking something else.", p.agent))
