@@ -487,7 +487,9 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         let hooked = hook.is_some();
         // known by what it is about, not by its redraws: once a key has gone, the same words can be the next one's
         let called = !hooked && a.numbered && prompt.stamp.borrow().still;
-        let marked = called && a.selected == n;
+        // grok's number may only fill its button, and one can be filled from the start
+        let picks = agent == "grok" && (a.numbered || a.text.starts_with("grok asks to"));
+        let marked = (called || picks) && a.selected == n;
         return mallee_driver::asks::answer(agent, n, || mux.capture(pane), |keys| {
             // the choice marked takes Enter alone: whether its number would do, or only move there, nobody has to know
             if marked && keys != ["Enter"] {
@@ -496,11 +498,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                 return prompt.keys(&["Enter"], false);
             }
             if called && keys == ["Enter"] {
-                // its number only moved the mark there. (Of the first choice the mark says nothing: the next box begins on it)
-                if !marked && n != 1 && current().is_ok_and(|q| q.selected == n) {
-                    asks_it()?;
-                    return prompt.keys(keys, false);
-                }
+                // (one press, one key that answers: its mark on the choice doesn't say that the number only moved it there)
                 // (by the clock: a look can take half a second on a machine at work)
                 let sent = std::time::Instant::now();
                 while sent.elapsed() < Duration::from_secs(2) {
@@ -525,17 +523,17 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             }
             let changed = previous.replace(live.selected) != live.selected;
             let redraw = changed && (keys == ["Enter"] || !live.numbered);
-            // claude takes the number as the answer, and may be slow to take its box away: an Enter would be the next question's.
-            // With no hook to name each question, one standing there now may be another in the same words that nobody has
-            // seen, its cursor on this number as if moved there
-            if keys == ["Enter"] && a.numbered && agent == "claude" {
+            // The number was the answer, or may have been, and the box can be slow to go: an Enter would be the next question's,
+            // wherever the mark stands and however long the wait. With no hook to name each question, one standing there now
+            // may be another in the same words that nobody has seen
+            if keys == ["Enter"] && (a.numbered && matches!(agent, "claude" | "codex" | "opencode") || picks) {
                 prompt.check(redraw)?;
                 for _ in 0..20 {
                     std::thread::sleep(Duration::from_millis(100));
                     if current().is_err() || hooked && permission(pane) != hook { return Ok(()); }
                 }
-                // no Enter, wherever its mark stands: a box that goes later still would leave it to the next question
-                return Err("claude still asks this, or asks it again. Look before you answer. Finish this in Terminal.".into());
+                return Err(if picks { "It may only be marked now. Look, then choose it again.".into() }
+                    else { format!("{agent} still asks this, or asks it again. Look before you answer. Finish this in Terminal.") });
             }
             prompt.keys(keys, redraw)
         });
@@ -578,6 +576,77 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         if !same_content(&live, &a) || live.ticked != a.ticked { return Err(CHANGED.into()); }
         prompt.keys(keys, false)
     })
+}
+
+/// One press sends one key that answers, however late the agent takes its box away: the next question stands there then, on its yes.
+#[test]
+fn a_late_box_leaves_no_enter_to_the_next_question() {
+    let name = "asks::a_late_box_leaves_no_enter_to_the_next_question";
+    let Some(dir) = std::env::var_os("MALLEE_TEST_LATE").map(std::path::PathBuf::from) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", name, "--nocapture"]).env("MALLEE_TEST_LATE", tmp.path()).env("MALLEE_MUX_TMUX_SOCKET", tmp.path().join("mux"));
+        for var in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TMUX_TMPDIR"] { run.env(var, tmp.path()); }
+        for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX"] { run.env_remove(var); }
+        let out = run.output().unwrap();
+        let _ = std::process::Command::new("tmux").arg("-S").arg(tmp.path().join("mux")).arg("kill-server").output();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    };
+    // the first key moves the mark to the choice; 3 s later the next question stands there. Every key is written down
+    std::fs::write(dir.join("late.py"), r#"import os, select, sys, time, tty
+from pathlib import Path
+box = Path(sys.argv[1])
+def draw(name): os.write(1, ("\033[2J\033[H" + (box / name).read_text().replace("\n", "\r\n")).encode())
+tty.setraw(0)
+draw("asked")
+steps = [(0, "marked"), (3, "next")]
+at = None
+while True:
+    if select.select([0], [], [], .05)[0]:
+        with (box / "keys").open("ab") as f: f.write(os.read(0, 64))
+        at = at or time.monotonic()
+    while at and steps and time.monotonic() - at >= steps[0][0]: draw(steps.pop(0)[1])
+"#).unwrap();
+    let mark = |on: bool, yes: &'static str, no: &'static str| if on { yes } else { no };
+    let agy = |what: &str, n: u64| format!("{}\nRead: /tmp/shop/{what}\nAllow access to this file?\n\n{} 1. Yes, allow access\n{} 2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel          auto · Gemini Neon · high\n",
+        "─".repeat(40), mark(n == 1, ">", " "), mark(n == 2, ">", " "));
+    let grok = |what: &str, n: u64| format!("  ┃  ›  Tidy up\n  ┃  │ {what}\n  ┃\n  ┃  2 ({}) Yes, proceed\n  ┃  3 ({}) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n",
+        mark(n == 1, "●", "○"), mark(n == 2, "●", "○"));
+    let codex = |what: &str, n: u64| format!("  Which {what}?\n\n{} 1. Red\n{} 2. Blue\n\n  Press enter to confirm or esc to cancel\n", mark(n == 1, "›", " "), mark(n == 2, "›", " "));
+    let opencode = "  ┃  Questions\n  ┃\n  ┃  Red or blue?\n  ┃\n  ┃  1. Red\n  ┃     Choose red.\n  ┃  2. Blue\n  ┃     Choose blue.\n  ┃  3. Type your own answer\n  ┃\n  ┃  ↑↓ select  enter submit  esc dismiss\n  ┃\n".to_string();
+    let allows = "  ┃  △ Permission required\n  ┃\n  ┃  $ rm -rf build\n  ┃\n  ┃   Allow once   Always allow   Reject        ⇆ select  enter confirm\n  ┃\n\n".to_string();
+    // the agent, the choice, what goes; its question, that with the mark on the choice, and the next
+    let tries = [
+        ("agy", 2, "2", agy("a", 1), agy("a", 2), agy("b", 1)),
+        ("agy", 2, "\r", agy("a", 2), agy("a", 2), agy("b", 1)),
+        ("grok", 2, "3", grok("ls", 1), grok("ls", 2), grok("rm -rf build", 1)),
+        ("grok", 1, "\r", grok("ls", 1), grok("ls", 1), grok("rm -rf build", 1)),
+        ("codex", 2, "2", codex("colour", 1), codex("colour", 2), codex("style", 1)),
+        ("codex", 1, "1", codex("colour", 1), codex("colour", 1), codex("style", 1)),
+        ("opencode", 2, "2", opencode.clone(), opencode.clone(), allows.clone()),
+        ("opencode", 1, "1", opencode.clone(), opencode, allows),
+    ];
+    std::thread::scope(|threads| for (i, (agent, n, sent, asked, marked, next)) in tries.into_iter().enumerate() {
+        let dir = &dir;
+        threads.spawn(move || {
+            let own = dir.join(i.to_string());
+            std::fs::create_dir(&own).unwrap();
+            for (name, text) in [("asked", asked), ("marked", marked), ("next", next)] { std::fs::write(own.join(name), text).unwrap(); }
+            // (each on a server that is there: the first makes it)
+            if i > 0 { while !dir.join("0/pane").exists() { std::thread::sleep(Duration::from_millis(20)); } }
+            let run = format!("exec python3 {} {}", dir.join("late.py").display(), own.display());
+            let pane = crate::tmux::run(&["new-session", "-d", "-x", "130", "-y", "30", "-P", "-F", "#{pane_id}", "-n", agent, &run]).unwrap().trim().to_string();
+            crate::mux::tag(&pane, "agent", agent);
+            std::fs::write(own.join("pane"), &pane).unwrap();
+            let a = (0..100).find_map(|_| on_pane(&pane, agent, &crate::mux::capture(&pane)).filter(|a| a.prompt.is_some())
+                .or_else(|| { std::thread::sleep(Duration::from_millis(50)); None })).unwrap_or_else(|| panic!("{agent} asks nothing\n{}", crate::mux::capture(&pane)));
+            let said = reply(&pane, agent, &a, &Reply::Choices(vec![n]));
+            std::thread::sleep(Duration::from_secs(4));
+            assert_eq!(std::fs::read_to_string(own.join("keys")).unwrap_or_default(), sent, "{agent} {n}: {said:?}\n{}", crate::mux::capture(&pane));
+        });
+    });
 }
 
 fn written(before: &Asks, after: &Asks, n: u64, text: &str) -> bool {
