@@ -1,7 +1,65 @@
-// The person's pixel koala (their page "Pixel Koala Brand Kit", 2026-12-22): same grid, shapes and colours.
-const CELLS=[['r',0,0,'','sage'],['r',1,0,'','sage'],['t',2,0,'bl','sage'],['t',6,0,'br','sage'],['r',7,0,'','sage'],['r',8,0,'','sage'],['r',0,1,'','sage'],['r',1,1,'','sage'],['r',2,1,'','cream'],['r',3,1,'','cream'],['r',4,1,'','cream'],['r',5,1,'','cream'],['r',6,1,'','cream'],['r',7,1,'','sage'],['r',8,1,'','sage'],['t',0,2,'tr','sage'],['r',1,2,'','cream'],['r',2,2,'','cream'],['r',3,2,'','cream'],['r',4,2,'','cream'],['r',5,2,'','cream'],['r',6,2,'','cream'],['r',7,2,'','cream'],['t',8,2,'tl','sage'],['r',1,3,'','cream'],['r',3,3,'','cream'],['r',5,3,'','cream'],['r',7,3,'','cream'],['r',1,4,'','cream'],['r',2,4,'','cream'],['r',3,4,'','cream'],['r',5,4,'','cream'],['r',6,4,'','cream'],['r',7,4,'','cream'],['p',4,3,'','terra'],['t',1,5,'tr','cream'],['r',2,5,'','cream'],['r',3,5,'','cream'],['r',4,5,'','cream'],['r',5,5,'','cream'],['r',6,5,'','cream'],['t',7,5,'tl','cream'],['t',2,6,'tr','cream'],['r',3,6,'','cream'],['r',4,6,'','cream'],['r',5,6,'','cream'],['t',6,6,'tl','cream']];
-function roundedTri(x,y,s,dir,r){const pts=dir==='bl'?[[x,y+s],[x+s,y+s],[x,y]]:dir==='br'?[[x+s,y+s],[x+s,y],[x,y+s]]:dir==='tl'?[[x,y],[x,y+s],[x+s,y]]:[[x+s,y],[x,y],[x+s,y+s]];const rads=[r,Math.min(r*1.15,s*.36),Math.min(r*1.15,s*.36)];let d='';for(let i=0;i<3;i++){const p0=pts[(i+2)%3],p1=pts[i],p2=pts[(i+1)%3],l1=Math.hypot(p0[0]-p1[0],p0[1]-p1[1]),l2=Math.hypot(p2[0]-p1[0],p2[1]-p1[1]);const sx=p1[0]+(p0[0]-p1[0])/l1*rads[i],sy=p1[1]+(p0[1]-p1[1])/l1*rads[i],ex=p1[0]+(p2[0]-p1[0])/l2*rads[i],ey=p1[1]+(p2[1]-p1[1])/l2*rads[i];d+=`${i===0?'M':'L'}${sx.toFixed(2)} ${sy.toFixed(2)} Q${p1[0].toFixed(2)} ${p1[1].toFixed(2)} ${ex.toFixed(2)} ${ey.toFixed(2)} `;}return d+'Z';}
-function buildSvg({pal,bg,size=8.4,rad=1.6,is3d=false,tight=false,rx=26}){const step=10,vb=tight?104:120,ox=(vb-(8*step+size))/2,oy=(vb-(6*step+size))/2;let s='';if(bg)s+=`<rect width="${vb}" height="${vb}" rx="${rx}" fill="${bg}"/>`;const draw=suf=>{for(const[k,c,r,dir,role]of CELLS){const x=ox+c*step,y=oy+r*step,f=pal[role+suf];s+=k==='t'?`<path d="${roundedTri(x,y,size,dir,rad)}" fill="${f}"/>`:`<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${size}" height="${k==='p'?step+size:size}" rx="${k==='p'?Math.min(rad*1.45,size/2).toFixed(2):rad}" fill="${f}"/>`;}};if(is3d)for(const[d,suf]of[[2,'_deep'],[1.5,'_deep'],[1,'_side'],[.5,'_side']]){s+=`<g transform="translate(${d} ${d})">`;draw(suf);s+='</g>';}draw('');return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vb} ${vb}">${s}</svg>`;}
-const DARK={sage:'#6E997C',cream:'#F4EFE6',terra:'#D66A46',sage_side:'#4F745B',sage_deep:'#3A5844',cream_side:'#CCC4B6',cream_deep:'#A79F92',terra_side:'#A94C2E',terra_deep:'#85381F'},LIGHT={sage:'#4F765D',cream:'#1C2420',terra:'#C9613D'},one=c=>({sage:c,cream:c,terra:c});
-const V=[['Classic Rounded',{pal:DARK,bg:'#151B18'}],['Soft Pebble',{pal:DARK,bg:'#151B18',size:9,rad:2.6}],['Terminal Crisp',{pal:DARK,bg:'#151B18',size:8.5,rad:.5}],['Outback Espresso',{pal:{sage:'#7DA37E',cream:'#F7EFE1',terra:'#E07543'},bg:'#1B1714'}],['GitHub Midnight',{pal:{sage:'#58A68A',cream:'#E6EDF3',terra:'#E37452'},bg:'#0D1117'}],['Matte 3D',{pal:DARK,bg:'#151B18',is3d:true}]];
-if(typeof module!=='undefined')module.exports={buildSvg,DARK,LIGHT,one,V,CELLS};
+// The koala: the one source of truth. Grids and colours here, motion and drawing in koala-set.mjs; build.mjs writes every file.
+// Each grid is its left half and the middle. k cream, d dark, n nose, '.' nothing. The eyes are apart: they move.
+export const C = {k:'#F4EFE6', n:'#D66A46', d:'#131916'};
+const half = (odd, rows) => rows.map(r => r + [...r].reverse().slice(odd ? 1 : 0).join(''));
+const eyes = (w, parts) => Object.fromEntries(Object.entries(parts).map(([k,v]) => [k, v.flatMap(([x,y]) => [[x,y],[w-1-x,y]])]));
+
+const FULL = half(true, [
+  '....kkkk........',
+  '..kkkkkkk.......',
+  '.kkkkkkkkk..kkkk',
+  '.kkkdddkkkkkkkkk',
+  'kkkdddddkkkkkkkk',
+  'kkddddddkkkkkkkk',
+  'kkdddddkkkkkkkkk',
+  'kkdddddkkkkkkkkk',
+  '.kkdddkkkkkkkkkk',
+  '.kkkddkkkkkkkkkk',
+  '..kkkkkkkkkkkkdd',
+  '...kkkkkkkkkkdnn',
+  '......kkkkkkkdnn',
+  '......kkkkkkkdnn',
+  '......kkkkkkkdnn',
+  '......kkkkkkkdnn',
+  '.......kkkkkkdnn',
+  '.......kkkkkkkdd',
+  '........kkkkkkkk',
+  '.........kkkkkkk',
+  '.......kkdddkkkk',                                       // 20: chin and shoulders
+  '......kkkkkkdddd',
+  '......kkkkkkkkkk',
+  '.....kkkkkkkkkkk',
+  '.....kkkkkkkkkkk',
+  '....kkkkkdkkkkkk',
+  '....kkkkdkkkkkkk',
+  '....kkkkdkkkkkkk',
+  '....kkkkdkkkkkkk',
+  '....kkkkdkkkkkkk',
+  '....kkkkdkkkkkkk']);
+const EYES = eyes(31, {open:[[11,10],[10,11],[11,11]], shut:[[10,11],[11,11]], happy:[[10,10],[9,11],[11,11]]});
+export const SHAPES = {
+  full:{rows:FULL, eyes:EYES, nose:[14,11,3,6]},
+  head:{rows:[...FULL.slice(0,20), '.'.repeat(12)+'k'.repeat(7)+'.'.repeat(12)], eyes:EYES, nose:[14,11,3,6]},
+  small:{rows:half(false, [
+    '.kkkk..',
+    'kkddkkk',
+    'kdddkkk',
+    'kdddkkk',
+    'kkdkkkk',
+    '.kkkkkn',
+    '..kkkkn',
+    '..kkkkn',
+    '..kkkkn',
+    '...kkkk',
+    '....kkk']), eyes:eyes(14, {open:[[4,5],[4,6]], shut:[[4,6]], happy:[[4,5],[3,6],[5,6]]}), nose:[6,5,2,4]},
+  mini:{rows:half(true, [
+    '.kk.kk',
+    'kdkkkk',
+    'kdkkkk',
+    '.kkkkk',
+    '..kkkn',
+    '..kkkn',
+    '...kkn',
+    '....kk']), eyes:eyes(11, {open:[[3,3]], shut:[], happy:[[3,2]]}), nose:[5,4,1,3]},
+};
+for (const s of Object.values(SHAPES)) { s.w = s.rows[0].length; s.h = s.rows.length; }
