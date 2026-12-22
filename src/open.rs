@@ -577,6 +577,12 @@ impl Home {
             if failed && a.stray { self.undo_open(name); }
             return;
         }
+        // words lost in a thread the phone has left since: told whatever is open
+        if line["event"] == "send_failed" {
+            if let Some(thread) = line["thread"].as_str() { line["thread"] = json!(link.id(thread)); }
+            self.phone.out.push(line);
+            return;
+        }
         let Some(far) = self.phone.far.as_mut().filter(|f| f.machine == name && f.ready) else { return };
         match line["event"].as_str() {
             Some("state") => {
@@ -584,7 +590,6 @@ impl Home {
                 if let Some(now) = line["thread"].as_str() { far.thread = now.into(); }
                 if far.asked != far.thread { line["was"] = json!(far.asked); }
             }
-            Some("send_failed") => if let Some(thread) = line["thread"].as_str() { line["thread"] = json!(link.id(thread)); },
             Some("reset" | "turn" | "note" | "recap") => {}
             _ => return,
         }
@@ -904,5 +909,17 @@ mod tests {
             assert_eq!(methods(&box_), sent, "{answer}");
             assert_eq!(home.phone.far.as_ref().map(|f| f.thread.as_str()), sent.is_empty().then_some("@box/claude:d"));
         }
+    }
+
+    #[test]
+    fn words_that_failed_on_a_machine_no_longer_looked_at_are_told() {
+        let (mut home, mut s, _box, _attic) = two_machines();
+        let failed = json!({"event": "send_failed", "thread": "claude:c", "error": "It ended.", "disconnected": false});
+        let told = json!({"event": "send_failed", "thread": "@box/claude:c", "error": "It ended.", "disconnected": false});
+        assert_eq!(hears(&mut home, &mut s, "box", failed.clone()), [told.clone()], "nothing is open");
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "@attic/claude:x"}));
+        hears(&mut home, &mut s, "attic", json!({"id": 1, "result": true}));
+        assert_eq!(hears(&mut home, &mut s, "box", failed), [told]);
+        assert!(hears(&mut home, &mut s, "box", json!({"event": "note", "text": "x"})).is_empty());
     }
 }
