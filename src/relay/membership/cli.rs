@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 const NO_KEY: &str = "missing relay wrapping key. Enroll this device before using thread membership";
 const DENIED: &str = "thread membership change refused. Check grants, device approval and current epoch";
+const UNSEEN: &str = "the devices of this thread changed since they were shown. Nobody was let in, and its key is the same. Compare them again";
 const MISMATCH: &str = "fingerprint mismatch. Compare the full fingerprints independently";
 
 pub enum Membership<'a> {
@@ -22,7 +23,14 @@ pub enum Membership<'a> {
     Invite { org: &'a str, thread: &'a str, account: &'a str, fingerprint: &'a str },
     Accept { org: &'a str, thread: &'a str, issuer_fingerprint: &'a str },
     Rotate { org: &'a str, thread: &'a str },
-    Confirm { org: &'a str, thread: &'a str },
+    /// Rotate to exactly the devices with these fingerprints, which the person was shown: who stays and who comes in.
+    /// Anything else fails and changes nothing.
+    Admit { org: &'a str, thread: &'a str, devices: &'a [String] },
+    /// Send the held drafts to the audience of this epoch and head, which the person was shown ([`Drafts`]), or to the
+    /// one this device last saw. Any other fails and re-seals nothing.
+    ///
+    /// [`Drafts`]: crate::relay::ui::Drafts
+    Confirm { org: &'a str, thread: &'a str, reviewed: Option<(u32, &'a str)> },
 }
 
 impl<'a> Membership<'a> {
@@ -34,7 +42,12 @@ impl<'a> Membership<'a> {
                 Some(Self::Rotate { org, thread })
             }
             ["confirm", org, thread] if auth::name_ok(org) && auth::name_ok(thread) => {
-                Some(Self::Confirm { org, thread })
+                Some(Self::Confirm { org, thread, reviewed: None })
+            }
+            ["confirm", org, thread, epoch, head]
+                if auth::name_ok(org) && auth::name_ok(thread) && client::hex(head, 64) =>
+            {
+                Some(Self::Confirm { org, thread, reviewed: Some((epoch.parse().ok()?, head)) })
             }
             ["invite", org, thread, account, fp]
                 if auth::name_ok(org) && auth::name_ok(thread) && auth::name_ok(account) && client::hex(fp, 64) =>
@@ -260,7 +273,7 @@ impl Session {
                 let log = format!("{org}/{thread}");
                 let history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
                 pin(root, self, &log, &history)?;
-                let Reply::ThreadState { frozen, pending, .. } =
+                let Reply::ThreadState { frozen, surviving, accepted, pending } =
                     ask(Command::State { org: org.into(), thread: thread.into() }, input, out)?
                 else {
                     return Err(INVALID.into());
@@ -274,18 +287,30 @@ impl Session {
                             "signing": m.signing,
                             "fingerprint": m.fingerprint(),
                             "current": *m == me,
+                            // The relay's word. The next key leaves out whoever does not stay.
+                            "stays": surviving.contains(&(m.account.clone(), m.signing.clone())),
                         }),
                     )?;
                 }
+                // Signed by both sides for this epoch, as `Rotate` wants it. Anything else let nobody in.
+                let sound = |a: &&SignedAcceptance| {
+                    a.valid(&self.origin, org, thread)
+                        && a.invite.invite.previous == history.head()
+                        && a.invite.invite.epoch == history.epoch()
+                };
+                let accepted: Vec<_> = accepted.iter().filter(sound).map(|a| &a.acceptance.target).collect();
                 for p in pending {
+                    // Its fingerprint covers its account ID, so comparing the one confirms the other.
+                    let target = accepted.iter().find(|t| t.fingerprint() == p.fingerprint);
                     send(
                         display,
                         &serde_json::json!({
                             "kind": "invite",
                             "account": p.account,
+                            "id": target.map(|t| &t.account),
                             "signing": p.signing,
                             "fingerprint": p.fingerprint,
-                            "accepted": p.accepted,
+                            "accepted": target.is_some(),
                             "expires": p.expires,
                         }),
                     )?;
@@ -396,7 +421,7 @@ impl Session {
                 }
                 Ok("invitation accepted; ask a current participant to run mallee relay membership rotate".into())
             }
-            Membership::Rotate { org, thread } => {
+            Membership::Rotate { org, thread } | Membership::Admit { org, thread, .. } => {
                 let log = format!("{org}/{thread}");
                 let mut history = fetch(&self.origin, org, thread, &me, wrap, input, out)?;
                 if history.heads.is_empty() {
@@ -447,6 +472,13 @@ impl Session {
                     joins.push(acc);
                 }
                 let members: Vec<roster::Device> = next_members.into_values().collect();
+                // Someone may have come or gone since, and the relay picks what it lists.
+                if let Membership::Admit { devices: shown, .. } = &command {
+                    let next: BTreeSet<String> = members.iter().map(roster::Device::fingerprint).collect();
+                    if next != shown.iter().cloned().collect() {
+                        return Err(UNSEEN.into());
+                    }
+                }
                 if members.len() > MAX_MEMBERS {
                     return Err(format!("thread membership exceeds maximum of {MAX_MEMBERS} devices").into());
                 }
@@ -485,37 +517,44 @@ impl Session {
                 };
                 Ok(format!("thread membership epoch {}  {}{suffix}", history.epoch(), history.head()))
             }
-            Membership::Confirm { org, thread } => {
+            Membership::Confirm { org, thread, reviewed } => {
                 let log = format!("{org}/{thread}");
                 let name = self.copy_name(&log)?;
-                let prior = {
-                    let db = open(root, &name, client::OUTBOX)?;
-                    db.query_row("SELECT epoch,quarantined FROM thread_pin WHERE log=?1", [&log], |r| {
-                        Ok((r.get::<_, u32>(0)?, r.get::<_, bool>(1)?))
-                    })
-                    .optional()
-                    .map_err(|e| e.to_string())?
+                let pinned = |db: &rusqlite::Connection| -> Result<(u32, String), String> {
+                    let pin = db
+                        .query_row("SELECT epoch,digest,quarantined FROM thread_pin WHERE log=?1", [&log], |r| {
+                            Ok(((r.get(0)?, r.get(1)?), r.get(2)?))
+                        })
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                    match pin {
+                        Some((_, true)) => Err(format!(
+                            "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
+                        )),
+                        pin => Ok(pin.map(|(pin, _)| pin).unwrap_or_default()),
+                    }
                 };
-                if prior.is_some_and(|(_, q)| q) {
-                    return Err(format!(
-                        "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
-                    )
-                    .into());
-                }
+                let last = pinned(&open(root, &name, client::OUTBOX)?)?;
+                let reviewed = reviewed.map_or(last, |(epoch, head)| (epoch, head.to_owned()));
+                let same = |now: (u32, String)| {
+                    if now == reviewed {
+                        return Ok(());
+                    }
+                    Err(format!(
+                        "thread audience changed (epoch {} -> {}); inspect with mallee relay membership list {org} {thread} before confirming",
+                        reviewed.0, now.0
+                    ))
+                };
                 let history = sync_history(self, root, &log, input, out)?;
                 let epoch = history.epoch();
-                if prior.map(|(e, _)| e) != Some(epoch) {
-                    return Err(format!(
-                        "thread audience changed (epoch {} -> {epoch}); inspect with mallee relay membership list {org} {thread} before confirming",
-                        prior.map(|(e, _)| e).unwrap_or(0)
-                    )
-                    .into());
-                }
+                same((epoch, history.head().to_owned()))?;
                 let new_entry = history.entries.last().ok_or(INVALID)?;
                 let new_key = unwrap_epoch_key(new_entry, &me, wrap)?;
                 let mut db = open(root, &name, client::OUTBOX)?;
                 let sql = |e: rusqlite::Error| e.to_string();
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
+                // Another connection may have learned of a newer audience meanwhile.
+                same(pinned(&tx)?)?;
                 let drafts: Vec<(i64, String, Vec<u8>, u32)> = {
                     let mut stmt = tx
                         .prepare("SELECT ticket,id,body,epoch FROM thread_outbox WHERE log=?1 AND epoch<>?2 ORDER BY ticket")

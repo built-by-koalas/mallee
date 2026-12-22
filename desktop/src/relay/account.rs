@@ -3,7 +3,7 @@ use super::{
     Me, Relay,
     api::{DeviceStep, Step},
     blank,
-    form::{Entered, Line, Look, button, hex, small},
+    form::{Entered, Line, Look, button, fingerprint, hex, small},
     headed,
     steps::{Done, Offer, Steps},
 };
@@ -91,13 +91,12 @@ impl Account {
 
     /// Trust the device whose fingerprint was typed, or on a new device name one that is trusted already.
     fn other(&mut self, step: fn(String) -> DeviceStep, ask: &'static str, about: &'static str, yes: &'static str, cx: &mut Context<Self>) {
-        let typed: String = self.other.read(cx).text().chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-        if typed.len() != 64 || !typed.chars().all(|c| c.is_ascii_hexdigit()) {
+        let Some(typed) = fingerprint(self.other.read(cx).text()) else {
             return self.steps.update(cx, |s, cx| {
                 s.note = Some(("Type all 64 digits of the other device's fingerprint, as its own screen shows them.".into(), true));
                 cx.notify();
             });
-        }
+        };
         let offer = Offer {
             step: Step::Devices(step(typed.clone())),
             ask: ask.into(),
@@ -250,7 +249,7 @@ impl Account {
 
     fn org(&self, o: &OrgRow, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let (name, org) = (o.org.clone(), o.org.clone());
+        let (name, org) = (o.org.to_string(), o.org.to_string());
         let state = match (o.role, o.approved) {
             (None, _) => "invited you",
             (Some(_), false) => "waits for an administrator to approve this device",
@@ -303,7 +302,7 @@ impl Render for Account {
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .child(div().text_size(px(19.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(self.info.name.clone()))
+                .child(div().text_size(px(19.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(self.info.name.to_string()))
                 .child(small(format!("Signed in to {at} until {until}"), t))
                 .child(div().flex().child(
                     button("sign-out", if idle { "Sign out" } else { "Signing out…" }, Look::Plain, idle, t)

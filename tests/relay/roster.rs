@@ -168,7 +168,7 @@ fn the_same_account_on_another_device_never_sends_the_original_draft() {
     let mut p = Pipe::open(s.path());
     other.session.sync(s.ada.root(), "lab/l", &mut p.output, p.child.stdin.as_mut().unwrap()).unwrap();
     assert_eq!(s.pipe().request(READ)["op"], "end");
-    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap();
     sync(&s.ada, &s);
     assert_eq!(read(&s.ada)[0]["id"], "draft");
 }

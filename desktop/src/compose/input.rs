@@ -106,6 +106,21 @@ impl Input {
         self.marked = self.marked.take().map(|r| r.start + n..r.end + n);
     }
 
+    /// A message that did not go, back before what was written since.
+    pub(crate) fn put_before(&mut self, mut said: Composer) {
+        if self.buf.text.is_empty() && self.buf.attached.is_empty() {
+            (self.anchor, self.marked) = (said.at, None);
+            self.buf = said;
+            return;
+        }
+        if !said.text.is_empty() && !self.buf.text.is_empty() {
+            said.text.push('\n');
+        }
+        self.prepend(&said.text);
+        said.attached.append(&mut self.buf.attached);
+        self.buf.attached = said.attached;
+    }
+
     /// Characters taken out, the caret where they began.
     pub(crate) fn remove(&mut self, range: Range<usize>) {
         let bytes = self.bytes(range.clone());
@@ -203,6 +218,12 @@ impl ThreadView {
         if std::mem::take(&mut self.compose.focus_on_open) {
             window.focus(&self.compose.focus, cx);
         }
+        let page = page.on_action(cx.listener(|v, _: &crate::Next, window, cx| {
+            let ours = v.compose.focus.is_focused(window) && v.compose.editable() && !v.compose.asking();
+            if !ours || !v.attach_take(cx) {
+                cx.propagate();
+            }
+        }));
         self.bind_field(page.on_key_down(cx.listener(Self::key_down)), cx)
     }
 
