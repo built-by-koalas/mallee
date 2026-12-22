@@ -90,8 +90,9 @@ impl Words {
         if was == now || !from.exists() { return Ok(()); }
         let _turn = files::turn(&to)?;
         let (old, mut new): (Kept, Kept) = (drafts::kept(&from), drafts::kept(&to));
-        // (cut off before the old one was removed, it comes again: nothing is there twice)
-        if !new.draft.contains(&old.draft) { new.draft = [old.draft, new.draft].into_iter().filter(|d| !d.is_empty()).collect::<Vec<_>>().join("\n\n"); }
+        // (cut off before the old one was removed, it comes again: nothing is there twice. Or the page wrote on under the old name)
+        if old.draft.contains(&new.draft) { new.draft = old.draft; }
+        else if !new.draft.contains(&old.draft) { new.draft = [old.draft, new.draft].into_iter().filter(|d| !d.is_empty()).collect::<Vec<_>>().join("\n\n"); }
         new.queue.splice(0..0, old.queue.into_iter().filter(|o| new.queue.iter().all(|n| n.id != o.id)).collect::<Vec<_>>());
         drafts::keep(&to, &new).and_then(|()| std::fs::remove_file(&from)).map_err(|e| e.to_string())
     }
@@ -189,8 +190,14 @@ mod tests {
         ask("draft", json!({"thread": "claude:c1", "text": "And the search"}), "");
         wait("claude:c1", "newer-one");
         for _ in 0..2 { words.moved("pane:7:%1", "claude:c1").unwrap(); }
+        assert_eq!(ask("kept", json!({"thread": "claude:c1"}), "")["draft"], "Is the cart\n\nAnd the search");
+        // a page that hasn't heard the new name yet writes on under the old one
+        for text in ["Is the cart\n\nAnd the search too", "Is the cart"] {
+            ask("draft", json!({"thread": "pane:7:%1", "text": text}), "");
+            words.moved("pane:7:%1", "claude:c1").unwrap();
+        }
         assert_eq!(ask("kept", json!({"thread": "claude:c1"}), ""),
-            json!({"draft": "Is the cart\n\nAnd the search", "queue": [{"id": "older-one", "text": "older-one"}, {"id": "newer-one", "text": "newer-one"}]}));
+            json!({"draft": "Is the cart\n\nAnd the search too", "queue": [{"id": "older-one", "text": "older-one"}, {"id": "newer-one", "text": "newer-one"}]}));
         assert_eq!(ask("kept", json!({"thread": "pane:7:%1"}), ""), json!({"draft": "", "queue": []}));
     }
 

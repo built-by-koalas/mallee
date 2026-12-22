@@ -280,7 +280,17 @@ fn a_running_agent_is_one_windows_at_a_time_and_nothing_is_typed_to_it() {
     let (mut one, mut two) = (web.window(), web.window());
     let (first, second) = (live(&mut one), live(&mut two));
     let open = |stream: &Value| web.call(stream, "open", json!({"thread": "claude:c1"}));
+    // a phone of an older mallee has it, then a mallee in some terminal, whose program has any name: beside that it opens
+    let pane = web.tmux(&["list-panes", "-t", "mallee-shop", "-F", "#{pane_id}"]);
+    let mut other = Command::new("sleep").arg("120").spawn().unwrap();
+    let owner = other.id().to_string();
+    for tag in ["@mallee_follower", "@mallee_phone"] { web.tmux(&["set", "-p", "-t", &pane, tag, &owner]); }
+    assert_eq!(open(&first)["code"], "occupied");
+    web.tmux(&["set", "-pu", "-t", &pane, "@mallee_phone"]);
     assert_eq!(open(&first), json!({"result": true}));
+    assert_eq!(web.tmux(&["show", "-pqv", "-t", &pane, "@mallee_follower"]), owner, "it stays the terminal's");
+    let _ = other.kill();
+    let _ = other.wait();
     let state = one.until(|v| v["event"] == "state" && v["thread"] == "claude:c1");
     assert!(state["target"].is_object(), "{state}");
     assert_eq!(open(&second)["code"], "occupied");
