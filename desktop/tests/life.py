@@ -38,10 +38,18 @@ def keep(role, text):
     at = time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime(now)) + f"{int(now * 1000) % 1000:03}Z"
     with (folder / f"{sid}.jsonl").open("a") as f:
         f.write(json.dumps({"type": role, "uuid": str(uuid.uuid4()), "message": {"role": role, "content": text}, "cwd": cwd, "sessionId": sid, "timestamp": at}) + "\n")
+def hook(event, **more):
+    for group in json.loads(opt("--settings") or "{}").get("hooks", {}).get(event, []):
+        for h in group["hooks"]: subprocess.run(["sh", "-c", h["command"]], input=json.dumps({"session_id": sid, **more}).encode())
 def draw(s): os.write(1, ("\033[2J\033[H" + s).encode())
 until, waiting, held = None, [], b""
 def start(text):
-    global until
+    global until, sid
+    if text == "/clear":
+        sid = str(uuid.uuid4()); hook("SessionStart"); draw("? for shortcuts\r\n❯ ")
+        with (home / "told").open("a") as f: f.write(json.dumps(text) + "\n")
+        return
+    hook("UserPromptSubmit", prompt=text)
     tag("state", "busy")  # as its hook does, before the turn is anywhere to be seen
     with (home / "told").open("a") as f: f.write(json.dumps(text) + "\n")
     keep("user", text)
@@ -57,7 +65,7 @@ def rest(said):
     until = None
     keep(*said); tag("state", "done"); draw("? for shortcuts\r\n❯ ")
     if waiting: start(waiting.pop(0))
-tty.setraw(0); os.write(1, b"\033[?2004h"); tag("session", sid); draw("? for shortcuts\r\n❯ ")
+tty.setraw(0); os.write(1, b"\033[?2004h"); tag("session", sid); hook("SessionStart"); draw("? for shortcuts\r\n❯ ")
 if "--" in sys.argv: start(sys.argv[-1])
 while True:
     if until and (time.time() > until or (home / "finish").exists()):

@@ -48,7 +48,7 @@ pub struct Pane {
     pub cwd: String,
     pub alive: Option<bool>,
     pub stream: String,
-    /// the session a sub on another machine was started as, to take it up again by: "" where none is known
+    /// the session a sub on another machine was started as, and what is noted there of it goes by: "" for none
     pub own: String,
     /// the factory run it belongs to, "" for none
     pub factory: String,
@@ -579,11 +579,7 @@ pub(crate) fn say_locked(pane: &str, agent: &str, text: &str) -> Result<(), Stri
 
 pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
     let _input = input_lock(&owner.id, &owner.agent)?;
-    let said = say_to_locked(owner, text);
-    // Its agent goes to a session nobody here is told of: the one it was started as is its own no more.
-    let leaves = matches!(text.split_whitespace().next(), Some("/clear" | "/reset" | "/new" | "/resume" | "/continue" | "/branch" | "/fork"));
-    if leaves && said.as_ref().err().is_none_or(|e| crate::sub::maybe_sent(e)) { untag(&owner.id, "own"); }
-    said
+    say_to_locked(owner, text)
 }
 
 fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
