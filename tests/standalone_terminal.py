@@ -99,8 +99,12 @@ def named_tabs(root):
     agent.write_text(r'''#!/bin/sh
 if test "$1" = "-p"; then cat >/dev/null; echo "Carry on"; exit; fi
 if test -f "$HOME/main"; then
+    # as its hook does: the question is named, else `sub answer` leaves it to its terminal
+    was=$(tmux -S "$MALLEE_MUX_TMUX_SOCKET" show-options -pqv -t "$TMUX_PANE" @mallee_state)
+    tmux -S "$MALLEE_MUX_TMUX_SOCKET" set-option -p -t "$TMUX_PANE" @mallee_permission one \; set-option -p -t "$TMUX_PANE" @mallee_state asks
     printf 'Which cases?\n❯ 1. Empty queries\n  2. All filters\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
     read choice
+    tmux -S "$MALLEE_MUX_TMUX_SOCKET" set-option -p -t "$TMUX_PANE" @mallee_state "$was"
     printf '\033[2J\033[H? for shortcuts\n❯ '
 else
     echo "$TMUX_PANE" > "$HOME/main"
