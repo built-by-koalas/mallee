@@ -43,7 +43,7 @@ pub(super) enum Entry {
     Changed(ChangedFile, Group),
     /// A group's count line, from the rows of that group.
     Count(Group),
-    Finding { id: String, title: String, file: String, line: u64, state: String, severity: String },
+    Finding { id: String, title: String, file: String, line: u64, state: String, severity: String, outdated: bool },
     Note { slug: String, title: String },
     /// A stop on the review's reading path, `n` from zero.
     Stop { n: usize, why: String, file: String, line: u64, read: bool },
@@ -60,7 +60,9 @@ impl Entry {
             Self::Changed(f, _) => format!("{} +{} −{}", f.path.display(), f.added, f.deleted),
             Self::Count(Group::Uncommitted) => "Uncommitted".into(),
             Self::Count(Group::Branch) => "Committed".into(),
-            Self::Finding { title, file, line, state, severity, .. } => format!("{title} {file}:{line} {state} {severity}"),
+            Self::Finding { title, file, line, state, severity, outdated, .. } => {
+                format!("{title} {file}:{line} {state} {severity}{}", if *outdated { " outdated" } else { "" })
+            }
             Self::Note { slug, title } => format!("{title} {slug}"),
             Self::Stop { why, file, line, .. } => format!("{why} {file}:{line}"),
             Self::Heading { text, by } => format!("{text} {by}"),
@@ -213,7 +215,8 @@ pub(super) fn read(
                 entries.push(Entry::Heading { text: text.into(), by: by.unwrap_or_default() });
             }
             entries.extend(review.threads.into_iter().map(|t| Entry::Finding {
-                id: t.id, title: t.first, file: t.file, line: t.line, state: t.state, severity: t.severity,
+                outdated: crate::review::outdated(&t),
+                id: t.id, title: t.first, file: t.file, line: t.line, state: t.standing, severity: t.severity,
             }));
             if !review.gates.is_empty() {
                 entries.push(Entry::Heading { text: "Gates".into(), by: String::new() });
@@ -243,7 +246,7 @@ mod tests {
             Entry::Changed(ChangedFile { path: "tests/store.rs".into(), kind: Change::Added, added: 52, deleted: 0 }, Group::Branch),
             Entry::Finding {
                 id: "t1".into(), title: "Keep the draft".into(), file: "src/store.rs".into(), line: 42,
-                state: "addressed".into(), severity: "blocker".into(),
+                state: "addressed".into(), severity: "blocker".into(), outdated: true,
             },
             Entry::Note { title: "Résumé".into(), slug: "plan/storage".into() },
         ];
@@ -251,6 +254,7 @@ mod tests {
         assert_eq!(filter(&rows, "sRc/StOrE"), [0, 2]);
         assert_eq!(filter(&rows, "  STORE.rs    tests/ "), [1]);
         assert_eq!(filter(&rows, "addressed  rs:42 draft blocker"), [2]);
+        assert_eq!(filter(&rows, "outdated"), [2]);
         assert_eq!(filter(&rows, "plan/ RÉSUMÉ"), [3]);
         assert!(filter(&rows, "draft open").is_empty());
     }
