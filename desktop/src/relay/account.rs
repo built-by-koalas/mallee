@@ -3,7 +3,7 @@ use super::{
     Me, Relay,
     api::{DeviceStep, Step},
     blank,
-    form::{Entered, Line, Look, button, hex, small},
+    form::{Entered, Line, Look, button, fingerprint, hex, small},
     headed,
     steps::{Done, Offer, Steps},
 };
@@ -91,13 +91,12 @@ impl Account {
 
     /// Trust the device whose fingerprint was typed, or on a new device name one that is trusted already.
     fn other(&mut self, step: fn(String) -> DeviceStep, ask: &'static str, about: &'static str, yes: &'static str, cx: &mut Context<Self>) {
-        let typed: String = self.other.read(cx).text().chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-        if typed.len() != 64 || !typed.chars().all(|c| c.is_ascii_hexdigit()) {
+        let Some(typed) = fingerprint(self.other.read(cx).text()) else {
             return self.steps.update(cx, |s, cx| {
                 s.note = Some(("Type all 64 digits of the other device's fingerprint, as its own screen shows them.".into(), true));
                 cx.notify();
             });
-        }
+        };
         let offer = Offer {
             step: Step::Devices(step(typed.clone())),
             ask: ask.into(),

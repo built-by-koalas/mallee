@@ -1,8 +1,13 @@
 //! What the relay screens ask of `mallee::relay::ui`. Every call may block on ssh, SQLite or the keychain, so it
 //! only ever runs in the background. Tests answer these themselves.
-use mallee::relay::ui::{self, AccountInfo, AuditRow, Org, OrgAction, OwnDevice, Refreshed, RemoteInfo, Zeroizing};
-use mallee::relay::{Prompt, Roster, client::Session};
-use std::{path::PathBuf, sync::Arc};
+use mallee::relay::ui::{self, AccountInfo, AuditRow, Org, OrgAction, OwnDevice, Index, LiveUpdate, PresencePeer, Reader, Refreshed, RemoteInfo, ThreadInvite, ThreadPeople, ThreadRow, Zeroizing};
+use mallee::relay::{Membership, Prompt, Roster, client::Session};
+use std::{
+    collections::BTreeMap,
+    any::Any,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+};
 
 /// What a step asks the person for while the relay waits.
 pub(crate) enum Secret {
@@ -48,6 +53,38 @@ pub(crate) enum DeviceStep {
 pub(crate) enum Step {
     Devices(DeviceStep),
     Org(String, OrgAction),
+    /// Start `org/thread`, this device alone in it.
+    Start(String),
+    Thread(String, ThreadStep),
+    Leave(String),
+}
+
+/// A change to a thread's signed membership. A fingerprint is the whole one the person compared.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ThreadStep {
+    Init,
+    Invite(String, String),
+    Accept(String),
+    /// A new key. It lets in exactly these devices, by who they are said to be and their whole fingerprints, and fails
+    /// if any other has accepted since.
+    Rotate(Vec<(String, String)>),
+}
+
+/// A followed thread's updates, and what ends it when dropped.
+pub(crate) type Watching = (mpsc::Receiver<LiveUpdate>, Aside);
+
+/// Dropped on a thread of its own, wherever it is let go: ending a subscription waits up to a quarter of a second.
+pub(crate) struct Aside(pub Option<Box<dyn Any + Send>>);
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        let inner = self.0.take();
+        std::thread::spawn(move || drop(inner));
+    }
+}
+
+fn parts(log: &str) -> Result<(&str, &str), String> {
+    log.split_once('/').ok_or_else(|| "not a relay thread".into())
 }
 
 /// Before anyone is signed in.
@@ -75,6 +112,17 @@ pub(crate) trait Api: Send + Sync {
     fn audit(&self, org: &str) -> Result<Vec<AuditRow>, String>;
     /// Organizations and threads after one round with the relay, `skip` not read.
     fn refresh(&self, skip: Option<&str>) -> Result<Refreshed, String>;
+    /// This machine's copy, without the network.
+    fn threads(&self) -> Result<Index, String>;
+    fn watch(&self, log: &str) -> Result<Watching, String>;
+    fn presence(&self, log: &str) -> Result<Vec<PresencePeer>, String>;
+    fn mark_read(&self, reader: &Reader) -> Result<(), String>;
+    /// Sends the thread's ready drafts. Fails if one is held.
+    fn sync(&self, log: &str) -> Result<ThreadRow, String>;
+    fn people(&self, log: &str) -> Result<ThreadPeople, String>;
+    /// The relay's names for the people in it, by account ID.
+    fn names(&self, log: &str) -> Result<BTreeMap<String, String>, String>;
+    fn invite(&self, log: &str) -> Result<Option<ThreadInvite>, String>;
     fn act(&self, step: &Step, ask: Ask) -> Result<(), String>;
 }
 
@@ -142,6 +190,32 @@ impl Api for SignedIn {
     fn refresh(&self, skip: Option<&str>) -> Result<Refreshed, String> {
         self.session.refresh(&self.root, skip)
     }
+    fn threads(&self) -> Result<Index, String> {
+        self.session.threads(&self.root)
+    }
+    fn watch(&self, log: &str) -> Result<Watching, String> {
+        let remote = self.session.remote(&self.root)?;
+        let (rx, stop) = ui::watch_thread(self.root.clone(), self.session.clone(), log.into(), remote)?.into_parts();
+        Ok((rx, Aside(Some(Box::new(stop)))))
+    }
+    fn presence(&self, log: &str) -> Result<Vec<PresencePeer>, String> {
+        self.session.presence_peers(&self.root, log, self.session.remote(&self.root)?.as_deref())
+    }
+    fn names(&self, log: &str) -> Result<BTreeMap<String, String>, String> {
+        self.session.thread_names(&self.root, log)
+    }
+    fn mark_read(&self, reader: &Reader) -> Result<(), String> {
+        self.session.mark_read(&self.root, reader)
+    }
+    fn sync(&self, log: &str) -> Result<ThreadRow, String> {
+        self.session.sync_thread(&self.root, log, self.session.remote(&self.root)?.as_deref())
+    }
+    fn people(&self, log: &str) -> Result<ThreadPeople, String> {
+        self.session.thread_people(&self.root, log)
+    }
+    fn invite(&self, log: &str) -> Result<Option<ThreadInvite>, String> {
+        self.session.thread_invite(&self.root, log)
+    }
     fn act(&self, step: &Step, ask: Ask) -> Result<(), String> {
         match step {
             Step::Devices(step) => {
@@ -158,6 +232,26 @@ impl Api for SignedIn {
                 self.session.change_devices(&self.root, step, prompt(ask))
             }
             Step::Org(org, action) => self.session.change_org(&self.root, org, action.clone()),
+            Step::Start(log) => {
+                let (org, thread) = parts(log)?;
+                self.session.change_org(&self.root, org, OrgAction::ThreadCreate { thread: thread.into() })?;
+                self.session.change_thread(&self.root, Membership::Init { org, thread })
+            }
+            Step::Thread(log, step) => {
+                let (org, thread) = parts(log)?;
+                let mut joins = vec![];
+                let step = match step {
+                    ThreadStep::Init => Membership::Init { org, thread },
+                    ThreadStep::Invite(account, fingerprint) => Membership::Invite { org, thread, account, fingerprint },
+                    ThreadStep::Accept(issuer_fingerprint) => Membership::Accept { org, thread, issuer_fingerprint },
+                    ThreadStep::Rotate(shown) => {
+                        joins.extend(shown.iter().map(|(_, fingerprint)| fingerprint.clone()));
+                        Membership::Admit { org, thread, joins: &joins }
+                    }
+                };
+                self.session.change_thread(&self.root, step)
+            }
+            Step::Leave(log) => self.session.leave_thread(&self.root, log),
         }
     }
 }

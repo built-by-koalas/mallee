@@ -2,11 +2,11 @@
 //! background, asking for the secrets it needs, and what came of it.
 use super::{
     Me,
-    api::Step,
+    api::{Step, ThreadStep},
     form::{Look, Prompter, button, hex, small},
 };
 use crate::Theme;
-use gpui::{Context, Entity, EventEmitter, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{Context, Entity, EventEmitter, FontWeight, SharedString, Task, Window, div, prelude::*, px};
 
 /// A change waiting for the person's yes.
 pub(crate) struct Offer {
@@ -30,6 +30,10 @@ pub(crate) struct Steps {
 /// This step went through: what the page shows is out of date.
 pub(crate) struct Done(pub Step);
 impl EventEmitter<Done> for Steps {}
+
+/// It did not, maybe because what the page shows is out of date.
+pub(crate) struct Failed;
+impl EventEmitter<Failed> for Steps {}
 
 impl Steps {
     pub fn new(me: Me, cx: &mut Context<Self>) -> Self {
@@ -64,7 +68,10 @@ impl Steps {
                         s.note = Some((said, false));
                         cx.emit(Done(step));
                     }
-                    Err(e) => s.note = Some((e.into(), true)),
+                    Err(e) => {
+                        s.note = Some((e.into(), true));
+                        cx.emit(Failed);
+                    }
                 }
                 cx.notify();
             })
@@ -103,6 +110,19 @@ impl Render for Steps {
                         .child(small(offer.about.clone(), t))
                         .when_some(offer.fingerprint.as_ref(), |d, f| {
                             d.child(div().debug_selector(|| "fingerprint".into()).p(px(11.)).rounded(px(7.)).bg(t.code).child(hex(f, mono, t)))
+                        })
+                        // Out of the step itself, so that whoever comes in is who was shown.
+                        .when_some(if let Step::Thread(_, ThreadStep::Rotate(joins)) = &offer.step { Some(joins) } else { None }, |d, joins| {
+                            d.children(joins.iter().map(|(who, fingerprint)| {
+                                let tag = format!("join-{fingerprint}");
+                                div()
+                                    .debug_selector(move || tag)
+                                    .p(px(11.))
+                                    .rounded(px(7.))
+                                    .bg(t.code)
+                                    .child(div().font_weight(FontWeight::MEDIUM).child(who.clone()))
+                                    .child(hex(fingerprint, mono, t))
+                            }))
                         })
                         .child(
                             div()
