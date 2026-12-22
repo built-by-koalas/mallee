@@ -278,9 +278,9 @@ impl App {
         let id = match &item { Item::Thread { id, .. } => id.clone(), _ => String::new() };
         let rows = self.left_rows();
         let row = rows.iter().find(|r| r.item == item).cloned();
-        // As they are kept now: another mallee may have changed one since.
-        let mut options = ListOptions::read();
-        let mut close = true;
+        // The list options stay open: one is often changed after another.
+        let close = !matches!(act, Act::Sort(_) | Act::Group(_) | Act::Logo | Act::Time | Act::SubCount | Act::Place);
+        let option = |change: &mut dyn FnMut(&mut ListOptions)| ListOptions::change(change).map(|()| String::new());
         let done: Result<String, String> = match act {
             Act::Header => return,
             Act::Sections | Act::Copy | Act::Hide if !in_sub => {
@@ -327,16 +327,14 @@ impl App {
                     Err(e) => Err(e),
                 }
             }
-            Act::Sort(sort) => { options.sort = sort; close = false; options.keep().map(|()| String::new()) }
-            Act::Group(by) => { options.by_project = by; close = false; options.keep().map(|()| String::new()) }
-            Act::Logo => { options.logo = !options.logo; close = false; options.keep().map(|()| String::new()) }
-            Act::Time => { options.time = !options.time; close = false; options.keep().map(|()| String::new()) }
-            Act::SubCount => { options.sub_count = !options.sub_count; close = false; options.keep().map(|()| String::new()) }
-            Act::Place => {
-                options.place = match options.place { Place::Selected => Place::Every, Place::Every => Place::Never, Place::Never => Place::Selected };
-                close = false;
-                options.keep().map(|()| String::new())
-            }
+            Act::Sort(sort) => option(&mut |o| o.sort = sort),
+            Act::Group(by) => option(&mut |o| o.by_project = by),
+            Act::Logo => option(&mut |o| o.logo = !o.logo),
+            Act::Time => option(&mut |o| o.time = !o.time),
+            Act::SubCount => option(&mut |o| o.sub_count = !o.sub_count),
+            Act::Place => option(&mut |o| {
+                o.place = match o.place { Place::Selected => Place::Every, Place::Every => Place::Never, Place::Never => Place::Selected };
+            }),
             Act::MarkRead => {
                 self.finished.clear();
                 self.keep_unread();
@@ -456,27 +454,36 @@ impl App {
             },
             Item::Thread { id, .. } if row.depth == 1 => {
                 let Some(Item::Thread { id: other, .. }) = next(|i| matches!(i, Item::Thread { .. })) else { return };
-                // The order as drawn, the two swapped, then the rest as they were kept.
-                let mut order: Vec<String> = rows.iter().filter(|r| r.depth == 1).filter_map(|r| match &r.item {
+                let drawn: Vec<String> = rows.iter().filter(|r| r.depth == 1).filter_map(|r| match &r.item {
                     Item::Thread { id, .. } => Some(id.clone()),
                     _ => None,
                 }).collect();
-                let (i, j) = (order.iter().position(|x| x == id), order.iter().position(|x| x == other));
-                if let (Some(i), Some(j)) = (i, j) { order.swap(i, j); }
                 // Those folded away too, or they would lead as new threads do.
                 let mut rest: Vec<_> = self.session.heads.iter().chain(self.sidebar.history.values().flatten()).collect();
                 rest.sort_by_key(|h| Reverse(h.conv.active));
-                let mut seen: HashSet<String> = order.iter().cloned().collect();
-                order.extend(kept::ids("order").into_iter().chain(rest.into_iter().map(|h| h.id.clone())).filter(|x| seen.insert(x.clone())));
-                let mut options = ListOptions::read();
-                options.sort = Sort::Manual;
-                kept::keep_ids("order", &order).and_then(|()| options.keep())
+                let rest = rest.into_iter().map(|h| h.id.clone()).collect();
+                let manual = ListOptions::read().sort == Sort::Manual;
+                kept::change("order", |order| *order = by_hand(std::mem::take(order), manual, drawn, rest, (id, other), down))
+                    .and_then(|_| ListOptions::change(|o| o.sort = Sort::Manual))
             }
             _ => return,
         };
         if let Err(e) = done { self.session.note = e; }
         self.sidebar.marks = Marks::read();
     }
+}
+
+/// The hand order `kept` with one thread moved just past another. Threads not in it yet lead it, as drawn; when
+/// the list was in another sort, it is as drawn that they are first put in order.
+pub(super) fn by_hand(kept: Vec<String>, manual: bool, drawn: Vec<String>, rest: Vec<String>, (id, past): (&str, &str), down: bool) -> Vec<String> {
+    let ordered: HashSet<String> = if manual { kept.iter().cloned().collect() } else { HashSet::new() };
+    let new = |ids: Vec<String>| ids.into_iter().filter(|x| !ordered.contains(x)).collect::<Vec<_>>();
+    let lists = if manual { [new(drawn), new(rest), kept] } else { [drawn, kept, rest] };
+    let mut seen = HashSet::new();
+    let mut order: Vec<String> = lists.into_iter().flatten().filter(|x| x != id && seen.insert(x.clone())).collect();
+    let at = order.iter().position(|x| x == past).map_or(0, |at| at + usize::from(down));
+    order.insert(at, id.to_owned());
+    order
 }
 
 /// A sidebar menu, and its open submenu to the right of it, at row `y` beside the sidebar's edge
@@ -489,8 +496,9 @@ pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
     let options = menu.item == Item::Projects;
     let lines = |entries: &[Entry], at: usize| -> Vec<Line<'static>> {
         let checks = entries.iter().any(|e| e.check.is_some());
-        let label = entries.iter().map(|e| e.label.chars().count()).max().unwrap_or(0);
-        let right = entries.iter().map(|e| e.right.chars().count() + e.key.map_or(0, |_| 2)).max().unwrap_or(0);
+        let cells = |s: &str| Span::raw(s).width();
+        let label = entries.iter().map(|e| cells(&e.label)).max().unwrap_or(0);
+        let right = entries.iter().map(|e| cells(&e.right) + e.key.map_or(0, |_| 2)).max().unwrap_or(0);
         let width = 2 + usize::from(checks) * 2 + label + 3 + right + 1;
         entries.iter().enumerate().map(|(i, e)| {
             if e.act == Act::Header && e.label.is_empty() { return Line::styled("─".repeat(width), grey); }
@@ -501,7 +509,7 @@ pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
             l.push_span(Span::styled(e.label.clone(), if i == at { style.bold() } else { style }));
             let tail = [e.key.map(String::from).unwrap_or_default(), e.right.clone()].into_iter()
                 .filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
-            l.push_span(Span::raw(" ".repeat(width.saturating_sub(l.width() + tail.chars().count() + 1))));
+            l.push_span(Span::raw(" ".repeat(width.saturating_sub(l.width() + cells(&tail) + 1))));
             l.push_span(Span::styled(tail, grey));
             if i == at { l = l.style(Style::new().bg(view::HOME_SELECTED)); }
             l
@@ -534,7 +542,12 @@ pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
     let (edge, rightwards) = side;
     let wide = |lines: &[Line]| (lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 2).min(area.width);
     // Room for the submenu too, so on a narrow screen it never covers its menu.
-    let all: u16 = boxes.iter().map(|(_, lines, _)| wide(lines)).sum();
+    let mut all: u16 = boxes.iter().map(|(_, lines, _)| wide(lines)).sum();
+    // No room beside it: the submenu has the screen until it is left.
+    if all > area.width && let Some(sub) = boxes.pop() {
+        all = wide(&sub.1);
+        boxes = vec![sub];
+    }
     let mut x = if rightwards { edge.min(area.width.saturating_sub(all)) } else { edge.max(all.min(area.width)) };
     let mut top = y;
     for (sub, lines, at) in boxes {

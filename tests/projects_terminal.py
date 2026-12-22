@@ -2992,12 +2992,50 @@ def sidebar_overlay(root: Path):
     print("PASS  the sidebar over the thread on 80 columns, closed by Esc, a click and a key; the whole screen on 46")
 
 
+def home_button(root: Path):
+    """A button that says something on Home leaves the draft there, on the screen and on disk, sent or refused."""
+    home, repo = root / "home", root / "orchard"
+    config, drafts = home / "config/mallee", home / "config/mallee/terminal-drafts"
+    config.mkdir(parents=True)
+    (home / "bin").mkdir()
+    repo.mkdir()
+    agent = home / "bin/claude"
+    agent.write_text("#!/bin/sh\necho '? for shortcuts'\nwhile read line; do echo \"$line\" >> received; done\n")
+    agent.chmod(0o700)
+    (config / "tui.toml").write_text("[[buttons]]\nlabel = 'Mend'\nsend = 'fix the tests'\n")
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("/agent claude", "Enter", "half a thought")
+    t.expect("half a thought")
+
+    def kept():
+        return [f.read_text() for f in drafts.iterdir() if "half a thought" in f.read_text()]
+
+    for _ in range(60):
+        if drafts.is_dir() and kept(): break
+        time.sleep(.05)
+    assert len(kept()) == 1
+    drafts.chmod(0o500)   # nothing can be saved, so nothing is sent
+    t.keys("C-z", ":", "mend", "Enter")
+    assert "half a thought" in t.expect("Cannot send"), "refused"
+    drafts.chmod(0o700)
+    assert len(kept()) == 1 and not (repo / "received").exists()
+    t.keys("C-z", ":", "mend", "Enter")
+    for _ in range(200):
+        if (repo / "received").exists(): break
+        time.sleep(.05)
+    assert (repo / "received").read_text().splitlines() == ["fix the tests"]
+    t.expect("half a thought")
+    assert len(kept()) == 1, [f.read_text() for f in drafts.iterdir()]
+    print("PASS  a button's words start a thread from Home, and the draft there stays, refused or sent")
+
+
 ends_cleanly()
 for check in (lambda r: agent_menu(r, "claude", "chrome", "❯"),
               lambda r: agent_menu(r, "codex", "keymap", "›"),
               lambda r: agent_menu(r, "agy", "artifact", ">"),
               lambda r: servers(r, "claude"), lambda r: servers(r, "codex"),
-              shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
+              shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, palette, canvas, menus, stats, recovery, spacing, split_inbox, lambda r: split_inbox(r, True), remote_inbox, layout, thread_config,
               live_layout_request, right_sidebar, review_layout, review_pass, review_split, document_tabs, thread_tabs, action_keys, long_question, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox):
     with tempfile.TemporaryDirectory(prefix="mallee-projects-", dir="/tmp") as directory:
         root = Path(directory).resolve()

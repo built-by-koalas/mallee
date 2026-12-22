@@ -804,9 +804,9 @@ impl App {
         self.left_key(key.into());
     }
 
-    pub(super) fn click_left(&mut self, i: usize, column: u16) {
+    pub(super) fn click_left(&mut self, i: usize, column: u16, width: u16) {
         let Some(row) = self.sidebar.drawn.get(i).cloned() else { return };
-        if let Some(open) = row.open && (column as usize) < row.depth * 2 + 3 {
+        if let Some(open) = row.open && column < row.arrow_end(width) {
             self.sidebar.folds.set(row.item.clone(), !open);
             if self.left_at.is_some() { self.left_at = Some(row.item); }
             self.session.dirty = true;
@@ -1011,6 +1011,13 @@ impl Row {
     /// Where it starts in a sidebar this wide: the narrowest still shows some of a deep sub's name.
     fn name_in(&self, width: usize) -> usize { (self.name_at() as usize).min(width.saturating_sub(8)).max(1) }
 
+    /// Where a click no longer folds the row: its logo, or its name.
+    fn arrow_end(&self, width: u16) -> u16 {
+        let shift = self.name_at().saturating_sub(self.name_in(width as usize) as u16);
+        let end = if self.name_at() >= grid::TITLE { grid::LOGO + self.deeper() } else { grid::NAME };
+        end.saturating_sub(shift)
+    }
+
     /// How far past a thread's columns a sub of one stands. koala's own subs use the thread's.
     fn deeper(&self) -> u16 { grid::SUB * (self.depth as u16).saturating_sub(1) }
 
@@ -1114,7 +1121,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             // The thread is only to be seen: a click on it goes back to it, as Esc does.
             app.hits.borrow_mut().clear();
             app.rows.borrow_mut().clear();
-            hit(app, if right { 0 } else { width }, 0, full.width - width, full.height, Hit::SideKey(KeyCode::Esc));
+            let after = origin + width;
+            for (x, w) in [(0, origin), (after, full.width - after)] { hit(app, x, 0, w, full.height, Hit::SideKey(KeyCode::Esc)); }
         } else {
             hit(app, edge, 0, 1, full.height, Hit::Edge(crate::Edge::Nav));
         }
@@ -1371,6 +1379,19 @@ mod tests {
         let none = ListOptions { by_project: false, ..Default::default() };
         let tree = rows(koala(), vec![p], "/mallee", NOW, &Folds::default(), &none);
         assert_eq!(&labels(&tree)[4..13], ["Pinned", "Pin", "Today", "A", "C", "Yesterday", "B", "D", "New thread"]);
+    }
+
+    #[test]
+    fn a_move_by_hand_keeps_what_another_window_ordered() {
+        let ids = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        let moved = |kept, manual, drawn, rest, (id, past), down| menu::by_hand(ids(kept), manual, ids(drawn), ids(rest), (id, past), down).concat();
+        // Drawn abcd here; another window has since put d first.
+        assert_eq!(moved("dabc", true, "abcd", "abcdz", ("a", "b"), true), "zdbac");
+        assert_eq!(moved("dabc", true, "abcd", "abcd", ("c", "b"), false), "dacb");
+        // A new thread leads until it is moved.
+        assert_eq!(moved("abc", true, "nabc", "nabc", ("n", "a"), true), "anbc");
+        // From another sort: as drawn, then as kept, then the rest.
+        assert_eq!(moved("cbx", false, "abc", "abcz", ("a", "b"), true), "bacxz");
     }
 
     #[test]

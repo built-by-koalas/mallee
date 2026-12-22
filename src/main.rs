@@ -4693,8 +4693,11 @@ impl App {
     /// A button of your own: what it sends goes as the draft would, its action as its key, its run as a job.
     fn custom(&mut self, i: usize) {
         let Some(b) = self.layout.buttons.get(i).cloned() else { return };
-        if b.send.starts_with('/') || !b.send.is_empty() && self.session.home() {
-            // a command runs as typed, and on Home so do words: they start a thread; the draft in hand waits
+        if !b.send.is_empty() && !b.send.starts_with('/') && self.session.home() {
+            // words start a thread; the draft in hand, and its recovery, wait
+            self.tell(&b.send);
+        } else if b.send.starts_with('/') {
+            // a command runs as typed; the draft in hand waits
             let kept = std::mem::take(&mut self.input);
             self.input.text = b.send.clone();
             self.submit();
@@ -4836,10 +4839,15 @@ impl App {
             }
             return;
         }
-        if self.document_click(m, hit) { return; }
-        if self.right_mouse(m, hit) { return; }
+        // The sidebar over the thread, or the whole screen: the wheel moves its cursor, and nothing under it is reached.
+        let over = self.left_at.is_some() && self.overlay == Overlay::None && !view::left_open(self, self.cols);
+        if over && let Some(key) = match m.kind { MouseEventKind::ScrollUp => Some(KeyCode::Up), MouseEventKind::ScrollDown => Some(KeyCode::Down), _ => None } {
+            if let Some(Hit::Left(i)) = hit { self.scroll_left(i, key); }
+            return;
+        }
+        if !over && (self.document_click(m, hit) || self.right_mouse(m, hit)) { return; }
         // beside a review: what lands on it is the review's (and gives it the keys); on mallee, mallee's
-        if let Some(r) = self.review.as_mut().filter(|_| self.review_slide.is_none() && self.overlay == Overlay::None) {
+        if let Some(r) = self.review.as_mut().filter(|_| !over && self.review_slide.is_none() && self.overlay == Overlay::None) {
             let rx = r.x.get();
             if let Some((x, y)) = self.tabs.review_point(m, rx, right::review_top(self.right.as_ref())) {
                 let out = match m.kind {
@@ -4999,7 +5007,8 @@ impl App {
             Some(Hit::SideKey(c)) => self.left_key(c.into()),
             Some(Hit::Left(i)) => {
                 if self.overlay != Overlay::None { self.overlay_key(KeyCode::Esc.into()); }
-                self.click_left(i, m.column.saturating_sub(target.map_or(0, |(area, _)| area.x)));
+                let area = target.map_or_else(Default::default, |(area, _)| area);
+                self.click_left(i, m.column.saturating_sub(area.x), area.width);
             }
             Some(Hit::Subs) => self.open_subs(),
             Some(Hit::Dock(i)) => self.dock_to(i),
