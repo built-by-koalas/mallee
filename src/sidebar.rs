@@ -776,12 +776,16 @@ impl Row {
         };
         let arrow = self.open.map(|open| Span::styled(if open { "▾" } else { "▸" }, dim));
         match self.item {
-            Item::Koala => at(grid::ICON, Span::styled("♣", home_key())),
+            Item::Koala => {
+                at(grid::ICON, Span::styled("♣", home_key()));
+                // Ghostty stretches this sign over a plain space after it, up to the name; not over a no-break one
+                at(grid::ICON + 1, Span::raw("\u{a0}"));
+            }
             Item::Search => at(grid::ICON, Span::styled("⌕", dim)),
-            Item::Inbox => at(grid::ICON, Span::styled("▤", dim)),
+            Item::Inbox => at(grid::ICON, Span::styled("⌸", dim)),
             Item::Notes => at(grid::ICON, Span::styled("≡", dim)),
             Item::Designs => at(grid::ICON, Span::styled("◫", dim)),
-            Item::Machines => at(grid::ICON, Span::styled("▭", dim)),
+            Item::Machines => at(grid::ICON, Span::styled("⌂", dim)),
             Item::Project(_) => if let Some(arrow) = arrow { at(grid::ICON, arrow) },
             Item::Checkout(_) => {
                 at(grid::ARROW + self.deeper(), Span::styled("│", dim));
@@ -795,10 +799,6 @@ impl Row {
                 if let Some(glyph) = self.glyph { at(grid::STATE + self.deeper(), state_mark(glyph)); }
             }
             _ => {}
-        }
-        // Ghostty stretches a sign over a plain space after it, up to the name; not over a no-break one
-        if matches!(self.item, Item::Koala | Item::Search | Item::Inbox | Item::Notes | Item::Designs | Item::Machines) {
-            at(grid::ICON + 1, Span::raw("\u{a0}"));
         }
         let style = if self.selected || self.unread { HOME_TEXT.bold() }
             else if group || matches!(self.item, Item::New | Item::Checkout(_) | Item::Archived) { dim }
