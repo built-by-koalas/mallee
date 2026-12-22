@@ -5,7 +5,7 @@ import type { Link, Status } from "./link.ts";
 import { Composer } from "./Composer.tsx";
 import type { Desk, Start as Params } from "./desk.ts";
 import { nameOf } from "./list.ts";
-import { Logo } from "./Marks.tsx";
+import { Live, Logo } from "./Marks.tsx";
 import { New } from "./New.tsx";
 import { Empty } from "./pieces/Empty.tsx";
 import { threadOf, type Route } from "./route.ts";
@@ -13,7 +13,7 @@ import { Sidebar } from "./Sidebar.tsx";
 import { Start } from "./start/Start.tsx";
 import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
-import type { ThreadId } from "./wire.ts";
+import type { Row, ThreadId } from "./wire.ts";
 import { find, type Open, type World } from "./world.ts";
 
 export interface Shown {
@@ -50,21 +50,32 @@ export function App({ world, status, route, now, does }: Shown & { does: Does })
   const none = world.threads?.length === 0;
   return (
     <Going.Provider value={does.go}>
+      <Live.Provider value={up}>
       <div class="frame" data-at={none && route.at === "list" ? "none" : route.at}>
-        <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1")?.focus()}>Skip the list</button>
+        <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
         <Sidebar threads={world.threads} project={project} open={open?.thread} host={world.host} now={new Date(now)} at={route.at} />
-        <main class="main">
+        <main class="main" tabIndex={-1}>
           {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : ""} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} />
-            : route.at === "new" ? <New project={route.project} rows={world.threads ?? []} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
+            : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start agents={world.agents} ask={does.ask} up={up} go={does.go} />
             : <Choose world={world} />}
         </main>
         <Lost status={status} known={world.threads !== undefined} retry={does.retry} />
+        <p class="hidden" role="status">{up && open && !open.refused ? hears(open, row) : ""}</p>
       </div>
+      </Live.Provider>
     </Going.Provider>
   );
+}
+
+/** For a screen reader, in a place that is always there: what the open thread's agent does. A question is read by its card. */
+function hears({ state, asked }: Open, row: Row | undefined): string {
+  if (!state || asked || state.asks) return "";
+  const name = row?.koala ? "koala" : state.agent;
+  if (state.busy) return `${name} is working`;
+  return state.interrupted ? `${name} was stopped` : row?.state === "failed" ? `${name} ended before it was done` : row?.state === "asks" ? "" : `${name} is done`;
 }
 
 function Choose({ world }: { world: World }) {
@@ -77,7 +88,7 @@ function Choose({ world }: { world: World }) {
 }
 
 function Page({ world, now, does, thread, up }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean }) {
-  const open: Open = world.open ?? { thread, by: thread, asked: true };
+  const open: Open = world.open ?? { thread, by: thread, view: 0, asked: true };
   const row = find(world.threads, thread);
   const state = open.state;
   const koala = row?.koala === true;
@@ -89,10 +100,10 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
       <Top title={title} back={{ at: "list", ...(row && !koala && { project: row.project }) }} pic={agent && <Logo agent={agent} />} who={koala ? undefined : [agent, row?.worktree].filter(Boolean).join(" · ") || undefined}>
         {total && total.added + total.removed > 0 && <Go class="nums" to={{ at: "changes", thread }}>Changes <ins>+{total.added}</ins> <del>−{total.removed}</del></Go>}
       </Top>
-      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.thread} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} />}
+      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
       {row?.state === "failed" && state?.busy === false && !open.refused && <p class="band"><b>✕ {agent} ended before it was done.</b> What it wrote is kept. A message starts it again from here.</p>}
-      {shut(open) === undefined && <Composer key={`box ${open.thread}`} open={open} box={does.desk.box(open.thread)} desk={does.desk} up={up} name={koala ? "koala" : (agent ?? "the agent")} />}
+      {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} box={does.desk.box(open.thread)} desk={does.desk} up={up} name={koala ? "koala" : (agent ?? "the agent")} />}
     </>
   );
 }

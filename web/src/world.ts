@@ -13,6 +13,8 @@ export interface Open {
   thread: ThreadId;
   /** The id it was asked for by: its agent can name the conversation later, and `thread` is then that name. */
   by: ThreadId;
+  /** The same as long as it is the same thread, whatever its agent names it. */
+  view: number;
   /** Asked for. Until the server says it is open, what comes is still of the thread before it: also after a refusal. */
   asked: boolean;
   /** Why it can't be shown, or no longer is followed. */
@@ -107,10 +109,11 @@ function entry(turn: Turn, before: boolean, at: number): Entry {
 /** A thread is asked for. After a lost connection it is the same one: what was there stays until it is told anew. */
 export function ask(world: World, thread: ThreadId): World {
   const was = world.open?.thread === thread ? world.open : undefined;
+  const asks = (world.asks ?? 0) + 1;
   return {
     ...world,
-    asks: (world.asks ?? 0) + 1,
-    open: { thread, by: thread, asked: true, ...(was?.state && { state: was.state }), ...(was?.entries && { entries: was.entries }) },
+    asks,
+    open: { thread, by: thread, view: was?.view ?? asks, asked: true, ...(was?.state && { state: was.state }), ...(was?.entries && { entries: was.entries }) },
   };
 }
 

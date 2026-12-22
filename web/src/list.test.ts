@@ -24,7 +24,12 @@ test("two that work don't change places as they are written to", () => {
 
 test("helpers stand under who started them, and what they want shows above", () => {
   const got = list([row("k", { koala: true }), row("now", { koala: true, current: true, active: hours(9) }), row("h", { parent: "now", state: "asks" }), row("lost", { parent: "gone" }), row("self", { parent: "self" })], "shop", NOW);
-  assert.equal(got.koala?.row.thread, "now");
-  assert.ok(got.koala && wants(got.koala) === "asks");
+  assert.equal(got.koalas[0]?.row.thread, "now");
+  assert.ok(got.koalas.length === 1 && got.koalas[0] && wants(got.koalas[0]) === "asks");
   assert.deepEqual(got.projects, [{ name: "shop", threads: 2, state: "idle" }]);
+});
+
+test("another koala that runs or whose helpers want something is in the list too", () => {
+  const got = list([row("k", { koala: true, current: true }), row("other", { koala: true }), row("h", { parent: "other", state: "asks" }), row("old", { koala: true })], "shop", NOW);
+  assert.deepEqual(got.koalas.map((n) => n.row.thread), ["k", "other"]);
 });

@@ -1,13 +1,17 @@
-// Which plan an agent's approval is about, and what became of one.
-import type { Turn } from "../wire.ts";
-import type { Entry } from "../world.ts";
+// The plan an agent's approval is about, and what became of one.
+import { signs } from "../question.ts";
+import type { Calls, Question, Told, Turn } from "../wire.ts";
 
-/** The plan that waits for the person's word: the last one given, not decided, and nothing said by the person since. Missing where
- *  that isn't sure. An approval of a plan that isn't shown would be one of something nobody read. */
-export function planOf(entries: readonly Entry[] | undefined): string | undefined {
-  const last = entries?.findLast((e) => !e.before && (Boolean(e.turn.plan) || (e.turn.kind === "asked" && !e.turn.text.startsWith("[mallee] "))));
-  return last && last.turn.plan && became(last.turn) === undefined ? last.turn.plan : undefined;
+/** The text of the plan this question asks about, for an approval: each character that can't be seen has its sign. Missing
+ *  where mallee gives the plan in another version, or none: then nobody can have read what would be approved. */
+export function planFor(q: Question, told: Told<"plan">): string | undefined {
+  if (q.plan !== true || q.plan_version === undefined || "error" in told) return undefined;
+  const { version, started, markdown } = told.result;
+  if (version !== q.plan_version || started || markdown.trim() === "") return undefined;
+  return signs(markdown).map((p) => ("sign" in p ? `‹${p.sign}›` : p.text)).join("");
 }
+
+export type Given = Calls["plan"]["result"];
 
 /** claude gives its plan in a call, whose result is the person's word. In a reply (codex) the words after it say it. */
 export function became(turn: Turn): "approved" | "not approved" | undefined {

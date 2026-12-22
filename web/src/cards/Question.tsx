@@ -7,6 +7,7 @@ import { Logo } from "../Marks.tsx";
 import { drawable, offer, signs, Steady } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
 import { flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, write, type Draft, type Note } from "./answer.ts";
+import { planFor } from "./plan.ts";
 import { change, draft, listen, moved, settle } from "./drafts.ts";
 import "./question.css";
 
@@ -16,16 +17,13 @@ export interface QuestionProps {
   state: OpenState;
   /** Missing: nothing is asked. What became of an answer begun before is said here still. */
   question: Question | undefined;
-  /** `planOf` the conversation. An agent's approval of its plan is given only to a plan that is shown. */
-  plan?: string | undefined;
   ask: Link["ask"];
   /** Without a connection nothing can be sent; what was picked stays. */
   up: boolean;
 }
 
-/** A plan is approved in its agent's own window, until a question names the version of the plan it is about: an older one
- *  could stand here, and the approval would be of something nobody read. */
-const PLANS: boolean = false;
+/** Off in every built page until b-review says yes: a plan is approved in its agent's own window. The made-up data turns it on. */
+const PLANS = import.meta.env.DEV && new URLSearchParams(location.search).has("plans");
 /** So long a new question takes no choice: a click meant for what stood there before must not land on an answer. */
 const OPENS = 300;
 /** So long after an answer was given the agent may still show its question. */
@@ -33,10 +31,9 @@ const GOES_ON = 6000;
 
 export function QuestionCard(props: QuestionProps) {
   const { thread, state, question } = props;
-  const plan = PLANS ? props.plan : undefined;
   const [, again] = useReducer((n: number) => n + 1, 0);
   const was = draft(thread) ?? (state.was === undefined ? undefined : draft(state.was));
-  const now = question ? meets(was, state, question, plan) : was && leaves(was);
+  const now = question ? meets(was, state, question) : was && leaves(was);
   useEffect(() => listen(() => again(undefined)), []);
   useLayoutEffect(() => {
     if (state.was !== undefined) moved(state.was, thread);
@@ -55,11 +52,17 @@ export function QuestionCard(props: QuestionProps) {
       ref={place}
       onFocusIn={() => { inside.current = true; }}
       onFocusOut={(e) => {
-        // (to nowhere: also where what had it was taken away)
         if (e.relatedTarget instanceof Node) inside.current = e.currentTarget.contains(e.relatedTarget);
+        // To nowhere: it left where someone clicked beside it, not where what had it was taken away or the window left.
+        else {
+          const { target } = e;
+          setTimeout(() => {
+            if (target instanceof Node && target.isConnected && document.hasFocus() && document.activeElement === document.body) inside.current = false;
+          });
+        }
       }}
     >
-      {question && now && <Card {...props} question={question} plan={plan} now={now} inside={inside} />}
+      {question && now && <Card {...props} question={question} now={now} inside={inside} />}
       {!question && now?.over && <Over agent={state.agent} now={now} close={() => change(thread, () => undefined)} />}
       <Says text={question && now ? spoken(drawable(question, state.agent), now) : ""} />
     </div>
@@ -97,7 +100,7 @@ function Exact({ of }: { of: string }) {
 }
 
 /** `inside`: the keyboard is in the card, or was as what had it was taken away. */
-function Card({ thread, state, question, plan, ask, up, now: d, inside }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean } }) {
+function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean } }) {
   const q = drawable(question, state.agent);
   const answered = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -112,8 +115,19 @@ function Card({ thread, state, question, plan, ask, up, now: d, inside }: Questi
   /** Why the last press did nothing. */
   const [early, setEarly] = useState(false);
 
+  /** The plan it asks about, of this version and no other. `text` missing: it can't be shown. */
+  const [read, setRead] = useState<{ version: string; text: string | undefined }>();
+  const version = PLANS && q.plan ? q.plan_version : undefined;
+  const plan = read !== undefined && read.version === version ? read.text : undefined;
+  useEffect(() => {
+    if (version === undefined || !up || plan !== undefined) return;
+    let left = false;
+    void ask("plan", { thread }).then((told) => left || setRead({ version, text: planFor(question, told) }));
+    return () => { left = true; };
+  }, [version, up, d.round]);
+
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
-  const shown = `${d.id} ${d.opened} ${d.round}`;
+  const shown = `${d.id} ${d.opened} ${d.round} ${plan !== undefined}`;
 
   /** Where all stands now. */
   const look = (): void => {
@@ -272,7 +286,7 @@ function Card({ thread, state, question, plan, ask, up, now: d, inside }: Questi
             )}
           </fieldset>
         </div>
-        {none ? <Elsewhere agent={who(q)} why={q.request === undefined ? "drawn" : q.plan && !plan ? "plan" : undefined} /> : (
+        {none ? <Elsewhere agent={who(q)} why={q.request === undefined ? "drawn" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
           <>
             {folded ? <p class="q-why">Read all of the command first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
               : q.kind === "permission" && q.whole !== true && <p class="q-why">mallee can’t show all that this would run, so here you can only say no. To allow it, answer in mallee in the terminal.</p>}
@@ -310,11 +324,12 @@ function Noted({ note, agent, text }: { note: Note; agent: string; text: string 
     note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still in the last line, but not picked."}`
     : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the conversation before you answer again.`
     : note.of === "still" ? `Your answer was given to ${agent}, but it still asks this, or asks it again. Read it before you answer again.`
-    : note.sure ? `${answer} was not sent. ${note.error} Read the question as it stands now, and choose again.` : `${answer} may have arrived. ${note.error} Look in the thread before you answer again.`;
+    : note.sure ? `${answer} was not sent. ${note.error}${note.before ? "" : " Read the question as it stands now, then press Send again."}` : `${answer} may have arrived. ${note.error} Look in the thread before you answer again.`;
   return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={says} /></span></p>;
 }
 
-function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "plan" | undefined }) {
+function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "plan" | "reading" | undefined }) {
+  if (why === "reading") return <p class="q-why">Reading the plan…</p>;
   return (
     <div class="q-why">
       <p>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own window.</p>

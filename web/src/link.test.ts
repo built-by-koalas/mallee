@@ -28,7 +28,7 @@ test("a stream that says hello and ends is asked for less and less often, and th
     asked.push(key);
     return key === "made-up" ? new Response("{}", { status: 401 }) : new Response(`{"event":"hello","stream":"s","host":"h","version":"0"}\n`);
   });
-  connect(["made-up", "kept"], "tab", (key) => good.push(key))({ line: () => {}, status: (s) => said.push(s.at) });
+  connect(["made-up", "kept"], () => "tab", (key) => good.push(key))({ line: () => {}, status: (s) => said.push(s.at) });
   for (let ms = 0; ms < 20_000; ms += 100) {
     for (let i = 0; i < 5; i++) await new Promise(setImmediate);
     t.mock.timers.tick(100);
@@ -51,7 +51,7 @@ test("a press goes again with the same key after a lost connection, but a Stop n
   let up = (): void => {};
   const stands = new Promise<void>((done) => (up = done));
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const link = connect(["k"], "tab", () => {})({ line: () => {}, status: (s) => s.at === "up" && up() });
+  const link = connect(["k"], () => "tab", () => {})({ line: () => {}, status: (s) => s.at === "up" && up() });
   await stands;
   const said = link.ask("say", { thread: "a", text: "one" }, "press-1");
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
@@ -71,7 +71,7 @@ test("once mallee was stopped nothing more is asked, whatever keys there are", a
     asked++;
     return new Response(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n{"event":"over","code":"stopped","error":"It was stopped."}\n`);
   });
-  connect(["k", "k"], "tab", () => {})({ line: () => {}, status: (s) => said.push(s) });
+  connect(["k", "k"], () => "tab", () => {})({ line: () => {}, status: (s) => said.push(s) });
   for (let ms = 0; ms < 30_000; ms += 100) {
     for (let i = 0; i < 5; i++) await new Promise(setImmediate);
     t.mock.timers.tick(100);
@@ -89,7 +89,7 @@ test("a window let go comes back only at a press, and only then may another make
   const ends = [``, `{"event":"over","code":"let_go","error":"Let go."}\n`, ``];
   t.mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
     const headers = new Headers(init.headers);
-    assert.equal(headers.get("x-mallee-tab"), "tab");
+    assert.equal(headers.get("x-mallee-tab"), opens.length < 2 ? "tab" : "other", "two copies of a tab would push each other out");
     opens.push(headers.get("x-mallee-opens"));
     return new Response(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n${ends[opens.length - 1] ?? ""}`);
   });
@@ -99,7 +99,7 @@ test("a window let go comes back only at a press, and only then may another make
       t.mock.timers.tick(100);
     }
   };
-  const link = connect(["k"], "tab", () => {})({ line: () => {}, status: (s) => said.push(s) });
+  const link = connect(["k"], (anew) => (anew ? "other" : "tab"), () => {})({ line: () => {}, status: (s) => said.push(s) });
   await pass(20_000);
   for (const wakes of on) wakes();
   await pass(5000);
@@ -120,7 +120,7 @@ test("a window whose key is no longer good goes on with the one another tab was 
     asked.push(key);
     return key === "new" ? new Response(new ReadableStream({ start: (to) => to.enqueue(new TextEncoder().encode(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n`)) })) : new Response("{}", { status: 401 });
   });
-  const link = connect(["old"], "tab", () => {})({ line: () => {}, status: (s) => said.push(s.at) });
+  const link = connect(["old"], () => "tab", () => {})({ line: () => {}, status: (s) => said.push(s.at) });
   for (let i = 0; i < 9; i++) await new Promise(setImmediate);
   assert.deepEqual([asked, said.at(-1)], [["old"], "key"]);
   link.retry("new");

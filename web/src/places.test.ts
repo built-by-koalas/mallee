@@ -28,3 +28,10 @@ test("a model the agent hasn't is its own, and the work is in a copy unless pick
   assert.deepEqual([at.model, at.effort, at.where], ["", "low", undefined]);
   assert.equal(places(told(["shop"]), "macbook", "shop", [], { own: false }).where, "");
 });
+
+test("one that is signed in comes before one that isn't, and those that aren't there are named", () => {
+  const all = told(["shop"]);
+  for (const a of all.machines[0]?.agents ?? []) if (a.name === "claude") a.signed_in = false;
+  const at = places(all, "macbook", "shop", [row("claude", 1)], {});
+  assert.deepEqual([at.agent?.name, at.missing], ["codex", ["pi"]]);
+});
