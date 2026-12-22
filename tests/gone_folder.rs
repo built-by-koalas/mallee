@@ -85,7 +85,7 @@ fn an_agent_is_never_started_in_the_home_folder_for_one_that_is_gone() {
     // The words reach the agent as they are, whatever is in them and in the folder's name.
     let odd = home.join("-a b's");
     std::fs::create_dir(&odd).unwrap();
-    std::fs::write(&agent, "#!/bin/sh\nfor a in \"$PWD\" \"$@\"; do printf '%s\\0' \"$a\"; done > \"$HOME/said\"\nexec sleep 60\n").unwrap();
+    std::fs::write(&agent, "#!/bin/sh\nfor a in \"$PWD\" \"$@\"; do printf '%s\\0' \"$a\"; done > \"$HOME/part\"\nmv \"$HOME/part\" \"$HOME/said\"\nexec sleep 60\n").unwrap();
     let (odd, words) = (odd.to_string_lossy().into_owned(), ["claude", "-x", "it's \"$HOME\"", "two\nlines", "", "a;"].map(String::from));
     let pane = mallee::mux::open(&odd, &odd, "claude", &words).unwrap();
     let said = home.join("said");

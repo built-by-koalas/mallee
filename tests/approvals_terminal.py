@@ -225,13 +225,14 @@ def card(root: Path) -> None:
     print("PASS  No and Esc go at once, with the lines unread")
     sent += b"2"
     # back in the thread from something laid over it: the next Enter is no answer, a choice is
-    for over in ("C-k", "C-x"):
-        agent.ask(f"echo back from {over}")
-        t.expect(f"echo back from {over}")
-        t.keys(over)
-        time.sleep(.5)
+    # (the Stop menu, twice: ⌃K opens nothing while the question's card has the keys)
+    for name in ("one", "two"):
+        agent.ask(f"echo back {name}")
+        t.expect(f"echo back {name}")
+        t.keys("C-x")
+        t.expect("Stop claude?")
         t.keys("Escape")
-        time.sleep(.5)
+        t.expect(f"echo back {name}", absent="Stop claude?")
         for _ in range(2):
             t.keys("Enter")
             t.expect("Choose an answer first")
