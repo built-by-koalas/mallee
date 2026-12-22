@@ -820,7 +820,7 @@ const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal
 
 /// Whether words typed on this screen are a message: at a question, the Enter after them would take its marked choice.
 fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
-    !(screen.trim().is_empty() || p.is_some_and(|p| p.state == "asks" || crate::sub::background_question(p, screen))
+    !(screen.trim().is_empty() || p.is_some_and(|p| p.state == "asks" && !crate::session::stopped_short(agent, screen) || crate::sub::background_question(p, screen))
         || crate::asks::on_screen(agent, screen).is_some() || crate::live::sign_in(screen)
         || (agent == "codex" && crate::session::codex_locked(screen)))
 }
@@ -927,6 +927,11 @@ mod tests {
         assert!(!takes_words(None, "codex", approval) && !takes_words(None, "codex", " \n") && takes_words(None, "codex", &rest));
         let asks = Pane { agent: "codex".into(), state: "asks".into(), ..Default::default() };
         assert!(!takes_words(Some(&asks), "codex", &rest) && takes_words(Some(&Pane { state: "done".into(), ..asks.clone() }), "codex", &rest));
+        // claude after a no: no hook says that it rests, its screen does (seen with 2.x, 2026-12-22)
+        let rule = "─".repeat(40);
+        let no = format!("❯ make it\n  Did not run 1 call\n  ⎿  $ touch made-by-test\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on\n");
+        assert!(takes_words(Some(&asks), "claude", &no));
+        assert!(!takes_words(Some(&asks), "claude", &no.replace("Interrupted · What should Claude do instead?", "done")));
     }
 
     #[test]
