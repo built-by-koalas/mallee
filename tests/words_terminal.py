@@ -676,7 +676,8 @@ if __name__ == "__main__":
     ends_cleanly()
 
     def run_check(check):
-        with tempfile.TemporaryDirectory(prefix="mw-", dir="/tmp") as directory:
+        # (a shell that ends can still write its history while the folder goes)
+        with tempfile.TemporaryDirectory(prefix="mw-", dir="/tmp", ignore_cleanup_errors=True) as directory:
             root = Path(directory).resolve()
             try:
                 check(root)
