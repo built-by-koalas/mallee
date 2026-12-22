@@ -681,6 +681,8 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
             cx.bind_keys(bindings(cfg!(target_os = "macos")));
+            #[cfg(target_os = "linux")]
+            theme::add_fonts(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(palette::open);
             cx.on_action(inbox::open);
