@@ -485,7 +485,8 @@ impl NewThread {
                     return;
                 }
             }
-            let (pane, mut result) = cx.background_spawn(async move { delivery::start(start) }).await;
+            // (what fails once words can be in its box says so itself, and goes with them to its thread: `hand_over`)
+            let (pane, mut result) = cx.background_spawn(async move { delivery::start(start, &std::cell::Cell::new(false)) }).await;
             // The agent did not start: its worktree goes again, unless something is in it by now.
             if let (None, Err(why), Some(made)) = (&pane, &mut result, made) {
                 let back = cx.background_spawn(async move { made.take_back() }).await;
