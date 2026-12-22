@@ -293,7 +293,13 @@ impl Inbox {
                         }
                         inbox.sent = Some((id, q));
                     }
-                    Err(why) => inbox.note = Some((id, why)),
+                    Err(why) => {
+                        // Its key may have gone all the same, and be read late: Enter alone sends no second one.
+                        if let Some((_, stage)) = inbox.open.as_mut().filter(|(open, _)| *open == id) {
+                            stage.pick = None;
+                        }
+                        inbox.note = Some((id, why));
+                    }
                 }
                 inbox.read(cx);
                 cx.notify();

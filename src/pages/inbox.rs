@@ -257,6 +257,8 @@ struct Inbox {
     passed: bool,
     /// an answer to the one in hand came back with this
     failed: Option<String>,
+    /// that key may have gone all the same, and be read late: no other goes till a row is chosen again, or the words are others
+    refused: bool,
     /// `gone` stood on the screen: what was pressed before it did was still meant for the one that went
     gone_seen: bool,
     /// the row for words of your own, and the file they are kept in
@@ -393,7 +395,7 @@ impl Inbox {
     /// The pick on a row that is there.
     fn pick_to(&mut self, i: usize) -> bool {
         let rows = self.shown.as_ref().map_or(0, |(_, q)| q.asks.options.len()).max(self.own.map_or(0, |i| i + 1));
-        if i < rows { (self.pick, self.mine) = (Some(i), true); }
+        if i < rows { (self.pick, self.mine, self.refused) = (Some(i), true, false); }
         i < rows
     }
 
@@ -418,8 +420,10 @@ impl Inbox {
         if self.still(app).is_none() { return; }
         let Some(file) = &self.file else { return };
         let Some(typed) = self.typed.get_mut(file) else { return };
+        let was = typed.words.text.clone();
         change(&mut typed.words);
         self.mine = true;
+        self.refused &= typed.words.text == was;
         match typed.keep(file) {
             Ok(false) => {}
             Ok(true) => {
@@ -441,6 +445,11 @@ impl Inbox {
             Way::Here => {}
             Way::Thread => return item.opens(),
             Way::Terminal => return self.terminal(),
+        }
+        // (an Enter held, or pressed twice: what it would send again, the agent could take for its next question)
+        if self.refused {
+            app.session.note = crate::LOOK_AGAIN.into();
+            return Did::Kept;
         }
         let Some(pick) = self.pick else {
             app.session.note = "Choose an answer first".into();
@@ -511,8 +520,11 @@ impl Inbox {
                 (self.mine, self.failed) = (true, said.as_ref().err().cloned());
                 // another was drawn in its place meanwhile: the keys that follow are not for that one
                 if std::mem::take(&mut self.passed) { self.dropped(app); }
-                // its key may have gone all the same, and be read late: an Enter still held, or pressed again, sends no second one
-                else { self.pick = None; }
+                // (words of your own keep their field, and the letters that follow are theirs)
+                else {
+                    self.refused = true;
+                    if !self.typing() { self.pick = None; }
+                }
             }
             app.session.note = said.unwrap_or_else(|e| e);
         }
@@ -567,7 +579,7 @@ impl Inbox {
                 let came = std::mem::take(&mut self.came);
                 self.own = own_row(&item.agent, q);
                 self.ticks.clone_from(&q.asks.ticked);
-                (self.mine, self.unseen) = (false, false);
+                (self.mine, self.unseen, self.refused) = (false, false, false);
                 self.file = match &item.at { At::Here(p) if self.own.is_some() && self.ticks.is_empty() && way(item, q) == Way::Here => words_file(p, q), _ => None };
                 // nothing is chosen for you where a yes lets it go ahead, nor where you didn't come yourself
                 self.pick = (q.asks.selected as usize).checked_sub(1)
@@ -1283,23 +1295,51 @@ mod tests {
             }
 
             // the same one still stands there: its key may be read yet, so Enter alone, held or pressed again, sends no second
-            let (mut app, _tx) = app();
-            let q = asked("a", "Do you want to proceed?", &["Yes", "No"]);
-            let mut p = page(q.clone());
-            draw(&mut p, &mut app, 80, 24);
-            types(&mut p, &mut app, "1");
-            let (tx, rx) = mpsc::channel();
-            p.sending = Some(("%9".into(), q, rx));
-            types(&mut p, &mut app, "\n\n");
-            tx.send(Err("claude still asks this".into())).unwrap();
-            p.follow(&mut app);
-            assert_eq!(app.session.note, "claude still asks this");
-            for _ in 0..3 {
-                types(&mut p, &mut app, "\n");
-                assert!(p.sending.is_none() && !draw(&mut p, &mut app, 80, 24).contains("Send “"), "{}", app.session.note);
+            {
+                let (mut app, _tx) = app();
+                let q = asked("a", "Do you want to proceed?", &["Yes", "No"]);
+                let mut p = page(q.clone());
+                draw(&mut p, &mut app, 80, 24);
+                types(&mut p, &mut app, "1");
+                let (tx, rx) = mpsc::channel();
+                p.sending = Some(("%9".into(), q, rx));
+                types(&mut p, &mut app, "\n\n");
+                tx.send(Err("claude still asks this".into())).unwrap();
+                p.follow(&mut app);
+                assert_eq!(app.session.note, "claude still asks this");
+                for _ in 0..3 {
+                    types(&mut p, &mut app, "\n");
+                    assert!(p.sending.is_none() && !draw(&mut p, &mut app, 80, 24).contains("Send “") && app.session.note == crate::LOOK_AGAIN, "{}", app.session.note);
+                }
+                types(&mut p, &mut app, "1\n");
+                assert!(p.sending.is_some(), "chosen again, it goes");
             }
-            types(&mut p, &mut app, "1\n");
-            assert!(p.sending.is_some(), "chosen again, it goes");
+
+            // words of your own: their field keeps the letters, "1" too, and Enter alone sends them no second time
+            {
+                let (mut app, _tx) = app();
+                let q = asked("a", "Which suite?", &["Unit", "All", "Type something."]);
+                let mut p = page(q.clone());
+                draw(&mut p, &mut app, 80, 24);
+                p.key(&mut app, KeyCode::Down.into());
+                p.key(&mut app, KeyCode::Down.into());
+                draw(&mut p, &mut app, 80, 24);
+                assert!(p.typing(), "{:?} {:?}", p.pick, p.own);
+                types(&mut p, &mut app, "only the beds");
+                let (tx, rx) = mpsc::channel();
+                p.sending = Some(("%9".into(), q, rx));
+                tx.send(Err("claude still asks this".into())).unwrap();
+                p.follow(&mut app);
+                draw(&mut p, &mut app, 80, 24);
+                types(&mut p, &mut app, "\n\n");
+                assert!(p.sending.is_none() && app.session.note == crate::LOOK_AGAIN, "{}", app.session.note);
+                types(&mut p, &mut app, "1 more");
+                let words = |p: &Inbox| p.typed[p.file.as_ref().unwrap()].words.text.clone();
+                assert!(p.typing() && words(&p) == "only the beds1 more", "{:?} {}", p.pick, words(&p));
+                draw(&mut p, &mut app, 80, 24);
+                types(&mut p, &mut app, "\n");
+                assert!(p.sending.is_some() && p.typing(), "other words go, and no choice: {}", app.session.note);
+            }
 
             // the new one is read before the refusal comes, or after
             for early in [true, false] {

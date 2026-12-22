@@ -700,6 +700,14 @@ mod tests {
             assert!(app.sending_choice.contains("%docs"), "{}", app.session.note);
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "half written" && app.session.pending.is_none());
+            // it came back, whatever it says: enter alone sends it no second time
+            app.session.tx.send(mallee::session::Msg::InboxAnswered("%docs".into(), Err("The menu moved. Check the selected option.".into()))).unwrap();
+            app.drain();
+            for _ in 0..3 {
+                draw(&mut app, "two");
+                app.key(KeyCode::Enter.into());
+                assert!(app.sending_choice.is_empty() && app.input.text == "half written", "{}", app.session.note);
+            }
             // the question gone: a number and enter meant for it are no message to the agent
             app.input.clear();
             let tabs = std::mem::take(&mut app.session.tabs);

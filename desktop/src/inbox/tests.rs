@@ -534,6 +534,8 @@ fn the_inbox_answers_only_the_command_it_showed() {
     cx.simulate_keystrokes("enter");
     told(cx, "changed or closed");
     assert!(received().is_empty());
+    // Refused, it is chosen again before another Enter counts.
+    assert_ne!(picked(cx), Some(Some(1)));
     // Read, the choice is gone with its question; keys meant for the first open the second to be read, no more.
     read(cx, "$ rm -rf build");
     assert_ne!(picked(cx), Some(Some(1)));

@@ -261,6 +261,11 @@ def card(root: Path) -> None:
         agent.asked += 1
         t.keys(n)
         sent += n.encode()
+        # and Enter held behind it, till after the next is there
+        end = time.monotonic() + (5 if slow == "3" else 0)
+        while time.monotonic() < end:
+            t.keys("Enter")
+            time.sleep(.05)
         until("the next was not asked", lambda: (agent.box / "shown").read_text() == str(agent.asked))
         # longer than mallee waits for the box to go
         time.sleep(3)
@@ -404,20 +409,24 @@ def inbox(root: Path) -> None:
     assert (first.got(), other.got()) == (b"1", b"1"), (first.got(), other.got())
     print("PASS  the question that is drawn takes one key, by digit and by click")
 
-    # claude 3 s late to take its box away, the next asked in the same words, and Enter held all the while
+    # claude 3 s late to take its box away, the next asked in the same words, and Enter held all the while. The choice it
+    # has marked is refused after some seconds, another one ("The menu moved") in the first half
     (first.box / "slow").write_text("3")
-    first.ask(f"echo {first.name}-late")
-    t.expect(f"echo {first.name}-late")
-    (first.box / "then").write_text(first.draw(f"echo {first.name}-late", "cancel"))
-    first.asked += 1
-    t.keys("1")
-    t.expect("Send answer")
-    end = time.monotonic() + 6
-    while time.monotonic() < end:
-        t.keys("Enter")
-        time.sleep(.05)
-    until("the next was not asked", lambda: (first.box / "shown").read_text() == str(first.asked))
-    assert first.got() == b"11", first.got()
+    for n, answered in (("1", b"11"), ("2", b"112")):
+        first.ask(f"echo {first.name}-late-{n}")
+        t.expect(f"echo {first.name}-late-{n}")
+        (first.box / "then").write_text(first.draw(f"echo {first.name}-late-{n}", "cancel"))
+        first.asked += 1
+        t.keys("C-l")
+        t.expect("1  Yes", absent="is gone, ")
+        t.keys(n)
+        t.expect("Send answer")
+        end = time.monotonic() + 6
+        while time.monotonic() < end:
+            t.keys("Enter")
+            time.sleep(.05)
+        until("the next was not asked", lambda: (first.box / "shown").read_text() == str(first.asked))
+        assert first.got() == answered, (n, first.got())
     print("PASS  Enter held at a slow claude sends its number once, and nothing to the next request")
 
 

@@ -1025,6 +1025,10 @@ impl ThreadView {
                         if holds || stops {
                             c.hold = Hold::Turn;
                         }
+                        // Its key may have gone all the same, and be read late: Enter alone sends no second one.
+                        if answering && c.revision == revision {
+                            c.stage.pick = None;
+                        }
                         this.put_back(sent.as_deref(), commented, approving, why, cx);
                     }
                 }

@@ -1092,6 +1092,8 @@ fn a_thread_answers_only_the_command_it_showed() {
     click(cx, "send-answer");
     told(cx, "changed or closed");
     assert!(received().is_empty());
+    // Refused, it is chosen again before another Enter counts.
+    assert_eq!(picked(cx), None);
     // Seen, the choice is gone with its question, and keys meant for the first choose and send nothing.
     asks(cx, "$ rm -rf build");
     assert_eq!(picked(cx), None);
