@@ -19,6 +19,7 @@ pub mod board;
 pub mod branch;
 pub mod carry;
 pub mod compose;
+pub mod drafts;
 pub mod env;
 mod files;
 pub mod handoff;

@@ -9,7 +9,7 @@ use attach::{Attach, Attaching};
 use delivery::{Action, Live, Open};
 use gpui::{Context, Div, EventEmitter, FocusHandle, FollowMode, FontWeight, Role, Task, Window, div, prelude::*, px};
 use input::Input;
-use mallee::{mux::Pane, sub::State, types::ConversationHead};
+use mallee::{drafts::Unsent, mux::Pane, sub::State, types::ConversationHead};
 use stage::Stage;
 use std::{
     sync::Arc,
@@ -37,7 +37,7 @@ pub(crate) struct Compose {
     session: Option<Box<mallee::session::Session>>,
     pub(crate) replaced: bool,
     pub(crate) awaiting_advance: Option<Task<()>>,
-    pending: Vec<gpui::SharedString>,
+    pending: Vec<Sent>,
     /// Without a transcript nothing retires a delivered message: only the latest stays in view.
     sent: Option<gpui::SharedString>,
     /// When this view first saw the current question or state, for agents without a transcript time.
@@ -47,6 +47,22 @@ pub(crate) struct Compose {
     /// What waits for the agent's turn to end (⌥⏎), sent one at a time as each turn ends.
     pub(crate) queue: Vec<String>,
     hold: Hold,
+    /// The conversation its unsent words are kept for, and those last written down.
+    kept: (String, Unsent),
+    /// The plan line the draft comments on, as last kept; and whether it is from before a restart, not yet found.
+    pub(crate) line: Option<((u64, String), usize, String)>,
+    pub(crate) line_restored: bool,
+}
+
+/// A message on its way, until its turn shows in the thread.
+#[derive(Clone, Debug)]
+struct Sent {
+    words: gpui::SharedString,
+    at: i64,
+    /// Sent before the app was last ended: whether it arrived is not known.
+    restored: bool,
+    /// Its agent ended with no turn for it: it had it at most in its prompt.
+    unread: bool,
 }
 
 /// What keeps the queue back between turns.
@@ -62,6 +78,17 @@ pub(crate) enum Hold {
 
 /// How long a sent message may take to show as a turn.
 const TURN_GRACE: Duration = Duration::from_secs(5);
+
+/// Not in tests, but for those with a home of their own.
+pub(crate) fn keeps_words() -> bool {
+    !cfg!(test) || std::env::var_os("MALLEE_DESKTOP_FIXTURE").is_some()
+}
+
+impl Drop for Compose {
+    fn drop(&mut self) {
+        self.keep().ok();
+    }
+}
 
 impl Compose {
     pub fn new(head: ConversationHead, cx: &Context<ThreadView>) -> Self {
@@ -89,7 +116,60 @@ impl Compose {
             attach: Attach::default(),
             queue: vec![],
             hold: Hold::No,
+            kept: Default::default(),
+            line: None,
+            line_restored: false,
         }
+        .restored()
+    }
+
+    /// With what was unsent when the app last had this conversation open. The queue waits for a turn, or the person.
+    fn restored(mut self) -> Self {
+        let conv = &self.head.conv;
+        if conv.id.is_empty() || !keeps_words() {
+            return self;
+        }
+        let was = Unsent::read(conv.agent, &conv.id);
+        self.draft.buf.set(was.text.clone());
+        self.draft.buf.attached.clone_from(&was.attached);
+        self.line.clone_from(&was.line);
+        self.line_restored = was.line.is_some();
+        self.queue.clone_from(&was.queue);
+        if !self.queue.is_empty() {
+            self.hold = Hold::Turn;
+        }
+        let sent = |(words, at): &(String, i64)| Sent { words: words.clone().into(), at: *at, unread: false, restored: true };
+        self.pending = was.pending.iter().map(sent).collect();
+        self.kept = (conv.id.clone(), was);
+        self
+    }
+
+    /// Writes down what is unsent, where that changed: often, for the app may be ended at any time.
+    pub(crate) fn keep(&mut self) -> Result<(), String> {
+        let conv = &self.head.conv;
+        if conv.id.is_empty() || !keeps_words() {
+            return Ok(());
+        }
+        // A comment at the plan's own approval has a field of its own.
+        let comment = if self.on_plan { self.words.buf.text.trim() } else { "" };
+        let text = [comment, &self.draft.buf.text].into_iter().filter(|words| !words.is_empty()).collect::<Vec<_>>().join("\n");
+        let now = Unsent {
+            line: self.line.clone().filter(|_| !text.is_empty() || !self.draft.buf.attached.is_empty()),
+            text,
+            attached: self.draft.buf.attached.clone(),
+            queue: self.queue.clone(),
+            pending: self.pending.iter().map(|sent| (sent.words.to_string(), sent.at)).collect(),
+        };
+        if self.kept.0 == conv.id && self.kept.1 == now || self.kept.0.is_empty() && now == Unsent::default() {
+            return Ok(());
+        }
+        let was = std::mem::replace(&mut self.kept, (conv.id.clone(), now)).0;
+        let written = self.kept.1.write(conv.agent, &conv.id);
+        // The agent went on in another conversation, and the words with it.
+        if written.is_ok() && !was.is_empty() && was != conv.id {
+            Unsent::default().write(conv.agent, &was).ok();
+        }
+        written.map_err(|e| format!("Your unsent words can't be kept for a restart: {e}"))
     }
 
     /// Who a message from here reaches, as "claude on fedora".
@@ -116,6 +196,33 @@ impl Compose {
         } else {
             self.state != State::Waiting
         }
+    }
+
+    /// Why the queue does not go by itself, where it doesn't.
+    pub(super) fn held(&self) -> Option<String> {
+        let agent = &self.head.agent;
+        if self.state == State::Failed {
+            Some(format!("Waits: {agent} stopped"))
+        } else if self.session.as_ref().is_some_and(|s| s.stopped.is_some()) {
+            Some(format!("Waits: you stopped {agent}"))
+        } else {
+            (self.hold == Hold::Turn && !self.working()).then(|| "Waits for your next message".into())
+        }
+    }
+
+    /// The agent ended: what it was sent and shows no turn for, it never read. So with one from before a restart,
+    /// where no agent runs or it rests. Asked once the thread is read. True when that is new.
+    pub(crate) fn mark_unread(&mut self) -> bool {
+        if self.sending {
+            return false;
+        }
+        let ended = self.state == State::Failed;
+        let (none, rests) = (self.pane.is_none(), matches!(self.state, State::Idle | State::Done));
+        let late = mallee::now() - TURN_GRACE.as_secs() as i64;
+        let new = self.pending.iter_mut().filter(|sent| {
+            !sent.unread && (ended || sent.restored && (none || rests && sent.at <= late))
+        });
+        new.map(|sent| sent.unread = true).count() > 0
     }
 
     pub(crate) fn unfinished(&self) -> bool {
@@ -198,8 +305,14 @@ impl Compose {
         if self.pending.is_empty() {
             return;
         }
+        // A thread opened again is read from its start: the same words said earlier are another message.
+        let here = self.pane.as_ref().is_none_or(|p| p.machine.is_empty());
+        let since = |t: &mallee::readers::Turn, sent: &Sent| match t.at.parse::<jiff::Timestamp>() {
+            Ok(at) if here || sent.restored => at.as_second() >= sent.at - 1,
+            _ => !sent.restored,
+        };
         for t in turns.filter(|t| t.kind == "asked") {
-            if let Some(i) = self.pending.iter().position(|words| t.text.trim() == words.trim()) {
+            if let Some(i) = self.pending.iter().position(|sent| t.text.trim() == sent.words.trim() && since(t, sent)) {
                 self.pending.remove(i);
             }
         }
@@ -212,9 +325,7 @@ impl ThreadView {
             self.compose.refocus();
         }
         self.compose.head = thread.head.clone();
-        let pane = thread.pane.as_ref().filter(|p| {
-            p.alive != Some(false) || !p.parent.is_empty() || !p.machine.is_empty() || thread.conversation().is_none()
-        });
+        let pane = thread.running_pane();
         let same = match (&self.compose.pane, pane) {
             (Some(a), Some(b)) => a.same_recipient(b),
             // The catalog can predate a freshly resumed pane. Its live observer detects exit.
@@ -325,6 +436,63 @@ impl ThreadView {
             self.plan.picked = None;
         }
         (words, comment)
+    }
+
+    /// What is unsent, written down with the plan line it comments on.
+    pub(crate) fn keep(&mut self, cx: &mut Context<Self>) {
+        self.compose.line.clone_from(&self.plan.picked);
+        if let Err(why) = self.compose.keep() {
+            self.notice(why, cx);
+        }
+    }
+
+    /// Once the thread is read after a restart: the line commented on is found in the plan as it is now, else the
+    /// words name it.
+    pub(crate) fn find_line(&mut self) {
+        if !std::mem::take(&mut self.compose.line_restored) || self.plan.picked_line().is_some() {
+            return;
+        }
+        let Some((_, _, line)) = self.plan.picked.take() else { return };
+        self.plan.repick(&line);
+        if self.plan.picked_line().is_none() {
+            self.compose.draft.prepend(&format!("On “{line}”: "));
+        }
+    }
+
+    /// Queued, and sent by the person now: one the queue would hold until a next turn that may never come.
+    fn send_now(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.compose.queue.len() && self.takes_message(cx) {
+            let words = self.compose.queue.remove(i);
+            self.dispatch(Action::Say(words), None, cx);
+        }
+    }
+
+    fn send_again(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.compose.pending.get(i).is_some_and(|sent| sent.unread) && self.takes_message(cx) {
+            let words = self.compose.pending.remove(i).words;
+            self.dispatch(Action::Say(words.to_string()), None, cx);
+        }
+    }
+
+    fn let_go(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.compose.pending.get(i).is_some_and(|sent| sent.unread) {
+            self.compose.pending.remove(i);
+        }
+        self.update_tail(false, cx);
+    }
+
+    /// Whether a message can go now; the page says why not.
+    fn takes_message(&mut self, cx: &mut Context<Self>) -> bool {
+        let c = &self.compose;
+        let why = if c.asking() || c.state == State::Waiting {
+            "Answer the question first. Nothing was sent."
+        } else if c.replaced || c.sending || c.awaiting_advance.is_some() {
+            "Another message is on its way. Nothing was sent."
+        } else {
+            return true;
+        };
+        self.notice(why.into(), cx);
+        false
     }
 
     pub(crate) fn unqueue(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -504,15 +672,17 @@ impl ThreadView {
         };
         if let Some(text) = said {
             let words = gpui::SharedString::from(text);
-            self.compose.pending.push(words.clone());
+            self.compose.pending.push(Sent { words: words.clone(), at: mallee::now(), restored: false, unread: false });
+            self.keep(cx);
             sent = Some(words);
-            if pane.is_none() {
+            if pane.is_none() || self.compose.state == State::Failed && delivery::resumable(&head, pane.as_deref()) {
                 self.notice(format!("Taking it up with {}…", head.agent), cx);
             }
         }
         self.compose.sending = true;
         self.update_tail(true, cx);
         let mut session = self.compose.session.take();
+        let was = pane.clone();
         let task = cx.background_spawn(async move {
             let result = delivery::deliver(&head, &mut pane, &mut session, action);
             (pane, session, result)
@@ -529,8 +699,11 @@ impl ThreadView {
                 if let Some(s) = c.session.as_mut() {
                     s.observe_turn(c.state);
                 }
-                if c.pane.is_none() {
-                    c.pane = pane;
+                // Taken up again in a new pane, unless the thread got another meanwhile.
+                let same = |a: &Option<Arc<Pane>>, b: &Option<Arc<Pane>>| a.as_ref().map(|p| &p.id) == b.as_ref().map(|p| &p.id);
+                if !same(&pane, &was) && (c.pane.is_none() || same(&c.pane, &was)) {
+                    // Its own state is seen at the next look.
+                    (c.pane, c.state) = (pane, State::Idle);
                 }
                 match result {
                     Ok(typed) => {
@@ -539,7 +712,7 @@ impl ThreadView {
                         }
                         if let Some(words) = sent
                             && (!typed || this.file.as_os_str().is_empty())
-                            && let Some(i) = c.pending.iter().position(|text| text == &words)
+                            && let Some(i) = c.pending.iter().rposition(|sent| sent.words == words)
                         {
                             c.pending.remove(i);
                             // Answered at the agent's own approval, it is no message in the thread.
@@ -572,15 +745,15 @@ impl ThreadView {
                             c.hold = Hold::Turn;
                         }
                         if let Some(sent) = sent
-                            && let Some(i) = c.pending.iter().rposition(|text| text == &sent)
+                            && let Some(i) = c.pending.iter().rposition(|p| p.words == sent)
                         {
                             c.pending.remove(i);
                         }
                     }
                     Err(why) => {
                         let raw = sent
-                            .and_then(|sent| c.pending.iter().rposition(|text| text == &sent))
-                            .map(|i| c.pending.remove(i).to_string());
+                            .and_then(|sent| c.pending.iter().rposition(|p| p.words == sent))
+                            .map(|i| c.pending.remove(i).words.to_string());
                         if raw.is_some() || approving {
                             c.hold = Hold::Turn;
                         }
@@ -627,8 +800,13 @@ impl ThreadView {
                 div().text_color(t.t3).text_size(px(13.)).pb(px(8.)).child("Click or press Tab to continue here."),
             );
         }
-        for text in c.sent.iter().chain(&c.pending) {
+        for text in c.sent.iter().chain(c.pending.iter().filter(|sent| !sent.unread).map(|sent| &sent.words)) {
             footer = footer.child(self.person().pb(px(24.)).text_color(t.t2).child(self.plan_person_body(text, &[], t)));
+        }
+        for (i, sent) in c.pending.iter().enumerate().filter(|(_, sent)| sent.unread) {
+            let says = format!("Not read by {}", c.head.agent);
+            let ids = ["unread", "unread-send", "unread-drop"];
+            footer = footer.child(self.unsent(ids, i, &sent.words, says, Some(("Send again", Self::send_again)), ("Let it go", Self::let_go), t, cx));
         }
         let queue = || c.queue.iter().enumerate().map(|(i, words)| self.queued(i, words, t, cx));
         if let Some(q) = &c.open {
@@ -659,6 +837,17 @@ impl ThreadView {
             );
         }
         let working = c.working();
+        if c.state == State::Failed {
+            let agent = &c.head.agent;
+            let says = if delivery::resumable(&c.head, c.pane.as_deref()) {
+                format!("{agent} stopped. Your next message starts it again.")
+            } else {
+                format!("{agent} has ended and can't be taken up again from here. Start a new thread to go on.")
+            };
+            footer = footer.child(
+                div().debug_selector(|| "agent-stopped".into()).pb(px(18.)).text_size(px(14.)).text_color(t.t2).child(says),
+            );
+        }
         footer.children(queue()).children(self.plan_comment_bar(t, cx)).child(
             self.person()
                 .children(self.attached(t, cx))
@@ -670,35 +859,67 @@ impl ThreadView {
         )
     }
 
-    /// A message queued for the end of the turn, with its ×.
+    /// A message queued for the end of the turn, with its ×, and why it waits where nothing will let it go.
     fn queued(&self, i: usize, words: &str, t: &Theme, cx: &Context<Self>) -> Div {
+        let held = self.compose.held();
+        let send = held.is_some().then_some(("Send now", Self::send_now as fn(&mut Self, usize, &mut Context<Self>)));
+        let drop = ("Remove from the queue", Self::unqueue as fn(&mut Self, usize, &mut Context<Self>));
+        self.unsent(["queued", "queued-send", "unqueue"], i, words, held.unwrap_or_else(|| "Queued".into()), send, drop, t, cx)
+    }
+
+    /// Words the agent does not have, with what can be done about them. `ids` are the row's, its send's and its ×'s.
+    #[allow(clippy::too_many_arguments)]
+    fn unsent(
+        &self,
+        ids: [&'static str; 3],
+        i: usize,
+        words: &str,
+        says: String,
+        send: Option<(&'static str, fn(&mut Self, usize, &mut Context<Self>))>,
+        (dropped, drop): (&'static str, fn(&mut Self, usize, &mut Context<Self>)),
+        t: &Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let hover = t.hov;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id((id, i))
+                .debug_selector(move || format!("{id}-{i}"))
+                .role(Role::Button)
+                .aria_label(label)
+                .flex_none()
+                .h(px(18.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+        };
         self.person().pb(px(18.)).child(
             div()
-                .debug_selector(move || format!("queued-{i}"))
+                .debug_selector(move || format!("{}-{i}", ids[0]))
                 .flex()
                 .items_start()
                 .gap(px(10.))
                 .text_color(t.t2)
                 .child(div().flex_1().min_w_0().child(self.plan_person_body(words, &[], t)))
-                .child(div().flex_none().pt(px(2.)).text_size(px(12.)).text_color(t.t3).child("Queued"))
+                .child(div().flex_none().pt(px(2.)).text_size(px(12.)).text_color(t.t3).child(says))
+                .children(send.map(|(label, send)| {
+                    button(ids[1], label)
+                        .mt(px(2.))
+                        .px(px(5.))
+                        .text_size(px(12.))
+                        .text_color(t.t1)
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| send(this, i, cx)))
+                }))
                 .child(
-                    div()
-                        .id(("unqueue", i))
-                        .debug_selector(move || format!("unqueue-{i}"))
-                        .role(Role::Button)
-                        .aria_label("Remove from the queue")
-                        .flex_none()
+                    button(ids[2], dropped)
                         .mt(px(3.))
-                        .size(px(18.))
-                        .rounded(px(4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
+                        .w(px(18.))
                         .child(icon!("x", t.t3).size(px(10.)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.unqueue(i, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| drop(this, i, cx))),
                 ),
         )
     }
@@ -826,5 +1047,7 @@ impl Attaching for ThreadView {
     }
 }
 
+#[cfg(test)]
+mod life;
 #[cfg(test)]
 mod tests;

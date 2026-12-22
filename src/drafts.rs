@@ -1,5 +1,5 @@
 //! A terminal owns one draft at a time. The OS releases its lock even on a forced exit.
-use crate::compose::Composer;
+use crate::compose::{Attachment, Composer};
 use std::{fs::{self, File}, io, os::unix::fs::MetadataExt, path::{Path, PathBuf}};
 
 pub struct Draft {
@@ -87,6 +87,69 @@ pub fn checkpoint(active: &mut Option<Draft>, scope: &Path, input: &Composer) ->
         (path, lock)
     };
     *active = Some(Draft { scope: scope.into(), path, file: lock });
+    Ok(())
+}
+
+/// What a thread of the desktop holds that its agent does not have, kept until it is sent or cleared.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Unsent {
+    pub text: String,
+    /// The plan line the text comments on: the plan's version and file, which line, and its words.
+    pub line: Option<((u64, String), usize, String)>,
+    pub attached: Vec<Attachment>,
+    pub queue: Vec<String>,
+    /// Sent, and when, with no turn seen for it yet.
+    pub pending: Vec<(String, i64)>,
+}
+
+impl Unsent {
+    fn file(agent: &str, conversation: &str) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let name = Sha256::digest(format!("{agent}\0{conversation}").as_bytes());
+        crate::config_file("desktop-drafts").join(crate::hex(&name))
+    }
+
+    pub fn read(agent: &str, conversation: &str) -> Self {
+        kept(&Self::file(agent, conversation))
+    }
+
+    pub fn write(&self, agent: &str, conversation: &str) -> io::Result<()> {
+        keep(&Self::file(agent, conversation), self)
+    }
+}
+
+/// What is written on a New thread page, of `koala`'s or a project, and the checkout it is for.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NewThread {
+    pub koala: bool,
+    pub project: String,
+    pub cwd: String,
+    pub text: String,
+    pub attached: Vec<Attachment>,
+}
+
+/// Where the desktop's New thread pages are kept, all of them.
+pub fn new_threads() -> PathBuf {
+    crate::config_file("desktop-drafts").join("new-threads")
+}
+
+/// What `keep` wrote there, or the default.
+pub fn kept<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
+    fs::read(file).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default()
+}
+
+/// Written whole or not at all, for this person alone. The default value removes the file.
+pub fn keep<T: serde::Serialize + Default + PartialEq>(file: &Path, value: &T) -> io::Result<()> {
+    if *value == T::default() {
+        return fs::remove_file(file).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
+    }
+    let dir = file.parent().expect("draft directory");
+    fs::create_dir_all(dir)?;
+    let mut next = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut next, value)?;
+    next.persist(file)?;
     Ok(())
 }
 

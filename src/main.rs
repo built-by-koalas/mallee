@@ -7,11 +7,10 @@
 //! with /harness. tmux.rs, readers/, asks.rs and handoff.rs are mallee's.
 
 // what has no screen is mallee's library (src/lib.rs); named here as it was, for the screen's modules
-pub use mallee::{agents, alone, asks, board, commands, compose, handoff, hc, headless, herdr, hooks, live, mcp, memory, places, mux, readers, recap, show, slash, sub, threads, tmux, types};
+pub use mallee::{agents, alone, asks, board, commands, compose, drafts, handoff, hc, headless, herdr, hooks, live, mcp, memory, places, mux, readers, recap, show, slash, sub, threads, tmux, types};
 pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
-mod drafts;
 mod grid;
 mod hosted;
 mod keys;

@@ -141,6 +141,8 @@ struct Shell {
     new_thread: Option<gpui::Entity<new_thread::NewThread>>,
     /// A new thread left with words on it, back when New thread is opened there again.
     kept_new: Vec<gpui::Entity<new_thread::NewThread>>,
+    /// Those as last written down, and what writes them.
+    new_written: (Vec<mallee::drafts::NewThread>, Option<gpui::Task<()>>),
     /// A project opened here that no reading of the sidebar has had yet.
     opened: Option<String>,
     relay: Option<gpui::Entity<relay::Relay>>,
@@ -235,6 +237,7 @@ impl Shell {
             ..Default::default()
         };
         shell.start_relay(cx);
+        shell.restore_new_threads(cx);
         shell
     }
 
@@ -277,7 +280,7 @@ impl Shell {
             if !same && doc.read(cx).compose.unfinished() {
                 // One with a queue keeps watching its agent, to send as each turn ends.
                 if doc.read(cx).compose.queue.is_empty() {
-                    doc.update(cx, |v, _| v.suspend());
+                    doc.update(cx, |v, cx| v.suspend(cx));
                 }
                 drafts.push(doc.clone());
             }
@@ -312,6 +315,7 @@ impl Shell {
                 doc
             });
         self.drafts = drafts;
+        self.hand_over(cx);
         self.follow_tabs(key.as_ref());
         if self.adding_tab != key {
             self.adding_tab = None;

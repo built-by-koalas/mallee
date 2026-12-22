@@ -80,6 +80,13 @@ impl Thread {
         }
     }
 
+    /// Its pane, but not that of an agent of yours that ended with its conversation kept: a message starts it again.
+    pub fn running_pane(&self) -> Option<&Arc<mux::Pane>> {
+        self.pane.as_ref().filter(|p| {
+            p.alive != Some(false) || !p.parent.is_empty() || !p.machine.is_empty() || self.conversation().is_none()
+        })
+    }
+
     pub fn title(&self) -> &str {
         work_name(self.head.title()).unwrap_or("New Thread")
     }
@@ -260,8 +267,16 @@ impl Sources {
         // A pane can have subs or be waiting before its first local transcript exists.
         let home_session = tmux::session(&self.home);
         for p in &self.panes {
-            let h = match heads.iter_mut().find(|h| h.pane == p.id) {
-                Some(h) => h,
+            let h = match heads.iter().position(|h| h.pane == p.id) {
+                Some(i) => &mut heads[i],
+                // An ended agent whose conversation is listed with another pane: that thread is its.
+                None if p.alive == Some(false)
+                    && p.parent.is_empty()
+                    && p.machine.is_empty()
+                    && heads.iter().any(|h| !h.id.is_empty() && h.id == p.conversation() && h.agent == p.agent) =>
+                {
+                    continue;
+                }
                 None => {
                     // A remote agent never has a local transcript; it keeps its thread after it finishes.
                     // One started with a message says since when.
@@ -357,6 +372,15 @@ impl Catalog {
                 publish(Self::group(sources, heads, &now))
             },
         );
+    }
+
+    /// One whole reading, as `read` publishes them.
+    #[cfg(test)]
+    pub fn once(cwd: &Path) -> Self {
+        let (roots, sources) = Sources::read(cwd);
+        let now = Zoned::now();
+        let heads = sources.heads(readers::list_all(&roots), now.timestamp().as_second());
+        Self::group(&sources, heads, &now)
     }
 
     fn group(sources: &Sources, heads: Vec<ConversationHead>, now: &Zoned) -> Self {
