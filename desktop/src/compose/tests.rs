@@ -309,7 +309,7 @@ fn keyboard_to_private_agent() {
     cx.simulate_keystrokes("1");
     fs::write(repo.join("tests.tmp"), "9").unwrap();
     fs::rename(repo.join("tests.tmp"), repo.join("tests.screen")).unwrap();
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !mux::alive(&child.id) {
             break;
         }
@@ -781,7 +781,7 @@ fn check_draft_owner(thread: &Thread, parent: &Pane, child: &Pane) {
     let other = koala.subs[0].key();
     let (shell, cx) = app.add_window_view(|_, cx| {
         let mut s = crate::Shell {
-            data: Some(crate::Catalog { projects: vec![], koala, waiting: false, unread: Default::default() }),
+            data: Some(crate::Catalog { projects: vec![], koala, unread: Default::default() }),
             hidden: true,
             ..Default::default()
         };

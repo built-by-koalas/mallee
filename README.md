@@ -126,4 +126,4 @@ The [docs](docs/index.md) cover [how mallee works](docs/concepts.md), [worktrees
 
 ## License
 
-[MIT](LICENSE). The bundled Notes editor and Markdown libraries have [their own notices](src/notes_vendor/LICENSES.txt).
+[MIT](LICENSE). The bundled Notes editor and Markdown libraries have [their own notices](src/notes_vendor/LICENSES.txt). The desktop app on Linux includes IBM Plex Sans, under the [SIL Open Font License](desktop/fonts/LICENSE-IBMPlexSans.txt).

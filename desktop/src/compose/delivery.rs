@@ -65,6 +65,12 @@ pub(super) enum Action {
     Stop,
 }
 
+/// Whether a message can start the thread's agent again: one of yours here, with its conversation kept.
+pub(crate) fn resumable(head: &ConversationHead, pane: Option<&Pane>) -> bool {
+    let kept = !head.conv.file.as_os_str().is_empty() && !head.conv.id.is_empty() && !head.agent.is_empty();
+    kept && pane.is_none_or(|p| p.parent.is_empty() && p.machine.is_empty() && p.stream.is_empty())
+}
+
 /// The conversation taken up again, and told `action`.
 fn take_up(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action) -> Result<bool, String> {
     if let Action::Plan(plan, _) = &action
@@ -112,18 +118,28 @@ pub(super) fn deliver(
     saved: &mut Option<Box<Session>>,
     action: Action,
 ) -> Result<bool, String> {
-    let Some(bound) = pane.as_ref() else {
-        if !matches!(action, Action::Say(_) | Action::Plan(..)) {
+    let panes = mux::all_panes();
+    let message = matches!(action, Action::Say(_) | Action::Plan(..));
+    // tmux keeps the pane of an agent that ended: a message takes the conversation up again, as where there is none.
+    let bound = pane.as_ref().filter(|p| !message || panes.iter().any(|now| now.id == p.id && now.alive != Some(false)) || mux::alive(&p.id));
+    let Some(bound) = bound else {
+        if !message {
             return Err("The agent is offline. Nothing was sent.".into());
         }
+        if !resumable(head, None) {
+            return Err("No conversation to resume. Nothing was sent. Start a new thread with these words.".into());
+        }
+        if !resumable(head, pane.as_deref()) {
+            return Err(format!("{} has ended and can't be taken up again from here. Nothing was sent. Start a new thread with these words.", head.agent));
+        }
         let mut s = session(head, None);
-        let result = take_up(&mut s, head, pane, action);
-        if pane.is_some() {
-            *saved = Some(s);
+        let mut taken = None;
+        let result = take_up(&mut s, head, &mut taken, action);
+        if taken.is_some() {
+            (*pane, *saved) = (taken, Some(s));
         }
         return result;
     };
-    let panes = mux::all_panes();
     let p = bound.current(&panes)?;
     let create = || session(head, Some(bound));
     match action {

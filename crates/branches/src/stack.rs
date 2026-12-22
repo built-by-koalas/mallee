@@ -65,7 +65,7 @@ pub fn forget(path: &Path, branch: &str) -> Result<(), String> {
 }
 
 /// A layer of a stack, bottom first, as mallee's stack package says one.
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Layer {
     pub branch: String,
     /// the layer under it; the base for the bottom one
@@ -78,12 +78,12 @@ pub struct Layer {
     pub needs_restack: bool,
     /// the bottom layer is behind the base, which moved on: a restack takes it, but nothing in the
     /// stack is out of step
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base_moved: bool,
     /// the branch asked about
     pub current: bool,
     /// the worktree it is checked out in, by mallee's name for it
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
 }
 

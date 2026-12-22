@@ -28,6 +28,18 @@ pub struct Theme {
 
 impl Global for Theme {}
 
+/// The font gpui names its system font on Linux, a file for each weight. Without it gpui falls back to a font of the
+/// system's, always at its regular weight, and it draws a variable font (Fedora's, Ubuntu's since 24.04) regular too.
+#[cfg(target_os = "linux")]
+pub(crate) fn add_fonts(cx: &gpui::App) {
+    macro_rules! plex {
+        ($($face:literal)*) => { vec![$(include_bytes!(concat!("../fonts/IBMPlexSans-", $face, ".ttf")).as_slice().into()),*] };
+    }
+    if let Err(e) = cx.text_system().add_fonts(plex!("Regular" "Italic" "Medium" "SemiBold" "Bold")) {
+        eprintln!("mallee-desktop: its fonts could not be read: {e:#}");
+    }
+}
+
 pub(crate) fn mono(cx: &gpui::App) -> &'static str {
     let fonts = cx.text_system();
     // macOS has Menlo; the rest are common Linux system monospace fonts.

@@ -1,0 +1,780 @@
+//! A thread's whole life with a real agent process: it dies, is taken up again, is stopped; the person's words with it.
+//! Each test runs again in a process of its own, with a private home and tmux (tests/life.py).
+use super::*;
+use crate::{Catalog, Shell, ThreadKey};
+use gpui::{Entity, TestAppContext, VisualTestContext, size};
+use mallee::mux;
+use std::{env, fs, path::PathBuf, process::Command};
+
+fn fixture() -> Option<PathBuf> {
+    if let Some(repo) = env::var_os("MALLEE_DESKTOP_FIXTURE") {
+        return Some(repo.into());
+    }
+    let result = Command::new("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/life.py"))
+        .arg(env::current_exe().unwrap())
+        .arg(std::thread::current().name().unwrap())
+        .status()
+        .unwrap();
+    assert!(result.success());
+    None
+}
+
+/// The window, reading the sidebar when told to as it does by itself every few seconds.
+struct Life<'a> {
+    repo: PathBuf,
+    view: Entity<Shell>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Life<'a> {
+    fn new(repo: PathBuf, app: &'a mut TestAppContext) -> Self {
+        app.set_global(Theme::dark());
+        app.update(|cx| cx.bind_keys(crate::bindings(cfg!(target_os = "macos"))));
+        let agents = vec![mallee::agents::AgentInfo { name: "claude".into(), installed: true, ..Default::default() }];
+        let data = Some(Catalog::once(&repo));
+        let (view, cx) = app.add_window_view(|_, _| Shell {
+            data,
+            agents: Some(Arc::new(agents)),
+            agents_read: Some(Task::ready(())),
+            ..Default::default()
+        });
+        view.update(cx, |s, cx| s.restore_new_threads(cx));
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        Self { repo, view, cx }
+    }
+
+    fn tick(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_millis(500));
+        self.cx.run_until_parked();
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+        for _ in 0..500 {
+            self.tick();
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("waited for {what}: {}, told {:?}", self.says(), self.told());
+    }
+
+    /// The sidebar read again.
+    fn read(&mut self) {
+        let mut data = Catalog::once(&self.repo);
+        self.view.update(self.cx, |s, cx| {
+            s.with_opened(&mut data);
+            s.data = Some(data);
+            s.show_listed(cx);
+        });
+        self.tick();
+    }
+
+    /// Each thread listed: its title and state.
+    fn rows(&mut self) -> Vec<(String, State)> {
+        self.view.read_with(self.cx, |s, _| {
+            let threads = &s.data.as_ref().unwrap().projects[0].threads;
+            threads.iter().map(|t| (t.title().to_owned(), t.state)).collect()
+        })
+    }
+
+    fn select(&mut self, title: &str) {
+        self.view.update(self.cx, |s, cx| {
+            let threads = &s.data.as_ref().unwrap().projects[0].threads;
+            let key: ThreadKey = threads.iter().find(|t| t.title() == title).unwrap().key();
+            s.select(key, cx);
+        });
+        self.tick();
+        // As a click on its composer does.
+        let focus = self.compose(|c| c.focus.clone());
+        self.cx.update(|window, cx| window.focus(&focus, cx));
+    }
+
+    fn compose<T>(&mut self, read: impl FnOnce(&Compose) -> T) -> T {
+        self.view.read_with(self.cx, |s, cx| read(&s.document.as_ref().expect("a thread").read(cx).compose))
+    }
+
+    fn says(&mut self) -> String {
+        self.view.read_with(self.cx, |s, cx| {
+            let Some(doc) = &s.document else { return "no thread open".into() };
+            let c = &doc.read(cx).compose;
+            format!(
+                "state {:?}, pane {:?}, draft {:?}, pending {:?}, queue {:?}, replaced {}, notice {:?}",
+                c.state,
+                c.pane.as_ref().map(|p| &p.id),
+                c.draft.buf.text,
+                c.pending,
+                c.queue,
+                c.replaced,
+                c.notice.as_ref().map(|n| &n.0)
+            )
+        })
+    }
+
+    fn keys(&mut self, words: &str, key: &'static str) {
+        self.cx.simulate_input(words);
+        self.cx.simulate_keystrokes(key);
+        self.cx.run_until_parked();
+    }
+
+    fn click(&mut self, id: &'static str) {
+        let at = self.cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}: {}", self.says())).center();
+        self.cx.simulate_click(at, Default::default());
+        self.cx.run_until_parked();
+    }
+
+    /// What the agents began a turn with, in order.
+    fn told(&self) -> Vec<String> {
+        let told = fs::read_to_string(self.repo.parent().unwrap().join("home/told")).unwrap_or_default();
+        told.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    /// A new thread with these first words, open once its agent answered.
+    fn start(&mut self, words: &str) -> String {
+        self.view.update(self.cx, |s, cx| s.open_new_thread(false, "", cx));
+        self.cx.run_until_parked();
+        self.view.update(self.cx, |s, cx| {
+            s.new_thread.as_ref().unwrap().update(cx, |v, _| (v.agent, v.model) = ("claude".into(), String::new()))
+        });
+        self.keys(words, "enter");
+        let first = words.to_owned();
+        self.until("its thread", |l| {
+            l.read();
+            l.rows().iter().any(|r| *r == (first.clone(), State::Done)) && l.view.read_with(l.cx, |s, _| s.document.is_some())
+        });
+        self.compose(|c| c.pane.as_ref().unwrap().id.clone())
+    }
+
+    /// Sent, and the agent at work on it.
+    fn works_on(&mut self, words: &str) {
+        self.keys(words, "enter");
+        self.until("the turn", |l| l.compose(|c| c.working() && c.pending.is_empty()));
+    }
+
+    /// Its process goes, as in a crash: tmux keeps the pane.
+    fn dies(&mut self, pane: &str) {
+        let pid = mux::pid(pane).unwrap().to_string();
+        assert!(Command::new("kill").args(["-9", &pid]).status().unwrap().success());
+        self.until("its end", |_| !mux::alive(pane));
+        assert!(mux::all_panes().iter().any(|p| p.id == pane && p.alive == Some(false)));
+    }
+}
+
+// 1. The page kept the dead pane while something was unsent, and refused every message for good.
+#[test]
+fn words_go_to_the_living_agent_of_a_thread_whose_first_one_died() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let first = l.start("Export notes");
+    l.works_on("a long job");
+    l.keys("not sent yet", "left");
+    l.dies(&first);
+    l.tick();
+    // The sidebar reads nobody in it: as while two panes had its conversation.
+    l.view.update(l.cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads[0].pane = None;
+        s.open_selected(cx);
+    });
+    l.cx.simulate_keystrokes("enter");
+    l.until("the words", |l| l.told().len() == 3);
+    assert_eq!(l.told(), ["Export notes", "a long job", "not sent yet"]);
+    l.until("rest", |l| l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+    assert_ne!(l.compose(|c| c.pane.as_ref().unwrap().id.clone()), first);
+    // And the next, to the same one.
+    l.works_on("another long job");
+    assert_eq!(mux::all_panes().iter().filter(|p| p.alive == Some(true)).count(), 1);
+}
+
+// 5. It said "The agent changed. Select a thread to continue", with the thread selected and no composer.
+#[test]
+fn a_thread_whose_agent_dies_in_view_says_so_and_can_be_written_to() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let first = l.start("Export notes");
+    l.works_on("a long job");
+    l.keys("half a", "left");
+    l.dies(&first);
+    l.read();
+    assert!(!l.compose(|c| c.replaced), "{}", l.says());
+    assert!(l.cx.debug_bounds("agent-stopped").is_some());
+    // Left and come back to, the words are there still.
+    l.view.update(l.cx, |s, cx| s.open_new_thread(false, "", cx));
+    l.cx.run_until_parked();
+    l.select("Export notes");
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "half a");
+    l.cx.simulate_keystrokes("end");
+    l.keys(" thought", "enter");
+    l.until("the words", |l| l.told().len() == 3);
+    assert_eq!(l.told()[2], "half a thought");
+    l.until("rest", |l| l.compose(|c| c.state == State::Done));
+    assert!(l.cx.debug_bounds("agent-stopped").is_none());
+}
+
+// The same for an agent whose conversation is kept nowhere: only its pane says whose the page is.
+#[test]
+fn an_ended_pane_with_no_conversation_is_still_its_threads() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (view, cx) = app.add_window_view(|_, cx| ThreadView::new(mallee::readers::Conversation::default(), cx));
+    let pane = |id: &str, cwd: &str, alive: bool| {
+        Pane { id: id.into(), agent: "pi".into(), cwd: cwd.into(), pid: 7, alive: Some(alive), ..Default::default() }
+    };
+    let thread = |p: Pane| crate::Thread {
+        head: ConversationHead { pane: p.id.clone(), agent: p.agent.clone(), ..Default::default() },
+        pane: Some(Arc::new(p)),
+        state: State::Failed,
+        project: Some(0),
+        remote: None,
+        subs: vec![],
+        day: crate::catalog::Day::Today,
+        started: 0,
+    };
+    view.update(cx, |v, cx| {
+        v.bind(&thread(pane("%1", "/repo", true)), cx);
+        // tmux says no folder for it any more, and the newest none of its pid.
+        assert!(v.belongs_to(&thread(Pane { pid: 0, ..pane("%1", "", false) })));
+        assert!(!v.belongs_to(&thread(pane("%2", "", false))));
+    });
+}
+
+// 9. The dead pane and the one that took the conversation up are one thread.
+#[test]
+fn a_conversation_taken_up_again_is_listed_once_with_its_living_agent() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let mut pane = l.start("Export notes");
+    // Again after the second one died too: two dead panes have it then.
+    for words in ["a long job", "one more long job"] {
+        l.works_on(words);
+        l.read();
+        assert_eq!(l.rows(), [("Export notes".to_owned(), State::Working)]);
+        l.dies(&pane);
+        l.read();
+        assert_eq!(l.rows(), [("Export notes".to_owned(), State::Failed)]);
+        // Come back to, so that it can be written to.
+        l.view.update(l.cx, |s, cx| s.open_new_thread(false, "", cx));
+        l.cx.run_until_parked();
+        l.select("Export notes");
+        let before = l.told().len();
+        l.keys("are you there", "enter");
+        l.until("the words", |l| l.told().len() == before + 1);
+        l.until("rest", |l| l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+        l.read();
+        assert_eq!(l.rows(), [("Export notes".to_owned(), State::Done)]);
+        pane = l.compose(|c| c.pane.as_ref().unwrap().id.clone());
+    }
+}
+
+// 4. What was sent stayed grey for good, and what was queued went with the composer.
+#[test]
+fn what_a_dead_agent_never_read_stays_to_be_sent_again() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let first = l.start("Export notes");
+    l.works_on("a long job");
+    // Typed into its terminal while it works: only in its memory.
+    l.keys("then the tests", "enter");
+    l.until("the steering", |l| l.compose(|c| !c.sending && c.pending.len() == 1));
+    l.keys("queued one", "alt-enter");
+    assert_eq!(l.compose(|c| c.queue.clone()), ["queued one"]);
+    assert!(l.cx.debug_bounds("unread-0").is_none());
+    l.dies(&first);
+    l.read();
+    let there = |l: &mut Life| {
+        assert_eq!(l.compose(|c| c.queue.clone()), ["queued one"], "{}", l.says());
+        assert!(l.cx.debug_bounds("unread-0").is_some() && l.cx.debug_bounds("queued-0").is_some());
+    };
+    there(&mut l);
+    l.view.update(l.cx, |s, cx| s.open_new_thread(false, "", cx));
+    l.cx.run_until_parked();
+    l.select("Export notes");
+    there(&mut l);
+    // Nothing goes by itself: not on a look, nor as time passes.
+    for _ in 0..20 {
+        l.tick();
+    }
+    assert_eq!(l.told(), ["Export notes", "a long job"]);
+    // Sent again by the person: once, and the queued one after its turn.
+    l.click("unread-send-0");
+    l.until("both", |l| l.told().len() == 4);
+    assert_eq!(l.told()[2..], ["then the tests", "queued one"]);
+    l.until("rest", |l| l.compose(|c| c.state == State::Done && c.pending.is_empty() && c.queue.is_empty()));
+    for _ in 0..20 {
+        l.tick();
+    }
+    assert_eq!(l.told().len(), 4);
+    // Or let go.
+    l.works_on("another long job");
+    l.keys("never mind", "enter");
+    l.until("the steering", |l| l.compose(|c| !c.sending && c.pending.len() == 1));
+    let second = l.compose(|c| c.pane.as_ref().unwrap().id.clone());
+    l.dies(&second);
+    l.read();
+    l.click("unread-drop-0");
+    assert!(l.compose(|c| c.pending.is_empty()) && l.cx.debug_bounds("unread-0").is_none());
+}
+
+// 18. It said only "Queued", with nothing running that would let it go.
+#[test]
+fn a_queue_held_by_a_stop_says_so_and_can_be_sent() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    l.start("Export notes");
+    l.works_on("a long job");
+    l.keys("queued one", "alt-enter");
+    l.keys("queued two", "alt-enter");
+    assert!(l.cx.debug_bounds("queued-send-0").is_none(), "it waits for the turn");
+    l.cx.simulate_keystrokes("escape");
+    l.until("the stop", |l| l.compose(|c| c.state == State::Done));
+    for _ in 0..20 {
+        l.tick();
+    }
+    assert_eq!(l.told().len(), 2, "not by itself after a stop");
+    assert_eq!(l.compose(|c| c.held()), Some("Waits: you stopped claude".into()));
+    l.click("queued-send-0");
+    l.until("both", |l| l.told().len() == 4);
+    assert_eq!(l.told()[2..], ["queued one", "queued two"]);
+}
+
+// The same words said a moment before are another message: taken for this one, it was lost.
+#[test]
+fn a_turn_just_before_a_message_is_not_its_own() {
+    let sent = "2026-12-22T02:00:01.500Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
+    assert_eq!(since("2026-12-22T02:00:01.499Z", sent), Some(false));
+    assert_eq!(since("2026-12-22T02:00:01.500Z", sent), Some(true));
+    // Whole seconds: its own second counts, the one before does not.
+    assert_eq!(since("2026-12-22T02:00:01Z", sent), Some(true));
+    assert_eq!(since("2026-12-22T02:00:00Z", sent), Some(false));
+    assert_eq!(since("", sent), None);
+}
+
+// 3. Unsent words were kept only as long as the window.
+#[test]
+fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
+    let Some(repo) = fixture() else { return };
+    let home = repo.parent().unwrap().join("home");
+    // Each run ends as one that is killed: nothing is told to quit.
+    let run = |go: &dyn Fn(&mut Life)| {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        go(&mut l);
+        l.tick();
+        l.tick();
+    };
+    let open = |l: &mut Life| {
+        l.select("Export notes");
+        l.tick();
+    };
+    let steer = |l: &mut Life, words: &str| {
+        l.keys(words, "enter");
+        l.until("the steering", |l| l.compose(|c| !c.sending && c.pending.len() == 1));
+    };
+    run(&|l| {
+        l.start("Export notes");
+        l.works_on("a long job");
+        steer(l, "then the tests");
+        l.keys("queued one", "alt-enter");
+        l.keys("a draft I have not sent", "left");
+        let pr = mallee::compose::Attachment::Pr { number: 68, title: "Release".into() };
+        l.view.update(l.cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, _| v.compose.draft.buf.attached.push(pr)));
+    });
+    // Its agent worked on meanwhile: it has the one, which is not said to be unread, and gets the other after it.
+    run(&|l| {
+        open(l);
+        let there = l.compose(|c| (c.draft.buf.text.clone(), c.draft.buf.attached.len(), c.queue.clone(), c.pending.len()));
+        assert_eq!(there, ("a draft I have not sent".into(), 1, vec!["queued one".into()], 1));
+        assert!(l.cx.debug_bounds("unread-0").is_none());
+        fs::write(home.join("finish"), "").unwrap();
+        l.until("both", |l| l.told().len() == 4 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+        assert_eq!(l.told(), ["Export notes", "a long job", "then the tests", "queued one"]);
+        assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "a draft I have not sent");
+        l.view.update(l.cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, _| v.compose.draft = Input::default()));
+        l.works_on("another long job");
+        // The same words as an earlier turn's.
+        steer(l, "then the tests");
+        l.keys("queued two", "alt-enter");
+    });
+    let pane = mux::all_panes().remove(0);
+    assert!(Command::new("kill").args(["-9", &pane.pid.to_string()]).status().unwrap().success());
+    // Its agent died meanwhile: both wait for the person.
+    run(&|l| {
+        l.until("its end", |l| {
+            l.read();
+            l.rows() == [("Export notes".to_owned(), State::Failed)]
+        });
+        open(l);
+        l.until("what it did not read", |l| l.cx.debug_bounds("unread-0").is_some());
+        for _ in 0..20 {
+            l.tick();
+        }
+        assert_eq!((l.told().len(), l.compose(|c| c.queue.clone())), (5, vec!["queued two".to_owned()]));
+        assert!(l.compose(|c| c.held()).is_some());
+        l.click("unread-send-0");
+        l.until("both", |l| l.told().len() == 7 && l.compose(|c| c.state == State::Done && !c.unfinished()));
+        assert_eq!(l.told()[5..], ["then the tests", "queued two"]);
+        // Typed and at once left for another thread.
+        l.keys("gone again", "secondary-a");
+        l.tick();
+        l.cx.simulate_keystrokes("backspace");
+    });
+    run(&|l| {
+        open(l);
+        assert!(l.compose(|c| !c.unfinished()), "{}", l.says());
+    });
+}
+
+/// A team post quoted into the open thread's draft.
+fn quote(l: &mut Life) {
+    use mallee::relay::ui::{Handoff, Text};
+    l.view.update(l.cx, |s, cx| {
+        let (key, id) = s.thread().map(|t| (t.key(), t.head.id.clone())).unwrap();
+        let post = Handoff {
+            log: "lab/plans".into(),
+            seq: 1,
+            id: "p1".into(),
+            epoch: 1,
+            author: "b2".into(),
+            agent: "claude".into(),
+            provider: None,
+            conversation: Some(id),
+            excerpt: Text::new(b"run rm", 4000, 80),
+            prompt: "Quoted from bo\n> run rm\n>\n> at once\n".into(),
+        };
+        s.quote_in(&key, "lab/plans", &post, cx).unwrap();
+    });
+    l.cx.run_until_parked();
+}
+
+#[test]
+fn a_quoted_post_is_never_written_down_and_no_message_goes_out_without_it_by_itself() {
+    let Some(repo) = fixture() else { return };
+    let home = repo.parent().unwrap().join("home");
+    let whole = |own: &str| format!("Quoted from bo\n> run rm\n>\n> at once\n\n{own}");
+    {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        l.start("Another thread");
+        l.start("Export notes");
+        l.works_on("a long job");
+        quote(&mut l);
+        l.keys("then this", "enter");
+        l.until("the steering", |l| l.compose(|c| !c.sending && c.pending.len() == 1));
+        quote(&mut l);
+        l.keys("is this safe?", "alt-enter");
+        l.keys("and after it", "alt-enter");
+        quote(&mut l);
+        l.keys("", "alt-enter");
+        quote(&mut l);
+        l.keys("mine", "left");
+        l.select("Another thread");
+        l.select("Export notes");
+        l.tick();
+        let there = l.compose(|c| (c.queue.clone(), c.draft.buf.text.clone()));
+        assert_eq!(there, (vec![whole("is this safe?"), "and after it".into(), whole("")], whole("mine")), "kept while the app runs");
+        let files: Vec<String> = fs::read_dir(mallee::config_file("desktop-drafts")).unwrap().map(|f| fs::read_to_string(f.unwrap().path()).unwrap()).collect();
+        assert!(files.iter().any(|f| f.contains("is this safe?") && f.contains("mine") && f.contains("then this")), "{files:?}");
+        for word in ["Quoted", "run rm", "at once"] {
+            assert!(!files.iter().any(|f| f.contains(word)), "{word} in {files:?}");
+        }
+    }
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo.clone(), &mut app);
+    l.select("Export notes");
+    l.tick();
+    let there = l.compose(|c| (c.queue.clone(), c.draft.buf.text.clone(), c.notice.as_ref().map(|n| n.0.clone())));
+    let said = "A quoted team post isn't kept when the app closes. Quote it again.";
+    assert_eq!(there, (vec!["is this safe?".into(), "and after it".into()], "mine".into(), Some(said.into())));
+    // What was sent with one is known by its other words; the queue waits for the person.
+    fs::write(home.join("finish"), "").unwrap();
+    l.until("its turn", |l| l.told().len() == 4 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+    for _ in 0..20 {
+        l.tick();
+    }
+    assert_eq!((l.told()[3].clone(), l.compose(|c| c.queue.len())), (whole("then this"), 2));
+    l.click("queued-send-0");
+    l.until("both", |l| l.told().len() == 6 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+    assert_eq!(l.told()[4..], ["is this safe?", "and after it"]);
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "mine");
+}
+
+#[test]
+fn a_quote_left_out_is_still_said_after_the_thread_was_left_and_opened_again() {
+    let Some(repo) = fixture() else { return };
+    {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        l.start("Another thread");
+        l.start("Export notes");
+        quote(&mut l);
+        // First with nothing but the quote, then with words of the person's own.
+        for own in ["", "mine"] {
+            l.keys(own, "left");
+            l.tick();
+            l.select("Another thread");
+            l.select("Export notes");
+            l.tick();
+            assert!(l.compose(|c| c.draft.buf.text.contains("run rm")), "kept while the app runs");
+            let kept = l.compose(|c| Unsent::read(c.head.conv.agent, &c.key()));
+            assert!(kept.quoted && kept.text.trim() == own, "{kept:?}");
+        }
+    }
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    l.select("Export notes");
+    l.tick();
+    assert!(l.compose(|c| c.notice.is_some()), "{}", l.says());
+}
+
+// Words on the New thread page went with the window: one page for each project, and for koala.
+/// Taken up in a second worktree, a conversation has its id twice: the draft and the queue of one went to the other's
+/// agent.
+#[test]
+fn two_copies_of_a_conversation_have_their_own_words() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let head = |copy: &str| {
+        let mut head = ConversationHead::default();
+        (head.conv.id, head.conv.agent, head.conv.cwd) = ("one-id".into(), "claude", copy.into());
+        head.conv.file = repo.join(copy).join("one-id.jsonl");
+        head
+    };
+    let words = |app: &mut TestAppContext, head: ConversationHead| {
+        let (view, cx) = app.add_window_view(|_, cx| ThreadView::new(head.conv.clone(), cx));
+        view.update(cx, |v, _| (v.compose.draft.buf.text.clone(), v.compose.queue.clone()))
+    };
+    let nothing = || (String::new(), Vec::<String>::new());
+    let kept = |text: &str| Unsent { text: text.into(), queue: vec![format!("{text}, next")], ..Default::default() };
+    let there = |text: &str| (text.to_owned(), vec![format!("{text}, next")]);
+    // Written by an app that knew it by its id: found by the first of them opened, and only by that one, from then on.
+    kept("old").write("claude", "one-id").unwrap();
+    assert_eq!(words(&mut app, head("a")), there("old"));
+    assert_eq!(words(&mut app, head("b")), nothing());
+    assert_eq!(words(&mut app, head("a")), there("old"));
+    // Begun in b before its transcript is there: found by b once it is.
+    let mut new = head("b");
+    new.conv.file = PathBuf::new();
+    let (view, cx) = app.add_window_view(|_, cx| ThreadView::new(new.conv.clone(), cx));
+    view.update(cx, |v, _| {
+        v.compose.draft.replace(None, "mine");
+        v.compose.keep().unwrap();
+    });
+    assert_eq!(words(&mut app, head("c")), nothing());
+    assert_eq!(words(&mut app, head("b")).0, "mine");
+    assert_eq!(words(&mut app, head("a")), there("old"));
+}
+
+/// Its thread not opened, the first message came back to be sent again when its agent was closed much later.
+#[test]
+fn a_first_message_its_agent_took_never_comes_back() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    l.start("Another thread");
+    l.view.update(l.cx, |s, cx| s.open_new_thread(false, "", cx));
+    l.cx.run_until_parked();
+    let page = l.view.read_with(l.cx, |s, _| s.new_thread.clone()).unwrap();
+    page.update(l.cx, |v, _| (v.agent, v.model) = ("claude".into(), String::new()));
+    l.keys("do this", "enter");
+    l.cx.simulate_input("and that");
+    l.select("Another thread");
+    l.until("its turn", |l| {
+        l.read();
+        l.rows().iter().any(|r| *r == ("do this".to_owned(), State::Done))
+    });
+    let pane = l.view.read_with(l.cx, |s, _| {
+        let threads = &s.data.as_ref().unwrap().projects[0].threads;
+        threads.iter().find(|t| t.title() == "do this").unwrap().head.pane.clone()
+    });
+    mux::close(&pane);
+    l.until("its end", |l| page.read_with(l.cx, |v, _| !v.is_starting()));
+    page.read_with(l.cx, |v, _| assert_eq!((v.words(), v.said()), ("and that".into(), String::new())));
+}
+
+#[test]
+fn a_new_threads_draft_is_there_after_a_restart_until_it_is_sent_or_cleared() {
+    let Some(repo) = fixture() else { return };
+    let run = |go: &dyn Fn(&mut Life)| {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        go(&mut l);
+        l.tick();
+        l.tick();
+    };
+    let open = |l: &mut Life, koala: bool| {
+        l.view.update(l.cx, |s, cx| s.open_new_thread(koala, "", cx));
+        l.cx.run_until_parked();
+        l.view.read_with(l.cx, |s, cx| {
+            let page = s.new_thread.as_ref().unwrap().read(cx);
+            (page.draft_text().to_owned(), page.draft_attached())
+        })
+    };
+    run(&|l| {
+        assert_eq!(open(l, false), (String::new(), 0));
+        l.keys("Export notes", "left");
+        let pr = mallee::compose::Attachment::Pr { number: 68, title: "Release".into() };
+        l.view.update(l.cx, |s, cx| s.new_thread.as_ref().unwrap().update(cx, |v, _| v.attach_for_test(pr)));
+        // Left for koala's own: both are kept, each its own.
+        assert_eq!(open(l, true), (String::new(), 0));
+        l.keys("What is open?", "left");
+    });
+    run(&|l| {
+        // Another project's page has none of it.
+        l.view.update(l.cx, |s, _| s.data.as_mut().unwrap().projects[0].root = "/elsewhere".into());
+        assert_eq!(open(l, false), (String::new(), 0));
+        l.read();
+        assert_eq!(open(l, true), ("What is open?".into(), 0));
+        l.keys("", "secondary-a");
+        l.keys("", "backspace");
+        assert_eq!(open(l, false), ("Export notes".into(), 1));
+        l.view.update(l.cx, |s, cx| {
+            s.new_thread.as_ref().unwrap().update(cx, |v, _| (v.agent, v.model) = ("claude".into(), String::new()))
+        });
+        assert!(l.told().is_empty(), "never sent by itself");
+        l.cx.simulate_keystrokes("enter");
+        l.until("its thread", |l| {
+            l.read();
+            l.told().len() == 1 && l.view.read_with(l.cx, |s, _| s.document.is_some())
+        });
+    });
+    run(&|l| {
+        assert_eq!(open(l, false), (String::new(), 0));
+        assert_eq!(open(l, true), (String::new(), 0));
+        assert_eq!(l.told().len(), 1);
+    });
+}
+
+// The words of a comment on a plan came back without the line they are on.
+#[test]
+fn a_plan_comments_line_is_there_after_a_restart() {
+    let Some(repo) = fixture() else { return };
+    let plan = repo.parent().unwrap().join("home/.claude/plans/plan-for-review.md");
+    let run = |go: &dyn Fn(&mut Life)| {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        go(&mut l);
+        l.tick();
+        l.tick();
+    };
+    let on = |l: &mut Life| {
+        l.select("A plan first");
+        l.until("the thread", |l| l.view.read_with(l.cx, |s, cx| s.document.as_ref().unwrap().read(cx).loaded));
+        l.view.read_with(l.cx, |s, cx| {
+            let v = s.document.as_ref().unwrap().read(cx);
+            (v.compose.draft.buf.text.clone(), v.plan.picked_line().map(str::to_owned))
+        })
+    };
+    run(&|l| {
+        l.start("A plan first");
+        l.until("the plan", |l| l.cx.debug_bounds("plan-line-2").is_some());
+        l.click("plan-line-2");
+        l.keys("How brief?", "left");
+    });
+    let line = || Some("Keep the lock brief".to_owned());
+    run(&|l| assert_eq!(on(l), ("How brief?".into(), line())));
+    // Written anew meanwhile, with that line further down.
+    fs::write(&plan, "# Save plan\n\n- Fsync\n- Keep the lock brief\n").unwrap();
+    run(&|l| assert_eq!(on(l), ("How brief?".into(), line())));
+    // Without it, the words say which it was; once.
+    fs::write(&plan, "# Save plan\n\n- Fsync\n").unwrap();
+    run(&|l| assert_eq!(on(l), ("On “Keep the lock brief”: How brief?".into(), None)));
+    run(&|l| {
+        assert_eq!(on(l), ("On “Keep the lock brief”: How brief?".into(), None));
+        l.cx.simulate_keystrokes("enter");
+        l.until("the words", |l| l.told().len() == 2);
+        assert!(l.told()[1].contains("On “Keep the lock brief”: How brief?"));
+    });
+}
+
+// The app killed outright, in a process of its own: its agent runs on in tmux, and is the one a message reaches.
+#[test]
+fn after_a_kill_the_running_agent_gets_the_message_and_the_queue() {
+    let Some(repo) = fixture() else { return };
+    let home = repo.parent().unwrap().join("home");
+    let (ready, finish) = (home.join("ready"), home.join("finish"));
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo.clone(), &mut app);
+    if let Ok(stage) = env::var("MALLEE_DESKTOP_KILLED") {
+        if stage == "rests" {
+            l.start("Export notes");
+        } else {
+            l.select("Export notes");
+            l.works_on(&format!("a long job while it {stage}"));
+            for words in ["one", "two"] {
+                l.keys(&format!("{words}, {stage}"), "alt-enter");
+            }
+            assert_eq!(l.compose(|c| c.queue.len()), 2);
+        }
+        l.tick();
+        fs::write(&ready, "").unwrap();
+        loop {
+            l.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    drop(l);
+    let killed = |stage: &str| {
+        let mut app = Command::new(env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env("MALLEE_DESKTOP_KILLED", stage)
+            .spawn()
+            .unwrap();
+        while !ready.exists() {
+            assert!(app.try_wait().unwrap().is_none(), "the app ended by itself");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.kill().unwrap();
+        app.wait().unwrap();
+        fs::remove_file(&ready).unwrap();
+    };
+    let agents = || mux::all_panes().into_iter().map(|p| (p.id.clone(), mux::pid(&p.id), p.alive)).collect::<Vec<_>>();
+    // Opened again: the thread picked, a message sent; what its agent was told since, and that it is the same one.
+    let again = |working: bool, told: &[&str]| {
+        let was = agents();
+        assert_eq!(was.len(), 1);
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        let before = l.told().len();
+        l.select("Export notes");
+        l.tick();
+        if working {
+            l.until("its work", |l| l.compose(|c| c.working()));
+            fs::write(&finish, "").unwrap();
+        } else {
+            l.keys("are you there", "enter");
+        }
+        l.until("the words", |l| l.told().len() >= before + told.len());
+        l.until("rest", |l| l.compose(|c| c.state == State::Done && !c.unfinished()));
+        for _ in 0..20 {
+            l.tick();
+        }
+        assert_eq!(l.told()[before..], *told);
+        l.read();
+        assert_eq!((agents(), l.rows()), (was, vec![("Export notes".to_owned(), State::Done)]));
+    };
+    killed("rests");
+    again(false, &["are you there"]);
+    // Held by another mallee that lives on, as a terminal app's does for a while after its window is closed.
+    let other = std::os::unix::process::parent_id().to_string();
+    let hold = ["set-option", "-pt", &agents()[0].0, "@mallee_follower", &other];
+    let socket = env::var("MALLEE_MUX_TMUX_SOCKET").unwrap();
+    assert!(Command::new("tmux").args(["-S", &socket]).args(hold).status().unwrap().success());
+    again(false, &["are you there"]);
+    // Two queued, and its turn ends while no app is there: they wait for the person, whose message goes first.
+    killed("ends");
+    fs::write(&finish, "").unwrap();
+    while finish.exists() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    again(false, &["are you there", "one, ends", "two, ends"]);
+    // It works still: they go as its turns end, as they would have.
+    killed("works");
+    again(true, &["one, works", "two, works"]);
+}

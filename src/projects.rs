@@ -26,8 +26,7 @@ enum Prompt {
 }
 
 pub fn destination(root: &str, branch: &str, place: Option<&str>, width: u16) -> String {
-    let name = place.map(str::to_owned).unwrap_or_else(|| alone::worktree_name(branch));
-    let path = format!("{root}.{}", if name.is_empty() { "<branch>" } else { &name });
+    let path = mallee::branch::destination_path(root, branch, place);
     if Line::from(path.as_str()).width() <= width as usize { return path; }
     format!("…/{}", path.rsplit('/').next().unwrap_or(&path))
 }
@@ -521,8 +520,7 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                             K::Char(c @ ('a' | 'p')) => {
                                 let (list, name) = if c == 'a' { (&mut archived, "archived") } else { (&mut pinned, "pinned") };
                                 let was = list.contains(&id);
-                                if was { list.retain(|x| *x != id); } else { list.push(id.clone()); }
-                                note = match mallee::kept::keep_ids(name, list) {
+                                note = match mallee::kept::set(name, &id, !was).map(|kept| *list = kept) {
                                     Ok(()) => match (c, was) { ('a', false) => "Archived · Enter on Archived shows it", ('a', true) => "Back from the archive", (_, false) => "Pinned", _ => "Unpinned" }.into(),
                                     Err(e) => e,
                                 };

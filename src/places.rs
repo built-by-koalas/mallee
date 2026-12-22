@@ -50,6 +50,9 @@ pub struct Machine {
     /// When it last said its worktrees (seconds since 1970): kept while it is away.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<u64>,
+    /// Round-trip time in milliseconds from the last probe that answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
 }
 
 /// A worktree.

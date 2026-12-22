@@ -92,6 +92,10 @@ pub fn start(new: Start) -> (Option<String>, Result<(), String>) {
             Ok(dir) => dir,
             Err(e) => return (None, Err(e)),
         },
+        // tmux would start it in the home folder instead.
+        None if !new.cwd.is_dir() => {
+            return (None, Err(format!("{} is gone. Pick another checkout, then send this.", new.cwd.display())));
+        }
         None => new.cwd,
     };
     // The agent reports its state through mallee's hooks, as one the TUI starts does.

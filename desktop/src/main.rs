@@ -6,10 +6,12 @@
 //! (Files, Changes, Review or Notes) opens the right sidebar on that section. `MALLEE_DESKTOP_PALETTE`
 //! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`);
 //! `=notes` walks the project's notes (see `proof_notes`).
+//! `MALLEE_DESKTOP_FACTORY` walks the factory's pages (see `proof_factory`).
 //! `=designs` opens the project's designs (see `proof_designs`).
 //! `MALLEE_DESKTOP_RELAY` walks the relay's pages (see `proof_relay`).
 //! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
 //! `MALLEE_DESKTOP_SIDEBAR` (sections, options, ungrouped or record) opens the sidebar's menus (see `proof_sidebar`).
+//! `MALLEE_DESKTOP_MACHINES` opens the Machines page (see `proof_machines`).
 use gpui::{
     App, Bounds, Context, KeyBinding, QuitMode, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
@@ -41,8 +43,10 @@ mod bars;
 mod catalog;
 mod compose;
 mod designs;
+mod factory;
 mod icons;
 mod inbox;
+mod machines;
 mod palette;
 mod preview;
 mod panel;
@@ -52,6 +56,7 @@ mod new_thread;
 mod notify;
 mod notes;
 mod relay;
+mod restart;
 mod review;
 mod settings;
 mod terminal;
@@ -120,17 +125,21 @@ struct Shell {
     earlier: bool,
     /// Hidden ›, threads hidden until they reply, unfolded.
     hidden_open: bool,
+    /// Archived ›, threads hidden for good, unfolded.
+    archived_open: bool,
     folded_sections: HashSet<String>,
     marks: sidebar::Marks,
     menu: Option<sidebar::Menu>,
     list_options: Option<sidebar::OptionsMenu>,
     prompt: Option<sidebar::Prompt>,
-    other_checkouts: bool,
+    worktrees: sidebar::Worktrees,
     opened_at: i64,
     read: HashMap<ThreadKey, i64>,
     /// Threads seen working that have finished since, until they are opened.
     finished: HashSet<ThreadKey>,
     hidden: bool,
+    /// The window has no room for a conversation between both sidebars.
+    narrow: bool,
     job_list: Option<gpui::Entity<jobs::Jobs>>,
     palette: Option<gpui::Entity<palette::Palette>>,
     inbox: Option<gpui::Entity<inbox::Inbox>>,
@@ -141,6 +150,8 @@ struct Shell {
     new_thread: Option<gpui::Entity<new_thread::NewThread>>,
     /// A new thread left with words on it, back when New thread is opened there again.
     kept_new: Vec<gpui::Entity<new_thread::NewThread>>,
+    /// Those as last written down, and what writes them.
+    new_written: (Vec<mallee::drafts::NewThread>, Option<gpui::Task<()>>),
     /// A project opened here that no reading of the sidebar has had yet.
     opened: Option<String>,
     relay: Option<gpui::Entity<relay::Relay>>,
@@ -151,15 +162,21 @@ struct Shell {
     accounts: Vec<mallee::accounts::Account>,
     /// While they are being read.
     agents_read: Option<gpui::Task<()>>,
+    /// The Machines place, shown instead of the thread.
+    machines: Option<machines::Page>,
     /// By pane: its agent's state when last listed, and the thread its last notification opens.
     states: HashMap<String, State>,
     told: HashMap<String, (Option<String>, ThreadKey)>,
     /// The sidebar's Notes, kept with its page and edit while a thread is shown.
     notes: Option<gpui::Entity<notes::NotesView>>,
     in_notes: bool,
+    factory: factory::Factory,
     /// The sidebar's Designs, kept with its canvas while a thread is shown.
     designs: Option<gpui::Entity<designs::DesignsView>>,
     in_designs: bool,
+    /// Where the person is and each thread's tabs, as last written down for the next start.
+    kept: restart::Kept,
+    resume: restart::Resume,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
     /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
@@ -209,6 +226,7 @@ impl Shell {
                             shell.selected = Some(thread.key());
                         }
                         shell.finished_since(&data);
+                        shell.place_runs(&mut data);
                         shell.marks = sidebar::Marks::read();
                         shell.marks.take_back(&data);
                         shell.notify_since(&data, cx);
@@ -216,10 +234,9 @@ impl Shell {
                         if first && shell.in_notes {
                             shell.open_notes(cx);
                         }
+                        shell.place_agents(cx);
                         shell.sync_inbox(cx);
-                        if !shell.follow_new_thread(cx) {
-                            shell.open_selected(cx);
-                        }
+                        shell.show_listed(cx);
                         shell.prune_tabs();
                     })
                     .is_err()
@@ -234,7 +251,10 @@ impl Shell {
             marks: sidebar::Marks::read(),
             ..Default::default()
         };
+        shell.start_keeping(cx);
         shell.start_relay(cx);
+        shell.watch_runs(cx);
+        shell.restore_new_threads(cx);
         shell
     }
 
@@ -277,7 +297,7 @@ impl Shell {
             if !same && doc.read(cx).compose.unfinished() {
                 // One with a queue keeps watching its agent, to send as each turn ends.
                 if doc.read(cx).compose.queue.is_empty() {
-                    doc.update(cx, |v, _| v.suspend());
+                    doc.update(cx, |v, cx| v.suspend(cx));
                 }
                 drafts.push(doc.clone());
             }
@@ -318,12 +338,13 @@ impl Shell {
             self.adding_tab = None;
         }
         self.selected = key;
+        self.resume_tabs();
         if let (Some(doc), Some(thread)) = (&self.document, self.thread()) {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, &self.marks, cx));
         }
         self.read_trees(cx);
-        self.read.extend(self.selected.clone().zip(active));
-        if let Some(key) = self.selected.clone() {
+        if let Some(key) = self.selected.clone().filter(|_| self.thread_shows()) {
+            self.read.extend(active.map(|active| (key.clone(), active)));
             self.mark_read(&key, cx);
         }
         self.bind_jobs(cx);
@@ -340,7 +361,7 @@ impl Shell {
         data.each(&mut |t| {
             if t.state == State::Done
                 && was.get(&t.key()) == Some(&State::Working)
-                && self.selected.as_ref() != Some(&t.key())
+                && !(self.selected.as_ref() == Some(&t.key()) && self.thread_shows())
             {
                 self.finished.insert(t.key());
             }
@@ -376,7 +397,7 @@ impl Shell {
         }
         self.leave_designs(cx);
         self.selected = Some(key);
-        self.page = None;
+        (self.machines, self.page, self.resume.account) = (None, None, None);
         self.show_selected(cx);
         self.focus_preview(cx);
     }
@@ -448,7 +469,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_designs(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) {
+            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_designs(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_factory(cx) || self.proof_machines(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -470,19 +491,24 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = window.viewport_size().width >= px(1100.);
+        let width = window.viewport_size().width;
+        let wide = width >= px(1100.);
+        self.narrow = width < px(960.);
         let (notes, designs) = (self.notes_place(cx), self.designs_place(cx));
+        let frame = || div().flex_1().min_w_0().min_h_0();
         let new = self.new_thread.is_some() || self.page.is_some();
-        let away = notes.is_some() || designs.is_some();
+        // The panel stays beside the relay's pages.
+        let away = self.whole_width();
         let (bar, content) = if let Some(view) = &notes {
             (self.notes_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone()))
         } else if let Some(view) = &designs {
             (self.designs_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone()))
         } else {
-            let content = match self.new_thread.clone() {
-                _ if self.page.is_some() => div().flex_1().min_w_0().min_h_0().children(self.page.as_ref().map(relay::Page::view)),
-                Some(new) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(new),
-                None => self.tab_content(wide, cx),
+            let content = match (&self.machines, &self.page, self.new_thread.clone()) {
+                (Some(page), ..) => frame().child(self.machines_page(page, cx)),
+                (_, Some(page), _) => frame().child(page.view()),
+                (.., Some(new)) => frame().flex().flex_col().child(new),
+                _ => self.tab_content(wide, cx),
             };
             (self.title_bar(window, cx), content)
         };
@@ -497,9 +523,9 @@ impl Render for Shell {
             .line_height(px(18.))
             .on_action(cx.listener(|_, _: &Next, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
-            .on_action(cx.listener(|shell, _: &TogglePanel, _, cx| shell.toggle_panel(cx)))
+            .on_action(cx.listener(|shell, _: &TogglePanel, window, cx| shell.press_panel(false, window, cx)))
             .on_action(cx.listener(|shell, _: &ToggleShell, _, cx| shell.toggle_shell(cx)))
-            .when(!self.hidden, |root| root.child(self.sidebar(window.keystroke_text_for(&OpenPalette, cx), cx)))
+            .when(!self.sidebar_away(), |root| root.child(self.sidebar(window.keystroke_text_for(&OpenPalette, cx), cx)))
             .child(
                 div()
                     .flex_1()
@@ -516,6 +542,7 @@ impl Render for Shell {
             )
             .children(self.inbox.clone())
             .children(self.sidebar_menus(cx))
+            .children(self.worktree_picker(window, cx))
             .children(self.palette.clone())
             .children(bars::resize_edges(window))
     }
@@ -559,13 +586,15 @@ fn close(cx: &mut App) {
     cx.defer(move |cx| {
         window
             .update(cx, |shell, window, cx| {
-                if shell.in_notes {
+                if shell.leave_menus(window, cx) {
+                    shell.focus_back(None, window, cx);
+                } else if shell.in_notes {
                     shell.in_notes = false;
                     cx.notify();
                 } else if shell.in_designs {
                     shell.leave_designs(cx);
                     shell.offer_new_thread(cx);
-                } else if shell.page.take().is_some() {
+                } else if shell.machines.take().is_some() || shell.page.take().is_some() {
                     cx.notify();
                 } else if shell.active_tab().is_some() {
                     shell.close_tab(cx);
@@ -648,12 +677,15 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
             cx.bind_keys(bindings(cfg!(target_os = "macos")));
+            #[cfg(target_os = "linux")]
+            theme::add_fonts(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(palette::open);
             cx.on_action(inbox::open);
             cx.on_action(settings::open);
             cx.on_action(new_thread::welcome::open);
             cx.set_global(Prefs::read());
+            cx.set_global(restart::Keeps(mallee::config_file("")));
             settings::dress(cx);
             notify::start(cx);
             // Settings alone does not keep the app open.
@@ -692,7 +724,7 @@ fn main() {
 #[cfg(test)]
 #[test]
 fn sidebar_clicks_select_fold_and_restore() {
-    use catalog::{Checkout, Day};
+    use catalog::Day;
     use mallee::{readers::Conversation, session};
     use std::{io::Write, time::Duration};
 
@@ -731,10 +763,6 @@ fn sidebar_clicks_select_fold_and_restore() {
     let unread = HashMap::from([(another.key(), vec![])]);
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![Checkout {
-            branch: "main".into(),
-            machine: String::new(),
-        }],
         threads: vec![
             thread("parent", vec![thread("sub", vec![])]),
             another,
@@ -751,7 +779,6 @@ fn sidebar_clicks_select_fold_and_restore() {
     };
     let other = Project {
         root: "/dev/null/other".into(),
-        other_checkouts: vec![],
         threads: vec![thread("other thread", vec![])],
     };
     let mut helper = thread("helper", vec![]);
@@ -765,7 +792,6 @@ fn sidebar_clicks_select_fold_and_restore() {
         data: Some(Catalog {
             projects: vec![project, other],
             koala: thread("koala", vec![helper]),
-            waiting: false,
             unread,
         }),
         ..Default::default()
@@ -847,9 +873,6 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(view.read_with(cx, |s, _| s.earlier));
     click(cx, "old");
     selected(cx, "old");
-    click(cx, "1 other checkout");
-    assert!(cx.debug_bounds("checkout-main").is_some());
-    selected(cx, "old");
     // The project list scrolls independently of the fixed utility rows.
     cx.simulate_resize(size(px(800.), px(400.)));
     let notes = cx.debug_bounds("sidebar-notes").unwrap();
@@ -872,7 +895,7 @@ fn sidebar_clicks_select_fold_and_restore() {
     assert!(cx.debug_bounds("old").is_some());
     click(cx, "other");
     selected(cx, "other thread");
-    assert!(!view.read_with(cx, |s, _| s.earlier || s.other_checkouts));
+    assert!(!view.read_with(cx, |s, _| s.earlier));
     assert!(cx.debug_bounds("parent").is_none());
     // Koala's helper works in the first project while the sidebar browses the second.
     click(cx, "helper");
@@ -895,8 +918,8 @@ fn sidebar_clicks_select_fold_and_restore() {
     // A folded row shows no count; koala's rollup lines up under Inbox's.
     view.update(cx, |s, cx| {
         let data = s.data.as_mut().unwrap();
-        data.waiting = true;
         data.koala.subs[0].state = State::Waiting;
+        data.koala.subs[0].pane = Some(std::sync::Arc::new(mallee::mux::Pane { id: "%12".into(), ..Default::default() }));
         cx.notify();
     });
     cx.run_until_parked();
@@ -941,7 +964,6 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
         Catalog {
             projects: vec![Project {
                 root: "/dev/null/app".into(),
-                other_checkouts: vec![],
                 threads: vec![Thread {
                     head,
                     pane: None,
@@ -963,7 +985,6 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
                 day: Day::Today,
                 started: 0,
             },
-            waiting: false,
             unread: HashMap::new(),
         }
     };

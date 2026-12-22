@@ -185,6 +185,7 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 | `mallee connect [<dir>]` | Follow this repository’s worktrees and agent inboxes as JSON lines |
 | `mallee machine add <name> <ssh-target>` | Add one |
 | `mallee machine check \| list` | Check, list |
+| `mallee machine remove <name>` | Forget it here; what is on it stays |
 | `mallee machine map <name> <folder>` · `unmap <name>` | Where the clone is there |
 | `mallee go <worktree>@<machine>` | This terminal on a session there |
 | `mallee context connect [machine]` | See its conversations and memory |

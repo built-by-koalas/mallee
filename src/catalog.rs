@@ -72,7 +72,9 @@ impl Sources {
             .flat_map(|path| alone::unread(&file, path).into_iter().map(|t| (path.clone(), t)))
             .collect();
         self.panes = mux::all_panes();
-        self.states = self.panes.iter().map(|p| (p.id.clone(), sub::state(p))).collect();
+        // A run's agent is looked at on its screen: one it left open can wait there, for a sign-in too, though its
+        // hooks say it is done.
+        self.states = self.panes.iter().map(|p| (p.id.clone(), if p.factory.is_empty() { sub::state(p) } else { sub::observe(p).0 })).collect();
     }
 
     pub fn heads(&self, conversations: Vec<readers::Conversation>, now: i64) -> Vec<ConversationHead> {
@@ -98,8 +100,16 @@ impl Sources {
         // A pane can have subs or be waiting before its first local transcript exists.
         let home_session = tmux::session(&self.home);
         for p in &self.panes {
-            let h = match heads.iter_mut().find(|h| h.pane == p.id) {
-                Some(h) => h,
+            let h = match heads.iter().position(|h| h.pane == p.id) {
+                Some(i) => &mut heads[i],
+                // An ended agent whose conversation is listed with another pane: that thread is its.
+                None if p.alive == Some(false)
+                    && p.parent.is_empty()
+                    && p.machine.is_empty()
+                    && heads.iter().any(|h| !h.id.is_empty() && h.id == p.conversation() && h.agent == p.agent) =>
+                {
+                    continue;
+                }
                 None => {
                     // A remote agent never has a local transcript; it keeps its thread after it finishes.
                     // One started with a message says since when.

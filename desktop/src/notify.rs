@@ -1,7 +1,7 @@
 //! System notifications: an agent asked, or its turn ended, while no window of mallee's is in front. Which changes
 //! are worth one is `mallee::notify`'s to say; a click opens the thread.
-use crate::{Catalog, Shell, Thread, ThreadKey, sidebar::Marks};
-use gpui::{App, Context, SystemNotification};
+use crate::{Catalog, Shell, Thread, ThreadKey, factory::is_run, sidebar::Marks};
+use gpui::{App, Context, SystemNotification, Window};
 use mallee::{
     notify::{self, News},
     sub::State,
@@ -17,10 +17,14 @@ fn since(was: &HashMap<String, State>, new: &Catalog, marks: &Marks) -> Vec<Post
         // Muting a thread mutes what it started.
         let muted = muted || marks.muted(t);
         let pane = &t.head.pane;
+        let run = is_run(t);
+        // A run waiting on an agent of its own: that agent's question is the news.
+        let asks_below = run && t.subs.iter().any(|s| s.state == State::Waiting);
         if !pane.is_empty()
+            && !asks_below
             && let Some(news) = notify::news(was.get(pane).copied(), t.state, sub, muted)
         {
-            let agent = if t.head.agent.is_empty() { "The agent" } else { &t.head.agent };
+            let agent = if run { "koala" } else if t.head.agent.is_empty() { "The agent" } else { &t.head.agent };
             let body = match news {
                 News::Asks => format!("{agent} is waiting on you"),
                 News::Finished => format!("{agent} finished"),
@@ -61,28 +65,34 @@ pub(crate) fn start(cx: &mut App) {
         window
             .update(cx, |shell, window, cx| {
                 window.activate_window();
-                if shell.inbox.is_some() {
-                    shell.toggle_inbox(window, cx);
-                }
-                if shell.palette.is_some() {
-                    shell.toggle_palette(window, cx);
-                }
-                // Its pane may have closed since, or have a transcript now.
-                let told = shell.told.get(response.tag.as_ref()).cloned();
-                let now = told.zip(shell.data.as_ref()).and_then(|((list, key), data)| {
-                    let mut all = std::iter::once(&data.koala).chain(data.projects.iter().flat_map(|p| &p.threads));
-                    Some((list, all.find_map(|t| t.find(&key))?.key()))
-                });
-                if let Some((list, key)) = now {
-                    shell.go_thread(list, key, cx);
-                    shell.activate_tab(0, cx);
-                }
+                shell.open_told(response.tag.as_ref(), window, cx);
             })
             .ok();
     });
 }
 
 impl Shell {
+    /// The thread a notification was of, with nothing over it.
+    pub(crate) fn open_told(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inbox.is_some() {
+            self.toggle_inbox(window, cx);
+        }
+        if self.palette.is_some() {
+            self.toggle_palette(window, cx);
+        }
+        self.leave_menus(window, cx);
+        // Its pane may have closed since, or have a transcript now.
+        let told = self.told.get(tag).cloned();
+        let now = told.zip(self.data.as_ref()).and_then(|((list, key), data)| {
+            let mut all = std::iter::once(&data.koala).chain(data.projects.iter().flat_map(|p| &p.threads));
+            Some((list, all.find_map(|t| t.find(&key))?.key()))
+        });
+        if let Some((list, key)) = now {
+            self.go_thread(list, key, cx);
+            self.activate_tab(0, cx);
+        }
+    }
+
     /// `data` is about to take the place of the reading before it. The first says nothing: it is all old. A reading can
     /// miss a thread whose transcript is slow to list, so each pane's state is kept until it is listed again.
     /// ponytail: readings are about 10 s apart, so a turn shorter than that can go unsaid; have the hooks say it if missed.
