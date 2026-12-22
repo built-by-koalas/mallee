@@ -7,6 +7,7 @@
 //! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`);
 //! `=notes` walks the project's notes (see `proof_notes`).
 //! `MALLEE_DESKTOP_FACTORY` walks the factory's pages (see `proof_factory`).
+//! `=designs` opens the project's designs (see `proof_designs`).
 //! `MALLEE_DESKTOP_RELAY` walks the relay's pages (see `proof_relay`).
 //! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
 //! `MALLEE_DESKTOP_SIDEBAR` (sections, options, ungrouped or record) opens the sidebar's menus (see `proof_sidebar`).
@@ -18,6 +19,7 @@ use mallee::{alone, places::Worktree};
 use std::collections::{HashMap, HashSet};
 
 use catalog::{Catalog, Project, State, Thread, ThreadKey};
+use settings::{Look, Prefs, Settings};
 use theme::Theme;
 use thread::ThreadView;
 
@@ -39,6 +41,7 @@ macro_rules! icon {
 mod bars;
 mod catalog;
 mod compose;
+mod designs;
 mod factory;
 mod icons;
 mod inbox;
@@ -48,23 +51,25 @@ mod panel;
 mod plan;
 mod jobs;
 mod new_thread;
+mod notify;
 mod notes;
 mod relay;
 mod review;
+mod settings;
 mod terminal;
 mod sidebar;
 mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox, OpenSettings, OpenFolder]);
 
 /// The palette's key in tests: ⌘K on macOS, Ctrl-K elsewhere.
 #[cfg(test)]
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 
 /// The app's keys: ⌘ on macOS, ctrl elsewhere. Off macOS a shell that takes input (the "Terminal"
-/// context) keeps ctrl-k, ctrl-w and ctrl-q for itself: kill the line, delete a word, XON.
+/// context) keeps ctrl-k, ctrl-w, ctrl-q and ctrl-o for itself: kill the line, delete a word, XON, nano's save.
 fn bindings(mac: bool) -> Vec<KeyBinding> {
     let (close, quit, panel, palette) =
         if mac { ("cmd-w", "cmd-q", "cmd-alt-b", "cmd-k") } else { ("ctrl-w", "ctrl-q", "ctrl-alt-b", "ctrl-k") };
@@ -76,6 +81,8 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new(panel, TogglePanel, None),
         KeyBinding::new("ctrl-`", ToggleShell, None),
         KeyBinding::new(palette, OpenPalette, None),
+        KeyBinding::new(if mac { "cmd-," } else { "ctrl-," }, OpenSettings, None),
+        KeyBinding::new(if mac { "cmd-o" } else { "ctrl-o" }, OpenFolder, None),
         KeyBinding::new("ctrl-l", ToggleInbox, None),
         // A shell keeps ctrl-l to clear its screen, on every platform.
         KeyBinding::new("ctrl-l", gpui::NoAction, Some("Terminal")),
@@ -91,7 +98,7 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         ];
         keys.extend(edit.map(|(key, command)| KeyBinding::new(key, preview::Edit(command), Some("Preview"))));
     } else {
-        keys.extend(["ctrl-k", "ctrl-w", "ctrl-q"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
+        keys.extend(["ctrl-k", "ctrl-w", "ctrl-q", "ctrl-o"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
     }
     keys
 }
@@ -136,16 +143,26 @@ struct Shell {
     new_thread: Option<gpui::Entity<new_thread::NewThread>>,
     /// A new thread left with words on it, back when New thread is opened there again.
     kept_new: Vec<gpui::Entity<new_thread::NewThread>>,
+    /// A project opened here that no reading of the sidebar has had yet.
+    opened: Option<String>,
     relay: Option<gpui::Entity<relay::Relay>>,
     /// Sign-in, the account or a team thread, shown in place of the thread.
     page: Option<relay::Page>,
-    /// Every agent mallee knows, read once for the new thread's picker.
+    /// Every agent mallee knows, and who is signed in, as last read.
     agents: Option<std::sync::Arc<Vec<mallee::agents::AgentInfo>>>,
+    accounts: Vec<mallee::accounts::Account>,
+    /// While they are being read.
     agents_read: Option<gpui::Task<()>>,
+    /// By pane: its agent's state when last listed, and the thread its last notification opens.
+    states: HashMap<String, State>,
+    told: HashMap<String, (Option<String>, ThreadKey)>,
     /// The sidebar's Notes, kept with its page and edit while a thread is shown.
     notes: Option<gpui::Entity<notes::NotesView>>,
     in_notes: bool,
     factory: factory::Factory,
+    /// The sidebar's Designs, kept with its canvas while a thread is shown.
+    designs: Option<gpui::Entity<designs::DesignsView>>,
+    in_designs: bool,
     #[cfg(all(debug_assertions, feature = "proof"))]
     proof_started: bool,
     /// Where the sidebar's rows were last drawn, by title, for a proof run's right-clicks.
@@ -168,6 +185,7 @@ impl Shell {
             while let Ok(mut data) = updates.recv().await {
                 if this
                     .update(cx, |shell, cx| {
+                        shell.with_opened(&mut data);
                         let root = shell.project().map(|p| p.root.as_str());
                         shell.project = data
                             .projects
@@ -197,6 +215,7 @@ impl Shell {
                         shell.place_runs(&mut data);
                         shell.marks = sidebar::Marks::read();
                         shell.marks.take_back(&data);
+                        shell.notify_since(&data, cx);
                         let first = shell.data.replace(data).is_none();
                         if first && shell.in_notes {
                             shell.open_notes(cx);
@@ -359,6 +378,7 @@ impl Shell {
         if let Some(i) = self.data.as_ref().and_then(|d| d.projects.iter().position(|p| p.find(&key).is_some())) {
             self.project = i;
         }
+        self.leave_designs(cx);
         self.selected = Some(key);
         self.page = None;
         self.show_selected(cx);
@@ -432,7 +452,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_factory(cx) {
+            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_designs(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_factory(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -485,19 +505,21 @@ fn threads_read_at_once_all_come_off_the_unread_file() {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = window.viewport_size().width >= px(1100.);
-        let notes = self.notes_place(cx);
-        let (bar, content) = match &notes {
-            Some(view) => (self.notes_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone())),
-            None => {
-                let content = match self.new_thread.clone() {
-                    _ if self.page.is_some() => div().flex_1().min_w_0().min_h_0().children(self.page.as_ref().map(relay::Page::view)),
-                    Some(new) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(new),
-                    None => self.tab_content(wide, cx),
-                };
-                (self.title_bar(window, cx), content)
-            }
-        };
+        let (notes, designs) = (self.notes_place(cx), self.designs_place(cx));
         let new = self.new_thread.is_some() || self.page.is_some();
+        let away = notes.is_some() || designs.is_some();
+        let (bar, content) = if let Some(view) = &notes {
+            (self.notes_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone()))
+        } else if let Some(view) = &designs {
+            (self.designs_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone()))
+        } else {
+            let content = match self.new_thread.clone() {
+                _ if self.page.is_some() => div().flex_1().min_w_0().min_h_0().children(self.page.as_ref().map(relay::Page::view)),
+                Some(new) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(new),
+                None => self.tab_content(wide, cx),
+            };
+            (self.title_bar(window, cx), content)
+        };
         let theme = cx.global::<Theme>();
         div()
             .size_full()
@@ -522,9 +544,9 @@ impl Render for Shell {
                     .child(
                         div().flex().flex_1().min_h_0()
                             .child(content)
-                            .children(self.panel.clone().filter(|_| notes.is_none())),
+                            .children(self.panel.clone().filter(|_| !away)),
                     )
-                    .when(!new && notes.is_none(), |c| c.child(self.status_bar(cx))),
+                    .when(!new && !away, |c| c.child(self.status_bar(cx))),
             )
             .children(self.inbox.clone())
             .children(self.sidebar_menus(cx))
@@ -534,6 +556,7 @@ impl Render for Shell {
 }
 
 fn appearance(window: &mut Window, cx: &mut App) {
+    let look = cx.global::<Prefs>().look;
     #[cfg(all(debug_assertions, feature = "proof"))]
     if std::env::var_os("MALLEE_DESKTOP_SHOT").is_some() {
         match std::env::var("MALLEE_DESKTOP_THEME").as_deref() {
@@ -543,20 +566,28 @@ fn appearance(window: &mut Window, cx: &mut App) {
         }
     }
     cx.set_global(match window.appearance() {
+        _ if look == Look::Dark => Theme::dark(),
+        _ if look == Look::Light => Theme::light(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme::dark(),
         WindowAppearance::Light | WindowAppearance::VibrantLight => Theme::light(),
     });
     window.refresh();
 }
 
-/// ⌘W (ctrl-w off macOS) leaves Notes for the thread, closes the active tab, else the window when its thread has no other tabs.
+/// ⌘W (ctrl-w off macOS) leaves Notes or Designs for the thread, closes the active tab, else the window when its thread has no other tabs.
 /// The app's window: the active one, else the first. X11 without a window manager, and XWayland
 /// until focus is reported, name no active window, and ⌘K and ⌘W did nothing there.
 pub(crate) fn shell_window(cx: &App) -> Option<gpui::WindowHandle<Shell>> {
-    cx.active_window().and_then(|w| w.downcast::<Shell>()).or_else(|| cx.windows().iter().find_map(|w| w.downcast::<Shell>()))
+    match cx.active_window() {
+        Some(window) => window.downcast(),
+        None => cx.windows().iter().find_map(|w| w.downcast()),
+    }
 }
 
 fn close(cx: &mut App) {
+    if let Some(settings) = cx.active_window().and_then(|w| w.downcast::<Settings>()) {
+        return cx.defer(move |cx| drop(settings.update(cx, |_, window, _| window.remove_window())));
+    }
     // The window is still handling the key: updated once it is done.
     let Some(window) = shell_window(cx) else { return };
     cx.defer(move |cx| {
@@ -565,6 +596,9 @@ fn close(cx: &mut App) {
                 if shell.in_notes {
                     shell.in_notes = false;
                     cx.notify();
+                } else if shell.in_designs {
+                    shell.leave_designs(cx);
+                    shell.offer_new_thread(cx);
                 } else if shell.page.take().is_some() {
                     cx.notify();
                 } else if shell.active_tab().is_some() {
@@ -651,6 +685,18 @@ fn main() {
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(palette::open);
             cx.on_action(inbox::open);
+            cx.on_action(settings::open);
+            cx.on_action(new_thread::welcome::open);
+            cx.set_global(Prefs::read());
+            settings::dress(cx);
+            notify::start(cx);
+            // Settings alone does not keep the app open.
+            cx.on_window_closed(|cx, _| {
+                if !cx.windows().iter().any(|w| w.downcast::<Shell>().is_some()) {
+                    cx.quit();
+                }
+            })
+            .detach();
             cx.on_action(|_: &Close, cx| close(cx));
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(

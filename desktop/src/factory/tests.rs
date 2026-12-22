@@ -408,3 +408,27 @@ fn a_runs_agent_keeps_its_name_once_its_terminal_closes() {
     place(&mut data, &HashMap::from([(ROOT.to_owned(), vec![run])]));
     assert_eq!(data.projects[0].threads[0].subs[0].title(), "draft-repro");
 }
+
+#[test]
+fn factory_is_one_place_at_a_time_with_designs_notes_and_new_thread() {
+    let garden = Garden::new("places");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    let at = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| (s.in_designs, s.in_notes, matches!(s.page, Some(crate::relay::Page::Factory(_))), s.new_thread_view().is_some()))
+    };
+    view.update(cx, |s, cx| s.open_designs(cx));
+    assert_eq!(at(cx), (true, false, false, false));
+    view.update(cx, |s, cx| s.open_factory(0, cx));
+    assert_eq!(at(cx), (false, false, true, false));
+    view.update(cx, |s, cx| s.open_designs(cx));
+    assert_eq!(at(cx), (true, false, false, false));
+    view.update(cx, |s, cx| s.open_factory(0, cx));
+    view.update(cx, |s, cx| s.open_notes(cx));
+    assert_eq!(at(cx), (false, true, false, false));
+    view.update(cx, |s, cx| s.open_factory(0, cx));
+    assert_eq!(at(cx), (false, false, true, false));
+    view.update(cx, |s, cx| s.open_new_thread(false, "", cx));
+    assert_eq!(at(cx), (false, false, false, true));
+}

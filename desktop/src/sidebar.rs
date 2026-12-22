@@ -159,7 +159,7 @@ struct Look<'a> {
     hidden: bool,
 }
 
-fn row() -> Div {
+pub(crate) fn row() -> Div {
     div()
         .flex()
         .flex_none()
@@ -182,7 +182,7 @@ fn heading(text: &'static str, t: &Theme) -> Div {
         .child(text)
 }
 
-fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Stateful<Div> {
+pub(crate) fn button(row: Div, id: String, name: &str, selected: bool, t: &Theme) -> Stateful<Div> {
     let hover = t.hov;
     let focus = t.tint_s;
     row.id(id)
@@ -309,6 +309,7 @@ impl Shell {
                 } else {
                     this.project = i;
                     (this.in_notes, this.page) = (false, None);
+                    this.leave_designs(cx);
                     this.earlier = false;
                     this.hidden_open = false;
                     this.other_checkouts = false;
@@ -348,7 +349,7 @@ impl Shell {
         let options = self.marks.options;
         let key = thread.key();
         let root = look.koala && depth == 0;
-        let selected = !self.in_notes && self.page.is_none() && self.selected.as_ref() == Some(&key)
+        let selected = !self.in_notes && !self.in_designs && self.page.is_none() && self.selected.as_ref() == Some(&key)
             || root && self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let folded = !thread.subs.is_empty() && self.folded.contains(&key);
         let title = if root { "koala" } else { self.marks.name(thread) };
@@ -729,6 +730,8 @@ impl Shell {
 
     pub fn sidebar(&self, palette_key: String, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
+        // Read, and no project at all: the first page.
+        let bare = self.data.as_ref().is_some_and(|d| d.projects.is_empty());
         div()
             .w(px(240.))
             .when(cfg!(target_os = "macos"), |bar| {
@@ -741,6 +744,9 @@ impl Shell {
             .border_r_1()
             .border_color(t.line)
             .child(self.sidebar_top(cx))
+            .child(
+                div().when(bare, |head| head.child(row().h(px(37.)).text_color(t.t2).child(label("Local")))),
+            )
             .child(
                 button(row().mt(px(4.)), "sidebar-search".into(), "Search", false, t)
                     .child(icon!("search", t.t2))
@@ -778,7 +784,17 @@ impl Shell {
                                     .border_color(t.line)
                                     .child(self.thread_row(&data.koala, 0, koala, cx)),
                             )
-                            .child(self.list_header(cx));
+                            .child(self.list_header(cx))
+                            .when(bare, |list| {
+                                list.child(
+                                    button(row(), "sidebar-open-folder".into(), "Open Folder…", false, t)
+                                        .debug_selector(|| "sidebar-open-folder".into())
+                                        .text_color(t.t2)
+                                        .child(icon!("plus", t.t2).size(px(13.)))
+                                        .child(label("Open Folder…"))
+                                        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenFolder), cx)),
+                                )
+                            });
                         if self.marks.options.by_project {
                             list.children(
                                 data.projects
@@ -804,13 +820,40 @@ impl Shell {
                         button(row(), "sidebar-notes".into(), "Notes", self.in_notes, t)
                             .debug_selector(|| "sidebar-notes".into())
                             .child(icon!("note", t.t2))
-                            .child("Notes")
-                            .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
+                            .child(label("Notes"))
+                            .map(|r| if bare {
+                                r.opacity(0.55).child(meta("Needs folder".into(), t))
+                            } else {
+                                r.on_click(cx.listener(|this, _, _, cx| this.open_notes(cx)))
+                            }),
                     )
-                    .child(row().child(icon!("design", t.t2)).child("Designs"))
+                    .child(
+                        button(row(), "sidebar-designs".into(), "Designs", self.in_designs, t)
+                            .debug_selector(|| "sidebar-designs".into())
+                            .child(icon!("design", t.t2))
+                            .child(label("Designs"))
+                            .map(|r| if bare {
+                                r.opacity(0.55).child(meta("Needs folder".into(), t))
+                            } else {
+                                r.on_click(cx.listener(|this, _, _, cx| this.open_designs(cx)))
+                            }),
+                    )
                     .child(row().child(icon!("server", t.t2)).child("Machines")),
             )
-            .child(self.account_row(row().h(px(37.)).border_t_1().border_color(t.line), cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(t.line)
+                    .child(self.account_row(row().h(px(37.)).flex_1().min_w_0(), cx))
+                    .child(
+                        button(row().h(px(37.)), "settings".into(), "Settings", false, t)
+                            .debug_selector(|| "sidebar-settings".into())
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenSettings), cx))
+                            .child(icon!("gear", t.t3).size(px(14.))),
+                    ),
+            )
             .child(scroll_hint(self.sidebar_scroll.clone()))
     }
 }
@@ -833,4 +876,4 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

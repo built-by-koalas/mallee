@@ -34,6 +34,11 @@ pub(crate) fn key(run: &Run) -> ThreadKey {
     ThreadKey::Pane(run.thread.clone())
 }
 
+/// A run's row, not an agent's.
+pub(crate) fn is_run(thread: &Thread) -> bool {
+    thread.head.pane.starts_with(THREAD)
+}
+
 fn state(run: &Run) -> State {
     match run.state {
         RunState::Preparing | RunState::Working | RunState::Stopping => State::Working,
@@ -109,7 +114,7 @@ fn thread(run: &Run, i: usize, mut own: Vec<Thread>, now: &jiff::Zoned) -> Threa
 fn place(data: &mut Catalog, runs: &HashMap<String, Vec<Run>>) {
     let now = jiff::Zoned::now();
     for (i, project) in data.projects.iter_mut().enumerate() {
-        let (was, mut loose): (Vec<_>, Vec<_>) = std::mem::take(&mut project.threads).into_iter().partition(|t| t.head.pane.starts_with(THREAD));
+        let (was, mut loose): (Vec<_>, Vec<_>) = std::mem::take(&mut project.threads).into_iter().partition(is_run);
         loose.extend(was.into_iter().flat_map(|t| t.subs));
         for run in runs.get(&project.root).into_iter().flatten() {
             let (own, rest) = loose.into_iter().partition(|t| marked(run, t) || subs(run).any(|s| plays(s, t)));
@@ -125,7 +130,8 @@ fn place(data: &mut Catalog, runs: &HashMap<String, Vec<Run>>) {
 
 impl Shell {
     /// Every project's runs, read from their files every two seconds for as long as the window is open.
-    // ponytail: every run.json is read each time; read only the changed ones if projects gather hundreds.
+    // ponytail: every run.json is read each time. Whether a run's process died is in no file, so skipping unchanged
+    // ones is the library's to do, if projects gather hundreds.
     pub(crate) fn watch_runs(&mut self, cx: &mut Context<Self>) {
         self.factory.watch = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -199,7 +205,7 @@ impl Shell {
     /// The runs among a new reading's threads. A step's sub that ended is the run's news, not one of its own.
     pub(crate) fn place_runs(&mut self, data: &mut Catalog) {
         place(data, &self.factory.runs);
-        for run in data.projects.iter().flat_map(|p| &p.threads).filter(|t| t.head.pane.starts_with(THREAD)) {
+        for run in data.projects.iter().flat_map(|p| &p.threads).filter(|t| is_run(t)) {
             self.read.extend(run.subs.iter().map(|t| (t.key(), t.head.conv.active)));
             for sub in &run.subs {
                 self.finished.remove(&sub.key());
@@ -273,12 +279,15 @@ impl Shell {
         })
         .detach();
         self.leave_new_thread(cx);
+        self.leave_designs(cx);
         (self.in_notes, self.page) = (false, Some(crate::relay::Page::Factory(page)));
+        // As behind the relay's page.
+        self.offer_new_thread(cx);
         cx.notify();
     }
 
     pub(crate) fn run_started(&mut self, page: &Entity<NewThread>, event: &new_thread::factory::Event, cx: &mut Context<Self>) {
-        let shown = self.new_thread.as_ref() == Some(page) && self.page.is_none() && !self.in_notes;
+        let shown = self.new_thread.as_ref() == Some(page) && self.page.is_none() && !self.in_notes && !self.in_designs;
         match event {
             new_thread::factory::Event::SetUp => self.open_factory(self.project, cx),
             new_thread::factory::Event::Started(run) => {
