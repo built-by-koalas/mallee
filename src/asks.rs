@@ -270,7 +270,8 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
-    if mallee_driver::asks::unread(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
+    if mallee_driver::asks::cut(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
+    if mallee_driver::asks::unread(agent, expected) { return Err(format!("Mallee doesn't answer {agent}'s approvals yet. Open this conversation in Terminal to answer.")); }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
@@ -440,7 +441,7 @@ fn an_approval_is_for_the_command_its_box_draws() {
     let own = on_screen("claude", " Which emoji do you allow?\n\n ❯ 1. 👩\u{200d}💻\n   2. None\n   3. Type something.\n\n Enter to select · ↑/↓ to navigate · Esc to cancel\n").unwrap();
     assert_eq!(own.options[0], "👩\u{200d}💻", "claude's own question stays as its transcript has it");
     let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
-    assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::unread("codex", &a));
+    assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::cut("codex", &a) && mallee_driver::asks::unread("codex", &a));
 }
 
 #[test]
