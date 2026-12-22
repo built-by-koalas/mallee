@@ -168,3 +168,44 @@ test('the newer version bar keeps an open diff or dismissal until the next versi
   assert.equal(await page.locator('.ql-editor').textContent(), 'Alpha. MineGamma.');
   assert.equal(await page.locator('#keepMine').isVisible(), true);
 });
+
+test('Restore brings an old version back as a new one, unless the note moved on since the page read it', async t => {
+  const binary = resolve(process.argv[2]);
+  const cwd = mkdtempSync(join(tmpdir(), 'mallee-notes-'));
+  const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
+  const slug = 'qa/restore';
+  const write = body => execFileSync(binary, ['notes', 'write', slug, '--by', 'codex'], { ...opts, input: body });
+  const read = () => {
+    const { note } = JSON.parse(execFileSync(binary, ['notes', 'read', slug, '--json'], opts));
+    return [note.version, note.by, note.body.trim()];
+  };
+  execFileSync('git', ['init', '-q'], opts);
+  write('Alpha.\n');
+  write('Beta.\n');
+  const browser = await chromium.launch();
+  const server = spawn(binary, ['notes', 'open', slug, '--no-browser'], { ...opts, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(async () => {
+    server.kill();
+    await browser.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const { value } = await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  // still: no live stream, so the page does not learn of the write below before Restore is pressed
+  await page.goto(`${value.split(' ')[2]}&still`);
+  await page.locator('#historyBtn').click();
+  await page.locator('[data-ver="1"]').click();
+  await page.locator('#restore').click();
+  await page.locator('.toast', { hasText: 'Version 1 restored' }).waitFor();
+  await page.locator('.ql-editor', { hasText: 'Alpha.' }).waitFor();
+  assert.deepEqual(read(), [3, 'you', 'Alpha.']);
+  await page.locator('[data-ver="2"]').click();
+  await page.locator('#restore').waitFor();
+  write('Gamma.\n');
+  await page.locator('#restore').click();
+  await page.locator('.toast', { hasText: 'nothing was restored' }).waitFor();
+  // the newer text is shown, and still the note's
+  await page.locator('.ql-editor', { hasText: 'Gamma.' }).waitFor();
+  assert.deepEqual(read(), [4, 'codex', 'Gamma.']);
+});
