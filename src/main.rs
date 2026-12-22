@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::crossterm::event::{self, Event as Term, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::DefaultTerminal;
@@ -771,7 +771,10 @@ struct App {
     /// it was the first of its thread, as far as was known
     outgoing_new: bool,
     /// the process of the pane followed, asked once
-    pane_pid: std::cell::RefCell<(String, u32)>,
+    /// the pane of a thread with no id yet, and the run of its agent there (App::run), None while not known
+    pane_run: std::cell::RefCell<(String, Option<String>)>,
+    /// what is kept while that is not known is this mallee's alone
+    own_run: String,
     /// the conversation whose kept words were looked for, and those put in the field by themselves
     kept_for: Option<PathBuf>,
     put_back: Option<compose::Composer>,
@@ -969,7 +972,8 @@ impl App {
             draft: None,
             outgoing: None,
             outgoing_new: false,
-            pane_pid: Default::default(),
+            pane_run: Default::default(),
+            own_run: format!("{} {:?}", std::process::id(), SystemTime::now()),
             kept_for: None,
             put_back: None,
             queue_draft: None,
@@ -3064,14 +3068,24 @@ impl App {
     fn here(&self, folder: &str) -> PathBuf {
         let t = self.session.target();
         if !t.conversation.is_empty() || t.pane.is_empty() { return self.thread_path(folder, &t.conversation); }
-        let mut known = self.pane_pid.borrow_mut();
-        if known.0 != t.pane || known.1 == 0 { *known = (t.pane.clone(), mux::pid(&t.pane).unwrap_or(0)); }
-        self.unnamed(folder, &t.pane, known.1)
+        self.unnamed(folder, self.run(&t.pane).as_ref().unwrap_or(&self.own_run))
     }
 
-    fn unnamed(&self, folder: &str, pane: &str, pid: u32) -> PathBuf {
+    /// The run of the agent in this pane, as no other is ever named; None when its process is not known.
+    fn run(&self, pane: &str) -> Option<String> {
+        let mut known = self.pane_run.borrow_mut();
+        if known.0 != pane || known.1.is_none() {
+            let run = mux::pid(pane).filter(|&pid| pid != 0).and_then(|pid| Some(Self::run_of(pane, pid, &mux::server_began()?)));
+            *known = (pane.into(), run);
+        }
+        known.1.clone()
+    }
+
+    fn run_of(pane: &str, pid: u32, began: &str) -> String { format!("{pane} {pid} {began}") }
+
+    fn unnamed(&self, folder: &str, run: &str) -> PathBuf {
         let mut name = self.thread_path(folder, "").into_os_string();
-        name.push(format!("@{}", Self::path_of(&self.session.root, "", &format!("{pane} {pid}")).file_name().unwrap_or_default().to_string_lossy()));
+        name.push(format!("@{}", Self::path_of(&self.session.root, "", run).file_name().unwrap_or_default().to_string_lossy()));
         name.into()
     }
 
@@ -3081,7 +3095,10 @@ impl App {
         let mut scopes = drafts::under(&self.thread_path(folder, ""));
         if scopes.is_empty() { return scopes; }
         let Ok(panes) = mux::try_all_panes() else { return vec![] };
-        let run: Vec<PathBuf> = panes.iter().map(|p| self.unnamed(folder, &p.id, p.pid)).collect();
+        // (no panes, no server: none of them runs)
+        let Some(began) = mux::server_began().or(panes.is_empty().then(String::new)) else { return vec![] };
+        // a pane kept open after its program ended runs nothing
+        let run: Vec<PathBuf> = panes.iter().filter(|p| p.alive != Some(false)).map(|p| self.unnamed(folder, &Self::run_of(&p.id, p.pid, &began))).collect();
         scopes.retain(|s| !run.contains(s));
         scopes
     }
@@ -3331,10 +3348,12 @@ impl App {
         self.kept_for = Some(scope.clone());
         let t = self.session.target();
         if !t.conversation.is_empty() && !t.pane.is_empty() {
-            let pid = mux::pid(&t.pane).unwrap_or(0);
-            for folder in ["terminal-drafts", "terminal-queues"] {
-                if let Err(e) = drafts::move_all(&self.unnamed(folder, &t.pane, pid), &self.here(folder)) { log(format!("move what was kept: {e}")); }
+            for run in self.run(&t.pane).iter().chain([&self.own_run]) {
+                for folder in ["terminal-drafts", "terminal-queues"] {
+                    if let Err(e) = drafts::move_all(&self.unnamed(folder, run), &self.here(folder)) { log(format!("move what was kept: {e}")); }
+                }
             }
+            self.pane_run.take();
         }
         self.queue_back();
         let mut paths = self.kept().unwrap_or_default();

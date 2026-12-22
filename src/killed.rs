@@ -13,7 +13,9 @@ fn open(conversation: &str, pane: &str) -> App {
     let mut session = mallee::Session::new(std::env::current_dir().unwrap(), "codex".into(), Arc::new(Mutex::new(target)), tx, rx);
     session.tx = mpsc::channel().0;
     if !pane.is_empty() { session.live.insert(1, asked(1, "before", "2020-01-01T00:00:00.000Z")); }
-    App::new(session, Default::default(), Default::default(), Default::default(), mpsc::sync_channel(1).0, mpsc::channel().0)
+    let app = App::new(session, Default::default(), Default::default(), Default::default(), mpsc::sync_channel(1).0, mpsc::channel().0);
+    app.pane_run.replace((PANE.into(), Some("its agent".into())));
+    app
 }
 
 fn asked(n: u64, text: &str, at: &str) -> Box<Turn> {
@@ -270,6 +272,7 @@ fn a_draft_for_a_thread_with_no_id_yet_stays_with_it() {
             app
         }, |app| {
             app.session.target.lock().unwrap().pane = PANE.into();
+            app.pane_run.replace((PANE.into(), Some("its agent".into())));
             app.put_words_back();
             app.session.target.lock().unwrap().conversation = "c1".into();
             app.put_words_back();
@@ -283,6 +286,73 @@ fn a_draft_for_a_thread_with_no_id_yet_stays_with_it() {
             assert_eq!(places(&app, "one"), (0, 1), "step {n}");
             assert!(app.session.note.starts_with("Delivery unconfirmed"));
         });
+    });
+}
+
+#[test]
+fn what_is_kept_of_an_agent_not_known_or_dead_is_offered() {
+    alone("killed::what_is_kept_of_an_agent_not_known_or_dead_is_offered", || {
+        let typed = |app: &mut App| {
+            wait(app, &["two"]);
+            let scope = app.draft_path();
+            app.input.set("one");
+            drafts::checkpoint(&mut app.draft, &scope, &app.input).unwrap();
+        };
+        let offered = |what: &str| {
+            let mut app = open("", "");
+            app.put_words_back();
+            assert_eq!((app.input.text.as_str(), app.session.queue.len()), ("", 0), "{what}");
+            assert!(app.session.note.contains("recover private draft"), "{what}: {}", app.session.note);
+            app.recover_draft();
+            assert!(app.input.text == "one" || !app.draft_choices.is_empty(), "{what}");
+            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        };
+        // its process is not known: with this mallee only, until the thread has its id
+        let mut app = open("", "%9");
+        typed(&mut app);
+        app.put_words_back();
+        assert_eq!(app.input.text, "one");
+        drop(app);
+        let mut app = open("c1", "%9");
+        app.put_words_back();
+        assert_eq!((app.input.text.as_str(), app.session.queue.len()), ("", 0));
+        drop(app);
+        offered("not known");
+        let mut app = open("", "%9");
+        typed(&mut app);
+        app.session.target.lock().unwrap().conversation = "c1".into();
+        app.put_words_back();
+        app.keep_queue();
+        assert_eq!((app.input.text.as_str(), app.session.queue.len()), ("one", 1));
+        drop(app);
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+
+        // a pane kept open after its agent ended
+        let socket = std::env::current_dir().unwrap().join("s");
+        unsafe { std::env::set_var("MALLEE_MUX_TMUX_SOCKET", &socket) };
+        let tmux = |args: &[&str]| {
+            let out = std::process::Command::new("tmux").arg("-S").arg(&socket).args(["-f", "/dev/null"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let pane = tmux(&["new-session", "-d", "-s", "a", "-n", "codex", "-P", "-F", "#{pane_id}", "sleep 600", ";", "set-option", "-w", "remain-on-exit", "on"]);
+        let mut app = open("", &pane);
+        typed(&mut app);
+        assert!(app.pane_run.borrow().1.is_some());
+        drop(app);
+        let mut page = open("", "");
+        page.put_words_back();
+        assert_eq!(page.session.note, "", "it runs: they are its own");
+        drop(page);
+        let pid = tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}"]);
+        assert!(std::process::Command::new("kill").arg(&pid).status().unwrap().success());
+        for _ in 0..100 {
+            if tmux(&["display-message", "-p", "-t", &pane, "#{pane_dead}"]) == "1" { break; }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(mux::try_all_panes().unwrap().len(), 1);
+        offered("dead");
+        tmux(&["kill-session", "-t", "a"]);
     });
 }
 
