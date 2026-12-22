@@ -4,7 +4,7 @@
 use crate::{
     Shell, Theme,
     catalog::{State, Thread, ThreadKey},
-    compose::stage::Stage,
+    compose::{sight::visible, stage::Stage},
     icons::{agent_icon, state_glyph},
 };
 use gpui::{
@@ -53,8 +53,6 @@ pub(crate) struct Inbox {
     /// show (a sign-in, a question in parts), which its thread or terminal has.
     asked: HashMap<String, Option<Question>>,
     picked: usize,
-    /// The questions as last drawn, by pane, and which was open: a digit and Enter are for what was seen.
-    shown: (HashMap<String, Question>, Option<String>),
     /// The picked line left the list: the one in its place is not one you picked, and takes no digit or
     /// Enter until you pick it.
     lost: bool,
@@ -80,7 +78,6 @@ impl Inbox {
             items: vec![],
             asked: HashMap::new(),
             picked: 0,
-            shown: Default::default(),
             lost: false,
             open: None,
             sending: None,
@@ -146,11 +143,6 @@ impl Inbox {
         cx.notify();
     }
 
-    /// Its question is still the one last drawn.
-    fn seen(&self, id: &str) -> bool {
-        matches!((self.question(id), self.shown.0.get(id)), (Some(q), Some(was)) if was.same(q))
-    }
-
     fn question(&self, id: &str) -> Option<&Question> {
         self.asked.get(id)?.as_ref()
     }
@@ -187,6 +179,8 @@ impl Inbox {
                 let q = self.question(id).unwrap();
                 self.open = Some((id.to_owned(), Stage::new(&q.asks, &item.agent, q.custom)));
                 self.note = None;
+                // Its command and choices can be below the edge.
+                self.scroll.scroll_to_item(at);
             }
             None if item.state == State::Waiting && !self.asked.contains_key(item.pane_id().unwrap_or("")) => {}
             None => cx.emit(Event::Open(item.list.clone(), item.key.clone())),
@@ -200,8 +194,24 @@ impl Inbox {
         if self.sending.is_some() || !q.verified() || stage.own == Some(n) {
             return;
         }
+        if let Err(why) = stage.sight.read(cx) {
+            return self.refuse(why, cx);
+        }
         stage.choose(&q.asks, n);
         self.note = None;
+        cx.notify();
+    }
+
+    /// An answer to a question that was not on the screen, or not long enough, does nothing but say so. One
+    /// taller than the list moves on by a page.
+    fn refuse(&mut self, why: &str, cx: &mut Context<Self>) {
+        let Some((id, stage)) = &self.open else { return };
+        if !stage.sight.whole() {
+            let mut to = self.scroll.offset();
+            to.y -= (self.scroll.bounds().size.height - px(40.)).max(px(40.));
+            self.scroll.set_offset(to);
+        }
+        self.note = Some((id.clone(), why.to_owned()));
         cx.notify();
     }
 
@@ -212,8 +222,11 @@ impl Inbox {
         else {
             return;
         };
-        if self.sending.is_some() || !q.verified() || !self.seen(id) || self.shown.1.as_ref() != Some(id) {
+        if self.sending.is_some() || !q.verified() {
             return;
+        }
+        if let Err(why) = stage.sight.read(cx) {
+            return self.refuse(why, cx);
         }
         let Some(reply) = stage.reply(&q.asks, "") else {
             self.note = Some((id.clone(), "Choose an option first.".into()));
@@ -267,14 +280,12 @@ impl Inbox {
                 Ok(n) if n > 0 => {
                     // Only ever a choice on the picked line, never on another one left open.
                     let id = self.items.get(self.picked).and_then(Item::pane_id);
-                    if let Some(id) = id.filter(|id| self.question(id).is_some()) {
-                        // One that came since the last frame is opened to be read first.
-                        let seen = self.seen(id);
-                        if !self.picked_open() {
-                            self.activate(self.picked, cx);
-                        }
-                        if seen {
+                    if id.is_some_and(|id| self.question(id).is_some()) {
+                        // One not open yet is opened, to be read first.
+                        if self.picked_open() {
                             self.choose(n, cx);
+                        } else {
+                            self.activate(self.picked, cx);
                         }
                     }
                 }
@@ -290,7 +301,11 @@ impl Inbox {
         let open = id.is_some() && self.open.as_ref().map(|(o, _)| Some(o.as_str())) == Some(id);
         let q = id.and_then(|id| self.question(id));
         let text = match (item.state, q, id.and_then(|id| self.asked.get(id))) {
-            (State::Waiting, Some(q), _) => first_line(&q.asks.text).to_owned(),
+            (State::Waiting, Some(q), _) => {
+                // Closed, it says that there is more to read.
+                let more = if open || after_first_line(&q.asks.text).is_empty() { "" } else { " …" };
+                visible(first_line(&q.asks.text)) + more
+            }
             (State::Waiting, None, Some(_)) => "Waiting on you in its thread".into(),
             (State::Waiting, None, None) => "Reading the question…".into(),
             _ => Some(first_line(&item.said)).filter(|s| !s.is_empty()).unwrap_or(&item.place).to_owned(),
@@ -325,7 +340,14 @@ impl Inbox {
             .pb(px(10.))
             .child(badge)
             .child(div().min_w_0().flex_1().child(div().child(text)).child(detail))
-            .child(div().flex().flex_none().w(px(14.)).justify_center().child(chevron.size(px(13.))));
+            .child(div().flex().flex_none().w(px(14.)).justify_center().child(chevron.size(px(13.))))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |inbox, _, _, cx| {
+                cx.stop_propagation();
+                // The line clicked, wherever a refresh has put it since it was drawn.
+                if let Some(at) = inbox.items.iter().position(|i| i.key == key) {
+                    inbox.activate(at, cx);
+                }
+            }));
         div()
             .id(("inbox-row", at))
             .debug_selector(move || format!("inbox-row-{at}"))
@@ -340,14 +362,10 @@ impl Inbox {
             .line_height(px(20.))
             .when(picked, |r| r.bg(hover))
             .when(!picked, |r| r.hover(move |s| s.bg(hover)))
-            .child(line.on_mouse_down(MouseButton::Left, cx.listener(move |inbox, _, _, cx| {
-                cx.stop_propagation();
-                // The line clicked, wherever a refresh has put it since it was drawn.
-                if let Some(at) = inbox.items.iter().position(|i| i.key == key) {
-                    inbox.activate(at, cx);
-                }
-            })))
-            .when_some(q.filter(|_| open), |r, q| r.child(self.answer(item, q, cx)))
+            .child(match q.filter(|_| open) {
+                Some(q) => self.answer(line, item, q, cx),
+                None => line,
+            })
             .when_some(id.filter(|_| !open), |r, id| r.children(self.after(id, &item.agent, t)))
     }
 
@@ -361,14 +379,16 @@ impl Inbox {
         Some(div().pl(px(47.)).pr(px(10.)).pb(px(10.)).text_size(px(12.5)).line_height(px(17.)).text_color(t.t2).child(words))
     }
 
-    /// The rest of an open question (a permission's command or edit), its choices, then Send and its thread.
-    fn answer(&self, item: &Item, q: &Question, cx: &Context<Self>) -> Div {
+    /// An open line: the rest of its question (a permission's command or edit), its choices, then Send and its thread.
+    fn answer(&self, line: Div, item: &Item, q: &Question, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let Some((id, stage)) = &self.open else { return div() };
+        let Some((id, stage)) = &self.open else { return line };
         let a = &q.asks;
-        let mut body = div().pl(px(47.)).pr(px(10.)).pb(px(10.)).flex().flex_col().gap(px(2.)).on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation()
-        });
+        let part = || {
+            let part = div().pl(px(47.)).pr(px(10.)).flex().flex_col().gap(px(2.));
+            part.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let mut body = part();
         let rest = after_first_line(&a.text);
         if !rest.is_empty() {
             body = body.child(
@@ -379,12 +399,12 @@ impl Inbox {
                     .text_size(px(12.5))
                     .line_height(px(18.))
                     .text_color(t.t2)
-                    .child(rest.to_owned()),
+                    .child(visible(rest)),
             );
         }
         if !q.verified() {
             for option in &a.options {
-                body = body.child(div().px(px(8.)).text_color(t.t2).child(option.clone()));
+                body = body.child(div().px(px(8.)).text_color(t.t2).child(visible(option)));
             }
             let why = "Cannot verify this question. Answer it in its thread.";
             body = body.child(div().px(px(8.)).pt(px(4.)).text_size(px(12.5)).text_color(t.t3).child(why));
@@ -395,7 +415,7 @@ impl Inbox {
         for n in 1..=rows {
             let own = stage.own == Some(n);
             let selected = !own && stage.selected(n);
-            let label = if own { "Write your own in the thread ›".to_owned() } else { a.options[n - 1].clone() };
+            let label = if own { "Write your own in the thread ›".to_owned() } else { visible(&a.options[n - 1]) };
             let (list, key) = (item.list.clone(), item.key.clone());
             body = body.child(
                 div()
@@ -433,7 +453,7 @@ impl Inbox {
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(t.t3)
-                                .child(note.clone()),
+                                .child(visible(note)),
                         )
                     })
                     .on_click(cx.listener(move |inbox, _, _, cx| {
@@ -445,6 +465,9 @@ impl Inbox {
                     })),
             );
         }
+        // The question with its choices, apart from what is said under it, which changes size.
+        let asked = div().relative().child(line).child(body).child(stage.sight.mark());
+        let mut body = part().pt(px(2.)).pb(px(10.));
         if let Some((pane, why)) = &self.note
             && pane == id
         {
@@ -453,7 +476,7 @@ impl Inbox {
         let sending = self.sending.as_deref() == Some(id);
         let label = if sending { format!("Sending to {}…", item.agent) } else { format!("Send to {} on {}", item.agent, item.host) };
         let (list, key) = (item.list.clone(), item.key.clone());
-        body.child(
+        let send = body.child(
             div()
                 .mt(px(8.))
                 .mb(px(2.))
@@ -493,7 +516,8 @@ impl Inbox {
                         .child("Open thread")
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Open(list.clone(), key.clone())))),
                 ),
-        )
+        );
+        div().child(asked).child(send)
     }
 }
 
@@ -513,11 +537,10 @@ fn ago(at: i64) -> String {
 
 impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let asked = self.asked.iter().filter_map(|(id, q)| Some((id.clone(), q.clone()?)));
-        self.shown = (asked.collect(), self.open.as_ref().map(|(id, _)| id.clone()));
         let t = cx.global::<Theme>();
         let mut list = div()
             .id("inbox-rows")
+            .debug_selector(|| "inbox-rows".into())
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .max_h(window.viewport_size().height - px(134. + 40. + 24.))

@@ -14,6 +14,13 @@ fn tick(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// The question is on the screen, and stays there long enough to be read.
+fn seen(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(sight::READ);
+    cx.run_until_parked();
+}
+
 /// What a fake agent has been sent, once `done` says it is all there; after 10 s, whatever there is.
 /// Its file is only there once the agent has started, and grows a byte at a time.
 fn written(file: &Path, done: impl Fn(&[u8]) -> bool) -> Vec<u8> {
@@ -171,6 +178,7 @@ fn keyboard_to_private_agent() {
     tick(cx);
     cx.simulate_keystrokes("2 enter");
     doc.read_with(cx, |v, _| assert!(!v.compose.stage.selected(2)));
+    seen(cx);
     click(cx, "answer-3");
     cx.simulate_input("child words");
     cx.simulate_keystrokes("escape");
@@ -187,6 +195,7 @@ fn keyboard_to_private_agent() {
 
     show(parent, "asks");
     tick(cx);
+    seen(cx);
     cx.simulate_keystrokes("2");
     doc.read_with(cx, |v, _| assert!(v.compose.stage.selected(2)));
     assert_eq!(received("parent"), b"hi\rab\rreview\r");
@@ -205,6 +214,7 @@ fn keyboard_to_private_agent() {
     show(parent, "done");
     show(child, "asks");
     tick(cx);
+    seen(cx);
     click(cx, "answer-2");
     assert!(received("tests").is_empty());
     click(cx, "send-answer");
@@ -226,12 +236,14 @@ fn keyboard_to_private_agent() {
     show(child, "done");
     show(parent, "asks");
     tick(cx);
+    seen(cx);
     click(cx, "answer-1");
     mux::tag(&parent.id, "permission", "another");
     click(cx, "send-answer");
     doc.read_with(cx, |v, _| assert!(v.compose.notice.as_ref().unwrap().0.contains("changed")));
     assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
     tick(cx);
+    seen(cx);
     click(cx, "answer-3");
     cx.simulate_keystrokes("y e s");
     assert_eq!(received("parent"), b"hi\rab\rreview\r2\r\x03");
@@ -293,6 +305,7 @@ fn keyboard_to_private_agent() {
 
     show(child, "asks");
     tick(cx);
+    seen(cx);
     cx.simulate_keystrokes("1");
     fs::write(repo.join("tests.tmp"), "9").unwrap();
     fs::rename(repo.join("tests.tmp"), repo.join("tests.screen")).unwrap();
@@ -382,7 +395,9 @@ fn keyboard_to_private_agent() {
         assert!(v.compose.asking());
         assert_eq!(v.compose.draft.buf.text, "run");
     });
-    cx.simulate_keystrokes("tab 2");
+    cx.simulate_keystrokes("tab");
+    seen(cx);
+    cx.simulate_keystrokes("2");
     click(cx, "send-answer");
     expect("guard", b"2\r");
     tick(cx);
@@ -1031,6 +1046,7 @@ fn a_thread_answers_only_the_command_it_showed() {
     assert!(command.top() >= px(0.) && command.bottom() <= yes.top() && yes.bottom() <= px(800.));
 
     // Another command comes with the first one's choice staged, before the page has looked.
+    seen(cx);
     click(cx, "answer-1");
     assert_eq!(picked(cx), Some(1));
     show(repo, &pane, "rm");
@@ -1047,11 +1063,14 @@ fn a_thread_answers_only_the_command_it_showed() {
     // Answered, the next box is there at once: it gets neither the first one's Enter nor its choice.
     show(repo, &pane, "ls");
     asks(cx, "$ ls build");
+    seen(cx);
     click(cx, "answer-1");
     click(cx, "send-answer");
     asks(cx, "$ rm -rf build");
     assert_eq!(picked(cx), None);
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("1 enter");
+    assert_eq!(picked(cx), None);
+    told(cx, "Nothing was sent");
     assert_eq!(received(), b"1");
 
     // One whose heading is off the screen says so, and gets nothing.
@@ -1062,6 +1081,7 @@ fn a_thread_answers_only_the_command_it_showed() {
             break;
         }
     }
+    seen(cx);
     click(cx, "answer-1");
     click(cx, "send-answer");
     told(cx, "The whole command isn't on the screen. Open this conversation in Terminal to answer.");
@@ -1083,4 +1103,52 @@ fn a_command_to_approve_is_shown_as_it_is() {
     };
     let line = height("$ echo done");
     assert_eq!(height("$ echo [done](\nrm -rf build\n)"), line * 3.);
+}
+
+/// A command taller than the page is read from its top before it takes an answer, by a click or a key.
+#[test]
+fn a_thread_answers_once_all_of_the_question_was_on_the_screen() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    let ask = |cx: &mut VisualTestContext, text: String| {
+        let asks = mallee::types::Asks { text, options: vec!["Yes".into(), "No".into()], prompt: Some("a".into()), ..Default::default() };
+        let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
+        doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: Some(open) }, cx));
+        cx.run_until_parked();
+    };
+    let picked = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.stage.pick);
+    let said = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.notice.as_ref().map(|(why, _)| why.clone()).unwrap_or_default());
+
+    ask(cx, "$ ls build".into());
+    click(cx, "answer-1");
+    assert_eq!(picked(cx), None);
+    assert!(said(cx).contains("is new"), "{}", said(cx));
+    seen(cx);
+    click(cx, "answer-1");
+    assert_eq!(picked(cx), Some(1));
+
+    let lines = (0..80).map(|n| format!("echo {n}")).collect::<Vec<_>>().join("\n");
+    ask(cx, format!("Run this?\n{lines}"));
+    seen(cx);
+    assert_eq!(picked(cx), None);
+    click(cx, "answer-1");
+    assert_eq!(picked(cx), None);
+    assert!(said(cx).contains("whole question"), "{}", said(cx));
+    let choose = |cx: &mut VisualTestContext| doc.update_in(cx, |v, window, cx| v.stage(1, window, cx));
+    for _ in 0..20 {
+        seen(cx);
+        choose(cx);
+        if picked(cx).is_some() {
+            break;
+        }
+    }
+    assert_eq!(picked(cx), Some(1));
+    // Something was over it: it is read again first.
+    doc.update(cx, |v, cx| {
+        v.compose.read_again();
+        v.submit(cx);
+        assert!(!v.compose.sending);
+    });
 }
