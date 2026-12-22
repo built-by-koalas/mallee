@@ -59,9 +59,10 @@ pub fn stop_keys(agent: &str) -> &'static [&'static str] {
     }
 }
 
-/// The same while it asks something: one Escape is opencode's no there, a second would meet what comes next.
+/// The same while it asks something: one Escape is opencode's no there, a second would meet what comes next. claude's
+/// box takes no ⌃C (tried with 2.1.355), Escape is its no.
 pub fn stop_keys_asking(agent: &str) -> &'static [&'static str] {
-    if agent == "opencode" { &["Escape"] } else { stop_keys(agent) }
+    if matches!(agent, "opencode" | "claude") { &["Escape"] } else { stop_keys(agent) }
 }
 
 /// What to type into the agent to call a skill: claude and pi have commands
