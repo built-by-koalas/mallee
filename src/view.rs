@@ -4429,7 +4429,8 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
     use crate::tui::{Page, PAGES};
     app.hits.borrow_mut().clear();
     let area = frame.area();
-    let (w, h) = (area.width.min(86), area.height.min(26));
+    let window_cards = !searching && edit.page == Page::Window && area.width >= 96 && area.height >= 20;
+    let (w, h) = (area.width.min(if window_cards { 110 } else { 86 }), area.height.min(if window_cards { 28 } else { 26 }));
     let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
     frame.render_widget(Clear, rect);
     if w < 18 || h < 7 {
@@ -4479,37 +4480,137 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
     }
     let first = search_y + u16::from(h >= 8 || searching) + pad;
     let bottom = rect.bottom() - 2;
+    let list_w = if window_cards { width * 52 / 100 } else { width };
     let count = bottom.saturating_sub(first + 1 + pad) as usize;
     let start = edit.selected.saturating_sub(count / 2).min(edit.rows.len().saturating_sub(count));
     if edit.rows.is_empty() && count > 0 {
-        put(frame, x, first, width, Line::styled("No matching settings", HOME_META));
+        put(frame, x, first, list_w, Line::styled("No matching settings", HOME_META));
     }
-    for (i, row) in edit.rows.iter().enumerate().skip(start).take(count) {
-        let y = first + (i - start) as u16;
+    let desc_of = |label: &str| match label {
+        "Standalone tabs" => Some("top, bottom or hidden"),
+        "State sign" => Some("◆ waits for you  ● works  ✓ done  ✕ failed"),
+        "Agent name" => Some("the agent's name after the title"),
+        "Tab number" => Some("its number, for ⌃Q 1–9"),
+        "Project name" => Some("the project, before the title"),
+        "Machine name" => Some("⌂ and its name: always, only if another, off"),
+        "Title width" => Some("longest title: 10–40, 0 for all of it"),
+        "+ New tab button" => Some("+ New tab at the right end"),
+        _ => None,
+    };
+    let mut row_y = first;
+    for (i, row) in edit.rows.iter().enumerate().skip(start) {
+        if row_y >= first + count as u16 { break; }
         let label = &row.label;
         let value = match row.value.as_str() {
             "true" => "on", "false" => "off",
             "0" if matches!(row.label.as_str(), "Sidebar width" | "Maximum rows") => "auto",
             "0" if row.label == "Thread width" => "full",
+            "0" if row.label == "Title width" => "all",
+            "another" if row.label == "Machine name" => "only if another",
             "" => "default", v => v,
         };
         let selected = edit.selected == i;
         let text = if selected { HOME_TEXT.bold() } else if value == "off" { HOME_META } else { HOME_TEXT };
         let value = if searching { String::new() }
             else if selected { format!("‹ {value} ›") } else { format!("  {value}  ") };
-        let size = (shown(&value) as u16).min(width.saturating_sub(4));
+        let size = (shown(&value) as u16).min(list_w.saturating_sub(4));
         let line = Line::from(vec![
             Span::styled(if selected { "› " } else { "  " }, active),
-            Span::styled(sidebar_field(label, (width - size - 2) as usize), text),
+            Span::styled(sidebar_field(label, (list_w - size - 2) as usize), text),
             Span::styled(value, if selected { active } else { HOME_META }),
         ]);
-        put(frame, x, y, width, if selected { line.bg(HOME_SELECTED) } else { line });
+        put(frame, x, row_y, list_w, if selected { line.bg(HOME_SELECTED) } else { line });
         if searching {
-            hit(app, x, y, width, 1, Hit::LayoutRow(i, KeyCode::Enter));
+            hit(app, x, row_y, list_w, 1, Hit::LayoutRow(i, KeyCode::Enter));
         } else {
-            hit(app, x, y, width, 1, Hit::LayoutRow(i, KeyCode::Char(' ')));
-            hit(app, x + width - size, y, 2, 1, Hit::LayoutRow(i, KeyCode::Left));
-            hit(app, x + width - 2, y, 2, 1, Hit::LayoutRow(i, KeyCode::Right));
+            hit(app, x, row_y, list_w, 1, Hit::LayoutRow(i, KeyCode::Char(' ')));
+            hit(app, x + list_w - size, row_y, 2, 1, Hit::LayoutRow(i, KeyCode::Left));
+            hit(app, x + list_w - 2, row_y, 2, 1, Hit::LayoutRow(i, KeyCode::Right));
+        }
+        row_y += 1;
+        if selected && !searching && row_y < first + count as u16 && let Some(d) = desc_of(label) {
+            put(frame, x + 2, row_y, list_w.saturating_sub(2), Line::styled(cut(d, list_w.saturating_sub(2) as usize), HOME_META));
+            row_y += 1;
+        }
+    }
+    if window_cards {
+        let cx = x + list_w + 3;
+        let cw = width.saturating_sub(list_w + 3);
+        let l = &app.layout;
+        let sample_tab = |title: &str, agent: &str, st: &str, n: &str, machine: Option<&str>| {
+            let mut s = String::new();
+            if l.tabs_number { s.push_str(&format!("{n} ")); }
+            if l.tabs_state { s.push_str(&format!("{st} ")); }
+            if l.tabs_project { s.push_str("shop "); }
+            let max_w = if l.tabs_width == 0 { usize::MAX } else { l.tabs_width as usize };
+            s.push_str(&cut(title, max_w));
+            if l.tabs_agent { s.push_str(&format!(" {agent}")); }
+            match l.tabs_machine {
+                crate::tui::MachineTag::Off => {}
+                crate::tui::MachineTag::Another => if let Some(m) = machine { s.push_str(&format!(" ⌂ {m}")); },
+                crate::tui::MachineTag::Always => s.push_str(&format!(" ⌂ {}", machine.unwrap_or("this computer"))),
+            }
+            s
+        };
+        let mut bar = format!(" {} ×  {}", sample_tab("Fix empty search", "claude", "✓", "1", None), sample_tab("Add docs", "codex", "◆", "2", Some("box")));
+        if l.tabs_new_button { bar.push_str("  + ▾"); }
+        let bar_line = cut(&bar, cw.saturating_sub(4) as usize);
+        let preview_h = 10.min(bottom.saturating_sub(first));
+        let prect = Rect::new(cx, first, cw, preview_h);
+        frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(home_key()).title(" Live preview "), prect);
+        let px = prect.x + 2;
+        let pw = prect.width.saturating_sub(4);
+        let mut py = prect.y + 1;
+        for (mode, label) in [(crate::tui::Bar::Top, "top"), (crate::tui::Bar::Bottom, "bottom"), (crate::tui::Bar::Hidden, "hidden")] {
+            let need = if mode == crate::tui::Bar::Hidden { 2 } else { 3 };
+            if py + need > prect.bottom().saturating_sub(1) { break; }
+            let on = l.tabs == mode;
+            put(frame, px, py, pw, Line::styled(label, if on { active } else { HOME_META }));
+            py += 1;
+            let bar_style = if on { HOME_TEXT.bg(HOME_SELECTED) } else { HOME_META };
+            match mode {
+                crate::tui::Bar::Top => {
+                    put(frame, px, py, pw, Line::styled(sidebar_field(&bar_line, pw as usize), bar_style));
+                    put(frame, px, py + 1, pw, Line::styled("the thread, its files and diffs", HOME_META));
+                    py += 2;
+                }
+                crate::tui::Bar::Bottom => {
+                    put(frame, px, py, pw, Line::styled("the thread, its files and diffs", HOME_META));
+                    put(frame, px, py + 1, pw, Line::styled(sidebar_field(&bar_line, pw as usize), bar_style));
+                    py += 2;
+                }
+                crate::tui::Bar::Hidden => {
+                    put(frame, px, py, pw, Line::styled("the thread's own row shows its title", if on { HOME_TEXT } else { HOME_META }));
+                    py += 1;
+                }
+            }
+        }
+        let ay = prect.bottom() + 1;
+        let ah = bottom.saturating_sub(ay);
+        if ah >= 8 {
+            let arect = Rect::new(cx, ay, cw, ah);
+            frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(branch()).title(" Adding and moving "), arect);
+            let ax = arect.x + 2;
+            let aw = arect.width.saturating_sub(4);
+            let prefix = sidebar_prefix(app);
+            let rows_k = [
+                (app.keys.hint("prefix c", "").trim_end().to_owned(), "new tab: thread, terminal, elsewhere"),
+                (format!("{prefix} 1–9"), "go to a tab"),
+                (app.keys.hint("prefix l", "").trim_end().to_owned(), "back to the last one"),
+                (app.keys.hint("prefix ,", "").trim_end().to_owned(), "give it your own name"),
+                (app.keys.hint("prefix !", "").trim_end().to_owned(), "move a pane into a tab of its own"),
+            ];
+            for (i, (k, d)) in rows_k.iter().enumerate() {
+                if arect.y + 1 + i as u16 >= arect.bottom() - 1 { break; }
+                let kw = shown(k);
+                put(frame, ax, arect.y + 1 + i as u16, aw, Line::from(vec![
+                    Span::styled(format!("{k}{}", " ".repeat(9usize.saturating_sub(kw))), active),
+                    Span::styled(cut(d, aw.saturating_sub(9) as usize), HOME_META),
+                ]));
+            }
+            if arect.bottom() >= arect.y + 9 {
+                put(frame, ax, arect.bottom() - 2, aw, Line::styled(cut("mallee layout set tabs bottom", aw as usize), HOME_META));
+            }
         }
     }
     if !searching && edit.page == Page::Questions {
