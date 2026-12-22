@@ -80,7 +80,7 @@ for words in sys.stdin:
         # the whole box printed, as tall as it is; "clip" is on the screen alone, "again" asks the same twice
         what = words[4:]
         command = dict(long="".join(f"echo step {n} of the long one\n" for n in range(200)), big="printf %s " + " ".join(f"w{n:05}" for n in range(3000))).get(what, "rm -rf build")
-        call = dict(name="Edit", input=dict(file_path=cwd + "/src/a.rs", old_string="a", new_string="b")) if what == "edit" else dict(name="Bash", input=dict(command=command))
+        call = dict(name="Edit", input=dict(file_path=cwd + "/src/a.rs", old_string="a", new_string="b")) if what == "edit" else dict(name="Bash", input=dict(command=command, description="Does it"))
         if what != "clip": write("assistant", [dict(type="tool_use", id="t2", **call)])
         previous = termios.tcgetattr(0)
         tty.setcbreak(0)
