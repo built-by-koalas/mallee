@@ -175,7 +175,7 @@ class Host {
     if (!r) return;
     const asked = this.asked.get(r.thread);
     const state: OpenState = {
-      event: "state", thread: r.thread, title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
+      event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
       agent: r.agent, model: r.model, effort: r.effort, mode: "", busy: r.state === "working", stopping: false, interrupted: false, starting: false,
       sign_in: false, background: 0, writing: "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
@@ -214,9 +214,25 @@ class Host {
     Reflect.set(globalThis, "answers", [...all, params]);
     await new Promise((done) => setTimeout(done, 600));
     const card = CARDS.find((c) => c.thread === thread);
+    if (card?.named) {
+      this.names(thread, card.named);
+      return { result: true };
+    }
     if (card?.told) return card.told;
     if (!card?.deaf) this.after(400, () => this.turns(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
     return { result: true };
+  }
+
+  /** The agent names the conversation, and goes on a while later. */
+  private names(was: string, thread: string): void {
+    const asks = this.asked.get(was);
+    if (!asks) return;
+    this.asked.set(thread, asks);
+    this.rows = this.rows.map((r) => (r.thread === was ? { ...r, thread, was } : r));
+    this.open = thread;
+    this.home();
+    this.state();
+    this.after(1500, () => this.turns(thread, undefined));
   }
 
   private turns(thread: string, asks: Question | undefined): void {

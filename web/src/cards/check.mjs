@@ -190,16 +190,52 @@ const rules = {
     await p.locator("h2", { hasText: "Which file" }).waitFor();
     assert.equal(await picked(p), 1);
   },
-  async "a plan is approved only where it is shown"() {
-    let p = await open("A plan to agree to");
-    await p.locator(".q-plan", { hasText: "Round the total" }).waitFor();
-    assert.equal(await p.locator(".q-option input:enabled").count(), 3);
-    p = await open("A plan that isn’t there");
-    assert.equal(await p.locator(".q-option input:enabled").count(), 0);
+  async "a plan is not approved here, shown or not"() {
+    for (const name of ["A plan to agree to", "A plan that isn’t there"]) {
+      const p = await open(name);
+      assert.equal(await p.locator(".q-option input:enabled").count(), 0);
+      assert.equal(await send(p).count(), 0);
+      assert.match(await p.locator(".q-why").innerText(), /own window/);
+    }
   },
 };
 
 Object.assign(rules, {
+  async "where nobody knows whether the words arrived they stay, and nothing says to try again"() {
+    const p = await open("An answer that may be there");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-own").fill("For the bookkeeper");
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: /may have arrived.*Look in the thread/ }).waitFor();
+    assert.equal(await p.locator(".q-own").inputValue(), "For the bookkeeper");
+    assert.equal(await send(p).innerText(), "Send answer");
+  },
+  async "a dialog over the card is not looked through, and a press right after it does nothing"() {
+    const p = await open("Export the orders");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await p.waitForTimeout(STILL);
+    await p.evaluate(() => { const d = document.body.appendChild(document.createElement("dialog")); d.textContent = "over"; d.showModal(); });
+    await p.setViewportSize({ width: 1400, height: 880 });
+    await p.waitForTimeout(100);
+    await p.evaluate(() => document.querySelector("dialog").close());
+    await p.waitForTimeout(60);
+    await send(p).click();
+    await p.locator("#q-hint", { hasText: "just moved" }).waitFor();
+    assert.deepEqual(await answers(p), []);
+  },
+  async "an answered question stays answered as its thread gets its name"() {
+    const p = await open("A thread that gets its name");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.waitForURL(/ask-named/);
+    await p.locator(".q-sent", { hasText: "Both" }).waitFor();
+    assert.equal(await send(p).count(), 0);
+    await p.locator(".q").waitFor({ state: "detached" });
+    assert.equal(await p.locator(".q-over").count(), 0);
+  },
   async "what was asked and planned before stands there, and a long plan opens for the keyboard too"() {
     const p = await open("What was asked before");
     const cards = p.locator(".t-card");

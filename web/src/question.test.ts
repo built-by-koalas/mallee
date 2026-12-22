@@ -31,11 +31,12 @@ test("a question that isn't fully understood offers nothing", () => {
 });
 
 test("the agent's cursor moves in the same question; all else makes it another", () => {
-  const at = { thread: "claude:c1", target: { pane: "%1", pid: 7, agent: "claude", conv: "c1" } };
+  const at = { target: { pane: "%1", pid: 7, agent: "claude", conv: "c1" } };
   const id = identity(at, asks());
   assert.equal(identity(at, asks({ selected: 2, ticked: [true] })), id);
   for (const other of [asks({ request: "r2" }), asks({ command: "npm start" }), asks({ whole: false }), without("command")]) assert.notEqual(identity(at, other), id);
   assert.notEqual(identity({ ...at, target: { ...at.target, pid: 8 } }, asks()), id);
+  assert.equal(identity({ ...at, target: { ...at.target, conv: "" } }, asks()), id, "it got its name while it asked");
 });
 
 test("what can't be seen in a command is said", () => {

@@ -9,6 +9,8 @@ export interface MadeUp {
   then?: { ms?: number; asks?: Question };
   /** What an answer gets. */
   told?: { error: string; code?: "changed" | "maybe" };
+  /** It gets this id as its answer arrives. */
+  named?: string;
   /** Its answer is given, and the agent asks on. */
   deaf?: true;
   plan?: string;
@@ -60,7 +62,9 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-changes", title: "A question that changes", asks: which, then: { ms: 2500, asks: back } },
   { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },
   { thread: "ask-refused", title: "An answer that is refused", asks: which, told: { error: "The question changed or closed. Nothing was sent.", code: "changed" } },
+  { thread: "ask-unsure", title: "An answer that may be there", asks: which, told: { error: "Check the write-in field in Terminal." } },
   { thread: "ask-maybe", title: "An answer nobody knows of", asks: which, told: { error: "The connection was lost on the way.", code: "maybe" } },
+  { thread: "ask-unnamed", title: "A thread that gets its name", asks: which, named: "ask-named" },
   { thread: "ask-before", title: "What was asked before", asks: back, before: [
     asked(10, "Which file should the bookkeeper get?", which.options, { answer: "One table with every order", asking: { place: 1, of: 2, picked: [1] } }),
     asked(11, "Which columns belong in the table?", columns, { answer: "Date, Tax", asking: { place: 2, of: 2, many: true, picked: [2, 5], own: "And the postcode" } }),
