@@ -613,7 +613,7 @@ def start_part(home, repo, box, phone):
     assert any(a["name"] == "claude" and a["installed"] for a in here["agents"]) and any(a["name"] == "claude" for a in there["agents"]), places
     ask = dict(machine=here["name"], project=garden["id"], agent="claude", model="", effort="")
     before = len(started(home)), len(started(box))
-    for i, bad in enumerate((dict(project="/etc", worktree=""), dict(worktree="../garden"), dict(worktree="nowhere"), dict(machine="nowhere", worktree=""), dict(agent="sh", worktree=""),
+    for i, bad in enumerate((dict(project="/etc", worktree=""), dict(worktree="../garden"), dict(worktree="nowhere"), dict(machine="nowhere", worktree=""), dict(agent="sh", worktree=""), dict(agent="", worktree=""),
                 dict(model="x; touch pwned", worktree=""), dict(worktree=None, branch="--with=shell"), dict(worktree=None, branch="a b;$(touch pwned)"), dict(worktree=None, branch="fix-cart"),
                 dict(text="", worktree=""), dict(key="../../x", worktree=""))):
         assert "error" in phone.ask("start", **{**ask, "text": "Go", "key": f"bad-key-{i}", **bad}), bad
@@ -642,7 +642,7 @@ def start_part(home, repo, box, phone):
     seen = phone.home(lambda h: row(h, "Mend the gate") and row(h, "Mend the gate")["branch"] == "fix/gate")
     assert again == row(seen, "Mend the gate")["thread"] or again.startswith("pane:"), again
     # koala, and one with a branch named after its words
-    assert "result" in phone.ask("start", **dict(ask, project=None, worktree=None, text="Plan tomorrow", key="0a1b2c3d-koala")), phone.events[-1]
+    assert "result" in phone.ask("start", **dict(ask, project=None, worktree=None, agent="", text="Plan tomorrow", key="0a1b2c3d-koala")), phone.events[-1]
     assert row(phone.home(lambda h: row(h, "Plan tomorrow")), "Plan tomorrow")["koala"] is True
     assert "result" in phone.ask("start", **dict(ask, worktree=None, text="Count the seeds again", key="0a1b2c3d-named")), phone.events[-1]
     phone.home(lambda h: row(h, "Count the seeds again") and row(h, "Count the seeds again")["branch"] == "count-the-seeds")

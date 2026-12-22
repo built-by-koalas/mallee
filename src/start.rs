@@ -95,7 +95,8 @@ impl Home {
         }
         let place = self.place(p)?;
         let words = words(p)?;
-        let (agent, model, effort) = serve::choice(&s.agents, p)?;
+        let koalas = (place == Place::Koala && p["agent"] == "").then(|| koalas(p, crate::session::last_chosen(), &s.agents));
+        let (agent, model, effort) = serve::choice(&s.agents, koalas.as_ref().unwrap_or(p))?;
         let key = p["key"].as_str().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
             .ok_or("Send a key of its own with each new thread.")?.to_owned();
         let (tx, id, project) = (s.tx.clone(), id.clone(), self.project.clone());
@@ -138,6 +139,15 @@ impl Home {
             _ => Err("Two worktrees have that name. Start this one on the computer.".into()),
         }
     }
+}
+
+/// A koala asked for with no agent named: the one last chosen here, on its model, else claude, as koala opens itself.
+fn koalas(p: &Value, last: Option<(String, String)>, agents: &[AgentInfo]) -> Value {
+    let (agent, model) = last.unwrap_or_else(|| ("claude".into(), String::new()));
+    let mut p = p.clone();
+    if p["model"] == "" && agents.iter().any(|a| a.name == agent && a.models.iter().any(|m| m.id == model)) { p["model"] = json!(model); }
+    p["agent"] = json!(agent);
+    p
 }
 
 /// What came of a phone's `start`, kept on disk: a retry comes on another connection, to another process.
@@ -226,5 +236,17 @@ mod tests {
         // two folders that go by one name
         home.sources.folders.insert("/elsewhere/factory".into(), 0);
         assert!(home.place(&json!({"project": root, "worktree": "factory"})).is_err());
+    }
+
+    #[test]
+    fn koala_picks_the_agent_it_would_open_as() {
+        let agent = |name: &str, model: &str| AgentInfo { name: name.into(), installed: true, models: vec![crate::agents::Model { id: model.into(), label: String::new() }], ..Default::default() };
+        let agents = [agent("claude", "opus"), agent("codex", "astra")];
+        let p = json!({"agent": "", "model": "", "effort": ""});
+        let picks = |last: Option<(&str, &str)>| serve::choice(&agents, &koalas(&p, last.map(|(a, m)| (a.into(), m.into())), &agents)).ok().map(|c| (c.0, c.1));
+        assert_eq!(picks(None), Some(("claude".into(), String::new())));
+        assert_eq!(picks(Some(("codex", "astra"))), Some(("codex".into(), "astra".into())));
+        assert_eq!(picks(Some(("codex", "one of its own"))), Some(("codex".into(), String::new())));
+        assert_eq!(picks(Some(("pi", ""))), None, "not installed here");
     }
 }
