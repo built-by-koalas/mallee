@@ -46,6 +46,8 @@ pub struct Pane {
     pub cwd: String,
     pub alive: Option<bool>,
     pub stream: String,
+    /// the factory run it belongs to, "" for none
+    pub factory: String,
 }
 
 impl Pane {
@@ -253,6 +255,33 @@ pub fn open(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<Strin
 /// Starts an agent in a new terminal, in `cwd`, counted among the agents of `root`'s worktree.
 pub use open as open_in;
 
+/// Names the factory run a process works for. What it starts, and what that starts, carries it too.
+pub(crate) const FACTORY: &str = "MALLEE_FACTORY_RUN";
+
+pub(crate) fn factory_run() -> Option<String> { std::env::var(FACTORY).ok().filter(|r| !r.is_empty()) }
+
+/// `argv` with its pane marked as the run's before it starts, whatever becomes of the process that opened it.
+pub(crate) fn of_factory(run: &str, argv: Vec<String>) -> Vec<String> {
+    let line = format!(r#"tmux set-option -p -t "$TMUX_PANE" @{} "$0" 2>/dev/null; export {FACTORY}="$0"; exec "$@""#, key("factory"));
+    ["sh".to_string(), "-c".into(), line, run.into()].into_iter().chain(argv).collect()
+}
+
+/// Every pane marked as the run's, its agents' and its jobs': its id and process.
+pub(crate) fn factory_panes(run: &str) -> Result<Vec<(Mux, String, u32)>, String> {
+    let factory = key("factory");
+    let mut all = vec![];
+    // Jobs are in tmux whatever its agents run in.
+    for mux in [under(), Mux::Tmux] {
+        if all.iter().any(|(m, _, _)| *m == mux) { continue; }
+        match mux.try_panes(Some((&factory, run)), &[&factory]) {
+            Ok(panes) => all.extend(panes.into_iter().map(|p| (mux, p.id, p.pid))),
+            Err(e) if e.contains("no server running") || e.contains("error connecting") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(all)
+}
+
 /// A helper being replaced is neither addressable nor a top-level koala.
 pub(crate) const SWITCHING: &str = ":switching:";
 
@@ -282,10 +311,13 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
         }
     }
     env.extend(argv);
+    let (factory_key, factory) = (key("factory"), factory_run());
+    if mux == Mux::Tmux && let Some(run) = &factory { env = of_factory(run, env); }
     let (started, space_key, agent_key) = (key("started"), key("space"), key("agent"));
     // the agent's own mallee (mallee sub, its hooks) works under the same multiplexer
     let (parent_key, name_key) = (key("parent"), key("name"));
     let mut labels: Vec<(&str, &str)> = vec![("mallee", "1"), (&started, "1"), (&space_key, &space)];
+    if let Some(run) = &factory { labels.push((&factory_key, run)); }
     // Never publish a sub as a top-level agent, even between tmux label writes.
     if let Some((parent, name)) = sub {
         if !name.is_empty() { labels.push((&name_key, name)); }
@@ -367,15 +399,15 @@ pub fn try_all_panes() -> Result<Vec<Pane>, String> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "factory", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
     let only = (mux != Mux::Tmux).then_some(("mallee", "1"));
     Ok(mux.try_panes(only, &keys)?
         .into_iter()
-        // A native screen links the original windows, never a second set of agents.
-        .filter(|p| mux != Mux::Tmux || (p.pid != 0 && !p.place.starts_with("mallee-native-")))
+        // A native screen links the original windows, never a second set of agents. tmux 3.8 gives no pid once a program ended.
+        .filter(|p| mux != Mux::Tmux || ((p.pid != 0 || p.alive == Some(false)) && !p.place.starts_with("mallee-native-")))
         .filter_map(|p| {
             let l = |i: usize| p.labels.get(keys[i]).cloned().unwrap_or_default();
             // Don't probe a shell in every unrelated project when opening one session.
@@ -412,7 +444,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 branch: l(14),
                 from: l(15),
                 stream: l(16),
-                task: l(17),
+                factory: l(17),
+                task: l(18),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,

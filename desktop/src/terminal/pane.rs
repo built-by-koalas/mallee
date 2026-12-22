@@ -106,7 +106,9 @@ impl ShellPane {
 
     // A detached shell can be respawned in the same %pane. Test at execution, even for close.
     fn apply(&self, command: &str) -> Result<(), String> {
-        let test = format!("#{{&&:#{{==:#{{session_name}},{}}},#{{==:#{{pane_pid}},{}}}}}", self.session, self.pid);
+        // tmux 3.8 gives no pid once the program ended.
+        let pid = format!("#{{||:#{{==:#{{pane_pid}},{}}},#{{==:#{{pane_pid}},}}}}", self.pid);
+        let test = format!("#{{&&:#{{==:#{{session_name}},{}}},{pid}}}", self.session);
         let out = tmux::run(&["if-shell", "-F", "-t", &self.id, &test, command, "display-message -p changed"])?;
         if out.trim().is_empty() { Ok(()) } else { Err("The shell was replaced".into()) }
     }
@@ -133,23 +135,21 @@ impl ShellPane {
             "-p",
             "-t",
             &self.id,
-            "#{session_name} #{pane_pid} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{pane_dead} #{pane_output_generation}",
+            "#{session_name}\t#{pane_pid}\t#{pane_height}\t#{cursor_x}\t#{cursor_y}\t#{cursor_flag}\t#{pane_dead}\t#{pane_output_generation}",
         ])?;
-        if !info.starts_with(&format!("{} {} ", self.session, self.pid)) {
-            return Err("The shell was replaced".into());
-        }
-        Ok(info)
+        let info = info.trim_end_matches('\n');
+        if own(info, &self.session, self.pid) { Ok(info.into()) } else { Err("The shell was replaced".into()) }
     }
 
     pub fn read(&mut self) -> Result<Option<Screen>, String> {
         let info = self.metadata()?;
         // Older tmux versions have no output generation. Still read on unchanged cursor positions.
-        if info == self.previous && info.split_whitespace().count() == 8 {
+        if info == self.previous && !info.ends_with('\t') {
             return Ok(None);
         }
         let text = Mux::Tmux.capture_back(&self.id, true, BACK)?;
         let after = self.metadata()?;
-        let fields: Vec<_> = after.split_whitespace().collect();
+        let fields: Vec<_> = after.split('\t').collect();
         let ended = fields.get(6) == Some(&"1");
         let cursor = (|| {
             if ended || fields.get(5)? != &"1" {
@@ -161,6 +161,21 @@ impl ShellPane {
         self.previous = info;
         Ok(Some(Screen { text, cursor, ended }))
     }
+}
+
+/// Whether a line of metadata is of the shell opened here. tmux 3.8 gives no pid once it ended.
+fn own(info: &str, session: &str, pid: u32) -> bool {
+    let fields: Vec<_> = info.split('\t').collect();
+    fields.len() == 8 && fields[0] == session && (fields[1] == pid.to_string() || fields[1].is_empty() && fields[6] == "1")
+}
+
+#[test]
+fn an_ended_shell_is_still_the_one_opened_here() {
+    assert!(own("s\t42\t24\t0\t3\t1\t0\t9", "s", 42));
+    assert!(own("s\t42\t24\t0\t3\t1\t1\t", "s", 42));
+    assert!(own("s\t\t24\t0\t3\t1\t1\t9", "s", 42));
+    assert!(!own("s\t43\t24\t0\t3\t1\t0\t9", "s", 42));
+    assert!(!own("other\t\t24\t0\t3\t1\t1\t9", "s", 42));
 }
 
 impl Drop for ShellPane {

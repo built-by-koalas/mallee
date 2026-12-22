@@ -492,7 +492,7 @@ fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &s
 }
 
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
-fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
+pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
     mux::missing()?;
@@ -674,8 +674,7 @@ fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result
     if !memory.is_empty() && (agent == "agy" || (!machine.is_empty() && agent != "grok")) {
         task = format!("{memory}\n{task}");
     }
-    let mut argv = crate::agents::argv(agent, &model, &effort, &then);
-    argv.extend(crate::agents::mode_flags(agent, &mode).map_err(|e| format!("mallee sub: {e}"))?);
+    let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
     if mode == "plan" {
         if agent == "opencode" { argv = crate::agents::opencode_as(argv, &model, "plan"); }
         if agent == "codex" { task = format!("/plan {task}"); }
@@ -891,6 +890,13 @@ fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
 fn idle(p: &mux::Pane) -> bool {
     let sent = tag(&p.id, "sent");
     matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || tag(&p.id, "reported").starts_with(&format!("{sent}:")))
+}
+
+/// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
+/// hooks and its screen both have to say so, as either can be first. No key is pressed to find out.
+pub(crate) fn at_rest(p: &mux::Pane) -> bool {
+    let p = mux::Pane { state: tag(&p.id, "state"), ..p.clone() };
+    matches!(observe(&p).0, State::Idle | State::Done | State::Failed) && tag(&p.id, "pending").is_empty()
 }
 
 fn describe(a: &Asks, agent: &str, request: Option<&str>) -> serde_json::Value {
@@ -1314,6 +1320,12 @@ fn reply(root: &str, p: &mux::Pane, screen: &str) -> (String, String) {
     (crate::detail_of(&p.agent, screen).said, String::new())
 }
 
+/// The last thing it said, without what it said on the way there. None when its conversation is not found.
+pub(crate) fn final_words(root: &str, p: &mux::Pane) -> Option<String> {
+    let t = crate::Target { epoch: 0, pane: p.id.clone(), conversation: p.conv.clone(), agent: p.agent.clone(), since: tag(&p.id, "since").parse().unwrap_or(0), ..Default::default() };
+    readers::read(&crate::find(&t, root)?).into_iter().rfind(|t| t.kind == "said").map(|t| t.text)
+}
+
 /// Its reply to what it was told at `since` (seconds), from its conversation: None while what it was
 /// told is not in it yet, or nothing is said after it.
 fn answered(root: &str, p: &mux::Pane, since: i64) -> Option<(String, String)> {
@@ -1437,7 +1449,7 @@ pub struct Watch {
 impl Watch {
     /// Looks at a sub once: what it came to (replied, asks, ended) and its key (the same outcome
     /// has the same key, so it is told once), or None while its turn goes on.
-    fn step(&mut self, root: &str, p: &mux::Pane, target: &str) -> Option<(String, String)> {
+    pub(crate) fn step(&mut self, root: &str, p: &mux::Pane, target: &str) -> Option<(String, String)> {
         let (phase, screen) = phase(p);
         let sent = tag(&p.id, "sent");
         if sent != self.sent {

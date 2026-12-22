@@ -48,7 +48,18 @@ fn an_agent_is_never_started_in_the_home_folder_for_one_that_is_gone() {
         std::env::set_var("MALLEE_MUX", "tmux");
         std::env::set_var("PATH", &path);
     }
-    let _server = Server(socket);
+    let _server = Server(socket.clone());
+    let tmux = |from: &Path, args: &[&str]| {
+        let out = Command::new("tmux").arg("-S").arg(&socket).args(args).current_dir(from).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    // The server runs from a checkout deleted since (the person's own, or one left from before): whatever
+    // folder it is then asked for, tmux opens a pane in that one.
+    let garden = home.join("garden");
+    std::fs::create_dir(&garden).unwrap();
+    tmux(&garden, &["-f", "/dev/null", "new-session", "-d", "-s", "theirs", "sleep 300"]);
+    std::fs::remove_dir(&garden).unwrap();
     let start = |root: &Path| {
         let mut s = session(root);
         s.start(Some("fix the save"));
@@ -71,4 +82,38 @@ fn an_agent_is_never_started_in_the_home_folder_for_one_that_is_gone() {
     assert_eq!(resume(Path::new("")), Err("mallee doesn't know which folder this thread ran in. Nothing was started.".into()));
     assert!(mallee::mux::all_panes().is_empty());
     assert!(mallee::mux::open(&gone.to_string_lossy(), &gone.to_string_lossy(), "claude", &["claude".into()]).is_err(), "mallee sub and mallee thread resume");
+    // The words reach the agent as they are, whatever is in them and in the folder's name.
+    let odd = home.join("-a b's");
+    std::fs::create_dir(&odd).unwrap();
+    std::fs::write(&agent, "#!/bin/sh\nfor a in \"$PWD\" \"$@\"; do printf '%s\\0' \"$a\"; done > \"$HOME/said\"\nexec sleep 60\n").unwrap();
+    let (odd, words) = (odd.to_string_lossy().into_owned(), ["claude", "-x", "it's \"$HOME\"", "two\nlines", "", "a;"].map(String::from));
+    let pane = mallee::mux::open(&odd, &odd, "claude", &words).unwrap();
+    let said = home.join("said");
+    for _ in 0..200 {
+        if std::fs::read(&said).is_ok_and(|s| !s.is_empty()) { break; }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let expected: String = std::iter::once(&odd).chain(&words[1..]).map(|w| format!("{w}\0")).collect();
+    assert_eq!(std::fs::read_to_string(&said).unwrap(), expected);
+    mallee::mux::close(&pane);
+    // A server mallee starts doesn't run from the folder mallee is in: shells and jobs have only its -c.
+    tmux(&home, &["kill-server"]);
+    std::fs::create_dir(&garden).unwrap();
+    std::env::set_current_dir(&garden).unwrap();
+    let shop = shop.to_string_lossy().into_owned();
+    mallee::mux::open(&shop, &shop, "claude", &["claude".into()]).unwrap();
+    std::fs::remove_dir(&garden).unwrap();
+    let shell = tmux(&home, &["new-session", "-d", "-s", "shell", "-c", &shop, "-P", "-F", "#{pane_id}", "sleep 60"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(mallee::mux::cwd(&shell), shop);
+    // One that ended is still listed, in its folder, whatever tmux says of its process (3.8 nothing).
+    std::fs::write(&agent, "#!/bin/sh\nexit 3\n").unwrap();
+    let ended = mallee::mux::open(&shop, &shop, "claude", &["claude".into()]).unwrap();
+    for _ in 0..200 {
+        if !mallee::mux::alive(&ended) { break; }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let listed = mallee::mux::panes(&shop).into_iter().find(|p| p.id == ended).map(|p| (p.agent, p.alive, p.cwd));
+    assert_eq!(listed, Some(("claude".into(), Some(false), shop.clone())));
+    assert_eq!(mallee::mux::cwd(&ended), shop);
 }

@@ -146,6 +146,36 @@ fn a_review_names_every_recipient_and_binds_publication_to_its_text_and_audience
 }
 
 #[test]
+fn a_review_says_who_came_and_went_since_this_devices_last_post() {
+    let s = Server::new();
+    let since = |c: &Client| c.session.review(c.root(), "lab/l", b"x").unwrap().since;
+    let prints = |list: &[mallee::relay::ui::Recipient]| list.iter().map(|r| r.fingerprint.clone()).collect::<Vec<_>>();
+    assert_eq!(since(&s.ada), None, "nothing posted yet");
+    // A queued draft counts: its audience was reviewed too.
+    post(&s, b"first");
+    assert_eq!(since(&s.ada), Some(Default::default()));
+    sync(&s.ada, &s);
+    assert_eq!(since(&s.ada), Some(Default::default()));
+    let bo = s.register("bo");
+    let now = since(&s.ada).unwrap();
+    assert_eq!((prints(&now.added), now.removed.len()), (vec![bo.fingerprint()], 0));
+    // Someone else's post is not one's own.
+    sync(&bo, &s);
+    assert_eq!(since(&bo), None);
+    bo.session.post(bo.root(), "lab/l", b"hello".as_slice()).unwrap();
+    sync(&bo, &s);
+    sync(&s.ada, &s);
+    assert_eq!(prints(&since(&s.ada).unwrap().added), [bo.fingerprint()]);
+    post(&s, b"second");
+    sync(&s.ada, &s);
+    assert_eq!(since(&s.ada), Some(Default::default()));
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"bo"}));
+    s.ada.membership(s.path(), Membership::Rotate { org: "lab", thread: "l" }).unwrap();
+    let now = since(&s.ada).unwrap();
+    assert_eq!((now.added.len(), prints(&now.removed)), (0, vec![bo.fingerprint()]));
+}
+
+#[test]
 fn held_drafts_show_who_they_would_newly_reach_before_confirmation() {
     let s = Server::new();
     queue(&s.ada, "held", ATTACK.as_bytes());
@@ -166,7 +196,7 @@ fn held_drafts_show_who_they_would_newly_reach_before_confirmation() {
     assert!(!controls(&human));
     assert!(human.contains("HELD") && human.contains("membership confirm lab l"));
     assert!(human.replace(' ', "").contains(&bo.fingerprint()));
-    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap();
     assert!(!s.ada.session.drafts(s.ada.root(), "lab/l").unwrap().drafts[0].held);
     sync(&s.ada, &s);
     assert_eq!((row(&s.ada).drafts, row(&s.ada).seq), (0, 1));
