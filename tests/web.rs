@@ -45,10 +45,21 @@ while got := os.read(0, 65536):
     draw()
 "#;
 
+/// This mallee, as run in a terminal of the shop, with nothing of the person's.
+fn mallee(dir: &std::path::Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_mallee"));
+    c.args(args).current_dir(dir.join("shop")).env("HOME", dir).env("MALLEE_MUX", "tmux").env("MALLEE_MUX_TMUX_SOCKET", dir.join("mux")).env("TMUX_TMPDIR", dir)
+        .env("PATH", format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap())).env("DISPLAY", ":9");
+    for k in ["TMUX", "TMUX_PANE", "SSH_CONNECTION", "SSH_TTY", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] { c.env_remove(k); }
+    c
+}
+
 struct Web { dir: PathBuf, mallee: Child, host: String, key: String, _temp: tempfile::TempDir }
 
 impl Drop for Web {
     fn drop(&mut self) {
+        // (one a test began itself, too)
+        let _ = mallee(&self.dir, &["web", "stop"]).output();
         let _ = self.mallee.kill();
         let _ = self.mallee.wait();
         let _ = Command::new("tmux").arg("-S").arg(self.dir.join("mux")).arg("kill-server").output();
@@ -73,17 +84,32 @@ impl Web {
         std::fs::create_dir_all(&kept).unwrap();
         let line = |role: &str, text: &str| json!({"type": role, "cwd": shop, "sessionId": "c1", "timestamp": "2026-12-01T10:00:00Z", "message": {"role": role, "content": text}}).to_string();
         std::fs::write(kept.join("c1.jsonl"), format!("{}\n{}\n", line("user", "Fix the empty search"), line("assistant", "<script>alert(1)</script> is fixed"))).unwrap();
-        let mut c = Command::new(env!("CARGO_BIN_EXE_mallee"));
-        // its own group, as at a terminal
-        c.arg("web").process_group(0).current_dir(&shop).env("HOME", &dir).env("MALLEE_MUX", "tmux").env("MALLEE_MUX_TMUX_SOCKET", dir.join("mux")).env("TMUX_TMPDIR", &dir)
-            .env("PATH", format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap())).stdout(Stdio::piped());
-        for k in ["TMUX", "TMUX_PANE", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] { c.env_remove(k); }
         assert!(Command::new("git").args(["init", "-q"]).arg(&shop).status().unwrap().success());
-        let mut mallee = c.spawn().unwrap();
+        // the server by itself, so that the test has its process
+        let mut mallee = mallee(&dir, &["web", "--serve"]).process_group(0).stdout(Stdio::piped()).spawn().unwrap();
         let mut said = String::new();
         BufReader::new(mallee.stdout.as_mut().unwrap()).read_line(&mut said).unwrap();
-        let (host, key) = said.trim().strip_prefix("Mallee: http://").and_then(|a| a.split_once("/#k=")).unwrap_or_else(|| panic!("{said}"));
-        Self { host: host.into(), key: key.into(), dir, mallee, _temp: temp }
+        assert_eq!(said, "ready\n");
+        let mut web = Self { host: String::new(), key: String::new(), dir, mallee, _temp: temp };
+        let (host, code) = web.address(&[]);
+        web.host = host;
+        let (status, told) = web.enter(&code);
+        assert_eq!(status, 200, "{told}");
+        web.key = told["key"].as_str().unwrap().into();
+        web
+    }
+
+    /// `mallee web … --no-open`: the host and the code of the address it prints.
+    fn address(&self, args: &[&str]) -> (String, String) {
+        let out = mallee(&self.dir, &[&["web"], args, &["--no-open"]].concat()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (host, code) = said.lines().next().and_then(|l| l.strip_prefix("Mallee: http://")).and_then(|a| a.split_once("/#c=")).unwrap_or_else(|| panic!("{out:?}"));
+        (host.into(), code.into())
+    }
+
+    fn enter(&self, code: &str) -> (u16, Value) {
+        let (status, said) = self.status(&format!("POST /api/enter HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/json", self.host), &json!({"code": code}).to_string());
+        (status, serde_json::from_str(said.split_once("\r\n\r\n").unwrap().1).unwrap())
     }
 
     fn send(&self, head: &str, body: &str) -> TcpStream {
@@ -205,7 +231,23 @@ fn only_its_own_page_with_the_key_is_answered_and_the_key_is_in_no_ones_argument
     for said in ["default-src 'none'", "frame-ancestors 'none'", "nosniff", "no-referrer", "no-store", "<!doctype html>"] { assert!(page.contains(said), "{said}: {page}"); }
     assert!(!page.contains(key.as_str()) && !page.to_lowercase().contains("access-control"));
 
+    // the same is asked of who has no key yet
+    let (_, code) = web.address(&["claude:c1"]);
+    let enter = |headers: &str, code: &str| web.status(&format!("POST /api/enter HTTP/1.1\r\n{headers}"), &json!({"code": code}).to_string()).0;
+    let bare = own.replace(&format!("X-Mallee-Key: {key}\r\n"), "");
+    for (headers, code, status) in [
+        (bare.replace(&format!("Origin: http://{host}\r\n"), ""), code.as_str(), 403),
+        (bare.replace(&format!("Origin: http://{host}"), "Origin: http://127.0.0.1:3000"), &code, 403),
+        (bare.replace("application/json", "text/plain"), &code, 415),
+        (bare.clone(), "", 401),
+        (bare.clone(), key.as_str(), 401),
+    ] { assert_eq!(enter(&headers, code), status, "{headers}"); }
+    assert_eq!(web.enter(&code), (200, json!({"key": key, "thread": "claude:c1"})));
+    assert_eq!(web.enter(&code).0, 401, "good once");
+
     // the browser was given a file, which only this person can read
+    let out = mallee(&web.dir, &["web"]).output().unwrap();
+    assert!(out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("http"), "{out:?}");
     let ran = web.dir.join(if cfg!(target_os = "macos") { "ran-open" } else { "ran-xdg-open" });
     let given = (0..100).find_map(|_| {
         std::thread::sleep(Duration::from_millis(50));
@@ -213,9 +255,44 @@ fn only_its_own_page_with_the_key_is_answered_and_the_key_is_in_no_ones_argument
     }).expect("no browser was opened");
     assert!(!given.contains(key.as_str()), "{given}");
     let file = PathBuf::from(given.trim());
-    assert!(std::fs::read_to_string(&file).unwrap().contains(&format!("http://{host}/#k={key}")));
+    assert!(std::fs::read_to_string(&file).unwrap().contains(&format!("http://{host}/#c=")));
     let mode = |p: &std::path::Path| p.metadata().unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+}
+
+#[test]
+fn there_is_one_server_which_goes_on_until_it_is_stopped() {
+    let mut web = Web::new();
+    let dir = web.dir.clone();
+    let runs = |args: &[&str]| { let out = mallee(&dir, args).output().unwrap(); (out.status.success(), String::from_utf8(out.stdout).unwrap()) };
+    let mode = |f: &str| std::fs::metadata(dir.join(".config/mallee/web").join(f)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(""), 0o700);
+    assert_eq!(web.address(&[]).0, web.host, "it is the one that runs");
+    let mut window = web.window();
+    window.next();
+    assert!(runs(&["web", "stop"]).1.contains("is stopped"));
+    let over = window.until(|v| v["event"] == "over");
+    assert_eq!(over["code"], "stopped");
+    assert!(web.mallee.wait().unwrap().success());
+    assert_eq!(runs(&["web", "stop"]), (true, "Mallee in the browser is not running.\n".into()));
+
+    // two at once begin one, and what they were run from is gone already
+    let hosts = std::thread::scope(|s| { let two = [0; 2].map(|_| s.spawn(|| web.address(&[]).0)); two.map(|t| t.join().unwrap()) });
+    assert_eq!(hosts[0], hosts[1]);
+    let (host, code) = web.address(&[]);
+    assert_eq!(host, hosts[0]);
+    web.host = host;
+    assert_eq!(web.enter("not it").0, 401);
+    let old = std::mem::take(&mut web.key);
+    let (status, told) = web.enter(&code);
+    web.key = told["key"].as_str().unwrap().into();
+    assert!(status == 200 && web.key != old);
+    // stopped from the page
+    let mut window = web.window();
+    let stream = window.next()["stream"].clone();
+    assert_eq!(web.call(&stream, "stop", json!({})), json!({"result": true}));
+    assert_eq!(window.until(|v| v["event"] == "over")["code"], "stopped");
+    soon("the server is still there", || TcpStream::connect(&web.host).is_err());
 }
 
 #[test]
@@ -280,7 +357,17 @@ fn a_running_agent_is_one_windows_at_a_time_and_nothing_is_typed_to_it() {
     let (mut one, mut two) = (web.window(), web.window());
     let (first, second) = (live(&mut one), live(&mut two));
     let open = |stream: &Value| web.call(stream, "open", json!({"thread": "claude:c1"}));
+    // a phone of an older mallee has it, then a mallee in some terminal, whose program has any name: beside that it opens
+    let pane = web.tmux(&["list-panes", "-t", "mallee-shop", "-F", "#{pane_id}"]);
+    let mut other = Command::new("sleep").arg("120").spawn().unwrap();
+    let owner = other.id().to_string();
+    for tag in ["@mallee_follower", "@mallee_phone"] { web.tmux(&["set", "-p", "-t", &pane, tag, &owner]); }
+    assert_eq!(open(&first)["code"], "occupied");
+    web.tmux(&["set", "-pu", "-t", &pane, "@mallee_phone"]);
     assert_eq!(open(&first), json!({"result": true}));
+    assert_eq!(web.tmux(&["show", "-pqv", "-t", &pane, "@mallee_follower"]), owner, "it stays the terminal's");
+    let _ = other.kill();
+    let _ = other.wait();
     let state = one.until(|v| v["event"] == "state" && v["thread"] == "claude:c1");
     assert!(state["target"].is_object(), "{state}");
     assert_eq!(open(&second)["code"], "occupied");

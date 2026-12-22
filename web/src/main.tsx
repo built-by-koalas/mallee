@@ -2,18 +2,29 @@ import { render } from "preact";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
-import type { FromServer, ThreadId } from "./wire.ts";
+import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
 import { apply, ask, close, find, refuse, type World } from "./world.ts";
 import "./theme.css";
 import "./page.css";
 
 const KEY = "mallee-key";
 
-/** The key from the address, which it leaves at once, then the one that was good before: any page can open this address
- *  with a key of its own making. */
-function keys(): string[] {
-  const given = /^#k=([\w-]+)$/.exec(location.hash)?.[1];
-  if (given !== undefined) history.replaceState(undefined, "", location.pathname + location.search);
+/** The key for the code in the address, which leaves it at once, then the one that was good before: any page can open
+ *  this address with a code of its own making, so that one stays until a new one was given. */
+async function keys(): Promise<string[]> {
+  const code = /^#c=([\w-]+)$/.exec(location.hash)?.[1];
+  let given: string | undefined;
+  if (code !== undefined) {
+    history.replaceState(undefined, "", location.pathname + location.search);
+    const headers = { "content-type": "application/json" };
+    const told = await fetch("/api/enter", { method: "POST", headers, body: JSON.stringify({ code } satisfies Enter) })
+      .then(async (got) => read<Entered>(await got.text()))
+      .catch(() => undefined);
+    if (told && "key" in told) {
+      given = told.key;
+      if (told.thread !== undefined) history.replaceState(undefined, "", href({ at: "thread", thread: told.thread }));
+    }
+  }
   return [given, localStorage.getItem(KEY) ?? undefined].filter((k) => k !== undefined);
 }
 
@@ -134,7 +145,7 @@ class Page implements Does {
 }
 
 // The same tab given a new address changes only what is behind its "#".
-addEventListener("hashchange", () => location.hash.startsWith("#k=") && location.reload());
+addEventListener("hashchange", () => location.hash.startsWith("#c=") && location.reload());
 
 async function made(): Promise<Connect | undefined> {
   if (!import.meta.env.DEV) return undefined;
@@ -152,5 +163,5 @@ if (root) {
     root.replaceChildren();
     new Page(root, link);
   };
-  void made().then((link) => start(link ?? connect(keys(), (good) => localStorage.setItem(KEY, good))));
+  void made().then(async (link) => start(link ?? connect(await keys(), (good) => localStorage.setItem(KEY, good))));
 }

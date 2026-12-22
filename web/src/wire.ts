@@ -42,6 +42,8 @@ export interface Model { id: string; label: string }
 export interface Agent {
   name: AgentName;
   installed: boolean;
+  /** missing: not known, so nothing is said of it */
+  signed_in?: boolean;
   /** why it can't be chosen */
   missing?: string;
   model: string;
@@ -168,6 +170,10 @@ export interface OpenState {
   files?: ChangedFile[];
   /** when this turn began, seconds since 1970 */
   since?: number;
+  /** its agent ended before it was done, and why, as far as it is known */
+  ended?: string;
+  /** its folder isn't there any more: nothing can be said to it */
+  folder_gone?: boolean;
   /** there are changes to read (`review`) */
   review?: boolean;
   /** false: its conversation is kept on another machine */
@@ -177,9 +183,10 @@ export interface OpenState {
 /** One line of the stream. An event with another name is passed over. */
 export type FromServer =
   /** first, on each connection: `stream` goes with everything the page sends */
-  | { event: "hello"; stream: string; host: string; version: string }
+  | { event: "hello"; stream: string; host: string; version: string; os: "mac" | "linux" }
   /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer there */
   | { event: "home"; host: string; threads: Row[]; changes?: true; gone?: ThreadId[] }
+  /** all of them, and again when one was installed, signed in or out */
   | { event: "agents"; agents: Agent[] }
   /** `open` or `home` was done, here in the stream: all from here on is of this thread (missing: of none), all before it
    *  of the one before. Refused, it doesn't come */
@@ -197,8 +204,27 @@ export type FromServer =
   | { event: "taken"; thread: ThreadId }
   /** nothing; at least every 5 s. After 12 s without a line the connection counts as lost */
   | { event: "still" }
-  /** the last line: why this stream ends. The page connects again, but with `windows` (too many are open) only when pressed */
-  | { event: "over"; error: string; code?: "windows" };
+  /** the last line: why this stream ends. The page connects again by itself, also where a new mallee takes the old one's
+   *  place (the key stays good). `windows`: too many are open, so only when pressed. `stopped`: mallee in the browser was
+   *  stopped, here or elsewhere; it has to be opened from mallee again, with a new address */
+  | { event: "over"; error: string; code?: "windows" | "stopped" };
+
+/** The address `/#c=<code>` has a code that is good once and for a few minutes: `POST /api/enter` with it, as JSON and
+ *  without a key, gives the key. The page takes the code from the address first, keeps the key, and goes to `thread`. */
+export interface Enter { code: string }
+export type Entered = { key: string; thread?: ThreadId } | { error: string; code: "key" };
+
+/** A folder of this computer, by an id the server gave out: the page never names a path. */
+export type FolderId = string & {};
+export interface Folder {
+  id: FolderId;
+  name: string;
+  /** a repository, and whether it is a project already */
+  git: boolean;
+  project: boolean;
+  /** why it can't be opened */
+  closed?: string;
+}
 
 export interface DiffRow { kind: "same" | "add" | "del" | "skip"; old?: number; new?: number; text: string }
 export interface Changes {
@@ -263,6 +289,12 @@ export interface Calls {
     params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string };
     result: { thread: ThreadId };
   };
+  /** 5. The folders in one, the home folder first; `up` is the one around it, `path` is only to be read */
+  folders: { params: { folder?: FolderId }; result: { path: string; up?: FolderId; folders: Folder[] } };
+  /** 5. Makes a project of it: it comes in `places` from then on */
+  add: { params: { folder: FolderId }; result: { project: string } };
+  /** 5. Ends mallee in the browser, in every window. The agents go on */
+  stop: { params: Record<string, never>; result: true };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
   /** 4. The question as it came, every field: one left out is a difference, and nothing is sent. Choices from 1 (several only where `multi`), or words of one's own where `custom` */
@@ -282,6 +314,10 @@ export type Code =
   | "changed"
   /** another window or a phone has it open */
   | "occupied"
+  /** not now: it is at work, or another message is on its way. Nothing was sent. A waiting message waits on */
+  | "busy"
+  /** its own screen is open in the terminal, and has to be closed there first. Nothing was sent. A waiting message is held */
+  | "own_screen"
   | "unsupported"
   /** nobody knows whether it was done: never tried again by itself, the person looks first */
   | "maybe"

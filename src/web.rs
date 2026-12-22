@@ -10,9 +10,10 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering::Relaxed}, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}}, mpsc};
 use std::time::{Duration, Instant};
 
 mod words;
@@ -46,6 +47,11 @@ const STILL: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(30);
 /// A worktree made and an agent started.
 const START: Duration = Duration::from_secs(120);
+/// How long an address is good for.
+const CODE: Duration = Duration::from_secs(5 * 60);
+/// A stop waits for all that is on its way.
+const OWN: Duration = Duration::from_secs(START.as_secs() + 60);
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct Server {
     key: String,
@@ -56,7 +62,16 @@ struct Server {
     /// what was done, by the key of each: tried again, it gets the answer there was
     // ponytail: kept until mallee web ends, with its words; let go of by age if a day of them grows large
     done: Mutex<HashMap<String, Done>>,
+    /// what an address gives the key for, once
+    codes: Mutex<Vec<Code>>,
+    /// nothing is taken any more
+    stopping: AtomicBool,
+    /// held by each request that can do something, and by each window's stream until its child has ended
+    acts: RwLock<()>,
+    windows: RwLock<()>,
 }
+
+struct Code { code: String, until: Instant, thread: Option<String> }
 
 /// What was asked under a key, and its answer: locked while it is on its way.
 struct Done { what: String, answer: Arc<Mutex<Option<Value>>> }
@@ -71,6 +86,8 @@ struct Stream {
     host: OnceLock<String>,
     /// the one it has open
     thread: Mutex<Option<String>>,
+    /// the names threads had, and those they have since
+    renamed: Mutex<HashMap<String, String>>,
     /// what that asks, as the window was told it last
     asks: Mutex<Value>,
 }
@@ -106,16 +123,148 @@ struct Ask {
     key: Option<String>,
 }
 
-/// mallee web [--no-open]: serves until ⌃C. The agents go on after it.
+/// Mallee in the browser, opened.
+pub enum Opened {
+    Browser,
+    /// no browser opens here: an address that is good once, for a few minutes
+    Address(String),
+}
+
+/// mallee web [<thread>] [--no-open] | mallee web stop. One server for a person, in a program of its own that goes on
+/// without the terminal it was started from, until it is stopped.
 pub fn run(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|a| a != "--no-open") { return Err("mallee web [--no-open]".into()); }
+    let flags = args.iter().filter(|a| *a == "--no-open").count();
+    let names: Vec<&str> = args.iter().map(String::as_str).filter(|a| *a != "--no-open").collect();
+    let thread = match names[..] {
+        ["--serve"] if flags == 0 => return serve(),
+        ["stop"] if flags == 0 => {
+            println!("{}", if stop()? { "Mallee in the browser is stopped. Your agents go on." } else { "Mallee in the browser is not running." });
+            return Ok(());
+        }
+        [] => None,
+        [thread] if !thread.starts_with('-') => Some(thread),
+        _ => return Err("mallee web [<thread>] [--no-open]  ·  mallee web stop".into()),
+    };
+    let ssh = ["SSH_CONNECTION", "SSH_TTY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
+    match open(thread, flags > 0 || ssh)? {
+        Opened::Browser => println!("Mallee is open in the browser. If it shows nothing: mallee web --no-open\nmallee web stop ends it."),
+        Opened::Address(address) => println!("Mallee: {address}\nOpen this in a browser on this computer. It works once, for {} minutes. mallee web stop ends it.", CODE.as_secs() / 60),
+    }
+    Ok(())
+}
+
+/// Opens mallee in the browser, on this thread. The server that runs is used, one of another version replaced.
+/// `away`: the person sits at another computer, or wants the address alone.
+pub fn open(thread: Option<&str>, away: bool) -> Result<Opened, String> {
     crate::mux::missing()?;
-    let (listener, port) = http::listen(7447..7467)?;
-    let server = Server { key: http::key()?, host: format!("127.0.0.1:{port}"), streams: Mutex::default(), words: Words { dir: crate::config_file("browser-words"), run: http::key()? }, done: Mutex::default() };
-    // behind the #, so that it is in no request
-    let url = format!("http://{}/#k={}", server.host, server.key);
-    println!("Mallee: {url}\n(If the browser shows nothing, open this address. ⌃C to stop; your agents go on)");
-    if args.is_empty() && let Err(e) = http::open_browser(&url) { eprintln!("The browser could not be opened: {e}"); }
+    let ask = json!({"ask": "open", "thread": thread});
+    let before = stops()?;
+    // (one that hung meanwhile must not begin again what the person ended)
+    let overtaken = || if stops()? == before { Ok(()) } else { Err("Mallee in the browser was stopped meanwhile.".to_owned()) };
+    let told = {
+        let _turn = turn()?;
+        overtaken()?;
+        let mut told = own(&ask, Duration::from_secs(10));
+        // ponytail: its tabs have to be opened again. The old one can hand its socket and key on instead (SHARING.md)
+        if told.as_ref().is_some_and(|t| t["version"] != VERSION) {
+            own(&json!({"ask": "stop"}), OWN);
+            told = None;
+        }
+        match told {
+            Some(told) => told,
+            None => {
+                begin_server()?;
+                own(&ask, Duration::from_secs(10)).ok_or("Mallee in the browser was started and does not answer.")?
+            }
+        }
+    };
+    overtaken()?;
+    let address = told["address"].as_str().ok_or("Mallee in the browser gave no address.")?;
+    let screen = cfg!(target_os = "macos") || ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
+    Ok(if !away && screen && http::open_browser(address).is_ok() { Opened::Browser } else { Opened::Address(address.into()) })
+}
+
+/// Ends mallee in the browser, once what is on its way is done. False: it wasn't running.
+pub fn stop() -> Result<bool, String> {
+    // before its turn: an open that waits or hangs then gives up
+    std::fs::File::options().append(true).create(true).open(socket()?.with_file_name("stops")).and_then(|mut f| f.write_all(b".")).map_err(|e| e.to_string())?;
+    let _turn = turn()?;
+    // (one that is ending already may go without a word)
+    let runs = UnixStream::connect(socket()?).is_ok();
+    if runs && own(&json!({"ask": "stop"}), OWN).is_none() && UnixStream::connect(socket()?).is_ok() { return Err("Mallee in the browser does not end.".into()); }
+    Ok(runs)
+}
+
+/// In a folder nobody else can look into, by which it is known to be this person's.
+fn socket() -> Result<std::path::PathBuf, String> {
+    http::private("web").map(|d| d.join("socket")).map_err(|e| format!("mallee's folder for the browser: {e}"))
+}
+
+/// How often it was stopped so far.
+fn stops() -> Result<u64, String> { Ok(std::fs::metadata(socket()?.with_file_name("stops")).map_or(0, |m| m.len())) }
+
+/// One at a time looks for the server, starts it or ends it.
+fn turn() -> Result<std::fs::File, String> {
+    let file = socket()?.with_file_name("turn");
+    let file = std::fs::File::options().write(true).create(true).truncate(false).open(file).map_err(|e| e.to_string())?;
+    let late = Instant::now() + Duration::from_secs(30);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.to_string()),
+            Err(_) if Instant::now() > late => return Err("Mallee in the browser is still being opened or stopped. Try again in a moment.".into()),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// What the server that runs says to this. None: none runs, or it went.
+fn own(ask: &Value, wait: Duration) -> Option<Value> {
+    let mut s = UnixStream::connect(socket().ok()?).ok()?;
+    s.set_read_timeout(Some(wait)).ok()?;
+    s.write_all(format!("{ask}\n").as_bytes()).ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    serde_json::from_str(&line).ok()
+}
+
+fn begin_server() -> Result<(), String> {
+    let exe = crate::executable().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe).args(["web", "--serve"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let mut said = String::new();
+    let _ = BufReader::new(child.stdout.take().expect("piped")).read_line(&mut said);
+    if said.trim() == READY {
+        // (this one can go on for days, and is waited for when that ends)
+        std::thread::spawn(move || child.wait());
+        return Ok(());
+    }
+    let _ = child.wait();
+    Err(if said.trim().is_empty() { "Mallee in the browser could not start.".into() } else { said.trim().into() })
+}
+
+const READY: &str = "ready";
+
+/// The server itself. The first line it prints is `ready`, or why it can't be.
+fn serve() -> Result<(), String> {
+    // away from the terminal, whose end would be its own. (Refused to the first of a group, which a shell made: it has that)
+    let _ = rustix::process::setsid();
+    let ready = || {
+        let socket = socket()?;
+        if UnixStream::connect(&socket).is_ok() { return Err("Mallee in the browser is still ending, or does not answer. Try again in a moment.".to_owned()); }
+        let _ = std::fs::remove_file(&socket);
+        let own = UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+        let (listener, port) = http::listen(7447..7467)?;
+        Ok((own, listener, Arc::new(Server::new(http::key()?, format!("127.0.0.1:{port}"), Words { dir: crate::config_file("browser-words"), run: http::key()? }))))
+    };
+    let (own, listener, server) = match ready() {
+        Ok(ready) => { println!("{READY}"); ready }
+        Err(e) => { println!("{e}"); return Err(e); }
+    };
+    let asked = server.clone();
+    std::thread::spawn(move || for s in own.incoming().flatten() {
+        let server = asked.clone();
+        std::thread::spawn(move || server.own(s));
+    });
     http::answer(&listener, move |stream| server.handle(stream));
     Ok(())
 }
@@ -163,21 +312,88 @@ fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
 
 fn refused(error: &str, code: &str) -> Value { json!({"error": error, "code": code}) }
 
+const OPEN_AGAIN: &str = "Open it from Mallee again: its address is good once, for a few minutes.";
+const STOPPED: &str = "Mallee in the browser was stopped. Open it from Mallee again.";
+
 fn lost() -> Value { refused("The connection was lost. Nothing was sent.", "stream") }
 
 fn maybe() -> Value { refused("The connection was lost on the way. Look whether it was done before you do it again.", "maybe") }
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "unsupported" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "own_screen" | "unsupported" | "stream"))
 }
 
 impl Server {
+    fn new(key: String, host: String, words: Words) -> Self {
+        Self { key, host, words, streams: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default() }
+    }
+
+    /// What a mallee of this person's asks, over the socket only they can reach.
+    fn own(&self, s: UnixStream) {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut line = String::new();
+        if BufReader::new((&s).take(4096)).read_line(&mut line).is_err() { return; }
+        let ask: Value = serde_json::from_str(&line).unwrap_or_default();
+        let say = |v: Value| { let _ = writeln!(&s, "{v}"); };
+        match ask["ask"].as_str() {
+            Some("open") if !self.stopping.load(SeqCst) => match self.address(ask["thread"].as_str()) {
+                Ok(address) => say(json!({"version": VERSION, "address": address})),
+                Err(e) => say(json!({"version": VERSION, "error": e})),
+            },
+            Some("stop") => {
+                self.stop();
+                say(json!({"stopped": true}));
+                self.end();
+            }
+            // it ends: whoever asks begins another once it has
+            Some("open") => loop { std::thread::sleep(Duration::from_secs(1)); },
+            _ => {}
+        }
+    }
+
+    /// Behind the #, so that it is in no request.
+    fn address(&self, thread: Option<&str>) -> Result<String, String> {
+        let (code, now) = (http::key()?, Instant::now());
+        let mut codes = self.codes.lock().unwrap();
+        codes.retain(|c| c.until > now);
+        codes.push(Code { code: code.clone(), until: now + CODE, thread: thread.map(Into::into) });
+        Ok(format!("http://{}/#c={code}", self.host))
+    }
+
+    /// The key, for a code that is good. It is spent before the key is given.
+    fn enter(&self, code: &str) -> Option<Value> {
+        let spent = {
+            let mut codes = self.codes.lock().unwrap();
+            codes.retain(|c| c.until > Instant::now());
+            let at = codes.iter().position(|c| http::same(&c.code, code))?;
+            codes.remove(at)
+        };
+        let mut told = json!({"key": self.key});
+        if let Some(thread) = spent.thread { told["thread"] = json!(thread); }
+        Some(told)
+    }
+
+    /// Takes nothing more, lets what is on its way be done, then has each window's child end, and the window told.
+    fn stop(&self) {
+        self.stopping.store(true, SeqCst);
+        // what began before that has this; what comes after sees that it is too late
+        drop(self.acts.write());
+        for stream in self.streams.lock().unwrap().values() { stream.stdin.lock().unwrap().take(); }
+        let late = Instant::now() + Duration::from_secs(35);
+        while self.windows.try_write().is_err() && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
+    }
+
+    fn end(&self) -> ! {
+        if let Ok(socket) = socket() { let _ = std::fs::remove_file(socket); }
+        std::process::exit(0)
+    }
+
     fn handle(&self, stream: TcpStream) -> std::io::Result<()> {
         let Some(mut r) = http::Request::read(&stream)? else { return Ok(()) };
         let say = |status: u16, v: Value| http::reply(&stream, status, HEADERS, &v);
         // a page of any other address, by whatever name, is not this one
-        if r.header("host") != self.host { return say(403, refused("Open the address mallee web printed.", "key")); }
+        if r.header("host") != self.host { return say(403, refused(OPEN_AGAIN, "key")); }
         let api = r.path.starts_with("/api/");
         if !api {
             if r.method != "GET" { return say(405, json!({"error": "Only GET."})); }
@@ -186,14 +402,29 @@ impl Server {
             let file = FILES.iter().find(|(path, ..)| *path == r.path).unwrap_or(&page);
             return http::send(&stream, 200, file.1, &format!("{HEADERS}Cache-Control: no-store\r\n"), file.2);
         }
-        if !http::same(r.header("x-mallee-key"), &self.key) { return say(401, refused("Open the address mallee web printed.", "key")); }
+        // the one thing asked for without the key, held to all else that is asked of a request
+        let enters = r.path == "/api/enter";
+        if !enters && !http::same(r.header("x-mallee-key"), &self.key) { return say(401, refused(OPEN_AGAIN, "key")); }
         match (r.method.as_str(), r.path.as_str()) {
             ("GET", "/api/stream") => self.stream(stream),
-            ("POST", "/api/do") => {
+            ("POST", "/api/do" | "/api/enter") => {
                 if r.header("origin") != format!("http://{}", self.host) { return say(403, json!({"error": "Another page asked for this."})); }
                 if r.header("content-type").split(';').next() != Some("application/json") { return say(415, json!({"error": "Only JSON."})); }
                 if r.len > BODY { return say(413, json!({"error": "This is too long to send."})); }
-                match serde_json::from_slice::<Ask>(&r.body()?) {
+                let body = r.body()?;
+                if enters {
+                    let code = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+                    return match self.enter(code["code"].as_str().unwrap_or("")) {
+                        Some(told) => say(200, told),
+                        None => say(401, refused(OPEN_AGAIN, "key")),
+                    };
+                }
+                match serde_json::from_slice::<Ask>(&body) {
+                    Ok(ask) if ask.method == "stop" => {
+                        let _ = say(200, json!({"result": true}));
+                        self.stop();
+                        self.end()
+                    }
                     Ok(ask) => say(200, self.ask(&ask)),
                     Err(e) => say(400, json!({"error": format!("Not a request: {e}")})),
                 }
@@ -203,6 +434,8 @@ impl Server {
     }
 
     fn ask(&self, ask: &Ask) -> Value {
+        let _act = self.acts.read();
+        if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
         if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) else {
             return json!({"error": "Send a key of its own with each thing done."});
@@ -267,7 +500,11 @@ impl Server {
                 // one at rest is told once its agent runs, and can still come back unsent: the page clears that draft
                 let sent = (!params["target"].is_null()).then(|| params["text"].as_str().unwrap_or("").to_owned());
                 let told = stream.ask(method, params, None, true);
-                if let Some(text) = sent && told.get("result").is_some() { let _ = self.words.sent(thread, &text); }
+                if let Some(text) = sent && told.get("result").is_some() {
+                    let _ = self.words.sent(thread, &text);
+                    // it can have had its new name meanwhile, and the draft with it
+                    if let Some(now) = stream.renamed.lock().unwrap().get(thread).cloned() { let _ = self.words.sent(&now, &text); }
+                }
                 told
             }
             "answer" => {
@@ -288,9 +525,13 @@ impl Server {
     fn stream(&self, socket: TcpStream) -> std::io::Result<()> {
         let name = http::key().map_err(std::io::Error::other)?;
         write!(&socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n{HEADERS}Cache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+        let _window = self.windows.read();
         let started = {
             let mut streams = self.streams.lock().unwrap();
-            if streams.len() >= WINDOWS {
+            // (seen here, or this window is among those that are told)
+            if self.stopping.load(SeqCst) {
+                Err(json!({"event": "over", "code": "stopped", "error": STOPPED}))
+            } else if streams.len() >= WINDOWS {
                 // (tried again by itself it would be refused for ever)
                 Err(json!({"event": "over", "code": "windows", "error": format!("Mallee is open in {WINDOWS} windows already. Close one of them first.")}))
             } else {
@@ -322,6 +563,10 @@ impl Server {
                     Err(mpsc::RecvTimeoutError::Timeout) => write(r#"{"event":"still"}"#),
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         ended(&mut child);
+                        if self.stopping.load(SeqCst) {
+                            write(&json!({"event": "over", "code": "stopped", "error": STOPPED}).to_string());
+                            break;
+                        }
                         let said = err.read();
                         let why = said.lines().last().filter(|l| !l.trim().is_empty()).unwrap_or("Mallee stopped.");
                         write(&json!({"event": "over", "error": why}).to_string());
@@ -349,9 +594,12 @@ fn begin() -> Result<(Child, Arc<Stream>), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
     // in a group of its own: ⌃C at the terminal, or closing it, ends `mallee web`, and the child by its stdin, once words
     // on their way are said. In the terminal's group they could stay half typed
-    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions"]).process_group(0)
+    let mut child = Command::new(exe);
+    // the folder this was begun in days ago can be gone, and nothing runs from there
+    if std::env::current_dir().is_err() && let Some(home) = std::env::var_os("HOME") { child.current_dir(home); }
+    let mut child = child.args(["connect", "--koala", "--sessions"]).process_group(0)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default() };
+    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), renamed: Mutex::default(), asks: Mutex::default() };
     Ok((child, Arc::new(stream)))
 }
 
@@ -362,7 +610,7 @@ fn ended(child: &mut Child) {
         if !matches!(child.try_wait(), Ok(None)) { return; }
         std::thread::sleep(Duration::from_millis(50));
     }
-    eprintln!("A closed window's process ({}) does not end. The thread it had can't be opened in the browser until it does.", child.id());
+    crate::session::log(format!("A closed window's process ({}) does not end. The thread it had can't be opened in the browser until it does.", child.id()));
     let _ = child.wait();
 }
 
@@ -377,16 +625,20 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
         if std::mem::take(&mut first) {
             let host = serde_json::from_str::<Value>(&line).unwrap_or_default()["host"].take();
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
-            let hello = json!({"event": "hello", "stream": name, "host": host, "version": env!("CARGO_PKG_VERSION")});
+            let hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
             // only this computer's threads
             if send.send(hello.to_string()).is_err() || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true}})) { return; }
             continue;
         }
         let Ok(head) = serde_json::from_str::<Line>(&line) else { continue };
         // (before the window hears of the new name and asks for what is kept under it)
-        for t in head.threads.iter().flatten() { if let Some(was) = &t.was { let _ = words.moved(was, &t.thread); } }
+        let moved = |was: &str, now: &str| {
+            let _ = words.moved(was, now);
+            stream.renamed.lock().unwrap().insert(was.into(), now.into());
+        };
+        for t in head.threads.iter().flatten() { if let Some(was) = &t.was { moved(was, &t.thread); } }
         if head.event.as_deref() == Some("state") {
-            if let (Some(now), Some(was)) = (&head.thread, &head.was) { let _ = words.moved(was, now); }
+            if let (Some(now), Some(was)) = (&head.thread, &head.was) { moved(was, now); }
             *stream.thread.lock().unwrap() = head.thread;
             *stream.asks.lock().unwrap() = head.asks.unwrap_or_default();
         }
@@ -436,7 +688,42 @@ mod tests {
     use super::*;
 
     fn server(dir: &std::path::Path) -> Server {
-        Server { key: String::new(), host: String::new(), streams: Mutex::default(), words: Words { dir: dir.join("words"), run: "today".into() }, done: Mutex::default() }
+        Server::new("the key".into(), "127.0.0.1:7447".into(), Words { dir: dir.join("words"), run: "today".into() })
+    }
+
+    #[test]
+    fn an_address_is_good_once_and_not_for_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let code = |thread: Option<&str>| {
+            let address = server.address(thread).unwrap();
+            assert!(address.len() <= 60, "{address}");
+            address.strip_prefix("http://127.0.0.1:7447/#c=").unwrap().to_owned()
+        };
+        let (one, two, late) = (code(Some("claude:c1")), code(None), code(None));
+        server.codes.lock().unwrap().iter_mut().find(|c| c.code == late).unwrap().until = Instant::now();
+        assert!(server.enter("").is_none() && server.enter(&one[1..]).is_none() && server.enter(&late).is_none());
+        // two at once: the key goes to one of them
+        let got = std::thread::scope(|s| { let all = [0; 8].map(|_| s.spawn(|| server.enter(&one))); all.map(|t| t.join().unwrap()) });
+        assert_eq!(got.into_iter().flatten().collect::<Vec<_>>(), [json!({"key": "the key", "thread": "claude:c1"})]);
+        assert_eq!(server.enter(&two), Some(json!({"key": "the key"})));
+        assert!(server.enter(&two).is_none());
+    }
+
+    #[test]
+    fn a_stop_waits_for_what_is_on_its_way_and_takes_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let ask = || server.ask(&Ask { stream: "x".into(), method: "home".into(), params: json!({}), key: None });
+        let on_its_way = server.acts.read().unwrap();
+        std::thread::scope(|s| {
+            let stop = s.spawn(|| server.stop());
+            while !server.stopping.load(SeqCst) { std::thread::yield_now(); }
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!stop.is_finished());
+            drop(on_its_way);
+        });
+        assert_eq!(ask()["error"], STOPPED);
     }
 
     #[test]
