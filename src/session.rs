@@ -343,8 +343,11 @@ impl Target {
         let _input = mux::input_known(&self.pane)?;
         self.check_input()?;
         let screen = mux::capture(&self.pane);
-        if !(asks::auto_notice(expected) || closes_with_esc(&screen))
-            || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| asks::same(&a, expected))
+        // a menu that stays up after a choice is drawn anew, and has another id then: Esc only closes it, so its words are enough.
+        // (to claude's notice Esc is a no)
+        let (notice, menu) = (asks::auto_notice(expected), closes_with_esc(&screen));
+        if !(notice || menu)
+            || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| asks::same(&a, expected) || menu && !notice && asks::same_content(&a, expected))
         {
             return Err("Open the agent's terminal to check this prompt".into());
         }
