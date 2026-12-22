@@ -9,7 +9,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from tui_terminal import BIN, Terminal, ends_cleanly, environment, isolated, prepare, run_all
+from run_all import run_all
+from tui_terminal import BIN, Terminal, ends_cleanly, environment, isolated, prepare
 
 
 def named_subs(root):

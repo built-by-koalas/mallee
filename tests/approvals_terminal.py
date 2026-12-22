@@ -15,7 +15,8 @@ import signal
 import subprocess
 import sys
 import time
-from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare, run_all
+from run_all import run_all
+from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare
 
 # ask-1, ask-2 … are drawn as they are put into its folder, each under a permission of its own as its hook gives one.
 # It is never done by itself: its tmux server ends it.

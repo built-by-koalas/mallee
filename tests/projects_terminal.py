@@ -9,7 +9,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from tui_terminal import BIN, READY, Terminal, end_servers, ends_cleanly, environment, run_all
+from run_all import run_all
+from tui_terminal import BIN, READY, Terminal, end_servers, ends_cleanly, environment
 
 
 def shortcuts(root: Path):

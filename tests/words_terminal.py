@@ -8,7 +8,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from tui_terminal import Terminal, end_servers, ends_cleanly, environment, prepare, run_all
+from run_all import run_all
+from tui_terminal import Terminal, end_servers, ends_cleanly, environment, prepare
 
 # claude as mallee sees it: its prompt, hooks, transcript, steering, and that, stopped, it goes on at once with what steered it.
 # "work" goes on until Esc, ⌃C or the file finish; "ask" asks a question; any other turn is short.
