@@ -48,6 +48,14 @@ pub(crate) enum Refusal {
     PlanChanged,
     ReviewChanged,
     Unsupported(String),
+    /// Nothing was typed: it passes by itself, and a message may wait for it.
+    Busy(String),
+    /// Nothing was typed: words stand in the agent's own box, or its own screen is open. Those are the person's.
+    Draft(String),
+    OwnScreen(String),
+    /// No key went: another message had just begun a turn.
+    AnotherTurn(String),
+    /// Anything else. Words that were being sent can stand in the agent's box.
     Message(String),
 }
 
@@ -56,6 +64,9 @@ impl<T: Into<String>> From<T> for Refusal {
 }
 
 impl Refusal {
+    /// Its words alone.
+    pub(crate) fn said(self) -> String { self.reply(Value::Null)["error"].as_str().unwrap_or_default().into() }
+
     pub(crate) fn reply(self, id: Value) -> Value {
         match self {
             Self::Gone => json!({"id": id, "code": "gone", "error": "The saved agent is no longer available in that pane."}),
@@ -64,6 +75,10 @@ impl Refusal {
             Self::PlanChanged => json!({"id": id, "code": "changed", "error": crate::plan::CHANGED}),
             Self::ReviewChanged => json!({"id": id, "code": "changed", "error": "The review changed. Look at it again first. Nothing was sent."}),
             Self::Unsupported(error) => json!({"id": id, "code": "unsupported", "error": error}),
+            Self::Busy(error) => json!({"id": id, "code": "busy", "error": error}),
+            Self::Draft(error) => json!({"id": id, "code": "draft", "error": error}),
+            Self::OwnScreen(error) => json!({"id": id, "code": "own_screen", "error": error}),
+            Self::AnotherTurn(error) => json!({"id": id, "code": "another_turn", "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
     }
@@ -513,8 +528,13 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         return Err("Open the koala on the desktop to do that.".into());
     }
     match method {
+        "say" | "answer" if s.phone_lease.is_some() => s.target().check_phone()?,
         "say" | "shared_say" | "answer" | "mode" | "model" => s.target().check_input()?,
-        "interrupt" => s.target().check_stop()?,
+        "interrupt" => {
+            crate::acts::hold(&s.pane());
+            if s.phone_lease.is_some() { s.target().check_unattached()?; }
+            s.target().check_stop()?;
+        }
         _ => {}
     }
     // what ends or changes the agent someone has in hand on this computer is theirs to do
@@ -548,7 +568,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                     crate::readers::Follower::new(c).changes().last().map(|turn| turn.n)
                 }).unwrap_or(0)
             } else { 0 };
-            s.phone_prompt(text("text").ok_or("say: no text")?, p["steer"] == true)?;
+            s.phone_prompt(text("text").ok_or("say: no text")?, p["steer"] == true, p["waited"] == true)?;
             if s.sessions { return Ok(json!({"through": through})); }
         }
         "say" => s.say(text("text").ok_or("say: no text")?),
@@ -572,6 +592,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             // nothing was stopped: its reason is the answer, not a note beside a yes
             if s.phone() && s.stopping.is_none() {
                 let why = std::mem::take(&mut s.note);
+                if why.ends_with(crate::acts::ANOTHER_TURN) { return Err(Refusal::AnotherTurn(crate::acts::ANOTHER_TURN.into())); }
                 return Err(if why.is_empty() || why == "Interrupted" { "It has stopped already.".into() } else { why.into() });
             }
         }

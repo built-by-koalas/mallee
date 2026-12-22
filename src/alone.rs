@@ -1220,7 +1220,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 }
                 // (a mallee before this refuses a word more, and types nothing)
                 ("inbox-tell", [agent, words, conversation]) if *agent == win.agent => {
-                    mux::say_in(id, agent, conversation, words).map(|_| format!("told {agent} in {name}"))
+                    mux::say_in(id, agent, conversation, words, false).map(|_| format!("told {agent} in {name}"))
                 }
                 _ => Err(USAGE.into()),
             }
