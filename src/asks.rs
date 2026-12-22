@@ -525,9 +525,10 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             let changed = previous.replace(live.selected) != live.selected;
             let redraw = changed && (keys == ["Enter"] || !live.numbered);
             // claude takes the number as the answer, and may be slow to take its box away: an Enter would be the next question's.
+            // (With its hook, a mark the number is seen to have moved still wants one; a choice marked before says nothing.)
             // With no hook to name each question, one standing there now may be another in the same words that nobody has
             // seen, its cursor on this number as if moved there
-            if keys == ["Enter"] && a.numbered && agent == "claude" {
+            if keys == ["Enter"] && a.numbered && agent == "claude" && (!hooked || a.selected == n) {
                 prompt.check(redraw)?;
                 for _ in 0..20 {
                     std::thread::sleep(Duration::from_millis(100));
