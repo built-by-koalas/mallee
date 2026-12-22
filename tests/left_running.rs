@@ -1427,8 +1427,7 @@ fn a_mallee_in_a_hosts_tab_opens_no_host_in_it() {
     let agents = lab.root.join("agents");
     let env = lab.tmux(&agents, &["show-environment", "-g"]);
     assert!(env.contains("HOME=") && !env.contains("MALLEE_UI_HOST") && !env.contains("MALLEE_START"), "{env}");
-    let starts = |server: &Path, pane: &str, how: &str| {
-        lab.tmux(server, &["send-keys", "-t", pane, &format!("{} --here", env!("CARGO_BIN_EXE_mallee")), "Enter"]);
+    let drawn = |server: &Path, pane: &str, how: &str| {
         until(how, || {
             let screen = lab.tmux(server, &["capture-pane", "-p", "-t", pane]);
             let there = screen.contains("projects") || screen.contains("New tab");
@@ -1437,6 +1436,10 @@ fn a_mallee_in_a_hosts_tab_opens_no_host_in_it() {
         });
         assert_eq!(lab.hosts(), [host.clone()], "{how}: a host in a host");
     };
+    let starts = |server: &Path, pane: &str, how: &str| {
+        lab.tmux(server, &["send-keys", "-t", pane, &format!("{} --here", env!("CARGO_BIN_EXE_mallee")), "Enter"]);
+        drawn(server, pane, how);
+    };
     let shell = |server: &Path, args: &[&str]| lab.tmux(server, &[args, &["-P", "-F", "#{pane_id}"]].concat()).trim().to_string();
     // a thread's Terminal tab, which no terminal is attached to
     lab.settles("");
@@ -1444,6 +1447,9 @@ fn a_mallee_in_a_hosts_tab_opens_no_host_in_it() {
     let own = until("a shell", || lab.tmux(&agents, &["list-panes", "-a", "-F", "#{session_name} #{pane_id}"]).lines()
         .find(|s| s.starts_with("mallee-shell-")).map(|s| s.split(' ').nth(1).unwrap().to_string()));
     starts(&agents, &own, "a Terminal tab");
+    // a new worktree's, begun before any tab attaches to it
+    lab.tmux(&agents, &["new-session", "-d", "-s", "made", "-x", "120", "-y", "34", &format!("{} --here", env!("CARGO_BIN_EXE_mallee"))]);
+    drawn(&agents, "=made:", "a session no tab shows yet");
     // a shell in a tab
     let tab = shell(&host, &["new-window", "-d"]);
     starts(&host, &tab, "a shell in a tab");

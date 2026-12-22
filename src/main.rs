@@ -6795,26 +6795,30 @@ fn host_folder() -> PathBuf {
     PathBuf::from(tmp).join(format!("tmux-{}", rustix::process::getuid().as_raw()))
 }
 
-/// Whether this terminal is shown in a mallee host already: a tab of it, a thread's Terminal tab, or a session of
-/// the agents' server open in one of its tabs. The name in MALLEE_UI_HOST alone says nothing: a tmux server hands it
-/// on to every shell long after that host is gone.
+/// Whether this terminal is shown in a mallee host already: a tab of it, or a session of the agents' server open in
+/// one of its tabs. The name in MALLEE_UI_HOST alone says nothing: a tmux server hands it on to every shell long
+/// after that host is gone. Only the terminal nearest to this one is looked at, and only hosts whose sockets are
+/// where this one's would be; a session open both in a host and outside counts as in it.
 fn in_a_host() -> bool {
     if own_host().is_some() { return true; }
-    let Ok(pane) = std::env::var("TMUX_PANE") else { return false };
-    let said = |host: Option<&Path>, args: &[&str]| {
-        let mut tmux = Command::new("tmux");
-        if let Some(host) = host { tmux.arg("-S").arg(host); }
-        let out = tmux.args(args).stdin(std::process::Stdio::null()).output();
-        out.ok().filter(|o| o.status.success()).map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned())
+    let (Ok(tmux), Ok(pane)) = (std::env::var("TMUX"), std::env::var("TMUX_PANE")) else { return false };
+    let Some(socket) = tmux.rsplitn(3, ',').nth(2) else { return false };
+    // a server that doesn't answer must not hold the start
+    let ttys = |socket: &Path, args: &[&str]| {
+        let socket = socket.to_string_lossy();
+        let mut argv = vec!["tmux", "-S", &*socket];
+        argv.extend(args);
+        let said = mallee_machines::machines::run(&mallee_machines::Where::Here, &argv, Some(Duration::from_secs(1)));
+        said.unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>()
     };
-    if !said(None, &["show-options", "-qv", "-t", &pane, terminals::OWNER]).trim().is_empty() { return true; }
-    let clients = said(None, &["list-clients", "-t", &pane, "-F", "#{client_tty}"]);
-    if clients.trim().is_empty() { return false; }
+    let clients = ttys(Path::new(socket), &["list-clients", "-t", &pane, "-F", "#{client_tty}"]);
+    if clients.is_empty() {
+        // begun before a tab attaches to it (alone::start_in), or drawn from its screen (a Terminal tab, a job)
+        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        return real(socket) == real(&mallee_mux::tmux::socket());
+    }
     let hosts = std::fs::read_dir(host_folder()).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("mallee-ui-"));
-    hosts.into_iter().any(|host| {
-        let panes = said(Some(&host.path()), &["list-panes", "-a", "-F", "#{pane_tty}"]);
-        panes.lines().any(|tty| clients.lines().any(|c| c == tty))
-    })
+    hosts.into_iter().any(|host| ttys(&host.path(), &["list-panes", "-a", "-F", "#{pane_tty}"]).iter().any(|tty| clients.contains(tty)))
 }
 
 fn reload_host(setup: impl FnOnce(&mut Command)) -> Result<(), String> {
