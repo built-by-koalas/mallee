@@ -534,10 +534,13 @@ fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and
     let (view, cx) = shell(&pinned(), &mut app);
     cx.update(|_, cx| crate::notify::start(cx));
     let thread = || crate::sidebar::tests::thread("n-1", "Rotate keys", crate::State::Idle, crate::catalog::Day::Today);
-    let places: [(&str, fn(&mut Shell, &mut Context<Shell>)); 3] =
-        [("notes", |s, _| s.in_notes = true), ("designs", |s, cx| s.open_designs(cx)), ("the relay", |s, cx| s.open_account(cx))];
+    let open = |s: &mut Shell, place: &str, cx: &mut Context<Shell>| match place {
+        "notes" => s.in_notes = true,
+        "designs" => s.open_designs(cx),
+        _ => s.open_account(cx),
+    };
     let there = |s: &Shell| s.in_notes || s.in_designs || s.page.is_some();
-    for (place, open) in places {
+    for place in ["notes", "designs", "the relay"] {
         let go = |cx: &mut VisualTestContext| {
             view.update(cx, |s, cx| {
                 let project = |root: &str, threads| crate::Project { root: root.into(), threads, other_checkouts: vec![] };
@@ -546,7 +549,7 @@ fn a_folder_opened_or_refused_and_a_notification_clicked_leave_notes_designs_and
                 s.data = Some(crate::Catalog { projects, koala, waiting: false, unread: Default::default() });
                 (s.agents_read, s.project, s.selected, s.document) = (Some(Task::ready(())), 0, None, None);
                 s.told.insert("%n-1".into(), (Some("/no/such/shop".into()), thread().key()));
-                open(s, cx);
+                open(s, place, cx);
                 assert!(there(s), "{place}");
             });
             cx.run_until_parked();
