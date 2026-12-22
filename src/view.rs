@@ -2586,7 +2586,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         (vec![Span::styled("/memory ", Style::new().fg(accent())), Span::styled("keep: ", dim())], "a fact every agent here should start with".into())
     } else {
         // an agent starting or reading what it was handed: the title line's mallee says so
-        let hint = if app.sub_card.is_some() {
+        let hint = if card_has_keys(app) {
             format!("Tell {} more…   {}", app.agent_name(), app.keys.questions.hint(&app.keys, ratatui::crossterm::event::KeyCode::Esc, "or click to write here"))
         } else if app.nav.is_some() {
             format!("Reading · {}", app.keys.hint("i", "writes"))
@@ -2621,7 +2621,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         spans.push(Span::styled(hint, HOME_META));
         put(frame, x, y, w, Line::from(spans));
         hit(app, x + hw, y, w.saturating_sub(hw), 1, Hit::Draft(0, 0));
-        if app.home_pick.is_none() && app.sub_card.is_none() && app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw, y)); }
+        if app.home_pick.is_none() && !card_has_keys(app) && app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw, y)); }
         return;
     }
     // the composer: wrapped under itself, its rows starting where the words do
@@ -2635,12 +2635,15 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         let line = Line::from(spans);
         put(frame, x, y + i as u16, w, line);
     }
-    if app.sub_card.is_none() && app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw + cc as u16, y + (cr - skip) as u16)); }
+    if !card_has_keys(app) && app.layout_edit.is_none() && !left_over(app, frame.area().width) { frame.set_cursor_position((x + hw + cc as u16, y + (cr - skip) as u16)); }
 }
+
+/// A sub's card has the keys, and nothing over it or beside it takes them first.
+fn card_has_keys(app: &App) -> bool { app.sub_card.is_some() && app.overlay == Overlay::None && !app.dash && app.nav.is_none() }
 
 fn canvas_lead(app: &App) -> Vec<Span<'static>> {
     // (dim while a sub's card has the keys)
-    let you = if app.sub_card.is_some() { Span::styled("❯", dim()) } else { crate::review::mark("you").unwrap_or_else(|| Span::styled("❯", home_key().bold())) };
+    let you = if card_has_keys(app) { Span::styled("❯", dim()) } else { crate::review::mark("you").unwrap_or_else(|| Span::styled("❯", home_key().bold())) };
     let pad = GUTTER.saturating_sub(you.width());
     vec![you, Span::raw(" ".repeat(pad))]
 }
@@ -2721,7 +2724,7 @@ impl Draft {
         }
         let ready = quiet && !app.input.text.trim().is_empty();
         let mode = vim_mode(app).is_some();
-        if let Some(send) = self.send && app.sub_card.is_none() && (mode || !inline || ready && app.scroll == 0) {
+        if let Some(send) = self.send && !card_has_keys(app) && (mode || !inline || ready && app.scroll == 0) {
             let row = area.bottom() - 1;
             let len = Span::raw(&send).width() as u16;
             let style = if mode {
@@ -2744,7 +2747,7 @@ impl Draft {
             if let Some(action) = action { hit(app, at, row, w.saturating_sub(GUTTER as u16), 1, action); }
         }
         let (cr, cc) = self.cursor;
-        if app.sub_card.is_none() && app.layout_edit.is_none() && !left_over(app, frame.area().width) && (skip..skip + area.height as usize).contains(&cr) {
+        if !card_has_keys(app) && app.layout_edit.is_none() && !left_over(app, frame.area().width) && (skip..skip + area.height as usize).contains(&cr) {
             frame.set_cursor_position((at + cc as u16, y + (cr - skip) as u16));
         }
     }
@@ -2919,7 +2922,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         // what goes on while it works or starts: here, at the bottom, by the card (the mallee up top keeps its face)
         let (_, says, c) = mood(app);
         let left = vec![Span::styled(format!("{}  {says}", spin()), Style::new().fg(c))];
-        let right = if app.session.working() && app.sub_card.is_none() { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
+        let right = if app.session.working() && !card_has_keys(app) { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
         (left, right)
     } else if app.session.state.background > 0 && matches!(app.session.note.as_str(), "" | "Interrupted") {
         let prefix = if app.session.stopped.is_some() { "Turn stopped · " } else { "" };
@@ -5608,7 +5611,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     // the sidebar closed (or no room for it), a sub that asks says so over the card, so it is not missed (but never beside its own card:
     // reckoned with the rows the thread has without that line)
     // ponytail: its card counted as in view by lines, not by wrapped rows
-    let taken = if editing { rows.min(COMPOSER_ROWS as usize) as u16 } else { composer_rows(app, cw, full.height) + 1 };
+    let taken = if inline { rows as u16 } else if editing { rows.min(COMPOSER_ROWS as usize) as u16 } else { composer_rows(app, cw, full.height) + 1 };
     let free = bottom.saturating_sub(below + chips + taken + gap + 1) as usize;
     let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r <= free);
     let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
