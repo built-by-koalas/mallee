@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import Mallee
 
 // A connected chat on a host with a thread list, and what it sent.
@@ -707,5 +708,32 @@ private let homeFixture = URL(filePath: #filePath).deletingLastPathComponent().a
         phone.chat.openKeyLater = nil
         phone.close()
         #expect(!phone.chat.showsOpenKey)
+    }
+}
+
+@MainActor @Test func workingLineShowsAgentLogoOrKoala() {
+    #expect(WorkingLine.Mark.of(agent: "claude", koala: false) == .agent("claude"))
+    #expect(WorkingLine.Mark.of(agent: "codex", koala: false) == .agent("codex"))
+    #expect(WorkingLine.Mark.of(agent: "claude", koala: true) == .koala)
+    #expect(WorkingLine.Mark.of(agent: "", koala: false) == .koala)
+    #expect(WorkingLine.Mark.of(agent: "unknown", koala: false) == .koala)
+}
+
+@MainActor @Test func koalaStripsAreWholeFramesAndMatchSizeAndMotion() throws {
+    #expect(KoalaMark.Strip.pick(size: 18, motion: .still) == .smallIdle)
+    #expect(KoalaMark.Strip.pick(size: 34, motion: .still) == .smallIdle)
+    #expect(KoalaMark.Strip.pick(size: 47, motion: .think) == .smallThink)
+    #expect(KoalaMark.Strip.pick(size: 48, motion: .idle) == .smallIdle)
+    #expect(KoalaMark.Strip.pick(size: 54, motion: .think) == .think)
+    #expect(KoalaMark.Strip.pick(size: 64, motion: .still) == .idle)
+    #expect(KoalaMark.Strip.pick(size: 80, motion: .idle) == .idle)
+
+    for strip in KoalaMark.Strip.allCases {
+        let image = try #require(UIImage(named: strip.rawValue)?.cgImage, "Missing strip \(strip.rawValue)")
+        #expect(image.height == KoalaMark.frameSide * 2)
+        #expect(image.width >= KoalaMark.frameSide && image.width % KoalaMark.frameSide == 0)
+        let expected = image.width / KoalaMark.frameSide
+        #expect(KoalaMark.frames(of: strip, dark: true).count == expected)
+        #expect(KoalaMark.frames(of: strip, dark: false).count == expected)
     }
 }
