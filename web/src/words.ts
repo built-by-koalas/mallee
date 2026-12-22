@@ -1,6 +1,6 @@
 // A conversation as the page shows it: turns gathered into blocks, and what a folded block says.
 // The same rules as the desktop app's (desktop/src/thread.rs, src/transcript.rs).
-import type { Turn } from "./wire.ts";
+import type { AgentName, Turn } from "./wire.ts";
 import type { Entry } from "./world.ts";
 
 export type Kind = "person" | "prose" | "tools" | "edit" | "command" | "thought" | "helpers" | "news" | "question" | "marker";
@@ -187,4 +187,15 @@ export function marker(t: Turn): string {
     default:
       return t.text;
   }
+}
+
+/** Whether a server note is an unconfirmed Stop from the current turn. */
+export function isStopNote(note: string | undefined): boolean {
+  return note !== undefined && note.startsWith("Stop not confirmed");
+}
+
+/** Shown while the agent is still busy after an unconfirmed Stop, offering its own terminal. */
+export function stopNote(note: string | undefined, agent: AgentName): string | undefined {
+  if (!isStopNote(note)) return undefined;
+  return `${agent} hasn’t stopped yet. Press Stop again, or open this thread in mallee in the terminal.`;
 }

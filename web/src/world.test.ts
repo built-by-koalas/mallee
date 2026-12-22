@@ -70,3 +70,31 @@ test("left and come back to at once, nothing of the other thread shows", () => {
   w = after(w, { event: "opened", thread: "a" }, { event: "reset", count: 1 }, turn(1, "of a"));
   assert.equal(w.open?.entries?.[0]?.turn.text, "of a");
 });
+
+test("after Stop not confirmed, once the agent ends by itself, a new turn shows no stale stop note", () => {
+  // Working -> Stop not confirmed (stays shown while still busy)
+  let w = after(
+    opened("a"),
+    stateOf("a", { busy: true, stopping: false, since: 100 }),
+    { event: "note", text: "Stop not confirmed · check the agent's screen or try again" },
+  );
+  assert.equal(w.open?.note, "Stop not confirmed · check the agent's screen or try again");
+
+  // Agent ends by itself -> stale stop note is cleared
+  w = after(w, stateOf("a", { busy: false, stopping: false, interrupted: false }));
+  assert.equal(w.open?.note, undefined);
+
+  // New words sent -> working again, no stale stop note
+  w = after(w, stateOf("a", { busy: true, stopping: false, since: 200 }));
+  assert.equal(w.open?.note, undefined);
+
+  // Also cleared if a brand-new turn starts without a resting state in between
+  w = after(w, { event: "note", text: "Stop not confirmed · check the agent's screen or try again" });
+  assert.ok(w.open?.note);
+  w = after(w, stateOf("a", { busy: true, stopping: false, since: 300 }));
+  assert.equal(w.open?.note, undefined);
+
+  // Non-stop notes are not cleared by a state update
+  w = after(w, { event: "note", text: "Cancelled before sending" }, stateOf("a", { busy: false }));
+  assert.equal(w.open?.note, "Cancelled before sending");
+});

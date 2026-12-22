@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Turn } from "./wire.ts";
-import { blocks, summary } from "./words.ts";
+import { blocks, stopNote, summary } from "./words.ts";
 
 const turn = (n: number, kind: string, text: string, more: Partial<Turn> = {}): Turn => ({
   n, kind, text, at: "", status: "ok", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...more,
@@ -29,4 +29,15 @@ test("a fold says what was done, with names", () => {
   assert.equal(says(turn(1, "tool", "Used exec")), "Ran 1 command");
   assert.equal(summary([turn(1, "tool", "Read a", { status: "error" })], "").failed, 1);
   assert.equal(says(turn(1, "tool", "Read a", { status: "rejected" })), "1 rejected");
+});
+
+test("stopNote explains an unconfirmed Stop while busy and ignores other notes", () => {
+  assert.equal(stopNote(undefined, "claude"), undefined);
+  assert.equal(stopNote("", "claude"), undefined);
+  assert.equal(stopNote("Interrupted", "claude"), undefined);
+  assert.equal(stopNote("Couldn't stop codex · a menu was open, and is closed", "codex"), undefined);
+  assert.equal(
+    stopNote("Stop not confirmed · check the agent's screen or try again", "claude"),
+    "claude hasn’t stopped yet. Press Stop again, or open this thread in mallee in the terminal.",
+  );
 });

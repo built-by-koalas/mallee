@@ -1,5 +1,6 @@
 // All the page knows, and how each line from the server changes it. Pure: the same lines give the same page.
 import type { Agent, Code, FromServer, OpenState, Row, ThreadId, Turn } from "./wire.ts";
+import { isStopNote } from "./words.ts";
 
 /** A turn with a name of its own: an earlier conversation's turns can have the numbers of this one's. */
 export interface Entry {
@@ -77,10 +78,18 @@ function told(open: Open, line: Extract<FromServer, { event: "opened" | "taken" 
       return { ...open, refused: { error: "This thread was opened in another window.", code: "occupied" } };
     case "note":
       return { ...open, note: line.text };
-    case "state":
+    case "state": {
       // Of this one, or it says nothing here: one thread's question must never stand under another's name.
       if (line.thread === undefined || ![line.thread, line.was].some((id) => id === open.thread || id === open.by)) return open;
+      // Clear a Stop note once the turn ends or a new turn begins so it never follows into the next turn.
+      const turnEnded = !line.busy && !line.starting;
+      const newTurn = line.since !== undefined && open.state?.since !== undefined && line.since !== open.state.since;
+      if ((turnEnded || newTurn) && isStopNote(open.note)) {
+        const { note: _, ...rest } = open;
+        return { ...rest, thread: line.thread, state: line };
+      }
       return { ...open, thread: line.thread, state: line };
+    }
     case "reset": {
       const { coming: _, ...rest } = open;
       return line.count === 0 ? { ...rest, entries: [] } : { ...rest, coming: { left: line.count, entries: [] } };

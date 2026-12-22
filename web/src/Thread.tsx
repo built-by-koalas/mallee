@@ -12,7 +12,7 @@ import { Plan } from "./cards/Plan.tsx";
 import { QuestionCard } from "./cards/Question.tsx";
 import type { Link } from "./link.ts";
 import type { AgentName, Turn } from "./wire.ts";
-import { blocks, command, fileOf, label, marker, sameBlock, summary, type Block } from "./words.ts";
+import { blocks, command, fileOf, label, marker, sameBlock, stopNote, summary, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
 
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
@@ -60,12 +60,16 @@ function Now({ open, koala, now, live }: { open: Open; koala: boolean; now: numb
   if (!live) return <p class="now">{koala ? <Koala thinks={false} /> : <Logo agent={s.agent} />}Was working when this was last heard of</p>;
   const minutes = s.since ? Math.floor((now / 1000 - s.since) / 60) : 0;
   const parts = [minutes > 0 && `${minutes} min`, s.doing].filter(Boolean);
+  const stuck = !s.stopping ? stopNote(open.note, s.agent) : undefined;
   return (
-    <p class="now">
-      {koala ? <Koala thinks={true} /> : <Logo agent={s.agent} />}
-      <span>{s.stopping ? "Stopping" : s.starting ? "Starting" : "Working"}</span>
-      {parts.length > 0 && <span class="doing">· {parts.join(" · ")}</span>}
-    </p>
+    <>
+      <p class="now">
+        {koala ? <Koala thinks={true} /> : <Logo agent={s.agent} />}
+        <span>{s.stopping ? "Stopping" : s.starting ? "Starting" : "Working"}</span>
+        {parts.length > 0 && <span class="doing">· {parts.join(" · ")}</span>}
+      </p>
+      <p class={stuck ? "now wait" : "hidden"} role="status">{stuck ?? ""}</p>
+    </>
   );
 }
 
