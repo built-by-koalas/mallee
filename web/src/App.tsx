@@ -38,7 +38,7 @@ export function App({ world, status, route, now, does }: Shown & { does: Does })
     return (
       <main class="whole">
         <Empty title="Open mallee again">
-          This window’s address no longer fits: mallee was started again since, or the address was opened without its key. Run <code>mallee web</code> in a terminal. It opens the right one.
+          mallee in the browser was stopped or started again since, or this address was already used. Open it from mallee again: that opens the right one. Your threads and agents are not touched by this.
         </Empty>
       </main>
     );
@@ -118,7 +118,7 @@ function Lost({ status, known, retry }: { status: Status; known: boolean; retry:
   return (
     <div class={known ? "notice late" : "notice"} role="status">
       {known ? <><b>Connection lost.</b> What you see is from {since}. </> : <b>Not connected. </b>}
-      {status.why ?? <>Is <code>mallee web</code> still running in its terminal? It comes back by itself.</>}{" "}
+      {status.why ?? <>What you write is kept here. It comes back by itself.</>}{" "}
       <button class="plain" onClick={retry}>Try now</button>
     </div>
   );
