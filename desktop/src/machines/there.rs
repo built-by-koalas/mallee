@@ -160,7 +160,7 @@ pub(crate) fn placed(there: &There, root: &str, read: &[Machine]) -> Vec<Agent> 
         _ => Some(m),
     });
     let known: Vec<Machine> = known.cloned().collect();
-    let agent = |a: Away| Agent { id: a.id, parent: None, agent: a.agent, at: a.at, state: a.state, live: true };
+    let agent = |a: Away| Agent { id: a.id, parent: None, agent: a.agent, at: Some(a.at), state: a.state, live: true, ..Default::default() };
     agents(root, &known).into_iter().map(agent).collect()
 }
 

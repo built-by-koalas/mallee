@@ -125,10 +125,11 @@ fn agents(koala: &Thread, threads: &[Thread], project: usize, places: &[Machine]
                 id: id.clone(),
                 parent: parent.map(str::to_owned),
                 agent: t.head.agent.clone(),
-                at: place(t.remote.as_ref().map_or("", |r| &r.machine), &t.head.cwd, places),
+                at: Some(place(t.remote.as_ref().map_or("", |r| &r.machine), &t.head.cwd, places)),
                 state: t.state,
                 // A run has no terminal of its own, and may ask for one of its steps.
                 live: t.pane.is_some() || crate::factory::is_run(t) && matches!(t.state, State::Working | State::Waiting),
+                ..Default::default()
             });
         }
         for sub in &t.subs {
