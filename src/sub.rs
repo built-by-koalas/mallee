@@ -1083,21 +1083,29 @@ pub(crate) fn permission(a: &Asks) -> bool {
 /// Whether choosing `n` lets the agent do what it asks leave for: any choice of an approval that isn't plainly a no.
 pub fn grants(a: &Asks, n: u64) -> bool {
     let Some(option) = (n as usize).checked_sub(1).and_then(|i| a.options.get(i)) else { return false };
-    let no = ["no", "reject", "deny", "don't", "don’t", "cancel", "back", "exit", "quit", "skip", "decline", "abort", "stop"];
-    leave(a) && !no.contains(&first(option).as_str())
+    leave(a) && !says_no(option)
+}
+
+/// Whether an option is plainly a no: "No, and say what to do", "Reject", never "No sandbox" or "Don't ask again".
+fn says_no(option: &str) -> bool {
+    let option = option.trim().to_lowercase();
+    let (word, rest) = option.split_at(option.find(|c: char| !c.is_alphanumeric()).unwrap_or(option.len()));
+    match word {
+        "no" => !rest.trim_start().starts_with(char::is_alphanumeric),
+        "reject" | "deny" | "decline" | "cancel" | "abort" => true,
+        _ => false,
+    }
 }
 
 /// Whether it may be an approval, as whoever draws it has to take it: any question of several lines that isn't surely
 /// one about the task (with boxes to tick, several together, or a field for words of your own) is taken as one.
 pub fn leave(a: &Asks) -> bool {
-    let yes = |o: &String| matches!(first(o).as_str(), "yes" | "allow" | "approve" | "always" | "accept" | "proceed" | "trust");
+    let yes = |o: &String| {
+        let word = o.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).unwrap_or("").to_lowercase();
+        matches!(word.as_str(), "yes" | "allow" | "approve" | "always" | "accept" | "proceed" | "trust")
+    };
     let task = !a.ticked.is_empty() || !a.tabs.is_empty() || asks::own_key(a, "codex").is_some();
     permission(a) || a.options.iter().any(yes) || !task && a.text.trim().contains('\n')
-}
-
-/// A text's first word, by which an option says yes or no.
-fn first(o: &str) -> String {
-    o.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’')).find(|w| !w.is_empty()).unwrap_or("").to_lowercase()
 }
 
 /// A question's words as they are drawn, never stored or compared: what hides in them is spelled out, a tab takes room.
@@ -1735,7 +1743,8 @@ mod tests {
         assert_eq!(grants("Do you want to proceed?", &["Yes", "Yes, and don't ask again", "No, and tell Claude what to do"]), [true, true, false]);
         assert_eq!(grants("Would you like to run it?\n\n$ ls", &["Yes, just this once", "No, continue without running it"]), [true, false]);
         assert_eq!(grants("Allow rm -rf out?", &["Allow once", "Always allow", "Reject"]), [true, true, false]);
-        assert_eq!(grants("Can I proceed?", &["Trust and continue", "Back to menu"]), [true, false]);
+        assert_eq!(grants("Can I proceed?", &["Trust and continue", "Back to menu"]), [true, true], "only what is plainly a no");
+        assert_eq!(grants("Allow it?", &["No sandbox", "Don't ask again", "No (esc)", "Cancel"]), [true, true, false, false]);
         assert_eq!(grants("Which suite?", &["Unit", "All"]), [false, false]);
         assert!(!super::grants(&Asks::default(), 1));
     }
