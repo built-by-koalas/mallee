@@ -267,7 +267,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
     if mallee_driver::asks::cut(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
-    if mallee_driver::asks::unread(agent, expected) { return Err(format!("Mallee doesn't answer {agent}'s approvals yet. Open this conversation in Terminal to answer.")); }
+    if mallee_driver::asks::unread(agent, expected) { return Err(format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")); }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
@@ -277,6 +277,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         Reply::Note(..) => return Err("This question does not take notes".into()),
         Reply::Words(text) if a.ticked.is_empty() => {
             let key = own_key(&a, agent).ok_or("This question only takes one of the listed options")?;
+            if key.len() > 1 { return Err(mallee_driver::asks::PAST_NINE.into()); }
             if agent != "claude" && request.is_none() {
                 prompt.keys(&[&key], false)?;
                 std::thread::sleep(Duration::from_millis(400));
@@ -342,6 +343,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             prompt.keys(keys, changed && (keys == ["Enter"] || !live.numbered))
         });
     }
+    if keys.iter().any(|&n| n > 9) { return Err(mallee_driver::asks::PAST_NINE.into()); }
     // A tick is a toggle. Wait for the redraw, never send it twice on a slow pane.
     for n in keys {
         if current()?.ticked != a.ticked { return Err("The selection changed. Review the choices.".into()); }
@@ -545,6 +547,7 @@ pub(crate) fn pick(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), Stri
 fn toggle(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
     if n == 0 || n > a.ticked.len() as u64 { return Err("Missing checkbox".into()); }
     if current(pane, agent, a)?.ticked != a.ticked { return Err("The selection changed. Review the choices.".into()); }
+    if n > 9 { return Err(mallee_driver::asks::PAST_NINE.into()); }
     let keys = mallee_driver::asks::keys(a, n);
     Prompt::new(pane, agent, a)?.keys(&[&keys[0]], false)
 }

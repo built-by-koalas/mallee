@@ -137,8 +137,15 @@ const CODEX_APPROVALS: bool = false;
 
 fn codex_approvals() -> bool { CODEX_APPROVALS || cfg!(debug_assertions) && std::env::var_os("MALLEE_TEST_CODEX_APPROVALS").is_some() }
 
-/// An approval answered in the agent's own terminal only: `cut`, or one of codex's.
-pub fn unread(agent: &str, a: &Asks) -> bool { cut(agent, a) || agent == "codex" && approval(agent, a) && !codex_approvals() }
+/// An approval answered in the agent's own terminal only: `cut`, one of codex's, or opencode's with an "Always allow" that
+/// Enter could take (see `answer`): only its no could be given from here, and that alone is not worth a list of choices.
+pub fn unread(agent: &str, a: &Asks) -> bool {
+    cut(agent, a) || agent == "codex" && approval(agent, a) && !codex_approvals()
+        || agent == "opencode" && a.across && a.options.iter().any(|o| o == "Always allow")
+}
+
+/// Choices are numbered past what one key says: of "10", opencode takes the 1 at once.
+pub const PAST_NINE: &str = "Choose this option in Terminal. Nothing was answered.";
 
 /// An approval whose command or edit is not all on the screen: the top of its box has scrolled off, or the agent cut
 /// its command short. Nobody can say which one it is.
@@ -644,6 +651,7 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
     if n < 1 || n as usize > asks.options.len() {
         return Err("That option is no longer available".into());
     }
+    if n > 9 && (asks.numbered || !asks.ticked.is_empty()) { return Err(PAST_NINE.into()); }
     // several taken together: its number ticks it, and no Enter (that takes the one the cursor is on)
     if !asks.ticked.is_empty() {
         return keys(&[&n.to_string()]);
@@ -657,12 +665,15 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
             _ => Ok(()),
         };
     }
-    // each option has a key of its own; one that only moves to it (grok's) is taken with Enter
+    // each option has a key of its own; one that only moves to it (of grok's approval) is taken with Enter, seen there.
+    // Elsewhere Enter has a meaning of its own: at grok's trust of a folder it is a yes
     if let Some(key) = asks.keys.get(n as usize - 1) {
         keys(&[key])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
         return match by(agent, &read()) {
-            Some(now) if still(&now, &asks) => keys(&["Enter"]),
+            Some(now) if still(&now, &asks) && now.text.starts_with("grok asks to") => {
+                if now.selected == n { keys(&["Enter"]) } else { Err("The menu moved. Check the selected option.".into()) }
+            }
             _ => Ok(()),
         };
     }
@@ -1174,6 +1185,25 @@ mod tests {
     }
 
     #[test]
+    fn no_key_takes_another_choice_than_the_one_picked() {
+        let none = |k: &[&str]| -> Result<(), String> { panic!("{k:?}") };
+        let list = |ticks: &str| format!("Which one?\n{}\nEnter to select · ↑/↓ to navigate · Esc to cancel\n", (1..=12).map(|n| format!("{} {n}. {ticks}Plum {n}\n", if n == 1 { "❯" } else { " " })).collect::<String>());
+        for ticks in ["", "[ ] "] {
+            assert_eq!(by("claude", &list(ticks)).unwrap().options.len(), 12);
+            assert_eq!(answer("claude", 10, || list(ticks), none), Err(PAST_NINE.into()));
+        }
+        // grok, slow to redraw: its Enter only where the mark was seen on the pick, and none after its no to a folder
+        let grok = |second: bool| format!("  ┃  ›  Tidy up\n  ┃  │ rm -rf build\n  ┃\n  ┃  2 ({}) Yes, proceed\n  ┃  3 ({}) No, reject\n  ┃\n  2/3:select  │  Tab:next option  │  Esc:scrollback\n", if second { '○' } else { '●' }, if second { '●' } else { '○' });
+        let folder = "   Do you trust the contents of this directory?\n        /srv/a\n      Yes, proceed                 y\n      No, quit                     n\n".to_string();
+        for (screen, moves, pressed) in [(grok(false), false, vec!["3"]), (grok(false), true, vec!["3", "Enter"]), (folder, false, vec!["n"])] {
+            let went = std::cell::RefCell::new(vec![]);
+            let said = answer("grok", 2, || if moves && !went.borrow().is_empty() { grok(true) } else { screen.clone() }, |k: &[&str]| { went.borrow_mut().push(k.join(" ")); Ok(()) });
+            assert_eq!(*went.borrow(), pressed);
+            assert_eq!(said.is_err(), pressed == ["3"]);
+        }
+    }
+
+    #[test]
     fn opencode_never_takes_more_than_was_picked() {
         // as the real one (2.5.1): the choices go round, and the plain screen doesn't say which is marked
         for options in [vec!["Allow once", "Always allow", "Reject"], vec!["Allow once", "Reject"]] {
@@ -1224,10 +1254,10 @@ mod tests {
         // the real one (2.5.1), 100 and 70 columns wide: it shows 8 and 6 lines of a longer command, and no sign of the rest
         let real = |n: usize, narrow: bool, keys: &str| format!("  ┃\n  ┃  △ Permission required\n  ┃\n{}  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject{}{keys}  ⇆ select  enter confirm\n  ┃\n\n",
             (1..=n).map(|i| format!("  ┃  {}rm -rf build/part-{i:02}\n", if i == 1 { "$ " } else { "" })).collect::<String>(), if narrow { "\n  ┃\n  ┃  " } else { "      " });
-        for (n, narrow, keys, cut) in [(2, false, "ctrl+f fullscreen", false), (7, false, "ctrl+f fullscreen", false), (8, false, "ctrl+f fullscreen", true),
+        for (n, narrow, keys, short) in [(2, false, "ctrl+f fullscreen", false), (7, false, "ctrl+f fullscreen", false), (8, false, "ctrl+f fullscreen", true),
             (5, true, "ctrl+f fullscreen", false), (6, true, "ctrl+f fullscreen", true), (2, false, "ctrl+f minimize", true), (2, true, "ctrl+f minimize", true)] {
             let a = by("opencode", &real(n, narrow, keys)).unwrap();
-            assert!(unread("opencode", &a) == cut && a.text.ends_with('…') == cut && a.text.contains("rm -rf build/part-02"), "{n} {narrow} {keys}: {a:?}");
+            assert!(cut("opencode", &a) == short && a.text.ends_with('…') == short && a.text.contains("rm -rf build/part-02"), "{n} {narrow} {keys}: {a:?}");
         }
         // windows 8 to 12 rows high, as the real one draws them: a line of the command stands where the choices would
         let command = "  ┃\n  ┃  △ Permission required\n  ┃\n  ┃  $ echo ok\n  ┃  Allow once   Always allow   Reject   enter confirm\n";
@@ -1236,7 +1266,9 @@ mod tests {
             assert!(unread("opencode", &by("opencode", &format!("{command}{low}")).unwrap()), "{low}");
         }
         let a = by("opencode", &format!("{command}{choices}  ┃\n\n")).unwrap();
-        assert!(!unread("opencode", &a) && a.text.contains("rm -rf ~"), "{a:?}");
+        assert!(!cut("opencode", &a) && a.text.contains("rm -rf ~"), "{a:?}");
+        // whole, and still answered in its terminal while it offers more than this once
+        assert!(unread("opencode", &a) && !unread("opencode", &Asks { options: vec!["Allow once".into(), "Reject".into()], ..a }));
         // an edit's changes scroll inside the box, and a tool's call shows no more than its name
         for what in ["  → Edit a.txt\n  ┃\n  ┃  1 + line 01", "  ⚙ Call tool shop_refund\n  ┃\n  ┃  Tool: shop_refund"] {
             let a = by("opencode", &format!("  ┃  △ Permission required\n  ┃  {what}\n  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject      ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃\n\n")).unwrap();
