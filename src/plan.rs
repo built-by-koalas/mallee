@@ -190,6 +190,13 @@ fn approved(agent: &str, text: &str) -> bool {
     }
 }
 
+/// Whether words said at `at` came after the file's version (ns), beside their order in the thread.
+/// grok's turns say only the minute, and it marks its steps done in the file: for it their order tells.
+// ponytail: a turn's time is in seconds; a new version in Start's own second stays hidden
+fn said_after(agent: &str, at: &str, version: u64) -> bool {
+    agent == "grok" || crate::types::seconds(at).is_none_or(|at| at >= (version / 1_000_000_000) as i64)
+}
+
 /// The plan an agent last gave for approval in a conversation, whether or not it is started: the file or
 /// words it gave, and "started" once the person said so after it last changed.
 pub fn find<'a, I>(agent: &str, transcript: &Path, turns: I) -> Option<Plan>
@@ -215,8 +222,7 @@ where
         // claude's own approval is its call's result
         (t.n == n && t.name == "ExitPlanMode" && t.status == "ok")
             || t.n > last && t.kind == "asked" && approved(agent, &t.text)
-                // ponytail: a turn's time is in seconds; a new version in Start's own second stays hidden
-                && (file.is_none() || crate::types::seconds(&t.at).is_none_or(|at| at >= (version / 1_000_000_000) as i64))
+                && (file.is_none() || said_after(agent, &t.at, version))
     });
     Some(Plan { agent: agent.into(), from, version, started, log: transcript.into() })
 }

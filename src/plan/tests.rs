@@ -91,6 +91,9 @@ fn groks_plan_is_its_words_then_the_file_it_revises_until_it_is_approved() {
     assert_eq!(named("grok", &edit), Some(file.as_str()));
     let go = asked(3, "Add mul\n\nImplement the plan as specified, it is attached for your reference. Do NOT edit the plan file itself.", "");
     assert!(find("grok", &log, [&given, &go].into_iter()).unwrap().started);
+    // it writes its steps' state in the file once it starts: later than the minute its turn gives
+    assert!(said_after("grok", "2023-11-14T22:13:00Z", T * 1_000_000_000));
+    assert!(!said_after("claude", "2023-11-14T22:13:00Z", T * 1_000_000_000), "changed since");
 }
 
 #[test]
