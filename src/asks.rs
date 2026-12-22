@@ -198,10 +198,18 @@ pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     identity(pane, agent, a)
 }
 
+/// The pane's screen and what it asks, while that is `a`. An agent clears its screen before it draws the same box
+/// again: a look that finds another question, or none, is taken again before it counts.
+fn look(pane: &str, agent: &str, a: &Asks) -> Option<(String, Asks)> {
+    let same = |screen: &str| parse(pane, agent, screen).filter(|now| same_content(a, now));
+    let screen = crate::session::settled(|| crate::mux::capture(pane), |screen| same(screen).is_some());
+    same(&screen).map(|now| (screen, now))
+}
+
 /// The person can still answer an ambiguous tab locally, where the screen is in front of them.
 fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
     let nonce = appearance(pane, agent, a)?;
-    parse(pane, agent, &crate::mux::capture(pane)).filter(|now| same_content(a, now))?;
+    look(pane, agent, a)?;
     (appearance(pane, agent, a)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
 }
 
@@ -236,7 +244,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
-    let mut a = current()?;
+    let mut a = look(pane, agent, expected).ok_or(CHANGED)?.1;
     if agent == "codex" && takes_note(expected) { return codex::reply(&prompt, expected, reply); }
     let (ns, custom) = match reply {
         Reply::Note(..) => return Err("This question does not take notes".into()),

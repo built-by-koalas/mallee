@@ -946,7 +946,14 @@ pub(crate) const CHANGED: &str = "The question changed or closed. Nothing was se
 /// What `p` asks now, when it is still the question that was shown, with the ticks shown on it; else
 /// why not. A question that changed or closed since it was read is never answered.
 pub fn still_asks(p: &mux::Pane, shown: &Question, ticks: Vec<bool>) -> Result<Question, String> {
-    let mut q = observe(p).1.filter(|q| shown.same(q)).ok_or(CHANGED)?;
+    let mut now = observe(p).1;
+    // a box caught half drawn is looked at again; a stream's request is not drawn
+    for _ in 0..5 {
+        if !p.stream.is_empty() || now.as_ref().is_some_and(|q| shown.same(q)) { break; }
+        std::thread::sleep(Duration::from_millis(100));
+        now = observe(p).1;
+    }
+    let mut q = now.filter(|q| shown.same(q)).ok_or(CHANGED)?;
     if q.request.is_none() {
         q.asks.ticked = ticks;
     }

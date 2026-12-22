@@ -544,7 +544,7 @@ fn background_jobs(screen: &str) -> usize {
 /// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
 /// each change (and again each second, for what waits on time), so an answer comes in as it is written.
 fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
-    let (mut epoch, mut stream, mut screen) = (None, None, None);
+    let (mut epoch, mut stream, mut screen, mut asked) = (None, None, None, false);
     loop {
         let t = target.lock().unwrap().clone();
         if epoch != Some(t.epoch) {
@@ -577,6 +577,8 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             thread::sleep(Duration::from_millis(300));
             seen = mux::capture(&t.pane);
         }
+        // a phone's question does not go and come back while its box is drawn again
+        if asked && t.opened.is_some() { seen = settled(|| mux::capture(&t.pane), |now| asks::on_screen(&t.agent, now).is_some()); }
         let (working, interrupted) = match t.agent.as_str() {
             "codex" => codex_status(&seen),
             "claude" => (live::working(&t.agent, &seen), claude_interrupted(&seen)),
@@ -588,6 +590,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             Some(p) => sub::observe(p).1.map(|q| types::Asks { prompt: q.request, ..q.asks }),
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
+        asked = asks.is_some();
         let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen) };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;

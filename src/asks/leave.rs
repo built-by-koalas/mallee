@@ -166,8 +166,7 @@ fn agy_call(pane: &str) -> Option<(String, Turn)> {
 
 /// The place in its transcript of the call that all of agy's box on `pane` is about, while it still asks `a`.
 pub(super) fn called(pane: &str, a: &Asks) -> Option<String> {
-    let screen = crate::mux::capture(pane);
-    super::on_screen("agy", &screen).filter(|now| super::same_content(a, now))?;
+    let (screen, _) = super::look(pane, "agy", a)?;
     let (place, turn) = agy_call(pane)?;
     command("agy", &screen, std::iter::once(&turn))?.1.then_some(place)
 }
