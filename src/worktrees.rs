@@ -15,7 +15,7 @@ pub struct Key {
 }
 
 impl Key {
-    fn new(machine: &str, path: &str) -> Self {
+    pub fn new(machine: &str, path: &str) -> Self {
         let machine = if machine == mallee_machines::LOCAL { "" } else { machine };
         let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
         Self { machine: machine.into(), path: path.into() }

@@ -319,7 +319,7 @@ impl App {
     }
 
     /// Waits until it is told. Where the host didn't take it, this tab keeps its own: what the host has is no news.
-    pub(super) fn told(&mut self) {
+    pub(super) fn focus_told(&mut self) {
         if let Some(telling) = self.sidebar.telling.take() && let Ok(Some(there)) = telling.join() {
             self.sidebar.focus_said = Some(there);
             self.session.note = "Your other tabs were not told of this focus".into();
@@ -407,7 +407,7 @@ impl App {
         let to = worktrees::goes_to(&key, hand.as_deref(), &agents);
         if to.is_some_and(|a| Some(&a.id) == hand.as_ref()) { return; }
         // the window it goes to begins with this focus: told before it is opened
-        self.told();
+        self.focus_told();
         match to {
             // (never a sub, so among the first)
             Some(a) => if let Some(t) = threads.iter().find(|t| id(&t.row.item) == a.id) {

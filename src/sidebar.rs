@@ -855,7 +855,7 @@ impl App {
     /// Neither the multiplexer nor another project's transcript index should block the keys.
     pub(super) fn refresh_sidebar(&mut self) {
         let open = self.left_at.is_some() || self.dash || self.on_inbox() || view::left_open(self, self.cols);
-        if self.sidebar.telling.as_ref().is_some_and(|j| j.is_finished()) { self.told(); }
+        if self.sidebar.telling.as_ref().is_some_and(|j| j.is_finished()) { self.focus_told(); }
         let state = &mut self.sidebar;
         if state.reading.as_ref().is_some_and(|j| j.is_finished()) && let Some(j) = state.reading.take()
             && let Ok((panes, focus)) = j.join()
@@ -1526,7 +1526,6 @@ impl Row {
     fn name_at(&self) -> u16 {
         match self.item {
             Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
-            Item::Only(_) => grid::LOGO + 2,
             Item::Worktree { .. } | Item::MoreWorktrees(_) | Item::Earlier(_) | Item::Hidden(_) | Item::Label | Item::Section { .. } | Item::New | Item::NewIn(_)
                 | Item::Elsewhere(_) | Item::Archived | Item::Pane(_) => grid::LOGO,
             _ => grid::NAME,
