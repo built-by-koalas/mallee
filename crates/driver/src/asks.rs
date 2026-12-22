@@ -108,6 +108,10 @@ fn codex_or_agy(options: &[String]) -> bool {
         "No, and tell Codex", "No, continue without permissions", "No, continue without running it"].iter().any(|w| o.starts_with(w)))
 }
 
+/// Whether an approval of `agent` can be worded as codex's and agy's are: the others word theirs in their own way, so
+/// there it is a question about the task in the same words. An agent not known here may be either.
+fn words_as_codex(agent: &str) -> bool { matches!(agent, "codex" | "agy") || !known(agent) }
+
 /// Whether it is leave for a command or an edit, by its choices and what its box says anywhere: the question can wrap.
 /// One of claude's own questions has a choice to type in; its plan and codex's question with a note are none either.
 pub fn approval(agent: &str, a: &Asks) -> bool { asks_leave(agent, a, &format!("{} {}", a.text, a.drawn)) }
@@ -121,7 +125,7 @@ fn asks_leave(agent: &str, a: &Asks, said: &str) -> bool {
     tool || a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow") || o.starts_with("Allow once"))
         // its approval of a tool ("Allow   Run the tool and continue"): under a title of the tool's own, so `unread`
         || agent == "codex" && a.options.first().is_some_and(|o| o.starts_with("Allow"))
-        || agent != "claude" && (codex_or_agy(&a.options) || HEADINGS.iter().any(|h| a.drawn.starts_with(h)))
+        || words_as_codex(agent) && (codex_or_agy(&a.options) || HEADINGS.iter().any(|h| a.drawn.starts_with(h)))
         || claude && a.options.first().is_some_and(|o| o.starts_with("Yes"))
             && said.split_whitespace().collect::<String>().contains("Doyouwantto"))
 }
@@ -153,7 +157,7 @@ pub const PAST_NINE: &str = "Choose this option in Terminal. Nothing was answere
 // heading scrolled off, a line of the command in the same words is taken for it. Only its transcript could tell.
 pub fn cut(agent: &str, a: &Asks) -> bool {
     if a.drawn.is_empty() && a.text == GROK_UNREAD { return true; }
-    if approval(agent, a) && (agent == "codex" || agent != "claude" && codex_or_agy(&a.options)) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
+    if approval(agent, a) && (agent == "codex" || words_as_codex(agent) && codex_or_agy(&a.options)) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
     // claude's: to proceed, to make this edit, to create or overwrite this file
     if a.drawn.is_empty() { return a.across || approval(agent, a); }
     let command = approval(agent, a) || ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
@@ -1175,6 +1179,13 @@ mod tests {
         assert!(unread("agy", &off), "whose path is off the screen: {off:?}");
         let off = by("agy", "Allow this?\n\n> 1. Allow once\n  2. Deny\n\n  ↑/↓ Navigate\n").unwrap();
         assert!(unread("agy", &off), "{off:?}");
+        // about the task, with a choice in codex's words: of an agent that never asks leave with them
+        let task = "  How should the release go on?\n\n❯ 1. Yes, proceed with …\n  2. No, wait\n\n  ↑↓ select  enter submit  esc dismiss\n";
+        for agent in ["opencode", "grok", "pi", "claude"] {
+            let a = by(agent, task).unwrap();
+            assert!(!approval(agent, &a) && !unread(agent, &a), "{agent}: {a:?}");
+        }
+        for agent in ["codex", "agy", ""] { assert!(unread(agent, &by(agent, task).unwrap()), "{agent}"); }
         // the same words in the plan above a question
         for agent in ["codex", "claude", ""] {
             let plan = by(agent, "  Do you want to keep the old file?\n\n  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back\n").unwrap();
