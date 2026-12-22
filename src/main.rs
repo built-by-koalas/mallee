@@ -6209,7 +6209,7 @@ impl App {
             Char('z') => self.host(&["resize-pane", "-Z"], &["pane.zoom"]),
             Char('q') => self.host(&["display-panes"], &[]),
             Char('!') => self.host(&["break-pane"], &[]),
-            Char(',') => self.host(&["command-prompt", "-I", "#W", "rename-window '%%'"], &[]),
+            Char(',') => self.host(&RENAME_TAB, &[]),
             Char('v') => self.own_screen(),
             Char('?') => self.help = Some(Help::default()),
             Char('[') if !self.shown.is_empty() => self.enter_nav(),
@@ -6807,7 +6807,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                 std::process::exit(0);
             }
             "dash" if a.agent.is_none() && !a.dash => a.dash = true,
-            _ if a.agent.is_none() && !arg.starts_with('-') => a.agent = Some(arg),
+            _ if a.agent.is_none() && mux::AGENTS.contains(&arg.as_str()) => a.agent = Some(arg),
             _ => return Err(format!("mallee: unknown argument {arg}")),
         }
     }
@@ -6863,6 +6863,10 @@ fn main() {
     }
 }
 
+/// A name of the person's own for a tab: an option of its window, so neither the thread's title nor tmux writes over
+/// it; empty gives the tab its own name back. (No comma in -p or -I: tmux splits them there.)
+const RENAME_TAB: [&str; 6] = ["command-prompt", "-p", "Tab name (empty for its own):", "-I", "#{@mallee_name}", "set-option -w @mallee_name \"%%%\""];
+
 // Use the same rule on both sides of a shell/chat switch.
 const GO_LEFT: [&str; 5] = ["if-shell", "-F", "#{==:#{window_panes},1}", "previous-window", "select-pane -L"];
 const GO_RIGHT: [&str; 5] = ["if-shell", "-F", "#{==:#{window_panes},1}", "next-window", "select-pane -R"];
@@ -6907,7 +6911,7 @@ fn shell_keys(host: &mut Command, keys: &keys::Keys) {
             Char('p') => &["previous-window"],
             Char('n') => &["next-window"],
             Char('l') => &["last-window"],
-            Char(',') => &["command-prompt", "-I", "#W", "rename-window '%%'"],
+            Char(',') => &RENAME_TAB,
             Char('|') => &["split-window", "-h", "-c", "#{pane_current_path}"],
             Char('-') => &["split-window", "-v", "-c", "#{pane_current_path}"],
             Left => &GO_LEFT,
@@ -7043,12 +7047,12 @@ fn tmux_tab_format(current: bool, accent: &str, layout: &tui::Layout) -> String 
     };
     // Double literal hashes after measuring, so e.g. #42 neither moves × nor injects tmux styles.
     let title = match layout.tabs_width {
-        0 => tmux_esc("#{@mallee_tab}"),
+        0 => tmux_esc("#{?@mallee_name,#{@mallee_name},#{@mallee_tab}}"),
         w => {
             let mid = w.min(17);
             let narrow = w.min(11);
             let width = format!("#{{?#{{e|>:#{{client_width}},80}},{w},#{{?#{{e|>=:#{{client_width}},60}},{mid},{narrow}}}}}");
-            tmux_esc(&format!("#{{=/#{{e|-:{width},1}}/…:#{{@mallee_tab}}}}"))
+            tmux_esc(&format!("#{{=/#{{e|-:{width},1}}/…:#{{?@mallee_name,#{{@mallee_name}},#{{@mallee_tab}}}}}}"))
         }
     };
     let agent = if layout.tabs_agent {
@@ -7077,7 +7081,8 @@ fn tmux_tab_format(current: bool, accent: &str, layout: &tui::Layout) -> String 
     let shell_folder = format!("#{{?#{{e|>:#{{client_width}},80}}, {},}}", tmux_esc("#{b:pane_current_path}"));
     let shell_tab = format!("#[{quiet_style}]$ {}{shell_folder}", tmux_esc("#{window_name}"));
     let fallback = tmux_esc("#{b:pane_current_path}");
-    let other = format!("#{{?#{{m:*@*,#{{window_name}}}},{machine_tab},#{{?#{{m/i:mallee,#{{window_name}}}},{fallback},{shell_tab}}}}}");
+    let named = format!("#[{quiet_style}]{}", tmux_esc("#{@mallee_name}"));
+    let other = format!("#{{?@mallee_name,{named},#{{?#{{m:*@*,#{{window_name}}}},{machine_tab},#{{?#{{m/i:mallee,#{{window_name}}}},{fallback},{shell_tab}}}}}}}");
     format!("  {zoomed}#{{?@mallee_tab,{mallee_tab},{other}}}")
 }
 
@@ -8323,6 +8328,8 @@ mod tests {
             }
             assert_eq!(depth, 0, "unbalanced braces in {s}");
         };
+        // tmux splits a prompt and its first words at a comma
+        assert!(!super::RENAME_TAB[..5].iter().any(|a| a.contains(',')));
         let def = crate::tui::Layout::default();
         for current in [false, true] {
             let fmt = super::tmux_tab_format(current, "#87c0ba", &def);
@@ -8331,6 +8338,7 @@ mod tests {
                 assert!(fmt.contains(mark), "missing {mark:?} in {fmt}");
             }
             assert!(fmt.contains("@mallee_tab_agent"), "missing agent slot in {fmt}");
+            assert_eq!(fmt.matches("?@mallee_name,").count(), 2, "a name of your own wins on a thread's tab and on a shell's: {fmt}");
             assert!(fmt.contains(r"s|[#]|\0\0|"), "missing hash escaping in {fmt}");
             assert!(!fmt.contains("#{window_index}") && !fmt.contains("@mallee_tab_project") && !fmt.contains("this computer"), "{fmt}");
         }
