@@ -654,6 +654,7 @@ fn exact_thread_or_the_checkout_in_the_host_session() {
 // ---- the app ----
 
 const CHOOSE_FIRST: &str = "Your words are in the message box. To answer, choose first.";
+const CHOOSE: &str = "Choose first, with an arrow or a number.";
 const ON_ITS_WAY: &str = "The answer before is still on its way.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
 
@@ -771,6 +772,8 @@ struct App {
     pub sub_open: Option<String>,
     /// the choice in hand for a sub's question in the thread: its pane, the question, which
     pub sub_answer: std::collections::HashMap<String, (u64, u64)>,
+    /// the sub whose card in the thread has the keys (its pane), by Tab or a choice clicked; what the message box takes ends it
+    pub sub_card: Option<String>,
     /// a sub's question last answered, kept where another had taken its place: its pane, which
     pub sub_changed: Option<(String, u64)>,
     /// the Send buttons of subs' questions last drawn as such, by their keys: the others open the sub's thread
@@ -1136,6 +1139,7 @@ impl App {
             files_read: std::cell::Cell::new(Instant::now()),
             unfold_tools: false,
             sub_answer: Default::default(),
+            sub_card: None,
             stop: None,
             composer_at: Default::default(),
             sub_changed: None,
@@ -4195,6 +4199,7 @@ impl App {
         self.menu_shut = false;
         self.pick = 0;
         self.quit_armed = None;
+        self.sub_card = None;
         self.check_next_for();
     }
 
@@ -4580,6 +4585,58 @@ impl App {
         }
     }
 
+    /// Tab: the keys to the card of the next sub that asks in the thread, after the last one back to the message box.
+    fn next_card(&mut self) -> bool {
+        let mut panes: Vec<&str> = self.folds.iter().filter_map(|(_, k)| k.strip_prefix("pick|")?.split('|').next()).collect();
+        panes.dedup();
+        let i = self.sub_card.as_ref().and_then(|on| panes.iter().position(|p| p == on)).map_or(0, |i| i + 1);
+        let (next, any) = (panes.get(i).map(|p| p.to_string()), !panes.is_empty());
+        if next.is_some() { self.scroll = 0; }
+        self.sub_card = next;
+        self.session.dirty = true;
+        any
+    }
+
+    /// A key while a sub's card has them: arrows and numbers choose, Enter sends what was chosen in this very question and
+    /// never the sub's own mark. By the question's keys, not its rows: those move while the agent works.
+    fn card_key(&mut self, key: KeyCode) -> bool {
+        let Some(pane) = self.sub_card.clone() else { return false };
+        self.session.dirty = true;
+        let of = format!("pick|{pane}|");
+        let choices: Vec<(u64, u64)> = self.folds.iter().filter_map(|(_, k)| k.strip_prefix(&of)?.split_once('|'))
+            .filter_map(|(asked, n)| Some((asked.parse().ok()?, n.parse().ok()?))).collect();
+        let Some(&(asked, _)) = choices.first() else {
+            self.sub_card = None;
+            // meant for a question that is gone: not for the message box
+            if key == KeyCode::Enter { self.session.note = subs::CHANGED.into(); }
+            return matches!(key, KeyCode::Enter | KeyCode::Up | KeyCode::Down);
+        };
+        let last = choices.iter().map(|c| c.1).max().unwrap_or(1);
+        let mine = self.sub_answer.get(&pane).filter(|(of, _)| *of == asked).map(|(_, n)| *n);
+        let mark = || self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(_, t)| Some(t?.question?.asks.selected)).unwrap_or(1).max(1);
+        let n = match key {
+            KeyCode::Up => mine.unwrap_or_else(mark).saturating_sub(1).max(1),
+            KeyCode::Down => (mine.unwrap_or_else(mark) + 1).min(last),
+            KeyCode::Char(c) if let Some(n) = c.to_digit(10).map(u64::from).filter(|n| (1..=last).contains(n)) => n,
+            KeyCode::Enter => {
+                if mine.is_none() {
+                    self.session.note = CHOOSE.into();
+                } else if !self.sending_choice.contains(&pane)
+                    && let Some(key) = self.folds.iter().map(|(_, k)| k).rfind(|k| **k == format!("tab|{pane}") || k.starts_with(&format!("send|{pane}|{asked}|"))) {
+                    let key = self.drawn_key(key);
+                    self.open_row(&key);
+                    self.sub_card = None;
+                }
+                return true;
+            }
+            KeyCode::Esc => { self.sub_card = None; return true; }
+            _ => { self.sub_card = None; return false; }
+        };
+        self.session.note.clear();
+        self.open_row(&format!("pick|{pane}|{asked}|{n}"));
+        true
+    }
+
     /// What a line of the thread does, by its key: a fold opens or closes; a sub's line goes into it,
     /// answers it, or puts words about it in the message box.
     fn open_row(&mut self, key: &str) {
@@ -4596,6 +4653,7 @@ impl App {
                 && let Some((pane, asked)) = pane.rsplit_once('|') && let Ok(asked) = asked.parse() {
                 self.sub_answer.insert(pane.into(), (asked, n));
                 self.sub_changed = None;
+                self.sub_card = Some(pane.into());
             },
             Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]
                 && let (Ok(asked), Ok(n)) = (asked.parse(), n.parse()) {
@@ -5853,7 +5911,7 @@ impl App {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
-        if matches!(m.kind, MouseEventKind::Down(_)) { self.home_pick = None; }
+        if matches!(m.kind, MouseEventKind::Down(_)) { (self.home_pick, self.sub_card) = (None, None); }
         if let Some(help) = &mut self.help {
             match m.kind {
                 MouseEventKind::ScrollUp => help.offset = help.offset.saturating_sub(3),
@@ -6630,6 +6688,9 @@ impl App {
         if self.session.state.asks.is_none() { self.question.given = false; }
         self.ahead = 0;
         let menu = self.menu();
+        if key.modifiers.is_empty() && menu.is_empty() && self.session.state.asks.is_none() {
+            if key.code == KeyCode::Tab && self.next_card() || key.code != KeyCode::Tab && self.card_key(key.code) { return; }
+        } else { self.sub_card = None; }
         match key.code {
             // ↑ on an empty card goes up into the thread, line by line as Delta's; on the home, the conversations here
             KeyCode::Down | KeyCode::Up if self.is_koala() && self.input.text.is_empty() && menu.is_empty()
