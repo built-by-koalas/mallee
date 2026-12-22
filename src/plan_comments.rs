@@ -684,6 +684,23 @@ fn a_long_question_stays_under_the_tabs() {
 }
 
 #[test]
+fn a_question_one_row_too_long_is_shown_whole() {
+    alone("a_question_one_row_too_long_is_shown_whole", || {
+        // eight rows: a line of the draft, what sends, two choices, and four for a text of four or five
+        for (command, whole) in [("ls\npwd", true), ("ls\npwd\nid", false)] {
+            let (mut app, _tx) = app();
+            app.layout.questions.rows = 8;
+            app.input.set("next draft");
+            app.session.state.asks = Some(runs(command));
+            let rows = screen(&mut app);
+            let has = |words: &str| rows.iter().any(|r| r.contains(words));
+            assert!(has("Bash command") && has("1  Yes") && has("2  No") && has("next draft"), "{rows:#?}");
+            assert_eq!((has("Do you want to proceed?"), has("more line"), app.question.whole.get()), (whole, !whole, whole), "{rows:#?}");
+        }
+    });
+}
+
+#[test]
 fn a_question_only_the_terminal_answers_says_so_at_once() {
     alone("a_question_only_the_terminal_answers_says_so_at_once", || {
         let (mut app, _tx) = app();

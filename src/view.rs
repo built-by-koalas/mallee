@@ -381,6 +381,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     let room = bottom.saturating_sub(y + 1) as usize - editing;
     let mut rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
     let text = question_text(&rows);
+    // one row too many: the blank one over the choices goes, never a line for a row that says one is missing
+    if rows.len() == room + 1 { rows.remove(text); }
     // too long for the screen: its text goes by over the choices, which stay. Where they leave it no two rows, all goes by
     let win = room.saturating_sub(rows.len() - text);
     let pinned = rows.len() > room && win >= 2;
