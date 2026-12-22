@@ -181,6 +181,9 @@ export type FromServer =
   /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer there */
   | { event: "home"; host: string; threads: Row[]; changes?: true; gone?: ThreadId[] }
   | { event: "agents"; agents: Agent[] }
+  /** `open` or `home` was done, here in the stream: all from here on is of this thread (missing: of none), all before it
+   *  of the one before. Refused, it doesn't come */
+  | { event: "opened"; thread?: ThreadId }
   /** the open thread's turns begin again: the next `count` are all of them */
   | { event: "reset"; count: number }
   /** `before`: of the conversation this one was carried on from. Those have numbers of their own */
@@ -223,15 +226,14 @@ export interface Calls {
   open: { params: { thread: ThreadId; take?: true }; result: true };
   /** 1. Follows none */
   home: { params: Record<string, never>; result: true };
-  /** 1. The changes of the open thread's checkout */
-  review: { params: { thread: ThreadId }; result: Changes };
   /** 1. Where a thread can start, and with which agents */
   places: { params: Record<string, never>; result: Places };
   /** 2. It was looked at: its unread mark goes, here and in the terminal */
   read: { params: { thread: ThreadId }; result: true };
-  /** 3. `target` as in the state, left out at rest. While it works only with `steer`. `through`: turns up to this number
+  /** 3. `target` as in the state, left out at rest. While it works only with `steer`. `queued`: the
+   *  page sends it by itself, with nobody pressing anything. `through`: turns up to this number
    *  were there before */
-  say: { params: { thread: ThreadId; target?: Target; text: string; steer?: true }; result: { through: number } };
+  say: { params: { thread: ThreadId; target?: Target; text: string; steer?: true; queued?: true }; result: { through: number } };
   /** 3. */
   interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
   /** 3. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
@@ -239,6 +241,8 @@ export interface Calls {
     params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string };
     result: { thread: ThreadId };
   };
+  /** 6. The changes of the open thread's checkout */
+  review: { params: { thread: ThreadId }; result: Changes };
   /** 4. Choices from 1 (several only where `multi`), or words of one's own where `custom` */
   answer: { params: { thread: ThreadId; target: Target; question: Question } & ({ n: number[] } | { text: string; ticked?: boolean[] }); result: true };
 }
