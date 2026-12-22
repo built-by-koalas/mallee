@@ -80,7 +80,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 
 | Key | Does |
 | --- | --- |
-| **C** | New tab |
+| **C** | [New tab menu](#new-tab-menu) |
 | **P** **N** | Previous, next tab of the thread (a file, diff or design); with none open, previous or next tab |
 | **L** | Last tab |
 | **Enter** | Every tab of the thread: Enter goes to one, X closes it |
@@ -133,6 +133,20 @@ The top row has mallee's own tabs: threads, shells and other machines. The secon
 | **f** | Show only this worktree |
 | **q** | Close |
 | **Esc** or **Tab** | Back to your draft |
+
+## New tab menu
+
+**Ctrl+Q** then **C**, or a click on **+ New tab**. The menu names the project and folder the new tab starts in.
+
+| Key | Opens in a new tab |
+| --- | --- |
+| **1**–**9** | A new thread with that agent |
+| **t** | A terminal |
+| **p** | Another project |
+| **m** | Another machine |
+| **o** | A thread you have |
+
+Your [popups](jobs.md) are in the menu too. **↑** **↓** and **Enter** or a click also pick, and **Esc** closes it. If mallee's tabs were started by an older version, you get a plain new tab until you restart mallee.
 
 ## Worktrees list
 
