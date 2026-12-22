@@ -3197,12 +3197,13 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             ])
         };
         put(frame, tx + 1, 0, tw - 1, head);
+        let list_y = 2; // one blank row under it, whatever the tour beside it takes
         if r.issues {
             let list = r.issue_list();
             let tb = h.saturating_sub(3) as usize;
             let top = r.issue_at.saturating_sub(tb / 4).min(list.len().saturating_sub(tb / 2));
             let inner = tw.saturating_sub(2) as usize;
-            let mut y = top_y;
+            let mut y = list_y;
             if list.is_empty() {
                 put(frame, tx + 1, y, tw - 1, Line::styled("no issues", dim()));
             }
@@ -3217,7 +3218,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     }
                     let n = list.iter().filter(|g| g.tray_at() == tray).count();
                     let name = ["waiting for you", "going out", "just you", "done"][tray];
-                    if y > top_y {
+                    if y > list_y {
                         y += 1;
                     }
                     put(frame, tx + 1, y, tw - 1, Line::from(vec![Span::styled(name, Style::new().bold()), Span::styled(format!("  {n}"), Style::new().fg(if tray == 0 { Color::Yellow } else { Color::DarkGray }))]));
@@ -3262,7 +3263,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         let ttop = held.saturating_sub(tb / 2).min(rows.len().saturating_sub(tb));
         let inner = tw.saturating_sub(1) as usize;
         for (k, e) in rows.iter().enumerate().skip(ttop).take(tb) {
-            let y = top_y + (k - ttop) as u16;
+            let y = list_y + (k - ttop) as u16;
             let indent = "  ".repeat(e.depth);
             let mut line = match e.file {
                 None => Line::from(vec![Span::raw(indent), Span::styled(if r.folded.contains(&e.path) { "▸ " } else { "▾ " }, dim()), Span::styled(cut(&e.name, inner.saturating_sub(3 + 2 * e.depth)), dim())]),

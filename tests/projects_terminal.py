@@ -2118,14 +2118,15 @@ def sidebar_mouse(root: Path):
     ansi = t.tmux("capture-pane", "-pe", "-t", t.target).splitlines()[0].split("│")[0]
     assert "projects" in ansi and "trees" in ansi and "\033[1m" not in ansi, ansi
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
-    t.expect("⌃Z W trees")
+    t.expect(READY)   # cut off until Mallee itself has the new size; a resize puts ⌃Z's menu away
     os.replace(shutil.copy2(BIN, home / "upgrade"), staged)
     t.keys("keep my draft")
     # under the tab line only its rule: the menu row is gone, and everything in it is a key or a click away
-    screen = t.expect("Send ↵")
+    screen = t.expect("keep my draft")
     assert "More" not in screen and set(screen.splitlines()[1]) <= set("─━│┼ "), screen
     t.keys("C-z")
-    menu = t.expect("Projects & tools")
+    t.expect("Projects & tools")
+    menu = t.expect("Keyboard shortcuts")   # its last row: all of it is painted
     for label in ("Switch worktree", "New worktree", "Right sidebar", "Review changes", "Inbox", "Agents, board, memory", "Jobs and servers",
                   "Popups", "Agent terminal", "Shell", "Agent commands", "Switch to Canvas", "Commands", "Layout", "Keyboard shortcuts"):
         assert label in menu, (label, menu)
