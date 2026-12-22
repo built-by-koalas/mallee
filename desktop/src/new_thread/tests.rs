@@ -717,7 +717,7 @@ fn a_thread_starts_in_the_worktree_picked_or_in_a_new_one_made_when_it_is_sent()
         assert!(note(cx).unwrap().contains(&format!("me/{bad}")));
         cx.simulate_keystrokes("escape escape");
     }
-    assert!(name(cx, "kept").starts_with("me/kept · "));
+    assert!(name(cx, "kept").starts_with("me/kept exists already · "));
     until(cx, "the branch", |cx| at(cx).1.as_deref() == Some("me/kept"));
     // Another worktree picked after all.
     click(cx, "chip-checkout");
@@ -1137,7 +1137,9 @@ fn no_key_reaches_the_message_from_the_opening_of_the_list_to_its_close() {
                 }
             }
             if state == "a name refused" {
+                assert!(cx.debug_bounds("worktree-place").is_some());
                 until(cx, "why not", |cx| list(cx).unwrap().read_with(cx, |p, _| p.note.is_some()));
+                assert!(cx.debug_bounds("worktree-place").is_none(), "no folder, and no Enter, for a name that is refused");
             }
             quiet(cx, state);
             if stolen {

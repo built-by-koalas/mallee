@@ -76,6 +76,12 @@ pub(super) struct Filter {
     focus: FocusHandle,
 }
 
+/// A worktree's name and its branch, or the branch alone where its folder's name only says that again.
+fn called<'a>(name: &'a str, branch: &'a str) -> (&'a str, &'a str) {
+    let same = !branch.is_empty() && (name == branch || name.ends_with(&format!(".{}", alone::worktree_name(branch))));
+    if same { (branch, "") } else { (name, branch) }
+}
+
 /// Each thread's own, whatever its machine.
 fn id(t: &Thread) -> String {
     format!("{:?}", t.key())
@@ -590,6 +596,9 @@ const LOGOS: usize = 3;
 /// The branch's and the machine's columns: "this computer" is wider than "this Mac".
 const COLUMNS: (f32, f32) = if cfg!(target_os = "macos") { (120., 72.) } else { (98., 94.) };
 
+/// A row's first column, its name.
+const NAME: f32 = 92.;
+
 impl Picker {
     fn new(root: String, current: Option<Key>, cx: &mut Context<Self>) -> Self {
         Self {
@@ -751,7 +760,7 @@ impl Picker {
         let folder = tilde(&branch::destination_path(&at.root, typed, at.names.place.as_deref()));
         let says = match there {
             Some(e) => format!("{branch} is already in the worktree {}", e.name),
-            None if at.names.exists(&branch) => format!("{branch} · {folder}"),
+            None if at.names.exists(&branch) => format!("{branch} exists already · {folder}"),
             None => format!("{branch} from {} · {folder}", at.from[0]),
         };
         Some((branch, says, there))
@@ -995,8 +1004,11 @@ impl Picker {
         r = match tree {
             Some(e) => {
                 let (quiet, key) = (e.agents.is_empty(), e.key.clone());
-                r.child(cell(92.).flex_none().when(quiet, |d| d.text_color(t.t2)).child(e.name.clone()))
-                    .child(cell(COLUMNS.0).min_w_0().text_color(t.t3).when(e.branch != e.name, |d| d.child(e.branch.clone())))
+                let (name, branch) = called(&e.name, &e.branch);
+                let (wide, all) = (branch.is_empty(), format!("worktree-name-{}", e.name));
+                let first = cell(if wide { NAME + COLUMNS.0 } else { NAME }).debug_selector(move || all);
+                r.child(first.map(|d| if wide { d.min_w_0() } else { d.flex_none() }).when(quiet, |d| d.text_color(t.t2)).child(name.to_owned()))
+                    .when(!wide, |r| r.child(cell(COLUMNS.0).min_w_0().text_color(t.t3).child(branch.to_owned())))
                     .child(cell(COLUMNS.1).flex_none().text_color(t.t3).child(host_label(&e.key.machine)))
                     .child(div().flex_1())
                     .child(self.logos(e, t))
@@ -1164,7 +1176,14 @@ fn first(e: &Entry) -> Vec<&(String, State)> {
 /// Why it stays, as the TUI refuses it: work not committed, something running, or ignored files that would go too.
 fn refused(p: &Preview) -> Option<String> {
     if p.blocked() {
-        return Some(format!("It stays: {}", p.problems().join(" · ")));
+        // Each as its agent or program, without the tmux ids: "2 claude, zsh".
+        let mut counts = std::collections::BTreeMap::new();
+        for r in &p.running {
+            let who = if r.starts_with("job ") { r } else { r.split(' ').next().unwrap_or(r) };
+            *counts.entry(who).or_insert(0) += 1;
+        }
+        let running = counts.into_iter().map(|(who, n)| if n == 1 { who.to_owned() } else { format!("{n} {who}") }).collect();
+        return Some(format!("It stays: {}", Preview { running, ..p.clone() }.problems().join(" · ")));
     }
     (p.ignored > 0).then(|| format!("It stays: {}", p.ignored_note()))
 }
@@ -1242,6 +1261,7 @@ impl Render for Picker {
                 let words = div().px(px(10.)).py(px(4.)).text_size(px(11.5)).text_color(t.t3);
                 let named = self.named();
                 let hint = match &named {
+                    None => "Esc back",
                     Some((_, _, Some(_))) => "⏎ start there · Esc back",
                     _ => "⏎ use it, made when you send · Esc back",
                 };
@@ -1252,8 +1272,11 @@ impl Render for Picker {
                 };
                 vec![
                     top.child(field.flex_1().min_w_0().aria_value(self.input().buf.text.clone())).into_any_element(),
-                    words.child(place).child(hint).into_any_element(),
                 ]
+                .into_iter()
+                // A name that is refused gets no folder and no Enter: only why, below.
+                .chain(self.note.is_none().then(|| words.debug_selector(|| "worktree-place".into()).child(place).child(hint).into_any_element()))
+                .collect()
             }
             _ => {
                 let find = top.child(field.flex_1().min_w_0().aria_value(self.input().buf.text.clone()));

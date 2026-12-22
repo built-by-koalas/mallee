@@ -608,6 +608,29 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
 }
 
 #[test]
+fn a_folder_named_after_its_branch_says_it_once_and_a_delete_refused_names_no_tmux_ids() {
+    assert_eq!(called("shop.fix-login", "fix/login"), ("fix/login", ""));
+    assert_eq!(called("tax", "tax"), ("tax", ""));
+    assert_eq!(called("shop.dodoma", "fix/login"), ("shop.dodoma", "fix/login"));
+    assert_eq!(called("shop", ""), ("shop", ""));
+
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (picker, cx) = app.add_window_view(|_, cx| Picker::new("/app".into(), None, cx));
+    let mut long = entry("shop.cart-totals-rounding", "", 1);
+    long.branch = "cart/totals-rounding".into();
+    picker.update(cx, |p, cx| p.set(vec![long, entry("dodoma", "", 1)], 2, cx));
+    cx.run_until_parked();
+    let width = |cx: &mut VisualTestContext, name| cx.debug_bounds(name).unwrap().size.width;
+    assert_eq!(width(cx, "worktree-name-dodoma"), px(NAME));
+    assert!(width(cx, "worktree-name-shop.cart-totals-rounding") > px(NAME + 60.));
+
+    let running = ["claude %0 in mallee-shop-9e82ee", "claude %3 in mallee-shop-9e82ee", "job web (tax)", "zsh %1 in mallee-shop-9e82ee"];
+    let p = Preview { running: running.map(str::to_owned).to_vec(), ..Default::default() };
+    assert_eq!(refused(&p).unwrap(), "It stays: Still running · 2 claude, job web (tax), zsh");
+}
+
+#[test]
 fn the_pick_moves_by_hand_alone_and_enter_takes_no_other_once_its_worktree_is_gone() {
     let mut app = TestAppContext::single();
     app.set_global(Theme::dark());
