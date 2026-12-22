@@ -104,7 +104,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **Z** | Zoom a pane |
 | **Q** | Pane numbers |
 | **!** | Move a pane to its own tab |
-| **,** | Rename the tab |
+| **,** | Rename a shell's tab |
 | **B** | Show or hide the sidebar |
 | **E** | Focus the sidebar |
 | **F** | Show only this worktree |
@@ -126,7 +126,7 @@ The top row has mallee's own tabs: threads, shells and other machines. The secon
 | **✓** | is done |
 | **✕** | failed |
 
-**‹** and **›** show that there are more tabs than fit. A name you give with **Ctrl+Q** then **,** stays until you change it.
+**‹** and **›** show that there are more tabs than fit.
 
 ## Sidebar (when focused)
 
