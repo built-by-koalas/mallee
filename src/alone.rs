@@ -734,6 +734,9 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                         Err(RecvTimeoutError::Timeout) => {
                             silent = heard.elapsed() > SILENT;
                             again = !silent && sign.is_some_and(|asked| asked.elapsed() > SIGN);
+                            // the next one would share the dead connection under it: asking the machine lets go of that
+                            // ponytail: a project that takes over 15s to read is begun again too, each time a sign is asked for
+                            if again { let _ = hosts::ask_now(&m.name, &m.ssh); }
                             if silent || again { break; }
                             continue;
                         }
