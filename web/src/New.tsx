@@ -4,6 +4,7 @@ import { NEW, type Desk, type Start } from "./desk.ts";
 import { Koala } from "./Marks.tsx";
 import type { Link } from "./link.ts";
 import { places, repeats, type Where } from "./places.ts";
+import { lastNameOf } from "./start/logic.ts";
 import { Top } from "./Top.tsx";
 import type { Places, Row } from "./wire.ts";
 
@@ -42,11 +43,12 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
     props.onStart(params);
   };
   const pick = (more: Partial<Where>): void => choose({ ...chosen, ...more });
-  const name = at?.project?.name ?? props.project;
+  // (one that was just added is a whole path in the address)
+  const name = at?.project?.name ?? (props.project && lastNameOf(props.project));
   const none = typeof told === "string" ? told
     : at && at.projects.length === 0 ? "There is no project on this computer yet."
     : at && at.agents.length === 0 ? "There is no agent on this computer yet."
-    : at && !at.project ? `${props.project ?? "This project"} is not in mallee’s list of projects.`
+    : at && !at.project ? `${name ?? "This project"} is not in mallee’s list of projects.`
     : undefined;
 
   return (

@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { Desk, NEW, type Memory, type Start } from "./desk.ts";
+import { withAdded } from "./places.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
@@ -56,6 +57,9 @@ function tab(anew: boolean): string {
   return name;
 }
 
+/** What was just added, over a reload of this window. */
+const ADDED: Memory = { read: () => session.get("mallee-added"), write: (text) => session.set("mallee-added", text) };
+
 /** What may have been sent, over a reload of this window. */
 const SENT: Memory = { read: () => session.get("mallee-sent"), write: (text) => session.set("mallee-sent", text) };
 
@@ -95,7 +99,7 @@ class Page implements Does {
 
   retry = (): void => this.link.retry();
 
-  ask: Link["ask"] = (method, params, key) => this.link.ask(method, params, key);
+  ask = withAdded((method, params, key) => this.link.ask(method, params, key), () => this.world.host, ADDED);
 
   open = (thread: ThreadId, take: boolean): void => {
     this.world = ask(this.world, thread);

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { places, repeats } from "./places.ts";
-import type { Places, Row } from "./wire.ts";
+import type { Link } from "./link.ts";
+import { places, repeats, withAdded } from "./places.ts";
+import type { Method, Places, Row, Told } from "./wire.ts";
 
 const agent = (name: string, installed = true) => ({ name, installed, model: "", models: [{ id: "big", label: "Big" }], efforts: ["low"] });
 const told = (projects: string[]): Places => ({
@@ -48,4 +49,33 @@ test("A9: a start nobody knows of is that project's, by id and by name, and no o
   const by = (name: string | undefined): boolean => repeats(all, "macbook", name, "id-shop");
   assert.deepEqual([by("shop"), by("id-shop"), by(undefined), by("garden"), by("id-garden"), by("nowhere")], [true, true, true, false, false, false]);
   assert.equal(repeats(all, "macbook", undefined, "id-gone"), false);
+});
+
+test("the first project counts from the moment it was added, though places doesn't have it yet, also after a reload", async () => {
+  const id = "/home/jo/src/shop";
+  let listed: string[] = [];
+  let kept: string | undefined;
+  const memory = { read: () => kept, write: (text: string) => void (kept = text) };
+  const server: Link["ask"] = async <M extends Method>(method: M) => {
+    const all = told([]);
+    all.machines[0]?.projects.push(...listed.map((id) => ({ id, name: "shop", worktrees: [{ name: "", branch: "main" }] })));
+    return { result: method === "add" ? { project: id } : all } as Told<M>;
+  };
+  const window = (): Link["ask"] => withAdded(server, () => "macbook", memory);
+  const chosen = async (ask: Link["ask"]) => {
+    const got = await ask("places", {});
+    assert.ok("result" in got);
+    return places(got.result, "macbook", id, [], {});
+  };
+
+  const ask = window();
+  assert.equal((await chosen(ask)).project, undefined, "none was added");
+  await ask("add", { folder: "f1" });
+  for (const at of [await chosen(ask), await chosen(ask), await chosen(window())]) {
+    assert.deepEqual([at.project?.id, at.project?.name, at.projects.length, at.agent?.name], [id, "shop", 1, "claude"]);
+  }
+  listed = [id];
+  assert.deepEqual((await chosen(ask)).projects.map((p) => p.worktrees.length), [1], "mallee's own now, and once");
+  listed = [];
+  assert.equal((await chosen(ask)).project, undefined, "taken out of the list later, it is gone");
 });
