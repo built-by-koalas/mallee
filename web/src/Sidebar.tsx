@@ -3,22 +3,27 @@ import { holds, list, nameOf, wants, type Node } from "./list.ts";
 import { Glyph, Icon, Koala } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
 import { Go } from "./Go.tsx";
+import type { Route } from "./route.ts";
 import type { Row, ThreadId } from "./wire.ts";
 
-export function Sidebar(props: { threads: readonly Row[] | undefined; project: string | undefined; open: ThreadId | undefined; host: string | undefined; now: Date }) {
-  const { threads, open, host, now } = props;
+export function Sidebar(props: { threads: readonly Row[] | undefined; project: string | undefined; open: ThreadId | undefined; host: string | undefined; now: Date; at: Route["at"] }) {
+  const { threads, open, host, now, at } = props;
   if (!threads) return <nav class="side" aria-label="Threads"><Rows count={8} label="Reading your threads" /></nav>;
+  const waits = threads.filter((t) => t.state === "asks").length;
   const all = list(threads, props.project, now);
   // Nothing chosen yet: the project that most wants to be looked at has its threads shown.
   const project = all.projects.some((p) => p.name === props.project) ? props.project : all.projects.toSorted((a, b) => b.threads - a.threads)[0]?.name;
   const shown = project === props.project ? all : list(threads, project, now);
   return (
     <nav class="side" aria-label="Threads">
-      {all.koala && (
-        <div class="part">
-          <ThreadRow node={all.koala} open={open} host={host} depth={0} koala />
-        </div>
-      )}
+      <div class="part">
+        <Go class="row" to={{ at: "inbox" }} current={at === "inbox" && "page"}>
+          <Icon of="inbox" /><span class="name">Inbox</span>
+          {waits > 0 && <span class="count">{waits}</span>}
+          <Glyph state={waits > 0 ? "asks" : "idle"} />
+        </Go>
+        {all.koala && <ThreadRow node={all.koala} open={open} host={host} depth={0} koala />}
+      </div>
       {all.projects.length > 0 && (
         <>
           <h2>Projects</h2>
@@ -45,6 +50,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; project: s
               <section key={day.name}><h3>{day.name}</h3>{rows}</section>
             );
           })}
+          <Go class="row thread" to={{ at: "new", ...(project !== undefined && { project }) }} current={at === "new" && "page"}><Icon of="plus" /><span class="name">New thread</span></Go>
         </>
       )}
     </nav>

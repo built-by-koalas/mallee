@@ -6,6 +6,8 @@ import { Markdown, Words } from "./Markdown.tsx";
 import { inline } from "./markdown.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
+import type { Desk, Sent } from "./desk.ts";
+import { mayWrite } from "./desk.ts";
 import { QuestionCard } from "./cards/Question.tsx";
 import type { Link } from "./link.ts";
 import type { AgentName, Turn } from "./wire.ts";
@@ -15,9 +17,12 @@ import type { Open } from "./world.ts";
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
 const PAGE = 60;
 
-export function Thread({ open, koala, now, ask, up }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean }) {
+export function Thread({ open, koala, now, ask, up, desk }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk }) {
   const { entries, state } = open;
-  const all = useMemo(() => blocks(entries ?? []), [entries]);
+  const told = useMemo(() => blocks(entries ?? []), [entries]);
+  const { sent } = desk.box(open.thread);
+  // What is asked now stands in its card, not twice.
+  const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
   if (!entries) {
     // Its state without a conversation: nothing was said in it yet. A moment is left for the conversation to come.
     if (!open.asked && !open.coming && state) return <div class="scroll late"><Nothing kept={state.transcript !== false} /></div>;
@@ -27,10 +32,11 @@ export function Thread({ open, koala, now, ask, up }: { open: Open; koala: boole
   const folder = state?.cwd ?? "";
   return (
     <Log all={all} draw={(b) => <BlockView key={b.id} block={b} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
-      {all.length === 0 && <Nothing kept={state?.transcript !== false} />}
-      {state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
+      {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
+      {sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />)}
+      {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {state?.writing && <Markdown text={state.writing} />}
-      {state?.asks && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
+      {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
       {state && <Now open={open} koala={koala} now={now} />}
     </Log>
   );
@@ -45,7 +51,10 @@ function Now({ open, koala, now }: { open: Open; koala: boolean; now: number }) 
   if (!s) return null;
   if (s.sign_in) return <p class="now wait">◆ {s.agent} asks you to sign in. Do that in its own terminal.</p>;
   if (s.asks) return null;
-  if (!s.busy && !s.starting) return open.note ? <p class="now">{open.note}</p> : null;
+  if (!s.busy && !s.starting) {
+    const says = open.note || (s.interrupted ? `You stopped ${s.agent}. What it changed so far is kept.` : "");
+    return says ? <p class="now">{says}</p> : null;
+  }
   const minutes = s.since ? Math.floor((now / 1000 - s.since) / 60) : 0;
   const parts = [minutes > 0 && `${minutes} min`, s.doing].filter(Boolean);
   return (
@@ -174,13 +183,33 @@ const BlockView = memo(
   (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent,
 );
 
-function Person({ text, note }: { text: string; note?: string }) {
+/** Words of this window that no turn has yet, and what became of them. */
+function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; desk: Desk }) {
+  const agent = open.state?.agent ?? "The agent";
+  const again = (says: string) => <button disabled={!up || !mayWrite(open)} onClick={() => desk.again(open, sent.key)}>{says}</button>;
+  const back = (says: string) => <button onClick={() => desk.back(open.thread, sent.key)}>{says}</button>;
+  return (
+    <Person
+      text={sent.text}
+      bad={sent.at === "failed" || sent.at === "maybe"}
+      note={
+        sent.at === "failed" ? <>Not sent. {sent.error} {again("Try again")} {back("Change it")}</>
+        : sent.at === "maybe" ? <>This may or may not have arrived. Look above before you send it again. {again("Send it again")} {back("Put it back in the box")}</>
+        : sent.at === "sending" || !sent.late ? "Sending…"
+        : open.state?.busy ? `Sent. ${agent} takes it up when it can.`
+        : <>Sent, but {agent} hasn’t taken it up yet. Look above before you send it again. {back("Put it back in the box")}</>
+      }
+    />
+  );
+}
+
+function Person({ text, note, bad = false }: { text: string; note?: ComponentChildren; bad?: boolean }) {
   return (
     <div class="person">
       <span class="avatar" aria-hidden="true">Y</span>
       <span class="hidden">You:</span>
       <Markdown text={text} />
-      {note && <p class="note">{note}</p>}
+      {note && <p class={bad ? "note bad" : "note"} role={bad ? "alert" : "status"}>{note}</p>}
     </div>
   );
 }
