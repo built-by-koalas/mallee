@@ -3,7 +3,7 @@ use mallee::{
     asks::Reply,
     mux::{self, Pane},
     plan::{self, Plan},
-    session::{Msg, Session, Target, resume_recipient},
+    session::{CALLED_OFF, Msg, Session, Target, resume_recipient},
     sub::{self, Question, State},
     types::ConversationHead,
 };
@@ -66,6 +66,56 @@ pub(super) enum Action {
     StopAsking(Box<Open>),
 }
 
+/// A message on its way, which can wait half a minute for its agent to come up. Until the first of it is typed it can
+/// be called off, from the page's thread: the session that says it is with the delivery until then, and a sub's words
+/// go through none, so neither can be asked (`Session::call_off`).
+#[derive(Clone, Default)]
+pub(crate) struct Call(Arc<Mutex<Way>>);
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Way {
+    #[default]
+    Waits,
+    Goes,
+    Off,
+}
+
+impl Call {
+    fn at(&self) -> std::sync::MutexGuard<'_, Way> {
+        self.0.lock().unwrap()
+    }
+
+    /// True where it still waited: from now on nothing of it is typed, and its words are the caller's to put back.
+    pub fn off(&self) -> bool {
+        let mut way = self.at();
+        let waits = *way == Way::Waits;
+        if waits {
+            *way = Way::Off;
+        }
+        waits
+    }
+
+    pub fn waits(&self) -> bool {
+        *self.at() == Way::Waits
+    }
+
+    pub fn is_off(&self) -> bool {
+        *self.at() == Way::Off
+    }
+
+    /// Waits for the agent in this pane. Ok: its words are typed now, and can't be called off any more.
+    fn goes(&self, pane: &str) -> Result<(), String> {
+        let up = mux::wait_started(pane, || self.is_off());
+        let mut way = self.at();
+        if *way == Way::Off {
+            return Err(CALLED_OFF.into());
+        }
+        up?;
+        *way = Way::Goes;
+        Ok(())
+    }
+}
+
 // A live question or stop must never take up an ended agent. Keep the exact foreground job.
 fn session(head: &ConversationHead, pane: Option<&Arc<Pane>>) -> Box<Session> {
     let target = pane
@@ -106,7 +156,7 @@ pub(crate) fn resumable(head: &ConversationHead, pane: Option<&Pane>) -> bool {
     kept && pane.is_none_or(|p| p.parent.is_empty() && p.machine.is_empty() && p.stream.is_empty())
 }
 
-fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action) -> Result<bool, String> {
+fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, action: Action, call: &Call) -> Result<bool, String> {
     if let Action::Plan(plan, _) = &action
         && !plan.current()
     {
@@ -142,6 +192,7 @@ fn resume(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>
         // Keep following this exact pane even if the first delivery needs a retry.
         let p = pane.insert(Arc::new(p));
         s.target.lock().unwrap().recipient = Some(p.clone());
+        call.goes(&id)?;
         if sub::observe(p).0 == State::Waiting {
             return Err("Answer the startup question first. Your message is still in the composer.".into());
         }
@@ -180,6 +231,7 @@ pub(crate) struct Start {
     pub model: String,
     pub effort: String,
     pub words: String,
+    pub call: Call,
 }
 
 /// Starts the agent, as the TUI's first message does, and says the words once it is ready: the new
@@ -215,6 +267,7 @@ pub(crate) fn start(new: Start) -> (Option<String>, Result<(), String>) {
         return (None, Err("The agent closed as it started.".into()));
     };
     let result = (|| {
+        new.call.goes(&id)?;
         if sub::observe(&p).0 == State::Waiting {
             return Err(format!("{} asks something first. Answer it, then send your message.", p.agent));
         }
@@ -242,6 +295,7 @@ pub(super) fn deliver(
     pane: &mut Option<Arc<Pane>>,
     saved: &mut Option<Box<Session>>,
     action: Action,
+    call: &Call,
 ) -> Result<bool, String> {
     let panes = mux::all_panes();
     let message = matches!(action, Action::Say(_) | Action::Plan(..));
@@ -253,7 +307,7 @@ pub(super) fn deliver(
         }
         let ended = pane.as_ref().and_then(|p| panes.iter().find(|now| now.id == p.id && now.since == p.since && sub::can_go_on(now)));
         if let (Some(p), Action::Say(words)) = (ended, &action) {
-            let result = sub::again(p, words);
+            let result = sub::again(p, words, || call.goes(&p.id));
             // It can be up though it did not take the words.
             if let Some(now) = mux::all_panes().into_iter().find(|now| now.id == p.id) {
                 *pane = Some(Arc::new(now));
@@ -268,12 +322,19 @@ pub(super) fn deliver(
         }
         let mut s = session(head, None);
         let mut taken = None;
-        let result = resume(&mut s, head, &mut taken, action);
+        let result = resume(&mut s, head, &mut taken, action, call);
         // One that does not say what it shows is known to show this thread only now, as it starts: not kept for the next.
         if taken.as_ref().is_some_and(|p| p.conversation() == head.conv.id) {
             (*pane, *saved) = (taken, Some(s));
         }
         return result;
+    };
+    // Before anything is looked at for it: what the agent shows while it comes up is not what it is told at.
+    let panes = if message {
+        call.goes(&bound.id)?;
+        mux::all_panes()
+    } else {
+        panes
     };
     let p = bound.current(&panes)?;
     let create = || session(head, Some(bound));

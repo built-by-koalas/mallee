@@ -734,7 +734,7 @@ pub(crate) fn starting(pane: &str) -> bool {
 
 /// Before words are typed, never on a screen's thread: waits while the agent starts, or until they are called `off`.
 /// Refused where it never said it was up.
-pub(crate) fn wait_started(pane: &str, off: impl Fn() -> bool) -> Result<(), String> {
+pub fn wait_started(pane: &str, off: impl Fn() -> bool) -> Result<(), String> {
     if !starting(pane) { return Ok(()); }
     while !off() && starting(pane) { std::thread::sleep(std::time::Duration::from_millis(100)); }
     if tagged(pane, "starting").is_empty() { Ok(()) } else { Err(STILL_STARTING.into()) }

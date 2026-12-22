@@ -663,8 +663,9 @@ pub fn can_go_on(p: &mux::Pane) -> bool {
 
 /// Starts a sub whose connection to its machine was lost again: there, in its worktree and its terminal here, on the
 /// session it was in last; then says these words to it. Its name, parent and tasks stay. An error that is
-/// `maybe_sent` leaves it open whether it has them; after any other it has not.
-pub fn again(p: &mux::Pane, words: &str) -> Result<(), String> {
+/// `maybe_sent` leaves it open whether it has them; after any other it has not. `goes` is asked once it is up, before
+/// anything is typed: with an Err they stay unsaid.
+pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let _starting = mux::pane_lock(&p.id, "again")?.ok_or("It is being started already. Nothing was sent.")?;
     let now_there = |alive| Ok::<_, String>(mux::try_all_panes()?.into_iter().find(|now| now.id == p.id && now.since == p.since && (now.alive != Some(false)) == alive));
     let p = &now_there(false)?.filter(can_go_on).ok_or("The agent changed. Nothing was sent.")?;
@@ -681,6 +682,7 @@ pub fn again(p: &mux::Pane, words: &str) -> Result<(), String> {
     let shown = |screen: &str| shows(screen, words);
     // (its title can be the lost one's still, a spinner in it)
     let (before, busy) = (shown(&mux::capture(&p.id)), observe(p).0 == State::Working);
+    goes()?;
     tell(p, words)?;
     // Typed is not taken: only its turn, or the words gone from its prompt and into the thread, say so.
     let began = Instant::now();
