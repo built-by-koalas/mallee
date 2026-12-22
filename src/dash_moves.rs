@@ -371,3 +371,18 @@ fn an_answer_given_as_the_question_changes_goes_to_neither() {
         assert_eq!(sent(&app), ["near"]);
     });
 }
+
+#[test]
+fn a_question_that_came_under_help_is_not_answered_in_the_inbox() {
+    alone("a_question_that_came_under_help_is_not_answered_in_the_inbox", || {
+        let (mut app, tx) = dashboard();
+        app.help = Some(super::Help::default());
+        asks_to_run(&mut app, &tx, false, "p1", "rm -rf ~");
+        draw(&mut app);
+        app.help = None;
+        app.dash_key(KeyCode::Char('1').into());
+        assert!(app.sending_choice.is_empty());
+        press(&mut app, '1');
+        assert_eq!(sent(&app), ["near"]);
+    });
+}

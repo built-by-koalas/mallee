@@ -34,6 +34,11 @@ fn stays(waiting: usize) -> String {
 }
 
 impl Menu {
+    #[cfg(test)]
+    pub(super) fn of_no_pane() -> Menu {
+        Menu { pane: Default::default(), name: "codex".into(), subs: vec![], changed: false, refused: None, waiting: 0, acts: vec![Act::Agent, Act::Thread], pick: 0 }
+    }
+
     fn label(&self, act: Act) -> String {
         match (act, self.subs.len()) {
             (Act::Turn, _) => "Stop this turn".into(),

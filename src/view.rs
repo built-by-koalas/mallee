@@ -340,6 +340,13 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
     q.ticks.as_ref().unwrap_or(&a.ticked).iter().enumerate().filter(|(i, tick)| **tick || Some(i + 1) == custom).count()
 }
 
+/// Whether something is drawn over the thread (or the Inbox) at this width, all of it or a part: each thing that is, is
+/// named here. What lies under it was not shown. (An overlay takes the question's place, a docked sidebar pushes it aside.)
+pub(super) fn covered(app: &App, width: u16) -> bool {
+    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some()
+        || app.tabs_listed() || crate::right::over(app) || left_over(app, width) || left_open(app, width) && app.sidebar.menu.is_some()
+}
+
 /// Keep the current step and the submit button visible while the options scroll.
 fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a: &crate::types::Asks) {
     if n == 0 || w == 0 { return; }
@@ -378,6 +385,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     let win = room.saturating_sub(rows.len() - text);
     let pinned = rows.len() > room && win >= 2;
     let (win, max) = if pinned { (win, text - win) } else { (room, rows.len().saturating_sub(room)) };
+    let was = covered(app, frame.area().width).then(|| (q.shown.borrow().clone(), q.read.get(), q.whole.get()));
     // read so far: as it is laid out now, and of this question
     if q.shown.borrow().as_ref().is_none_or(|(pane, was, _)| *pane != app.session.pane() || !crate::asks::same_content(was, a)) {
         q.whole.set(false);
@@ -408,6 +416,11 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     let read = if skip <= read { read.max((skip + win).min(text)) } else { read };
     q.read.set((w, read));
     if read >= text { q.whole.set(true); }
+    if let Some((shown, read, whole)) = was {
+        q.shown.replace(shown);
+        q.read.set(read);
+        q.whole.set(whole);
+    }
     let left = text.saturating_sub(skip + win);
     if pinned {
         let choices = rows.split_off(text + 1);
@@ -5130,7 +5143,8 @@ fn dashboard(app: &App, frame: &mut Frame) {
     let bottom = py.saturating_sub(2);
     let held = Style::new().bg(Color::Indexed(236));
     // the line in hand stays in sight
-    app.dash_shown.replace(None);
+    let covered = covered(app, frame.area().width);
+    if !covered { app.dash_shown.replace(None); }
     let at = app.held_at(&rows);
     let in_hand = at.map(|i| &rows[i]);
     let preview = app.inbox_pick.as_ref().and_then(|(key, expected, n)| {
@@ -5188,7 +5202,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 Some(_) if app.sending_choice.contains(&r.key) => body.push(Line::styled("Sending answer…", grey())),
                 Some(a) => {
                     if let Some(lines) = &inline {
-                        app.dash_shown.replace(Some((r.key.clone(), a.clone())));
+                        if !covered { app.dash_shown.replace(Some((r.key.clone(), a.clone()))); }
                         for (line, action) in lines {
                             if let Some(target) = match action {
                                 Some(Hit::Answer(n)) => Some(Hit::InboxAnswer(*n)),

@@ -454,6 +454,42 @@ fn a_yes_to_a_long_command_waits_until_all_of_it_was_on_the_screen() {
 }
 
 #[test]
+fn a_question_that_came_under_something_else_takes_no_answer_before_it_is_drawn() {
+    alone("a_question_that_came_under_something_else_takes_no_answer_before_it_is_drawn", || {
+        type Way = (&'static str, fn(&mut App), fn(&mut App));
+        let ways: [Way; 5] = [
+            ("the right sidebar", |a| a.toggle_right(), |a| a.close_right()),
+            ("the left sidebar", |a| a.focus_left(), |a| a.left_at = None),
+            ("help", |a| a.help = Some(super::Help::default()), |a| a.help = None),
+            ("the leader's keys", |a| a.leader = true, |a| a.leader = false),
+            ("the stop menu", |a| a.stop = Some(super::stop::Menu::of_no_pane()), |a| a.stop_key(KeyCode::Esc.into())),
+        ];
+        for (name, open, close) in ways {
+            let (mut app, _tx) = app();
+            app.cols = 80;
+            screen(&mut app);
+            open(&mut app);
+            screen(&mut app);
+            assert!(view::covered(&app, 80), "{name}");
+            app.session.state.asks = Some(runs("rm -rf ~"));
+            app.question.given = true;
+            screen(&mut app);
+            // what closes it and the yes come at once, no draw between them
+            close(&mut app);
+            app.on_agent = true;
+            types(&mut app, "1\n");
+            assert!(!app.question.sending && app.question.shown.borrow().is_none(), "{name}");
+            app.input.clear();
+            app.ahead = 0;
+            app.question.given = true;
+            screen(&mut app);
+            types(&mut app, "1\n");
+            assert!(app.question.sending, "{name}");
+        }
+    });
+}
+
+#[test]
 fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
     alone("a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew", || {
         let (mut app, _tx) = app();
