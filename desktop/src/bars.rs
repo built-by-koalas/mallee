@@ -9,13 +9,12 @@ use gpui::{
 use crate::tabs::Tab;
 use gpui::{MouseButton, Stateful, anchored, deferred};
 
-fn parent_path(parent: &Thread, selected: &Thread, marks: &crate::sidebar::Marks) -> Option<String> {
+/// The threads over the selected one, the topmost first.
+fn parents<'a>(parent: &'a Thread, selected: &Thread) -> Option<Vec<&'a Thread>> {
     parent.subs.iter().find_map(|sub| {
-        if std::ptr::eq(sub, selected) {
-            Some(marks.name(parent).to_owned())
-        } else {
-            parent_path(sub, selected, marks).map(|path| format!("{}  ›  {path}", marks.name(parent)))
-        }
+        let mut path = if std::ptr::eq(sub, selected) { vec![] } else { parents(sub, selected)? };
+        path.insert(0, parent);
+        Some(path)
     })
 }
 
@@ -217,26 +216,41 @@ impl Shell {
         let thread = self.thread();
         let koala = self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let title = thread.map_or(if koala { "New koala" } else { "New Thread" }, |thread| self.marks.name(thread));
+        let run = self.run().is_some();
         let parents = thread.and_then(|selected| {
             std::iter::once(&self.data.as_ref()?.koala)
                 .chain(self.project().into_iter().flat_map(|p| &p.threads))
-                .find_map(|root| parent_path(root, selected, &self.marks))
+                .find_map(|root| parents(root, selected))
         });
         self.tab(0, title.to_owned(), cx)
             .pr(px(14.))
             .max_w(relative(0.42))
-            .when_some(parents, |bar, parents| {
-                bar.child(
-                    div()
-                        .min_w_0()
-                        .max_w(relative(0.35))
-                        .truncate()
-                        .text_color(t.t3)
-                        .child(parents),
-                )
-                .child(div().flex_none().text_color(t.t3).child("›"))
-            })
-            .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
+            .children(parents.into_iter().flatten().enumerate().map(|(i, parent)| {
+                let (name, key) = (self.marks.name(parent).to_owned(), parent.key());
+                div()
+                    .flex()
+                    .min_w_0()
+                    .max_w(relative(0.35))
+                    .gap(px(6.))
+                    .text_color(t.t3)
+                    .child(
+                        div()
+                            .id(("parent", i))
+                            .debug_selector(move || format!("parent-{i}"))
+                            .role(Role::Button)
+                            .aria_label(format!("Open {name}"))
+                            .min_w_0()
+                            .truncate()
+                            .hover(|s| s.underline())
+                            .child(name)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.select(key.clone(), cx);
+                            })),
+                    )
+                    .child(div().flex_none().child("›"))
+            }))
+            .when_some(thread.filter(|s| !run && !s.head.agent.is_empty()), |bar, s| {
                 bar.child(div().mr(px(3.)).child(agent_icon(&s.head.agent, 14., t)))
             })
             .child(div().debug_selector(|| format!("tab-{title}")).min_w_0().truncate().child(title.to_owned()))
@@ -247,7 +261,7 @@ impl Shell {
                         .text_size(px(12.))
                         .text_color(t.t3)
                         .flex_none()
-                        .child(format!("· {}", s.head.agent)),
+                        .child(format!("· {}", if run { "koala" } else { &s.head.agent })),
                 )
             })
     }
@@ -427,9 +441,11 @@ impl Shell {
             tabs.resize(window.viewport_size().width, self.hidden);
         }
         let page = self.page.as_ref().map(|p| p.title(cx));
-        let team = matches!(self.page, Some(crate::relay::Page::Team(_)));
+        let paged = page.is_some();
+        let on = |kind: fn(&crate::relay::Page) -> bool| self.page.as_ref().is_some_and(kind);
+        let (team, factory) = (on(|p| matches!(p, crate::relay::Page::Team(_))), on(|p| matches!(p, crate::relay::Page::Factory(_))));
         let first = self.new_thread.is_some() && self.project().is_none() && !team;
-        let tabs = self.current_tabs().filter(|tabs| page.is_none() && !tabs.other.is_empty());
+        let tabs = self.current_tabs().filter(|tabs| !paged && !tabs.other.is_empty());
         top_strip(t.line)
             .pl(px(if self.hidden { LIGHTS } else { 8. }))
             .pr(px(14.))
@@ -444,8 +460,12 @@ impl Shell {
                     .min_w_0()
                     .h_full()
                     .items_center()
-                    .map(|bar| match &page {
-                        Some(title) => bar.child(self.tab(0, title.clone(), cx).child(title.clone())),
+                    .map(|bar| match page {
+                        // A project's workflows: where the page is, in grey before its own name.
+                        Some(title) => {
+                            let (above, last) = title.rsplit_once(" › ").filter(|_| factory).map_or((None, title.as_str()), |(a, l)| (Some(format!("{a} ›")), l));
+                            bar.child(self.tab(0, title.clone(), cx).children(above.map(|a| div().text_color(t.t3).child(a))).child(last.to_owned()))
+                        }
                         None => bar.child(self.thread_tab(cx)),
                     })
                     .when_some(tabs, |bar, tabs| {
@@ -467,11 +487,11 @@ impl Shell {
                                 ),
                         )
                     })
-                    .when(page.is_none() && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
+                    .when(!paged && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
                     .child(drag()),
             )
-            // Nothing to share on the first page, which has nothing beside it either.
-            .when(!first, |bar| {
+            // Nothing to share on a project's workflows, nor on the first page, which has nothing beside it either.
+            .when(!factory && !first, |bar| {
                 let share = div()
                     .debug_selector(|| "share".into())
                     .flex_none()
@@ -594,7 +614,10 @@ impl Shell {
                     .flex_none()
                     .child(remote.map_or_else(|| mallee::places::this_host().into(), |s| s.machine.clone())),
             )
-            .when_some(thread, |bar, s| {
+            .when_some(self.run(), |bar, run| {
+                bar.child(icon!("stack", t.t2).size(px(13.)).ml(px(13.))).child(run.setup.workflow.title.clone())
+            })
+            .when_some(thread.filter(|_| self.run().is_none()), |bar, s| {
                 let agent = agent_label(&s.head.agent, &s.head.model);
                 // The catalog polls every few seconds; an open thread's composer watches its pane live.
                 let compose = self.document.as_ref().map(|doc| &doc.read(cx).compose);

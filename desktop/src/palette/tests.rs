@@ -48,7 +48,6 @@ fn shell(app: &mut TestAppContext, tree: Option<mallee::places::Worktree>) -> (g
             },
         ],
         koala,
-        waiting: false,
         unread: Default::default(),
     };
     let (view, cx) = app.add_window_view(|_, _| Shell {

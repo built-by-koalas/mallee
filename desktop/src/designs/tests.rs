@@ -90,7 +90,6 @@ fn open<'a>(f: &Fixture, app: &'a mut TestAppContext) -> (Entity<Shell>, Entity<
             other_checkouts: vec![],
         }],
         koala: thread("3", None),
-        waiting: false,
         unread: Default::default(),
     };
     let first = data.projects[0].threads[0].key();

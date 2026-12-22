@@ -263,7 +263,6 @@ fn palette_show_plan_reopens_closed_plan_and_returns_to_thread_tab() {
                     started: 0,
                     day: Day::Today,
                 },
-                waiting: false,
                 unread: Default::default(),
             }),
             selected: Some(key),

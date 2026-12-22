@@ -319,6 +319,13 @@ fn the_review_tab_shown_again_reads_what_changed_outside() {
 }
 
 #[test]
+fn a_range_of_whole_hashes_is_named_by_short_ones() {
+    let (a, b) = ("0e87fcec54088e5ed532e15fc2c5c63b02149368", "054a986c06914e74aacf65ede15e7e8a84b950d9");
+    assert_eq!(short_ends(&format!("{a}..{b}")), "0e87fce..054a986");
+    assert_eq!(short_ends("main..fix/draft"), "main..fix/draft");
+}
+
+#[test]
 fn a_review_with_no_reading_path_is_read_by_its_findings() {
     let f = fixture("no-path");
     let on = Reviews::at(&f.repo).on(&f.slug);
@@ -434,4 +441,21 @@ fn a_reply_the_agent_has_is_kept_under_its_finding() {
     view.read_with(cx, |v, _| assert!(v.answered().is_none()));
     send("And this?", Ok(()), cx);
     assert_eq!(posts(), 2);
+}
+
+#[test]
+fn a_runs_own_review_is_followed_and_stays_the_one_shown() {
+    let f = fixture("follow-kept");
+    let on = Reviews::at(&f.repo).on(&f.slug);
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    click(cx, "review-next");
+    view.update(cx, |v, cx| v.show_kept(f.slug.clone(), cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!((v.slug.as_deref(), v.step, v.state().unwrap().slug.as_str()), (Some(&*f.slug), 0, &*f.slug)));
+    let had = view.read_with(cx, |v, _| v.state().unwrap().threads.len());
+    on.as_agent(true).add(&Add { file: "src/plan.rs".into(), line: 20, body: "Sent twice".into(), ..Default::default() }).unwrap();
+    cx.executor().advance_clock(RECHECK);
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!((v.slug.as_deref(), v.state().unwrap().threads.len()), (Some(&*f.slug), had + 1)));
 }
