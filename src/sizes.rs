@@ -345,3 +345,15 @@ fn seventy_worktrees_scroll_under_the_pickers_head_and_over_its_foot() {
         assert!(last.contains("+ New worktree…") && last.contains("Show one worktree") && !last.contains("tree-05"), "{last}");
     });
 }
+
+#[test]
+fn the_worktree_picker_covers_the_thread() {
+    super::plan_comments::alone("sizes::the_worktree_picker_covers_the_thread", || {
+        let mut app = app("worktree picker");
+        app.cols = 160;
+        app.focus_left();
+        assert!(!view::covered(&app, 160));
+        show(&mut app, "worktree picker");
+        assert!(view::covered(&app, 160));
+    });
+}

@@ -594,6 +594,35 @@ fn say(out: &mut impl Write, v: &impl serde::Serialize) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// In a process with a tmux server of its own: a message is said only to a terminal that runs.
+    #[test]
+    fn a_number_said_to_an_approval_goes_back() {
+        use std::process::Command;
+        if std::env::var_os("MALLEE_SERVE_ALONE").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let mut run = Command::new(std::env::current_exe().unwrap());
+            run.args(["--exact", "serve::tests::a_number_said_to_an_approval_goes_back", "--nocapture"]).current_dir(home.path()).env("MALLEE_SERVE_ALONE", "1");
+            for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+            for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
+            let out = run.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 60"]);
+        let (tx, rx) = mpsc::channel();
+        let target = crate::session::Target { pane, agent: "claude".into(), ..Default::default() };
+        let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, mpsc::channel().1);
+        s.state.asks = Some(Asks { prompt: Some("p".into()), text: "Bash command\nrm -rf ~\nDo you want to proceed?".into(),
+            options: vec!["Yes".into(), "No".into()], ..Default::default() });
+        let said = ask(&mut s, "say", &json!({"text":"1"}));
+        let why = rx.try_iter().find_map(|m| match m { Msg::SendFailed(_, why) => Some(why), _ => None });
+        tmux(&["kill-server"]);
+        assert!(said.is_ok() && s.state.asks.is_some());
+        assert_eq!(why.as_deref(), Some(crate::session::ON_CARD));
+    }
+
     #[test]
     fn choosing_effort_before_the_first_message_only_updates_the_launch_settings() {
         for agent in ["opencode", "claude"] {
