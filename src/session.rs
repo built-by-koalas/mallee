@@ -796,7 +796,8 @@ fn watch_heads(root: &str, tx: &Sender<Msg>) {
 /// at work now, its file to come any moment.
 fn begun_since(panes: &[mux::Pane], roots: &HashSet<String>, known: &HashSet<&str>) -> (Vec<(String, String, String)>, bool) {
     let new = |p: &mux::Pane| p.machine.is_empty() && !p.conversation().is_empty() && !known.contains(p.conversation()) && roots.contains(p.folder());
-    let is = |p: &mux::Pane| (p.id.clone(), p.conversation().to_owned(), if new(p) { p.state.clone() } else { String::new() });
+    let does = |p: &mux::Pane| if p.alive == Some(false) { "ended".to_owned() } else if new(p) { p.state.clone() } else { String::new() };
+    let is = |p: &mux::Pane| (p.id.clone(), p.conversation().to_owned(), does(p));
     (panes.iter().map(is).collect(), panes.iter().any(|p| new(p) && p.state == "busy"))
 }
 
@@ -4228,6 +4229,7 @@ mod tests {
         assert_eq!(look(&[pane("%1", "old", "busy")]), look(&[pane("%1", "old", "done")]));
         assert_ne!(look(&[pane("%1", "old", "")]).0, look(&[pane("%1", "old", ""), pane("%2", "", "")]).0);
         assert_ne!(look(&[pane("%2", "new", "")]).0, look(&[pane("%2", "new", "done")]).0);
+        assert_ne!(look(&[pane("%1", "old", "")]).0, look(&[mux::Pane { alive: Some(false), ..pane("%1", "old", "") }]).0, "ended, its pane still there");
         assert!(look(&[pane("%2", "new", "busy")]).1 && !look(&[pane("%2", "new", "done")]).1);
         // nor one of a folder that isn't read, or on another machine: it would never come
         assert!(!look(&[mux::Pane { cwd: "/other".into(), ..pane("%3", "new", "busy") }]).1);
