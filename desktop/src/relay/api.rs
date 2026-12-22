@@ -1,6 +1,6 @@
 //! What the relay screens ask of `mallee::relay::ui`. Every call may block on ssh, SQLite or the keychain, so it
 //! only ever runs in the background. Tests answer these themselves.
-use mallee::relay::ui::{self, AccountInfo, AuditRow, Name, Org, OrgAction, OwnDevice, Drafts, Index, LiveUpdate, PresencePeer, PublishOutcome, Reader, Review, Refreshed, RemoteInfo, ThreadInvite, ThreadPeople, ThreadRow, Zeroizing};
+use mallee::relay::ui::{self, AccountInfo, AuditRow, Name, Org, OrgAction, OwnDevice, Drafts, Handoff, Index, LiveUpdate, PresencePeer, PublishOutcome, Reader, Review, Refreshed, RemoteInfo, ThreadInvite, ThreadPeople, ThreadRow, Zeroizing};
 use mallee::relay::{Membership, Prompt, Roster, client::Session};
 use std::{
     collections::BTreeMap,
@@ -136,6 +136,8 @@ pub(crate) trait Api: Send + Sync {
     fn review(&self, log: &str, text: &str) -> Result<Review, String>;
     fn publish(&self, log: &str, text: &str, code: &str) -> Result<PublishOutcome, String>;
     fn drafts(&self, log: &str) -> Result<Drafts, String>;
+    /// A post quoted for one agent's `conversation`. Nothing is delivered.
+    fn handoff(&self, log: &str, seq: i64, agent: &str, conversation: Option<&str>) -> Result<Handoff, String>;
     fn act(&self, step: &Step, ask: Ask) -> Result<(), String>;
 }
 
@@ -237,6 +239,9 @@ impl Api for SignedIn {
     }
     fn drafts(&self, log: &str) -> Result<Drafts, String> {
         self.session.drafts(&self.root, log)
+    }
+    fn handoff(&self, log: &str, seq: i64, agent: &str, conversation: Option<&str>) -> Result<Handoff, String> {
+        self.session.handoff(&self.root, log, seq, agent, None, conversation)
     }
     fn act(&self, step: &Step, ask: Ask) -> Result<(), String> {
         match step {
