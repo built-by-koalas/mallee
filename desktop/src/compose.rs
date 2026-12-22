@@ -102,6 +102,9 @@ fn since(turn: &str, sent: i64) -> Option<bool> {
 /// How long a sent message may take to show as a turn.
 const TURN_GRACE: Duration = Duration::from_secs(5);
 
+/// How many of the messages a thread on another machine was sent are kept here.
+const SAID: usize = 50;
+
 /// Not in tests, but for those with a home of their own.
 pub(crate) fn keeps_words() -> bool {
     !cfg!(test) || std::env::var_os("MALLEE_DESKTOP_FIXTURE").is_some()
@@ -546,6 +549,12 @@ impl ThreadView {
         }
     }
 
+    /// Only a transcript read here says that something was not read.
+    fn unread_says(&self) -> String {
+        let how = if self.file.as_os_str().is_empty() { "May not have been read" } else { "Not read" };
+        format!("{how} by {}", self.compose.head.agent)
+    }
+
     fn let_go(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.compose.pending.get(i).is_some_and(|sent| sent.unread) {
             self.compose.pending.remove(i);
@@ -792,6 +801,7 @@ impl ThreadView {
                                 c.said.clear();
                             }
                             c.said.extend(typed.then_some(words));
+                            c.said.drain(..c.said.len().saturating_sub(SAID));
                         }
                         if (answering || approving) && c.revision == revision {
                             if approving {
@@ -824,6 +834,14 @@ impl ThreadView {
                         {
                             c.pending.remove(i);
                         }
+                    }
+                    // Whether it has them can't be seen from here: the person looks, and sends them again or lets them go.
+                    Err(why) if c.elsewhere() && sent.is_some() && mallee::sub::maybe_sent(&why) => {
+                        c.hold = Hold::Turn;
+                        if let Some(sent) = c.pending.iter_mut().rfind(|p| Some(&p.words) == sent.as_ref()) {
+                            sent.unread = true;
+                        }
+                        this.notice(why, cx);
                     }
                     Err(why) => {
                         let raw = sent
@@ -889,7 +907,7 @@ impl ThreadView {
             footer = footer.child(words.pb(px(24.)).text_color(t.t2).child(self.plan_person_body(text, &[], t)));
         }
         for (i, sent) in c.pending.iter().enumerate().filter(|(_, sent)| sent.unread) {
-            let says = format!("Not read by {}", c.head.agent);
+            let says = self.unread_says();
             let ids = ["unread", "unread-send", "unread-drop"];
             footer = footer.child(self.unsent(ids, i, &sent.words, says, Some(("Send again", Self::send_again)), ("Let it go", Self::let_go), t, cx));
         }

@@ -242,10 +242,12 @@ pub(super) fn deliver(
         }
         let ended = pane.as_ref().and_then(|p| panes.iter().find(|now| now.id == p.id && now.since == p.since && sub::can_go_on(now)));
         if let (Some(p), Action::Say(words)) = (ended, &action) {
-            sub::again(p, words)?;
-            let now = mux::all_panes().into_iter().find(|now| now.id == p.id);
-            *pane = now.map(Arc::new);
-            return Ok(true);
+            let result = sub::again(p, words);
+            // It can be up though it did not take the words.
+            if let Some(now) = mux::all_panes().into_iter().find(|now| now.id == p.id) {
+                *pane = Some(Arc::new(now));
+            }
+            return result.map(|()| true);
         }
         if !resumable(head, None) {
             return Err("No conversation to resume. Nothing was sent. Start a new thread with these words.".into());

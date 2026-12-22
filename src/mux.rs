@@ -48,6 +48,8 @@ pub struct Pane {
     pub cwd: String,
     pub alive: Option<bool>,
     pub stream: String,
+    /// the session a sub on another machine was started as, to take it up again by: "" where none is known
+    pub own: String,
     /// the factory run it belongs to, "" for none
     pub factory: String,
 }
@@ -435,7 +437,7 @@ pub(crate) fn try_all_panes() -> Result<Vec<Pane>, String> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -482,7 +484,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 stream: l(16),
                 ssh: l(17),
                 factory: l(18),
-                task: l(19),
+                own: l(19),
+                task: l(20),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
@@ -576,7 +579,11 @@ pub(crate) fn say_locked(pane: &str, agent: &str, text: &str) -> Result<(), Stri
 
 pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
     let _input = input_lock(&owner.id, &owner.agent)?;
-    say_to_locked(owner, text)
+    let said = say_to_locked(owner, text);
+    // Its agent goes to a session nobody here is told of: the one it was started as is its own no more.
+    let leaves = matches!(text.split_whitespace().next(), Some("/clear" | "/reset" | "/new" | "/resume" | "/continue" | "/branch" | "/fork"));
+    if leaves && said.as_ref().err().is_none_or(|e| crate::sub::maybe_sent(e)) { untag(&owner.id, "own"); }
+    said
 }
 
 fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {

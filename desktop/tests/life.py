@@ -26,10 +26,10 @@ def opt(*names): return next((sys.argv[sys.argv.index(n) + 1] for n in names if 
 sid = opt("--session-id", "--resume", "-r") or str(uuid.uuid4())
 folder = home / ".claude/projects" / "".join(c if c.isascii() and c.isalnum() else "-" for c in cwd)
 folder.mkdir(parents=True, exist_ok=True)
-if "--continue" in sys.argv:
-    past = sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
-    if not past: print("No conversation found to continue"); sys.exit(1)
-    sid = past[-1].stem
+if "TMUX_PANE" not in os.environ:  # on another machine
+    with (home / "argv").open("a") as f: f.write(json.dumps(sys.argv[1:]) + "\n")
+    if "--resume" in sys.argv and not (folder / f"{sid}.jsonl").exists():
+        print("Welcome to box", flush=True); time.sleep(2); print("No conversation found with session ID"); sys.exit(1)
 def tag(k, v):
     if "TMUX_PANE" not in os.environ: return  # on another machine no hook of its reaches this one
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set-option", "-pt", os.environ["TMUX_PANE"], "@mallee_" + k, v])
@@ -69,6 +69,7 @@ while True:
         continue
     b = os.read(0, 65536)
     if not b: break
+    if (home / "deaf").exists(): continue  # up, and what is typed goes nowhere
     if b == b"\x03": b, held = b"\x1b", b""
     held += b
     # Each message by itself, however many came in one read: a paste may have line ends of its own.
