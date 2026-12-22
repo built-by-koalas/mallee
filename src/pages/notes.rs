@@ -873,9 +873,9 @@ fn render_note_lines(blocks: &[Block], talks: &[Talk], width: usize, now: i64, o
                 view::hang(lead, inline_spans(&block.text, HOME_TEXT), width, &mut blines);
             }
             Kind::Code(lang) => {
-                let cw = width.saturating_sub(if badge.is_empty() { 1 } else { 0 }).max(1);
+                let cw = width.saturating_sub(1).max(1); // the space before each row
                 for cline in block.text.lines() {
-                    for row in view::rows_of(view::highlight(cline, lang), cw) {
+                    for row in view::rows_of(view::highlight(&cline.replace('\t', "    "), lang), cw) {
                         let mut spans = vec![Span::raw(" ")];
                         spans.extend(row);
                         blines.push(view::filled(Line::from(spans), width, CODE_BG));
@@ -1011,6 +1011,17 @@ mod tests {
             assert!(joined.contains(word), "missing {word:?} in:\n{joined}");
         }
         assert!(!joined.contains("**") && !joined.contains('`'), "table marks leaked: {joined}");
+    }
+
+    #[test]
+    fn code_with_a_comment_on_it_keeps_every_letter() {
+        let code = "\tabcdefghijklmnopqrstuvwxyz".repeat(5);
+        let blks = notes::blocks(&format!("```\n{code}\n```\n"));
+        let talk = Talk { at: Some((0, 0..3)), comments: vec![] };
+        let (lines, _) = render_note_lines(&blks, &[talk], 40, 0, 0);
+        assert!(lines.iter().all(|l| l.width() <= 40), "{lines:?}");
+        let letters: String = lines.iter().map(|l| l.to_string()).collect::<String>().chars().filter(char::is_ascii_lowercase).collect();
+        assert!(letters.contains(&code.replace('\t', "")), "{letters}");
     }
 
     #[test]
