@@ -40,7 +40,8 @@ export function identity(state: Pick<OpenState, "thread" | "target">, q: Questio
 export type Piece = { text: string } | { sign: string };
 
 // What can't be seen, or turns the direction of what stands around it: a command could read as another one.
-const HIDDEN = /[\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}\u115f\u1160\u3164\uffa0]|(?![\n\t])\p{Cc}|(?! )\p{Zs}/gu;
+// A blank that is drawn as one (U+2800) counts as well.
+const HIDDEN = /[\p{Default_Ignorable_Code_Point}\u2800\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]|(?![\n\t])\p{Cc}|(?! )\p{Zs}/gu;
 
 /** Text of an agent for an approval, each hidden character as a sign of its own: "U+202E". */
 export function signs(text: string): Piece[] {
@@ -58,12 +59,13 @@ export function signs(text: string): Piece[] {
 /** As in the terminal: this long after the question came, or Send appeared, moved or grew, a press does nothing. */
 export const STILL = 700;
 
-/** When a press of Send counts. `moved` is told whenever the question is another one, and whenever Send stands elsewhere
- *  or has another size; `seen` whether all of the question has been in view. */
+/** When a press of Send counts. `moved` is told whenever Send stands elsewhere or has another size; `seen` whether all of the question has been in view. */
 export class Steady {
   #since: number | undefined;
   #question: string | undefined;
   #seen = false;
+  /** Also when the window gets the focus and when the page can be seen again: what lay over it can have taken the first
+   *  click of two, and gone. */
   moved(now: number): void { this.#since = now; }
   /** True where it is another question: its choice must go. */
   shows(question: string, now: number): boolean {

@@ -267,7 +267,11 @@ impl Server {
                 // one at rest is told once its agent runs, and can still come back unsent: the page clears that draft
                 let sent = (!params["target"].is_null()).then(|| params["text"].as_str().unwrap_or("").to_owned());
                 let told = stream.ask(method, params, None, true);
-                if let Some(text) = sent && told.get("result").is_some() { let _ = self.words.sent(thread, &text); }
+                if let Some(text) = sent && told.get("result").is_some() {
+                    let _ = self.words.sent(thread, &text);
+                    // it can have had its new name meanwhile, and the draft with it
+                    if let Some(now) = stream.thread.lock().unwrap().clone().filter(|now| now != thread) { let _ = self.words.sent(&now, &text); }
+                }
                 told
             }
             "answer" => {
