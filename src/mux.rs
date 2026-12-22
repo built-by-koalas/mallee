@@ -1184,6 +1184,8 @@ mod tests {
             };
             // from a page or a phone, then from the terminal
             let came = [true, false].map(|browser| {
+                // (the Enter of the one before is written down too)
+                std::thread::sleep(std::time::Duration::from_millis(300));
                 let before = typed("own");
                 tag(&there.id, "tried", "a w d me.1");
                 // the box answered still stands: nothing is typed, and it stays held
