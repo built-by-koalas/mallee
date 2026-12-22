@@ -65,7 +65,7 @@ const BUSY = 5000;
 const words = (...parts: string[]): string => parts.filter((p) => p.trim() !== "").join("\n\n");
 
 /** Whether mallee surely sent nothing. An error without a code can be half typed. */
-const nothingSent = (code: Code | undefined): boolean => code !== undefined && ["gone", "changed", "occupied", "busy", "own_screen", "unsupported", "stream"].includes(code);
+const nothingSent = (code: Code | undefined): boolean => code !== undefined && ["gone", "changed", "occupied", "busy", "own_screen", "draft", "another_turn", "unsupported", "stream"].includes(code);
 
 /** Whether a turn holds these words: as they are, or as whole lines, for an agent can put two messages into one turn. */
 function holds(turn: string, text: string): boolean {
@@ -236,8 +236,8 @@ export class Desk {
       }
       const told = await this.ask("draft", { thread, text });
       if ("error" in told) {
-        // (not connected: written again once it is, by `load`)
-        if (told.code !== "stream") this.set(thread, { error: told.error });
+        // (not connected, or another window has the thread: joined with what is kept once this one has it, by `load`)
+        if (told.code !== "stream" && told.code !== "changed") this.set(thread, { error: told.error });
         return;
       }
       if (this.boxes.has(thread)) this.set(thread, { saved: text });
