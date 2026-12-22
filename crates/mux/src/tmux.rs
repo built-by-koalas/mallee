@@ -892,7 +892,8 @@ static ASKED: std::sync::Mutex<Option<Control>> = std::sync::Mutex::new(None);
 /// The kept control client let go of, detached as a client asks (see Control's drop): a program that kept one
 /// calls this before it ends, as a client lost at its exit crashes tmux 3.7b's server.
 pub fn let_go() {
-    drop(ASKED.lock().unwrap_or_else(|e| e.into_inner()).take());
+    // not waited for: one being asked right now, of a server that may never answer, detaches as this mallee ends
+    if let Ok(mut kept) = ASKED.try_lock() { drop(kept.take()); }
 }
 
 /// `args` asked through the kept control client: None where it cannot be (another machine, a line
@@ -940,6 +941,12 @@ fn quoted(a: &str) -> String {
 /// The session a control client attaches to, so that no one's session reads as watched while a pane is.
 const WATCH: &str = "_watch";
 
+/// Runs a control client so that it detaches however its mallee ends: an exit, a panic, a signal, kill -9.
+/// tmux 3.7b's server crashes, taking every session with it, when an attached client's input just ends, and more
+/// often still when it detaches with nobody reading. So the end of mallee's pipe becomes a detach, and what
+/// tmux says after it is read to its end.
+const DETACHES: &str = r#"{ cat; echo detach-client; } | "$@" | { trap "" PIPE; cat; cat >/dev/null; }"#;
+
 /// One tmux control client kept open (`tmux -C`): panes captured again and again without starting tmux
 /// each time. It attaches to a session of its own (an idle `cat`), sizing nothing (not read-only: tmux takes it for the client of commands that name none, and a read-only one refuses them).
 pub struct Control {
@@ -955,7 +962,15 @@ impl Control {
             spawned(&["new-session", "-d", "-s", WATCH, "-x", "20", "-y", "5", "cat"]).ok()?;
         }
         let to = format!("={WATCH}");
-        let mut child = crate::at::command(tmux().args(["-C", "attach", "-t", &to, "-f", "no-output,ignore-size"])).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let client = crate::at::command(tmux().args(["-C", "attach", "-t", &to, "-f", "no-output,ignore-size"]));
+        let mut run = Command::new("/bin/sh");
+        run.args(["-c", DETACHES, "sh"]).arg(client.get_program()).args(client.get_args());
+        for (k, v) in client.get_envs() {
+            match v { Some(v) => run.env(k, v), None => run.env_remove(k) };
+        }
+        // a group of its own: a Ctrl-C at mallee's terminal ends mallee, not the client under it
+        std::os::unix::process::CommandExt::process_group(&mut run, 0);
+        let mut child = run.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let mut out = std::io::BufReader::new(child.stdout.take()?);
         // attach answers first, with nothing
         let mut line = String::new();
@@ -1031,19 +1046,12 @@ impl Drop for Control {
     // detached as a client asks, then let go: tmux 3.7b's server crashes (server_client_get_pane) when an
     // attached control client is lost by being killed, taking every session with it
     fn drop(&mut self) {
-        use std::io::{BufRead, Write};
-        if let Some(i) = self.child.stdin.as_mut()
-            && writeln!(i, "detach-client").and_then(|_| i.flush()).is_ok()
-        {
-            drop(self.child.stdin.take());
-            // its %exit, then the end of what it says
-            let mut line = String::new();
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while std::time::Instant::now() < until && self.out.read_line(&mut line).is_ok_and(|n| n > 0) {
-                line.clear();
-            }
+        // the end of its input detaches it (DETACHES), now or once a busy server gets to it: waited for a
+        // moment, so that it is reaped, and never longer
+        drop(self.child.stdin.take());
+        for _ in 0..50 {
+            if !matches!(self.child.try_wait(), Ok(None)) { return; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
