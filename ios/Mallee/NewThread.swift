@@ -230,7 +230,7 @@ struct NewThreadView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                if draft.agent.isEmpty { Grove(size: 18) } else { AgentLogo(draft.agent, size: 16) }
+                if draft.agent.isEmpty { KoalaMark(size: 18) } else { AgentLogo(draft.agent, size: 16) }
                 Text(draft.agent.isEmpty ? "koala" : draft.agent)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
             }.soft()

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import Mallee
 
 // A connected chat on a host with a thread list, and what it sent.
@@ -707,5 +708,47 @@ private let homeFixture = URL(filePath: #filePath).deletingLastPathComponent().a
         phone.chat.openKeyLater = nil
         phone.close()
         #expect(!phone.chat.showsOpenKey)
+    }
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func workingLineShowsAgentLogoOrKoala() async throws {
+    #expect(WorkingLine.Mark.of(agent: "claude", koala: false) == .agent("claude"))
+    #expect(WorkingLine.Mark.of(agent: "codex", koala: false) == .agent("codex"))
+    #expect(WorkingLine.Mark.of(agent: "claude", koala: true) == .koala)
+    #expect(WorkingLine.Mark.of(agent: "", koala: false) == .koala)
+    #expect(WorkingLine.Mark.of(agent: "unknown", koala: false) == .koala)
+
+    // Neither a new koala nor a new claude thread is in the host's list yet.
+    let phone = try Phone()
+    defer { phone.close() }
+    func mark() -> WorkingLine.Mark { .of(agent: phone.chat.session?.agent, koala: phone.chat.isKoala) }
+    try phone.receive(#"{"event":"agents","agents":[{"name":"claude","installed":true,"models":[],"efforts":[]}]}"#)
+    #expect(phone.chat.start(NewKoala(agent: "claude", model: "", effort: "")))
+    let new = try await phone.call()
+    #expect(new.method == "new")
+    try phone.receive(#"{"id":\#(new.id),"result":true}"#, #"{"event":"reset","count":0}"#,
+                      #"{"event":"state","agent":"claude","busy":true,"starting":false,"stopping":false,"interrupted":false,"sign_in":false,"writing":"","doing":"","conv":"k","pane":"%9","model":"","effort":"","target":{"pane":"%9","pid":43,"agent":"claude","conv":"k"}}"#)
+    #expect(phone.chat.working && phone.chat.row == nil && mark() == .koala)
+    phone.chat.open("fresh")
+    try phone.receive(#"{"id":\#(try await phone.call().id),"result":true}"#, #"{"event":"reset","count":0}"#, phone.state("fresh", busy: true))
+    #expect(phone.chat.working && phone.chat.row == nil && mark() == .agent("claude"))
+}
+
+@MainActor @Test func koalaStripsAreWholeFramesAndMatchSizeAndMotion() throws {
+    #expect(KoalaMark.Strip.pick(size: 18, motion: .still) == .smallIdle)
+    #expect(KoalaMark.Strip.pick(size: 34, motion: .still) == .smallIdle)
+    #expect(KoalaMark.Strip.pick(size: 47, motion: .think) == .smallThink)
+    #expect(KoalaMark.Strip.pick(size: 48, motion: .idle) == .smallIdle)
+    #expect(KoalaMark.Strip.pick(size: 54, motion: .think) == .think)
+    #expect(KoalaMark.Strip.pick(size: 64, motion: .still) == .idle)
+    #expect(KoalaMark.Strip.pick(size: 80, motion: .idle) == .idle)
+
+    for strip in KoalaMark.Strip.allCases {
+        let image = try #require(UIImage(named: strip.rawValue)?.cgImage, "Missing strip \(strip.rawValue)")
+        #expect(image.height == KoalaMark.frameSide * 2)
+        #expect(image.width >= KoalaMark.frameSide && image.width % KoalaMark.frameSide == 0)
+        let expected = image.width / KoalaMark.frameSide
+        #expect(KoalaMark.frames(of: strip, dark: true).count == expected)
+        #expect(KoalaMark.frames(of: strip, dark: false).count == expected)
     }
 }

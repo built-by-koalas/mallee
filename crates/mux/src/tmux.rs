@@ -70,7 +70,10 @@ fn listed(args: &[&str]) -> Result<String, String> {
 pub fn open(session: &str, cwd: &str, name: &str, argv: &[String]) -> Result<String, String> {
     // It goes to its folder by itself before it becomes the command: a server whose own folder was deleted since
     // it began opens every pane there, whatever -c says.
-    let enter = ["/bin/sh", "-c", r#"cd -- "$1" 2>/dev/null || { echo "The folder $1 is gone. Nothing was started."; exit 1; }; shift; exec "$@""#, "sh", cwd];
+    // And before that it tells its pane to stay once it ends, to say why: told from here alone, one that ended at once
+    // was gone with its pane before the word came. (Without $TMUX, which a shell's start file can unset, it would be said
+    // to the person's own server, of another pane.)
+    let enter = ["/bin/sh", "-c", r#"[ -n "$TMUX" ] && tmux set-option -p -t "$TMUX_PANE" remain-on-exit on 2>/dev/null; cd -- "$1" 2>/dev/null || { echo "The folder $1 is gone. Nothing was started."; exit 1; }; shift; exec "$@""#, "sh", cwd];
     let line = enter.into_iter().chain(argv.iter().map(String::as_str)).map(crate::quote).collect::<Vec<_>>().join(" ");
     let has = run(&["has-session", "-t", &format!("={session}")]).is_ok();
     let id = if has {
@@ -79,7 +82,7 @@ pub fn open(session: &str, cwd: &str, name: &str, argv: &[String]) -> Result<Str
         run(&["new-session", "-d", "-s", session, "-c", cwd, "-n", name, "-x", "200", "-y", "50", "-P", "-F", "#{pane_id}", &line])?
     };
     let id = id.trim().to_string();
-    // the program's screen stays as it was when it ends, to say why
+    // (and from here, for a pane whose shell finds no tmux)
     let _ = run(&["set-option", "-p", "-t", &id, "remain-on-exit", "on"]);
     Ok(id)
 }

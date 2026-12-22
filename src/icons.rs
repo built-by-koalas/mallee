@@ -23,10 +23,21 @@ pub fn of(agent: &str) -> Icon {
         "pi" => (Some(include_bytes!("icons/pi.png")), "π", 4),
         "grok" => (Some(include_bytes!("icons/grok.png")), "✦", 9),
         "opencode" => (Some(include_bytes!("icons/opencode.png")), "◧", 5),
-        "mallee" => (Some(include_bytes!("icons/mallee.png")), "◇", 6),
+        "mallee" => (Some(include_bytes!("icons/mallee.png")), "⚇", 2),
         _ => (None, "◇", 15),
     };
     Icon { png, mark, ansi }
+}
+
+/// Whether this computer asks for less motion (macOS's Reduce Motion, GNOME's animations off). Waits for a command.
+pub fn less_motion() -> bool {
+    let (ask, yes): (&[&str], _) = if cfg!(target_os = "macos") {
+        (&["defaults", "read", "com.apple.universalaccess", "reduceMotion"], "1")
+    } else {
+        (&["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], "false")
+    };
+    let said = std::process::Command::new(ask[0]).args(&ask[1..]).stdin(std::process::Stdio::null()).output();
+    said.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == yes)
 }
 
 #[cfg(test)]
@@ -44,6 +55,7 @@ mod tests {
             assert!(of(a).png.is_some_and(|p| p.starts_with(b"\x89PNG")), "{a}");
         }
         assert_eq!(of("claude-code"), of("claude"));
+        assert_eq!((of("mallee").mark, of("mallee").ansi), ("⚇", 2));
         assert_eq!((of("someone").mark, of("someone").png), ("◇", None));
     }
 }

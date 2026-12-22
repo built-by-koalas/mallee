@@ -5,7 +5,7 @@ use super::{
     api::Door,
     form::{Entered, Line, Look, Prompter, blocking, button, hex, labelled, small},
 };
-use crate::{Theme, icons::agent_icon};
+use crate::{Theme, icons::koala_still};
 use gpui::{Context, Div, Entity, EventEmitter, FontWeight, Role, Task, Window, div, prelude::*, px};
 use mallee::relay::ui::{PASSWORD_RULE, RemoteInfo, valid_name, valid_password};
 use std::sync::Arc;
@@ -478,7 +478,7 @@ impl Render for SignIn {
                     .pb(px(40.))
                     .flex()
                     .flex_col()
-                    .child(div().flex().justify_center().child(agent_icon("koala", 34., t)))
+                    .child(div().flex().justify_center().child(koala_still(34., t)))
                     .child(
                         div()
                             .pt(px(14.))

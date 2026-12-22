@@ -108,12 +108,19 @@ fn an_agent_is_never_started_in_the_home_folder_for_one_that_is_gone() {
     assert_eq!(mallee::mux::cwd(&shell), shop);
     // One that ended is still listed, in its folder, whatever tmux says of its process (3.8 nothing).
     std::fs::write(&agent, "#!/bin/sh\nexit 3\n").unwrap();
-    let ended = mallee::mux::open(&shop, &shop, "claude", &["claude".into()]).unwrap();
-    for _ in 0..200 {
-        if !mallee::mux::alive(&ended) { break; }
-        std::thread::sleep(Duration::from_millis(20));
+    // (many times: what tells the pane to stay must come before the end, however soon that is)
+    for round in 0..100 {
+        let ended = mallee::mux::open(&shop, &shop, "claude", &["claude".into()]).unwrap();
+        for _ in 0..200 {
+            if !mallee::mux::alive(&ended) { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let all = mallee::mux::try_all_panes().map(|all| all.into_iter().map(|p| (p.id, p.agent, p.alive, p.cwd)).collect::<Vec<_>>());
+        let row = tmux(&home, &["list-panes", "-a", "-F", "#{pane_id} pid=#{pane_pid} dead=#{pane_dead} agent=#{@mallee_agent} started=#{@mallee_started}"]);
+        let listed = all.as_ref().ok().and_then(|all| all.iter().find(|p| p.0 == ended).cloned());
+        assert_eq!(listed, Some((ended.clone(), "claude".into(), Some(false), shop.clone())),
+            "round {round}, {ended}: there {}\nlisted: {all:?}\ntmux:\n{row}", mallee::mux::there(&ended));
+        assert_eq!(mallee::mux::cwd(&ended), shop);
+        mallee::mux::close(&ended);
     }
-    let listed = mallee::mux::panes(&shop).into_iter().find(|p| p.id == ended).map(|p| (p.agent, p.alive, p.cwd));
-    assert_eq!(listed, Some(("claude".into(), Some(false), shop.clone())));
-    assert_eq!(mallee::mux::cwd(&ended), shop);
 }

@@ -1349,7 +1349,7 @@ pub struct Session {
     /// the request of what is asked where only the redraw counter names it, since when it stands, and
     /// whether it was told: once it rested
     resting: std::cell::RefCell<Option<(String, Instant, bool)>>,
-    /// replies about a plan on their way
+    /// messages and replies about a plan still being typed
     plan_replies: usize,
     /// the next message asks pi for a plan (it has no plan mode)
     pub plan_next: bool,
@@ -1760,7 +1760,11 @@ impl Session {
         };
         let nth = self.sends + 1; // as record_send counts it
         crate::drafts::step();
+        // on its way until it is typed, whatever turn is read meanwhile (a command has none)
+        self.plan_replies += 1;
+        let replying = Replying(tx.clone());
         thread::spawn(move || {
+            let _replying = replying;
             if let Err(e) = waiting.map_or(Ok(()), |w| w.goes(&at)).and_then(|()| target.check_input()).and_then(|_| send()) {
                 let _ = tx.send(match held {
                     // (some of it typed: it is on its screen, not to be typed again)
@@ -3587,6 +3591,17 @@ mod tests {
     }
 
     #[test]
+    fn a_message_typed_as_a_phone_goes_home_is_counted_once() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        s.plan_replies = 1;
+        s.phone_home();
+        assert!(s.sending());
+        s.take(Msg::PlanReplied);
+        assert!(!s.sending());
+    }
+
+    #[test]
     fn koala_carries_the_project_as_a_single_argument_on_launch_and_resume() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/agent".into(), "claude".into(), Default::default(), tx, rx);
@@ -4154,6 +4169,8 @@ impl Session {
             sessions: true, preview: false, dirty: true,
             koala_project: self.koala_project.take(),
             agents: std::mem::take(&mut self.agents),
+            // (what is still typed says so on the channel kept)
+            plan_replies: self.plan_replies,
             ..Session::new(self.root.clone(), String::new(), self.target.clone(), self.tx.clone(), rx)
         };
     }

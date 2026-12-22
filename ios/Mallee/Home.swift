@@ -166,7 +166,7 @@ struct HomeView<Account: View>: View {
             }
             Button("New koala", systemImage: "plus", action: newKoala)
         } label: {
-            Grove(size: 34).frame(width: 44, height: 44).contentShape(Rectangle())
+            KoalaMark(size: 34).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .disabled(!chat.canNavigate)
         .accessibilityLabel("koala’s conversations")

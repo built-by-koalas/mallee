@@ -326,6 +326,43 @@ fn a_message_to_an_agent_that_ended_is_yours_to_send_again_or_not() {
     });
 }
 
+/// The agent dropped a letter of it, so its turn is not known as this message's.
+#[test]
+fn a_message_whose_turn_is_not_known_keeps_no_other_mallee_waiting() {
+    alone("killed::a_message_whose_turn_is_not_known_keeps_no_other_mallee_waiting", || {
+        let mut app = open("c1", PANE);
+        app.input.set("one");
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.lets_go().is_none(), "it is still on its way");
+        hears(&mut app, "on");
+        assert!(app.outgoing.is_some() && app.session.pending.is_none());
+        assert!(app.lets_go().is_none(), "it is still typed");
+        takes(&mut app, Msg::PlanReplied);
+        app.question.sending = true;
+        assert!(app.lets_go().is_none(), "an answer is on its way");
+        app.question.sending = false;
+        assert_eq!(app.lets_go(), Some(Ok(())));
+        drop(app);
+        // offered by the next one, and never sent by itself
+        let mut app = open("c1", PANE);
+        app.put_words_back();
+        assert!(app.session.note.starts_with("Delivery unconfirmed"), "{}", app.session.note);
+        assert_eq!(places(&app, "one"), (0, 1));
+        turns_ends(&mut app);
+        assert!(app.outgoing.is_none() && app.session.pending.is_none() && app.input.text.is_empty());
+        assert_eq!(places(&app, "one"), (0, 1));
+        // a command that waited has no turn at all
+        fresh();
+        let mut app = open("c1", PANE);
+        wait(&mut app, &["/compact"]);
+        turns_ends(&mut app);
+        assert!(app.outgoing.is_some() && app.session.pending.is_none());
+        assert!(app.lets_go().is_none(), "it is still typed");
+        takes(&mut app, Msg::PlanReplied);
+        assert_eq!(app.lets_go(), Some(Ok(())));
+    });
+}
+
 #[test]
 fn a_turn_that_comes_late_confirms_its_message() {
     alone("killed::a_turn_that_comes_late_confirms_its_message", || {

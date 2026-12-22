@@ -37,7 +37,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 install -Dm755 "$app" "$usr/bin/mallee-desktop"
 install -Dm755 "$preview" "$usr/bin/mallee-preview"
 install -Dm644 "$root/linux/mallee-desktop.desktop" "$usr/share/applications/mallee-desktop.desktop"
-install -Dm644 "$root/linux/mallee-desktop.png" "$usr/share/icons/hicolor/256x256/apps/mallee-desktop.png"
+for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$root/linux/icons/$size.png" "$usr/share/icons/hicolor/${size}x${size}/apps/mallee-desktop.png"
+done
 install -Dm644 "$root/LICENSE" "$usr/share/doc/mallee-desktop/copyright"
 install -Dm644 "$root/src/notes_vendor/LICENSES.txt" "$usr/share/doc/mallee-desktop/NOTES-LICENSES.txt"
 cat "$root/linux/preview-licenses.txt" >> "$usr/share/doc/mallee-desktop/NOTES-LICENSES.txt"
@@ -87,7 +89,14 @@ cp -a "$tmp/root/usr" "%{buildroot}/"
 /usr/bin/mallee-desktop
 /usr/bin/mallee-preview
 /usr/share/applications/mallee-desktop.desktop
+/usr/share/icons/hicolor/16x16/apps/mallee-desktop.png
+/usr/share/icons/hicolor/24x24/apps/mallee-desktop.png
+/usr/share/icons/hicolor/32x32/apps/mallee-desktop.png
+/usr/share/icons/hicolor/48x48/apps/mallee-desktop.png
+/usr/share/icons/hicolor/64x64/apps/mallee-desktop.png
+/usr/share/icons/hicolor/128x128/apps/mallee-desktop.png
 /usr/share/icons/hicolor/256x256/apps/mallee-desktop.png
+/usr/share/icons/hicolor/512x512/apps/mallee-desktop.png
 %dir /usr/share/doc/mallee-desktop
 %license /usr/share/doc/mallee-desktop/copyright
 %license /usr/share/doc/mallee-desktop/NOTES-LICENSES.txt
@@ -101,7 +110,15 @@ if { dpkg-deb -f "$out/$name.deb" Depends; rpm -qpR "$out/$name.rpm"; } | grep -
 fi
 dpkg-deb -c "$out/$name.deb" > deb.list
 rpm -qpl "$out/$name.rpm" > rpm.list
-for file in /usr/bin/mallee-desktop /usr/bin/mallee-preview /usr/share/applications/mallee-desktop.desktop /usr/share/icons/hicolor/256x256/apps/mallee-desktop.png; do
+for file in /usr/bin/mallee-desktop /usr/bin/mallee-preview /usr/share/applications/mallee-desktop.desktop \
+    /usr/share/icons/hicolor/16x16/apps/mallee-desktop.png \
+    /usr/share/icons/hicolor/24x24/apps/mallee-desktop.png \
+    /usr/share/icons/hicolor/32x32/apps/mallee-desktop.png \
+    /usr/share/icons/hicolor/48x48/apps/mallee-desktop.png \
+    /usr/share/icons/hicolor/64x64/apps/mallee-desktop.png \
+    /usr/share/icons/hicolor/128x128/apps/mallee-desktop.png \
+    /usr/share/icons/hicolor/256x256/apps/mallee-desktop.png \
+    /usr/share/icons/hicolor/512x512/apps/mallee-desktop.png; do
     grep -q " \.$file\$" deb.list && grep -qx "$file" rpm.list || {
         echo "Missing $file in a package" >&2
         exit 1
