@@ -353,6 +353,8 @@ pub fn of<'a>(threads: &'a [Conversation], pid: &str, agent: &str, cwd: &str) ->
     if let Some(id) = session(pid, agent) {
         return threads.iter().find(|c| c.id == id);
     }
+    // agy's own files say it, or it has none yet: the newest here can be another agy's
+    if agent == "agy" { return None; }
     let here: Vec<&Conversation> = threads.iter().filter(|c| c.agent == agent && c.cwd.trim_end_matches('/') == cwd.trim_end_matches('/')).collect();
     let since = started(pid);
     since
@@ -397,6 +399,7 @@ mod tests {
         let threads = [at("codex", "old", "/w", 1), at("codex", "new", "/w/", 5), at("codex", "else", "/x", 9), at("pi", "pi", "/w", 7)];
         assert_eq!(of(&threads, "0", "codex", "/w").unwrap().id, "new");
         assert!(of(&threads, "0", "grok", "/w").is_none());
+        assert!(of(&[at("agy", "another's", "/w", 5)], "0", "agy", "/w").is_none(), "never a guess");
     }
 
     #[test]
