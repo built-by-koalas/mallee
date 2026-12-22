@@ -262,7 +262,7 @@ impl<'a> Prompt<'a> {
     }
 
     /// Its id is used up before the first key goes: were this ended in between, nobody could use it again.
-    // ponytail: the last 8 are kept. One asked about an older call doesn't come back
+    // ponytail: the last 64 are kept. One asked about an older call doesn't come back
     fn used(&self) {
         let now = self.stamp.borrow();
         if !now.still || self.told.replace(true) { return; }
@@ -270,7 +270,7 @@ impl<'a> Prompt<'a> {
         let was = crate::mux::tagged(self.pane, "answered");
         let mut ids: Vec<&str> = was.split_whitespace().collect();
         ids.push(&id[..16]);
-        crate::mux::tag(self.pane, "answered", &ids[ids.len().saturating_sub(8)..].join(" "));
+        crate::mux::tag(self.pane, "answered", &ids[ids.len().saturating_sub(64)..].join(" "));
     }
 
     fn keys(&self, keys: &[&str], redraw: bool) -> Result<(), String> {
@@ -485,7 +485,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         let previous = std::cell::Cell::new(a.selected);
         let hooked = permission(pane).is_some();
         // known by what it is about, not by its redraws: once a key has gone, the same words can be the next one's
-        let called = !hooked && a.numbered && prompt.stamp.borrow().called;
+        let called = !hooked && a.numbered && prompt.stamp.borrow().still;
         let marked = called && a.selected == n;
         return mallee_driver::asks::answer(agent, n, || mux.capture(pane), |keys| {
             // the choice marked takes Enter alone: whether its number would do, or only move there, nobody has to know

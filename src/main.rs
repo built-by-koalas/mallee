@@ -3184,6 +3184,10 @@ impl App {
                 None => self.own_screen(),
             };
         }
+        // words of yours stand under it in the message box: "no, keep it" is no yes to the agent's own mark
+        if self.question.pick.is_none() && self.question.ticks.is_none() && self.question.words.is_none() && !self.input.text.trim().is_empty() {
+            return self.question.error = Some("Your words are in the message box. To answer, choose first.".into());
+        }
         // the choice as it was drawn: the agent's own cursor may have moved since
         let drawn = self.question.shown.borrow().as_ref().map(|(_, _, n)| *n);
         let n = self.question.pick.map_or(drawn.unwrap_or(a.selected.max(1)), |i| i as u64 + 1);
@@ -6179,11 +6183,6 @@ impl App {
                 self.submit_question();
             }
             Some(Hit::Answer(n)) => self.answer(n),
-            // words of yours stand under it in the message box: "no, keep it" is no yes to the agent's own mark
-            Some(Hit::Submit) if self.box_has_keys() && !self.input.text.trim().is_empty() && self.question.pick.is_none()
-                && self.question.ticks.is_none() && self.there().is_none() => {
-                self.question.error = Some("Your words are in the message box. To answer, choose first.".into());
-            }
             Some(Hit::Submit) => self.submit_question(),
             Some(Hit::AnswerBack) if !self.question.sending => self.question.back(),
             Some(Hit::AddNote) if !self.question.sending && self.session.state.asks.as_ref().is_some_and(asks::takes_note) => {
