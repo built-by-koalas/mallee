@@ -430,8 +430,11 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
         s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
         _ => {
             // ⌃C on one at rest is on its way to ending it
+            let input = mux::queued_input(&p.id)?;
             if crate::slash::stop_keys(&p.agent) == ["C-c"] && observe(p).0 != State::Working { return Err(format!("{} is not working", p.name)); }
+            crate::acts::mark(&p.id, crate::acts::Act::Stopped);
             mux::stop(&p.id, &p.agent)?;
+            drop(input);
             let since = std::time::Instant::now();
             loop {
                 std::thread::sleep(Duration::from_millis(300));
@@ -444,11 +447,15 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
 
 /// Stops the turn of the agent named, with the key its kind takes, wherever it is shown.
 pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
+    crate::acts::hold(&p.id);
+    let _input = mux::queued_input(&p.id)?;
     let panes = mux::all_panes();
     let live = p.current(&panes)?;
-    if observe(live).0 != State::Working { return Err("The turn has ended".into()); }
-    if !live.stream.is_empty() { return interrupt(live); }
-    mux::reach(&live.id)?;
+    if !live.stream.is_empty() {
+        if observe(live).0 != State::Working { return Err("The turn has ended".into()); }
+        return interrupt(live);
+    }
+    if !crate::acts::to_stop(&live.id, &Default::default())? { return Ok(()); }
     mux::stop(&live.id, &live.agent)
 }
 
@@ -456,12 +463,14 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
 /// rests: opencode's no can ask for a reason first, and another request can come next.
 // ponytail: that ⌃C is no yes at agy's and grok's own boxes was not tried.
 pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
+    crate::acts::hold(&p.id);
     let input = mux::queued_input(&p.id)?;
     let panes = mux::all_panes();
     let live = p.current(&panes)?;
     let same = |q: &Question| if shown.verified() { shown.same(q) } else { q.request == shown.request && asks::same_content(&shown.asks, &q.asks) };
     observe(live).1.filter(same).ok_or("The question changed or closed. Nothing was stopped.")?;
     if !live.stream.is_empty() { return interrupt(live); }
+    crate::acts::mark(&live.id, crate::acts::Act::Stopped);
     mux::keys(&live.id, crate::slash::stop_keys_asking(&live.agent))?;
     drop(input);
     let (began, mut rests, mut last) = (Instant::now(), None::<Instant>, String::new());
@@ -1858,9 +1867,12 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
     }
     let mut screen = mux::capture(&p.id);
     // codex asks in the background until ⇧← opens its question
-    if background_question(p, &screen) {
-        let _ = mux::keys(&p.id, &["S-Left"]);
-        std::thread::sleep(Duration::from_millis(300));
+    if background_question(p, &screen) && let Ok(Some(_input)) = mux::pane_lock(&p.id, "input") {
+        // (another can have opened it meanwhile)
+        if background_question(p, &mux::capture(&p.id)) {
+            let _ = mux::keys(&p.id, &["S-Left"]);
+            std::thread::sleep(Duration::from_millis(300));
+        }
         screen = mux::capture(&p.id);
     }
     if let Some(a) = asking(&p.id, &p.agent, &screen) {

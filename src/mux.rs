@@ -736,12 +736,26 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
     say_locked(pane, agent, text)
 }
 
+/// As `say_to` (`say` where there is no owner), if it `may` still go once the lock is had: another mallee can have typed
+/// meanwhile, and the agent be at work on that.
+pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, may: fn(&Pane) -> Result<(), String>) -> Result<(), String> {
+    let _input = input_lock(pane, agent)?;
+    let panes = all_panes();
+    let p = match owner {
+        Some(owner) => owner.current(&panes)?,
+        None => panes.iter().find(|p| p.id == pane && p.agent == agent).ok_or("The agent changed or exited. Check Terminal.")?,
+    };
+    may(p)?;
+    say_to_locked(owner.unwrap_or(p), text)
+}
+
 /// Why words are not typed to an agent that left the conversation they were written for.
 pub const ANOTHER: &str = "is in another conversation now";
 
 /// Types a message into the agent and sends it, if it is in this conversation: asked under the lock it is typed under,
 /// and by what is typed again before its Enter.
-pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result<(), String> {
+/// `waited`: it goes by itself, as the agent came to rest.
+pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: bool) -> Result<(), String> {
     let _input = input_lock(pane, agent)?;
     let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
@@ -750,7 +764,10 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result
     if now != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
     // a sub's first task goes first (`sub::give_held` types it, by `say_to`)
     if !tagged(pane, "pending").is_empty() { return Err("The agent doesn't have its first task yet. Nothing was sent.".into()); }
-    say_to_locked(&owner, text)
+    if waited { crate::acts::may_go(&owner)?; }
+    say_to_locked(&owner, text)?;
+    if !waited { crate::acts::goes_on(pane); }
+    Ok(())
 }
 
 /// How many seconds an agent has to come up (`session::ready`).
@@ -821,14 +838,19 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     crate::sub::at_prompt(owner)?;
     // a terminal that takes whole lines echoes them, and has no editor to look in
     let lines = !matches!(tmux::line_input(pane), Ok(false));
-    mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
+    let act = crate::acts::said_to(owner.current(&all_panes())?);
+    crate::acts::mark(pane, act);
+    let said = mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
         ready()?;
         let Some(typed) = typed.filter(|_| !lines) else { return Ok(()) };
         // a slow agent draws the words late: Enter before that would be part of them
         let look = || ready().map(|()| tmux::screen(pane, agent));
         if tmux::arrived(agent, typed, look, |screen| tmux::pasted(agent, screen, typed) != Some(false))? { return ready(); }
         Err("The prompt changed after paste.".into())
-    })
+    });
+    // (a long paste takes longer than the mark is news)
+    if said.is_ok() { crate::acts::mark(pane, act); }
+    said
 }
 
 const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal.";

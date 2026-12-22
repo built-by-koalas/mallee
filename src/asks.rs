@@ -425,6 +425,8 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         return refuse(&Prompt::new(pane, agent, expected)?, expected);
     }
     let prompt = Prompt::new(pane, agent, expected)?;
+    // answered, it goes on: a message that waits elsewhere is not for this turn
+    crate::acts::mark(pane, crate::acts::Act::Steered);
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
     let mut a = look(pane, agent, expected).ok_or(CHANGED)?.1;

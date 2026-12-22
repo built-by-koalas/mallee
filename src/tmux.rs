@@ -69,7 +69,7 @@ pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
         if fields.next() != Some(pane) { continue; }
         found = true;
         if fields.next() == Some("1") && fields.next() != Some("0") {
-            return Err("Leave the agent's Terminal view before sending from the phone.".into());
+            return Err("The agent's own screen is open in the terminal. Close it there first.".into());
         }
     }
     if found { Ok(()) } else { Err("The koala is no longer running.".into()) }
@@ -237,15 +237,33 @@ pub fn check_draft(pane: &str, agent: &str) -> Result<(), String> {
 
 /// What claude gave back to its prompt, stopped before it answered, cleared so the next words can be
 /// typed: ⌃U a line at a time (it empties a line, then joins it to the one before; ⌃C would arm its
-/// exit), looked at again after each.
-pub fn clear_draft(pane: &str) -> Result<(), String> {
+/// exit). Only `words`, what was stopped, and only while what is left is the beginning of them: a person's
+/// own there are never touched. With the pane's input lock held.
+pub(crate) fn clear_returned(pane: &str, words: &str) -> Result<(), String> {
+    let words = letters(words);
+    let mut was: Option<usize> = None;
     // ponytail: up to 64 lines of it; longer is left, said as unsent text when next typed
     for _ in 0..64 {
         if draft(&run(&["capture-pane", "-p", "-e", "-t", pane])?) != Some(true) { return Ok(()); }
+        let there = boxed("claude", &run(&["capture-pane", "-p", "-t", pane])?).map(|(prompt, _)| letters(&prompt)).ok_or(RETURNED)?;
+        if !returned(&there, &words, was) { return Err(RETURNED.into()); }
+        was = Some(there.len());
         run(&["send-keys", "-t", pane, "C-u", "C-u"])?;
         std::thread::sleep(std::time::Duration::from_millis(80));
     }
-    Err("Unsent text in Terminal · ⌃\\ to finish or clear it".into())
+    Err(RETURNED.into())
+}
+
+const RETURNED: &str = "Unsent text in Terminal · ⌃\\ to finish or clear it";
+
+fn letters(text: &str) -> String { text.split_whitespace().collect() }
+
+/// Whether `there` is all of the words, or, once some of it was cleared, what is left of them.
+fn returned(there: &str, words: &str, was: Option<usize>) -> bool {
+    match was {
+        None => !there.is_empty() && there == words,
+        Some(was) => there.len() < was && words.starts_with(there),
+    }
 }
 
 fn plain_start(mut line: &str) -> &str {
@@ -610,5 +628,14 @@ mod tests {
             assert!(after_paste("grok", &grok(""), &grok(typed), &fifteen, false).is_none());
         }
         for typed in ["draft Pasted: 15 lines", "Pasted: 15 lines draft", "[Image: a cat]", ""] { assert_eq!(pasted("grok", &grok(typed), &fifteen), Some(false), "{typed}"); }
+    }
+
+    #[test]
+    fn only_what_was_stopped_is_cleared_from_claudes_box() {
+        let words = letters("Fix the cart\nand the search");
+        assert!(returned("Fixthecartandthesearch", &words, None));
+        assert!(!returned("Fixthecart", &words, None) && !returned("", &words, None) && !returned("[Pastedtext#1+3lines]", &words, None));
+        assert!(returned("Fixthecart", &words, Some(22)));
+        assert!(!returned("Fixthecartmine", &words, Some(22)) && !returned("Fixthecart", &words, Some(10)), "typed there, or not getting less");
     }
 }
