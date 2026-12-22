@@ -117,6 +117,7 @@ class Host {
   private kept = new Map<string, { draft: string; queue: Waiting[] }>();
   private said = new Map<string, Turn[]>();
   private stopped = false;
+  private planned = false;
   private readonly kind: Kind;
   private readonly hears: Hears;
 
@@ -200,7 +201,7 @@ class Host {
       ...(this.kind !== "cards" && r.state === "asks" && {
         asks: {
           request: "q1", kind: "question", text: "Which bed comes first?", options: ["The long bed", "The round bed"], notes: [], selected: 1, multi: false,
-          ticked: [], tabs: [], tab: 0, custom: true, asked_by: { name: "", agent: r.agent }, machine: r.machine, cwd: "~/src/shop",
+          ticked: [], tabs: [], tab: 0, custom: true, no_plan: true, asked_by: { name: "", agent: r.agent }, machine: r.machine, cwd: "~/src/shop",
         },
       }),
     };
@@ -300,7 +301,9 @@ class Host {
     }
     if (method === "plan") {
       const card = CARDS.find((c) => c.thread === thread);
-      if (!card?.plan || !card.version) return { error: "This thread has no plan." };
+      const early = card?.late && !this.planned;
+      this.planned = true;
+      if (!card?.plan || !card.version || early) return { error: "This thread has no plan." };
       return { result: { version: card.version, agent: "claude", started: false, title: "", markdown: card.plan, steps: [] } } as Told<M>;
     }
     if (method === "answer" && this.kind === "cards" && thread !== undefined) return (await this.answered(thread, params)) as Told<M>;
@@ -325,7 +328,7 @@ class Host {
       return { result: true };
     }
     if (card?.told) return card.told;
-    if (!card?.deaf) this.after(400, () => this.asks(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
+    if (!card?.deaf) this.after(1500, () => this.asks(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
     return { result: true };
   }
 

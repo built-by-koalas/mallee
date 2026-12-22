@@ -16,17 +16,20 @@ export interface MadeUp {
   plan?: string;
   /** Of the plan mallee gives. */
   version?: string;
+  /** The plan isn't there yet when it is asked for first. */
+  late?: true;
   /** What was said before it asks. */
   before?: Turn[];
 }
 
 const asks = (request: string, text: string, options: string[], more: Partial<Question> = {}): Question => ({
-  request, kind: "question", text, options, notes: [], selected: 1, multi: false, ticked: [], tabs: [], tab: 0, custom: true,
+  request, kind: "question", text, options, notes: [], selected: 1, multi: false, ticked: [], tabs: [], tab: 0, custom: true, no_plan: more.plan !== true,
   asked_by: { name: "", agent: "claude" }, machine: "macbook", cwd: "~/src/shop", ...more,
 });
 const leave = (request: string, command: string, more: Partial<Question> = {}): Question =>
   asks(request, "Bash command\nDo you want to proceed?", ["Yes", "Yes, and don’t ask again for npm test", "No"], { kind: "permission", custom: false, command, whole: true, once: 1, deny: 3, ...more });
 
+const first = (no_plan: boolean): Question => asks("r23", "Which one first?", ["The till", "The search"], { no_plan });
 const which = asks("r1", "Which file should the bookkeeper get?", ["One table with every order", "One PDF for each month", "Both"], { notes: ["Opens in Excel and Numbers", "Good for printing", "Takes longer to build"] });
 const back = asks("r2", "Should the table include orders that were sent back?", ["Yes, marked as sent back", "No, leave them out"]);
 const columns = ["Order number", "Date", "Customer’s name", "Total", "Tax", "Type something."];
@@ -70,7 +73,10 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-noplan", title: "A plan that isn’t there", asks: asks("r12", "Would you like to proceed?", ["Yes", "No"], { plan: true, custom: false }) },
   { thread: "ask-answered", title: "It may have its answer", asks: which, told: { error: "It may have your answer already. Look in the thread.", code: "answered" } },
   { thread: "ask-odd-plan", title: "A plan that hides things", version: "v1", plan: ODD, asks: asks("r21", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v1", custom: false }) },
+  { thread: "ask-late-plan", title: "A plan that comes late", version: "v1", late: true, plan: "Add the rows first", asks: asks("r22", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v1", custom: false }) },
   { thread: "ask-older", title: "A plan of another version", version: "v1", plan: "## The older one", asks: asks("r13", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v2", custom: false }) },
+  { thread: "ask-perhaps", title: "It may be a plan", asks: first(false), then: { ms: 2500, asks: first(true) } },
+  { thread: "ask-perhaps-leave", title: "A permission that may be a plan", asks: leave("r24", "npm test", { no_plan: false }) },
   { thread: "ask-changes", title: "A question that changes", asks: which, then: { ms: 2500, asks: back } },
   { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },
   { thread: "ask-refused", title: "An answer that is refused", asks: which, told: { error: "The question changed or closed. Nothing was sent.", code: "changed" } },
