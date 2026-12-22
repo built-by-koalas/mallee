@@ -263,12 +263,6 @@ pub fn unqueued(scope: &Path, q: &Queued, sent: bool) -> io::Result<(Draft, Comp
     Ok((write(scope, path, &input)?, input))
 }
 
-/// A new file, written down already named as sent or unsent.
-pub fn keep_new(scope: &Path, input: &Composer, sent: bool) -> io::Result<Draft> {
-    let name = format!("{}{}", if sent { SENT } else { "" }, new_id()?);
-    write(scope, scope.with_extension(name), input)
-}
-
 fn write(scope: &Path, path: PathBuf, input: &Composer) -> io::Result<Draft> {
     let parent = scope.parent().expect("draft directory");
     fs::create_dir_all(parent)?;

@@ -874,15 +874,13 @@ fn mallee_line(words: &[&str]) -> String {
 fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> {
     if m.ssh.is_empty() || m.ssh.starts_with('-') { return Err((1, "invalid SSH target".into())); }
     hosts::request_checked(m, &mallee_line(words)).map_err(|(e, started)| {
-        let code = e.exit_code();
-        // A 255 or timeout after the line started may have already run it there, offline or not.
-        let maybe = started && matches!(e, mallee_machines::Error::TooLong(_) | mallee_machines::Error::Failed(mallee_machines::Failure { code: Some(255), .. }));
+        // only an exit code of the line's own says how it ended: cut off (255 is ssh's), it may have done it, offline or not
+        let ended = matches!(&e, mallee_machines::Error::Failed(mallee_machines::Failure { code: Some(c), .. }) if *c != 255);
         let why = hosts::why_offline(m, &e).unwrap_or_else(|| match &e {
-            mallee_machines::Error::TooLong(t) if *t == hosts::WITHIN => format!("{} is slow to answer. What was sent {} there.", m.name, hosts::MAYBE_SENT),
+            mallee_machines::Error::TooLong(t) if *t == hosts::WITHIN => format!("{} is slow to answer.", m.name),
             _ => e.to_string(),
         });
-        let why = if maybe && !why.contains(hosts::MAYBE_SENT) { format!("{why} What was sent {} there.", hosts::MAYBE_SENT) } else { why };
-        (code, why)
+        (e.exit_code(), if started && !ended { format!("{why} What was sent {} there.", hosts::MAYBE_SENT) } else { why })
     })
 }
 
@@ -1841,6 +1839,9 @@ mod tests {
             // Line drops with 255 while the machine still answers: also maybe sent.
             let up = ask("drop-up", "drop-up");
             assert!(up.contains(hosts::MAYBE_SENT), "{up}");
+            // The ssh here is killed: nobody said how the line ended.
+            let cut = ask("cut", "cut");
+            assert!(cut.contains(hosts::MAYBE_SENT), "{cut}");
             // Remote mallee replied with exit 1: not maybe sent.
             let refused = ask("refused", "refuse");
             assert!(!refused.contains(hosts::MAYBE_SENT), "{refused}");
@@ -1852,7 +1853,7 @@ mod tests {
         let ssh = bin.join("ssh");
         std::fs::write(
             &ssh,
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) shift 2;; -*) shift;; *) break;; esac; done\nshift; [ \"$1\" = -O ] && exit 1; [ \"$1\" = -- ] && shift\nmode=$(cat \"$HOME/mode\")\nif [ \"$1\" = true ]; then\n  case \"$mode\" in\n    down|drop-offline-ran) echo 'ssh: connect to host mini port 22: No route to host' >&2; exit 255 ;;\n    drop-offline) echo drop-offline-ran >\"$HOME/mode\"; exit 0 ;;\n    *) exit 0 ;;\n  esac\nfi\ncase \"$mode\" in\n  drop-offline-ran|drop-up) echo 'Connection to mini closed by remote host.' >&2; exit 255 ;;\n  refuse) echo 'no worktree' >&2; exit 1 ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) shift 2;; -*) shift;; *) break;; esac; done\nshift; [ \"$1\" = -O ] && exit 1; [ \"$1\" = -- ] && shift\nmode=$(cat \"$HOME/mode\")\nif [ \"$1\" = true ]; then\n  case \"$mode\" in\n    down|drop-offline-ran) echo 'ssh: connect to host mini port 22: No route to host' >&2; exit 255 ;;\n    drop-offline) echo drop-offline-ran >\"$HOME/mode\"; exit 0 ;;\n    *) exit 0 ;;\n  esac\nfi\ncase \"$mode\" in\n  drop-offline-ran|drop-up) echo 'Connection to mini closed by remote host.' >&2; exit 255 ;;\n  cut) kill -9 $$ ;;\n  refuse) echo 'no worktree' >&2; exit 1 ;;\nesac\nexit 0\n",
         )
         .unwrap();
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();

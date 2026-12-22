@@ -974,13 +974,13 @@ fn words_for_every_agent_are_each_a_message_of_its_own() {
         assert!(for_side(&app).contains(&("hi", true)));
         rests(&mut app, "t2");
         assert_eq!(for_side(&app), [("hi", false), ("hi", false)]);
-        // killed at any step, every one begun is there, and none goes by itself that may have been said
+        // killed at any step, every one begun is there, and none goes by itself
         at_every_step(set_up, |app| tells_all(app, "hi"), |n, app| {
             let kept = app.queued.len();
             drop(app);
             let app = beside("t1");
             assert!(app.queued.len() >= kept, "step {n}");
-            assert!(app.queued.iter().all(|q| q.target == "side" || q.telling == Telling::Look), "step {n}");
+            assert!(app.queued.iter().all(|q| q.telling == Telling::Look), "step {n}");
         });
 
         // the same words twice to one agent: the second is refused first
@@ -1025,56 +1025,64 @@ fn a_worktree_with_a_space_in_its_name_is_found_again() {
 }
 
 #[test]
-fn alt_enter_runs_mallees_own_commands_while_working() {
-    alone("killed::alt_enter_runs_mallees_own_commands_while_working", || {
+fn a_command_of_mallees_own_never_waits_for_this_threads_agent() {
+    alone("killed::a_command_of_mallees_own_never_waits_for_this_threads_agent", || {
         let mut app = beside("t1");
-        app.dash = false;
         app.session.busy = true;
-        assert!(app.session.working());
-        // taken back, then ⌥⏎: goes back to /next for `side`, never into this thread's queue
         app.say_next("side", "one".into());
         takes_it_back(&mut app);
-        assert!(app.next_taken.is_some());
-        key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
-        assert!(app.session.queue.is_empty());
-        assert!(app.next_taken.is_none());
-        assert_eq!(for_side(&app), [("one", true)]);
-        // /all goes through submit too
-        app.input.set("/all two");
-        key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
-        assert!(app.session.queue.is_empty());
-        assert_eq!(app.queued.len(), 2);
-        // the agent's own command still queues
-        app.input.set("/compact");
-        key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
-        assert_eq!(app.session.queue.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), ["/compact"]);
-        // other mallee commands run instead of queueing
-        app.input.set("/places");
-        key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
-        assert_eq!(app.session.queue.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), ["/compact"]);
-        assert_eq!(app.overlay, Overlay::Places);
+        let queues = |app: &mut App, typed: &str| {
+            app.input.set(typed);
+            key(app, KeyCode::Enter, KeyModifiers::ALT);
+            app.session.queue.iter().map(|q| q.words.clone()).collect::<Vec<_>>()
+        };
+        // made into no command of these, words taken back stay in the field and on disk
+        assert!(app.session.working() && queues(&mut app, "/nxt side one").is_empty());
+        assert_eq!((app.input.text.as_str(), app.next_taken.is_some()), ("/nxt side one", true));
+        assert!(queues(&mut app, "/next side one").is_empty() && app.next_taken.is_none() && app.input.text.is_empty());
+        assert_eq!((app.queued.len(), app.queued[0].target.as_str(), app.queued[0].words.as_str()), (1, "side", "one"));
+        assert!(queues(&mut app, "/all two").is_empty() && app.queued.len() == 2);
+        // the agent's own, and an image's path first, wait for it as before
+        assert_eq!(queues(&mut app, "/compact"), ["/compact"]);
+        app.input.images = vec!["/all/a.png".into()];
+        assert_eq!(queues(&mut app, "[Image #1] look"), ["/compact", "'/all/a.png' look"]);
+        assert_eq!(queues(&mut app, "/places").len(), 2);
+        assert!(app.overlay == Overlay::Places);
     });
 }
 
 #[test]
-fn next_picks_a_worktree_with_a_space_in_its_name() {
-    alone("killed::next_picks_a_worktree_with_a_space_in_its_name", || {
+fn next_is_for_the_longest_name_it_begins_with() {
+    alone("killed::next_is_for_the_longest_name_it_begins_with", || {
         let mut app = beside("t1");
-        app.world.as_mut().unwrap().worktrees[1].name = "my side".into();
-        // a shorter target that is a prefix must not win
-        let mut short = app.world.as_ref().unwrap().worktrees[1].clone();
-        short.name = "my".into();
-        short.path = format!("{}.my", app.session.root.display());
-        short.windows[0].pane = "%8".into();
-        app.world.as_mut().unwrap().worktrees.push(short);
-        app.input.set("/next my side words here");
+        let trees = &mut app.world.as_mut().unwrap().worktrees;
+        let mut my = trees[1].clone();
+        trees[1].name = "my side".into();
+        (my.name, my.path, my.windows[0].pane) = ("my".into(), format!("{}.my", trees[0].path), "%8".into());
+        // one with no agent
+        trees.push(places::Worktree { name: "my other".into(), path: format!("{}.other", trees[0].path), ..Default::default() });
+        trees.push(my);
+        let mut says = |typed: &str| {
+            app.input.set(typed);
+            app.submit();
+            app.queued.drain(..).map(|q| (q.target, q.words)).collect::<Vec<_>>()
+        };
+        for (typed, target, words) in [
+            ("/next my side words  here", "my side", "words  here"), ("/next my side\none\ntwo", "my side", "one\ntwo"),
+            ("/next my other words", "my other", "words"), ("/next my sides words", "my", "sides words"), ("/next none words", "none", "words"),
+        ] {
+            assert_eq!(says(typed), [(target.to_string(), words.to_string())], "{typed}");
+        }
+        // nothing said: not "side" to `my`
+        assert!(says("/next my side").is_empty());
+        assert_eq!(app.input.text, "/next my side");
+        // gone since its words were taken back: not "side one" to `my`
+        app.input.clear();
+        app.say_next("my side", "one".into());
+        takes_it_back(&mut app);
+        app.world.as_mut().unwrap().worktrees.retain(|w| w.name != "my side");
         app.submit();
-        assert_eq!(app.queued.iter().map(|q| (q.target.as_str(), q.words.as_str())).collect::<Vec<_>>(), [("my side", "words here")]);
-        // no known target: as today
-        app.queued.clear();
-        app.input.set("/next unknown words");
-        app.submit();
-        assert_eq!(app.queued.iter().map(|q| (q.target.as_str(), q.words.as_str())).collect::<Vec<_>>(), [("unknown", "words")]);
+        assert_eq!((app.queued.len(), app.queued[0].target.as_str(), app.queued[0].words.as_str()), (1, "my side", "one"));
     });
 }
 

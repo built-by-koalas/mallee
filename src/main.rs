@@ -473,6 +473,9 @@ pub struct DashRow {
     pub foreign: bool,
 }
 
+/// What `place_command` does.
+const PLACE_COMMANDS: [&str; 7] = ["places", "go", "dash", "remove", "all", "next", "auto"];
+
 fn inbox_key(machine: &str, path: &str, pane: &str) -> String {
     format!("{machine}:{path}#{pane}")
 }
@@ -905,7 +908,7 @@ struct App {
     /// what waited before was looked for
     next_read: bool,
     /// the file of one taken back into the field
-    next_taken: Option<drafts::Draft>,
+    next_taken: Option<Queued>,
     place_pick: PlaceRow,
     drawn_places: std::cell::RefCell<Vec<PlaceRow>>,
     pub place_height: std::cell::Cell<usize>,
@@ -1976,33 +1979,32 @@ impl App {
         self.open_remote(target, &root)
     }
 
-    /// Longest known target after `/next ` followed by a space, so names with spaces stay whole.
-    fn next_target(&self, raw: &str) -> Option<(String, String)> {
-        let rest = raw.strip_prefix("next")?.strip_prefix(char::is_whitespace)?.trim_start();
-        let target = self.dash_rows().into_iter()
-            .filter(|r| !r.foreign && !r.window.is_empty())
-            .map(|r| r.target)
-            .filter(|t| rest.strip_prefix(t.as_str()).is_some_and(|after| after.starts_with(' ')))
-            .max_by_key(|t| t.len())?;
-        let said = rest[target.len() + 1..].trim_start();
-        (!said.is_empty()).then(|| (target, said.to_string()))
+    /// Whether what is in the field is for mallee to do now, and never waits as words for this thread's agent: its
+    /// places' commands, and any while words taken back are there (`submit` refuses those that would lose them).
+    fn own_command(&self) -> bool {
+        let Some(typed) = self.input.text.trim_start().strip_prefix('/') else { return false };
+        let words: Vec<&str> = typed.split_whitespace().collect();
+        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd))
     }
 
     /// The worktree commands: /places, /go, /dash, /remove, /all, /next, /auto. None when the words are not one of them.
-    fn place_command(&mut self, raw: &str, words: &[&str]) -> Option<()> {
+    /// `typed` is the same with its line breaks, after the /.
+    fn place_command(&mut self, typed: &str, words: &[&str]) -> Option<()> {
+        const USAGE: &str = "/go <worktree>[@<machine>] · /places · /dash · /all <words> · /next <worktree> <words> · /remove · /auto";
+        let past = |n: usize| (0..n).fold(typed.trim_start(), |rest, _| rest.find(char::is_whitespace).map_or("", |i| rest[i..].trim_start()));
         let cmd = *words.first()?;
         // the agents and their subagents
         if words == ["subs"] {
             self.open_subs();
             return Some(());
         }
-        if !matches!(cmd, "places" | "go" | "dash" | "remove" | "all" | "next" | "auto") {
+        if !PLACE_COMMANDS.contains(&cmd) {
             return None;
         }
         let says = matches!(cmd, "all" | "next");
         if self.world.is_none() || says && !self.next_read {
             // its words are not lost
-            if says { self.input.set(format!("/{}", words.join(" "))); }
+            if says { self.input.set(format!("/{typed}")); }
             self.session.note = format!("/{cmd}: the worktrees are still being read");
             return Some(());
         }
@@ -2029,24 +2031,31 @@ impl App {
             ["all", said @ ..] if !said.is_empty() => {
                 let to: Vec<DashRow> = self.dash_rows().into_iter().filter(|r| !r.here && !r.foreign && r.up && !r.window.is_empty()).collect();
                 if to.is_empty() {
-                    self.input.set(format!("/{}", words.join(" ")));
+                    self.input.set(format!("/{typed}"));
                     self.session.note = "no other agent to tell".into();
                     return Some(());
                 }
-                self.say_all(to, &said.join(" "));
+                self.say_all(to, past(1));
             }
             // said to one agent once it has stopped working
-            ["next", target, said @ ..] if !said.is_empty() => {
-                if let Some((target, said)) = self.next_target(raw) {
-                    self.say_next(&target, said);
+            ["next", first, said @ ..] if !said.is_empty() => {
+                // the longest name it begins with, as one can hold spaces: "my side" is not "my", also with no agent
+                // there, with nothing said to it, or gone since its words were taken back
+                let known = self.place_rows().into_iter().map(|(name, _)| name).chain(self.next_taken.as_ref().map(|q| q.target.clone()));
+                let target = known.filter(|name| words[1..].starts_with(&name.split_whitespace().collect::<Vec<_>>()))
+                    .chain([first.to_string()]).max_by_key(String::len)?;
+                let said = past(1 + target.split_whitespace().count());
+                if said.is_empty() {
+                    self.input.set(format!("/{typed}"));
+                    self.session.note = USAGE.into();
                 } else {
-                    self.say_next(target, said.join(" "));
+                    self.say_next(&target, said.into());
                 }
             }
             ["go", target] => self.go_there(target),
             _ => {
-                if says { self.input.set(format!("/{}", words.join(" "))); }
-                self.session.note = "/go <worktree>[@<machine>] · /places · /dash · /all <words> · /next <worktree> <words> · /remove · /auto".into();
+                if says { self.input.set(format!("/{typed}")); }
+                self.session.note = USAGE.into();
             }
         }
         Some(())
@@ -2500,12 +2509,6 @@ impl App {
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed = None; }
-                    // A dropped or slow answer may already have been pressed there: don't /auto it again.
-                    if result.as_ref().is_err_and(|e| sub::maybe_sent(e))
-                        && let Some(target) = self.dash_rows().into_iter().find(|r| r.key == key).map(|r| r.target)
-                    {
-                        self.auto.retain(|t| t != &target);
-                    }
                     self.settle();
                     let yours = self.inbox_answered.take_if(|k| *k == key).is_some();
                     if result.is_ok() {
@@ -6463,17 +6466,11 @@ impl App {
             KeyCode::Char('j') if ctrl => self.input.insert("\n"),
             KeyCode::Char('v') if ctrl => self.paste_image(),
             KeyCode::Up if alt => self.take_back(),
+            KeyCode::Enter if alt && self.own_command() => self.submit(),
             KeyCode::Enter if alt => {
                 let text = std::mem::take(&mut self.input).sent().trim().to_string();
                 if !text.is_empty() {
-                    // Mallee's own commands never queue for this thread's agent.
-                    let mut words = text.split_whitespace();
-                    let own = match (words.next(), words.next()) {
-                        (Some("/subs"), None) => true,
-                        (Some(cmd), _) => matches!(cmd, "/places" | "/go" | "/dash" | "/remove" | "/all" | "/next" | "/auto"),
-                        _ => false,
-                    };
-                    if self.session.working() && !own {
+                    if self.session.working() {
                         let reply = if text.starts_with('/') { None } else { self.plan_commented(&text) };
                         let plan = self.session.plan();
                         let mut q = drafts::Queued::from(reply.zip(plan).map_or(text, |(r, p)| p.words(&r)));

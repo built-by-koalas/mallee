@@ -49,21 +49,19 @@ impl Queued {
         Some(Self { kept: Some(file), to, since, ..Self::new(&target, words.into(), telling) })
     }
 
-    fn kept_words(&self) -> std::io::Result<compose::Composer> {
-        let mut kept = compose::Composer::default();
-        kept.set(format!("{}\n{}", serde_json::to_string(&(self.since, &self.target, &self.to))?, self.words));
-        Ok(kept)
+    fn written(&self) -> std::io::Result<String> {
+        Ok(format!("{}\n{}", serde_json::to_string(&(self.since, &self.target, &self.to))?, self.words))
     }
 
     fn keep(&mut self, scope: &Path) -> std::io::Result<()> {
-        let kept = self.kept_words()?;
+        let mut kept = compose::Composer::default();
+        kept.set(self.written()?);
         drafts::checkpoint(&mut self.kept, scope, &kept)
     }
 
-    fn keep_as(&mut self, scope: &Path, sent: bool) -> std::io::Result<()> {
-        // Named as sent from the start so a kill never leaves it waiting to go by itself.
-        let kept = self.kept_words()?;
-        self.kept = Some(drafts::keep_new(scope, &kept, sent)?);
+    /// The first time, and named as sent from the start if it is about to be: a kill never leaves it to go by itself.
+    fn keep_new(&mut self, scope: &Path, sent: bool) -> std::io::Result<()> {
+        self.kept = Some(drafts::unqueued(scope, &self.written()?.into(), sent)?.0);
         Ok(())
     }
 
@@ -150,10 +148,10 @@ impl App {
         let known = !to.is_empty();
         let telling = if known { Telling::Waits(Instant::now()) } else { Telling::Look };
         // one taken back is the same message still
-        let mut q = Queued { to, kept: self.next_taken.take(), ..Queued::new(target, words, telling) };
+        let mut q = Queued { to, kept: self.next_taken.take().and_then(|q| q.kept), ..Queued::new(target, words, telling) };
         if let Err(e) = q.keep(&self.next_scope()).and_then(|()| q.mark(drafts::Kept::Unsent)) {
-            self.next_taken = q.kept.take();
             self.input.set(format!("/next {target} {}", q.words));
+            self.next_taken = Some(q);
             return self.session.note = format!("Not queued: {e}");
         }
         self.session.note = format!("{target} is told once it stops working");
@@ -173,7 +171,7 @@ impl App {
             let (pane, to) = (pane_of(&r, d), conversation(&r, d));
             let known = !pane.is_empty() && !to.is_empty();
             let mut q = Queued { to, ..Queued::new(&r.target, words.into(), Telling::Look) };
-            if let Err(e) = q.keep_as(&scope, known) {
+            if let Err(e) = q.keep_new(&scope, known) {
                 why = format!(" · not saved: {e}");
                 unkept.push(q);
                 continue;
@@ -186,7 +184,6 @@ impl App {
             self.queued.push(q);
         }
         if self.queued.len() == before {
-            for file in unkept.into_iter().filter_map(|q| q.kept) { let _ = file.delivered(); }
             self.input.set(format!("/all {words}"));
             return self.session.note = format!("told nobody{why}");
         }
@@ -266,9 +263,9 @@ impl App {
         self.let_next_go();
         self.draft = None;
         let q = self.queued.remove(i);
-        self.next_taken = q.kept;
         self.input.clear();
         self.input.set(format!("/next {} {}", q.target, q.words));
+        self.next_taken = Some(q);
     }
 
     /// One taken back is let go of once the field is empty (you cleared it, or what it became was sent) or holds words
@@ -277,7 +274,7 @@ impl App {
         let field = self.picker_draft.as_ref().unwrap_or(&self.input);
         let empty = field.text.trim().is_empty() && field.images.is_empty();
         let elsewhere = !field.text.trim_start().starts_with('/') && self.draft.is_some();
-        if (empty || elsewhere) && let Some(file) = self.next_taken.take() && let Err(e) = file.delivered() {
+        if (empty || elsewhere) && let Some(file) = self.next_taken.take().and_then(|q| q.kept) && let Err(e) = file.delivered() {
             log(format!("clear what was taken back: {e}"));
         }
     }
