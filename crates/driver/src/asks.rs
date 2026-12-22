@@ -151,9 +151,8 @@ pub const GROK_PLAN: &str = "grok asks: start this plan?";
 fn grok_plan(screen: &str) -> Option<Asks> {
     let lines: Vec<&str> = screen.lines().filter(|l| drawn(l)).collect();
     let edge = lines.iter().rposition(|l| l.trim_end().ends_with("· plan approval ─╯"))?;
-    let bar = lines[..edge].iter().rposition(|l| l.contains("a approve") && l.contains("s request changes") && l.contains("q quit plan"))?;
     let under = lines.get(edge + 1)?;
-    if edge - bar > 12 || lines.len() - edge > 3 { return None; }
+    if lines.len() - edge > 3 { return None; }
     let (options, keys, own) = if under.contains("a:approve") {
         (vec!["Approve and build", "Quit the plan"], vec!["a", "q"], "s")
     } else if under.contains("Tab:plan") {
@@ -753,6 +752,9 @@ mod tests {
         let screen = |under: &str| format!("  │5 No other files change.   │\n  │──────────│\n  │   a approve  |  s request changes  |  m build in ask  |  c comment  |  y copy plan  |  q quit plan   │\n  ╰──────────╯\n\n  ╭──────────╮\n  │ ❯ Build anything     │\n  ╰───────── Grok 4.7 (high) · plan approval ─╯\n\n  {under}   [unified]\n");
         let a = on(&screen("c:comment  │  y:copy plan  │  a:approve  │  q:quit plan  │  v:select  │  Tab:prompt")).expect("the review");
         assert_eq!((a.text.as_str(), a.keys, a.own.as_str()), (GROK_PLAN, vec!["a".to_string(), "q".into()], "s"));
+        // a narrow pane wraps or clips the review's own bar of keys
+        let narrow = screen("c:comment  │  a:approve").replace("  |  q quit plan", "").replace("a approve  |  ", "");
+        assert_eq!(on(&narrow).expect("still the review").own, "s");
         let a = on(&screen("Tab:plan  │  Esc:back")).expect("its prompt in hand");
         assert_eq!((a.keys, a.own.as_str()), (vec!["Escape".to_string()], ""));
         assert_eq!(on(&screen("Shift+Tab:mode").replace("plan approval", "plan")), None);

@@ -1798,5 +1798,9 @@ mod homes_tests {
         assert_eq!(plans(grok::host_line, &[grok("TodoWrite", json!({"todos": []})), grok("CreatePlan", json!({"name": "n", "plan": "# P"}))]), one("", "# P"));
         let agy = |file: &str, asks: Value| json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "write_file", "args": {"TargetFile": file, "Content": "# P", "ArtifactMetadata": {"RequestFeedback": asks}}}]});
         assert_eq!(plans(agy::line, &[agy("/b/task.md", json!(true)), agy("/b/walkthrough.md", json!(true)), agy("/b/notes.md", json!(false)), agy("/b/implementation_plan.md", json!(true))]), one("/b/implementation_plan.md", "# P"));
+        // as words of JSON, and its to-do list named without a folder; a plan of nothing is none
+        assert_eq!(plans(agy::line, &[agy("task.md", json!(true)), agy("/b/p.md", json!(true)).to_string().replace("{\"RequestFeedback\":true}", "\"{\\\"RequestFeedback\\\":true}\"").parse().unwrap()]), one("/b/p.md", "# P"));
+        assert_eq!(plans(claude::line, &[claude("ExitPlanMode", json!({"plan": " "}))]), []);
+        assert_eq!(plans(grok::host_line, &[grok("CreatePlan", json!({"name": "n", "plan": ""}))]), []);
     }
 }

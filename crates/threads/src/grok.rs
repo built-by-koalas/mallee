@@ -71,7 +71,7 @@ pub(crate) fn host_line(v: &Value, ctx: &mut Ctx) {
             ("assistant", "tool_use") => {
                 let id = part["id"].as_str().unwrap_or("");
                 let (name, input) = (part["name"].as_str().unwrap_or("tool"), &part["input"]);
-                let plan = input["plan"].as_str().filter(|_| name == "CreatePlan").map(Into::into);
+                let plan = input["plan"].as_str().filter(|p| name == "CreatePlan" && !p.trim().is_empty()).map(Into::into);
                 ctx.call(id, Turn { kind: "tool".into(), text: super::tool(name, input), name: name.into(), file: input["path"].as_str().unwrap_or("").into(), plan, ..Default::default() });
             }
             _ => {}

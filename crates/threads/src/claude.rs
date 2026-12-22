@@ -378,7 +378,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                         }
                         let mut t = tool_turn(b["name"].as_str().unwrap_or(""), input, &at);
                         // its plan mode's plan, for approval, and the file it keeps it in
-                        if t.name == "ExitPlanMode" && let Some(plan) = input["plan"].as_str() {
+                        if t.name == "ExitPlanMode" && let Some(plan) = input["plan"].as_str().filter(|p| !p.trim().is_empty()) {
                             t.plan = Some(plan.into());
                             t.file = input["planFilePath"].as_str().unwrap_or("").into();
                         }

@@ -110,7 +110,17 @@ impl Appearance {
     }
 }
 
-fn appearance(pane: &str) -> Option<Appearance> {
+fn appearance(pane: &str, a: &Asks) -> Option<Appearance> {
+    Some(steady(redraws(pane)?, a))
+}
+
+/// grok draws its review of a plan anew many times a second: its pane, agent and words are what it is.
+/// That it is of the plan that was seen, plan::deliver checks; another machine is not offered it (pane_prompt).
+fn steady(now: Appearance, a: &Asks) -> Appearance {
+    if a.text == mallee_driver::asks::GROK_PLAN { Appearance { generation: None, ..now } } else { now }
+}
+
+fn redraws(pane: &str) -> Option<Appearance> {
     use crate::mux;
     if mux::under() != mallee_mux::Mux::Tmux {
         let request = mux::tagged(pane, "permission");
@@ -137,19 +147,20 @@ const CHANGED: &str = "The question or agent changed. Check Terminal before answ
 
 struct Prompt<'a> {
     pane: &'a str,
+    asks: Asks,
     stamp: std::cell::RefCell<Appearance>,
 }
 
 impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
-        let stamp = appearance(pane).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
-        Ok(Self { pane, stamp: std::cell::RefCell::new(stamp) })
+        let stamp = appearance(pane, expected).filter(|s| &prompt_id(expected, agent, &s.nonce()) == id).ok_or(CHANGED)?;
+        Ok(Self { pane, asks: expected.clone(), stamp: std::cell::RefCell::new(stamp) })
     }
 
     fn check(&self, redraw: bool) -> Result<(), String> {
         let mut stamp = self.stamp.borrow_mut();
-        *stamp = appearance(self.pane).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
+        *stamp = appearance(self.pane, &self.asks).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
         Ok(())
     }
 
@@ -166,15 +177,15 @@ impl<'a> Prompt<'a> {
 
 /// Never offer a remote choice if the question changed during capture or has no stable identity.
 pub(crate) fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane)?.generation.is_none() { return None; }
+    if a.ambiguous_tab || permission(pane).is_none() && appearance(pane, a)?.generation.is_none() { return None; }
     identity(pane, agent, a)
 }
 
 /// The person can still answer an ambiguous tab locally, where the screen is in front of them.
 fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
-    let nonce = appearance(pane)?;
+    let nonce = appearance(pane, a)?;
     parse(pane, agent, &crate::mux::capture(pane)).filter(|now| same_content(a, now))?;
-    (appearance(pane)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
+    (appearance(pane, a)? == nonce).then(|| prompt_id(a, agent, &nonce.nonce()))
 }
 
 fn prompt_id(a: &Asks, agent: &str, nonce: &str) -> String {
@@ -333,6 +344,15 @@ fn only_an_expected_redraw_can_advance_a_pane_counter() {
     assert!(!old.accepts(&stamp("pane", Some(14)), true));
     assert!(!old.accepts(&stamp("other", Some(13)), true));
     assert!(!stamp("one", None).accepts(&stamp("two", None), true));
+}
+
+#[test]
+fn groks_review_is_the_same_question_however_often_it_is_drawn() {
+    let at = |n| Appearance { owner: "p:grok".into(), generation: Some(n) };
+    let review = Asks { text: mallee_driver::asks::GROK_PLAN.into(), ..Default::default() };
+    let other = Asks { text: "Allow this?".into(), ..Default::default() };
+    assert_eq!(steady(at(1), &review), steady(at(9), &review));
+    assert_ne!(steady(at(1), &other), steady(at(9), &other));
 }
 
 #[test]
