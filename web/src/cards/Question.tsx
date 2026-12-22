@@ -23,13 +23,17 @@ export interface QuestionProps {
   up: boolean;
 }
 
+/** A plan is approved in its agent's own window, until a question names the version of the plan it is about: an older one
+ *  could stand here, and the approval would be of something nobody read. */
+const PLANS: boolean = false;
 /** So long a new question takes no choice: a click meant for what stood there before must not land on an answer. */
 const OPENS = 300;
 /** So long after an answer was given the agent may still show its question. */
 const GOES_ON = 6000;
 
 export function QuestionCard(props: QuestionProps) {
-  const { thread, state, question, plan } = props;
+  const { thread, state, question } = props;
+  const plan = PLANS ? props.plan : undefined;
   const [, again] = useReducer((n: number) => n + 1, 0);
   const was = draft(thread) ?? (state.was === undefined ? undefined : draft(state.was));
   const now = question ? meets(was, state, question, plan) : was && leaves(was);
@@ -55,7 +59,7 @@ export function QuestionCard(props: QuestionProps) {
         if (e.relatedTarget instanceof Node) inside.current = e.currentTarget.contains(e.relatedTarget);
       }}
     >
-      {question && now && <Card {...props} question={question} now={now} />}
+      {question && now && <Card {...props} question={question} plan={plan} now={now} />}
       {!question && now?.over && <Over agent={state.agent} now={now} close={() => change(thread, () => undefined)} />}
       <Says text={question && now ? spoken(question, now) : ""} />
     </div>
@@ -106,12 +110,17 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
   const [early, setEarly] = useState(false);
 
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
-  const shown = `${d.id} ${d.opened}`;
+  const shown = `${d.id} ${d.opened} ${d.note?.of === "still"}`;
 
   /** Where all stands now. */
   const look = (): void => {
     const [b, s, box] = [body.current, send.current, body.current?.closest(".scroll")];
     if (!b || !box || document.hidden) return;
+    // What covers the conversation is a modal dialog. After it all begins again, as after a move.
+    if (document.querySelector("dialog:modal")) {
+      at.current = "";
+      return;
+    }
     const time = performance.now();
     if (s) {
       const r = s.getBoundingClientRect();
@@ -142,7 +151,7 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
     // Another question in the place of the one before: who was in it begins at its beginning.
     if (!first.current && body.current?.parentElement?.contains(document.activeElement)) heading.current?.focus({ preventScroll: true });
     first.current = false;
-  }, [d.id]);
+  }, [d.id, d.sent === undefined]);
   useEffect(() => steady.moved(performance.now()), [up]);
   useEffect(() => {
     const box = body.current?.closest(".scroll");
@@ -158,13 +167,15 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
     box?.addEventListener("scroll", looked, { passive: true });
     addEventListener("focus", front);
     document.addEventListener("visibilitychange", front);
+    document.addEventListener("close", looked, true);
     return () => {
       sizes.disconnect();
       box?.removeEventListener("scroll", looked);
       removeEventListener("focus", front);
       document.removeEventListener("visibilitychange", front);
+      document.removeEventListener("close", looked, true);
     };
-  }, []);
+  }, [d.sent === undefined]);
   useEffect(() => {
     if (d.sent === undefined) return;
     const timer = setTimeout(() => change(thread, (was) => was && stands(was)), GOES_ON);
@@ -218,12 +229,12 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
       >
         <div class="q-body" ref={body}>
           <p class="q-by">
-            <Logo agent={q.asked_by.agent} /><span class="glyph asks" aria-hidden="true">◆</span><b>{who(q)} asks</b>
+            <Logo agent={q.asked_by.agent} /><span class="glyph asks" aria-hidden="true">◆</span><b><Exact of={who(q)} /> asks</b>
             {q.tabs.length > 1 && <span class="q-step">Question {q.tab + 1} of {q.tabs.length}</span>}
           </p>
           <h2 id="q-title" ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
           {under !== "" && <p class="q-text"><Exact of={under} /></p>}
-          {q.kind === "permission" && <p class="q-where">On {q.machine}, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
+          {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
           {q.plan && plan && <div class="q-plan" role="group" aria-label="The plan"><Markdown text={plan} /></div>}
           {q.command !== undefined && (
             <div class={folded ? "q-command q-folded" : "q-command"}>
@@ -269,7 +280,7 @@ function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionPro
                 type="button" ref={send} aria-disabled={!ready} aria-describedby="q-hint"
                 onKeyDown={(e) => { held.current = e.repeat; }} onClick={press}
               >
-                {d.flies ? "Sending…" : d.note?.of === "failed" && !d.note.before ? "Try again" : "Send answer"}
+                {d.flies ? "Sending…" : d.note?.of === "failed" && d.note.sure && !d.note.before ? "Try again" : "Send answer"}
               </button>
               <span id="q-hint" role={early ? "alert" : undefined}>{hint(q, d, { up, ready, seen, early })}</span>
             </div>
@@ -298,14 +309,14 @@ function Noted({ note, agent, text }: { note: Note; agent: string; text: string 
     note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still in the last line, but not picked."}`
     : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the conversation before you answer again.`
     : note.of === "still" ? `Your answer was given to ${agent}, but it still asks this, or asks it again. Read it before you answer again.`
-    : note.sure ? `${answer} was not sent. ${note.error}` : `${answer} may not have arrived. ${note.error}`;
-  return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span>{says}</span></p>;
+    : note.sure ? `${answer} was not sent. ${note.error}` : `${answer} may have arrived. ${note.error} Look in the thread before you answer again.`;
+  return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={says} /></span></p>;
 }
 
 function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "plan" | undefined }) {
   return (
     <div class="q-why">
-      <p>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in {agent}’s own window.</p>
+      <p>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own window.</p>
       <details>
         <summary>How to get there</summary>
         <p>Open a terminal and run <code>mallee</code>. Choose this thread in its list, then “Answer in Terminal”.</p>
@@ -319,7 +330,7 @@ function Over({ agent, now: d, close }: { agent: string; now: Draft; close: () =
   if (d.flies) return <p class="q-sent">Sending your answer…</p>;
   const says =
     d.note?.of === "maybe" ? "The connection was lost on the way. Nobody knows whether your answer arrived, but the question is closed now."
-    : d.note?.of === "failed" ? `${d.note.sure ? "Your answer was not sent." : "Your answer may not have arrived."} ${d.note.error}`
+    : d.note?.of === "failed" ? `${d.note.sure ? "Your answer was not sent." : "Your answer may have arrived."} ${d.note.error}`
     : `${agent} doesn’t ask this any more: it was answered somewhere else, or taken back. Nothing was sent from here.`;
   return (
     <div class="q-over" role="status">

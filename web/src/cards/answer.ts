@@ -41,7 +41,7 @@ const saysOf = (q: Question): string => JSON.stringify([q.kind, q.text, q.option
 const begun = (d: Draft): boolean => d.picks.length > 0 || d.text.trim() !== "";
 
 /** The question that is asked now. A choice belongs to one question, and to the plan shown with it: another one begins with none. */
-export function meets(was: Draft | undefined, state: Pick<OpenState, "thread" | "target">, q: Question, plan?: string): Draft {
+export function meets(was: Draft | undefined, state: Pick<OpenState, "target">, q: Question, plan?: string): Draft {
   const about = q.plan ? (plan ?? "") : "";
   const id = `${identity(state, q)}${about}`;
   const says = `${saysOf(q)}${about}`;

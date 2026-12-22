@@ -189,7 +189,7 @@ class Host {
     if (!r) return;
     const asked = this.asked.get(r.thread);
     const state: OpenState = {
-      event: "state", thread: r.thread, title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
+      event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
       agent: r.agent, model: r.model, effort: r.effort, mode: r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
       sign_in: false, background: 0, writing: "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
@@ -314,9 +314,25 @@ class Host {
     Reflect.set(globalThis, "answers", [...all, params]);
     await new Promise((done) => setTimeout(done, 600));
     const card = CARDS.find((c) => c.thread === thread);
+    if (card?.named) {
+      this.names(thread, card.named);
+      return { result: true };
+    }
     if (card?.told) return card.told;
     if (!card?.deaf) this.after(400, () => this.asks(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
     return { result: true };
+  }
+
+  /** The agent names the conversation, and goes on a while later. */
+  private names(was: string, thread: string): void {
+    const asks = this.asked.get(was);
+    if (!asks) return;
+    this.asked.set(thread, asks);
+    this.rows = this.rows.map((r) => (r.thread === was ? { ...r, thread, was } : r));
+    this.open = thread;
+    this.home();
+    this.state();
+    this.after(1500, () => this.asks(thread, undefined));
   }
 
   private asks(thread: string, asks: Question | undefined): void {
@@ -330,8 +346,9 @@ class Host {
     const card = this.kind === "cards" ? CARDS.find((c) => c.thread === thread) : undefined;
     if (card) {
       this.hears.line({ event: "opened", thread });
-      this.hears.line({ event: "reset", count: 1 });
-      this.hears.line({ event: "turn", turn: said(1, "One thing decides how I go on, so I’d rather ask than guess.", card.plan) });
+      const turns = [...(card.before ?? []), said(100, "One thing decides how I go on, so I’d rather ask than guess.", card.plan)];
+      this.hears.line({ event: "reset", count: turns.length });
+      for (const turn of turns) this.hears.line({ event: "turn", turn });
       this.state();
       if (card.then?.ms !== undefined) this.after(card.then.ms, () => this.asks(thread, card.then?.asks));
       return;
