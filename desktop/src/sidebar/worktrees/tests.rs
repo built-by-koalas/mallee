@@ -506,6 +506,8 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
 
     // Renamed from its row: the chip follows, and New thread's list; the folder and branch stay.
     click(cx, "New thread in dodoma");
+    // Machines, open behind it, has the new name too.
+    view.update(cx, |s, cx| s.open_machines(At::List, cx));
     find(cx, "dodoma");
     press(cx, "right r");
     press(cx, "backspace backspace backspace backspace backspace backspace");
@@ -515,6 +517,8 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     until(cx, "it in New thread", |cx| {
         view.read_with(cx, |s, cx| s.new_thread.as_ref().unwrap().read(cx).trees.iter().any(|w| w.label.as_deref() == Some("plans")))
     });
+    until(cx, "it on Machines", |cx| view.read_with(cx, |s, _| s.machines_here().iter().any(|w| w == "plans")));
+    view.update(cx, |s, _| s.machines = None);
     assert!(Path::new(&dodoma).exists());
     press(cx, "escape");
 

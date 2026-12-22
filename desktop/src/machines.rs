@@ -323,6 +323,12 @@ impl Shell {
         self.open_machines_of(root, at, cx);
     }
 
+    /// The worktrees here on the page, by the names they go by.
+    #[cfg(test)]
+    pub(crate) fn machines_here(&self) -> Vec<String> {
+        self.machines.iter().flat_map(|p| &p.here).map(|w| w.label.as_ref().unwrap_or(&w.name).clone()).collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn machines_root(&self) -> Option<String> {
         self.machines.as_ref().map(|p| p.root.clone())
@@ -442,7 +448,7 @@ impl Shell {
     }
 
     /// Reads the worktrees here, then asks every machine; each shows as it answers.
-    fn read_machines(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn read_machines(&mut self, cx: &mut Context<Self>) {
         enum Heard {
             Context(Result<NewWorktreeContext, String>),
             Here(Vec<Worktree>, Vec<String>),
@@ -616,10 +622,14 @@ impl Shell {
             with,
         };
         (new.busy, new.said) = (true, None);
+        let away = spec.machine.is_some();
         self.on_page(
             cx,
             move |say| say(alone::create_worktree(&spec)),
-            |s, made, cx| {
+            move |s, made, cx| {
+                if made.is_ok() && let Some(root) = s.machines.as_ref().map(|p| p.root.clone()) {
+                    s.reread_worktrees(&root, away, cx);
+                }
                 if let Some(new) = s.machines.as_mut().and_then(|p| p.new.as_mut()) {
                     new.busy = false;
                     if made.is_ok() {

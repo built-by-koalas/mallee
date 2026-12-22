@@ -597,8 +597,8 @@ impl Shell {
             v.notice("Quoted, not sent. Add your own words and send it when you want.".into(), cx);
             Ok::<_, String>(())
         })?;
-        self.page = None;
-        cx.notify();
+        // Its words are in the thread itself, not in a file or shell tab left open over it.
+        self.activate_tab(0, cx);
         Ok(())
     }
 

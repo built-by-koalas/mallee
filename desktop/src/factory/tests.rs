@@ -491,7 +491,8 @@ fn factory_is_one_place_at_a_time_with_designs_notes_and_new_thread() {
         let there = [place == "designs", place == "notes", place == "factory", place == "new thread"];
         assert_eq!(<[bool; 4]>::from(at(cx)), there, "{place} over Machines");
     }
-    // In a narrow window the right sidebar has the left one's place beside Factory, and none in Machines.
+    // An open right sidebar waits behind Factory, which has no button for it, and behind Machines and Notes. Its key
+    // shows it beside the thread, and does not close it unseen.
     cx.simulate_resize(size(px(760.), px(600.)));
     let left = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
@@ -501,8 +502,113 @@ fn factory_is_one_place_at_a_time_with_designs_notes_and_new_thread() {
     assert!(left(cx));
     view.update(cx, |s, cx| s.toggle_panel(cx));
     assert!(!left(cx) && cx.debug_bounds("checkout-panel").is_some());
-    view.update(cx, |s, cx| s.open_machines(crate::machines::At::List, cx));
-    assert!(left(cx) && cx.debug_bounds("checkout-panel").is_none());
+    type Open = fn(&mut Shell, &mut Context<Shell>);
+    let over: [(&str, Open); 4] = [
+        ("Factory", |s, cx| s.open_factory(0, cx)),
+        ("Machines", |s, cx| s.open_machines(crate::machines::At::List, cx)),
+        ("Notes", |s, cx| s.open_notes(cx)),
+        ("Designs", |s, cx| s.open_designs(cx)),
+    ];
+    for (name, open) in over {
+        view.update(cx, open);
+        assert!(left(cx) && cx.debug_bounds("checkout-panel").is_none(), "{name}");
+        view.update(cx, |s, cx| s.toggle_panel(cx));
+        assert!(!left(cx) && cx.debug_bounds("checkout-panel").is_some(), "{name}");
+        view.read_with(cx, |s, _| assert!(!s.whole_width(), "{name}"));
+        // A tab of the thread comes up in its place; with no thread there is none, and the page stays.
+        view.update(cx, |s, cx| s.select(ThreadKey::Pane("%1".into()), cx));
+        for (tab, picked) in [(Tab::File("x".into()), true), (Tab::File("x".into()), false)] {
+            view.update(cx, open);
+            let key = view.read_with(cx, |s, _| s.selected.clone());
+            view.update(cx, |s, cx| {
+                s.selected = key.clone().filter(|_| picked);
+                s.open_tab(tab, cx);
+                s.activate_tab(1, cx);
+                assert_eq!(s.whole_width(), !picked, "{name}");
+                s.selected = key;
+            });
+        }
+        view.update(cx, open);
+        view.update(cx, |s, cx| {
+            s.activate_tab(0, cx);
+            assert!(!s.whole_width(), "{name}: the thread itself");
+        });
+    }
+}
+
+/// Set up in Factory, a workflow was still said to miss what it had.
+#[test]
+fn new_thread_left_for_factory_reads_its_workflow_again() {
+    let garden = Garden::new("set-up");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    view.update(cx, |s, cx| s.open_new_thread(false, "Keep my draft", cx));
+    let new = view.read_with(cx, |s, _| s.new_thread.clone()).unwrap();
+    std::fs::create_dir_all(garden.0.join(".mallee")).unwrap();
+    std::fs::write(garden.0.join(factory::FILE), factory::BUG_FIX).unwrap();
+    garden.commit();
+    new.update(cx, |v, cx| v.pick_workflow(Some((factory::Origin::Reviewed, "bug_fix".into())), cx));
+    let gaps = |cx: &mut VisualTestContext| {
+        until(cx, |cx| new.read_with(cx, |v, cx| v.up_to_date(cx)));
+        new.read_with(cx, |v, _| v.shown_run().unwrap_or_else(|| panic!("{:?}", v.why_not())).gaps.len())
+    };
+    let before = gaps(cx);
+    view.update(cx, |s, cx| s.open_factory(0, cx));
+    std::fs::write(garden.0.join(factory::FILE), factory::BUG_FIX.replace("argv = []", r#"argv = ["sh", "check"]"#)).unwrap();
+    garden.commit();
+    view.update(cx, |s, cx| s.open_new_thread(false, "", cx));
+    assert!(view.read_with(cx, |s, _| s.new_thread.as_ref() == Some(&new)));
+    assert!(gaps(cx) < before);
+}
+
+/// Each page asked every agent again.
+#[test]
+fn factory_has_the_agents_the_window_reads() {
+    let garden = Garden::new("agents");
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    // Being read already, they are not asked by the page.
+    view.update(cx, |s, cx| {
+        s.agents_read = Some(gpui::Task::ready(()));
+        s.open_factory(0, cx);
+    });
+    settle(cx);
+    let known = |cx: &mut VisualTestContext| view.read_with(cx, |s, cx| match &s.page {
+        Some(crate::relay::Page::Factory(page)) => page.read(cx).agents(),
+        _ => panic!("no Factory"),
+    });
+    assert_eq!(known(cx), 0);
+    // Opened first, it has the window read them, and shows them as they come.
+    view.update(cx, |s, cx| {
+        s.agents_read = None;
+        s.open_factory(0, cx);
+        assert!(s.agents_read.is_some());
+    });
+    until(cx, |cx| view.read_with(cx, |s, _| s.agents.is_some()));
+    assert!(known(cx) > 0);
+}
+
+/// ⌘K kept the worktrees it had read before a run made one.
+#[test]
+fn a_worktree_a_run_makes_is_found_by_name() {
+    let garden = Garden::new("made");
+    let root = garden.0.to_string_lossy().into_owned();
+    let mut app = TestAppContext::single();
+    let (view, cx) = garden_shell(&mut app, &garden);
+    let mut run = waiting();
+    (run.root, run.worktree) = (root.clone(), None);
+    took(&view, &mut run, cx);
+    view.update(cx, |s, cx| s.narrow(&root, cx));
+    for (name, one) in [("side", true), ("other", false)] {
+        garden.git(&["worktree", "add", "-q", "-b", name, name]);
+        run.worktree = Some(format!("{root}/{name}"));
+        run.revision += 1;
+        view.update(cx, |s, cx| match one {
+            true => s.took_run(run.clone(), cx),
+            false => s.took_runs(vec![(root.clone(), vec![run.clone()])], cx),
+        });
+        until(cx, |cx| view.read_with(cx, |s, _| s.worktree_entries().iter().any(|e| e.name == name)));
+    }
 }
 
 fn took(view: &Entity<Shell>, run: &mut Run, cx: &mut VisualTestContext) {

@@ -509,15 +509,15 @@ fn a_relay_page_and_notes_give_way_to_each_other_and_share_goes_with_the_thread(
     });
     cx.run_until_parked();
     // Opening Notes itself reads the person's notes, so only what it does to the page is looked at.
-    view.update(cx, |s, cx| s.open_tab(crate::tabs::Tab::Note("x".into()), cx));
+    view.update(cx, |s, cx| {
+        s.selected = Some(s.data.as_ref().unwrap().koala.key());
+        s.open_tab(crate::tabs::Tab::Note("x".into()), cx);
+    });
     view.read_with(cx, |s, _| assert!(s.page.is_none(), "a tab is not opened behind the page"));
 }
 
 fn elsewhere(view: &Entity<Shell>, cx: &mut VisualTestContext) {
-    view.update(cx, |s, cx| {
-        s.open_tab(crate::tabs::Tab::Note("x".into()), cx);
-        cx.notify();
-    });
+    view.update(cx, |s, cx| s.open_new_thread(false, "", cx));
 }
 
 fn signed_in_as(view: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
@@ -1999,6 +1999,10 @@ fn a_post_is_quoted_into_the_agents_draft_unsent_and_never_into_a_question() {
             v.compose.draft.replace(None, "mine");
         });
         view.update(cx, |s, cx| {
+            // A file is open in front of the thread, and the team thread over both.
+            let page = s.page.clone();
+            s.open_tab(crate::tabs::Tab::File("x".into()), cx);
+            s.page = page;
             let quoted = fake_handoff(&fake, if changed { "another" } else { &s.data.as_ref().unwrap().koala.head.id });
             let key = s.selected.clone().unwrap();
             let done = s.quote_in(&key, "lab/plans", &quoted, cx);
@@ -2010,7 +2014,8 @@ fn a_post_is_quoted_into_the_agents_draft_unsent_and_never_into_a_question() {
         if state == State::Waiting {
             doc.update(cx, |v, _| assert!(v.compose.quote("lab/plans", "x").is_err(), "the composer refuses by itself too"));
         }
-        assert_eq!(view.read_with(cx, |s, _| s.page.is_none()), goes, "the page stays up to say why");
+        let shown = view.read_with(cx, |s, _| (s.page.is_none(), s.active_tab().is_none()));
+        assert_eq!(shown, (goes, goes), "the page stays up to say why, or the draft is seen");
     }
 }
 
