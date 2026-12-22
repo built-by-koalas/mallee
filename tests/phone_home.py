@@ -113,6 +113,7 @@ tag("session", cid)
 tag("state", "done")
 prompt()
 todo = []
+REFUSED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
 while words := todo.pop() if todo else sys.stdin.readline():
     words = words.strip()
     if not words: continue
@@ -160,7 +161,7 @@ while words := todo.pop() if todo else sys.stdin.readline():
         if what == "again":
             tag("state", "busy")
             time.sleep(1.6)
-        if what != "clip": write("user", [dict(type="tool_result", tool_use_id="t2", is_error=key == b"4", content="ok")])
+        if what != "clip": write("user", [dict(type="tool_result", tool_use_id="t2", is_error=key == b"4", content=REFUSED if key == b"4" else "ok")])
         if key == b"4":
             write("user", [dict(type="text", text="[Request interrupted by user for tool use]")])
             todo.append(refused())
