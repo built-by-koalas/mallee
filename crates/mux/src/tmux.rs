@@ -941,11 +941,10 @@ fn quoted(a: &str) -> String {
 /// The session a control client attaches to, so that no one's session reads as watched while a pane is.
 const WATCH: &str = "_watch";
 
-/// Runs a control client so that it detaches however its mallee ends: an exit, a panic, a signal, kill -9.
-/// tmux 3.7b's server crashes, taking every session with it, when an attached client's input just ends, and more
-/// often still when it detaches with nobody reading. So the end of mallee's pipe becomes a detach, and what
-/// tmux says after it is read to its end.
-const DETACHES: &str = r#"{ cat; echo detach-client; } | "$@" | { trap "" PIPE; cat; cat >/dev/null; }"#;
+/// Runs a control client so that it leaves tmux however its mallee ends: an exit, a panic, a signal, kill -9. The
+/// end of mallee's pipe becomes a detach, or the end of the watch session with its last client, and what tmux says
+/// after it is read to its end.
+const DETACHES: &str = r##"{ cat; echo 'if -F "#{==:#{session_attached},1}" kill-session detach-client'; } | "$@" | { trap "" PIPE; cat; cat >/dev/null; }"##;
 
 /// One tmux control client kept open (`tmux -C`): panes captured again and again without starting tmux
 /// each time. It attaches to a session of its own (an idle `cat`), sizing nothing (not read-only: tmux takes it for the client of commands that name none, and a read-only one refuses them).
@@ -981,10 +980,9 @@ impl Control {
             }
         }
         let mut c = Control { child, out };
-        // gone once its last client is (set from one attached, on its own session: on one none is
-        // attached to tmux ends it at once; and set-option takes no =name), so it keeps no server up,
-        // nor shows in a list, after the last mallee
-        c.ask("set-option destroy-unattached on")?.ok()?;
+        // never by itself once its last client is gone, whatever the person's own setting: tmux 3.7b then ends the
+        // session under the client leaving it, and the next command or loss crashes the server and all it runs
+        c.ask("set-option destroy-unattached off")?.ok()?;
         Some(c)
     }
 
@@ -1043,8 +1041,6 @@ fn an_answer_ends_at_its_own_end() {
 }
 
 impl Drop for Control {
-    // detached as a client asks, then let go: tmux 3.7b's server crashes (server_client_get_pane) when an
-    // attached control client is lost by being killed, taking every session with it
     fn drop(&mut self) {
         // the end of its input detaches it (DETACHES), now or once a busy server gets to it: waited for a
         // moment, so that it is reaped, and never longer

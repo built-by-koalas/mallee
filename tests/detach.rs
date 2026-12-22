@@ -1,4 +1,5 @@
-//! However a mallee ends, its tmux control client detaches: tmux 3.7b's server crashes when one is lost.
+//! However a mallee ends, its tmux control client detaches and the session it watched from goes with the last one.
+//! tmux 3.7b's server crashes when a session ends by itself (destroy-unattached) under a client leaving it.
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -57,6 +58,10 @@ fn a_control_client_detaches_however_its_mallee_ends() {
         assert!(Command::new("kill").args([signal, "--", &to]).status().unwrap().success());
         assert!(!mallee.wait().unwrap().success());
         lab.soon(signal, |t| t.ends_with("detach-client\n"));
+        assert!(lab.told().contains("set-option destroy-unattached off\n"));
+        let sessions = || String::from_utf8(lab.command("tmux").arg("-S").arg(lab.dir.join("mux")).args(["list-sessions", "-F", "#{session_name}"]).output().unwrap().stdout).unwrap();
+        lab.soon("the watch session is left", |_| !sessions().contains("_watch"));
+        assert_eq!(sessions().lines().count(), 1, "the person's own is still there");
     }
 }
 
