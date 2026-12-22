@@ -1443,6 +1443,8 @@ impl Session {
         }
         let _input = mux::input(&target.pane)?;
         target.check_input()?;
+        // the last permission its hooks told of: another one can come before its box is drawn
+        let permission = asks::permission(&target.pane);
         let ready = |screen: &str| {
             let hook = mux::tagged(&target.pane, "state");
             let interrupted = self.stopped.is_some() && match self.agent.as_str() {
@@ -1450,8 +1452,11 @@ impl Session {
                 "claude" => claude_interrupted(screen),
                 _ => false,
             };
-            hook != "asks" && (steer || hook != "busy" || interrupted)
-                && !screen.trim().is_empty() && (steer || !detail_of(&self.agent, screen).working)
+            // claude refused a permission stops, and no hook says so: its screen does, with nothing asked on it
+            let refused = hook == "asks" && self.agent == "claude" && claude_interrupted(screen) && asks::permission(&target.pane) == permission;
+            (hook != "asks" || refused) && (steer || hook != "busy" || interrupted)
+                // the call it stopped at still stands above, as if it did that
+                && !screen.trim().is_empty() && (steer || refused || interrupted || !detail_of(&self.agent, screen).working)
                 && asks::on_pane(&target.pane, &self.agent, screen).is_none()
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
