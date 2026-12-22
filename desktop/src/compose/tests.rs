@@ -433,11 +433,15 @@ fn keyboard_to_private_agent() {
         scope.spawn(|| {
             expect("parent", &[paste_only.as_slice(), b"2"].concat());
             mux::tag(&parent.id, "permission", "replacement");
+            // the next request, in the same words, its mark on the choice
+            let path = repo.join(&parent.name).with_extension("screen");
+            fs::write(path.with_extension("tmp"), "2").unwrap();
+            fs::rename(path.with_extension("tmp"), &path).unwrap();
         });
         let reply = mallee::asks::Reply::Choices(vec![2]);
-        let err = mallee::asks::reply(&parent.id, &parent.agent, &displayed.asks, &reply).unwrap_err();
-        assert!(err.contains("changed"), "{err}");
+        assert_eq!(mallee::asks::reply(&parent.id, &parent.agent, &displayed.asks, &reply), Ok(()));
     });
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(received("parent"), [paste_only.as_slice(), b"2"].concat());
 }
 

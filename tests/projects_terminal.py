@@ -2629,10 +2629,12 @@ while True:
         t.click("Back to Mallee")
         t.expect("Answer in Terminal")
         t.click("Reconnect extension")
+        # (there a moment before anything is in it)
+        chosen = lambda: (repo / "selected").exists() and (repo / "selected").read_text()
         for _ in range(60):
-            if (repo / "selected").exists(): break
+            if chosen(): break
             time.sleep(.1)
-        assert (repo / "selected").read_text() == "1", (repo / "keys").read_bytes()
+        assert chosen() == "1", (chosen(), (repo / "keys").read_bytes())
         t.expect("Answer in Terminal")
         t.keys("Escape")
         t.expect(READY)
