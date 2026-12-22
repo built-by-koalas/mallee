@@ -115,7 +115,9 @@ pub fn approval(agent: &str, a: &Asks) -> bool { asks_leave(agent, a, &format!("
 fn asks_leave(agent: &str, a: &Asks, said: &str) -> bool {
     let question = a.own == "Tab" || a.options.iter().any(|o| ["Type something", "Chat about this", "Yes, manually approve edits"].iter().any(|w| o.starts_with(w)));
     let claude = agent == "claude" || !known(agent);
-    a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow") || o.starts_with("Allow once"))
+    // codex's leave for a tool, on a question card of its own as well, or with no numbers
+    let tool = agent == "codex" && a.options.first().is_some_and(|o| o == "Allow" || o.starts_with("Allow  ")) && a.options.iter().any(|o| o.starts_with("Cancel"));
+    tool || a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow") || o.starts_with("Allow once"))
         // its approval of a tool ("Allow   Run the tool and continue"): under a title of the tool's own, so `unread`
         || agent == "codex" && a.options.first().is_some_and(|o| o.starts_with("Allow"))
         || agent != "claude" && (codex_or_agy(&a.options) || HEADINGS.iter().any(|h| a.drawn.starts_with(h)))
@@ -1114,6 +1116,10 @@ mod tests {
             let a = by("codex", &format!("{above}  Allow shop to run tool \"refund\"?\n\n› 1. Allow                   Run the tool and continue\n  2. Allow for this session  Run the tool and remember this choice for this session\n  3. Cancel                  Cancel this tool call\n\n  enter to submit | esc to cancel\n")).unwrap();
             assert!(approval("codex", &a) && unread("codex", &a), "{a:?}");
         }
+        let bare = Asks { text: "Approve app tool call?".into(), options: ["Allow", "Allow for this session", "Cancel"].map(String::from).into(), ..Default::default() };
+        assert!(unread("codex", &bare) && unread("codex", &Asks { numbered: true, own: "Tab".into(), ..bare.clone() }));
+        let ask = Asks { text: "Which hosts?".into(), options: ["Allow all origins", "Only ours"].map(String::from).into(), numbered: true, own: "Tab".into(), ..Default::default() };
+        assert!(!unread("codex", &ask));
     }
 
     #[test]
