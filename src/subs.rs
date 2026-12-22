@@ -287,11 +287,11 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         rows.push((button(&label, inner), key));
         // the message box has the keys while the agent works: how the card gets them is said here, with hints off as well
         if quick.is_some() && !app.sending_choice.contains(&p.id) {
-            let refused = [crate::CLICK_FIRST, crate::CHOOSE, crate::CARD_MOVED].into_iter().find(|w| app.session.note == *w);
+            let refused = [crate::CLICK_FIRST, crate::CHOOSE, crate::ASKS_ANEW, crate::CARD_MOVED].into_iter().find(|w| app.session.note == *w);
             let keys = |action, label| app.keys.questions.hint(&app.keys, action, label);
             use ratatui::crossterm::event::KeyCode;
             let how = if app.session.state.asks.is_some() { "Click to answer".to_string() }
-                else if app.sub_card.as_deref() == Some(p.id.as_str()) {
+                else if app.sub_card.as_ref().is_some_and(|(pane, _)| *pane == p.id) {
                     format!("{}{} or number · {} · {}", keys(KeyCode::Up, ""), keys(KeyCode::Down, ""), keys(KeyCode::Enter, if sends { "sends" } else { "opens its thread" }), keys(KeyCode::Esc, "back"))
                 } else { app.keys.hint("tab", if sends || stale || fits { "or click to answer" } else { "or click to answer · a yes needs all of it shown" }) };
             rows.push((view::one_row(vec![Span::styled(refused.map_or(how, String::from), if refused.is_some() { Style::new().fg(Color::Yellow) } else { view::grey() })], inner), None));
@@ -627,15 +627,16 @@ mod tests {
             assert!(app.sending_choice.is_empty());
             assert!(draw(&mut app, "one").contains("Send 2 to docs"));
             // the thread asks as well: enter meant for the sub is no answer to that
-            app.session.state.asks = Some(crate::plan_comments::runs("rm -rf build"));
-            app.key(KeyCode::Enter.into());
+            crate::plan_comments::drawn(&mut app, crate::plan_comments::runs("rm -rf build"));
+            for _ in 0..3 { app.key(KeyCode::Enter.into()); }
             assert!(!app.question.sending && app.sending_choice.is_empty());
             app.session.state.asks = None;
             app.key(KeyCode::Tab.into());
-            // another question in its place: enter sends nothing
+            // another question in its place: a number and enter pressed for the one before choose nothing in it and send nothing
             assert!(draw(&mut app, "two").contains(CHANGED));
+            app.key(KeyCode::Char('1').into());
             app.key(KeyCode::Enter.into());
-            assert!(app.sending_choice.is_empty());
+            assert!(app.sending_choice.is_empty() && app.sub_answer.get("%docs").is_none_or(|(of, _)| *of != question("two").key()));
             // chosen in this one and drawn: enter sends it, and the card keeps the keys, so a second enter is no draft's
             app.key(KeyCode::Down.into());
             draw(&mut app, "two");
@@ -648,6 +649,14 @@ mod tests {
             // letters are the message box's again, and enter after them no answer
             app.key(KeyCode::Char('n').into());
             assert!(app.sub_card.is_none() && app.input.text == "n");
+            // vim's keys on the draft: a choice clicked has the keys, as the card says
+            app.sending_choice.clear();
+            draw(&mut app, "three");
+            app.vim = true;
+            app.open_row(&format!("pick|%docs|{}|2", question("three").key()));
+            draw(&mut app, "three");
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text == "n" && app.sending_choice.contains("%docs"), "{}", app.session.note);
         });
     }
 
