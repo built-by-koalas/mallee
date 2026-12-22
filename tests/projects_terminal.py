@@ -1288,7 +1288,7 @@ def review_change(root: Path):
     from tui_terminal import prepare
     home, repo, _, agent = prepare(root, "pi")
     # as pi does: its prompt first, then its task typed there (longer than a terminal's own line may be)
-    agent.write_text('#!/bin/sh\nstty -echo -icanon\necho "? for shortcuts"\nread -r line\nprintf "%s\\n" "$MALLEE_REVIEW_AGENT" "$MALLEE_REVIEW_AUTHOR" "$@" "$line" > "$HOME/task"\nexec sleep 60\n')
+    agent.write_text('#!/bin/sh\nstty -echo -icanon\necho "? for shortcuts"\nread -r line\nprintf "%s\\n" "$MALLEE_REVIEW_AGENT" "$MALLEE_REVIEW_AUTHOR" "$@" "$line" > "$HOME/task.new"\nmv "$HOME/task.new" "$HOME/task"\nexec sleep 60\n')
     agent.chmod(0o700)
     def git(*args):
         subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
@@ -1402,6 +1402,9 @@ def review_pass(root: Path):
     subprocess.check_output([BIN, "review", "open", "-r", "HEAD..HEAD"], cwd=repo, env=environment(home))
     t.keys("R", "j", "j", "Enter")
     t.expect("pi started")
+    # its words can be on their way still
+    end = time.monotonic() + 10
+    while not (home / "task").exists() and time.monotonic() < end: time.sleep(0.05)
     task = (home / "task").read_text().splitlines()
     expected = subprocess.check_output([BIN, "review", "-t", "worktree", "pass"], cwd=repo, env=environment(home), text=True)
     assert task[:2] == ["1", "pi"] and task[-1] == expected.strip() and task.count(task[-1]) == 1, task
