@@ -238,7 +238,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     rows.push((view::one_row(head, inner), None));
     let picked = pane.zip(question).and_then(|(p, q)| app.sub_answer.as_ref().filter(|(id, asked, _)| *id == p.id && *asked == q.key()).map(|(_, _, n)| *n as usize));
     // ticks, several questions together and words of your own are answered in its own thread
-    let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty());
+    let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty() && !crate::asks::only_terminal(&s.agent, &q.asks));
     let asked = question.map_or_else(|| crate::types::Asks { text: text.into(), ..Default::default() }, |q| q.asks.clone());
     let pick = picked.unwrap_or(asked.selected.max(1) as usize);
     let form = crate::Question { pick: Some(pick - 1), ..Default::default() };

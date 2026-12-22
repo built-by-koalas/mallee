@@ -504,6 +504,26 @@ fn screen(app: &mut App) -> Vec<String> {
     (0..24).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect::<String>()).collect()
 }
 
+#[test]
+fn a_question_only_the_terminal_answers_says_so_at_once() {
+    alone("a_question_only_the_terminal_answers_says_so_at_once", || {
+        let (mut app, _tx) = app();
+        // codex cut the command short
+        let text = "Would you like to run the following command?\n$ rm -rf ~ …";
+        app.session.state.asks = Some(Asks { drawn: text.into(), options: vec!["Yes, proceed".into(), "No, and tell Codex what to do differently".into()],
+            ..runs("") });
+        app.session.state.asks.as_mut().unwrap().text = text.into();
+        app.question.given = true;
+        let rows = screen(&mut app).join("\n");
+        assert!(rows.contains("Answer in Terminal") && !rows.contains("Send to"), "{rows}");
+        for keys in ["1", "\n", "2"] {
+            types(&mut app, keys);
+            assert!(!app.question.sending && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{keys}: {:?}", app.question.error);
+            app.question.error = None;
+        }
+    });
+}
+
 /// An approval of a command of 40 lines.
 fn long_approval() -> Asks {
     let command: Vec<String> = (1..=40).map(|n| format!("   rm -rf build/part-{n:02}")).collect();
