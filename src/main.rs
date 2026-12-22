@@ -64,6 +64,8 @@ pub enum Edge { Review, Files, Nav, Agents }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HomeAction { Inbox, Resume, NewWorktree, Projects, Commands }
 
+const BEHIND: &str = "Open this review from its own thread to send its agent something";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     /// a sidebar menu's row: in its submenu, and which
@@ -3205,6 +3207,11 @@ impl App {
 
     /// Words to the agent as the card sends them (on the home, that starts it), what you were writing kept.
     fn tell(&mut self, text: &str) -> bool {
+        // the review beside a page is another checkout's: this thread's agent isn't the one to ask
+        if self.page.is_some() {
+            self.session.note = BEHIND.into();
+            return false;
+        }
         if self.session.state.asks.is_some() {
             self.session.note = "Answer the question before sending another message".into();
             return false;
@@ -4083,7 +4090,7 @@ impl App {
         match self.review.as_mut() {
             Some(r) if !closing && changed.iter().any(|(k, _)| **k == r.slug) => r.load(),
             // another review opened while the agent has the keys: that one, then
-            Some(r) if !closing && self.on_agent => {
+            Some(r) if !closing && self.on_agent && !r.named => {
                 *r = review::Review::kept(self.session.root.clone(), newest);
                 r.agent = self.session.agent.clone();
             }
@@ -4135,6 +4142,8 @@ impl App {
 
     fn leader_key(&mut self, c: char) {
         self.leader = false;
+        // what is done to the thread is not done behind a page
+        if !matches!(c, 'b' | 'e' | 'f' | 'i' | 'j' | ':' | '?') && !self.leave_page() { return; }
         if !matches!(c, 'i' | 'v' | 'b' | 'c' | 'y') { self.close_right(); }
         match c {
             'r' if self.session.disconnected() && self.session.starting.is_none() => {
@@ -4905,6 +4914,10 @@ impl App {
     fn go(&mut self, row: Go) {
         self.close_filter();
         self.pick = 0;
+        // (these are beside a page or over it; anything else is of the thread, or takes its place)
+        let beside = matches!(row, Go::Do("Toggle sidebar" | "Focus sidebar" | "Focus worktree / show all" | "Show one worktree" | "Jobs and servers"
+            | "Keyboard shortcuts" | "Right sidebar · Files, Changes, Review, Notes", _));
+        if !beside && !self.leave_page() { return; }
         match row {
             Go::Worktree(_, path) => {
                 let Some(_) = self.world.as_ref().and_then(|m| m.here(&path)) else {
@@ -5643,6 +5656,8 @@ impl App {
         let answers = matches!(hit, Some(Hit::Question(_) | Hit::Answer(_) | Hit::Submit | Hit::AddNote | Hit::ResetChecks));
         if answers || matches!(hit, Some(Hit::QuestionBody)) { self.question.given = true; }
         if answers && !self.question.sending && !self.question_shown() { return; }
+        // the head stays drawn over a page, and is the thread's
+        if matches!(hit, Some(Hit::Picker | Hit::Mode | Hit::Stop | Hit::Control(_) | Hit::Custom(_) | Hit::Native | Hit::TurnStats | Hit::Recap)) && !self.leave_page() { return; }
         match hit {
             Some(Hit::Picker) if self.overlay == Overlay::Ribbon => self.overlay_key(KeyCode::Esc.into()),
             Some(Hit::Picker) => self.open_ribbon(),
@@ -6138,6 +6153,7 @@ impl App {
                     Err(_) => self.session.note = format!("{at}: not a finding or a file's line"),
                 },
                 // lines of a file browsed: into the draft, on a line of their own, the keys to it to say what of them
+                review::Out::Attach(_) if self.page.is_some() => self.session.note = BEHIND.into(),
                 review::Out::Attach(text) => {
                     let sep = if self.input.text.is_empty() || self.input.text.ends_with('\n') { "" } else { "\n" };
                     self.input.insert(&format!("{sep}{text}\n"));
@@ -7060,6 +7076,7 @@ fn run() -> Result<(), String> {
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
+    app.leave_page();
     // it ended among keys just taken: what they wrote is kept too
     if result.is_err() {
         let _ = app.keep_answer();

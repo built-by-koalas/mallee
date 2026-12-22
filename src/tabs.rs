@@ -370,7 +370,7 @@ impl App {
 
     fn select_tab(&mut self, i: usize) {
         let Some(tab) = self.tabs.strip.open.get(i).cloned() else { return };
-        if self.writing_review() { return; }
+        if self.writing_review() || !self.leave_page() { return; }
         self.left_at = None;
         self.tabs.hover = None;
         self.put_away_review();

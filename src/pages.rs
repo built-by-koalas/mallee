@@ -80,6 +80,8 @@ pub trait Page {
 impl App {
     /// Shows a page. false where it is not written yet, or where the one shown would not go.
     pub(super) fn open_page(&mut self, kind: &Kind) -> bool {
+        // first, as the one that opens may read what this one writes as it goes
+        if !self.leave_page() { return true; }
         let made = match kind {
             Kind::Inbox => inbox::open(self),
             Kind::Factory => factory::open(self, None),
@@ -94,7 +96,6 @@ impl App {
             Kind::People => people::open(self),
         };
         let Some(page) = made else { return false };
-        if !self.leave_page() { return true; }
         if self.dash { self.toggle_dash(); }
         // (it showed the thread's checkout, or another page's)
         self.close_right();
@@ -142,7 +143,8 @@ impl App {
         // the message box's behind it.
         if self.right.is_some() && !self.on_agent {
             if self.right_key(key) { return true; }
-            if self.split_review() { return false; }
+            // (a chord that means the thread is not the review's either)
+            if self.split_review() && ((key.modifiers - KeyModifiers::SHIFT).is_empty() || self.writing_review()) { return false; }
         }
         let did = self.with_page(|page, app| page.key(app, key));
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -187,6 +189,7 @@ impl App {
 
     pub(super) fn show_named_review(&mut self, slug: &str) {
         if slug.is_empty() { return self.session.note = "That review has no name to open it by".into(); }
+        self.show_tab(Tab::Thread);
         self.show_review(crate::review::Review::named(self.session.root.clone(), slug), true);
     }
 
@@ -312,6 +315,26 @@ mod tests {
             app.overlay = crate::Overlay::None;
             app.page_tick();
             assert!(app.page.is_none());
+        });
+    }
+
+    #[test]
+    fn what_is_done_to_the_thread_puts_the_page_away_first() {
+        crate::plan_comments::alone("pages::tests::what_is_done_to_the_thread_puts_the_page_away_first", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let shown = |app: &mut App, stuck| app.page = Some((Kind::Designs, Box::new(Field { words: "beans".into(), stuck, ..Default::default() })));
+            shown(&mut app, false);
+            app.leader_key('?');
+            assert!(app.page.is_some(), "help is over it");
+            assert!(!app.tell("fix it"), "never to an agent that isn't seen");
+            app.leader_key('t');
+            assert!(app.page.is_none());
+            shown(&mut app, true);
+            let was = app.unfold_tools;
+            app.leader_key('t');
+            app.go(crate::Go::Do("Show or fold tool calls", ""));
+            app.show_tab(Tab::Thread);
+            assert!(app.page.is_some() && app.unfold_tools == was, "its words can't be kept: nothing is done");
         });
     }
 
