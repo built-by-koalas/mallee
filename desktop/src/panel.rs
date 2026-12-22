@@ -371,6 +371,14 @@ impl Shell {
     }
 
     pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        // It is beside a thread: from Designs it is shown, not hidden unseen.
+        if self.in_designs {
+            self.leave_designs(cx);
+            self.offer_new_thread(cx);
+            if self.panel.is_some() {
+                return;
+            }
+        }
         if self.panel.take().is_none() {
             let panel = cx.new(|cx| Panel::new(cx));
             cx.subscribe(&panel, |shell, _, tab: &Tab, cx| shell.open_tab(tab.clone(), cx)).detach();
