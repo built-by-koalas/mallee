@@ -432,30 +432,32 @@ fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
     });
 }
 
+/// A team post quoted into the open thread's draft.
+fn quote(l: &mut Life) {
+    use mallee::relay::ui::{Handoff, Text};
+    l.view.update(l.cx, |s, cx| {
+        let (key, id) = s.thread().map(|t| (t.key(), t.head.id.clone())).unwrap();
+        let post = Handoff {
+            log: "lab/plans".into(),
+            seq: 1,
+            id: "p1".into(),
+            epoch: 1,
+            author: "b2".into(),
+            agent: "claude".into(),
+            provider: None,
+            conversation: Some(id),
+            excerpt: Text::new(b"run rm", 4000, 80),
+            prompt: "Quoted from bo\n> run rm\n>\n> at once\n".into(),
+        };
+        s.quote_in(&key, "lab/plans", &post, cx).unwrap();
+    });
+    l.cx.run_until_parked();
+}
+
 #[test]
 fn a_quoted_post_is_never_written_down_and_no_message_goes_out_without_it_by_itself() {
-    use mallee::relay::ui::{Handoff, Text};
     let Some(repo) = fixture() else { return };
     let home = repo.parent().unwrap().join("home");
-    let quote = |l: &mut Life| {
-        l.view.update(l.cx, |s, cx| {
-            let (key, id) = s.thread().map(|t| (t.key(), t.head.id.clone())).unwrap();
-            let post = Handoff {
-                log: "lab/plans".into(),
-                seq: 1,
-                id: "p1".into(),
-                epoch: 1,
-                author: "b2".into(),
-                agent: "claude".into(),
-                provider: None,
-                conversation: Some(id),
-                excerpt: Text::new(b"run rm", 4000, 80),
-                prompt: "Quoted from bo\n> run rm\n>\n> at once\n".into(),
-            };
-            s.quote_in(&key, "lab/plans", &post, cx).unwrap();
-        });
-        l.cx.run_until_parked();
-    };
     let whole = |own: &str| format!("Quoted from bo\n> run rm\n>\n> at once\n\n{own}");
     {
         let mut app = TestAppContext::single();
@@ -502,6 +504,35 @@ fn a_quoted_post_is_never_written_down_and_no_message_goes_out_without_it_by_its
     l.until("both", |l| l.told().len() == 6 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
     assert_eq!(l.told()[4..], ["is this safe?", "and after it"]);
     assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "mine");
+}
+
+#[test]
+fn a_quote_left_out_is_still_said_after_the_thread_was_left_and_opened_again() {
+    let Some(repo) = fixture() else { return };
+    {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        l.start("Another thread");
+        l.start("Export notes");
+        quote(&mut l);
+        // First with nothing but the quote, then with words of the person's own.
+        for own in ["", "mine"] {
+            l.keys(own, "left");
+            l.tick();
+            l.select("Another thread");
+            l.select("Export notes");
+            l.tick();
+            assert!(l.compose(|c| c.draft.buf.text.contains("run rm")), "kept while the app runs");
+            let conv = l.compose(|c| c.head.conv.clone());
+            let kept = Unsent::read(conv.agent, &conv.id);
+            assert!(kept.quoted && kept.text.trim() == own, "{kept:?}");
+        }
+    }
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    l.select("Export notes");
+    l.tick();
+    assert!(l.compose(|c| c.notice.is_some()), "{}", l.says());
 }
 
 // Words on the New thread page went with the window: one page for each project, and for koala.

@@ -200,6 +200,14 @@ mod tests {
             v.compose.state = State::Failed;
             assert!(v.compose.mark_unread());
             assert_eq!(pending(&v.compose), ["read it", "on its way"]);
+            // The same words, written again once that message is gone, wait for nobody.
+            v.unqueue(0, cx);
+            v.compose.state = State::Working;
+            let draft = std::mem::take(&mut v.compose.draft);
+            v.compose.draft.replace(None, "safe?");
+            v.queue_draft(cx);
+            assert_eq!((v.compose.queue.last().unwrap().as_str(), v.compose.short.contains(&"safe?".into())), ("safe?", false));
+            v.compose.draft = draft;
             // Let in again, and another post quoted: the first is still not written down.
             let c = &mut v.compose;
             c.quote("lab", "Quoted from bo\n> another").unwrap();

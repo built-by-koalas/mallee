@@ -456,6 +456,9 @@ impl ThreadView {
             return;
         }
         let (words, comment) = self.take_draft();
+        // The same words as a message long gone are not short of its quote.
+        let c = &mut self.compose;
+        c.short.retain(|w| c.queue.contains(w) || c.pending.iter().any(|sent| *w == *sent.words));
         self.compose.queue.push(comment.map_or(words, |(plan, reply)| plan.words(&reply)));
         self.update_tail(true, cx);
     }
