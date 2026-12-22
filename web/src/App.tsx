@@ -1,11 +1,15 @@
+import { Changes } from "./changes/Changes.tsx";
 import { Go, Going } from "./Go.tsx";
-import type { Status } from "./link.ts";
+import { Inbox } from "./inbox/Inbox.tsx";
+import type { Link, Status } from "./link.ts";
 import { nameOf } from "./list.ts";
-import { Icon, Logo } from "./Marks.tsx";
+import { Logo } from "./Marks.tsx";
 import { Empty } from "./pieces/Empty.tsx";
-import type { Route } from "./route.ts";
+import { threadOf, type Route } from "./route.ts";
 import { Sidebar } from "./Sidebar.tsx";
+import { Start } from "./start/Start.tsx";
 import { Thread } from "./Thread.tsx";
+import { Top } from "./Top.tsx";
 import type { ThreadId } from "./wire.ts";
 import { find, type Open, type World } from "./world.ts";
 
@@ -19,6 +23,7 @@ export interface Shown {
 export interface Does {
   go(to: Route): void;
   retry(): void;
+  ask: Link["ask"];
   /** Opens the thread again. `take`: also where another window has it. */
   open(thread: ThreadId, take: boolean): void;
 }
@@ -35,14 +40,20 @@ export function App({ world, status, route, now, does }: Shown & { does: Does })
   }
   const open = world.open;
   const row = open && find(world.threads, open.thread);
-  const project = route.at === "list" ? route.project : row?.project;
+  const project = route.at === "list" || route.at === "new" ? route.project : row?.project;
+  const up = status.at === "up";
+  const none = world.threads?.length === 0;
   return (
     <Going.Provider value={does.go}>
-      <div class="frame" data-at={world.threads?.length === 0 ? "none" : route.at}>
+      <div class="frame" data-at={none && route.at === "list" ? "none" : route.at}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1")?.focus()}>Skip the list</button>
         <Sidebar threads={world.threads} project={project} open={open?.thread} host={world.host} now={new Date(now)} />
         <main class="main">
-          {route.at === "thread" ? <Page {...{ world, now, does }} thread={route.thread} /> : <Choose world={world} />}
+          {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
+            : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : ""} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
+            : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} />
+            : route.at === "start" || (none && route.at === "list") ? <Start agents={world.agents} ask={does.ask} up={up} go={does.go} />
+            : <Choose world={world} />}
         </main>
         <Lost status={status} known={world.threads !== undefined} retry={does.retry} />
       </div>
@@ -55,12 +66,11 @@ function Choose({ world }: { world: World }) {
     <>
       <div class="top" />
       {world.threads && world.threads.length > 0 && <Empty title="Choose a thread">Your threads stand on the left. What one says there shows here as it comes.</Empty>}
-      {world.threads?.length === 0 && <Empty title="No threads yet">Start an agent in a project with <code>mallee</code> in a terminal. Its thread shows here at once.</Empty>}
     </>
   );
 }
 
-function Page({ world, now, does, thread }: { world: World; now: number; does: Does; thread: ThreadId }) {
+function Page({ world, now, does, thread, up }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean }) {
   const open: Open = world.open ?? { thread, by: thread, asked: true };
   const row = find(world.threads, thread);
   const state = open.state;
@@ -70,21 +80,11 @@ function Page({ world, now, does, thread }: { world: World; now: number; does: D
   const total = state?.files?.reduce((sum, f) => ({ added: sum.added + (f.added ?? 0), removed: sum.removed + (f.removed ?? 0) }), { added: 0, removed: 0 });
   return (
     <>
-      <header class="top">
-        <Go class="back" to={{ at: "list", ...(row && !koala && { project: row.project }) }} label="All threads"><Icon of="back" /></Go>
-        <h1 tabIndex={-1}>{title}</h1>
-        {agent && <span class="count">· {agent}</span>}
-      </header>
-      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.thread} open={open} koala={koala} now={now} />}
+      <Top title={title} back={{ at: "list", ...(row && !koala && { project: row.project }) }} pic={agent && <Logo agent={agent} />} who={koala ? undefined : [agent, row?.worktree].filter(Boolean).join(" · ") || undefined}>
+        {total && total.added + total.removed > 0 && <Go class="nums" to={{ at: "changes", thread }}>Changes <ins>+{total.added}</ins> <del>−{total.removed}</del></Go>}
+      </Top>
+      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.thread} open={open} koala={koala} now={now} ask={does.ask} up={up} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
-      <footer class="bar">
-        {row && !koala && (
-          <span class="place"><Icon of="folder" /> <span>{[row.project, row.worktree].filter(Boolean).join(" / ")}</span></span>
-        )}
-        {total && total.added + total.removed > 0 && <span class="nums"><ins>+{total.added}</ins> <del>−{total.removed}</del></span>}
-        <span class="space" />
-        {agent && <span class="place"><Logo agent={agent} /> {[agent, state?.model ?? row?.model].filter(Boolean).join(" · ")}</span>}
-      </footer>
     </>
   );
 }
@@ -117,6 +117,7 @@ export function titleOf({ world, route }: Shown): string {
   const waits = (world.threads ?? []).filter((t) => t.state === "asks");
   const [one] = waits;
   if (one) return `◆ ${waits.length === 1 ? (one.koala ? "koala" : nameOf(one)) : `${waits.length} threads`} ${waits.length === 1 ? "waits" : "wait"} for you · mallee`;
-  const row = route.at === "thread" ? find(world.threads, route.thread) : undefined;
+  const thread = threadOf(route);
+  const row = thread === undefined ? undefined : find(world.threads, thread);
   return row ? `${row.koala ? "koala" : nameOf(row)} · mallee` : "mallee";
 }
