@@ -958,3 +958,129 @@ fn a_comment_at_the_agents_own_approval_is_never_another_answer_and_is_not_lost(
         assert!(!v.plan.is_starting());
     });
 }
+
+/// As the Inbox's test of it: codex asks for one command after another in the same words, under one hook.
+#[test]
+fn a_thread_answers_only_the_command_it_showed() {
+    use crate::inbox::tests::show;
+    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
+        let result = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+            .arg(env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    };
+    let repo = Path::new(&root);
+    let id = mux::all_panes().into_iter().find(|p| p.name == "parent").unwrap().id;
+    mux::tag(&id, "agent", "codex");
+    let pane = Arc::new(mux::all_panes().into_iter().find(|p| p.id == id).unwrap());
+    let thread = Thread {
+        head: ConversationHead {
+            agent: "codex".into(),
+            pane: id.clone(),
+            id: "parent".into(),
+            cwd: repo.to_string_lossy().into(),
+            ..Default::default()
+        },
+        pane: Some(pane.clone()),
+        state: State::Idle,
+        project: None,
+        remote: None,
+        subs: vec![],
+        day: crate::catalog::Day::Today,
+        started: 0,
+    };
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| {
+        let mut v = ThreadView::new(Conversation::default(), cx);
+        v.bind(&thread, cx);
+        v
+    });
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    let received = || fs::read(repo.join("parent")).unwrap();
+    let asks = |cx: &mut VisualTestContext, command: &str| {
+        for _ in 0..100 {
+            tick(cx);
+            if doc.read_with(cx, |v, _| v.compose.open.as_ref().is_some_and(|o| o.question.asks.text.ends_with(command))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never asks: {command}");
+    };
+    let picked = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.stage.pick);
+    let told = |cx: &mut VisualTestContext, why: &str| {
+        for _ in 0..300 {
+            cx.run_until_parked();
+            if doc.read_with(cx, |v, _| !v.compose.sending && v.compose.notice.as_ref().is_some_and(|(note, _)| note.contains(why))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never said: {why}");
+    };
+
+    // The command is in view, above what approves it.
+    show(repo, &pane, "ls");
+    asks(cx, "$ ls build");
+    let (command, yes) = (cx.debug_bounds("asks-text").unwrap(), cx.debug_bounds("answer-1").unwrap());
+    assert!(command.top() >= px(0.) && command.bottom() <= yes.top() && yes.bottom() <= px(800.));
+
+    // Another command comes with the first one's choice staged, before the page has looked.
+    click(cx, "answer-1");
+    assert_eq!(picked(cx), Some(1));
+    show(repo, &pane, "rm");
+    click(cx, "send-answer");
+    told(cx, "changed or closed");
+    assert!(received().is_empty());
+    // Seen, the choice is gone with its question, and keys meant for the first choose and send nothing.
+    asks(cx, "$ rm -rf build");
+    assert_eq!(picked(cx), None);
+    cx.simulate_keystrokes("1 enter");
+    assert_eq!(picked(cx), None);
+    assert!(received().is_empty());
+
+    // Answered, the next box is there at once: it gets neither the first one's Enter nor its choice.
+    show(repo, &pane, "ls");
+    asks(cx, "$ ls build");
+    click(cx, "answer-1");
+    click(cx, "send-answer");
+    asks(cx, "$ rm -rf build");
+    assert_eq!(picked(cx), None);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(received(), b"1");
+
+    // One whose heading is off the screen says so, and gets nothing.
+    show(repo, &pane, "cut");
+    for _ in 0..100 {
+        tick(cx);
+        if doc.read_with(cx, |v, _| v.compose.open.as_ref().is_some_and(|o| !o.question.asks.text.contains("rm -rf"))) {
+            break;
+        }
+    }
+    click(cx, "answer-1");
+    click(cx, "send-answer");
+    told(cx, "The whole command isn't on the screen. Open this conversation in Terminal to answer.");
+    assert_eq!(received(), b"1");
+}
+
+/// Markdown would leave out the backticks of a command and where a link goes.
+#[test]
+fn a_command_to_approve_is_shown_as_it_is() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
+    let mut height = |text: &str| {
+        let asks = mallee::types::Asks { text: text.into(), options: vec!["Yes".into(), "No".into()], ..Default::default() };
+        let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
+        doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: Some(open) }, cx));
+        cx.run_until_parked();
+        cx.debug_bounds("asks-text").unwrap().size.height
+    };
+    let line = height("$ echo done");
+    assert_eq!(height("$ echo [done](\nrm -rf build\n)"), line * 3.);
+}

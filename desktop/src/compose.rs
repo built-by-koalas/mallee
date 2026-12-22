@@ -725,7 +725,9 @@ impl ThreadView {
         } else {
             crate::thread::elapsed(self.live_since()).map_or("waiting".into(), |age| format!("waiting {age}"))
         };
-        let mut body = self.question_heading(&a.text, format!("{name} asks"), "◆", t.wait, &status, t);
+        // As it is, not as Markdown, which leaves out backticks and where a link goes: it can be a command to approve.
+        let text = div().debug_selector(|| "asks-text".into()).child(a.text.clone());
+        let mut body = self.question_heading(text, format!("{name} asks"), "◆", t.wait, &status, t);
         if !q.question.verified() {
             for option in &a.options {
                 body = body.child(div().text_color(t.t2).child(option.clone()));
