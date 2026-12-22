@@ -147,6 +147,8 @@ struct Asked {
     open: Option<(String, Instant)>,
     /// answered already: the phone went on to another
     dropped: bool,
+    /// an `open`: that machine may have a thread open which nobody looks at, unless this one takes its place
+    stray: bool,
 }
 
 pub(crate) struct Far {
@@ -515,8 +517,10 @@ impl Home {
         }
     }
 
-    /// A thread opened there after the phone gave it up: closed, or the one open before opened again.
+    /// A thread opened there after the phone gave it up: closed, or the one open before opened again. Not while
+    /// another is being opened there: that one takes its place, or is refused and then this is done.
     fn undo_open(&mut self, machine: &str) {
+        if let Some(next) = self.phone.asked.iter_mut().rfind(|a| a.machine == machine && a.open.is_some()) { next.stray = true; return; }
         if self.phone.far.as_ref().is_some_and(|f| f.machine == machine) { self.reopen(machine); } else { self.tell(machine, "home", json!({})); }
     }
 
@@ -535,7 +539,7 @@ impl Home {
         }
         if params["target"].get("machine").is_some_and(|m| *m == json!(link.name)) { params["target"]["machine"] = json!(link.calls); }
         link.send(&json!({"id": id, "method": method, "params": params}))?;
-        self.phone.asked.push(Asked { machine: machine.into(), id: id.clone(), open: None, dropped: false });
+        self.phone.asked.push(Asked { machine: machine.into(), id: id.clone(), open: None, dropped: false, stray: false });
         Ok(())
     }
 
@@ -554,12 +558,14 @@ impl Home {
                 // the phone may have gone on to a thread of another machine
                 let Some(far) = self.phone.far.as_mut().filter(|f| f.machine == name) else { return };
                 if !failed { far.ready = true; return; }
+                // given up there for one opened since: what comes of that decides
+                if self.phone.asked.iter().any(|a| a.machine == name && a.open.is_some()) { return self.undo_open(name); }
                 self.phone.out.push(json!({"event": "note", "text": line["error"]}));
                 self.phone.far = None;
                 self.phone.afresh = true;
                 return;
             }
-            if a.dropped { return if !failed { self.undo_open(name) }; }
+            if a.dropped { return if !failed || a.stray { self.undo_open(name) }; }
             if line["result"]["event"] == "state" { link.adopt_state(&mut line["result"]); }
             else if let Some(thread) = line["result"]["thread"].as_str() { line["result"]["thread"] = json!(link.id(thread)); }
             if let Some((thread, _)) = a.open && !failed {
@@ -568,6 +574,7 @@ impl Home {
                 self.phone.far = Some(Far { machine: name.into(), thread: thread.clone(), asked: thread, ready: true });
             }
             self.phone.out.push(line);
+            if failed && a.stray { self.undo_open(name); }
             return;
         }
         let Some(far) = self.phone.far.as_mut().filter(|f| f.machine == name && f.ready) else { return };
@@ -880,6 +887,22 @@ mod tests {
             assert!(hears(&mut home, &mut s, "box", late.clone()).is_empty(), "{late}");
             let open = home.phone.far.as_ref().map(|f| (f.thread.as_str(), f.ready));
             assert_eq!(open, Some(("@attic/claude:t2", false)), "{late}");
+        }
+    }
+
+    #[test]
+    fn an_open_given_up_for_another_on_that_machine_does_not_close_the_other() {
+        for (answer, sent) in [(json!({"id": 2, "result": true}), vec![]), (json!({"id": 2, "error": "no"}), vec!["home"])] {
+            let (mut home, mut s, box_, _attic) = two_machines();
+            ask(&mut home, &mut s, 1, "open", json!({"thread": "@box/claude:c"}));
+            ask(&mut home, &mut s, 2, "open", json!({"thread": "@box/claude:d"}));
+            assert_eq!(methods(&box_), ["open", "open"]);
+            assert!(hears(&mut home, &mut s, "box", json!({"id": 1, "result": true})).is_empty());
+            assert!(methods(&box_).is_empty(), "the second is on its way there");
+            assert_eq!(hears(&mut home, &mut s, "box", answer.clone()).len(), 1);
+            // refused, the first is still open there with nobody to see it
+            assert_eq!(methods(&box_), sent, "{answer}");
+            assert_eq!(home.phone.far.as_ref().map(|f| f.thread.as_str()), sent.is_empty().then_some("@box/claude:d"));
         }
     }
 }
