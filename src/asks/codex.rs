@@ -48,7 +48,7 @@ fn card(screen: &str) -> Option<Card> {
         Some(field.strip_prefix("› ")?.split_whitespace().collect::<Vec<_>>().join(" "))
     } else { None };
     let first = body.iter().position(|l| l.trim_start_matches("› ").starts_with("1. "))?;
-    let mut question = on(&body[first..].join("\n"))?;
+    let mut question = mallee_driver::asks::by("codex", &body[first..].join("\n"))?;
     if !question.numbered || !question.ticked.is_empty() { return None; }
     question.text = body[..first].join(" ").trim().to_owned();
     if question.text.is_empty() { return None; }

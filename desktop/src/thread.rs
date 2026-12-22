@@ -14,7 +14,7 @@ use gpui::{
 use mallee::{
     handoff,
     readers::{self, Conversation, Follower, Turn},
-    transcript::{self, PatchLine},
+    transcript::{self, PatchLine, SubStanding},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -120,35 +120,17 @@ fn sub_news(t: &Turn) -> Vec<SubLine> {
         .into_iter()
         .map(|news| {
             let mut task = String::new();
-            let state = if news.how.starts_with("replied") {
-                SubState::Replied(news.body.join("\n").trim().into())
-            } else if news.how.starts_with("asks") {
-                let mut q = Turn { kind: "question".into(), at: t.at.clone(), ..Default::default() };
-                for line in news.body {
-                    if line.starts_with("answer it (") {
-                        break;
-                    }
-                    if let Some((_, option)) = line
-                        .strip_prefix("  ")
-                        .and_then(|s| s.split_once(' '))
-                        .filter(|(n, _)| n.parse::<usize>().ok() == Some(q.options.len() + 1))
-                    {
-                        q.options.push(option.into());
-                    } else {
-                        if !q.text.is_empty() {
-                            q.text.push('\n');
-                        }
-                        q.text.push_str(line);
-                    }
+            let state = match news.standing() {
+                SubStanding::Replied(words) => SubState::Replied(words),
+                SubStanding::Asks { text, options } => {
+                    SubState::Asks(vec![Turn { kind: "question".into(), at: t.at.clone(), text, options, ..Default::default() }])
                 }
-                SubState::Asks(vec![q])
-            } else if news.how.contains("answered its question") {
-                SubState::Working(0)
-            } else if news.how.starts_with("ended") {
-                SubState::Failed(news.how.trim_start_matches("ended:").trim().into())
-            } else {
-                task = news.how.to_owned();
-                SubState::Done
+                SubStanding::Working => SubState::Working(0),
+                SubStanding::Failed(why) => SubState::Failed(why),
+                SubStanding::Other(how) => {
+                    task = how;
+                    SubState::Done
+                }
             };
             SubLine { name: news.name.into(), agent: news.agent.into(), at: t.at.clone(), task, state }
         })
@@ -416,6 +398,11 @@ pub struct ThreadView {
     _quit: gpui::Subscription,
 }
 
+/// The person's own letter, beside what they write.
+pub(crate) fn initial() -> SharedString {
+    std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into()
+}
+
 impl ThreadView {
     pub(crate) fn belongs_to(&self, thread: &crate::Thread) -> bool {
         let c = &self.compose;
@@ -452,6 +439,8 @@ impl ThreadView {
             let mut fresh = Self::new(thread.head.conv.clone(), cx);
             (fresh.plan.closed, fresh.plan.picked, fresh.plan.starting) = (closed, picked, starting);
             std::mem::swap(&mut fresh.compose, &mut self.compose);
+            // The new one's own composer knows no quote: it must not write over what this one kept.
+            self.compose.head.conv.id.clear();
             *self = fresh;
             self.compose.refocus();
         }
@@ -472,8 +461,7 @@ impl ThreadView {
         .detach();
         list.set_follow_mode(FollowMode::Tail);
         let mono = crate::theme::mono(cx);
-        let initial =
-            std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
+        let initial = initial();
         let cwd = PathBuf::from(&conv.cwd);
         let id = conv.id.clone();
         let compose = Compose::new(mallee::head(conv.clone(), &[]), cx);

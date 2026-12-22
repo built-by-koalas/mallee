@@ -91,11 +91,17 @@ impl EventEmitter<JobInfo> for Jobs {}
 pub(crate) struct OpenPreview(pub u16);
 impl EventEmitter<OpenPreview> for Jobs {}
 
+/// Esc closed the menu: the keyboard goes back to the thread.
+pub(crate) struct Closed;
+impl EventEmitter<Closed> for Jobs {}
+
 pub(crate) struct Jobs {
     pub checkout: Checkout,
     title: String,
     forwards: std::collections::BTreeMap<u16, forward::Forward>,
     pub rows: Vec<JobInfo>,
+    /// They were read once, or could not be.
+    pub known: bool,
     pub open: bool,
     error: Option<String>,
     read_error: Option<String>,
@@ -109,6 +115,7 @@ impl Jobs {
             title,
             forwards: Default::default(),
             rows: vec![],
+            known: false,
             open: false,
             error: None,
             read_error: None,
@@ -142,7 +149,7 @@ impl Jobs {
                         }
                         Err(error) => jobs.read_error.replace(error.clone()) != Some(error),
                     };
-                    if changed {
+                    if changed | !std::mem::replace(&mut jobs.known, true) {
                         cx.notify();
                     }
                     jobs.rows.clone()
@@ -183,10 +190,10 @@ impl Jobs {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn info(status: Status) -> JobInfo {
+    pub(crate) fn info(status: Status) -> JobInfo {
         JobInfo {
             job: Job {
                 status,
@@ -219,6 +226,7 @@ mod tests {
             title: "mallee".into(),
             forwards: Default::default(),
             rows: vec![row],
+            known: true,
             open: true,
             error: None,
             read_error: None,
@@ -232,6 +240,32 @@ mod tests {
         assert_eq!(asked.get(), Some(5173));
         assert_eq!(cx.opened_url(), None);
         assert!(!jobs.read_with(cx, |j, _| j.open), "the menu closes");
+    }
+
+    #[test]
+    fn escape_closes_the_menu_and_says_so() {
+        let mut app = gpui::TestAppContext::single();
+        app.set_global(Theme::dark());
+        let row = JobInfo { port: Some(5173), ..info(Status::Ready) };
+        let (jobs, cx) = app.add_window_view(|_, _| Jobs {
+            checkout: Checkout { cwd: "/repo".into(), machine: None },
+            title: "mallee".into(),
+            forwards: Default::default(),
+            rows: vec![row],
+            known: Default::default(),
+            open: false,
+            error: None,
+            read_error: None,
+            watch: None,
+        });
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let heard = closed.clone();
+        cx.update(|_, cx| cx.subscribe(&jobs, move |_, _: &Closed, _| heard.set(true)).detach());
+        cx.run_until_parked();
+        crate::review::tests::click(cx, "jobs-summary");
+        assert!(jobs.read_with(cx, |j, _| j.open));
+        cx.simulate_keystrokes("escape");
+        assert!(closed.get() && !jobs.read_with(cx, |j, _| j.open));
     }
 
     #[test]

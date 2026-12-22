@@ -26,8 +26,7 @@ enum Prompt {
 }
 
 pub fn destination(root: &str, branch: &str, place: Option<&str>, width: u16) -> String {
-    let name = place.map(str::to_owned).unwrap_or_else(|| alone::worktree_name(branch));
-    let path = format!("{root}.{}", if name.is_empty() { "<branch>" } else { &name });
+    let path = mallee::branch::destination_path(root, branch, place);
     if Line::from(path.as_str()).width() <= width as usize { return path; }
     format!("…/{}", path.rsplit('/').next().unwrap_or(&path))
 }
@@ -371,7 +370,7 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
         while let Ok((f, hs)) = heads_rx.try_recv() { heads.insert(f, hs); came = true; }
         // ends mallee where no one is left to see the page, which else stays as it is
         if !(editing && !input.text.trim().is_empty()) { gives_way(); }
-        if !event::poll(std::time::Duration::from_millis(if came { 0 } else { 150 })).map_err(|e| e.to_string())? { continue; }
+        if !event::poll(if came { crate::NOW } else { std::time::Duration::from_millis(150) }).map_err(|e| e.to_string())? { continue; }
         let key = match event::read().map_err(|e| e.to_string())? {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 let Some(k) = keys.map(k) else { continue };

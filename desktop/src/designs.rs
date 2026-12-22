@@ -230,6 +230,8 @@ pub(crate) struct DesignsView {
     picked: Option<Spot>,
     /// A comment of the thread shown beside its pin.
     open: Option<i64>,
+    /// The comment just sent and its element: the picture has no mark for it until it is drawn again.
+    sent: Option<(i64, Spot)>,
     writing: Option<Writing>,
     input: Input,
     /// Kept words were put back: Enter alone saves them.
@@ -275,6 +277,7 @@ impl DesignsView {
             hover: None,
             picked: None,
             open: None,
+            sent: None,
             writing: None,
             input: Input::default(),
             back: false,
@@ -289,6 +292,11 @@ impl DesignsView {
             notice: None,
             watching: None,
         }
+    }
+
+    /// The project whose designs are shown, and the one picked.
+    pub(crate) fn at(&self) -> (Place, Option<String>) {
+        (self.place.clone(), self.slug.clone())
     }
 
     fn shelf(&self) -> Option<&Shelf> {
@@ -792,14 +800,15 @@ impl DesignsView {
                 self.act(move |d| d.reply(&slug, id, &words, "you"), |v, _| v.stop_writing(), cx);
             }
             Writing::Comment(spot) => {
-                let spot = spot.clone();
+                let (spot, on) = (spot.clone(), spot.clone());
                 self.act(
                     move |d| {
                         spot.check(d, &slug)?;
                         d.comment(&slug, &spot.frame, &spot.path, &words, "you", spot.base)
                     },
-                    |v, id| {
+                    move |v, id| {
                         v.stop_writing();
+                        v.sent = Some((id, on));
                         (v.open, v.picked, v.tool) = (Some(id), None, Tool::Select);
                     },
                     cx,
@@ -988,7 +997,7 @@ impl Shell {
             view
         });
         if !self.in_designs {
-            (self.in_designs, self.in_notes, self.page) = (true, false, None);
+            (self.in_designs, self.in_notes, self.page, self.machines) = (true, false, None, None);
             view.update(cx, |v, cx| {
                 let slug = v.slug.clone().filter(|_| v.place == place);
                 v.next = None;
@@ -1003,6 +1012,15 @@ impl Shell {
             });
         }
         cx.notify();
+    }
+
+    /// The design open when the app last ended, where its project is still here.
+    pub(crate) fn resume_designs(&mut self, place: Place, slug: Option<String>, cx: &mut Context<Self>) {
+        self.open_designs(cx);
+        let here = self.data.iter().flat_map(|d| &d.projects).any(|p| place.1 == std::path::Path::new(&p.root));
+        if let Some(view) = self.designs.clone().filter(|_| here) {
+            view.update(cx, |v, cx| v.show(place, slug, cx));
+        }
     }
 
     /// Back to the thread; the canvas stays as it is, and nothing is read for it meanwhile.

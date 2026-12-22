@@ -9,13 +9,12 @@ use gpui::{
 use crate::tabs::Tab;
 use gpui::{MouseButton, Stateful, anchored, deferred};
 
-fn parent_path(parent: &Thread, selected: &Thread, marks: &crate::sidebar::Marks) -> Option<String> {
+/// The threads over the selected one, the topmost first.
+fn parents<'a>(parent: &'a Thread, selected: &Thread) -> Option<Vec<&'a Thread>> {
     parent.subs.iter().find_map(|sub| {
-        if std::ptr::eq(sub, selected) {
-            Some(marks.name(parent).to_owned())
-        } else {
-            parent_path(sub, selected, marks).map(|path| format!("{}  ›  {path}", marks.name(parent)))
-        }
+        let mut path = if std::ptr::eq(sub, selected) { vec![] } else { parents(sub, selected)? };
+        path.insert(0, parent);
+        Some(path)
     })
 }
 
@@ -134,26 +133,32 @@ impl Shell {
         let theme = cx.global::<Theme>();
         let hover = theme.hov;
         let focus = theme.tint_s;
+        // Its mark beside Inbox is out of sight with the sidebar.
+        let waits = self.sidebar_away() && self.inbox_waits();
         tool()
+            .relative()
             .id("sidebar-toggle")
             .debug_selector(|| "sidebar-toggle".into())
             .focusable()
             .tab_stop(true)
             .focus_visible(move |r| r.bg(focus))
             .role(Role::Button)
-            .aria_label(if self.hidden {
+            .aria_label(if waits {
+                "Show sidebar: an agent waits for you"
+            } else if self.sidebar_away() {
                 "Show sidebar"
             } else {
                 "Hide sidebar"
             })
-            .aria_expanded(!self.hidden)
+            .aria_expanded(!self.sidebar_away())
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(icon!("sidebar", theme.t2))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.hidden = !this.hidden;
-                cx.notify();
+            .children(crate::icons::state_glyph(crate::State::Waiting, theme).filter(|_| waits).map(|mark| {
+                mark.debug_selector(|| "state-toggle".into()).absolute().top(px(-1.)).right(px(-3.))
             }))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
     }
 
     pub fn sidebar_top(&self, cx: &Context<Self>) -> Div {
@@ -217,26 +222,41 @@ impl Shell {
         let thread = self.thread();
         let koala = self.new_thread_view().is_some_and(|n| n.read(cx).koala);
         let title = thread.map_or(if koala { "New koala" } else { "New Thread" }, |thread| self.marks.name(thread));
+        let run = self.run().is_some();
         let parents = thread.and_then(|selected| {
             std::iter::once(&self.data.as_ref()?.koala)
                 .chain(self.project().into_iter().flat_map(|p| &p.threads))
-                .find_map(|root| parent_path(root, selected, &self.marks))
+                .find_map(|root| parents(root, selected))
         });
         self.tab(0, title.to_owned(), cx)
             .pr(px(14.))
             .max_w(relative(0.42))
-            .when_some(parents, |bar, parents| {
-                bar.child(
-                    div()
-                        .min_w_0()
-                        .max_w(relative(0.35))
-                        .truncate()
-                        .text_color(t.t3)
-                        .child(parents),
-                )
-                .child(div().flex_none().text_color(t.t3).child("›"))
-            })
-            .when_some(thread.filter(|s| !s.head.agent.is_empty()), |bar, s| {
+            .children(parents.into_iter().flatten().enumerate().map(|(i, parent)| {
+                let (name, key) = (self.marks.name(parent).to_owned(), parent.key());
+                div()
+                    .flex()
+                    .min_w_0()
+                    .max_w(relative(0.35))
+                    .gap(px(6.))
+                    .text_color(t.t3)
+                    .child(
+                        div()
+                            .id(("parent", i))
+                            .debug_selector(move || format!("parent-{i}"))
+                            .role(Role::Button)
+                            .aria_label(format!("Open {name}"))
+                            .min_w_0()
+                            .truncate()
+                            .hover(|s| s.underline())
+                            .child(name)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.select(key.clone(), cx);
+                            })),
+                    )
+                    .child(div().flex_none().child("›"))
+            }))
+            .when_some(thread.filter(|s| !run && !s.head.agent.is_empty()), |bar, s| {
                 bar.child(div().mr(px(3.)).child(agent_icon(&s.head.agent, 14., t)))
             })
             .child(div().debug_selector(|| format!("tab-{title}")).min_w_0().truncate().child(title.to_owned()))
@@ -247,7 +267,7 @@ impl Shell {
                         .text_size(px(12.))
                         .text_color(t.t3)
                         .flex_none()
-                        .child(format!("· {}", s.head.agent)),
+                        .child(format!("· {}", if run { "koala" } else { &s.head.agent })),
                 )
             })
     }
@@ -423,16 +443,25 @@ impl Shell {
 
     pub fn title_bar(&mut self, window: &Window, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
+        let away = self.sidebar_away();
         if let Some(tabs) = self.selected.as_ref().and_then(|k| self.tabs.get_mut(k)) {
-            tabs.resize(window.viewport_size().width, self.hidden);
+            tabs.resize(window.viewport_size().width, away);
         }
-        let page = self.page.as_ref().map(crate::relay::Page::title);
-        let first = self.new_thread.is_some() && self.project().is_none();
-        let tabs = self.current_tabs().filter(|tabs| page.is_none() && !tabs.other.is_empty());
-        top_strip(t.line)
-            .pl(px(if self.hidden { LIGHTS } else { 8. }))
+        let on = |kind: fn(&crate::relay::Page) -> bool| self.page.as_ref().is_some_and(kind);
+        let (team, factory) = (on(|p| matches!(p, crate::relay::Page::Team(_))), on(|p| matches!(p, crate::relay::Page::Factory(_))));
+        let first = self.new_thread.is_some() && self.project().is_none() && !team;
+        let bar = top_strip(t.line)
+            .pl(px(if away { LIGHTS } else { 8. }))
             .pr(px(14.))
-            .when(self.hidden, |bar| bar.child(self.toggle(cx)))
+            .when(away, |bar| bar.child(self.toggle(cx)));
+        if self.machines.is_some() {
+            let title = div().pl(px(12.)).text_size(px(13.)).child("Machines");
+            return bar.child(title).child(drag()).children(window_controls(window, t));
+        }
+        let page = self.page.as_ref().map(|p| p.title(cx));
+        let paged = page.is_some();
+        let tabs = self.current_tabs().filter(|tabs| !paged && !tabs.other.is_empty());
+        bar
             .child(
                 div()
                     .id("tabs")
@@ -444,7 +473,11 @@ impl Shell {
                     .h_full()
                     .items_center()
                     .map(|bar| match page {
-                        Some(title) => bar.child(self.tab(0, title.into(), cx).child(title)),
+                        // A project's workflows: where the page is, in grey before its own name.
+                        Some(title) => {
+                            let (above, last) = title.rsplit_once(" › ").filter(|_| factory).map_or((None, title.as_str()), |(a, l)| (Some(format!("{a} ›")), l));
+                            bar.child(self.tab(0, title.clone(), cx).children(above.map(|a| div().text_color(t.t3).child(a))).child(last.to_owned()))
+                        }
                         None => bar.child(self.thread_tab(cx)),
                     })
                     .when_some(tabs, |bar, tabs| {
@@ -466,12 +499,12 @@ impl Shell {
                                 ),
                         )
                     })
-                    .when(page.is_none() && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
+                    .when(!paged && self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
                     .child(drag()),
             )
-            // Nothing to share on the relay's own pages, nor on the first page, which has nothing beside it either.
-            .children((page.is_none() && !first).then(|| {
-                div()
+            // Nothing to share on a project's workflows, nor on the first page, which has nothing beside it either.
+            .when(!factory && !first, |bar| {
+                let share = div()
                     .debug_selector(|| "share".into())
                     .flex_none()
                     .flex()
@@ -482,9 +515,9 @@ impl Shell {
                     .text_size(px(13.))
                     .text_color(t.t2)
                     .child(icon!("share", t.t2).size(px(14.)))
-                    .child("Share")
-            }))
-            .when(!first, |bar| bar.child(self.panel_toggle(cx)))
+                    .child("Share");
+                bar.child(self.share_button(share, cx)).child(self.panel_toggle(cx))
+            })
             .children(window_controls(window, t))
     }
 
@@ -532,7 +565,31 @@ impl Shell {
             .hover(move |r| r.bg(hover))
             .when(open, |r| r.bg(t.sel))
             .child(icon!("inspector", if open { t.t1 } else { t.t2 }))
-            .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(cx)))
+            // Opening leaves the keyboard where it was: the next words typed are not lost, nor Enter taken by this.
+            .when(!open, |r| r.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()))
+            .on_click(cx.listener(|shell, _, window, cx| shell.press_panel(!window.last_input_was_keyboard(), window, cx)))
+    }
+
+    /// Whether the sidebar is not shown: hidden, or the right one has its place in a window too narrow for both.
+    pub fn sidebar_away(&self) -> bool {
+        self.hidden || self.narrow && self.panel_shows()
+    }
+
+    /// Notes, Designs, Machines and a project's Factory have the window's width: an open right sidebar waits behind them.
+    pub(crate) fn whole_width(&self) -> bool {
+        self.in_notes || self.in_designs || self.machines.is_some() || matches!(self.page, Some(crate::relay::Page::Factory(_)))
+    }
+
+    fn panel_shows(&self) -> bool {
+        self.panel.is_some() && !self.whole_width()
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.hidden = !self.sidebar_away();
+        if self.narrow && !self.hidden && self.panel_shows() {
+            self.panel = None;
+        }
+        cx.notify();
     }
 
     fn active_document(&self) -> Option<&gpui::Entity<crate::ThreadView>> {
@@ -572,11 +629,12 @@ impl Shell {
             .when_some(tree.filter(|w| w.added + w.deleted > 0), |bar, w| {
                 bar.child(
                     div()
+                        .flex_none()
                         .ml(px(6.))
                         .text_color(t.addt)
                         .child(format!("+{}", w.added)),
                 )
-                .child(div().text_color(t.delt).child(format!("−{}", w.deleted)))
+                .child(div().flex_none().text_color(t.delt).child(format!("−{}", w.deleted)))
             })
             .child(div().flex_1())
             .children(self.job_list.clone())
@@ -593,7 +651,10 @@ impl Shell {
                     .flex_none()
                     .child(remote.map_or_else(|| mallee::places::this_host().into(), |s| s.machine.clone())),
             )
-            .when_some(thread, |bar, s| {
+            .when_some(self.run(), |bar, run| {
+                bar.child(icon!("stack", t.t2).size(px(13.)).ml(px(13.))).child(run.setup.workflow.title.clone())
+            })
+            .when_some(thread.filter(|_| self.run().is_none()), |bar, s| {
                 let agent = agent_label(&s.head.agent, &s.head.model);
                 // The catalog polls every few seconds; an open thread's composer watches its pane live.
                 let compose = self.document.as_ref().map(|doc| &doc.read(cx).compose);
@@ -758,4 +819,36 @@ fn the_thread_and_plus_stay_put_as_the_active_tab_scrolls_into_view() {
     cx.run_until_parked();
     assert_eq!(scroll.offset().x, px(0.));
     assert!(cx.debug_bounds("tab-1").unwrap().left() >= cx.debug_bounds("tab-0").unwrap().right());
+}
+
+#[test]
+fn a_narrow_window_shows_one_sidebar_at_a_time_and_their_buttons_leave_the_keyboard_alone() {
+    let mut app = gpui::TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (shell, cx) = app.add_window_view(|_, _| Shell { selected: Some(crate::ThreadKey::Pane("test".into())), ..Default::default() });
+    let typing = cx.update(|_, cx| cx.focus_handle());
+    cx.update(|window, cx| window.focus(&typing, cx));
+    cx.simulate_resize(gpui::size(px(760.), px(600.)));
+    cx.run_until_parked();
+    let press = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("missing {name}")).center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| shell.read_with(cx, |s, _| (!s.sidebar_away(), s.panel.is_some()));
+    assert_eq!(shown(cx), (true, false));
+    press(cx, "panel-toggle");
+    assert_eq!(shown(cx), (false, true));
+    assert!(cx.debug_bounds("checkout-panel").unwrap().left() >= px(440.));
+    press(cx, "sidebar-toggle");
+    assert_eq!(shown(cx), (true, false), "asked for, it takes the place back");
+    press(cx, "panel-toggle");
+    press(cx, "panel-toggle");
+    assert_eq!(shown(cx), (true, false), "back when the right one closes");
+    cx.update(|window, cx| window.focus(&typing, cx));
+    press(cx, "panel-toggle");
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (true, true), "with room, both");
+    assert!(cx.update(|window, _| typing.is_focused(window)));
 }

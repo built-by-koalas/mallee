@@ -42,6 +42,8 @@ pub struct Pane {
     /// the worktree a sub was given as its own, "" for one in its parent's
     pub worktree: String,
     pub machine: String,
+    /// the ssh target it was opened on: its machine's name may be another host's since
+    pub ssh: String,
     pub since: Option<u64>,
     pub cwd: String,
     pub alive: Option<bool>,
@@ -51,6 +53,12 @@ pub struct Pane {
 }
 
 impl Pane {
+    /// Whether its machine can take a message now, else why not: never waits, as `machine::can_send`.
+    pub fn can_send(&self) -> Result<(), crate::remote::machine::Offline> {
+        if self.machine.is_empty() { return Ok(()); }
+        crate::remote::machine::known(&self.machine, &self.ssh)
+    }
+
     pub(crate) fn actor(&self) -> &str {
         if !self.name.is_empty() { &self.name }
         else if self.session == tmux::session(&crate::config_file("agent").to_string_lossy()) { "koala" }
@@ -211,11 +219,32 @@ pub(crate) fn pane_lock(pane: &str, purpose: &str) -> Result<Option<std::fs::Fil
     }
 }
 
+/// Whether the machine a pane's agent runs on is there to take what is typed, asked now: into a dead
+/// ssh it would be lost without a word. Every way in goes through here; an agent here is not asked of.
+pub(crate) fn reach(pane: &str) -> Result<(), String> {
+    let machine = tagged(pane, "machine");
+    if machine.is_empty() { return Ok(()); }
+    Ok(crate::remote::machine::ask_now(&machine, &tagged(pane, "ssh"))?)
+}
+
 pub(crate) fn input(pane: &str) -> Result<std::fs::File, String> {
+    reach(pane)?;
+    free_input(pane)
+}
+
+/// As `input`, for a key pressed on a screen's thread: by what is known of its machine, without waiting on ssh.
+pub(crate) fn input_known(pane: &str) -> Result<std::fs::File, String> {
+    let machine = tagged(pane, "machine");
+    if !machine.is_empty() { crate::remote::machine::known(&machine, &tagged(pane, "ssh"))?; }
+    free_input(pane)
+}
+
+fn free_input(pane: &str) -> Result<std::fs::File, String> {
     pane_lock(pane, "input")?.ok_or_else(|| "Another input is being delivered. Check the conversation and try again.".into())
 }
 
 pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
+    reach(pane)?;
     let file = pane_file(pane, "input")?;
     file.lock().map_err(|e| e.to_string())?;
     Ok(file)
@@ -464,7 +493,7 @@ pub fn try_all_panes() -> Result<Vec<Pane>, String> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "factory", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -500,8 +529,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 window: p.window,
                 pid: p.pid,
                 title: p.title.clone(),
+                conv: if terminal.is_some() || says_itself(&agent) { String::new() } else { l(1) },
                 agent,
-                conv: if terminal.is_some() { String::new() } else { l(1) },
                 state: terminal.as_ref().map_or_else(|| l(2), |sh| sh.state.clone()),
                 watched: p.watched,
                 parent,
@@ -509,8 +538,9 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 branch: l(14),
                 from: l(15),
                 stream: l(16),
-                factory: l(17),
-                task: l(18),
+                ssh: l(17),
+                factory: l(18),
+                task: l(19),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
@@ -537,6 +567,30 @@ pub fn tag(pane: &str, k: &str, value: &str) {
 /// A terminal's label, "" when it has none.
 pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
+}
+
+/// Whether an agent's conversation is only the one its window says (`session`, by mallee's plugin in opencode). The
+/// one mallee last saw there (`conv`) says nothing of it, for /new leaves that; where none is said, none is known.
+pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
+
+/// The conversation mallee last saw a terminal's agent in, "" for one that says its own.
+pub fn last_conv(pane: &str, agent: &str) -> String {
+    if says_itself(agent) { String::new() } else { tagged(pane, "conv") }
+}
+
+/// Whether an agent can be started again on a conversation, else why not: asked right before it is, with the panes as
+/// they are then. An opencode that doesn't say what it shows may show this one, and two would write to it.
+pub fn can_resume(agent: &str, id: &str, cwd: &str, panes: &[Pane]) -> Result<(), String> {
+    if !says_itself(agent) { return Ok(()); }
+    for p in panes.iter().filter(|p| p.agent == agent && p.alive != Some(false) && p.in_directory(cwd)) {
+        if p.conversation().is_empty() {
+            return Err(format!("An {agent} in this folder doesn't say which conversation it shows. Nothing was sent. Close or restart that {agent}, then send again."));
+        }
+        if p.conversation() == id {
+            return Err(format!("An {agent} already has this conversation open. Nothing was sent. Send again."));
+        }
+    }
+    Ok(())
 }
 
 /// Takes a terminal's label off.
@@ -582,6 +636,7 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
 /// Desktop input already runs off the UI thread. Wait through a phone paste
 /// instead of dropping a queued message or sub report on lock contention.
 fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
+    reach(pane)?;
     let file = pane_file(pane, "input")?;
     if let Err(e) = file.try_lock() {
         if let std::fs::TryLockError::Error(e) = e { return Err(e.to_string()); }
@@ -668,6 +723,18 @@ pub fn shut_out() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opencode_is_not_started_beside_one_that_may_show_its_conversation() {
+        let pane = |agent: &str, says: &str, cwd: &str| Pane { id: "%1".into(), agent: agent.into(), agent_session: says.into(), session: tmux::session(cwd), cwd: cwd.into(), ..Default::default() };
+        let can = |p: Pane| can_resume("opencode", "ses_1", "/shop", &[p]).is_ok();
+        assert!(!can(pane("opencode", "", "/shop")) && !can(pane("opencode", "ses_1", "/shop")));
+        assert!(!can(Pane { parent: "%2".into(), ..pane("opencode", "", "/shop") }), "a sub");
+        assert!(can(pane("opencode", "ses_2", "/shop")) && can(pane("opencode", "", "/other")) && can(pane("pi", "", "/shop")));
+        assert!(can(Pane { alive: Some(false), ..pane("opencode", "", "/shop") }));
+        assert!(can(Pane { machine: "box".into(), ..pane("opencode", "", "/shop") }), "on another machine");
+        assert!(can_resume("pi", "p1", "/shop", &[pane("pi", "", "/shop")]).is_ok());
+    }
 
     #[test]
     fn a_mode_is_read_once_a_slow_screen_has_changed() {

@@ -87,10 +87,8 @@ fn open<'a>(f: &Fixture, app: &'a mut TestAppContext) -> (Entity<Shell>, Entity<
         projects: vec![crate::Project {
             root: f.top.to_str().unwrap().into(),
             threads: vec![thread("1", Some(0)), thread("2", Some(0))],
-            other_checkouts: vec![],
         }],
         koala: thread("3", None),
-        waiting: false,
         unread: Default::default(),
     };
     let first = data.projects[0].threads[0].key();
@@ -232,7 +230,16 @@ fn a_comment_is_a_thread_on_its_element_read_answered_and_resolved() {
     // Clicked elsewhere, the words go along.
     click_in(cx, &view, "notes", 30., 120.);
     assert_eq!(view.read_with(cx, |v, _| v.input.buf.text.clone()), "Too loud");
+    // Sent, its pin is at its element before the picture is drawn again with its mark, and after.
+    let height = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.pins()[0].1[1]);
+    view.update(cx, |v, _| v.draw = |_, _, _, _, _| Err("Not now.".into()));
     keys(cx, "enter");
+    let before = height(cx);
+    view.update(cx, |v, _| v.draw = drawn);
+    view.update(cx, |v, cx| v.draw_again(cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.shots["notes"].elements.iter().any(|e| e.mark.is_some())));
+    assert_eq!(before, height(cx));
     let store = Designs::open(&f.dir).unwrap();
     let said =
         |store: &Designs| store.comments(Some("phone")).unwrap().into_iter().map(|c| (c.by, c.text, c.frame, c.mark)).collect::<Vec<_>>();
@@ -406,7 +413,7 @@ fn words_for_a_design_left_are_sent_before_another_project_is_shown() {
     shell.update(cx, |s, cx| {
         s.leave_designs(cx);
         let root = other.top.to_str().unwrap().into();
-        s.data.as_mut().unwrap().projects.push(crate::Project { root, threads: vec![], other_checkouts: vec![] });
+        s.data.as_mut().unwrap().projects.push(crate::Project { root, threads: vec![] });
         s.project = 1;
         s.open_designs(cx);
     });

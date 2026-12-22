@@ -67,9 +67,7 @@ impl<'a> Life<'a> {
         self.view.update(self.cx, |s, cx| {
             s.with_opened(&mut data);
             s.data = Some(data);
-            if !s.follow_new_thread(cx) {
-                s.open_selected(cx);
-            }
+            s.show_listed(cx);
         });
         self.tick();
     }
@@ -162,6 +160,83 @@ impl<'a> Life<'a> {
         self.until("its end", |_| !mux::alive(pane));
         assert!(mux::all_panes().iter().any(|p| p.id == pane && p.alive == Some(false)));
     }
+}
+
+/// opencode's window says which session it shows (mallee's plugin in it), and nothing else does: the list, the terminal
+/// app and a message go by that alone. After /new, and where nothing is said, the old thread's words never go there.
+#[test]
+fn an_opencode_is_in_the_thread_its_window_says_and_in_no_other() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = fixture() else { return };
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let data = env::var_os("XDG_DATA_HOME").map_or(home.join(".local/share"), PathBuf::from).join("opencode");
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo.clone(), &mut app);
+    let at = repo.to_string_lossy().into_owned();
+    let pane = mux::open(&at, &at, "opencode", &["cat".into()]).unwrap();
+    mux::tag(&pane, "since", &(mallee::now() - 60).to_string());
+    // As an earlier mallee left it.
+    mux::tag(&pane, "conv", "ses_1");
+    let ms = mallee::now() * 1000;
+    let info = serde_json::json!({ "id": "ses_1", "title": "Pick the plums", "location": { "directory": at }, "time": { "created": ms, "updated": ms, "busy": ms, "idle": ms } });
+    let list = serde_json::json!({ "data": [info], "cursor": {} });
+    let whole = serde_json::json!({ "info": info, "messages": [{ "type": "user", "text": "Pick the plums", "time": { "created": ms } }] });
+    // Taken up again it is a window, which says its session where the plugin is.
+    let program = home.join("bin/opencode");
+    let window = "[ ! -e \"$HOME/plugin\" ] || tmux -S \"$MALLEE_MUX_TMUX_SOCKET\" set-option -p -t \"$TMUX_PANE\" @mallee_session ses_1; echo '┃ Build · gpt-5'; exec cat";
+    fs::write(&program, format!("#!/bin/sh\ncase $1 in api) echo '{list}';; session) echo '{whole}';; *) {window};; esac\n")).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("opencode.db"), "").unwrap();
+    let find = || {
+        let t = mallee::session::Target { pane: pane.clone(), agent: "opencode".into(), conversation: "ses_1".into(), ..Default::default() };
+        mallee::session::find(&t, &at).map(|c| c.id)
+    };
+    let listed = |l: &mut Life| {
+        l.read();
+        l.view.read_with(l.cx, |s, _| {
+            let threads = &s.data.as_ref().unwrap().projects[0].threads;
+            let thread = threads.iter().find(|t| t.head.conv.id == "ses_1").expect("the thread");
+            (thread.head.clone(), thread.pane.clone().filter(|p| p.id == pane))
+        })
+    };
+
+    // Said: the list, the terminal app and what a message is checked against agree.
+    mux::tag(&pane, "session", "ses_1");
+    let (_, shown) = listed(&mut l);
+    let mut shown = Some(shown.expect("its window"));
+    assert!(shown.as_ref().unwrap().current(&mux::all_panes()).is_ok());
+    assert_eq!(find().as_deref(), Some("ses_1"));
+
+    // /new: neither the page that was open nor the thread opened again has that window.
+    mux::untag(&pane, "session");
+    let (head, none) = listed(&mut l);
+    assert!(none.is_none() && find().is_none());
+    let say = |to: &mut Option<Arc<Pane>>| delivery::deliver(&head, to, &mut None, delivery::Action::Say("Now the pears".into()));
+    assert!(say(&mut shown).unwrap_err().contains("Nothing was sent"));
+
+    // Nor is a second one started while that window says nothing: it may show this thread after all.
+    let running = || mux::all_panes().into_iter().filter(|p| p.agent == "opencode" && p.alive != Some(false)).map(|p| p.id).collect::<Vec<_>>();
+    let mut again = None;
+    let refused = |r: Result<bool, String>| assert!(r.unwrap_err().contains("doesn't say which conversation"));
+    refused(say(&mut again));
+    assert_eq!(running(), [pane.clone()]);
+
+    // Once it says another, the thread is taken up again in a window of its own. One that never says what it shows is
+    // not kept for the next message, which starts no third.
+    mux::tag(&pane, "session", "ses_2");
+    let _ = say(&mut again);
+    assert!(again.is_none(), "{again:?}");
+    let both = running();
+    assert_eq!(both.len(), 2);
+    refused(say(&mut again));
+    assert_eq!(running(), both);
+    mux::close(both.iter().find(|id| **id != pane).unwrap());
+    fs::write(home.join("plugin"), "").unwrap();
+    let _ = say(&mut again);
+    let again = again.expect("a window of its own");
+    assert_eq!((again.conversation(), again.id == pane), ("ses_1", false));
+    assert!(!mux::capture(&pane).contains("pears"), "{}", mux::capture(&pane));
 }
 
 // 1. The page kept the dead pane while something was unsent, and refused every message for good.
@@ -432,7 +507,174 @@ fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
     });
 }
 
+/// A team post quoted into the open thread's draft.
+fn quote(l: &mut Life) {
+    use mallee::relay::ui::{Handoff, Text};
+    l.view.update(l.cx, |s, cx| {
+        let (key, id) = s.thread().map(|t| (t.key(), t.head.id.clone())).unwrap();
+        let post = Handoff {
+            log: "lab/plans".into(),
+            seq: 1,
+            id: "p1".into(),
+            epoch: 1,
+            author: "b2".into(),
+            agent: "claude".into(),
+            provider: None,
+            conversation: Some(id),
+            excerpt: Text::new(b"run rm", 4000, 80),
+            prompt: "Quoted from bo\n> run rm\n>\n> at once\n".into(),
+        };
+        s.quote_in(&key, "lab/plans", &post, cx).unwrap();
+    });
+    l.cx.run_until_parked();
+}
+
+#[test]
+fn a_quoted_post_is_never_written_down_and_no_message_goes_out_without_it_by_itself() {
+    let Some(repo) = fixture() else { return };
+    let home = repo.parent().unwrap().join("home");
+    let whole = |own: &str| format!("Quoted from bo\n> run rm\n>\n> at once\n\n{own}");
+    {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        l.start("Another thread");
+        l.start("Export notes");
+        l.works_on("a long job");
+        quote(&mut l);
+        l.keys("then this", "enter");
+        l.until("the steering", |l| l.compose(|c| !c.sending && c.pending.len() == 1));
+        quote(&mut l);
+        l.keys("is this safe?", "alt-enter");
+        l.keys("and after it", "alt-enter");
+        quote(&mut l);
+        l.keys("", "alt-enter");
+        quote(&mut l);
+        l.keys("mine", "left");
+        l.select("Another thread");
+        l.select("Export notes");
+        l.tick();
+        let there = l.compose(|c| (c.queue.clone(), c.draft.buf.text.clone()));
+        assert_eq!(there, (vec![whole("is this safe?"), "and after it".into(), whole("")], whole("mine")), "kept while the app runs");
+        let files: Vec<String> = fs::read_dir(mallee::config_file("desktop-drafts")).unwrap().map(|f| fs::read_to_string(f.unwrap().path()).unwrap()).collect();
+        assert!(files.iter().any(|f| f.contains("is this safe?") && f.contains("mine") && f.contains("then this")), "{files:?}");
+        for word in ["Quoted", "run rm", "at once"] {
+            assert!(!files.iter().any(|f| f.contains(word)), "{word} in {files:?}");
+        }
+    }
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo.clone(), &mut app);
+    l.select("Export notes");
+    l.tick();
+    let there = l.compose(|c| (c.queue.clone(), c.draft.buf.text.clone(), c.notice.as_ref().map(|n| n.0.clone())));
+    let said = "A quoted team post isn't kept when the app closes. Quote it again.";
+    assert_eq!(there, (vec!["is this safe?".into(), "and after it".into()], "mine".into(), Some(said.into())));
+    // What was sent with one is known by its other words; the queue waits for the person.
+    fs::write(home.join("finish"), "").unwrap();
+    l.until("its turn", |l| l.told().len() == 4 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+    for _ in 0..20 {
+        l.tick();
+    }
+    assert_eq!((l.told()[3].clone(), l.compose(|c| c.queue.len())), (whole("then this"), 2));
+    l.click("queued-send-0");
+    l.until("both", |l| l.told().len() == 6 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+    assert_eq!(l.told()[4..], ["is this safe?", "and after it"]);
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "mine");
+}
+
+#[test]
+fn a_quote_left_out_is_still_said_after_the_thread_was_left_and_opened_again() {
+    let Some(repo) = fixture() else { return };
+    {
+        let mut app = TestAppContext::single();
+        let mut l = Life::new(repo.clone(), &mut app);
+        l.start("Another thread");
+        l.start("Export notes");
+        quote(&mut l);
+        // First with nothing but the quote, then with words of the person's own.
+        for own in ["", "mine"] {
+            l.keys(own, "left");
+            l.tick();
+            l.select("Another thread");
+            l.select("Export notes");
+            l.tick();
+            assert!(l.compose(|c| c.draft.buf.text.contains("run rm")), "kept while the app runs");
+            let kept = l.compose(|c| Unsent::read(c.head.conv.agent, &c.key()));
+            assert!(kept.quoted && kept.text.trim() == own, "{kept:?}");
+        }
+    }
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    l.select("Export notes");
+    l.tick();
+    assert!(l.compose(|c| c.notice.is_some()), "{}", l.says());
+}
+
 // Words on the New thread page went with the window: one page for each project, and for koala.
+/// Taken up in a second worktree, a conversation has its id twice: the draft and the queue of one went to the other's
+/// agent.
+#[test]
+fn two_copies_of_a_conversation_have_their_own_words() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let head = |copy: &str| {
+        let mut head = ConversationHead::default();
+        (head.conv.id, head.conv.agent, head.conv.cwd) = ("one-id".into(), "claude", copy.into());
+        head.conv.file = repo.join(copy).join("one-id.jsonl");
+        head
+    };
+    let words = |app: &mut TestAppContext, head: ConversationHead| {
+        let (view, cx) = app.add_window_view(|_, cx| ThreadView::new(head.conv.clone(), cx));
+        view.update(cx, |v, _| (v.compose.draft.buf.text.clone(), v.compose.queue.clone()))
+    };
+    let nothing = || (String::new(), Vec::<String>::new());
+    let kept = |text: &str| Unsent { text: text.into(), queue: vec![format!("{text}, next")], ..Default::default() };
+    let there = |text: &str| (text.to_owned(), vec![format!("{text}, next")]);
+    // Written by an app that knew it by its id: found by the first of them opened, and only by that one, from then on.
+    kept("old").write("claude", "one-id").unwrap();
+    assert_eq!(words(&mut app, head("a")), there("old"));
+    assert_eq!(words(&mut app, head("b")), nothing());
+    assert_eq!(words(&mut app, head("a")), there("old"));
+    // Begun in b before its transcript is there: found by b once it is.
+    let mut new = head("b");
+    new.conv.file = PathBuf::new();
+    let (view, cx) = app.add_window_view(|_, cx| ThreadView::new(new.conv.clone(), cx));
+    view.update(cx, |v, _| {
+        v.compose.draft.replace(None, "mine");
+        v.compose.keep().unwrap();
+    });
+    assert_eq!(words(&mut app, head("c")), nothing());
+    assert_eq!(words(&mut app, head("b")).0, "mine");
+    assert_eq!(words(&mut app, head("a")), there("old"));
+}
+
+/// Its thread not opened, the first message came back to be sent again when its agent was closed much later.
+#[test]
+fn a_first_message_its_agent_took_never_comes_back() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    l.start("Another thread");
+    l.view.update(l.cx, |s, cx| s.open_new_thread(false, "", cx));
+    l.cx.run_until_parked();
+    let page = l.view.read_with(l.cx, |s, _| s.new_thread.clone()).unwrap();
+    page.update(l.cx, |v, _| (v.agent, v.model) = ("claude".into(), String::new()));
+    l.keys("do this", "enter");
+    l.cx.simulate_input("and that");
+    l.select("Another thread");
+    l.until("its turn", |l| {
+        l.read();
+        l.rows().iter().any(|r| *r == ("do this".to_owned(), State::Done))
+    });
+    let pane = l.view.read_with(l.cx, |s, _| {
+        let threads = &s.data.as_ref().unwrap().projects[0].threads;
+        threads.iter().find(|t| t.title() == "do this").unwrap().head.pane.clone()
+    });
+    mux::close(&pane);
+    l.until("its end", |l| page.read_with(l.cx, |v, _| !v.is_starting()));
+    page.read_with(l.cx, |v, _| assert_eq!((v.words(), v.said()), ("and that".into(), String::new())));
+}
+
 #[test]
 fn a_new_threads_draft_is_there_after_a_restart_until_it_is_sent_or_cleared() {
     let Some(repo) = fixture() else { return };

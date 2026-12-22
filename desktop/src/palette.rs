@@ -4,13 +4,18 @@ use crate::{
     OpenFolder, OpenSettings, Shell, Theme, TogglePanel, ToggleShell,
     catalog::{State, Thread, ThreadKey},
     icons::{agent_icon, state_glyph},
+    machines::At,
     tabs::Tab,
 };
 use gpui::{
     Context, Div, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Role, ScrollHandle, Stateful, Window,
     div, prelude::*, px,
 };
-use mallee::{alone, notes, places::Worktree};
+use mallee::{
+    alone, notes,
+    places::{Worktree, host_label},
+    worktrees::Key,
+};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -28,6 +33,7 @@ enum Group {
     Tabs,
     Files,
     Notes,
+    Worktrees,
     Commands,
     /// New thread, always last, under no heading.
     New,
@@ -40,6 +46,7 @@ impl Group {
             Self::Tabs => "Tabs & terminals",
             Self::Files => "Files",
             Self::Notes => "Notes",
+            Self::Worktrees => "Worktrees",
             Self::Commands => "Commands",
             Self::New => "",
         }
@@ -50,7 +57,7 @@ impl Group {
         match self {
             Self::Threads => 30,
             Self::Files => 20,
-            Self::Notes => 10,
+            Self::Notes | Self::Worktrees => 10,
             Self::Tabs | Self::Commands | Self::New => usize::MAX,
         }
     }
@@ -62,7 +69,11 @@ enum Command {
     Panel,
     Shell,
     NewShell,
+    Review,
     ShowPlan,
+    Factory,
+    Stack,
+    Worktree,
     Designs,
     Settings,
     OpenFolder,
@@ -73,8 +84,12 @@ enum Command {
 enum Go {
     /// A thread, with the root of the project whose list holds it (None for koala's).
     Thread(Option<String>, ThreadKey),
+    /// A team thread, as `org/thread`.
+    Team(String),
     Tab(Tab),
     Do(Command),
+    /// The project's list narrowed to a worktree.
+    Worktree(Key),
     /// A new thread (or koala) with what is typed as its first words.
     New { koala: bool },
 }
@@ -87,6 +102,8 @@ struct Row {
     meta: String,
     /// Title, meta and any other words it is found by, in lower case.
     hay: String,
+    /// Where the title ends in it.
+    named: usize,
     agent: Option<String>,
     state: State,
     icon: Option<&'static [u8]>,
@@ -96,8 +113,10 @@ struct Row {
 
 impl Row {
     fn new(group: Group, title: String, meta: String, words: &str, go: Go) -> Self {
-        let hay = format!("{title} {meta} {words}").to_lowercase();
-        Self { group, title, meta, hay, agent: None, state: State::Idle, icon: None, hint: String::new(), go }
+        let mut hay = title.to_lowercase();
+        let named = hay.len();
+        hay.push_str(&format!(" {meta} {words}").to_lowercase());
+        Self { group, title, meta, hay, named, agent: None, state: State::Idle, icon: None, hint: String::new(), go }
     }
 }
 
@@ -127,6 +146,8 @@ pub(crate) struct Palette {
     reading: bool,
     shown: Vec<usize>,
     picked: usize,
+    /// It was moved there, not only the best match.
+    moved: bool,
     scroll: ScrollHandle,
     /// What had focus when it opened, focused again when it closes.
     back: Option<FocusHandle>,
@@ -144,16 +165,17 @@ impl Palette {
             reading: false,
             shown: vec![],
             picked: 0,
+            moved: false,
             scroll: ScrollHandle::new(),
             back,
         };
-        palette.filter();
+        palette.filter(false);
         palette
     }
 
-    /// The `i`th row of threads, tabs, files, notes, then commands.
+    /// The `i`th row of threads, tabs, files, notes, worktrees, then commands.
     fn get(&self, i: usize) -> &Row {
-        let split = self.rows.iter().position(|r| r.group >= Group::Commands).unwrap_or(self.rows.len());
+        let split = self.rows.iter().position(|r| r.group >= Group::Worktrees).unwrap_or(self.rows.len());
         if i < split {
             &self.rows[i]
         } else if i < split + self.found.len() {
@@ -163,34 +185,34 @@ impl Palette {
         }
     }
 
-    /// The rows that fit what is typed, each group capped. Files and notes wait for two letters, as in the TUI.
-    fn filter(&mut self) {
+    /// The rows that fit what is typed, each group capped, those whose title says it first. Files and notes wait for two letters, as in the TUI.
+    /// With `keep` the pick stays on its row while it still fits, else it is the best match.
+    fn filter(&mut self, keep: bool) {
         let q = self.query.buf.text.trim().to_lowercase();
         let words: Vec<&str> = q.split_whitespace().collect();
         let wide = q.chars().count() >= 2;
-        let picked = self.shown.get(self.picked).map(|&i| self.get(i).go.clone());
-        let (total, mut shown, mut taken) = (self.rows.len() + self.found.len(), vec![], (Group::Threads, 0));
+        let picked = self.shown.get(self.picked).filter(|_| keep).map(|&i| self.get(i).go.clone());
+        let (total, mut shown) = (self.rows.len() + self.found.len(), vec![]);
         let mut i = 0;
         while i < total {
-            let r = self.get(i);
-            let n = if taken.0 == r.group { taken.1 } else { 0 };
-            if n >= r.group.cap() || !wide && matches!(r.group, Group::Files | Group::Notes) {
-                // The rest of this group is not scanned.
-                let group = r.group;
-                while i < total && self.get(i).group == group {
-                    i += 1;
+            let group = self.get(i).group;
+            let (mut by_title, mut others) = (vec![], vec![]);
+            while i < total && self.get(i).group == group {
+                let r = self.get(i);
+                if !wide && matches!(group, Group::Files | Group::Notes | Group::Worktrees) {
+                } else if group == Group::New || words.iter().all(|w| r.hay[..r.named].contains(w)) {
+                    by_title.push(i);
+                } else if words.iter().all(|w| r.hay.contains(w)) {
+                    others.push(i);
                 }
-                continue;
+                i += 1;
             }
-            if r.group == Group::New || words.iter().all(|w| r.hay.contains(w)) {
-                taken = (r.group, n + 1);
-                shown.push(i);
-            }
-            i += 1;
+            shown.extend(by_title.into_iter().chain(others).take(group.cap()));
         }
         self.shown = shown;
-        // The pick stays on its row while it still fits, else goes to the best match.
-        self.picked = picked.and_then(|go| self.shown.iter().position(|&i| self.get(i).go == go)).unwrap_or(0);
+        let kept = picked.and_then(|go| self.shown.iter().position(|&i| self.get(i).go == go));
+        self.moved &= kept.is_some();
+        self.picked = kept.unwrap_or(0);
         if !self.shown.is_empty() {
             self.scroll.scroll_to_item(self.child_of(self.picked));
         }
@@ -198,7 +220,7 @@ impl Palette {
 
     fn set_found(&mut self, found: Arc<Vec<Row>>, cx: &mut Context<Self>) {
         (self.found, self.reading) = (found, false);
-        self.filter();
+        self.filter(true);
         cx.notify();
     }
 
@@ -206,6 +228,7 @@ impl Palette {
         let n = self.shown.len() as isize;
         if n > 0 {
             self.picked = (self.picked as isize + by).rem_euclid(n) as usize;
+            self.moved = true;
             self.scroll.scroll_to_item(self.child_of(self.picked));
             cx.notify();
         }
@@ -376,7 +399,7 @@ impl Field for Palette {
             *text = text.replace(['\n', '\r', '\t'], " ");
         }
         window.notify_text_input_changed(&self.focus);
-        self.filter();
+        self.filter(self.moved);
         cx.notify();
     }
 }
@@ -551,6 +574,10 @@ impl Shell {
                 }
             }
         }
+        for team in self.relay.iter().flat_map(|r| r.read(cx).threads(&self.marks.archived)) {
+            let (org, name) = team.log.split_once('/').unwrap_or(("", &team.log));
+            rows.push(Row::new(Group::Threads, format!("◇ {name}"), org.to_owned(), "team", Go::Team(team.log.clone())));
+        }
         let place = self.thread().map(|t| {
             let project = self.status_project().map(|p| p.name().to_owned());
             project.into_iter().chain([t.place()]).collect::<Vec<_>>().join(" · ")
@@ -591,23 +618,45 @@ impl Shell {
             (row.state, row.hint) = (job_state(job), "Terminal".into());
             rows.push(row);
         }
-        let side = if self.hidden { "Show sidebar" } else { "Hide sidebar" };
+        for e in self.worktree_entries() {
+            let host = host_label(&e.key.machine);
+            let place = if e.branch.is_empty() || e.branch == e.name { host } else { format!("{} · {host}", e.branch) };
+            let mut row = Row::new(Group::Worktrees, e.name, place, "worktree", Go::Worktree(e.key));
+            row.icon = svg!("branch");
+            rows.push(row);
+        }
+        let side = if self.sidebar_away() { "Show sidebar" } else { "Hide sidebar" };
         let panel = if self.panel.is_some() { "Hide right sidebar" } else { "Show right sidebar" };
         let mut commands = vec![(side, svg!("sidebar"), Command::Sidebar), (panel, svg!("inspector"), Command::Panel)];
         if self.selected.is_some() {
             commands.extend([("Open shell", svg!("term"), Command::Shell), ("New shell", svg!("term"), Command::NewShell)]);
+            commands.push(("Review", svg!("review"), Command::Review));
         }
         if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
             commands.push(("Show the plan", svg!("note"), Command::ShowPlan));
         }
+        let project = self.status_project().map(|p| p.name().to_owned()).unwrap_or_default();
+        let branch = self.found_tree().map(|t| t.branch.clone()).filter(|b| !b.is_empty());
+        if branch.is_some() {
+            commands.extend([
+                ("Stack · restack branch", svg!("stack"), Command::Stack),
+                ("Worktree · switch or create", svg!("branch"), Command::Worktree),
+            ]);
+        }
         if self.project().is_some() {
             commands.push(("Designs", svg!("design"), Command::Designs));
+            commands.push(("Factory", svg!("stack"), Command::Factory));
         }
         commands.push(("Open folder…", svg!("folder"), Command::OpenFolder));
         commands.push(("Settings", svg!("gear"), Command::Settings));
         for (title, icon, command) in commands {
-            let shell = matches!(command, Command::Shell | Command::NewShell);
-            let meta = if shell { place.clone() } else { String::new() };
+            let meta = match command {
+                Command::Shell | Command::NewShell => place.clone(),
+                Command::Stack => format!("{project} · {}", branch.as_deref().unwrap_or_default()),
+                Command::Worktree => project.clone(),
+                Command::Factory => self.project().map(|p| p.name().to_owned()).unwrap_or_default(),
+                Command::Sidebar | Command::Panel | Command::Review | Command::ShowPlan | Command::Designs | Command::OpenFolder | Command::Settings => String::new(),
+            };
             let mut row = Row::new(Group::Commands, title.into(), meta, "", Go::Do(command));
             row.icon = icon;
             rows.push(row);
@@ -631,13 +680,18 @@ impl Shell {
             self.toggle_inbox(window, cx);
         }
         let rows = self.palette_rows(cx);
-        let back = window.focused(cx);
+        self.leave_menus(window, cx);
+        let picker = self.close_worktrees();
+        let back = window.focused(cx).filter(|_| !picker);
         let palette = cx.new(|cx| Palette::new(rows, back, cx));
         cx.subscribe_in(&palette, window, |shell, _, event: &Event, window, cx| match event {
             Event::Dismiss => shell.close_palette(window, cx),
             Event::Go(go) => {
                 shell.close_palette(window, cx);
                 shell.palette_go(go.clone(), cx);
+                if matches!(go, Go::Worktree(_)) {
+                    shell.focus_filter(window, cx);
+                }
             }
             Event::New { koala, words } => {
                 shell.close_palette(window, cx);
@@ -650,7 +704,19 @@ impl Shell {
         window.focus(&focus, cx);
         self.palette = Some(palette);
         self.read_found(cx);
+        self.worktrees_for_palette(cx);
         cx.notify();
+    }
+
+    /// The open palette's own rows again, once more worktrees are known.
+    pub(crate) fn refresh_palette(&mut self, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.clone() else { return };
+        let rows = self.palette_rows(cx);
+        palette.update(cx, |p, cx| {
+            p.rows = rows;
+            p.filter(true);
+            cx.notify();
+        });
     }
 
     fn found_tree(&self) -> Option<&Worktree> {
@@ -699,20 +765,26 @@ impl Shell {
     pub(crate) fn focus_back(&mut self, back: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         match back {
             Some(back) => window.focus(&back, cx),
-            None => {
-                if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
-                    doc.update(cx, |v, _| v.compose.focus_on_open = true);
-                }
-            }
+            None => self.focus_composer(cx),
         }
         cx.notify();
+    }
+
+    /// The open thread's composer has the keyboard, when it is what is shown.
+    pub(crate) fn focus_composer(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self.document.as_ref().filter(|_| self.active_tab().is_none()) {
+            doc.update(cx, |v, cx| {
+                v.compose.focus_on_open = true;
+                cx.notify();
+            });
+        }
     }
 
     /// Opens a thread in the project list that holds it (None: koala's), its composer focused.
     pub(crate) fn go_thread(&mut self, list: Option<String>, key: ThreadKey, cx: &mut Context<Self>) {
         let list = list.and_then(|root| self.data.as_ref()?.projects.iter().position(|p| p.root == root));
         if let Some(i) = list.filter(|&i| i != self.project) {
-            (self.project, self.earlier, self.other_checkouts) = (i, false, false);
+            (self.project, self.earlier) = (i, false);
         }
         self.project_folded = false;
         self.select(key, cx);
@@ -723,14 +795,28 @@ impl Shell {
 
     fn palette_go(&mut self, go: Go, cx: &mut Context<Self>) {
         match go {
-            Go::Thread(list, key) => self.go_thread(list, key, cx),
+            Go::Thread(list, key) => {
+                self.go_thread(list, key, cx);
+                // The thread was asked for, not the tab last open beside it.
+                self.activate_tab(0, cx);
+            }
+            Go::Team(log) => self.open_team(log, cx),
             Go::Tab(tab) => self.open_tab(tab, cx),
             Go::New { .. } => {}
-            Go::Do(Command::Sidebar) => {
-                self.hidden = !self.hidden;
-                cx.notify();
+            Go::Worktree(key) => {
+                if self.sidebar_away() {
+                    self.toggle_sidebar(cx);
+                }
+                self.show_worktree(Some(key), cx);
             }
+            Go::Do(Command::Sidebar) => self.toggle_sidebar(cx),
             Go::Do(Command::Panel) => self.toggle_panel(cx),
+            Go::Do(Command::Stack) => {
+                if let Some(path) = self.tree.as_ref().map(|t| t.path.clone()) {
+                    self.open_machines(At::Stack(path), cx);
+                }
+            }
+            Go::Do(Command::Worktree) => self.open_machines(At::New, cx),
             Go::Do(Command::Designs) => self.open_designs(cx),
             Go::Do(Command::OpenFolder) => self.open_folder(cx),
             Go::Do(Command::Settings) => crate::settings::open(&OpenSettings, cx),
@@ -743,6 +829,8 @@ impl Shell {
                 let shell = self.current_tabs().map_or(Tab::Shell(1), |t| t.next_shell());
                 self.open_tab(shell, cx);
             }
+            Go::Do(Command::Factory) => self.open_factory(self.project, cx),
+            Go::Do(Command::Review) => self.open_tab(Tab::Review, cx),
             Go::Do(Command::ShowPlan) => {
                 self.activate_tab(0, cx);
                 if let Some(doc) = &self.document {

@@ -122,6 +122,42 @@ pub fn preview(root: &str, target: &str) -> Result<Preview, String> {
     Ok(p)
 }
 
+/// A worktree just made for something that may not start, to be taken back while nothing in it changed.
+pub struct Made {
+    pub path: String,
+    root: String,
+    stamp: String,
+    /// The branch, and the commit it began at, when it was made with it.
+    branch: Option<(String, String)>,
+}
+
+/// `alone::create_worktree` on this machine.
+pub fn make(spec: &crate::branch::WorktreeSpec) -> Result<Made, String> {
+    let root = spec.checkout.clone();
+    let before = git(Path::new(&root), &["for-each-ref", "--format=%(refname)", "refs/heads"])?;
+    let path = crate::alone::create_worktree(spec)?;
+    // One that cannot be looked at has no stamp, and is never taken back.
+    let p = preview(&root, &path).unwrap_or_default();
+    let branch = p.branch.map(|b| format!("refs/heads/{b}")).filter(|b| !String::from_utf8_lossy(&before).lines().any(|l| l == b));
+    let branch = branch.and_then(|b| {
+        let tip = git(Path::new(&root), &["rev-parse", "--verify", &b]).ok()?;
+        Some((b, String::from_utf8_lossy(&tip).trim().to_owned()))
+    });
+    Ok(Made { path, root, stamp: p.stamp, branch })
+}
+
+impl Made {
+    /// Takes it away, and the branch if that was made with it: both only as they were made. Else why it stays, or
+    /// the branch that does.
+    pub fn take_back(self) -> Result<Option<String>, String> {
+        // Ignored files are the project's own, copied in as it was made: one changed since changes the stamp.
+        remove(&self.root, &self.path, Some(&self.stamp), true)?;
+        let Some((branch, tip)) = self.branch else { return Ok(None) };
+        let gone = git(Path::new(&self.root), &["update-ref", "-d", &branch, &tip]).is_ok();
+        Ok((!gone).then(|| branch.trim_start_matches("refs/heads/").to_owned()))
+    }
+}
+
 pub fn describe(p: &Preview) -> String {
     let mut lines = vec![format!("{} · {}", p.name, p.path), match &p.branch {
         Some(branch) => format!("Branch {branch} stays"),

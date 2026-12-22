@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BIN = str(Path(sys.argv[1]).resolve())
 SIZES = [(160, 48), (100, 30), (96, 30), (80, 24)]
-SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review"]
+SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review", "thread-ask", "thread-subs", "thread-compare", "thread-stop"]
 SIDEBAR = 32            # its columns are 0 to 31, the rule after it at 32
 MARGIN = 2              # clear columns at each side of the main area
 RULE = 1                # the row of the rule under the tabs
@@ -175,8 +175,17 @@ def check(shot: Shot) -> None:
         shot.want(shot.words(end).index("╰") >= left, "the jobs popup over the sidebar", end)
     elif name == "tabs-waiting":
         shot.main(left, cols)
-        end = next(y for y in range(shot.rows) if "╯" in shot.words(y))
+        end = max(y for y in range(shot.rows) if shot.words(y)[left + MARGIN] == "▌")
         shot.want(end == shot.rows - 3, "the question not one blank row over its keys", end)
+    elif name.startswith("thread-"):
+        end = rules[-1] if rules else cols
+        shot.main(left, end)
+        last = shot.rows - 1
+        shot.want(shot.first(last, left, end) == left + MARGIN and not shot.words(last - 1, left, end).strip(), "the status line not at the margin, one blank row over it", last)
+        # from the first words to the last over the message box (or the menu over it), one blank row between blocks
+        box = next((y for y in range(last, RULE, -1) if re.match(r"  (  )?[❯❮]", shot.words(y, left, end))), last)
+        rows = [y for y in range(RULE + 2, box - 2) if shot.words(y, left, end).strip()]
+        for a, b in zip(rows, rows[1:]): shot.want(b - a <= 2, "two blank rows between blocks", b)
     elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
     else: shot.main(left, rules[-1]); shot.foot(left, rules[-1])     # the agents beside the thread
 

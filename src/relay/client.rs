@@ -1157,7 +1157,18 @@ enum Operation<'a> {
     Manage(org::Command),
     Roster(roster::Roster<'a>),
     Membership(membership::Membership<'a>),
+    Rotate { org: &'a str, thread: &'a str, admit: Option<Vec<&'a str>>, remote: Option<&'a str>, stdio: bool },
     Recover(&'a str),
+}
+
+fn confirm_rotate(prompt: &str) -> Result<bool, String> {
+    let mut err = io::stderr().lock();
+    err.write_all(prompt.as_bytes()).and_then(|()| err.flush()).map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    if io::stdin().read_line(&mut answer).map_err(|e| e.to_string())? == 0 {
+        return Ok(false);
+    }
+    Ok(matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
 fn exchange(
@@ -1195,6 +1206,22 @@ fn exchange(
                 Operation::Membership(command) => {
                     session.resume(input, out).and_then(|()| session.membership(root, command, input, out, display))
                 }
+                Operation::Rotate { org, thread, admit, remote, stdio } => session.resume(input, out).and_then(|()| {
+                    let mut ask = confirm_rotate;
+                    let interactive = !stdio && io::stdin().is_terminal() && io::stderr().is_terminal();
+                    session.rotate_with(
+                        root,
+                        org,
+                        thread,
+                        admit.as_deref(),
+                        remote,
+                        stdio,
+                        input,
+                        out,
+                        display,
+                        interactive.then_some(&mut ask as membership::ConfirmRotate<'_>),
+                    )
+                }),
                 Operation::Manage(command) => {
                     session.resume(input, out).and_then(|()| manage(command, input, out, display))
                 }
@@ -1225,19 +1252,24 @@ fn exchange(
     }
 }
 
-pub(super) const PRESENCE_TTL: u32 = 60;
+/// Asked for again once a minute: the rest is for the way there, so that nobody drops out between two asks.
+pub(super) const PRESENCE_TTL: u32 = 90;
 
 pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
-    let (args, remote) = match args {
+    let (args, remote_name) = match args {
         [args @ .., "--remote", name] => (args, Some(*name)),
         _ => (args, None),
     };
     let (args, stdio) = args.strip_suffix(&["--stdio"]).map_or((args, false), |args| (args, true));
-    if stdio && remote.is_some() {
+    if stdio && remote_name.is_some() {
         return Err(super::HELP.into());
     }
     let op = match args {
         ["roster", rest @ ..] => Operation::Roster(roster::Roster::parse(rest).ok_or(super::HELP)?),
+        ["membership", rest @ ..] if rest.first() == Some(&"rotate") => {
+            let (org, thread, admit) = membership::parse_rotate(rest).ok_or(super::HELP)?;
+            Operation::Rotate { org, thread, admit, remote: remote_name, stdio }
+        }
         ["membership", rest @ ..] => Operation::Membership(membership::Membership::parse(rest).ok_or(super::HELP)?),
         ["recover", name] if auth::name_ok(name) => Operation::Recover(name),
         ["org" | "group" | "thread", ..] => Operation::Manage(org::Command::parse(args).ok_or(super::HELP)?),
@@ -1259,10 +1291,10 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         && !auth::name_ok(name)
     {
         return Err(
-            "account names start with a lowercase ASCII letter, then letters, digits, - or _ (32 maximum)".into()
+            "account names start with a lowercase ASCII letter, then letters, digits, - or _ (32 maximum). \"you\" is taken".into()
         );
     }
-    let remote = remote.map(|name| super::remote::find(root, name)).transpose()?;
+    let remote = remote_name.map(|name| super::remote::find(root, name)).transpose()?;
     // A signed-out command must not start a local server and create an empty store.
     let session = match op {
         Operation::Login { .. } | Operation::Recover(_) => {

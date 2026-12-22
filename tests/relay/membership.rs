@@ -1,3 +1,4 @@
+use super::ui::local;
 use super::*;
 use mallee::relay::client::SyncError;
 
@@ -187,6 +188,183 @@ fn uninitialized_threads_require_creator_anchor_and_invitations_check_fingerprin
 }
 
 #[test]
+fn a_new_key_is_for_exactly_the_devices_that_were_shown() {
+    let s = Server::new();
+    let (bo, cy) = (Server::signup(s.path(), "bo"), Server::signup(s.path(), "cy"));
+    for (name, client) in [("bo", &bo), ("cy", &cy)] {
+        s.ada.changed(s.path(), "lab", json!({"action":"invite","account":name}));
+        client.changed(s.path(), "lab", json!({"action":"accept"}));
+        let device = client.session.device().unwrap();
+        s.ada.changed(s.path(), "lab", json!({"action":"approve","account":name,"device":device}));
+        s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":name}));
+        let fingerprint = client.fingerprint();
+        s.ada.membership(s.path(), Membership::Invite { org: "lab", thread: "l", account: name, fingerprint: &fingerprint }).unwrap();
+        let issuer_fingerprint = s.ada.fingerprint();
+        client.membership(s.path(), Membership::Accept { org: "lab", thread: "l", issuer_fingerprint: &issuer_fingerprint }).unwrap();
+    }
+    let admit = |devices: &[String]| s.ada.membership(s.path(), Membership::Admit { org: "lab", thread: "l", devices });
+    let (ada, bo, cy) = (s.ada.fingerprint(), bo.fingerprint(), cy.fingerprint());
+    let inside = || s.ada.membership_list(s.path(), "lab", "l").iter().filter(|l| l["kind"] == "member").count();
+    let gone = "0".repeat(64);
+    // Someone accepted since, someone's invitation ran out since, or this device itself was not named.
+    for shown in [vec![], vec![&ada], vec![&ada, &bo], vec![&ada, &bo, &cy, &gone], vec![&bo, &cy]] {
+        let shown: Vec<_> = shown.into_iter().cloned().collect();
+        let error = format!("{:?}", admit(&shown).unwrap_err());
+        assert!(error.contains("Nobody was let in"), "{error}");
+        assert_eq!(inside(), 1);
+    }
+    admit(&[cy.clone(), bo.clone(), ada.clone()]).unwrap();
+    assert_eq!(inside(), 3);
+    // Out by the relay's word: named as such, and not kept by someone who was shown it stays.
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"bo"}));
+    let list = s.ada.membership_list(s.path(), "lab", "l");
+    let out: Vec<_> = list.iter().filter(|l| l["stays"] == false).map(|l| l["fingerprint"].as_str().unwrap()).collect();
+    assert_eq!(out, [&bo]);
+    let error = format!("{:?}", admit(&[ada.clone(), bo, cy.clone()]).unwrap_err());
+    assert!(error.contains("changed since they were shown"), "{error}");
+    admit(&[ada, cy]).unwrap();
+    assert_eq!(inside(), 2);
+}
+
+#[test]
+fn cli_rotate_lists_waiting_devices_asks_and_refuses_without_a_terminal() {
+    let s = Server::new();
+    let (bo, cy) = (Server::signup(s.path(), "bo"), Server::signup(s.path(), "cy"));
+    let invite_and_accept = |name: &str, client: &Client| {
+        s.ada.changed(s.path(), "lab", json!({"action":"invite","account":name}));
+        client.changed(s.path(), "lab", json!({"action":"accept"}));
+        let device = client.session.device().unwrap();
+        s.ada.changed(s.path(), "lab", json!({"action":"approve","account":name,"device":device}));
+        s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":name}));
+        let fp = client.fingerprint();
+        s.ada.membership(s.path(), Membership::Invite { org: "lab", thread: "l", account: name, fingerprint: &fp }).unwrap();
+        let issuer = s.ada.fingerprint();
+        client.membership(s.path(), Membership::Accept { org: "lab", thread: "l", issuer_fingerprint: &issuer }).unwrap();
+        fp
+    };
+    type Confirm<'a> = &'a mut dyn FnMut(&str) -> Result<bool, String>;
+    let rotate = |admit: Option<&[&str]>, remote: Option<&str>, stdio: bool, confirm: Option<Confirm<'_>>| {
+        let mut p = Pipe::open(s.path());
+        let mut out = Vec::new();
+        s.ada.session.resume(&mut p.output, p.child.stdin.as_mut().unwrap())?;
+        let summary = s.ada.session.rotate_with(
+            s.ada.root(),
+            "lab",
+            "l",
+            admit,
+            remote,
+            stdio,
+            &mut p.output,
+            p.child.stdin.as_mut().unwrap(),
+            &mut out,
+            confirm,
+        )?;
+        Ok::<(String, String), SyncError>((summary, String::from_utf8(out).unwrap()))
+    };
+    let inside = || s.ada.membership_list(s.path(), "lab", "l").iter().filter(|l| l["kind"] == "member").count();
+
+    let ada_fp = s.ada.fingerprint();
+    let bo_fp = invite_and_accept("bo", &bo);
+
+    // 1. Without a terminal, refuse and print Stays, waiting device, unsigned-name notice, signed inviter, and exact --admit command.
+    let err = format!("{:?}", rotate(None, Some("team"), false, None).unwrap_err());
+    assert!(err.contains("Stays (1):"), "{err}");
+    assert!(err.contains(&mallee::relay::ui::grouped(&ada_fp)), "{err}");
+    assert!(err.contains("bo (relay-supplied name, not signed"), "{err}");
+    assert!(err.contains("Names come from the relay and are not signed"), "{err}");
+    assert!(err.contains(&format!("(signed): {}", mallee::relay::ui::grouped(&ada_fp))), "{err}");
+    assert!(err.contains(&mallee::relay::ui::grouped(&bo_fp)), "{err}");
+    assert!(err.contains(&format!("mallee relay membership rotate lab l --admit {bo_fp} --remote team")), "{err}");
+    assert_eq!(inside(), 1);
+
+    // 2. Interactive decline aborts cleanly and admits nobody; prompt includes stays, unsigned-name note and signed issuer.
+    let mut seen_prompt = String::new();
+    let mut decline = |prompt: &str| {
+        seen_prompt = prompt.to_owned();
+        Ok(false)
+    };
+    let err = format!("{:?}", rotate(None, None, false, Some(&mut decline)).unwrap_err());
+    assert!(err.contains("aborted"), "{err}");
+    assert!(seen_prompt.contains("Stays (1):"), "{seen_prompt}");
+    assert!(seen_prompt.contains("bo (relay-supplied name, not signed"), "{seen_prompt}");
+    assert!(seen_prompt.contains(&mallee::relay::ui::grouped(&bo_fp)), "{seen_prompt}");
+    assert!(seen_prompt.contains(&format!("(signed): {}", mallee::relay::ui::grouped(&ada_fp))), "{seen_prompt}");
+    assert_eq!(inside(), 1);
+
+    // 3. A second device accepting while the user is answering the prompt is rejected by Membership::Admit.
+    let mut cy_fp = String::new();
+    let mut race = |_: &str| {
+        cy_fp = invite_and_accept("cy", &cy);
+        Ok(true)
+    };
+    let err = format!("{:?}", rotate(None, None, false, Some(&mut race)).unwrap_err());
+    assert!(err.contains("Nobody was let in"), "{err}");
+    assert_eq!(inside(), 1);
+
+    // 4. Partial or mismatched --admit refuses and reports what the relay currently has (without claiming nothing ever happened).
+    let err = format!("{:?}", rotate(Some(&[bo_fp.as_str()]), None, true, None).unwrap_err());
+    assert!(err.contains("do not match --admit") && err.contains("now has 2 waiting device(s)"), "{err}");
+    assert!(!err.contains("Nobody was let in"), "{err}");
+    assert_eq!(inside(), 1);
+
+    // 5. Exact --admit succeeds non-interactively, prints the full audience listing, and admits exactly bo and cy.
+    let (_, shown) = rotate(Some(&[bo_fp.as_str(), cy_fp.as_str()]), None, true, None).unwrap();
+    assert!(shown.contains("Stays (1):") && shown.contains("Waiting to admit (2):"), "{shown}");
+    assert_eq!(inside(), 3);
+
+    // 5b. F3: rerunning the same --admit after the rotation already committed (e.g. lost answer) says they are already members.
+    let err = format!("{:?}", rotate(Some(&[bo_fp.as_str(), cy_fp.as_str()]), None, true, None).unwrap_err());
+    assert!(err.contains("already members") && err.contains("epoch 2"), "{err}");
+    assert!(!err.contains("Nobody was let in"), "{err}");
+
+    // 6. F1: pure removal rotation (0 waiting devices) asks on a terminal, showing Stays and Left out.
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"cy"}));
+    let mut removal_prompt = String::new();
+    let mut decline_removal = |prompt: &str| {
+        removal_prompt = prompt.to_owned();
+        Ok(false)
+    };
+    let err = format!("{:?}", rotate(None, None, false, Some(&mut decline_removal)).unwrap_err());
+    assert!(err.contains("aborted"), "{err}");
+    assert!(removal_prompt.contains("Stays (2):"), "{removal_prompt}");
+    assert!(removal_prompt.contains(&mallee::relay::ui::grouped(&ada_fp)), "{removal_prompt}");
+    assert!(removal_prompt.contains(&mallee::relay::ui::grouped(&bo_fp)), "{removal_prompt}");
+    assert!(removal_prompt.contains("Left out (1):"), "{removal_prompt}");
+    assert!(removal_prompt.contains(&mallee::relay::ui::grouped(&cy_fp)), "{removal_prompt}");
+    assert_eq!(inside(), 3);
+
+    // Non-terminal pure removal prints Stays and Left out before committing via Membership::Admit.
+    let (_, shown) = rotate(None, None, true, None).unwrap();
+    assert!(shown.contains("Stays (2):") && shown.contains("Left out (1):") && shown.contains(&mallee::relay::ui::grouped(&cy_fp)), "{shown}");
+    assert_eq!(inside(), 2);
+
+    // 7. Interactive confirmation with no intervening change admits the shown device.
+    let cy_again = Server::signup(s.path(), "da");
+    let da_fp = invite_and_accept("da", &cy_again);
+    let mut accept_prompt = String::new();
+    let mut approve = |prompt: &str| {
+        accept_prompt = prompt.to_owned();
+        Ok(true)
+    };
+    rotate(None, None, false, Some(&mut approve)).unwrap();
+    assert!(accept_prompt.contains(&mallee::relay::ui::grouped(&da_fp)), "{accept_prompt}");
+    assert!(accept_prompt.contains("Stays (2):"), "{accept_prompt}");
+    assert_eq!(inside(), 3);
+
+    // 8. Malformed --admit CLI args fail before touching keychain or disk.
+    let empty = tempfile::tempdir().unwrap();
+    for bad in [
+        &["membership", "rotate", "lab", "l", "--admit"][..],
+        &["membership", "rotate", "lab", "l", "--admit", "not-hex"][..],
+        &["membership", "rotate", "lab", "l", "--admit", &da_fp, &da_fp][..],
+    ] {
+        let out = run(empty.path(), bad, &[]);
+        assert!(!out.status.success(), "{bad:?}");
+        assert!(!empty.path().join("relay").exists(), "{bad:?}");
+    }
+}
+
+#[test]
 fn removal_freezes_immediately_never_revives_on_regrant_and_rotates_cleanly() {
     let s = Server::new();
     let bo = s.register("bo");
@@ -320,7 +498,7 @@ fn held_drafts_require_explicit_confirmation_after_audience_change_and_pin_rejec
         1
     );
     // Explicit confirmation allows sending the draft at epoch 2.
-    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap();
     sync(&s.ada, &s);
     assert_eq!(read(&s.ada)[1]["id"], "held");
     // Truncating thread_membership_events to epoch 1 triggers client rollback refusal!
@@ -613,11 +791,60 @@ fn confirm_refuses_if_audience_advanced_after_last_inspection() {
     s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"cam"}));
     bo.membership_add(s.path(), "lab", "l", "cam", &cam);
     // Ada's confirm must refuse because epoch advanced 2 -> 3 since her last inspection!
-    let err = s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap_err();
+    let err = s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap_err();
     assert!(matches!(err, SyncError::Other(ref m) if m.contains("audience changed")), "{err:?}");
     // After inspecting epoch 3 via list, confirm succeeds and sync publishes.
     assert_eq!(s.ada.membership_list(s.path(), "lab", "l").last().unwrap()["epoch"], 3);
-    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l" }).unwrap();
+    s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap();
+    sync(&s.ada, &s);
+    assert_eq!(read(&s.ada)[0]["id"], "held");
+}
+
+#[test]
+fn confirming_sends_only_to_the_audience_that_was_shown() {
+    let s = Server::new();
+    queue(&s.ada, "held", b"for-epoch-1");
+    let bo = s.register("bo");
+    try_sync(&s.ada, &s).unwrap_err();
+    // Shown: ada and bo. Then bo lets cam in.
+    let shown = |c: &Client| {
+        let drafts = c.session.drafts(c.root(), "lab/l").unwrap();
+        (drafts.epoch, drafts.head)
+    };
+    let two = shown(&s.ada);
+    let confirm = |(epoch, head): &(u32, String)| {
+        s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: Some((*epoch, head)) })
+    };
+    let refused = |reviewed: &(u32, String)| {
+        let err = format!("{:?}", confirm(reviewed).unwrap_err());
+        assert!(err.contains("audience changed"), "{err}");
+        let drafts = s.ada.session.drafts(s.ada.root(), "lab/l").unwrap().drafts;
+        assert!(drafts[0].held && drafts[0].queued_epoch == 1, "sealed again for someone unseen");
+    };
+    let cam = Server::signup(s.path(), "cam");
+    join_org(&s, &s.ada, &cam, "cam");
+    s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"account","target":"cam"}));
+    bo.membership_add(s.path(), "lab", "l", "cam", &cam);
+    // Something else on this device, a list of the people or the live thread, learns of cam before the yes.
+    assert_eq!(s.ada.membership_list(s.path(), "lab", "l").last().unwrap()["epoch"], 3);
+    refused(&two);
+    let three = shown(&s.ada);
+    assert_eq!(three.0, 3);
+    refused(&(3, two.1));
+    // Or while it goes on, between its look at the relay and the sealing: the pin moves as soon as it is written.
+    let db = local(&s.ada);
+    db.execute_batch(
+        "CREATE TRIGGER newer AFTER UPDATE ON thread_pin BEGIN
+            UPDATE thread_pin SET epoch=4, digest='newer' WHERE log='lab/l'; END",
+    )
+    .unwrap();
+    let err = format!("{:?}", confirm(&three).unwrap_err());
+    assert!(err.contains("audience changed (epoch 3 -> 4)"), "{err}");
+    let queued: u32 = db.query_row("SELECT epoch FROM thread_outbox", [], |r| r.get(0)).unwrap();
+    assert_eq!(queued, 1);
+    db.execute_batch("DROP TRIGGER newer").unwrap();
+    db.execute("UPDATE thread_pin SET epoch=?1, digest=?2 WHERE log='lab/l'", (three.0, &three.1)).unwrap();
+    confirm(&three).unwrap();
     sync(&s.ada, &s);
     assert_eq!(read(&s.ada)[0]["id"], "held");
 }

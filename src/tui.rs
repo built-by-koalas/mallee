@@ -196,7 +196,7 @@ impl Layout {
 impl Default for Layout {
     fn default() -> Self {
         let width = fs::read_to_string(config_file("width")).ok()
-            .and_then(|s| s.trim().parse().ok()).filter(|n| *n == 0 || *n >= 40).unwrap_or(100);
+            .and_then(|s| s.trim().parse().ok()).filter(|n| *n == 0 || *n >= 40).unwrap_or(0);
         Self {
             sidebar: Side::Left,
             sidebar_open: true,

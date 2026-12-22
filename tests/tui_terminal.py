@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -134,9 +135,9 @@ time.sleep(60)
     t.expect("Which sample?")
     t.click("Sample B")
     if sys.argv[2] == "preview":
-        t.expect("Choose 2")
+        t.expect("❯ 2")
         assert not (repo / "selected").exists()
-        t.click("Choose 2")
+        t.click("Send to")
     for _ in range(100):
         if (repo / "confirmed").exists(): break
         time.sleep(.05)
@@ -250,7 +251,14 @@ time.sleep(60)
     assert pane("@mallee_session") == "test"
     print("PASS  startup and permission hooks, matching CLI and live Canvas layout")
     (repo / "prompt").touch()
-    t.expect("Stay in auto mode")
+    # words in the message box: a digit and enter are theirs, till an arrow gives the card the keys
+    assert "↑ to answer" in t.expect("Stay in auto mode")
+    t.keys("1", "Enter")
+    t.expect("next draft1")
+    t.expect("Answer the question before sending")
+    assert not (repo / "received").exists()
+    t.keys("BSpace", "Up")
+    t.expect("⏎ Send to", absent="↑ to answer")
     t.keys("F4")
     first = t.expect("Fast checks.")
     assert "Includes the database" not in first and "F4 choose" in first
@@ -261,7 +269,7 @@ time.sleep(60)
     t.keys("k")
     t.expect("Fast checks.")
     t.keys("j")
-    t.expect("Choose 2")
+    t.expect("❯ 2")
     assert not (repo / "received").exists()
     t.keys("F4")
     t.expect("What else?")
@@ -476,9 +484,22 @@ def end_servers(root: Path):
         subprocess.run(["tmux", "-S", str(socket), "kill-server"], capture_output=True, check=False)
 
 
+def cut_screen(root: Path):
+    """Its pane made smaller and back faster than mallee looks: the same size again, but what it drew is cut."""
+    home, repo, _, _ = prepare(root)
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("a draft")
+    t.expect("a draft")
+    pid = t.tmux("display-message", "-p", "-t", t.target, "#{pane_pid}").strip()
+    t.tmux("send-keys", "-R", "-t", t.target)
+    assert READY not in t.tmux("capture-pane", "-pt", t.target)
+    os.kill(int(pid), signal.SIGWINCH)
+    assert "a draft" in t.expect(READY)
+
+
 def ends_cleanly():
     """A stopped run still cleans up: without this, SIGTERM and SIGHUP skip every finally."""
-    import signal
 
     def interrupted(signum, _):
         raise SystemExit(128 + signum)
@@ -503,3 +524,4 @@ if __name__ == "__main__":
     isolated(codex_note)
     isolated(buttons_flow)
     isolated(drag_flow)
+    isolated(cut_screen)

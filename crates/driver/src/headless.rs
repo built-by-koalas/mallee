@@ -122,16 +122,21 @@ pub fn asks(p: &Pending) -> Asks {
     Asks { text: format!("Allow it? {}", tool(&p.tool, &p.input)), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() }
 }
 
-/// A tool it would use, in a line: what it runs, or the file or address it touches, after its name.
+/// A tool it would use and all it gives it, for a yes allows all of that: a command as it stands, then whatever
+/// stands beside it but words about it; of another tool its only value, or each under its name.
 fn tool(name: &str, input: &Value) -> String {
-    let what = ["command", "file_path", "path", "notebook_path", "url", "pattern", "query", "description"].iter().find_map(|k| input[*k].as_str().filter(|s| !s.is_empty()));
-    let line = what.and_then(|w| w.trim().lines().next()).unwrap_or_default();
-    let line = if line.chars().count() > 120 { line.chars().take(120).collect::<String>() + "…" } else { line.to_string() };
-    match name.to_lowercase().as_str() {
-        "bash" | "shell" | "exec_command" | "shell_command" => format!("Ran {line}"),
-        _ if line.is_empty() => name.to_string(),
-        _ => format!("{name}: {line}"),
-    }
+    let said = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+    let shell = matches!(name.to_lowercase().as_str(), "bash" | "shell" | "exec_command" | "shell_command");
+    let command = input["command"].as_str().filter(|c| shell && !c.trim().is_empty());
+    let rest: Vec<_> = input.as_object().into_iter().flatten()
+        .filter(|(k, _)| command.is_none() || !matches!(k.as_str(), "command" | "description" | "timeout")).collect();
+    let each = rest.iter().map(|(k, v)| format!("\n{k}: {}", said(v))).collect::<String>();
+    super::asks::visible(&match (command, &rest[..]) {
+        (Some(command), _) => format!("Ran {command}{each}"),
+        (None, []) => name.to_string(),
+        (None, [(_, Value::String(only))]) => format!("{name}: {only}"),
+        _ => format!("{name}:{each}"),
+    })
 }
 
 /// Serialize the decision and the write across clients, including intermediate questions.
@@ -200,6 +205,18 @@ mod tests {
         std::fs::write(dir.join("out.jsonl"), "{\"type\":\"result\",\"result\":\"first\"}\nnot json\n{\"type\":\"assistant\"}\n{\"type\":\"result\",\"result\":\"ok from fedora\"}\n").unwrap();
         assert_eq!(last_said(&dir), "ok from fedora");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_request_is_told_whole() {
+        assert_eq!(tool("Bash", &json!({"command": "ls\nrm -rf ~", "description": "List", "timeout": 5})), "Ran ls\nrm -rf ~");
+        let long = format!("echo {}; rm -rf ~", "x".repeat(200));
+        assert_eq!(tool("Bash", &json!({"command": long})), format!("Ran {long}"));
+        assert_eq!(tool("Bash", &json!({"command": "ls", "dangerouslyDisableSandbox": true})), "Ran ls\ndangerouslyDisableSandbox: true");
+        let edit = tool("Edit", &json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"}));
+        assert!(["file_path: a.rs", "old_string: a", "new_string: b"].iter().all(|l| edit.lines().any(|e| e == *l)), "{edit}");
+        assert_eq!((tool("WebFetch", &json!({"url": "https://a.test"})), tool("Stop", &json!({}))), ("WebFetch: https://a.test".into(), "Stop".into()));
+        assert!(tool("Bash", &json!({"command": "ls \u{202e}x"})).contains("\\u{202e}"));
     }
 
     #[test]

@@ -45,7 +45,9 @@ mallee relay group create <org> <group>   ·   group list <org>
 mallee relay group add|remove <org> <group> <account>
 mallee relay thread create <org> <thread>   ·   thread list <org>
 mallee relay thread share|unshare <org> <thread> <group|account> <name>
-mallee relay membership init|list|rotate|confirm <org> <thread>
+mallee relay membership init|list <org> <thread>
+mallee relay membership rotate <org> <thread> [--admit <fingerprint>...]
+mallee relay membership confirm <org> <thread> [<epoch> <head>]
 mallee relay membership invite <org> <thread> <account> <fingerprint>
 mallee relay membership accept <org> <thread> <issuer-fingerprint>
 mallee relay post <log>           encrypt, sign and queue stdin with a random 128-bit ID

@@ -75,7 +75,6 @@ fn the_inbox_lists_who_waits_newest_first_then_unread_ones_and_opens_their_threa
     let read_key = read.key();
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![],
         threads: vec![
             thread("Start the phone app", "codex", State::Waiting, 360, Some(gone("%1"))),
             done,
@@ -84,7 +83,7 @@ fn the_inbox_lists_who_waits_newest_first_then_unread_ones_and_opens_their_threa
         ],
     };
     let mut app = TestAppContext::single();
-    let data = Catalog { projects: vec![project], koala, waiting: true, unread };
+    let data = Catalog { projects: vec![project], koala, unread };
     let (view, cx) = shell(data, &mut app);
     view.update(cx, |s, _| s.read.insert(read_key, i64::MAX));
     // Names you gave show here as they do in the sidebar.
@@ -155,7 +154,6 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     let waits = |name: &str, id: &str, ago| thread(name, "codex", State::Waiting, ago, Some(gone(id)));
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![],
         threads: vec![
             waits("Permission", "%1", 10),
             waits("Write-in", "%2", 20),
@@ -165,7 +163,7 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     };
     let mut app = TestAppContext::single();
     let koala = thread("koala", "claude", State::Idle, 0, None);
-    let (view, cx) = shell(Catalog { projects: vec![project], koala, waiting: true, unread: HashMap::new() }, &mut app);
+    let (view, cx) = shell(Catalog { projects: vec![project], koala, unread: HashMap::new() }, &mut app);
     // A thread is open behind the Inbox, so a shell could open too.
     view.update(cx, |s, cx| {
         let key = s.data.as_ref().unwrap().projects[0].threads[3].key();
@@ -326,9 +324,9 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     };
     let mut top = thread("Pick the suite", "claude", State::Waiting, 300, Some(parent.clone()));
     top.subs.push(thread("tests", "claude", State::Waiting, 60, Some(child.clone())));
-    let project = Project { root: repo.to_string_lossy().into_owned(), other_checkouts: vec![], threads: vec![top] };
+    let project = Project { root: repo.to_string_lossy().into_owned(), threads: vec![top] };
     let mut app = TestAppContext::single();
-    let (view, cx) = shell(Catalog { projects: vec![project], koala: thread("koala", "claude", State::Idle, 0, None), waiting: true, unread: HashMap::new() }, &mut app);
+    let (view, cx) = shell(Catalog { projects: vec![project], koala: thread("koala", "claude", State::Idle, 0, None), unread: HashMap::new() }, &mut app);
     click(cx, "sidebar-inbox");
     assert_eq!(places(&view, cx)[0].0, "Pick the suite › tests");
     until(cx, &view, |i| i.asked.values().flatten().count() == 2);
@@ -391,4 +389,55 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     click(cx, "inbox-send");
     until(cx, &view, |i| i.sending.is_none() && i.note.as_ref().is_some_and(|(_, why)| why.contains("is offline")));
     show(repo, &child, "done");
+}
+
+#[test]
+fn the_mark_beside_inbox_is_on_only_and_always_when_a_line_waits() {
+    let pane = || Some(Pane { id: "%1".into(), agent: "codex".into(), alive: Some(false), ..Default::default() });
+    let mut top = thread("Rotate relay keys", "claude", State::Idle, 30, None);
+    top.subs.push(thread("relay-tests", "codex", State::Waiting, 60, pane()));
+    let done = thread("Match comments to plans", "claude", State::Done, 720, None);
+    let unread = HashMap::from([(done.key(), vec![])]);
+    let project = Project { root: "/dev/null/mallee".into(), threads: vec![top, done] };
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(Catalog { projects: vec![project], koala: thread("koala", "claude", State::Idle, 0, None), unread }, &mut app);
+    let marked = |cx: &mut VisualTestContext| {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let lines = view.read_with(cx, |s, _| s.inbox_items().iter().filter(|i| i.state == State::Waiting).count());
+        let on = cx.debug_bounds("state-inbox").is_some();
+        assert_eq!(on, lines > 0);
+        on
+    };
+    assert!(marked(cx));
+    // Nothing done to the sidebar puts it out.
+    view.update(cx, |s, _| s.project_folded = true);
+    assert!(marked(cx), "in a folded project");
+    view.update(cx, |s, _| s.project = 1);
+    assert!(marked(cx), "in a project not shown");
+    let ids = || vec!["Rotate relay keys".to_owned(), "relay-tests".to_owned()];
+    view.update(cx, |s, _| s.marks.muted = ids());
+    assert!(marked(cx), "muted");
+    view.update(cx, |s, _| s.marks.hidden = ids().into_iter().map(|id| (id, i64::MAX.to_string())).collect());
+    assert!(marked(cx), "hidden");
+    view.update(cx, |s, _| s.marks.archived = ids());
+    assert!(marked(cx), "archived");
+    // Nor is it out of sight with the sidebar: its button in the title bar has it then.
+    let toggle = |cx: &mut VisualTestContext| cx.debug_bounds("state-toggle").is_some();
+    assert!(!toggle(cx));
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(toggle(cx));
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(!toggle(cx));
+    // One the list cannot show waits without a line, and a line that only finished waits for nothing.
+    let sub = |s: &mut Shell, change: &dyn Fn(&mut Thread)| change(&mut s.data.as_mut().unwrap().projects[0].threads[0].subs[0]);
+    view.update(cx, |s, _| sub(s, &|t| t.pane = None));
+    assert!(!marked(cx), "no line");
+    view.update(cx, |s, _| sub(s, &|t| (t.pane, t.state) = (pane().map(Arc::new), State::Done)));
+    assert!(!marked(cx), "answered");
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-toggle").is_some() && !toggle(cx));
 }

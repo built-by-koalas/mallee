@@ -34,12 +34,21 @@ fn turns_ends(app: &mut App) {
     app.send_queued();
 }
 
-fn hears(app: &mut App, text: &str) {
+fn takes(app: &mut App, msg: Msg) {
     let (tx, rx) = mpsc::channel();
     app.session.rx = rx;
-    let n = app.session.live.keys().next_back().unwrap() + 1;
-    tx.send(Msg::Turns(0, vec![*asked(n, text, "2099-01-01T00:00:00.000Z")])).unwrap();
+    tx.send(msg).unwrap();
     app.drain();
+}
+
+fn hears(app: &mut App, text: &str) {
+    let n = app.session.live.keys().next_back().unwrap() + 1;
+    takes(app, Msg::Turns(0, vec![*asked(n, text, "2099-01-01T00:00:00.000Z")]));
+}
+
+/// The first of the queue was sent, and its machine is offline.
+fn refused(app: &mut App, words: &str) {
+    takes(app, Msg::Unsent(0, app.session.sends, mallee::session::Held::Queued(words.into(), words.into(), false), "mini is offline.".into()));
 }
 
 fn wait(app: &mut App, words: &[&str]) {
@@ -106,6 +115,37 @@ fn a_waiting_message_is_sent_once_at_most() {
             });
             assert!(steps >= 8, "{steps}");
         }
+    });
+}
+
+#[test]
+fn a_waiting_message_that_is_refused_waits_again_in_one_place() {
+    alone("killed::a_waiting_message_that_is_refused_waits_again_in_one_place", || {
+        let set_up = || { let mut app = open("c1", PANE); wait(&mut app, &["one", "two"]); app };
+        let mut app = set_up();
+        turns_ends(&mut app);
+        refused(&mut app, "one");
+        assert_eq!(app.session.queue, ["one", "two"]);
+        assert!(app.outgoing.is_none() && app.input.text.is_empty());
+        // not again at once
+        turns_ends(&mut app);
+        assert_eq!((app.session.sends, app.session.rested), (1, true));
+        drop(app);
+        let steps = at_every_step(set_up, |app| { turns_ends(app); refused(app, "one"); }, |n, app| {
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            let (goes, yours) = places(&app, "one");
+            assert_eq!((goes + yours, places(&app, "two")), (1, (1, 0)), "step {n}: ({goes}, {yours})");
+        });
+        assert!(steps >= 6, "{steps}");
+        // its agent ended first: given back to you then, it does not wait as well
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        let mut app = set_up();
+        turns_ends(&mut app);
+        takes(&mut app, Msg::Ended(0, String::new()));
+        refused(&mut app, "one");
+        assert_eq!((app.input.text.as_str(), &app.session.queue[..]), ("one", &["two".to_string()][..]));
     });
 }
 

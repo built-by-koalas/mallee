@@ -34,9 +34,8 @@ fn open<'a>(f: &Fixture, app: &'a mut TestAppContext) -> (Entity<Shell>, &'a mut
         head: head(), pane: None, state: State::Idle, project, remote: None, subs: vec![], day: Day::Today, started: 0,
     };
     let data = Catalog {
-        projects: vec![crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![thread(Some(0))], other_checkouts: vec![] }],
+        projects: vec![crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![thread(Some(0))] }],
         koala: crate::Thread { head: Default::default(), ..thread(None) },
-        waiting: false,
         unread: Default::default(),
     };
     let (shell, cx) = app.add_window_view(|_, _| Shell { data: Some(data), selected: Some(ThreadKey::Pane("%1".into())), ..Default::default() });
@@ -78,6 +77,13 @@ fn the_place_lists_searches_reads_answers_comments_and_restores_versions() {
     click(cx, "notes-sort");
     click(cx, "notes-sort-Title");
     assert_eq!(slugs(cx), ["plan/roadmap", "plan/relay"]);
+    // Back from a thread, the keys are the list's again.
+    let away_and_back = |cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| s.select(ThreadKey::Pane("%1".into()), cx));
+        cx.run_until_parked();
+        click(cx, "sidebar-notes");
+    };
+    away_and_back(cx);
     keys(cx, "down enter");
     assert_eq!(view.read_with(cx, |v, _| v.page.clone()), Page::Note("plan/relay".into()));
 
@@ -110,6 +116,14 @@ fn the_place_lists_searches_reads_answers_comments_and_restores_versions() {
     };
     let one = |old: &str| vec![("Joining".to_owned(), old.to_owned(), "See future posts.".to_owned())];
     assert_eq!(changed(cx), (2, one("See past posts.")));
+    // Down is the older one, up the newer, and neither goes past the ends.
+    cx.simulate_keystrokes("up");
+    assert_eq!(changed(cx).0, 2);
+    cx.simulate_keystrokes("down down");
+    assert_eq!(changed(cx).0, 1);
+    away_and_back(cx);
+    cx.simulate_keystrokes("up");
+    assert_eq!(changed(cx).0, 2);
     click(cx, "notes-v1");
     assert_eq!(changed(cx), (1, one("See posts by default.")));
     click(cx, "notes-restore");
@@ -238,7 +252,7 @@ fn notes_follow_the_project_and_never_mix_two() {
     let (f, other) = (fixture("one"), fixture("two"));
     let mut app = TestAppContext::single();
     let (shell, cx) = open(&f, &mut app);
-    let project = |f: &Fixture| crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![], other_checkouts: vec![] };
+    let project = |f: &Fixture| crate::Project { root: f.top.to_str().unwrap().into(), threads: vec![] };
     shell.update(cx, |s, _| s.data.as_mut().unwrap().projects.push(project(&other)));
     click(cx, "sidebar-notes");
     let view = shell.read_with(cx, |s, _| s.notes.clone().unwrap());
@@ -286,7 +300,7 @@ fn notes_follow_the_project_and_never_mix_two() {
     view.update(cx, |v, cx| {
         v.save(cx);
         v.draft = None;
-        v.draft(None, cx);
+        v.draft(None, Unsaved::default(), cx);
     });
     cx.run_until_parked();
     assert!(view.read_with(cx, |v, _| v.draft.as_ref().unwrap().note.is_none()));
@@ -348,7 +362,7 @@ fn files_alone_are_read_without_making_a_database_and_a_summary_is_a_change() {
     let dir = std::env::temp_dir().join(format!("mallee-notes-files-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("a.md"), "# A\n\nWords.").unwrap();
-    let shelf = Shelf::read(&dir, &Page::Note("a".into())).unwrap();
+    let shelf = Shelf::read(&dir, &Page::Note("a".into()), None).unwrap();
     assert_eq!((shelf.notes.len(), shelf.notes[0].title.as_str()), (1, "A"));
     assert!(!dir.join("notes.db").exists());
     std::fs::remove_dir_all(&dir).unwrap();
@@ -454,5 +468,79 @@ fn a_thread_that_turns_up_opens_behind_notes_and_new_thread_leaves_them() {
     assert!(cx.debug_bounds("field-Search notes").is_some());
     click(cx, "New thread");
     assert!(cx.debug_bounds("field-Search notes").is_none());
+    std::fs::remove_dir_all(&f.top).unwrap();
+}
+
+// 29. An edit not saved went with the app, and nothing was asked.
+#[test]
+fn an_edit_not_saved_is_offered_back_after_a_restart_and_never_written_over_a_newer_version() {
+    let f = fixture("unsaved");
+    let (keeps, slug) = (f.top.join("kept"), "plan/roadmap");
+    // Each run ends as one that is killed: nothing is told to quit.
+    let run = |page: Page, go: &dyn Fn(&Entity<NotesView>, &mut VisualTestContext)| {
+        let mut app = TestAppContext::single();
+        app.set_global(Keeps(keeps.clone()));
+        let (shell, cx) = open(&f, &mut app);
+        click(cx, "sidebar-notes");
+        let view = shell.read_with(cx, |s, _| s.notes.clone().unwrap());
+        view.update(cx, |v, cx| v.go(page, cx));
+        cx.run_until_parked();
+        go(&view, cx);
+    };
+    let note = || Page::Note(slug.into());
+    let words = |view: &Entity<NotesView>, cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.draft.as_ref().unwrap().words(cx));
+    let files = || std::fs::read_dir(keeps.join("desktop-drafts")).map_or(0, Iterator::count);
+
+    run(note(), &|_, cx| {
+        assert!(cx.debug_bounds("notes-unsaved").is_none());
+        click(cx, "notes-Edit");
+        write_text(cx, "Unsaved words. ");
+    });
+    assert_eq!(read(&f.dir, slug).body, "What shipped.");
+    // Offered in its note alone, and Edit goes on with it too: a new edit would be written over it.
+    run(Page::Note("plan/relay".into()), &|_, cx| assert!(cx.debug_bounds("notes-unsaved").is_none()));
+    run(note(), &|view, cx| {
+        assert!(cx.debug_bounds("notes-unsaved").is_some());
+        assert!(view.read_with(cx, |v, _| v.draft.is_none()), "offered, not opened by itself");
+        click(cx, "notes-Edit");
+        assert!(words(view, cx).body.contains("Unsaved words."));
+        assert!(cx.debug_bounds("notes-moved").is_none());
+    });
+    // An agent wrote meanwhile: Save says so and writes nothing, until the person says to.
+    write(&f.dir, slug, "What shipped since.", "claude");
+    let newer = read(&f.dir, slug).version;
+    run(note(), &|view, cx| {
+        click(cx, "notes-Continue");
+        assert!(words(view, cx).body.contains("Unsaved words."));
+        assert!(cx.debug_bounds("notes-moved").is_some());
+        click(cx, "notes-Save");
+        assert_eq!((read(&f.dir, slug).version, read(&f.dir, slug).body.as_str()), (newer, "What shipped since."));
+        assert_eq!(files(), 1);
+        click(cx, "notes-over");
+        assert!(read(&f.dir, slug).body.contains("Unsaved words."));
+        assert_eq!((read(&f.dir, slug).version, files()), (newer + 1, 0));
+        assert!(cx.debug_bounds("notes-unsaved").is_none());
+        // Cancelled, it is not offered again.
+        click(cx, "notes-Edit");
+        write_text(cx, "Never mind. ");
+        assert_eq!(files(), 1);
+        click(cx, "notes-Cancel");
+        assert!(cx.debug_bounds("notes-unsaved").is_none());
+        assert_eq!(files(), 0);
+    });
+    // A new note's words are offered over the list.
+    run(Page::List, &|_, cx| {
+        click(cx, "notes-New Note");
+        write_text(cx, "An idea");
+    });
+    run(Page::List, &|view, cx| {
+        click(cx, "notes-Continue");
+        assert_eq!(words(view, cx).title, "An idea");
+    });
+    run(Page::List, &|_, cx| {
+        click(cx, "notes-Discard");
+        assert!(cx.debug_bounds("notes-unsaved").is_none());
+        assert_eq!(files(), 0);
+    });
     std::fs::remove_dir_all(&f.top).unwrap();
 }

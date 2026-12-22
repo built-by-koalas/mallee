@@ -191,7 +191,7 @@ impl SignIn {
         }
         let name = self.account.read(cx).text().to_owned();
         if !valid_name(&name) {
-            return self.fail("Account names use lowercase letters, digits, - or _, and start with a letter.".into(), cx);
+            return self.fail("Account names use lowercase letters, digits, - or _, and start with a letter. \"you\" is taken.".into(), cx);
         }
         let relay = self.relay.clone();
         self.note = None;
@@ -458,6 +458,13 @@ impl Render for SignIn {
         div()
             .id("sign-in-page")
             .debug_selector(|| "sign-in-page".into())
+            // As Skip for now: a step under way goes on.
+            .on_key_down(cx.listener(|_, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    cx.emit(Event::Close);
+                }
+            }))
             .size_full()
             .overflow_y_scroll()
             .flex()

@@ -16,7 +16,7 @@ pub(super) fn spot(id: &str) -> impl IntoElement + use<> {
 
 impl Shell {
     /// `MALLEE_DESKTOP_RELAY`: steps parted by `;`, then `ready` is printed and the window stays up to be photographed
-    /// from outside. `account`, `org:<name>`, `click:<button or field>`, `key:<keys>`, `type:<words>`, `secret` (a
+    /// from outside. `account`, `org:<name>`, `share`, `team:<org/thread>`, `click:<button or field>`, `key:<keys>`, `type:<words>`, `secret` (a
     /// made-up password), `kit` (types the shown kit back), `own:<file>` (writes this device's fingerprint),
     /// `read:<file>` (types what a file holds), `touch:<file>`, `await:<file>`, `settle`, `scroll:<pixels>`, `wait:<ms>`.
     pub(crate) fn proof_relay(&mut self, cx: &mut Context<Self>) -> bool {
@@ -36,6 +36,8 @@ impl Shell {
                 let mut typed = Zeroizing::new(String::new());
                 match step {
                     "account" => drop(shell.update(cx, |s, _, cx| s.open_account(cx))),
+                    "share" => drop(shell.update(cx, |s, _, cx| s.share(cx))),
+                    "team" => drop(shell.update(cx, |s, _, cx| s.open_team(with.to_owned(), cx))),
                     "org" => drop(shell.update(cx, |s, _, cx| s.open_org(with.to_owned(), cx))),
                     "click" => {
                         SPOTS.lock().unwrap().clear();

@@ -41,6 +41,8 @@ hpke = { version = "0.15.3", default-features = false, features = ["alloc", "get
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 hkdf = { version = "0.13.0", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc", "serde"] }
+# its default reader drops a key that comes with a resize until the next one (crossterm issue 1126)
+crossterm = { version = "0.29", default-features = false, features = ["use-dev-tty"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = "0.1.52"
@@ -50,3 +52,6 @@ security-framework = "3.7.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 linux-keyutils = "0.2.6"
+
+[dev-dependencies]
+rustix = { version = "1.1.6", features = ["pty", "stdio"] }

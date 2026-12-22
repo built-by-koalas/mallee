@@ -41,11 +41,12 @@ install -Dm644 "$root/linux/mallee-desktop.png" "$usr/share/icons/hicolor/256x25
 install -Dm644 "$root/LICENSE" "$usr/share/doc/mallee-desktop/copyright"
 install -Dm644 "$root/src/notes_vendor/LICENSES.txt" "$usr/share/doc/mallee-desktop/NOTES-LICENSES.txt"
 cat "$root/linux/preview-licenses.txt" >> "$usr/share/doc/mallee-desktop/NOTES-LICENSES.txt"
+{ printf '\n== IBM Plex Sans, in mallee-desktop\n'; cat "$root/desktop/fonts/LICENSE-IBMPlexSans.txt"; } >> "$usr/share/doc/mallee-desktop/NOTES-LICENSES.txt"
 
 cd "$tmp"
 # The libraries it links, plus the ones gpui opens at run time: Wayland, and EGL for OpenGL when
-# there is no Vulkan. The app brings no font, and gpui panics when the system has none it knows, so
-# DejaVu Sans is required, with its Mono for terminals. Vulkan and a driver for it are recommended:
+# there is no Vulkan. The app brings IBM Plex Sans for its own words; DejaVu Sans is required for the
+# signs that lacks, with its Mono for terminals and code. Vulkan and a driver for it are recommended:
 # gpui draws with them when present.
 # mallee-preview is left out on purpose: it needs WebKitGTK, which is only recommended. Without it the
 # helper doesn't start and the app opens the browser.
@@ -74,7 +75,7 @@ Name: mallee-desktop
 Version: $version
 Release: 1
 Summary: Desktop window for coding agents' threads
-License: MIT
+License: MIT AND OFL-1.1
 URL: https://github.com/built-by-koalas/mallee
 Requires: mallee = $version, libwayland-client, mesa-libEGL, dejavu-sans-fonts, dejavu-sans-mono-fonts
 Recommends: vulkan-loader, mesa-vulkan-drivers, hicolor-icon-theme, webkit2gtk4.1
@@ -107,9 +108,14 @@ for file in /usr/bin/mallee-desktop /usr/bin/mallee-preview /usr/share/applicati
     }
 done
 dpkg-deb -x "$out/$name.deb" deb
+# The font's licence goes with every copy of it.
+rpm2cpio "$out/$name.rpm" > package.cpio
+for notices in deb/usr/share/doc/mallee-desktop/NOTES-LICENSES.txt rpm-notices; do
+    [ "$notices" != rpm-notices ] || cpio -i --to-stdout ./usr/share/doc/mallee-desktop/NOTES-LICENSES.txt < package.cpio > rpm-notices
+    grep -q 'SIL OPEN FONT LICENSE' "$notices" || { echo "The IBM Plex Sans licence is not in a package" >&2; exit 1; }
+done
 cmp "$app" deb/usr/bin/mallee-desktop
 cmp "$preview" deb/usr/bin/mallee-preview
-rpm2cpio "$out/$name.rpm" > package.cpio
 cpio -i --to-stdout ./usr/bin/mallee-desktop < package.cpio > rpm-app
 cmp "$app" rpm-app
 cpio -i --to-stdout ./usr/bin/mallee-preview < package.cpio > rpm-preview

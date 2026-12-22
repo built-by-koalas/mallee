@@ -193,6 +193,10 @@ pub struct Unsent {
     pub queue: Vec<String>,
     /// Sent, and when (ms), with no turn seen for it yet.
     pub pending: Vec<(String, i64)>,
+    /// A quoted team post was left out: none is ever written here.
+    pub quoted: bool,
+    /// The words, in the queue and among those sent, that one was left out of.
+    pub short: Vec<String>,
 }
 
 impl Unsent {
@@ -200,6 +204,15 @@ impl Unsent {
         use sha2::{Digest, Sha256};
         let name = Sha256::digest(format!("{agent}\0{conversation}").as_bytes());
         crate::config_file("desktop-drafts").join(crate::hex(&name))
+    }
+
+    /// What was kept by the first of these `old` names there is, from now on by `conversation`'s: moved, so that no
+    /// other thread finds it too. Nothing where that has its own.
+    pub fn adopt(agent: &str, old: &[&str], conversation: &str) {
+        let file = Self::file(agent, conversation);
+        if !file.exists() {
+            let _ = old.iter().any(|old| fs::rename(Self::file(agent, old), &file).is_ok());
+        }
     }
 
     pub fn read(agent: &str, conversation: &str) -> Self {
@@ -218,6 +231,10 @@ pub struct NewThread {
     pub koala: bool,
     pub project: String,
     pub cwd: String,
+    /// The branch of a worktree to make for it, or that a run is to make.
+    pub tree: Option<String>,
+    /// The factory workflow it starts, by where it is from and its id.
+    pub workflow: Option<(crate::factory::Origin, String)>,
     pub text: String,
     pub attached: Vec<Attachment>,
 }
@@ -243,6 +260,12 @@ pub fn keep<T: serde::Serialize + Default + PartialEq>(file: &Path, value: &T) -
     serde_json::to_writer(&mut next, value)?;
     next.persist(file)?;
     Ok(())
+}
+
+/// The file name of a note's unsaved edit, by its notes folder and its name (empty for a new note).
+pub fn note_file(notes: &Path, slug: &str) -> String {
+    use sha2::{Digest, Sha256};
+    crate::hex(&Sha256::digest(format!("note\0{}\0{slug}", notes.display()).as_bytes()))
 }
 
 #[cfg(test)]
