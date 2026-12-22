@@ -1397,3 +1397,65 @@ fn a_mallee_open_as_the_agents_server_dies_carries_on() {
     lab.keys(&["/model opus"]);
     lab.sees("/model opus");
 }
+
+/// A shell in a tmux that is not a host, with the name of a host long gone in its environment, as every shell of a
+/// server has that a mallee once started.
+fn stale(lab: &Lab, server: &Path) {
+    lab.tmux(server, &["new-session", "-d", "-s", "own", "-x", "120", "-y", "34", "env", "MALLEE_UI_HOST=mallee-ui-da0e", "/bin/sh"]);
+}
+
+#[test]
+fn a_host_long_gone_keeps_no_mallee_from_its_own() {
+    let lab = Lab::new();
+    stale(&lab, &lab.terminal());
+    lab.keys(&[&format!("MALLEE_START=here {} --here", env!("CARGO_BIN_EXE_mallee")), "Enter"]);
+    lab.sees("shop");
+    assert!(lab.hosts().is_empty(), "told to start right there");
+    lab.tmux(&lab.terminal(), &["kill-server"]);
+    until("its end", || lab.tmux(&lab.terminal(), &["list-panes"]).is_empty().then_some(()));
+    stale(&lab, &lab.terminal());
+    lab.open("--here");
+    lab.sees("New tab");
+}
+
+#[test]
+fn a_mallee_in_a_hosts_tab_opens_no_host_in_it() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.root.join("agents");
+    let env = lab.tmux(&agents, &["show-environment", "-g"]);
+    assert!(env.contains("HOME=") && !env.contains("MALLEE_UI_HOST") && !env.contains("MALLEE_START"), "{env}");
+    let drawn = |server: &Path, pane: &str, how: &str| {
+        until(how, || {
+            let screen = lab.tmux(server, &["capture-pane", "-p", "-t", pane]);
+            let there = screen.contains("projects") || screen.contains("New tab");
+            LAST.set(screen);
+            there.then_some(())
+        });
+        assert_eq!(lab.hosts(), [host.clone()], "{how}: a host in a host");
+    };
+    let starts = |server: &Path, pane: &str, how: &str| {
+        lab.tmux(server, &["send-keys", "-t", pane, &format!("{} --here", env!("CARGO_BIN_EXE_mallee")), "Enter"]);
+        drawn(server, pane, how);
+    };
+    let shell = |server: &Path, args: &[&str]| lab.tmux(server, &[args, &["-P", "-F", "#{pane_id}"]].concat()).trim().to_string();
+    // a thread's Terminal tab, which no terminal is attached to
+    lab.settles("");
+    lab.keys(&["C-q", "C"]);
+    let own = until("a shell", || lab.tmux(&agents, &["list-panes", "-a", "-F", "#{session_name} #{pane_id}"]).lines()
+        .find(|s| s.starts_with("mallee-shell-")).map(|s| s.split(' ').nth(1).unwrap().to_string()));
+    starts(&agents, &own, "a Terminal tab");
+    // a new worktree's, begun before any tab attaches to it
+    lab.tmux(&agents, &["new-session", "-d", "-s", "made", "-x", "120", "-y", "34", &format!("{} --here", env!("CARGO_BIN_EXE_mallee"))]);
+    drawn(&agents, "=made:", "a session no tab shows yet");
+    // a shell in a tab
+    let tab = shell(&host, &["new-window", "-d"]);
+    starts(&host, &tab, "a shell in a tab");
+    // a worktree's own session, open in a tab, its shell told of a host long gone
+    stale(&lab, &agents);
+    lab.tmux(&host, &["new-window", "-d", &format!("unset TMUX; exec tmux -S {} attach -t =own", agents.display())]);
+    until("its client", || lab.tmux(&agents, &["list-clients", "-t", "=own"]).contains("own").then_some(()));
+    starts(&agents, "=own:", "a session in a tab");
+}

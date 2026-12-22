@@ -485,7 +485,7 @@ def home_part(home, repo, box):
     (home / "config/mallee/unread").write_text(f"{repo}\tlocal:{repo}#{done}\n{repo}\tbox:{box}/garden#{theirs}\n")
     phone = Phone(home)
     host = phone.hello["host"]
-    assert phone.hello["home"] == 1 and host and host != "this Mac"
+    assert phone.hello["home"] == 1 and host and host != "this computer"
     time.sleep(3)
     while not phone.rows.empty(): phone.events.append(phone.rows.get())
     assert not any(r.get("event") == "home" for r in phone.events), "nothing is told before it is asked for"
@@ -494,7 +494,7 @@ def home_part(home, repo, box):
     till, cart, tests, koala = (row(seen, t) for t in ("Fix the till", "work", "Test the cart", "Plan the week"))
     assert (till["state"], till["project"], till["worktree"], till["branch"], till["machine"]) == ("unread", "garden", "", "main", host), till
     assert (cart["state"], cart["worktree"], cart["helpers"]) == ("working", "cart", 1), cart
-    assert (tests["state"], tests["parent"], tests["name"], tests["asks"]) == ("asks", cart["thread"], "cart-tests", "Bash command · make test · Do you want to proceed?"), tests
+    assert (tests["state"], tests["parent"], tests["name"], tests["asks"]) == ("asks", cart["thread"], "cart-tests", "Bash command ⏎ make test ⏎ Do you want to proceed?"), tests
     assert koala["koala"] and koala["project"] == "" and "at" not in koala, koala
     # one that never answers and one that is older say so, and hold nobody up
     seen = phone.home(lambda h: row(h, "Water the beds") and machine(h, "old")["state"] == "old" and machine(h, "away")["state"] == "offline")

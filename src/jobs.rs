@@ -265,6 +265,7 @@ pub(crate) fn launch(wt: &str, name: &str, cwd: Option<&str>, keys: &[String], a
             client.arg("-S").arg(socket);
         }
         for key in keys.iter().filter(|k| k.as_str() != "PATH") { client.env_remove(key); }
+        for key in mallee_mux::tmux::OWN_SCREEN { client.env_remove(key); }
         let result = client.args(&cmd).output().map_err(|e| format!("tmux: {e}"))?;
         if result.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&result.stderr).trim().into()) }
     };

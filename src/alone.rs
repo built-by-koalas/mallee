@@ -427,19 +427,33 @@ pub const CONNECT: u64 = 1;
 /// `mallee connect <dir>`: the repository's worktrees here and mallee's agents in them, with what each
 /// shows and asks, as one stream another machine's mallee keeps open over ssh. The first line says the
 /// version (`{"connect":1}`); then the whole list, as `mallee worktrees --json --inbox` says it, a line
-/// each time it changes. It ends when its reader closes its end (stdin), or no longer reads it.
+/// each time it changes. A reader that asks for it (`MALLEE_BEATS`; an older one would refuse the line) gets an
+/// empty line every 5s besides, so that silence means a dead connection. It ends when its reader closes its end
+/// (stdin), or no longer reads it.
 pub fn connect(dir: &str) -> Result<(), String> {
-    use std::io::Write;
+    fn say(line: &str) -> bool {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{line}").and_then(|()| out.flush()).is_ok()
+    }
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         // the tmux control client kept for its many asks let go of first: one lost crashes tmux 3.4 to 3.7b
         mallee_mux::tmux::let_go();
         std::process::exit(0)
     });
-    let mut out = std::io::stdout().lock();
-    let mut say = |line: &str| writeln!(out, "{line}").and_then(|()| out.flush()).is_ok();
-    let said = if say(&serde_json::json!({ "connect": CONNECT }).to_string()) {
-        snapshots(dir, say, |d| { std::thread::sleep(d); true })
+    let beats = std::env::var_os("MALLEE_BEATS").is_some();
+    let said = if say(&serde_json::json!({ "connect": CONNECT, "beats": beats }).to_string()) {
+        // of its own: reading a slow checkout is not silence, but one that takes over two minutes is
+        static BEATS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        use std::sync::atomic::Ordering::Relaxed;
+        if beats {
+            std::thread::spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                if BEATS.fetch_add(1, Relaxed) < 24 && !say("") { break; }
+            });
+        }
+        snapshots(dir, say, |d| { std::thread::sleep(d); BEATS.store(0, Relaxed); true })
     } else { Ok(()) };
     mallee_mux::tmux::let_go();
     said
@@ -507,12 +521,14 @@ pub fn follow_machines(root: &str, again: std::sync::mpsc::Receiver<()>, say: im
 }
 
 /// One machine's stream, opened again each time it ends (after a while, or once `woken`), until `tell`
-/// (a change made to the machine and said) returns false, or nothing wakes it any more.
+/// (a change made to the machine and said) returns false, or nothing wakes it any more. One that went quiet, or was
+/// slept through here, has ended too: what it said may have been answered since.
+// ponytail: a mallee there without beats is quiet either way: a network that drops shows once ssh gives up, 45s
 fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: impl Fn(&dyn Fn(&mut places::Machine)) -> bool) {
     use std::io::BufRead;
     use std::process::Stdio;
     use std::sync::mpsc::RecvTimeoutError;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
     let mut wait = Duration::from_secs(5);
     // its mallee has no `connect` (older): asked as before, every 6s, until a refresh tries the stream again
     let mut older = false;
@@ -532,17 +548,18 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
                 // (one seen before and not reached now is away, as it was last seen)
                 if !up && m.answers != Some(true) && seen.is_some() { m.answers = Some(false); }
             }) { return; }
-            match woken.recv_timeout(Duration::from_secs(6)) {
-                Err(RecvTimeoutError::Disconnected) => return,
-                Ok(()) => older = false,
-                Err(RecvTimeoutError::Timeout) => {}
-            }
+            let asked = SystemTime::now();
+            let woke = woken.recv_timeout(Duration::from_secs(6));
+            if woke == Err(RecvTimeoutError::Disconnected) { return; }
+            // slept through, woken or not: away until it has said it anew
+            if since(asked) > QUIET && !tell(&|m| m.answers = m.last_seen.map(|_| false)) { return; }
+            older = woke.is_err();
             continue;
         }
         // the project checked each time (its history may have begun since)
         let request = hosts::project_guard(root).and_then(|g| {
             let dir = hosts::folder(root, name)?;
-            hosts::repo_command(name, &dir, &format!("{g}; exec mallee connect ."))
+            hosts::repo_command(name, &dir, &format!("{g}; exec env MALLEE_BEATS=1 mallee connect ."))
         });
         let started = request.and_then(|(host, command)| {
             let child = mallee_machines::run::Tool::new(host.at(), "sh").command(&["-c", &command])
@@ -561,12 +578,27 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
         let stderr = last_words(child.stderr.take().expect("piped"));
         // (its stdin stays open, held by `child`, while it is read: the end of it ends `mallee connect` there)
         let mut out = std::io::BufReader::new(child.stdout.take().expect("piped"));
-        let (mut refused, mut line, mut first) = (None, String::new(), true);
-        loop {
-            line.clear();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
             // a line cut off as the connection dropped is not one it said
-            if !matches!(out.read_line(&mut line), Ok(1..)) || !line.ends_with('\n') { break; }
+            while matches!(out.read_line(&mut line), Ok(1..)) && line.ends_with('\n') {
+                if tx.send(std::mem::take(&mut line)).is_err() { break; }
+            }
+        });
+        let (mut refused, mut first, mut beats, mut heard_at, mut quiet) = (None, true, false, SystemTime::now(), false);
+        loop {
+            let line = match lines.recv_timeout(Duration::from_secs(1)) {
+                Err(RecvTimeoutError::Disconnected) => break,
+                line => line.ok(),
+            };
+            // before the line is taken: one that waited here while this computer slept is as old
+            quiet = since(heard_at) > QUIET;
+            if quiet { let _ = child.kill(); break; }
+            if line.is_some() || !beats { heard_at = SystemTime::now(); }
+            let Some(line) = line.filter(|l| l != "\n") else { continue };
             let ws = if first { version(&line).map(|()| None) } else { snapshot(&line).map(Some) };
+            if first { beats = serde_json::from_str::<serde_json::Value>(&line).is_ok_and(|v| v["beats"] == true); }
             first = false;
             match ws {
                 Err(e) => { hosts::answered(&host.ssh); refused = Some(e); let _ = child.kill(); break; }
@@ -578,10 +610,11 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
             }
             hosts::answered(&host.ssh);
         }
-        let code = child.wait_with_output().ok().and_then(|o| o.status.code());
+        let code = child.wait().ok().and_then(|s| s.code());
+        let code = if quiet { Some(255) } else { code };
         let stderr = stderr.read();
-        // a wake that came while it was open is not one to open it again for
-        let _ = woken.try_recv();
+        // a wake that came while it was open is not one to open it again for; one that came as it failed to open is
+        if !first { let _ = woken.try_recv(); }
         if !tell(&|m| ended(m, refused.as_deref(), code, &stderr, &host.at().to_string())) { return; }
         // (the connection it was on ended: the machine asked whether it is still there, not told by that)
         if code == Some(255) { let _ = hosts::ask_now(name, &host.ssh); }
@@ -648,18 +681,27 @@ pub fn follow_projects(roots: std::sync::mpsc::Receiver<Vec<String>>, say: impl 
 }
 
 /// The line a machine runs to say its projects in turn, over and over: `<n> <exit> <worktrees>` for each, `<n> -`
-/// for one that is not there. After each turn it rests as long as that took, and 2s, with a `.` every 5s: a rest is
-/// not silence.
+/// for one that is not there. After each turn it rests as long as that took, and 2s. There is a `.` every 5s, in a
+/// rest and while a project is read: a slow one is not silence, but for one that takes over two minutes. What says
+/// it has ended before the project's own line is written, so that nothing comes within that.
 fn turns(folders: &[(String, String)]) -> String {
     let mut each = String::new();
     for (n, (cd, guard)) in folders.iter().enumerate() {
-        each += &format!("if ( {cd}; {guard} ) >/dev/null 2>&1; then out=$( {cd}; mallee worktrees --json --inbox . 2>/dev/null </dev/null ); c=$?; printf '%s %s %s\\n' {n} $c \"$(printf %s \"$out\" | tr -d '\\n')\"; else echo '{n} -'; fi || exit; ");
+        each += "( i=0; while [ $i -lt 24 ]; do sleep 5 </dev/null >/dev/null 2>&1; kill -0 $$ 2>/dev/null || exit; echo . || exit; i=$(( i + 1 )); done ) & b=$!; ";
+        each += &format!("if ( {cd}; {guard} ) >/dev/null 2>&1; then out=$( {cd}; mallee worktrees --json --inbox . 2>/dev/null </dev/null ); c=$?; else c=-; fi; ");
+        each += &format!("{{ kill $b; wait $b; }} 2>/dev/null; if [ $c = - ]; then echo '{n} -'; else printf '%s %s %s\\n' {n} $c \"$(printf %s \"$out\" | tr -d '\\n')\"; fi || exit; ");
     }
     format!("{}; while :; do t=$(date +%s); {each}n=$(( $(date +%s) - t + 2 )); while [ $n -gt 0 ]; do echo . || exit; if [ $n -gt 5 ]; then sleep 5; else sleep $n; fi; n=$(( n - 5 )); done; done", hosts::PATH)
 }
 
-/// How long one project may take to be said before its machine counts as silent.
+/// How long a machine has to say its first word before it counts as silent.
 const SILENT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long one that says a word every 5s may say none: its connection is dead then, or this computer slept.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// By the clock on the wall: the other one stands still while this computer sleeps.
+fn since(at: std::time::SystemTime) -> std::time::Duration { at.elapsed().unwrap_or_default() }
 
 /// How long a connection has to give a sign once it is asked for one: its machine may have been away meanwhile, and
 /// what it was on is gone though nothing here says so.
@@ -668,10 +710,10 @@ const SIGN: std::time::Duration = std::time::Duration::from_secs(15);
 /// One machine's connection of [`follow_projects`], opened again when it ends or the projects change. `roots` are
 /// counted: the same ones sent again are to be said again. It ends with its machine forgotten here.
 fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, woken: &std::sync::mpsc::Receiver<()>, say: &impl Fn(&str, places::Machine) -> bool) {
-    use std::io::{BufRead, Read};
+    use std::io::BufRead;
     use std::process::Stdio;
     use std::sync::mpsc::RecvTimeoutError;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime};
     let mut wait = Duration::from_secs(5);
     let mut seen: std::collections::HashMap<String, places::Machine> = Default::default();
     // (a list that can't be read forgets nobody)
@@ -685,6 +727,8 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
     };
     // the projects asked for again and not said since: old words are not said as if they held, only once it speaks
     let (mut said, mut owed) = (0, std::collections::HashSet::new());
+    // the project it went silent at: the next connection starts after it, so the others are heard
+    let mut stuck = None::<String>;
     loop {
         let (count, all) = roots.lock().unwrap().clone();
         seen.retain(|root, _| all.contains(root));
@@ -721,27 +765,31 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                 _ => continue,
             }
         }
+        if let Some(n) = stuck.take().and_then(|root| asked.iter().position(|r| *r == root)) {
+            asked.rotate_left(n + 1);
+            folders.rotate_left(n + 1);
+        }
         let child = mallee_machines::run::Tool::new(m.at(), "sh").command(&["-c", &turns(&folders)])
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        // asked for while this one was failing: that says nothing of the machine since, so it is tried again at once
+        let mut late = false;
         let (code, stderr, again) = match child {
             Err(e) => (Some(255), e.to_string(), false),
             Ok(mut child) => {
-                let mut err = child.stderr.take().expect("piped");
-                let stderr = std::thread::spawn(move || {
-                    let (mut kept, mut buf) = (Vec::new(), [0u8; 4096]);
-                    while let Ok(n @ 1..) = err.read(&mut buf) {
-                        kept.extend_from_slice(&buf[..n]);
-                        kept.drain(..kept.len().saturating_sub(4096));
-                    }
-                    String::from_utf8_lossy(&kept).into_owned()
-                });
+                let stderr = last_words(child.stderr.take().expect("piped"));
                 let out = std::io::BufReader::new(child.stdout.take().expect("piped"));
                 let (tx, lines) = std::sync::mpsc::channel();
                 std::thread::spawn(move || for line in out.lines().map_while(Result::ok) { if tx.send((Instant::now(), line)).is_err() { break; } });
-                let (mut again, mut silent, mut checked) = (false, false, Instant::now());
-                let (mut heard, mut sign) = (Instant::now(), None::<Instant>);
+                let (mut again, mut checked) = (false, Instant::now());
+                let mut silent;
+                let (mut heard, mut spoke, mut next, mut sign) = (SystemTime::now(), false, 0, None::<Instant>);
                 loop {
                     let line = lines.recv_timeout(Duration::from_secs(1));
+                    // before the line is taken: one that waited here while this computer slept is as old
+                    silent = if spoke { since(heard) > QUIET } else { line.is_err() && since(heard) > SILENT };
+                    if silent { stuck = asked.get(next).cloned(); break; }
+                    // (what still says `.` after its own shell ended is not the machine)
+                    if line.as_ref().map_or(true, |(_, l)| l == ".") && matches!(child.try_wait(), Ok(Some(_))) { break; }
                     let (count, now) = { let now = roots.lock().unwrap(); (now.0, (now.0 != said).then(|| now.1.clone())) };
                     if let Some(now) = now {
                         if now != all { again = true; break; }
@@ -752,23 +800,21 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                     let (at, line) = match line {
                         Ok(line) => line,
                         Err(RecvTimeoutError::Timeout) => {
-                            silent = heard.elapsed() > SILENT;
-                            again = !silent && sign.is_some_and(|asked| asked.elapsed() > SIGN);
-                            // the next one would share the dead connection under it: asking the machine lets go of that
-                            // ponytail: a project that takes over 15s to read is begun again too, each time a sign is asked for
-                            if again { let _ = hosts::ask_now(&m.name, &m.ssh); }
-                            if silent || again { break; }
+                            // no sign: dead as well, so away until the next one speaks
+                            silent = sign.is_some_and(|asked| asked.elapsed() > SIGN);
+                            if silent { break; }
                             continue;
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
                     };
-                    heard = Instant::now();
+                    (heard, spoke) = (SystemTime::now(), true);
                     // the connection stood all along, so what was said on it holds; on a new one each project waits its turn
                     let (answers, stood) = signed(&mut sign, at);
                     if !known() { let _ = child.kill(); let _ = child.wait(); return; }
                     hosts::answered(&m.ssh);
                     wait = Duration::from_secs(5);
-                    if let Some((root, said)) = line.split_once(' ').and_then(|(n, said)| Some((asked.get(n.parse::<usize>().ok()?)?, said))) {
+                    if let Some((n, root, said)) = line.split_once(' ').and_then(|(n, said)| { let n = n.parse::<usize>().ok()?; Some((n, asked.get(n)?, said)) }) {
+                        next = (n + 1) % asked.len();
                         let before = seen.get_mut(root).expect("asked");
                         let mut now = before.clone();
                         said_in_turn(&mut now, said);
@@ -781,9 +827,10 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                     };
                     if began { again = true; break; }
                 }
+                late = sign.is_some();
                 let _ = child.kill();
                 let code = child.wait().ok().and_then(|s| s.code());
-                (if silent { Some(255) } else { code }, stderr.join().unwrap_or_default(), again)
+                (if silent { Some(255) } else { code }, stderr.read(), again)
             }
         };
         if again { continue; }
@@ -795,10 +842,11 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
             if !tell(root, before, now) || !say(root, before) { return; }
         }
         owed.clear();
-        // (the connection it was on ended: the machine asked whether it is still there, not told by that)
+        // (the connection it was on ended: the machine asked whether it is still there, not told by that; asking lets go
+        // of a dead one, which the next would share)
         if code == Some(255) { let _ = hosts::ask_now(&m.name, &m.ssh); }
         let _ = woken.try_recv();
-        if roots.lock().unwrap().0 != said { continue; }
+        if late || roots.lock().unwrap().0 != said { continue; }
         if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(wait) { return; }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
@@ -1646,7 +1694,8 @@ mod tests {
         let fakes = format!("date() {{ if [ -e '{0}' ]; then echo 20; else : >'{0}'; echo 0; fi; }}; sleep() {{ echo \"rest $1\"; [ $1 = 5 ] || exit; }}; ", clock.display());
         let out = std::process::Command::new("sh").args(["-c", &(fakes + &turns(&[("true".into(), "false".into())]))]).output().unwrap();
         let _ = std::fs::remove_file(&clock);
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("0 -\n{}.\nrest 2\n", ".\nrest 5\n".repeat(4)));
+        // (signs while the project is read: as many as fit in before it, where `sleep` takes no time)
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_start_matches(".\n"), format!("0 -\n{}.\nrest 2\n", ".\nrest 5\n".repeat(4)));
 
         let failed = |code, why: &str| machine("box", "", Err(mallee_machines::Error::Failed(mallee_machines::Failure {
             at: mallee_machines::Where::Here, args: vec![], code, stderr: why.into(),
