@@ -707,6 +707,7 @@ impl Shell {
         }
         self.there.again();
         let (items, unread) = (self.inbox_items(), self.there.unread());
+        self.leave_menus(window, cx);
         let picker = self.close_worktrees();
         let back = window.focused(cx).filter(|_| !picker);
         let inbox = cx.new(|cx| Inbox { unread, ..Inbox::new(items, back, cx) });

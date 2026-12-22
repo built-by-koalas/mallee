@@ -680,6 +680,7 @@ impl Shell {
             self.toggle_inbox(window, cx);
         }
         let rows = self.palette_rows(cx);
+        self.leave_menus(window, cx);
         let picker = self.close_worktrees();
         let back = window.focused(cx).filter(|_| !picker);
         let palette = cx.new(|cx| Palette::new(rows, back, cx));

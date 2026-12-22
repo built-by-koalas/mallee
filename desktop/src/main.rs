@@ -346,8 +346,8 @@ impl Shell {
             doc.update(cx, |view, cx| view.set_children(&thread.subs, &self.marks, cx));
         }
         self.read_trees(cx);
-        self.read.extend(self.selected.clone().zip(active));
-        if let Some(key) = self.selected.clone() {
+        if let Some(key) = self.selected.clone().filter(|_| self.thread_shows()) {
+            self.read.extend(active.map(|active| (key.clone(), active)));
             self.mark_read(&key, cx);
         }
         self.bind_jobs(cx);
@@ -364,7 +364,7 @@ impl Shell {
         data.each(&mut |t| {
             if t.state == State::Done
                 && was.get(&t.key()) == Some(&State::Working)
-                && self.selected.as_ref() != Some(&t.key())
+                && !(self.selected.as_ref() == Some(&t.key()) && self.thread_shows())
             {
                 self.finished.insert(t.key());
             }
@@ -400,7 +400,7 @@ impl Shell {
         }
         self.leave_designs(cx);
         self.selected = Some(key);
-        (self.machines, self.page) = (None, None);
+        (self.machines, self.page, self.resume.account) = (None, None, None);
         self.show_selected(cx);
         self.focus_preview(cx);
     }
@@ -530,8 +530,8 @@ impl Render for Shell {
         let (notes, designs) = (self.notes_place(cx), self.designs_place(cx));
         let frame = || div().flex_1().min_w_0().min_h_0();
         let new = self.new_thread.is_some() || self.page.is_some();
-        // Notes, Designs and Machines have the window's width; the panel stays beside the relay's pages.
-        let away = notes.is_some() || designs.is_some() || self.machines.is_some();
+        // The panel stays beside the relay's pages.
+        let away = self.whole_width();
         let (bar, content) = if let Some(view) = &notes {
             (self.notes_bar(view, window, cx), div().flex_1().min_w_0().child(view.clone()))
         } else if let Some(view) = &designs {
@@ -619,7 +619,9 @@ fn close(cx: &mut App) {
     cx.defer(move |cx| {
         window
             .update(cx, |shell, window, cx| {
-                if shell.in_notes {
+                if shell.leave_menus(window, cx) {
+                    shell.focus_back(None, window, cx);
+                } else if shell.in_notes {
                     shell.in_notes = false;
                     cx.notify();
                 } else if shell.in_designs {

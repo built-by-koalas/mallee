@@ -105,7 +105,8 @@ fn agents(koala: &Thread, threads: &[Thread], project: usize, places: &[Machine]
                 agent: t.head.agent.clone(),
                 at: place(t.remote.as_ref().map_or("", |r| &r.machine), &t.head.cwd, places),
                 state: t.state,
-                live: t.pane.is_some(),
+                // A run has no terminal of its own, and may ask for one of its steps.
+                live: t.pane.is_some() || crate::factory::is_run(t) && matches!(t.state, State::Working | State::Waiting),
             });
         }
         for sub in &t.subs {
@@ -172,7 +173,12 @@ impl Shell {
 
     /// Reads the open project's worktrees here and, if `everywhere`, asks every machine; each shows as it answers.
     fn read_worktrees(&mut self, everywhere: bool, cx: &mut Context<Self>) {
-        let Some(root) = self.project().map(|p| p.root.clone()) else { return };
+        if let Some(root) = self.project().map(|p| p.root.clone()) {
+            self.read_worktrees_of(root, everywhere, cx);
+        }
+    }
+
+    fn read_worktrees_of(&mut self, root: String, everywhere: bool, cx: &mut Context<Self>) {
         let at = self.worktrees.projects.entry(root.clone()).or_default();
         at.read += 1;
         let read = at.read;
@@ -213,10 +219,10 @@ impl Shell {
         true
     }
 
-    /// One was made here: ⌘K, which reads them once, has it too.
-    pub(crate) fn reread_worktrees(&mut self, cx: &mut Context<Self>) {
-        if self.project().is_some_and(|p| self.places(p).is_some()) {
-            self.read_worktrees(false, cx);
+    /// One was made in this project, here or on a machine: ⌘K, which reads them once, has it too.
+    pub(crate) fn reread_worktrees(&mut self, root: &str, everywhere: bool, cx: &mut Context<Self>) {
+        if self.worktrees.projects.contains_key(root) {
+            self.read_worktrees_of(root.to_owned(), everywhere, cx);
         }
     }
 
@@ -300,6 +306,7 @@ impl Shell {
             Said::Dismiss => self.focus_back(None, window, cx),
             Said::Changed => {
                 self.read_worktrees(true, cx);
+                self.read_machines(cx);
                 if let Some(page) = &self.new_thread {
                     page.update(cx, |v, cx| v.read_trees(cx));
                 }
@@ -321,8 +328,8 @@ impl Shell {
                     self.focus_filter(window, cx);
                 }
             }
-            Said::New | Said::Make(_) => self.open_machines(At::New, cx),
-            Said::Stack(path) => self.open_machines(At::Stack(path.clone()), cx),
+            Said::New | Said::Make(_) => self.open_machines_of(picker.read(cx).root.clone(), At::New, cx),
+            Said::Stack(path) => self.open_machines_of(picker.read(cx).root.clone(), At::Stack(path.clone()), cx),
         }
     }
 

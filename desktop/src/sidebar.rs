@@ -333,7 +333,7 @@ impl Shell {
 
     pub(crate) fn unread(&self, thread: &Thread, key: &ThreadKey) -> bool {
         if thread.state != State::Done
-            || self.selected.as_ref() == Some(key)
+            || self.selected.as_ref() == Some(key) && self.thread_shows()
             || self.marks.muted(thread)
         {
             return false;

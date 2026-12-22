@@ -331,13 +331,30 @@ fn chip(id: &str, value: &str, t: &Theme) -> Stateful<Div> {
 
 impl Shell {
     pub(crate) fn open_machines(&mut self, at: At, cx: &mut Context<Self>) {
+        let root = self.status_project().map(|p| p.root.clone()).unwrap_or_default();
+        self.open_machines_of(root, at, cx);
+    }
+
+    /// The worktrees here on the page, by the names they go by.
+    #[cfg(test)]
+    pub(crate) fn machines_here(&self) -> Vec<String> {
+        self.machines.iter().flat_map(|p| &p.here).map(|w| w.label.as_ref().unwrap_or(&w.name).clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn machines_root(&self) -> Option<String> {
+        self.machines.as_ref().map(|p| p.root.clone())
+    }
+
+    /// For the project with this root, which the open thread may not be of.
+    pub(crate) fn open_machines_of(&mut self, root: String, at: At, cx: &mut Context<Self>) {
         if self.in_designs {
             self.leave_designs(cx);
             self.offer_new_thread(cx);
         }
         (self.in_notes, self.page) = (false, None);
-        let root = self.status_project().map(|p| p.root.clone()).unwrap_or_default();
-        let tree = self.tree.as_ref().map(|t| t.path.clone()).filter(|_| self.thread().is_some());
+        let here = self.thread().is_some() && self.status_project().is_some_and(|p| p.root == root);
+        let tree = self.tree.as_ref().map(|t| t.path.clone()).filter(|_| here);
         let checkout = tree.unwrap_or_else(|| root.clone());
         if self.machines.as_ref().is_none_or(|p| p.root != root) {
             let ssh = self.line("SSH target", "user@host", false, false, cx, |s, typed, cx| match typed {
@@ -443,7 +460,7 @@ impl Shell {
     }
 
     /// Reads the worktrees here, then asks every machine; each shows as it answers.
-    fn read_machines(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn read_machines(&mut self, cx: &mut Context<Self>) {
         enum Heard {
             Context(Result<NewWorktreeContext, String>),
             Here(Vec<Worktree>, Vec<String>),
@@ -662,10 +679,14 @@ impl Shell {
             with,
         };
         (new.busy, new.said) = (true, None);
+        let away = spec.machine.is_some();
         self.on_page(
             cx,
             move |say| say(alone::create_worktree(&spec)),
             move |s, made, cx| {
+                if made.is_ok() && let Some(root) = s.machines.as_ref().map(|p| p.root.clone()) {
+                    s.reread_worktrees(&root, away, cx);
+                }
                 if let Some(new) = s.machines.as_mut().and_then(|p| p.new.as_mut()) {
                     new.busy = false;
                     if made.is_ok() {

@@ -211,3 +211,64 @@ fn a_restart_opens_machines_a_projects_factory_or_the_run_you_were_in() {
     });
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The thread behind a page was read by a restart, though nobody saw it.
+#[test]
+fn a_restart_reads_no_thread_behind_a_page_and_keeps_a_page_that_waits_for_the_account() {
+    let (_home, _one) = crate::sidebar::tests::private_home();
+    let dir = folder("unread");
+    let done = |view: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+        view.update(cx, |s, cx| {
+            let t = &mut s.data.as_mut().unwrap().projects[1].threads[0];
+            t.state = State::Done;
+            let key = t.key();
+            s.data.as_mut().unwrap().unread.insert(key, vec![]);
+            s.show_listed(cx);
+        });
+        cx.run_until_parked();
+    };
+    let unread = |view: &gpui::Entity<Shell>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| {
+        let t = &s.data.as_ref().unwrap().projects[1].threads[0];
+        assert_eq!(s.selected, Some(t.key()));
+        (s.unread(t, &t.key()), s.data.as_ref().unwrap().unread.contains_key(&t.key()))
+    });
+    run(&dir, &["new", "old"], |view, cx| {
+        select("new", &dir, view, cx);
+        view.update(cx, |s, cx| s.open_notes(cx));
+        cx.run_until_parked();
+    });
+    run(&dir, &["new", "old"], |view, cx| {
+        // As at the start: nothing is open yet, and the reading says it is done.
+        view.update(cx, |s, _| {
+            (s.in_notes, s.selected, s.document, s.resume.on) = (false, None, None, true);
+            s.read.clear();
+        });
+        done(view, cx);
+        assert!(view.read_with(cx, |s, _| s.in_notes));
+        assert_eq!(unread(view, cx), (true, true));
+        // Seen once Notes is left.
+        view.update(cx, |s, cx| {
+            s.in_notes = false;
+            s.show_listed(cx);
+        });
+        assert_eq!(unread(view, cx), (false, false));
+    });
+    // The team thread open is not known before the account is: ended by then, the app has it still.
+    let team = Some(Page::Team("lab/plans".into()));
+    let kept = || drafts::kept::<Kept>(&dir.join("kept/desktop-place"));
+    let mut place = kept();
+    place.page.clone_from(&team);
+    drafts::keep(&dir.join("kept/desktop-place"), &place).unwrap();
+    run(&dir, &["new", "old"], |view, cx| {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!((at(view, cx).as_deref(), kept().page), (Some("new"), team.clone()));
+    });
+    // The person goes on elsewhere: it does not come over that.
+    run(&dir, &["new", "old"], |view, cx| {
+        select("old", &dir, view, cx);
+        assert!(view.read_with(cx, |s, _| s.resume.account.is_none()));
+        assert_eq!(kept().page, None);
+    });
+    fs::remove_dir_all(&dir).unwrap();
+}

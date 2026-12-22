@@ -133,14 +133,19 @@ impl Shell {
         let theme = cx.global::<Theme>();
         let hover = theme.hov;
         let focus = theme.tint_s;
+        // Its mark beside Inbox is out of sight with the sidebar.
+        let waits = self.sidebar_away() && self.inbox_waits();
         tool()
+            .relative()
             .id("sidebar-toggle")
             .debug_selector(|| "sidebar-toggle".into())
             .focusable()
             .tab_stop(true)
             .focus_visible(move |r| r.bg(focus))
             .role(Role::Button)
-            .aria_label(if self.sidebar_away() {
+            .aria_label(if waits {
+                "Show sidebar: an agent waits for you"
+            } else if self.sidebar_away() {
                 "Show sidebar"
             } else {
                 "Hide sidebar"
@@ -149,6 +154,9 @@ impl Shell {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(icon!("sidebar", theme.t2))
+            .children(crate::icons::state_glyph(crate::State::Waiting, theme).filter(|_| waits).map(|mark| {
+                mark.debug_selector(|| "state-toggle".into()).absolute().top(px(-1.)).right(px(-3.))
+            }))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
     }
@@ -567,9 +575,13 @@ impl Shell {
         self.hidden || self.narrow && self.panel_shows()
     }
 
-    /// Notes, Designs and Machines have the window's width: an open right sidebar waits behind them.
+    /// Notes, Designs, Machines and a project's Factory have the window's width: an open right sidebar waits behind them.
+    pub(crate) fn whole_width(&self) -> bool {
+        self.in_notes || self.in_designs || self.machines.is_some() || matches!(self.page, Some(crate::relay::Page::Factory(_)))
+    }
+
     fn panel_shows(&self) -> bool {
-        self.panel.is_some() && !self.in_notes && !self.in_designs && self.machines.is_none()
+        self.panel.is_some() && !self.whole_width()
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {

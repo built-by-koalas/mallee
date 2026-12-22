@@ -506,6 +506,8 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
 
     // Renamed from its row: the chip follows, and New thread's list; the folder and branch stay.
     click(cx, "New thread in dodoma");
+    // Machines, open behind it, has the new name too.
+    view.update(cx, |s, cx| s.open_machines(At::List, cx));
     find(cx, "dodoma");
     press(cx, "right r");
     press(cx, "backspace backspace backspace backspace backspace backspace");
@@ -515,6 +517,8 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     until(cx, "it in New thread", |cx| {
         view.read_with(cx, |s, cx| s.new_thread.as_ref().unwrap().read(cx).trees.iter().any(|w| w.label.as_deref() == Some("plans")))
     });
+    until(cx, "it on Machines", |cx| view.read_with(cx, |s, _| s.machines_here().iter().any(|w| w == "plans")));
+    view.update(cx, |s, _| s.machines = None);
     assert!(Path::new(&dodoma).exists());
     press(cx, "escape");
 
@@ -564,6 +568,31 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     });
     cx.run_until_parked();
     assert!(shows(cx, "worktree-chip") && shows(cx, "Old tabs") && !shows(cx, "Saves"));
+
+    // New worktree… is made in the picker's project, whichever the open thread is of.
+    let root = view.update(cx, |s, _| {
+        let data = s.data.as_mut().unwrap();
+        let root = data.projects[0].root.clone();
+        data.projects.push(crate::catalog::Project { root: "/dev/null/elsewhere".into(), threads: vec![] });
+        data.koala.subs.push(Thread { project: Some(1), ..thread("away", "codex", State::Idle, "/dev/null/elsewhere", None, false, vec![]) });
+        s.selected = Some(ThreadKey::Pane("%away".into()));
+        assert_eq!((s.project, s.checkout_project()), (0, 1));
+        root
+    });
+    for said in [Said::New, Said::Stack(root.clone())] {
+        view.update_in(cx, |s, window, cx| {
+            let picker = cx.new(|cx| Picker::new(root.clone(), None, cx));
+            s.worktree_said(&picker, &said, window, cx);
+        });
+        assert_eq!(view.read_with(cx, |s, _| s.machines_root()), Some(root.clone()));
+        view.update(cx, |s, _| s.machines = None);
+    }
+    view.update(cx, |s, _| {
+        let data = s.data.as_mut().unwrap();
+        data.koala.subs.pop();
+        data.projects.pop();
+        s.selected = Some(ThreadKey::Pane("%Old tabs".into()));
+    });
 
     // Machines, Designs and Notes give way to each other, and to what is said on the thread's place.
     let places = |cx: &mut VisualTestContext, go: fn(&mut Shell, &mut Context<Shell>)| {
