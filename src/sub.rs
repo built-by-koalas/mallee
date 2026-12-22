@@ -1016,7 +1016,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !new && !compare && mode != "plan" && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
-        tell(&p, &task)?;
+        tell_by(&p, &task, mux::say_task)?;
         mux::tag(&p.id, "task", &headline(&task));
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
