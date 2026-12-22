@@ -180,9 +180,7 @@ impl Words {
                         let Some((stands, words)) = known.filter(|_| p["over"].is_array()) else { return changed("This message may have been sent already, or doesn't wait any more. It stays where it is."); };
                         if !stands && holds(&k.draft, &words) { continue; }
                         // no more in the box: another window can have sent them since, so they don't go back there as unsent
-                        if let Some((before, after)) = format!("\n\n{text}\n\n").rsplit_once(&format!("\n\n{words}\n\n")) {
-                            text = [before, after].map(|part| part.trim_matches('\n')).into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
-                        }
+                        text = without(text, &words);
                         if !stands && k.sent.iter().all(|s| s.key != id) { k.sent.push(Sent { key: id.into(), text: words, ..Default::default() }); }
                     }
                     k.sent.retain(|s| !has(&p["done"], &s.key));
@@ -198,9 +196,9 @@ impl Words {
                 if k.used(key) { return Ok(json!({"id": key})); }
                 if k.queue.len() >= 50 { return Err(json!({"error": "50 messages wait already."})); }
                 let to = To::read(&p["target"]).ok_or(json!({"error": "Its agent doesn't run. Send this instead."}))?;
-                k.queue.push(Waiting { id: key.into(), text, to, run: self.run.clone(), held: None, maybe: false });
                 remember(&mut k.past, key);
-                if !self.older(stream, now, p) && let Some(draft) = p["draft"].as_str() { k.draft = draft.into(); }
+                if !self.older(stream, now, p) && let Some(draft) = p["draft"].as_str() { k.left_with(&text, draft, &p["over"]); }
+                k.queue.push(Waiting { id: key.into(), text, to, run: self.run.clone(), held: None, maybe: false });
                 Ok(json!({"id": key}))
             })),
             "unqueue" => self.change(thread, |k| {
@@ -252,7 +250,7 @@ impl Words {
             k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), again, ..Default::default() });
             if !self.older(stream, now, p) {
                 match p["draft"].as_str() {
-                    Some(draft) => k.draft = draft.into(),
+                    Some(draft) => k.left_with(text, draft, &p["over"]),
                     None => k.no_draft(text),
                 }
             }
@@ -467,6 +465,9 @@ impl Kept {
             match (self.used(key), self.never.iter().any(|k| k == key)) {
                 // taken back, or a file was lost: nobody knows what became of them, so they stand beside the box
                 (true, true) if !self.stands(key) => self.sent.push(Sent { key: key.into(), text: words.into(), ..Default::default() }),
+                // they went, and stand nowhere now but in the box: another window put them back there, and this one takes them
+                // for its own old text
+                (true, false) if !self.stands(key) && holds(&self.draft, words) && !holds(&draft, words) => all.push(words.to_owned()),
                 (true, _) => {}
                 (false, _) => { remember(&mut self.never, key); all.push(words.to_owned()); }
             }
@@ -474,11 +475,20 @@ impl Kept {
         all.push(draft);
         all.retain(|t| !t.is_empty());
         let said = all.join("\n\n");
-        self.draft = match over.as_array() {
-            Some(over) => joined(&self.draft, &over.iter().filter_map(Value::as_str).collect::<Vec<_>>(), &said),
+        self.draft = match texts(over) {
+            Some(over) => joined(&self.draft, &over, &said),
             None => said,
         };
         Ok(())
+    }
+
+    /// `text` leaves the box to be sent or to wait, and `draft` is what its window has left there. With `over` another one's
+    /// words stay, as with a draft; but where `draft` stood there already, beside what goes now, that is no draft said again.
+    fn left_with(&mut self, text: &str, draft: &str, over: &Value) {
+        let Some(over) = texts(over) else { return self.draft = draft.into() };
+        let mut now = joined(&self.draft, &over, draft);
+        if now == self.draft && !holds(draft, text) && over.iter().any(|o| holds(o, text)) { now = without(now, text); }
+        self.draft = now;
     }
 
     /// These words were surely not sent: said so with them, and whoever wants to go on from there can.
@@ -500,6 +510,15 @@ impl Kept {
 
 /// Whether these words stand there in one piece.
 fn holds(text: &str, words: &str) -> bool { !words.trim().is_empty() && format!("\n\n{text}\n\n").contains(&format!("\n\n{words}\n\n")) }
+
+/// Where they stand there in one piece, the last time: gone.
+fn without(text: String, words: &str) -> String {
+    let all = format!("\n\n{text}\n\n");
+    let Some((before, after)) = all.rsplit_once(&format!("\n\n{words}\n\n")) else { return text };
+    [before, after].map(|part| part.trim_matches('\n')).into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+fn texts(over: &Value) -> Option<Vec<&str>> { Some(over.as_array()?.iter().filter_map(Value::as_str).collect()) }
 
 /// What is in the box once a window has written `said` over one of `over`, which are all the texts it knows of here. Is it
 /// none of these by now, another window wrote: its words stay, before those that were said. Only what this one wrote before
@@ -1026,6 +1045,60 @@ mod tests {
         assert!(page.words.take("pane:7:%1", "wait-one", &target, "send-it-one").is_err());
         page.thread = "claude:c4";
         assert_eq!(page.kept("draft"), "");
+    }
+
+    #[test]
+    fn a_message_that_comes_late_leaves_what_another_window_wrote_since() {
+        // (what the window had saved, what stands there by now, what it sends of it and leaves in the box, and what is there then)
+        for (over, now, text, draft, left) in [
+            // the line was gone as Send was pressed, and another window wrote before it came through (seeds 12092 and 16063)
+            (&["Fix the cart\n\nThen this"][..], "Their words\n\nFix the cart\n\nThen this", "Fix the cart\n\nThen this", "", "Their words"),
+            (&["", "Fix the cart"], "Their words\n\nFix the cart", "Fix the cart", "", "Their words"),
+            // nobody wrote: as it was said
+            (&["Fix the cart\n\nThen this"], "Fix the cart\n\nThen this", "Fix the cart", "Then this", "Then this"),
+            // the rest stood there already: what is sent goes all the same, and only that
+            (&["Fix the cart\n\nThen this"], "Fix the cart\n\nThen this\n\nTheir words", "Fix the cart", "Then this", "Then this\n\nTheir words"),
+            // another window wrote the same by itself, and this one never had it there: it stays
+            (&["Then this"], "Fix the cart\n\nThen this", "Fix the cart", "Then this", "Fix the cart\n\nThen this"),
+        ] {
+            for method in ["say", "queue"] {
+                let dir = tempfile::tempdir().unwrap();
+                let page = page(&dir);
+                page.ask("b", "draft", "", json!({"text": now, "over": [""], "n": 1})).unwrap();
+                let target = json!({"pane": "%1", "pid": 7, "agent": "claude"});
+                page.ask("a", method, "press-one", json!({"text": text, "draft": draft, "over": over, "target": target, "n": 2})).unwrap();
+                assert_eq!(page.kept("draft"), left, "{method}: {text} out of {now}");
+                assert_eq!(page.kept(if method == "say" { "sent" } else { "queue" })[0]["text"], text);
+                // overtaken by its own window's next save, it leaves the box as it is
+                page.ask("a", "draft", "", json!({"text": "Typed since", "n": 4})).unwrap();
+                page.ask("a", method, "press-two", json!({"text": "Typed", "draft": "", "over": ["Typed since"], "target": target, "n": 3})).unwrap();
+                assert_eq!(page.kept("draft"), "Typed since");
+            }
+        }
+    }
+
+    #[test]
+    fn a_last_save_keeps_a_sent_message_that_another_window_put_back() {
+        // seed 16116: it arrived and its answer didn't, another window put it back into the box, and the first one closes
+        let close = |now: &str, done: Value, text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let page = page(&dir);
+            page.ask("a", "say", "press-one", json!({"text": "Fix the cart\n\nThen this", "draft": "", "over": [""], "n": 1})).unwrap();
+            page.ask("b", "draft", "", json!({"text": now, "over": [""], "done": done, "n": 1})).unwrap();
+            let left = json!([{"key": "press-one", "text": "Fix the cart\n\nThen this"}]);
+            page.ask("a", "draft", "", json!({"text": text, "over": ["Fix the cart\n\nThen this", ""], "left": left, "n": 2})).unwrap();
+            assert_eq!(page.ask("a", "say", "press-one", json!({"text": "Fix the cart\n\nThen this", "draft": ""})), Ok(super::super::maybe()), "never a second time");
+            (page.kept("draft"), page.kept("sent").as_array().unwrap().len())
+        };
+        let back = "Fix the cart\n\nThen this";
+        assert_eq!(close(back, json!(["press-one"]), "More"), (json!("Fix the cart\n\nThen this\n\nMore"), 0));
+        assert_eq!(close(&format!("Their words\n\n{back}"), json!(["press-one"]), "More"), (json!("Their words\n\nFix the cart\n\nThen this\n\nMore"), 0));
+        // it stands among those sent: it isn't put into the box as well
+        assert_eq!(close("", json!([]), "More"), (json!("More"), 1));
+        // a turn has it, and nobody put it back
+        assert_eq!(close("", json!(["press-one"]), "More"), (json!("More"), 0));
+        // this window has it in its box itself: once
+        assert_eq!(close(back, json!(["press-one"]), &format!("{back}\n\nMore")), (json!("Fix the cart\n\nThen this\n\nMore"), 0));
     }
 
     #[test]
