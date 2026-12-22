@@ -327,7 +327,7 @@ impl Shell {
             return;
         };
         cx.background_executor()
-            .spawn(async move { keep_read(&mallee::config_file("unread"), lines) })
+            .spawn(async move { alone::keep_read(&mallee::config_file("unread"), lines) })
             .detach();
     }
 
@@ -437,36 +437,6 @@ impl Shell {
         }
         cx.notify();
     }
-}
-
-/// Lines taken off the unread file, one caller at a time: Mark all read reads many threads at once.
-fn keep_read(file: &std::path::Path, lines: Vec<(String, String)>) {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    for (root, target) in lines {
-        let mut now = alone::unread(file, &root);
-        if now.remove(&target) {
-            alone::keep_unread(file, &root, &now);
-        }
-    }
-}
-
-#[test]
-fn threads_read_at_once_all_come_off_the_unread_file() {
-    let file = std::env::temp_dir().join(format!("mallee-desktop-unread-{}", std::process::id()));
-    let targets: Vec<String> = (0..64).map(|i| format!("local:/shop#%{i}")).collect();
-    alone::keep_unread(&file, "/shop", &targets.iter().cloned().collect());
-    let start = std::sync::Barrier::new(targets.len());
-    std::thread::scope(|s| {
-        for t in &targets {
-            s.spawn(|| {
-                start.wait();
-                keep_read(&file, vec![("/shop".into(), t.clone())]);
-            });
-        }
-    });
-    assert!(alone::unread(&file, "/shop").is_empty());
-    std::fs::remove_file(&file).unwrap();
 }
 
 impl Render for Shell {

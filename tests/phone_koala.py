@@ -228,7 +228,9 @@ fi
     (home / "bin/pi").write_text('#!/bin/sh\ntest "$1" = --list-models || exit 1\nwhile test -d "$HOME" && ! test -e "$HOME/let-pi-finish"; do sleep .05; done\nprintf "example current\\n"\n')
     phone = Phone(home, "--sessions")
     try:
-        assert phone.hello == {"connect": 1, "koala": 1, "sessions": True}
+        host = phone.hello.pop("host")
+        assert host and host != "this Mac"
+        assert phone.hello == {"connect": 1, "koala": 1, "sessions": True, "home": 1}
 
         def event(name):
             return next((r for r in phone.events if r.get("event") == name), None) or phone.until(lambda r: r.get("event") == name)
@@ -349,7 +351,10 @@ fi
         assert "error" in phone.request("answer", n=[1], target=b, question=q)
         choice = home / (b["conv"] + ".choice")
         assert not choice.exists()
-        q2 = phone.request("state")["result"]["asks"]
+        # the screen is read again a moment after the hook: until then the question is still the old one
+        end = time.monotonic() + 8
+        while (q2 := phone.request("state")["result"]["asks"])["prompt"] != q2["request"] and time.monotonic() < end:
+            time.sleep(.1)
         assert q["request"] != q2["request"]
         assert phone.request("answer", n=[2], target=b, question=q2).get("result") is True
         select(a, "Reply to first koala")

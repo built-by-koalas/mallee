@@ -58,6 +58,15 @@ Run `mallee connect --koala --sessions` over SSH to browse the host’s running 
 - Send `say`, `answer` and `interrupt` with the **current** `state.target` in `params.target`. Wait for state after a selection. A successful `say` returns `{"through":9}` with the last live turn number before submission, or zero for a new chat. Match only newer live requests to confirm delivery, including during the initial replay. An answer also needs the entire displayed `question`, including its `request`. Without a request ID the question needs the desktop. Input is serialized with the desktop. Close a direct Terminal attachment before typing on the phone.
 - Send `{"id":4,"method":"home"}` to stop following without ending the conversation. A second phone receives `occupied` until the first lets go. Use the ping and retry rules below.
 
+#### Every thread
+
+A first line with `"home":1` can also list every thread, not only koalas. `host` is that computer’s own name. Without `home` the host is older: use the koala list. Nothing below costs the host anything until it is asked for, and a client that never asks sees the stream above unchanged.
+
+- Send `{"id":2,"method":"watch"}` for `home` events. Each holds the whole list and comes only when it changed: `machines` (this one first, each `ok`, `connecting`, `offline` or `old`, with the reason in `said`) and `threads`. A thread has an opaque `thread` ID, its `machine`, `project`, `worktree` (empty for the main checkout), `branch`, `agent`, `title` and `state`: `asks`, `working`, `unread`, `idle` or `failed`. A helper has the `parent` that started it and its `name`. A missing optional field means not known.
+- Send `{"id":3,"method":"read","params":{"thread":"…"}}` to mark one read. It is the same unread mark the terminal and the desktop app keep.
+
+The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had. An agent that has not named its conversation yet is listed by its pane, and by the conversation once it has one.
+
 The sessions stream excludes project windows and inbox actions. On earlier streams, a window’s `name` and legacy ID (such as `s42` for `%42`) can both identify the machine for a transcript step. Treat that match as local display metadata. An answer always needs the original pane and displayed prompt.
 
 For the single-conversation protocol run `mallee connect --koala` in a project. It prefers that checkout’s active desktop koala, including older panes without a project tag. With no desktop it can join a free pane or start on first input. Each koala gets a default checkout in `MALLEE_KOALA_PROJECT`. Add `--new` for a fresh chat or before an exact `reconnect` by conversation ID and pane. As with `mallee serve`, you can pass `--agent`, `--model` and `--effort`.

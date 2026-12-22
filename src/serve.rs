@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::types::{Asks, Turn};
-use crate::{Msg, Open, Session, agents, koala, mux, recap};
+use crate::{Msg, Open, Session, agents, home::Home, koala, mux, recap};
 
 /// What a request asks, read off its line.
 #[derive(serde::Deserialize)]
@@ -157,7 +157,8 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         let _ = tx.send(Msg::Request(None));
     });
     let out = Output::new(std::fs::File::from(stdout), &s, Duration::from_secs(45));
-    let hello = project.as_ref().map(|_| if sessions { sessions_greeting() }
+    let home = project.as_ref().filter(|_| sessions).map(|dir| Home::new(dir.clone()));
+    let hello = project.as_ref().map(|_| if let Some(home) = &home { with_home(sessions_greeting(), &home.host) }
         else { greeting(machines, crate::alone::projects(&crate::config_file("projects"))) });
     let inbox = project.map(|dir| {
         let tx = s.tx.clone();
@@ -181,7 +182,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         });
         (stop, reader)
     });
-    let result = stream(&mut s, out, hello, fresh);
+    let result = stream(&mut s, out, hello, fresh, home);
     // the agent keeps running, as when mallee's screen quits; tmux's client let go of as a client asks
     s.unfollow();
     if s.phone_lease.take().is_none() { mux::release(&s.pane()); }
@@ -200,6 +201,13 @@ fn sessions_greeting() -> Value {
     json!({"connect": crate::alone::CONNECT, "koala": 1, "sessions": true})
 }
 
+/// A phone that sees `home` may send `watch`, and gets the list of every thread instead of koala's alone.
+fn with_home(mut hello: Value, host: &str) -> Value {
+    hello["home"] = json!(1);
+    hello["host"] = json!(host);
+    hello
+}
+
 fn greeting(machines: Vec<String>, projects: Vec<String>) -> Value {
     json!({"connect": crate::alone::CONNECT, "koala": 1, "machines": machines, "projects": projects})
 }
@@ -208,7 +216,7 @@ fn opened(s: &Session) -> Value {
     json!({"event": "opened", "root": s.root, "branch": s.branch, "agent": s.agent, "model": s.model, "pane": s.pane()})
 }
 
-fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -> io::Result<()> {
+fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, mut home: Option<Home>) -> io::Result<()> {
     let mut said = Said::default();
     if let Some(hello) = hello { say(&mut out, &hello)?; }
     say(&mut out, &opened(s))?;
@@ -221,6 +229,10 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -
             if let Msg::Snapshot(line) = msg {
                 writeln!(out, "{line}")?;
                 out.flush()?;
+                continue;
+            }
+            if let Msg::Home(news) = msg {
+                if let Some(home) = &mut home { home.hear(news); }
                 continue;
             }
             if s.sessions && let Msg::Agents(list) = &msg {
@@ -243,6 +255,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -
                 say(&mut out, &json!({"event": "recap", "kind": format!("{kind:?}").to_lowercase(), "text": text}))?;
             }
         }
+        if let Some(list) = home.as_mut().and_then(Home::changed) { say(&mut out, &list)?; }
         let checked = Instant::now();
         if out.deadline.is_some_and(|at| checked >= at) { break; }
         s.settle();
@@ -273,7 +286,9 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -
                     }
                     Ok(r) => {
                         s.dirty = true;
-                        let result = if s.sessions {
+                        let result = if let Some(home) = &mut home && matches!(r.method.as_str(), "watch" | "read") {
+                            home_request(s, home, &r.method, &r.params)
+                        } else if s.sessions {
                             session_request(s, &r.method, &r.params)
                         } else if matches!(r.method.as_str(), "attach" | "reconnect") && !fresh {
                             Err(format!("{} needs serve --new", r.method).into())
@@ -296,6 +311,17 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool) -
     }
     out.completed()?;
     Ok(())
+}
+
+/// What a phone with the list of every thread asks, beside today's requests.
+fn home_request(s: &Session, home: &mut Home, method: &str, p: &Value) -> Result<Value, Refusal> {
+    match method {
+        // (`local`: another machine's host asks, and reaches the rest itself)
+        "watch" => home.watch(p["local"] == true, &s.tx),
+        "read" => home.mark_read(p["thread"].as_str().unwrap_or("")).ok_or(Refusal::Gone)??,
+        _ => return Err(format!("no method {method}").into()),
+    }
+    Ok(json!(true))
 }
 
 fn session_request(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
@@ -628,6 +654,24 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), std::fs::read_to_string(fixture).unwrap());
     }
 
+    /// One of every line of the list of threads and what follows from it, in made-up words, for the phone's own
+    /// tests: UPDATE_PHONE_FIXTURE=1 writes it.
+    #[test]
+    fn phone_v2_fixture() {
+        let mut home = crate::home::sample();
+        let mut out = Vec::new();
+        say(&mut out, &with_home(sessions_greeting(), &home.host)).unwrap();
+        say(&mut out, &Answer { id: json!(2), result: true }).unwrap();
+        say(&mut out, &home.changed().unwrap()).unwrap();
+        assert!(home.changed().is_none());
+        say(&mut out, &Answer { id: json!(3), result: true }).unwrap();
+        let fixture = "ios/MalleeTests/home.jsonl";
+        if std::env::var("UPDATE_PHONE_FIXTURE").as_deref() == Ok("1") {
+            std::fs::write(fixture, &out).unwrap();
+        }
+        assert_eq!(String::from_utf8(out).unwrap(), std::fs::read_to_string(fixture).unwrap());
+    }
+
     #[test]
     fn slow_desktop_writes_do_not_expire_like_a_phone() {
         struct Slow;
@@ -642,7 +686,7 @@ mod tests {
         let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx.clone(), rx);
         let out = Output::new(Slow, &s, Duration::from_millis(5));
         tx.send(Msg::Request(None)).unwrap();
-        stream(&mut s, out, None, true).unwrap();
+        stream(&mut s, out, None, true, None).unwrap();
     }
 
     #[test]
@@ -670,7 +714,7 @@ mod tests {
         tx.send(Msg::Snapshot("[]".into())).unwrap();
         tx.send(Msg::Request(None)).unwrap();
         let start = Instant::now();
-        let result = stream(&mut s, out, None, true);
+        let result = stream(&mut s, out, None, true, None);
         drop(release);
         assert!(started.try_recv().is_ok());
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);

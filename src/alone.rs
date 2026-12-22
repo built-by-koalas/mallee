@@ -458,7 +458,7 @@ pub fn follow_machines(root: &str, again: std::sync::mpsc::Receiver<()>, say: im
 /// One machine's stream, opened again each time it ends (after a while, or once `woken`), until `tell`
 /// (a change made to the machine and said) returns false, or nothing wakes it any more.
 fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: impl Fn(&dyn Fn(&mut places::Machine)) -> bool) {
-    use std::io::{BufRead, Read};
+    use std::io::BufRead;
     use std::process::Stdio;
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
@@ -507,16 +507,7 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
                 continue;
             }
         };
-        // what it says on stderr read as it comes (unread, a pipe that fills stops it), its last 4 KiB kept
-        let mut err = child.stderr.take().expect("piped");
-        let stderr = std::thread::spawn(move || {
-            let (mut kept, mut buf) = (Vec::new(), [0u8; 4096]);
-            while let Ok(n @ 1..) = err.read(&mut buf) {
-                kept.extend_from_slice(&buf[..n]);
-                kept.drain(..kept.len().saturating_sub(4096));
-            }
-            String::from_utf8_lossy(&kept).into_owned()
-        });
+        let stderr = last_words(child.stderr.take().expect("piped"));
         // (its stdin stays open, held by `child`, while it is read: the end of it ends `mallee connect` there)
         let mut out = std::io::BufReader::new(child.stdout.take().expect("piped"));
         let (mut refused, mut line, mut first) = (None, String::new(), true);
@@ -546,8 +537,21 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
     }
 }
 
+/// What it says on stderr read as it comes (unread, a pipe that fills stops it), its last 4 KiB kept.
+pub(crate) fn last_words(mut err: std::process::ChildStderr) -> std::thread::JoinHandle<String> {
+    use std::io::Read;
+    std::thread::spawn(move || {
+        let (mut kept, mut buf) = (Vec::new(), [0u8; 4096]);
+        while let Ok(n @ 1..) = err.read(&mut buf) {
+            kept.extend_from_slice(&buf[..n]);
+            kept.drain(..kept.len().saturating_sub(4096));
+        }
+        String::from_utf8_lossy(&kept).into_owned()
+    })
+}
+
 /// The first line of a machine's stream: its version, or why it is not one this mallee reads.
-fn version(line: &str) -> Result<(), String> {
+pub(crate) fn version(line: &str) -> Result<(), String> {
     match serde_json::from_str::<serde_json::Value>(line).ok().and_then(|v| v["connect"].as_u64()) {
         Some(CONNECT) => Ok(()),
         Some(n) => Err(format!("its mallee speaks connect v{n}, this one v{CONNECT}: update the older one")),
@@ -572,15 +576,8 @@ fn heard(m: &mut places::Machine, ws: Vec<places::Worktree>) {
 /// its exit and what it said on stderr, `at` the machine). Not reached, or its stream ended, it is away,
 /// kept as it was last seen; reached and answered that it cannot (no mallee, too old), it says so.
 fn ended(m: &mut places::Machine, refused: Option<&str>, code: Option<i32>, stderr: &str, at: &str) {
-    let first = mallee_machines::run::first_line(stderr.trim());
     let older = stderr.contains("unknown argument");
-    m.detail = match (refused, code) {
-        (Some(why), _) => why.into(),
-        (_, Some(127)) => "mallee is not installed there".into(),
-        _ if older => "its mallee is older: update it to connect".into(),
-        _ if first.is_empty() => "its stream ended".into(),
-        _ => format!("{at}: {first}"),
-    };
+    m.detail = why_ended(refused, code, stderr, at);
     m.answers = match code {
         // it answered that it cannot: nothing of what it said before holds
         _ if refused.is_some() || older || code == Some(127) => { m.worktrees.clear(); Some(true) }
@@ -590,9 +587,23 @@ fn ended(m: &mut places::Machine, refused: Option<&str>, code: Option<i32>, stde
     };
 }
 
+pub(crate) const OLDER: &str = "its mallee is older: update it to connect";
+
+/// Why a machine's stream ended, in words.
+pub(crate) fn why_ended(refused: Option<&str>, code: Option<i32>, stderr: &str, at: &str) -> String {
+    let first = mallee_machines::run::first_line(stderr.trim());
+    match (refused, code) {
+        (Some(why), _) => why.into(),
+        (_, Some(127)) => "mallee is not installed there".into(),
+        _ if stderr.contains("unknown argument") => OLDER.into(),
+        _ if first.is_empty() => "its stream ended".into(),
+        _ => format!("{at}: {first}"),
+    }
+}
+
 /// The shell line that runs mallee with these words on another machine (where its PATH may not have
 /// it yet).
-fn mallee_line(words: &[&str]) -> String {
+pub(crate) fn mallee_line(words: &[&str]) -> String {
     let words: Vec<String> = words.iter().map(|w| tmux::quote(w)).collect();
     format!("{}; exec mallee {}", hosts::PATH, words.join(" "))
 }
@@ -947,6 +958,36 @@ pub fn keep_unread(file: &std::path::Path, root: &str, now: &std::collections::H
     lines.extend(mine.into_iter().map(|t| format!("{root}\t{t}")));
     let _ = file.parent().map(std::fs::create_dir_all);
     let _ = std::fs::write(file, lines.iter().map(|l| format!("{l}\n")).collect::<String>());
+}
+
+/// Lines taken off the unread file, one caller at a time: Mark all read reads many threads at once.
+pub fn keep_read(file: &std::path::Path, lines: Vec<(String, String)>) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    for (root, target) in lines {
+        let mut now = unread(file, &root);
+        if now.remove(&target) {
+            keep_unread(file, &root, &now);
+        }
+    }
+}
+
+#[test]
+fn threads_read_at_once_all_come_off_the_unread_file() {
+    let file = std::env::temp_dir().join(format!("mallee-unread-many-{}", std::process::id()));
+    let targets: Vec<String> = (0..64).map(|i| format!("local:/shop#%{i}")).collect();
+    keep_unread(&file, "/shop", &targets.iter().cloned().collect());
+    let start = std::sync::Barrier::new(targets.len());
+    std::thread::scope(|s| {
+        for t in &targets {
+            s.spawn(|| {
+                start.wait();
+                keep_read(&file, vec![("/shop".into(), t.clone())]);
+            });
+        }
+    });
+    assert!(unread(&file, "/shop").is_empty());
+    std::fs::remove_file(&file).unwrap();
 }
 
 /// The projects mallee has been opened in, alone (folders, a repository's by its main checkout), the

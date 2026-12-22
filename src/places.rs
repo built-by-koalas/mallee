@@ -8,6 +8,12 @@ pub fn this_host() -> &'static str {
     if cfg!(target_os = "macos") { "this Mac" } else { "this computer" }
 }
 
+/// This machine's own name, for a list read on another device: there "this Mac" would be the wrong one.
+pub fn host_name() -> Option<String> {
+    let out = std::process::Command::new("hostname").arg("-s").stdin(std::process::Stdio::null()).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|name| !name.is_empty())
+}
+
 /// Who waits on you, who works, what finished unread, on every machine .
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default)]

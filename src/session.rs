@@ -26,6 +26,8 @@ pub enum Msg {
     Request(Option<String>),
     /// A connect snapshot alongside the session events.
     Snapshot(String),
+    /// The phone's list of threads: what is here, or what another machine said.
+    Home(crate::home::News),
     /// what the dashboard's reader read of each worktree here
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),

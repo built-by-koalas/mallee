@@ -157,13 +157,23 @@ impl Target {
     }
 }
 
+/// The first line of what was said, cut for a row.
+pub(crate) fn short(s: &str) -> String {
+    s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(180).collect()
+}
+
+/// What a koala's thread is called by what it was first asked: never a command or a handoff.
+pub(crate) fn title(asked: &str) -> String {
+    let request = asked.trim().trim_start_matches("/goal ").trim();
+    if request.starts_with('/') || crate::handoff::is_handoff(request) { String::new() } else { short(request) }
+}
+
 /// Home is the agent directory's top-level panes only. Don't send the worktree inbox
 /// or enumerate saved conversations, including those of subs in this same directory.
 pub(crate) fn snapshot(root: &str) -> Value {
     let panes = mux::panes(root);
     let current = current(&panes, None);
     let mut rows = Vec::new();
-    let short = |s: &str| s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(180).collect::<String>();
     for p in panes.iter().filter(|p| main_agent(p)) {
         let target = Target::of(p);
         let detail = session::detail_of(&p.agent, &mux::capture(&p.id));
@@ -171,8 +181,7 @@ pub(crate) fn snapshot(root: &str) -> Value {
         let (mut title, mut last) = (String::new(), String::new());
         if !target.conv.is_empty() && let Some(mut c) = readers::find(Some(&p.agent), &[root.to_owned()], &target.conv) {
             if c.agent == "claude" { readers::claude::refresh(&mut c); }
-            let request = c.asked.trim().trim_start_matches("/goal ").trim();
-            if !request.starts_with('/') && !crate::handoff::is_handoff(request) { title = short(request); }
+            title = self::title(&c.asked);
             last = short(&c.said);
             if !c.model.is_empty() { model = c.model; }
         }

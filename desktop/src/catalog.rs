@@ -1,13 +1,13 @@
 //! A single read of the agent histories for all local projects and koala.
 use jiff::{Timestamp, Zoned};
-use mallee::{alone, config_file, mux, readers, session, sub, tmux, types::ConversationHead};
+use mallee::{catalog::Sources, mux, readers, session, tmux, types::ConversationHead};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::Arc,
 };
 
-pub use mallee::sub::State;
+pub use mallee::{catalog::work_name, sub::State};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Day {
@@ -60,16 +60,6 @@ impl Checkout {
 fn born(file: &Path) -> Option<i64> {
     let at = std::fs::metadata(file).ok()?.created().ok()?;
     Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
-}
-
-/// Old sub IDs still address panes, but are not names for the UI.
-pub(crate) fn work_name(label: &str) -> Option<&str> {
-    let label = label.trim();
-    let (first, rest) = label.split_once(" · ").unwrap_or((label, ""));
-    let pane =
-        first.len() > 1 && first.starts_with(['s', '%']) && mux::pane_of(first).starts_with('%');
-    let name = if pane { rest } else { label };
-    (!name.is_empty()).then_some(name)
 }
 
 impl Thread {
@@ -176,149 +166,6 @@ pub struct Catalog {
     pub unread: HashMap<ThreadKey, Vec<(String, String)>>,
 }
 
-#[derive(Default)]
-struct Sources {
-    roots: Vec<String>,
-    folders: HashMap<String, usize>,
-    branches: HashMap<String, String>,
-    unread: Vec<(String, String)>,
-    home: String,
-    panes: Vec<mux::Pane>,
-    states: HashMap<String, State>,
-}
-
-impl Sources {
-    fn read(cwd: &Path) -> (Vec<String>, Self) {
-        let home = config_file("agent").to_string_lossy().into_owned();
-        // Read again each round: the agents' folders only once, and only while nothing else names a project.
-        static FOUND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-        let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-        let roots: Vec<String> = alone::app_projects(cwd, alone::projects(&config_file("projects")), &user_home, || FOUND.get_or_init(readers::folders).clone())
-            .into_iter()
-            .filter(|root| Path::new(root) != Path::new(&home))
-            .collect();
-        let mut folders = HashMap::new();
-        let mut branches = HashMap::new();
-        let mut unread = Vec::new();
-        let file = config_file("unread");
-        for (i, root) in roots.iter().enumerate() {
-            for (path, branch) in session::project_checkouts(root) {
-                unread.extend(alone::unread(&file, &path).into_iter().map(|t| (path.clone(), t)));
-                if !branch.is_empty() {
-                    branches.insert(path.clone(), branch);
-                }
-                folders.insert(path, i);
-            }
-        }
-        let panes = mux::all_panes();
-        let mut paths: Vec<_> = folders.keys().cloned().collect();
-        paths.push(home.clone());
-        // Transcript providers filter by exact cwd, including agents started in a subfolder.
-        let local = panes
-            .iter()
-            .filter(|p| p.machine.is_empty())
-            .map(mux::Pane::folder);
-        for dir in local.chain(cwd.to_str()) {
-            if !dir.is_empty()
-                && !paths.iter().any(|p| p == dir)
-                && alone::checkout_path(dir, folders.keys().map(Path::new)).is_some()
-            {
-                paths.push(dir.into());
-            }
-        }
-        let states = panes
-            .iter()
-            .map(|p| (p.id.clone(), sub::state(p)))
-            .collect();
-        (
-            paths,
-            Self {
-                roots,
-                folders,
-                branches,
-                unread,
-                home,
-                panes,
-                states,
-            },
-        )
-    }
-
-    fn heads(&self, conversations: Vec<readers::Conversation>, now: i64) -> Vec<ConversationHead> {
-        let mut panes = self.panes.clone();
-        let mut subs: Vec<_> = panes
-            .extract_if(.., |p| !p.parent.is_empty() && p.machine.is_empty())
-            .collect();
-        for p in &mut subs {
-            if p.agent_session.is_empty() {
-                p.agent_session.clone_from(&p.conv);
-            }
-        }
-        sub::place_sessions_with(&mut subs, &conversations);
-        panes.extend(subs);
-        let mut heads = session::list_heads(conversations, panes);
-        // A pane can have subs or be waiting before its first local transcript exists.
-        let home_session = tmux::session(&self.home);
-        for p in &self.panes {
-            let h = match heads.iter_mut().find(|h| h.pane == p.id) {
-                Some(h) => h,
-                None => {
-                    // A remote agent never has a local transcript; it keeps its thread after it finishes.
-                    // One started with a message says since when.
-                    if p.parent.is_empty()
-                        && p.since.is_none()
-                        && p.machine.is_empty()
-                        && p.session != home_session
-                        && self.states[&p.id] < State::Working
-                        && !self.panes.iter().any(|s| s.parent == p.id)
-                    {
-                        continue;
-                    }
-                    let active = p
-                        .since
-                        .and_then(|t| i64::try_from(t).ok())
-                        .filter(|t| *t > 0)
-                        .unwrap_or(now);
-                    heads.push(ConversationHead {
-                        pane: p.id.clone(),
-                        id: p.conversation().into(),
-                        active: readers::rfc3339(active),
-                        conv: readers::Conversation {
-                            active,
-                            ..Default::default()
-                        },
-                        running: true,
-                        agent: p.agent.clone(),
-                        cwd: p.folder().into(),
-                        window: Some(mallee::types::WinRef { index: p.window }),
-                        ..Default::default()
-                    });
-                    heads.last_mut().unwrap()
-                }
-            };
-            if (!p.parent.is_empty() || work_name(h.title()).is_none())
-                && let Some(name) = [&p.name, &p.task].into_iter().find(|s| !s.is_empty())
-            {
-                h.asked.clone_from(name);
-            }
-            if h.model.is_empty() {
-                h.model.clone_from(&p.model);
-            }
-        }
-        // Preserve the original cwd on the conversation for the reader.
-        for head in &mut heads {
-            if head.cwd != self.home
-                && !self.folders.contains_key(&head.cwd)
-                && let Some(path) =
-                    alone::checkout_path(&head.cwd, self.folders.keys().map(Path::new))
-            {
-                head.cwd = path.to_string_lossy().into_owned();
-            }
-        }
-        heads
-    }
-}
-
 impl Catalog {
     pub fn each(&self, visit: &mut impl FnMut(&Thread)) {
         fn walk(t: &Thread, visit: &mut impl FnMut(&Thread)) {
@@ -394,10 +241,7 @@ impl Catalog {
         let home_session = tmux::session(home);
         let is_koala = |p: &mux::Pane| p.session == home_session && p.parent.is_empty();
         let waiting = states.values().any(|s| *s == State::Waiting);
-        let sessions: HashMap<_, _> = folders
-            .iter()
-            .map(|(path, &index)| (tmux::session(path), (path, index)))
-            .collect();
+        let sessions = sources.sessions();
         let by_id: HashMap<_, _> = panes.iter().map(|p| (p.id.as_str(), p)).collect();
         let mut occupied = HashSet::new();
         let mut unread = HashMap::new();
@@ -437,14 +281,11 @@ impl Catalog {
                 Day::Earlier
             };
             let remote = pane.and_then(Checkout::remote);
-            let local = folders.get(&h.cwd).copied().filter(|_| remote.is_none());
-            let project = local.or_else(|| {
-                let (path, index) = sessions.get(&pane?.session)?;
-                if remote.is_none() {
-                    h.cwd.clone_from(path);
-                }
-                Some(*index)
-            });
+            let placed = sources.placed(&sessions, &h.cwd, pane);
+            if remote.is_none() && let Some((path, _)) = &placed {
+                h.cwd.clone_from(path);
+            }
+            let project = placed.map(|(_, index)| index);
             if let Some(i) = project {
                 if let Some(checkout) = &remote {
                     occupied.insert((i, checkout.clone()));
@@ -467,23 +308,8 @@ impl Catalog {
             if state == State::Done
                 && let Some(p) = pane
             {
-                // The TUI keys a remote agent by its own machine's pane, which this Mac never sees.
-                let host = thread.remote.as_ref().map_or("local", |r| &r.machine);
-                let seen: Vec<_> = sources
-                    .unread
-                    .iter()
-                    .filter(|(_, target)| {
-                        let Some((path, id)) = target
-                            .split_once(':')
-                            .filter(|(machine, _)| *machine == host)
-                            .and_then(|(_, rest)| rest.rsplit_once('#'))
-                        else {
-                            return false;
-                        };
-                        path == thread.head.cwd && (thread.remote.is_some() || id == p.id)
-                    })
-                    .cloned()
-                    .collect();
+                let host = thread.remote.as_ref().map_or("", |r| &r.machine);
+                let seen = sources.unread_of(host, &thread.head.cwd, &p.id);
                 if !seen.is_empty() {
                     unread.insert(thread.key(), seen);
                 }
@@ -550,15 +376,7 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mallee::{mux::Pane, readers::Conversation};
-
-    #[test]
-    fn pane_ids_never_replace_work_names() {
-        assert_eq!(work_name("s23"), None);
-        assert_eq!(work_name("%23"), None);
-        assert_eq!(work_name("s23 · relay-tests"), Some("relay-tests"));
-        assert_eq!(work_name("s3-checks"), Some("s3-checks"));
-    }
+    use mallee::{mux::Pane, readers::Conversation, sub};
 
     #[test]
     fn only_unrepresented_checkouts_are_offered_and_unread_follows_the_pane() {

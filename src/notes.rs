@@ -866,7 +866,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let theirs: Vec<Carried> = serde_json::from_str(&run(on(&["export"]), None)?).map_err(|e| format!("{machine} said no notes: {e}"))?;
             let (send, said_) = notes.merge(theirs, &machine)?;
             if !send.is_empty() {
-                let here = std::process::Command::new("hostname").arg("-s").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+                let here = crate::places::host_name().unwrap_or_default();
                 run(on(&["import", "--from", &here]), Some(serde_json::to_string(&send).map_err(|e| e.to_string())?))?;
             }
             if said_.is_empty() { println!("the notes here and on {machine} are the same"); }
