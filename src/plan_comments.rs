@@ -396,23 +396,25 @@ fn an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started() {
     });
 }
 
-/// Of those that take up one opencode conversation at once, one starts it.
+/// Of those that take up one conversation at once, one starts it.
 #[test]
-fn an_opencode_conversation_is_resumed_once_by_two_at_once() {
-    alone("an_opencode_conversation_is_resumed_once_by_two_at_once", || {
+fn a_conversation_is_resumed_once_by_four_at_once() {
+    alone("a_conversation_is_resumed_once_by_four_at_once", || {
         let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
         tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "own", "-c", &here, "sleep 60"]);
-        let resumes = || {
-            let _turn = mallee::mux::resuming("opencode", "ses_old", &here, |_| false)?;
-            // slow to open: the others look meanwhile
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            let pane = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "-c", &here, "sleep 60"]);
-            tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "opencode"]);
-            Ok::<_, String>(())
-        };
-        let all: Vec<_> = std::thread::scope(|s| [(); 4].map(|()| s.spawn(resumes)).into_iter().map(|t| t.join().unwrap()).collect());
+        for agent in ["opencode", "claude"] {
+            let resumes = || {
+                let _turn = mallee::mux::resuming(agent, "old", &here, |_| false)?;
+                // slow to open: the others look meanwhile
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let pane = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "-c", &here, "sleep 60"]);
+                tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", agent, ";", "set-option", "-p", "-t", &pane, "@mallee_conv", "old"]);
+                Ok::<_, String>(())
+            };
+            let all: Vec<_> = std::thread::scope(|s| [(); 4].map(|()| s.spawn(resumes)).into_iter().map(|t| t.join().unwrap()).collect());
+            assert_eq!(all.iter().filter(|r| r.is_ok()).count(), 1, "{agent}: {all:?}");
+        }
         tmux(&["kill-server"]);
-        assert_eq!(all.iter().filter(|r| r.is_ok()).count(), 1, "{all:?}");
     });
 }
 

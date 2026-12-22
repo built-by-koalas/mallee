@@ -1042,7 +1042,8 @@ pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>
     launch_pane(root, agent, argv, tx, done, false, None);
 }
 
-fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replacing_sub: bool, turn: Option<std::fs::File>) {
+/// `resumes`: the turn to take a conversation up, and its id, "" where the pane it is taken from still says it.
+fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replacing_sub: bool, resumes: Option<(std::fs::File, String)>) {
     thread::spawn(move || {
         // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
         if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
@@ -1050,10 +1051,12 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             return;
         }
         let sub = replacing_sub.then_some((mux::SWITCHING, ""));
-        let turn = if turn.is_some() { Ok(turn) } else { mux::starts(&agent) };
+        let (turn, conv) = match resumes { Some((turn, conv)) => (Ok(Some(turn)), conv), None => (mux::starts(&agent), String::new()) };
         let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub)?, turn))).and_then(|(pane, turn)| {
             // this mallee's from the start: no other mallee opened meanwhile takes it
             let claimed = mux::claim(&pane, None);
+            // before its hooks say it: who takes the conversation up next finds it here, and starts no other
+            if !conv.is_empty() { mux::tag(&pane, "conv", &conv); }
             drop(turn);
             if !claimed? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
@@ -1397,6 +1400,11 @@ impl Session {
             self.clear_turns();
             return self.pass_to(Hand { from: h.agent.clone(), id: h.id.clone(), turns, was, fork: false }, &agent, &model, &effort);
         }
+        // from the look at the panes till one of its own is there, if it comes to that
+        let turn = match mux::start_turn() {
+            Ok(turn) => turn,
+            Err(e) => return self.note = e,
+        };
         // The sidebar is a snapshot. The agent may have exited, or a shell
         // started it, since the last refresh.
         let mut panes = mux::all_panes();
@@ -1426,12 +1434,7 @@ impl Session {
                 Err(why) => return self.note = why,
             }
         }
-        let turn = if runs { None } else {
-            match mux::resuming(&h.agent, &h.conv.id, &h.conv.cwd, |p| self.is_warm(p)) {
-                Ok(turn) => turn,
-                Err(e) => return self.note = e,
-            }
-        };
+        if !runs && let Err(e) = mux::unopened(&h.agent, &h.conv.id, &h.conv.cwd, |p| self.is_warm(p)) { return self.note = e; }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
@@ -1448,7 +1451,7 @@ impl Session {
         let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, false, turn);
+        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, false, Some((turn, h.conv.id)));
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
@@ -2124,13 +2127,15 @@ impl Session {
         let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
         let cwd = sub.map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
         let replacing_sub = sub.is_some();
+        // (two panes that say one conversation are nobody's to open: the one it replaces says it till it is closed)
+        let conv = start.conv.as_ref().filter(|_| start.replaces.is_none()).map_or(String::new(), |c| c.id.clone());
         self.starting = Some(start);
         self.hand_started = Some(Instant::now());
-        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replacing_sub, turn);
+        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replacing_sub, turn.map(|turn| (turn, conv)));
     }
 
     /// The agent started again on its conversation with argv, in place of its pane.
-    fn again(&mut self, argv: Vec<String>, model: &str, effort: &str, conv: Conversation, turn: Option<std::fs::File>) {
+    fn again(&mut self, argv: Vec<String>, model: &str, effort: &str, conv: Conversation, turn: std::fs::File) {
         self.launch_next(Starting {
             agent: self.agent.clone(),
             model: model.into(),
@@ -2138,7 +2143,7 @@ impl Session {
             words: None,
             replaces: (!self.home()).then(|| (self.pane(), String::new())),
             conv: Some(conv),
-        }, argv, turn);
+        }, argv, Some(turn));
     }
 
     /// A recap written off the screen's thread, said by the mallee when it comes.

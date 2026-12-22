@@ -604,20 +604,33 @@ pub fn in_conversation(pane: &str, agent: &str) -> String {
 /// one mallee last saw there (`conv`) says nothing of it, for /new leaves that; where none is said, none is known.
 pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
 
-/// The turn to start an agent that says its own conversation, until dropped: held till its pane is there, whoever
-/// asks next sees it. None for the others.
+/// The turn to start an agent, until dropped: held till its pane is there and says its conversation, whoever asks next
+/// sees it.
+pub(crate) fn start_turn() -> Result<std::fs::File, String> {
+    crate::files::turn(&crate::config_file("locks/start"))
+}
+
+/// The turn for a new conversation: only where the agent alone will say which it is.
 pub(crate) fn starts(agent: &str) -> Result<Option<std::fs::File>, String> {
-    says_itself(agent).then(|| crate::files::turn(&crate::config_file("locks/start"))).transpose()
+    says_itself(agent).then(start_turn).transpose()
 }
 
 /// `can_resume` of the panes there are now, but for those that are closed for it, and the turn to start it: to be
-/// held until `open` has returned, so that of two who ask at once one starts it.
-pub fn resuming(agent: &str, id: &str, cwd: &str, closed: impl Fn(&Pane) -> bool) -> Result<Option<std::fs::File>, String> {
-    let Some(turn) = starts(agent)? else { return Ok(None) };
+/// held until `open` has returned and its pane is tagged with it (`conv`), so that of two who ask at once one starts it.
+pub fn resuming(agent: &str, id: &str, cwd: &str, closed: impl Fn(&Pane) -> bool) -> Result<std::fs::File, String> {
+    let turn = start_turn()?;
+    unopened(agent, id, cwd, closed)?;
+    Ok(turn)
+}
+
+/// The look of `resuming`, for one that has the turn.
+pub(crate) fn unopened(agent: &str, id: &str, cwd: &str, closed: impl Fn(&Pane) -> bool) -> Result<(), String> {
     let mut now = try_all_panes()?;
     now.retain(|p| !closed(p));
     can_resume(agent, id, cwd, &now)?;
-    Ok(Some(turn))
+    let has = |p: &Pane| p.agent == agent && p.conversation() == id && p.in_directory(cwd) && p.alive.unwrap_or_else(|| alive(&p.id));
+    if now.iter().any(has) { return Err(format!("Another {agent} has this conversation open. Nothing was sent. Send again.")); }
+    Ok(())
 }
 
 /// The conversation mallee last saw a terminal's agent in, "" for one that says its own.

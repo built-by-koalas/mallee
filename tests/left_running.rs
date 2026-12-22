@@ -902,6 +902,32 @@ fn of_two_mallees_that_ask_at_once_one_has_the_thread_and_the_other_says_so() {
     for t in &two { lab.tmux(t, &["kill-server"]); }
 }
 
+/// No agent runs in the thread: the two would each start one on its conversation.
+#[test]
+fn of_two_mallees_that_go_on_with_an_ended_thread_one_starts_its_agent() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    agent_ends(&lab);
+    lab.keys(&["/quit", "Enter"]);
+    lab.ends(&host);
+    lab.close();
+    let two = [lab.root.join("one"), lab.root.join("two")];
+    std::thread::scope(|s| for t in &two {
+        let lab = &lab;
+        s.spawn(move || lab.tmux(t, &["new-session", "-d", "-x", "120", "-y", "34", &format!("env -u TMUX -u TMUX_PANE {} {TAKE_UP}; sleep 60", env!("CARGO_BIN_EXE_mallee"))]));
+    });
+    until("one with it, one refused", || {
+        let all: Vec<_> = two.iter().map(|t| lab.tmux(t, &["capture-pane", "-p"])).collect();
+        LAST.set(all.join("\n"));
+        (all.iter().filter(|s| s.contains("All done here.")).count() == 1 && all.iter().filter(|s| s.contains("↵ closes this")).count() == 1).then_some(())
+    });
+    assert_eq!(lab.agents().len(), 1);
+    for t in &two { lab.tmux(t, &["kill-server"]); }
+}
+
 /// What a place file names is opened only where it is this folder's and still there, and nothing it names is
 /// ended that no mallee started.
 #[test]
