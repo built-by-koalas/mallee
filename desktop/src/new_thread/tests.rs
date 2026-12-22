@@ -230,20 +230,240 @@ fn an_empty_project_and_a_koala_never_started_open_a_composer_until_there_is_a_t
     });
 }
 
-// A fresh process: HOME, the agent search path and the mux socket are private (tests/compose.py).
+/// The test run again in a fresh process, where HOME, the agent search path and the mux socket are private
+/// (tests/compose.py): the repository there, None out here.
+fn fixture() -> Option<std::path::PathBuf> {
+    if let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") {
+        return Some(root.into());
+    }
+    let result = Command::new("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
+        .arg(env::current_exe().unwrap())
+        .arg(std::thread::current().name().unwrap())
+        .status()
+        .unwrap();
+    assert!(result.success());
+    None
+}
+
+fn until(cx: &mut VisualTestContext, what: &str, done: impl Fn(&mut VisualTestContext) -> bool) {
+    for _ in 0..600 {
+        if done(cx) {
+            return;
+        }
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("waited for {what}");
+}
+
+#[test]
+fn an_open_menu_has_the_keyboard_and_nothing_reaches_the_draft_or_is_sent() {
+    let Some(repo) = fixture() else { return };
+    let panes = || mux::all_panes().len();
+    let before = panes();
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, &repo.to_string_lossy());
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    cx.simulate_input("fix it");
+    n.update(cx, |v, _| (v.agent, v.model, v.effort) = ("claude".into(), String::new(), String::new()));
+    let picked = |cx: &mut VisualTestContext| n.read_with(cx, |v, _| (v.agent.clone(), v.model.clone(), v.effort.clone()));
+    let quiet = |cx: &mut VisualTestContext, said: &str, after: &str| {
+        n.read_with(cx, |v, _| {
+            assert_eq!((&*v.draft.buf.text, v.draft.buf.at), (said, said.chars().count()), "{after}");
+            assert!(v.starting.is_none() && v.notice.is_none(), "sent by {after}: {:?}", v.notice);
+        });
+        assert_eq!(panes(), before, "started by {after}");
+    };
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
+    for chip in ["chip-agent", "chip-model", "chip-effort", "chip-checkout"] {
+        click(cx, chip);
+        cx.simulate_input("z 1");
+        quiet(cx, "fix it", "typing");
+        assert!(n.read_with(cx, |v, _| !v.editable()), "a Mac's text input goes round the keys");
+        for key in ["backspace", "delete", "left", "home", "shift-enter", "alt-enter", "secondary-enter", "secondary-a", "secondary-v"] {
+            cx.simulate_keystrokes(key);
+            quiet(cx, "fix it", &format!("{key} in {chip}"));
+        }
+        assert!(cx.debug_bounds("new-menu").is_some(), "{chip} stays open");
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("new-menu").is_none());
+    }
+    // The arrows and Tab go round from the one in hand, and Enter takes the one they are on.
+    let take = |cx: &mut VisualTestContext, chip, keys: &'static str| {
+        click(cx, chip);
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("enter");
+        quiet(cx, "fix it", keys);
+        assert!(cx.debug_bounds("new-menu").is_none());
+        picked(cx)
+    };
+    let is = |a: &str, m: &str, e: &str| (a.to_owned(), m.to_owned(), e.to_owned());
+    assert_eq!(take(cx, "chip-effort", "down down"), is("claude", "", "max"));
+    assert_eq!(take(cx, "chip-effort", "up"), is("claude", "", "high"));
+    assert_eq!(take(cx, "chip-model", "up"), is("claude", "opus", "high"));
+    assert_eq!(take(cx, "chip-agent", "down"), is("codex", "", "high"));
+    assert_eq!(take(cx, "chip-agent", "tab"), is("claude", "", "high"));
+    assert_eq!(take(cx, "chip-agent", "shift-tab"), is("codex", "", "high"));
+    // One with nothing in it yet waits.
+    let agents = n.update(cx, |v, _| v.agents.take());
+    click(cx, "chip-agent");
+    cx.simulate_keystrokes("down enter");
+    quiet(cx, "fix it", "enter on no agents");
+    assert!(cx.debug_bounds("new-menu").is_some());
+    n.update(cx, |v, _| v.agents = agents);
+    cx.simulate_keystrokes("escape");
+
+    // @: Enter where nothing matches closes it, and Tab takes the row. Here and in a thread.
+    let pr = || Attachment::Pr { number: 68, title: "Release".into() };
+    n.update(cx, |v, _| v.attach.set_all(vec![pr()]));
+    cx.simulate_input(" @zz");
+    cx.simulate_keystrokes("enter");
+    quiet(cx, "fix it @zz", "enter on no match");
+    assert!(cx.debug_bounds("attach-menu").is_none());
+    cx.simulate_input(" @68");
+    cx.simulate_keystrokes("tab");
+    quiet(cx, "fix it @zz ", "tab in @");
+    n.read_with(cx, |v, _| assert_eq!(v.draft.buf.attached, [pr()]));
+    let parent = Arc::new(mux::all_panes().into_iter().find(|p| p.conversation() == "parent").unwrap());
+    view.update(cx, |s, cx| {
+        let mut t = thread(&parent.id, "Parent", &repo.to_string_lossy());
+        (t.head.agent, t.pane) = ("claude".into(), Some(parent.clone()));
+        s.data.as_mut().unwrap().projects[0].threads.push(t);
+        s.select(ThreadKey::Pane(parent.id.clone()), cx);
+    });
+    cx.run_until_parked();
+    let doc = view.read_with(cx, |s, _| s.document.clone().unwrap());
+    doc.update(cx, |v, _| v.compose.attach.set_all(vec![pr()]));
+    for (words, key, left, took) in [("@zz", "enter", "@zz", 0), (" @zz", "alt-enter", "@zz @zz", 0), (" @68", "alt-enter", "@zz @zz ", 1)] {
+        cx.simulate_input(words);
+        cx.simulate_keystrokes(key);
+        doc.update(cx, |v, _| {
+            assert_eq!(v.compose.draft.buf.text, left, "{key}");
+            assert_eq!(std::mem::take(&mut v.compose.draft.buf.attached).len(), took);
+            assert!(!v.compose.sending && v.compose.queue.is_empty(), "sent by {key}");
+        });
+    }
+    cx.simulate_input("@68");
+    cx.simulate_keystrokes("tab");
+    doc.read_with(cx, |v, _| assert_eq!((&*v.compose.draft.buf.text, v.compose.draft.buf.attached.len()), ("@zz @zz ", 1)));
+    assert_eq!(fs::read(repo.join("parent")).unwrap(), b"");
+}
+
+#[test]
+fn words_typed_while_the_agent_starts_wait_in_its_threads_composer() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, &repo.to_string_lossy());
+    let start = |cx: &mut VisualTestContext, agent: &str, effort: &str, words: &str, then: &[&'static str]| {
+        click(cx, "New thread");
+        let n = new(&view, cx);
+        assert_eq!(n.read_with(cx, |v, _| v.draft.buf.text.clone()), "", "a page of its own");
+        cx.simulate_input(words);
+        n.update(cx, |v, _| (v.agent, v.model, v.effort) = (agent.into(), "opus".into(), effort.into()));
+        // Typed at once, before anything of the start is done.
+        cx.update(|window, cx| {
+            for key in std::iter::once("enter").chain(then.iter().copied()) {
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            }
+        });
+        n.read_with(cx, |v, _| assert!(v.starting.is_some() && v.pane.is_none()));
+        n
+    };
+    let started = |cx: &mut VisualTestContext, n: &Entity<NewThread>| {
+        until(cx, "the agent", |cx| n.read_with(cx, |v, _| v.pane.is_some()));
+        n.read_with(cx, |v, _| v.pane.clone().unwrap())
+    };
+    let list = |cx: &mut VisualTestContext, pane: &str| {
+        view.update(cx, |s, _| {
+            let mut t = thread(pane, "", &repo.to_string_lossy());
+            t.head.agent = "claude".into();
+            t.pane = mux::all_panes().into_iter().find(|p| p.id == pane).map(Arc::new);
+            s.data.as_mut().unwrap().projects[0].threads.push(t);
+        });
+    };
+    let composer = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, cx| {
+            let c = &s.document.as_ref().unwrap().read(cx).compose;
+            assert!(!c.sending && c.queue.is_empty() && c.draft.marked.is_none());
+            c.draft.buf.text.clone()
+        })
+    };
+
+    // Before it is there and after, and Enter sends none of it.
+    let n = start(cx, "claude", "high", "first", &["a", "l", "s", "o"]);
+    let pane = started(cx, &n);
+    cx.simulate_input(" this");
+    cx.simulate_keystrokes("enter");
+    n.update(cx, |v, _| v.draft.marked = Some(0..4));
+    list(cx, &pane);
+    view.update(cx, |s, cx| assert!(!s.follow_new_thread(cx)));
+    cx.run_until_parked();
+    assert_eq!(composer(cx), "also this");
+    cx.simulate_input("!");
+    assert_eq!(composer(cx), "also this!");
+
+    // The page left meanwhile: they are there when its thread is opened.
+    let n = start(cx, "claude", "max", "second", &["m", "o", "r", "e"]);
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%1".into()), cx));
+    let pane = started(cx, &n);
+    list(cx, &pane);
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane(pane.clone()), cx));
+    cx.run_until_parked();
+    assert_eq!(composer(cx), "more");
+    // Or its thread was opened before the page heard that it started.
+    click(cx, "New thread");
+    let n = new(&view, cx);
+    cx.simulate_input("early");
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane(pane.clone()), cx));
+    n.update(cx, |v, cx| {
+        v.pane = Some(pane.clone());
+        cx.emit(Started);
+    });
+    cx.run_until_parked();
+    assert_eq!(composer(cx), "early\nmore");
+
+    // One that asks something first: the message it did not take, then these.
+    let n = start(cx, "claude", "guard", "third", &["y"]);
+    let pane = started(cx, &n);
+    list(cx, &pane);
+    view.update(cx, |s, cx| assert!(!s.follow_new_thread(cx)));
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| assert_eq!(s.document.as_ref().unwrap().read(cx).compose.draft.buf.text, "third\ny"));
+
+    // Closed before its thread opened, or never started: both stay here.
+    let n = start(cx, "claude", "low", "fourth", &["z"]);
+    mux::close(&started(cx, &n));
+    until(cx, "the page to say so", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
+    n.read_with(cx, |v, _| assert_eq!(v.draft.buf.text, "fourth\nz"));
+    cx.simulate_keystrokes("secondary-a backspace");
+    click(cx, "Make saving atomic");
+    let n = start(cx, "nope", "high", "fifth", &["w"]);
+    until(cx, "the start to fail", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
+    n.read_with(cx, |v, _| {
+        assert_eq!(v.draft.buf.text, "fifth\nw");
+        assert!(v.pane.is_none() && v.notice.is_some());
+    });
+    // Left meanwhile with nothing more written: the message is there to come back to.
+    cx.simulate_keystrokes("secondary-a backspace");
+    click(cx, "Make saving atomic");
+    let n = start(cx, "nope", "high", "sixth", &[]);
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%1".into()), cx));
+    until(cx, "the start to fail", |cx| n.read_with(cx, |v, _| v.starting.is_none()));
+    click(cx, "New thread");
+    assert!(new(&view, cx) == n);
+    n.read_with(cx, |v, _| assert_eq!(v.draft.buf.text, "sixth"));
+    assert_eq!(fs::read(repo.join("high")).unwrap(), b"first\r");
+    assert_eq!(fs::read(repo.join("max")).unwrap(), b"second\r");
+    assert_eq!(fs::read(repo.join("guard")).unwrap(), b"");
+}
+
 #[test]
 fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
-    let Some(root) = env::var_os("MALLEE_DESKTOP_FIXTURE") else {
-        let result = Command::new("python3")
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compose.py"))
-            .arg(env::current_exe().unwrap())
-            .arg(std::thread::current().name().unwrap())
-            .status()
-            .unwrap();
-        assert!(result.success());
-        return;
-    };
-    let repo = Path::new(&root);
+    let Some(root) = fixture() else { return };
+    let repo = root.as_path();
     let home = repo.parent().unwrap().join("home");
     assert_eq!(env::var_os("MALLEE_MUX_TMUX_SOCKET").unwrap(), home.join("private.sock"));
     assert!(env::var_os("TMUX").is_none() && env::var_os("TMUX_PANE").is_none());
