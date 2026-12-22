@@ -5668,7 +5668,7 @@ impl App {
                 let screen = ratatui::crossterm::terminal::size().map_or(cols, |(w, _)| w);
                 // in a tab: the tab's body, which a sidebar either side narrows
                 let w = self.tabs.body_width().unwrap_or(screen.saturating_sub(r.x.get() + if self.right.is_some() { 1 } else { grid::MARGIN }));
-                r.tree_width = Some(w.saturating_sub(x.saturating_sub(r.x.get()) + 1).clamp(20, w.saturating_sub(50).max(20)));
+                r.tree_width = Some(w.saturating_sub(x.saturating_sub(r.x.get()) + 1).clamp(20, w.saturating_sub(51).max(20)));
             },
             Edge::Nav => {
                 let w = if self.layout.sidebar == tui::Side::Right { cols.saturating_sub(agents + x) } else { x + 1 };

@@ -17,7 +17,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use crate::grid::{MARGIN, RULE};
 
-/// the review crate's: a review's files, and a file's lines
+use mallee::filetree::{self, Entry};
 pub use mallee_review::{File, Row, folds, pairs};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -134,7 +134,7 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let verdict = if r.verdict.is_empty() {
         if w < 36 { String::new() } else { "   no verdict yet".into() }
     } else { format!("   {}", r.verdict) };
-    frame.render_widget(Paragraph::new(Line::from(vec![Span::styled(format!("  {}", r.label), Style::new().bold()), Span::styled(verdict, dim()), Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow))])), at(1));
+    frame.render_widget(Paragraph::new(Line::from(vec![Span::styled(format!("  {}", r.label), Style::new().bold()), Span::styled(verdict, crate::view::HOME_META), Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow))])), at(1));
     let read = r.files.iter().filter(|f| f.read).count();
     let open = r.findings.iter().filter(|f| f.state == "open").count();
     frame.render_widget(Paragraph::new(Line::styled(format!("  {} · {read} read · {open} open{}", files(r.files.len()), if r.path.is_empty() || w < 46 { String::new() } else { format!(" · a tour of {}", r.path.len()) }), dim())), at(2));
@@ -184,8 +184,9 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             Span::styled("▍", Style::new().fg(Color::Cyan)),
             Span::styled(if wr.is_empty() { "  pass, warn or fail, then why · ↵ · esc" } else { "  ↵ · esc" }, dim()),
         ]),
-        _ if w < 60 => Line::styled("  ↑↓ choose · ↵ open · Esc back", dim()),
-        _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("R ", Style::new().bold()), Span::styled("first pass   ", dim()), Span::styled("tab ", Style::new().bold()), Span::styled("the files   ", dim()), Span::styled("esc", Style::new().bold())]),
+        _ if w < 44 => Line::styled("  t files · ↵ open · Esc", dim()),
+        _ if w < 60 => Line::styled("  ↑↓ choose · ↵ open · t files · Esc back", dim()),
+        _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("t ", Style::new().bold()), Span::styled("files   ", dim()), Span::styled("R ", Style::new().bold()), Span::styled("first pass   ", dim()), Span::styled("esc", Style::new().bold())]),
     };
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
     if !r.foot().is_empty() {
@@ -1068,8 +1069,14 @@ pub struct Review {
     home_at: usize,
     /// the finding opened in place, its whole conversation under its line
     pub opened: Option<String>,
-    /// whether the files are drawn at the right (there is room for them)
+    /// whether the files are drawn at the right (there is room and they are not hidden)
     pub tree_shown: std::cell::Cell<bool>,
+    /// whether the review is wide enough for the files beside the diff (>= 88 columns)
+    tree_room: std::cell::Cell<bool>,
+    /// whether the person hid the side file panel with `t` when there is room for it
+    pub tree_hidden: bool,
+    /// whether `t` laid the file list over the diff when under 88 columns
+    pub tree_over: bool,
     /// the files' width, as dragged; and the column of the rule before them, as last drawn (0: none)
     pub tree_width: Option<u16>,
     pub rule: std::cell::Cell<u16>,
@@ -1098,7 +1105,7 @@ impl Review {
         let (done_tx, done) = channel();
         let (r, d) = (root.clone(), done_tx.clone());
         std::thread::spawn(move || work(r, rx, d));
-        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
+        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_room: std::cell::Cell::new(true), tree_hidden: false, tree_over: false, tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
     }
 
     fn ask(&mut self, job: Job) {
@@ -1156,7 +1163,7 @@ impl Review {
                     removed: f.deleted,
                     ..Default::default()
                 }).collect();
-                r.files.sort_by_cached_key(|f| order(&f.path));
+                r.files.sort_by_cached_key(|f| filetree::order(&f.path));
             }
             Err(e) => r.note = e,
         }
@@ -1444,7 +1451,7 @@ impl Review {
         if !kept.is_empty() {
             self.path = kept;
         }
-        self.files.sort_by_cached_key(|f| (first_stop(&self.path, &f.path), order(&f.path)));
+        self.files.sort_by_cached_key(|f| (first_stop(&self.path, &f.path), filetree::order(&f.path)));
         // a change with no path of its own is drafted one, to be read in its order
         if self.path.is_empty() && !self.files.is_empty() && !self.slug.is_empty() && self.drafted != self.slug {
             self.drafted = self.slug.clone();
@@ -1665,7 +1672,7 @@ impl Review {
     /// the overview is up (nothing read yet), when the first to read is.
     fn lay_out(&mut self) {
         let held = self.files.get(self.file).map(|f| f.path.clone()).filter(|_| !self.home);
-        self.files.sort_by_cached_key(|f| (first_stop(&self.path, &f.path), order(&f.path)));
+        self.files.sort_by_cached_key(|f| (first_stop(&self.path, &f.path), filetree::order(&f.path)));
         self.file = held.and_then(|p| self.files.iter().position(|f| f.path == p)).unwrap_or(0);
         self.dir = None;
         if self.files.get(self.file).is_some_and(|f| f.path != self.shown_path) {
@@ -2115,6 +2122,7 @@ impl Review {
             return;
         }
         self.file = (self.file as isize + by).clamp(0, self.files.len() as isize - 1) as usize;
+        self.dir = None;
         self.at = 0;
         self.open_file();
     }
@@ -2184,6 +2192,13 @@ impl Review {
                     self.home = false;
                     self.side = Side::Files;
                 }
+                KeyCode::Char('t') if !ctrl && self.slug != "picture" => {
+                    self.home = false;
+                    self.tree_hidden = false;
+                    self.issues = false;
+                    self.side = Side::Files;
+                    self.tree_over = !self.tree_room.get();
+                }
                 _ => {}
             }
             return Out::Stay;
@@ -2224,7 +2239,7 @@ impl Review {
                 _ => {}
             }
             // the cursor kept on what is still shown: else the first file that is
-            let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
+            let shown = self.tree().rows;
             let kept = match &self.dir {
                 Some(d) => shown.iter().any(|e| e.file.is_none() && &e.path == d),
                 None => shown.iter().any(|e| e.file == Some(self.file)),
@@ -2345,8 +2360,12 @@ impl Review {
                 self.filtering = true;
                 self.filter.clear();
             }
-            (_, _, KeyCode::Esc) if self.opened.is_some() => self.opened = None,
             (_, _, KeyCode::Esc) if !self.filter.is_empty() => self.filter.clear(),
+            (_, _, KeyCode::Esc) if self.tree_over && self.side == Side::Files => {
+                self.tree_over = false;
+                self.side = Side::Diff;
+            }
+            (_, _, KeyCode::Esc) if self.opened.is_some() => self.opened = None,
             (_, _, KeyCode::Esc) if self.anchor.is_some() => self.anchor = None,
             (_, _, KeyCode::Char('q')) | (_, _, KeyCode::Esc) => return Out::Leave,
             (_, _, KeyCode::Char('O')) => self.pick(),
@@ -2433,10 +2452,29 @@ impl Review {
             (_, _, KeyCode::Char('n')) => self.next_finding(true),
             (_, _, KeyCode::Char('N')) => self.next_finding(false),
 
-            (_, _, KeyCode::Tab) => self.side = if self.side == Side::Files { Side::Diff } else { Side::Files },
+            (_, _, KeyCode::Tab) => {
+                self.tree_over = false;
+                self.side = if self.side == Side::Files { Side::Diff } else { Side::Files };
+            }
+            // t: hide or show the file list where it stands beside (>= 88); lay it over the diff where narrow
+            (_, None, KeyCode::Char('t')) if !ctrl && self.slug != "picture" => {
+                if self.tree_room.get() {
+                    self.tree_hidden = !self.tree_hidden;
+                    self.tree_over = false;
+                    self.side = if self.tree_hidden { Side::Diff } else { Side::Files };
+                } else if self.tree_over && self.side == Side::Files {
+                    self.tree_over = false;
+                    self.side = Side::Diff;
+                } else {
+                    self.issues = false;
+                    self.tree_over = true;
+                    self.side = Side::Files;
+                }
+            }
             // the panel at the right: the files, or every issue to go straight to one
             (_, _, KeyCode::Char('I')) if !self.browse => {
                 self.issues = !self.issues;
+                self.tree_over = false;
                 // with no room beside the diff the list takes its place, and gives it back
                 self.side = if self.issues || self.tree_shown.get() { Side::Files } else { Side::Diff };
                 self.issue_at = self.issue_at.min(self.findings.len().saturating_sub(1));
@@ -2458,21 +2496,45 @@ impl Review {
                 Some(d) => {
                     self.folded.remove(&d);
                 }
-                None => self.side = Side::Diff,
+                None => {
+                    self.tree_over = false;
+                    self.side = Side::Diff;
+                }
             },
+            (Side::Files, _, KeyCode::Char('z')) if !self.issues => {
+                if !self.folded.is_empty() {
+                    self.folded.clear();
+                } else {
+                    let items = self.tree_items();
+                    self.folded = filetree::folders(&items).into_iter().collect();
+                    let path = self.dir.clone().or_else(|| self.files.get(self.file).map(|f| f.path.clone()));
+                    if let Some(path) = path {
+                        let shown = self.tree().rows;
+                        let visible = shown.iter().any(|e| match &self.dir {
+                            Some(d) => e.file.is_none() && &e.path == d,
+                            None => e.file == Some(self.file),
+                        });
+                        if !visible
+                            && let Some(up) = shown.iter().filter(|e| e.file.is_none() && path.starts_with(&format!("{}/", e.path))).max_by_key(|e| e.path.len())
+                        {
+                            self.dir = Some(up.path.clone());
+                        }
+                    }
+                }
+            }
             (Side::Files, _, KeyCode::Char('h') | KeyCode::Left) => match self.dir.clone() {
                 Some(d) if !self.folded.contains(&d) => {
                     self.folded.insert(d);
                 }
                 Some(d) => {
-                    let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
+                    let shown = self.tree().rows;
                     let up = shown.iter().filter(|e| e.file.is_none() && d.starts_with(&format!("{}/", e.path))).max_by_key(|e| e.path.len());
                     if let Some(up) = up {
                         self.dir = Some(up.path.clone());
                     }
                 }
                 None => {
-                    let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
+                    let shown = self.tree().rows;
                     let path = self.files.get(self.file).map(|f| f.path.clone()).unwrap_or_default();
                     if let Some(up) = shown.iter().filter(|e| e.file.is_none() && path.starts_with(&format!("{}/", e.path))).max_by_key(|e| e.path.len()) {
                         self.dir = Some(up.path.clone());
@@ -2573,13 +2635,14 @@ impl Review {
 
     /// The tree's cursor moved by rows shown: onto a folder, or onto a file, which is then read at the right.
     fn tree_move(&mut self, by: isize) {
-        let shown = tree(&self.files, &self.folded, &self.filter, !self.path.is_empty());
+        let shown = self.tree().rows;
         let at = here(&shown, self);
         let to = (at as isize).saturating_add(by).clamp(0, shown.len().saturating_sub(1) as isize) as usize;
         match shown.get(to) {
             Some(Entry { file: Some(i), .. }) => {
                 if *i != self.file || self.dir.is_some() {
                     self.file = *i;
+                    self.dir = None;
                     self.at = 0;
                     self.open_file();
                 }
@@ -2604,11 +2667,16 @@ impl Review {
             Some(Hit::Pick(k)) => self.choose(k),
             Some(Hit::Tree(k)) => {
                 self.side = Side::Files;
-                match tree(&self.files, &self.folded, &self.filter, !self.path.is_empty()).get(k) {
+                match self.tree().rows.get(k) {
                     Some(Entry { file: Some(i), .. }) => {
                         self.file = *i;
+                        self.dir = None;
                         self.at = 0;
                         self.open_file();
+                        if self.tree_over {
+                            self.tree_over = false;
+                            self.side = Side::Diff;
+                        }
                     }
                     Some(e) => {
                         let d = e.path.clone();
@@ -2685,6 +2753,46 @@ fn dim() -> Style {
     Style::new().fg(Color::DarkGray)
 }
 
+/// The bottom hint line of the diff view. `t files` / `t hide files` stays at every width,
+/// placed before the hints dropped first when space is tight.
+fn diff_hint(w: usize, browse: bool, tree_shown: bool) -> Line<'static> {
+    let key = |k: &'static str| Span::styled(k, Style::new().fg(Color::Cyan).bold());
+    let word = |s: &'static str| Span::styled(s, dim());
+    let (t_key, t_word) = if tree_shown { ("t", " hide files") } else { ("t", " files") };
+    let tiers: &[&[(&'static str, &'static str)]] = if browse {
+        &[
+            &[("J/K", " file"), (t_key, t_word), ("c", " attach"), ("/", " find"), ("esc", " back")],
+            &[("J/K", " file"), (t_key, t_word), ("esc", " back")],
+            &[(t_key, t_word), ("esc", " back")],
+            &[(t_key, t_word)],
+        ]
+    } else {
+        &[
+            &[("J/K", " file"), ("n", " finding"), (t_key, t_word), ("c", " comment"), ("esc", " back")],
+            &[("J/K", " file"), ("n", " finding"), (t_key, t_word), ("esc", " back")],
+            &[("J/K", " file"), (t_key, t_word), ("esc", " back")],
+            &[(t_key, t_word), ("esc", " back")],
+            &[(t_key, t_word)],
+        ]
+    };
+    let chosen = tiers
+        .iter()
+        .find(|items| {
+            let need: usize = items.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() + items.len().saturating_sub(1) * 2;
+            need <= w
+        })
+        .unwrap_or(&tiers[tiers.len() - 1]);
+    let mut spans = Vec::new();
+    for (i, (k, v)) in chosen.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(key(k));
+        spans.push(word(v));
+    }
+    Line::from(spans)
+}
+
 fn put(frame: &mut Frame, x: u16, y: u16, w: u16, line: Line) {
     frame.render_widget(Paragraph::new(line), Rect { x, y, width: w, height: 1 });
 }
@@ -2694,33 +2802,293 @@ fn cut(t: &str, w: usize) -> String {
     if n <= w { t.to_string() } else { t.chars().take(w.saturating_sub(1)).chain(std::iter::once('…')).collect() }
 }
 
-/// `cut`, from the left: its end kept, as a path's file name is.
-fn cut_left(t: &str, w: usize) -> String {
-    let n = t.chars().count();
-    if n <= w { t.to_string() } else { std::iter::once('…').chain(t.chars().skip(n + 1 - w.max(1))).collect() }
+const TREE_SELECTED: Color = Color::Rgb(18, 49, 46);
+
+/// Splits `text` into spans highlighting every whitespace-separated word of `query` (case-insensitive).
+fn highlight_match(text: &str, query: &str, base: Style, hit: Style) -> Vec<Span<'static>> {
+    let needles: Vec<Vec<char>> = query
+        .split_whitespace()
+        .map(|w| w.chars().flat_map(char::to_lowercase).collect())
+        .filter(|w: &Vec<char>| !w.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return vec![Span::styled(text.to_string(), base)];
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lit = vec![false; chars.len()];
+    // Lowercase char-by-char so Unicode expansions never break indexing.
+    let lower: Vec<Vec<char>> = chars.iter().map(|c| c.to_lowercase().collect()).collect();
+    for i in 0..chars.len() {
+        for needle in &needles {
+            let mut ci = i;
+            let mut matched = true;
+            let mut ni = 0;
+            while ni < needle.len() {
+                let Some(lc) = lower.get(ci) else { matched = false; break; };
+                if ni + lc.len() > needle.len() || lc.iter().zip(&needle[ni..]).any(|(a, b)| a != b) {
+                    matched = false;
+                    break;
+                }
+                ni += lc.len();
+                ci += 1;
+            }
+            if matched {
+                for m in &mut lit[i..ci] { *m = true; }
+            }
+        }
+    }
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let on = lit[i];
+        let mut j = i + 1;
+        while j < chars.len() && lit[j] == on { j += 1; }
+        let chunk: String = chars[i..j].iter().collect();
+        spans.push(Span::styled(chunk, if on { hit } else { base }));
+        i = j;
+    }
+    spans
 }
 
-/// A line of the file tree: a folder (its path), or a file (its index), at its depth.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Entry {
-    pub depth: usize,
-    pub name: String,
-    pub path: String,
-    pub file: Option<usize>,
+/// Cuts styled spans in the middle to at most `max_w` columns, keeping 1/3 at the front, `…`,
+/// and 2/3 at the end while preserving each span's style (such as filter highlights).
+fn middle_spans(spans: Vec<Span<'static>>, max_w: usize, ellipsis_style: Style) -> Vec<Span<'static>> {
+    if max_w == 0 {
+        return vec![];
+    }
+    let total: usize = spans.iter().map(Span::width).sum();
+    if total <= max_w {
+        return spans;
+    }
+    if max_w == 1 {
+        return vec![Span::styled("…", ellipsis_style)];
+    }
+    let mut chars: Vec<(char, usize, Style)> = Vec::new();
+    for s in spans {
+        for ch in s.content.chars() {
+            let mut buf = [0u8; 4];
+            let cw = Span::raw(&*ch.encode_utf8(&mut buf)).width();
+            chars.push((ch, cw, s.style));
+        }
+    }
+    let head_budget = (max_w - 1) / 3;
+    let mut head_end = 0;
+    let mut head_w = 0;
+    while head_end < chars.len() && head_w + chars[head_end].1 <= head_budget {
+        head_w += chars[head_end].1;
+        head_end += 1;
+    }
+    let tail_budget = max_w - 1 - head_w;
+    let mut tail_start = chars.len();
+    let mut tail_w = 0;
+    while tail_start > head_end && tail_w + chars[tail_start - 1].1 <= tail_budget {
+        tail_w += chars[tail_start - 1].1;
+        tail_start -= 1;
+    }
+    let mut out = Vec::new();
+    let push_slice = |out: &mut Vec<Span<'static>>, slice: &[(char, usize, Style)]| {
+        let mut i = 0;
+        while i < slice.len() {
+            let style = slice[i].2;
+            let mut text = String::new();
+            while i < slice.len() && slice[i].2 == style {
+                text.push(slice[i].0);
+                i += 1;
+            }
+            out.push(Span::styled(text, style));
+        }
+    };
+    push_slice(&mut out, &chars[..head_end]);
+    out.push(Span::styled("…", ellipsis_style));
+    push_slice(&mut out, &chars[tail_start..]);
+    out
+}
+
+/// Column widths and display options shared by every row in one tree drawing.
+pub(super) struct TreeLayout<'a> {
+    pub width: usize,
+    pub add_w: usize,
+    pub del_w: usize,
+    pub filter: &'a str,
+    pub browse: bool,
+}
+
+impl<'a> TreeLayout<'a> {
+    pub(super) fn new(rows: &[Entry], width: usize, filter: &'a str, browse: bool) -> Self {
+        // Count characters, not bytes: Unicode minus `−` is 3 bytes but 1 column wide.
+        let add_w = rows.iter().filter(|e| e.added > 0).map(|e| format!("+{}", e.added).chars().count()).max().unwrap_or(0);
+        let del_w = rows.iter().filter(|e| e.removed > 0).map(|e| format!("\u{2212}{}", e.removed).chars().count()).max().unwrap_or(0);
+        Self { width, add_w, del_w, filter, browse }
+    }
+}
+
+/// Wraps a filename across lines of at most `width` columns without cutting characters.
+fn wrap_name(name: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    let mut rest = name;
+    while !rest.is_empty() {
+        let count = crate::compose::chars_at(rest, width as u16).max(1);
+        let at = rest.char_indices().nth(count).map_or(rest.len(), |(i, _)| i);
+        out.push(rest[..at].to_string());
+        rest = &rest[at..];
+    }
+    if out.is_empty() { out.push(String::new()); }
+    out
+}
+
+/// Renders one row of the file tree. Returns `(line, name_cut)`.
+pub(super) fn tree_row(
+    e: &Entry,
+    kind: filetree::Kind,
+    read: bool,
+    layout: &TreeLayout<'_>,
+    selected: bool,
+    focused: bool,
+) -> (Line<'static>, bool) {
+    let TreeLayout { width, add_w, del_w, filter, browse } = *layout;
+    let bg = if selected {
+        Some(if focused { TREE_SELECTED } else { Color::Indexed(236) })
+    } else {
+        None
+    };
+    let patch = |s: Style| match bg { Some(c) => s.bg(c), None => s };
+    let step = if width < 40 { 1 } else { 2 };
+    let indent = " ".repeat(step * e.depth);
+    let is_folder = e.file.is_none();
+    let read_dim = !browse && !is_folder && read && !selected;
+    let fg_text = Color::Indexed(255);
+    let name_style = if selected || is_folder {
+        Style::new().fg(fg_text).add_modifier(Modifier::BOLD)
+    } else if read_dim {
+        dim()
+    } else {
+        Style::new().fg(fg_text)
+    };
+    let hit_style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    let meta_style = if selected { Style::new().fg(Color::Indexed(252)) } else { dim() };
+
+    let mut spans = Vec::new();
+    // Column 0: A / M / D on file rows, blank on folder rows or browse mode.
+    if !is_folder && !browse {
+        let letter = kind.letter();
+        let style = if read_dim {
+            dim()
+        } else {
+            let color = match letter {
+                "A" => Color::Green,
+                "D" => Color::Red,
+                _ => Color::Yellow,
+            };
+            Style::new().fg(color).add_modifier(Modifier::BOLD)
+        };
+        spans.push(Span::styled(format!("{letter} "), patch(style)));
+    } else {
+        spans.push(Span::styled("  ", patch(Style::new())));
+    }
+    spans.push(Span::styled(indent, patch(Style::new())));
+    // Files have no arrow slot: their name sits under their parent folder's name when wide,
+    // and one column before it when narrow.
+    if is_folder {
+        let arrow = if e.folded { "▸ " } else { "▾ " };
+        let arrow_style = if selected { Style::new().fg(fg_text) } else { dim() };
+        spans.push(Span::styled(arrow, patch(arrow_style)));
+    }
+    let lead_w: usize = spans.iter().map(Span::width).sum();
+
+    let name_spans = if filter.trim().is_empty() {
+        vec![Span::styled(e.name.clone(), patch(name_style))]
+    } else {
+        highlight_match(&e.name, filter, patch(name_style), patch(hit_style))
+    };
+    let raw_name_w: usize = name_spans.iter().map(Span::width).sum();
+
+    let folder_suffix = if is_folder && e.folded {
+        format!(" {} file{}", e.files, if e.files == 1 { "" } else { "s" })
+    } else {
+        String::new()
+    };
+    let suffix_w = Span::raw(&folder_suffix).width();
+
+    let mark = if !browse && e.comments > 0 && (!is_folder || e.folded) {
+        Some((format!("◆{}", e.comments), Color::Yellow))
+    } else if !browse && !is_folder && read {
+        Some(("✓".into(), if selected { fg_text } else { Color::DarkGray }))
+    } else {
+        None
+    };
+    let mark_w = mark.as_ref().map_or(0, |(s, _)| Span::raw(s.as_str()).width());
+
+    let counts_w = if browse {
+        0
+    } else {
+        add_w + usize::from(add_w > 0 && del_w > 0) + del_w
+    };
+    let counts_part = if !browse && counts_w > 0 { 1 + counts_w } else { 0 };
+    let mark_part = if mark_w > 0 { 1 + mark_w } else { 0 };
+    let right_full = counts_part + mark_part;
+    // Keep +/− and ◆/✓ as long as at least 8 columns remain for the name (or the whole name fits).
+    let show_counts = !browse && counts_w > 0 && (lead_w + right_full + raw_name_w <= width || lead_w + right_full + 8 <= width);
+    let after_counts = if show_counts { counts_part } else { 0 };
+    let show_mark = mark.is_some() && (lead_w + after_counts + mark_part + raw_name_w <= width || lead_w + after_counts + mark_part + 8 <= width);
+
+    let right_used = after_counts + if show_mark { mark_part } else { 0 };
+    let avail_name = width.saturating_sub(lead_w + right_used);
+    let name_cut = raw_name_w > avail_name;
+    let shown_name = middle_spans(name_spans, avail_name, patch(meta_style));
+    let shown_name_w: usize = shown_name.iter().map(Span::width).sum();
+    spans.extend(shown_name);
+
+    if !name_cut && !folder_suffix.is_empty() && shown_name_w + suffix_w <= avail_name {
+        spans.push(Span::styled(folder_suffix, patch(meta_style)));
+    }
+
+    let left_used: usize = spans.iter().map(Span::width).sum();
+    let pad = width.saturating_sub(left_used + right_used);
+    if pad > 0 {
+        spans.push(Span::styled(" ".repeat(pad), patch(Style::new())));
+    } else if selected && right_used == 0 {
+        spans.push(Span::styled(" ".repeat(width.saturating_sub(left_used)), patch(Style::new())));
+    }
+
+    if show_mark && let Some((s, c)) = mark {
+        spans.push(Span::styled(format!(" {s}"), patch(Style::new().fg(c))));
+    }
+    if show_counts {
+        spans.push(Span::styled(" ", patch(Style::new())));
+        let dim_counts = read_dim || (is_folder && !e.folded);
+        let add_fg = if dim_counts {
+            if selected { Color::Indexed(252) } else { Color::DarkGray }
+        } else {
+            Color::Green
+        };
+        let del_fg = if dim_counts {
+            if selected { Color::Indexed(252) } else { Color::DarkGray }
+        } else {
+            Color::Red
+        };
+        if add_w > 0 {
+            let s = if e.added > 0 { format!("+{}", e.added) } else { String::new() };
+            spans.push(Span::styled(format!("{s:>add_w$}"), patch(Style::new().fg(add_fg))));
+        }
+        if add_w > 0 && del_w > 0 {
+            spans.push(Span::styled(" ", patch(Style::new())));
+        }
+        if del_w > 0 {
+            let s = if e.removed > 0 { format!("\u{2212}{}", e.removed) } else { String::new() };
+            spans.push(Span::styled(format!("{s:>del_w$}"), patch(Style::new().fg(del_fg))));
+        }
+    }
+
+    (Line::from(spans), name_cut)
 }
 
 pub(super) fn checkout_files(root: &std::path::Path) -> Result<Vec<File>, String> {
     let mut files: Vec<_> = crate::alone::checkout_files(root)?.into_iter()
         .map(|path| File { path, read: true, ..Default::default() }).collect();
-    files.sort_by_cached_key(|f| order(&f.path));
+    files.sort_by_cached_key(|f| filetree::order(&f.path));
     files.dedup_by(|a, b| a.path == b.path);
     Ok(files)
-}
-
-/// A path's place in the tree: each folder before the files beside it.
-fn order(path: &str) -> Vec<(u8, String)> {
-    let parts: Vec<&str> = path.split('/').collect();
-    parts.iter().enumerate().map(|(k, p)| (u8::from(k + 1 == parts.len()), p.to_string())).collect()
 }
 
 /// The first stop of the path in a file: where it comes in reading order (a file off the path, after all).
@@ -2728,57 +3096,37 @@ fn first_stop(path: &[Stop], file: &str) -> usize {
     path.iter().position(|s| s.file == file).unwrap_or(usize::MAX)
 }
 
-/// The files as a tree (in `order`), a folder once above what is in it. A folder holding only one folder
-/// is one line with it (src/ui/). What is in a folded folder is not shown, nor a file without the filter's words.
-/// `in_order`: the files are in the order to read them, so listed as they come, each by its whole path.
-pub fn tree(files: &[File], folded: &std::collections::HashSet<String>, filter: &str, in_order: bool) -> Vec<Entry> {
-    let words = filter.to_lowercase();
-    let mut out: Vec<Entry> = Vec::new();
-    let mut open: Vec<&str> = Vec::new();
-    for (i, f) in files.iter().enumerate() {
-        if !f.path.to_lowercase().contains(&words) {
-            continue;
-        }
-        if in_order {
-            out.push(Entry { depth: 0, name: f.path.clone(), path: f.path.clone(), file: Some(i) });
-            continue;
-        }
-        let parts: Vec<&str> = f.path.split('/').collect();
-        let dirs = &parts[..parts.len() - 1];
-        let same = open.iter().zip(dirs).take_while(|(a, b)| a == b).count();
-        for k in same..dirs.len() {
-            out.push(Entry { depth: k, name: dirs[k].to_string(), path: dirs[..=k].join("/"), file: None });
-        }
-        open = dirs.to_vec();
-        out.push(Entry { depth: dirs.len(), name: parts[parts.len() - 1].to_string(), path: f.path.clone(), file: Some(i) });
+impl Review {
+    fn tree_items(&self) -> Vec<filetree::Item> {
+        self.files.iter().map(|f| filetree::Item {
+            path: f.path.clone(),
+            kind: filetree::Kind::from_letter(&f.status),
+            added: f.added,
+            removed: f.removed,
+            comments: f.threads,
+            read: f.read,
+        }).collect()
     }
-    // a folder whose one child is a folder takes it in, and what is under them comes up a level
-    let mut k = 0;
-    while k + 1 < out.len() {
-        let (d, next) = (out[k].depth, &out[k + 1]);
-        let lone = out[k].file.is_none() && next.file.is_none() && next.depth == d + 1 && !out[k + 2..].iter().take_while(|e| e.depth > d).any(|e| e.depth == d + 1);
-        if lone {
-            let child = out.remove(k + 1);
-            out[k].name = format!("{}/{}", out[k].name, child.name);
-            out[k].path = child.path;
-            for e in out[k + 1..].iter_mut().take_while(|e| e.depth > d) {
-                e.depth -= 1;
-            }
-        } else {
-            k += 1;
-        }
+
+    pub(super) fn tree(&self) -> filetree::Tree {
+        filetree::build(&self.tree_items(), &self.folded, &self.filter)
     }
-    if !in_order {
-        out.retain(|e| !folded.iter().any(|d| e.path.starts_with(&format!("{d}/"))));
-    }
-    out
 }
 
-/// Where the tree's cursor is among the lines shown.
+/// Where the tree's cursor is among the lines shown: on the selected folder, the file in view, or the
+/// deepest visible folded folder holding it.
 fn here(shown: &[Entry], r: &Review) -> usize {
     match &r.dir {
         Some(d) => shown.iter().position(|e| e.file.is_none() && &e.path == d),
-        None => shown.iter().position(|e| e.file == Some(r.file)),
+        None => shown.iter().position(|e| e.file == Some(r.file)).or_else(|| {
+            let path = &r.files.get(r.file)?.path;
+            shown
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.file.is_none() && path.starts_with(&format!("{}/", e.path)))
+                .max_by_key(|(_, e)| e.path.len())
+                .map(|(k, _)| k)
+        }),
     }
     .unwrap_or(0)
 }
@@ -2871,7 +3219,7 @@ fn file_head_of(f: &File, lines: Option<usize>) -> Line<'static> {
     let (dir, name) = f.path.rsplit_once('/').map_or(("", f.path.as_str()), |(d, n)| (d, n));
     let mut spans = vec![
         Span::styled("▌ ", Style::new().fg(if lines.is_some() { Color::Cyan } else if f.read { Color::Green } else { Color::Blue })),
-        Span::styled(if dir.is_empty() { String::new() } else { format!("{dir}/") }, dim()),
+        Span::styled(if dir.is_empty() { String::new() } else { format!("{dir}/") }, if lines.is_none() { crate::view::HOME_META } else { dim() }),
         Span::styled(name.to_string(), Style::new().bold()),
     ];
     match lines {
@@ -2989,6 +3337,8 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     }
     // the overview, unless what to review is being picked (drawn over the review's own view)
     if r.home && !r.browse && r.picking.is_none() {
+        r.tree_room.set(area.width >= 88 && r.slug != "picture");
+        r.tree_shown.set(false);
         return draw_home(r, frame, area, focused);
     }
     let (w, h) = (area.width, area.height);
@@ -2997,7 +3347,13 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let mut hits = r.hits.borrow_mut();
     hits.clear();
     // a picture an agent showed has no files to list
-    let tw = if w >= 100 && r.slug != "picture" { r.tree_width.map_or((w / 4).clamp(26, 34), |t| t.clamp(20, w - 50)) } else { 0 };
+    let room = w >= 88 && r.slug != "picture";
+    r.tree_room.set(room);
+    let tw = if room && !r.tree_hidden {
+        r.tree_width.map_or((w * 3 / 10).clamp(28, 42).min(w.saturating_sub(51)), |t| t.clamp(20, w.saturating_sub(51).max(20)))
+    } else {
+        0
+    };
     r.tree_shown.set(tw > 0);
     let reviews = if tw > 0 { w - tw - 1 } else { w };
     r.rule.set(if tw > 0 { reviews } else { 0 });
@@ -3021,7 +3377,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         if let Some(p) = part {
             l.extend([Span::styled("  ›  ", Style::new().fg(Color::Indexed(240))), Span::raw(p)]);
         }
-        l.push(Span::styled(if r.verdict.is_empty() { String::new() } else { format!("   {}", r.verdict) }, dim()));
+        l.push(Span::styled(if r.verdict.is_empty() { String::new() } else { format!("   {}", r.verdict) }, crate::view::HOME_META));
         l.push(Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow)));
         Line::from(l)
     };
@@ -3058,14 +3414,16 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     }
     // a file's own view has a blank row there
     let under = 1 + u16::from(!picture);
-    // under it: the tree's filter while there is one, or the walk's stop and why it is one
+    // under it: the tree's filter only when the list's own filter row isn't shown, else the walk's stop
+    let list_filter_shown = tw > 0 && !r.issues && h > 5;
     let walking = r.stop.filter(|k| *k < r.path.len());
     let filtering = r.filtering || !r.filter.is_empty();
+    let diff_filter = filtering && !list_filter_shown;
     let tour = match walking {
-        Some(k) if !filtering => tour_lines(&r.path, k, reviews as usize),
+        Some(k) if !diff_filter => tour_lines(&r.path, k, reviews as usize),
         _ => vec![],
     };
-    if filtering {
+    if diff_filter {
         let cursor = if r.filtering { "▍" } else { "" };
         put(frame, MARGIN, under, reviews.saturating_sub(MARGIN), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
     }
@@ -3073,7 +3431,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: under + i as u16, width: reviews, height: 1 });
     }
     // the file in hand heads the stream and stays there as it scrolls, as Zed's multibuffer does
-    let head_y = under + if filtering { 1 } else { tour.len() as u16 };
+    let head_y = under + if diff_filter { 1 } else { tour.len() as u16 };
     if let Some(f) = r.files.get(r.file) {
         let head = if picture {
             Line::default()
@@ -3338,30 +3696,87 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             }
         }
     }
-    // the files, at the right; with no room for them there, the issues in place of the diff while they have the keys
-    let alone = tw == 0 && r.issues && r.side == Side::Files && !picture;
+    // the files, at the right; with no room for them there, the list or issues laid over the diff
+    let alone = tw == 0 && (r.issues || r.tree_over) && r.side == Side::Files && !picture;
     if tw > 0 || alone {
-        let (tx, tw, h) = if alone { (0, w, h - 1) } else { (reviews + 1, tw, h) };
+        let (tx, tw, h) = if alone { (0, w, h.saturating_sub(1)) } else { (reviews + 1, tw, h) };
         if alone {
             frame.render_widget(ratatui::widgets::Clear, area);
             hits.clear();
         } else {
             for y in 0..h { put(frame, reviews, y, 1, Line::styled("│", dim())); }
         }
-        // its head: what it lists, the other a key away (I)
-        let head = if r.browse {
-            Line::from(vec![Span::styled(files(r.files.len()), Style::new().bold())])
-        } else {
+        let built = if r.issues { filetree::Tree::default() } else { r.tree() };
+        let filtering = r.filtering || !r.filter.is_empty();
+        // Panel header row 0: file count (+ / -) at left; read count & open comments at right.
+        let head = if r.issues {
             let (on, off) = (Style::new().bold(), dim());
             Line::from(vec![
-                Span::styled(files(r.files.len()), if r.issues { off } else { on }),
+                Span::styled(files(r.files.len()), off),
                 Span::styled(" · ", dim()),
-                Span::styled(format!("{} issues", r.findings.len()), if r.issues { on } else { off }),
+                Span::styled(format!("{} issues", r.findings.len()), on),
                 Span::styled("  I", dim()),
             ])
+        } else if r.browse {
+            Line::from(vec![Span::styled(files(built.total), Style::new().bold())])
+        } else {
+            let mut spans = vec![Span::styled(
+                if filtering { format!("{} of {} files", built.matched, built.total) } else { files(built.total) },
+                Style::new().bold(),
+            )];
+            if built.added > 0 {
+                spans.push(Span::styled(format!("  +{}", built.added), Style::new().fg(Color::Green)));
+            }
+            if built.removed > 0 {
+                spans.push(Span::styled(format!(" \u{2212}{}", built.removed), Style::new().fg(Color::Red)));
+            }
+            Line::from(spans)
         };
-        put(frame, tx + 1, 0, tw - 1, head);
-        let list_y = RULE + 1; // one blank row under it, whatever the tour beside it takes
+        let right_head = if !r.issues && !r.browse && !filtering {
+            let mut rs = vec![Span::styled(format!("{} read", built.read), dim())];
+            if built.comments > 0 {
+                rs.push(Span::styled(format!("  ◆{}", built.comments), Style::new().fg(Color::Yellow)));
+            }
+            Line::from(rs)
+        } else {
+            Line::default()
+        };
+        let hw = tw.saturating_sub(1);
+        let rw = right_head.width() as u16;
+        let show_rh = rw > 0 && head.width() as u16 + 2 + rw <= hw;
+        put(frame, tx + 1, 0, if show_rh { hw.saturating_sub(rw + 1) } else { hw }, head);
+        if show_rh {
+            put(frame, tx + tw - rw, 0, rw, right_head);
+        }
+
+        // Panel header row 1: filter line (and "all in <prefix>" at right when there is one).
+        let show_meta_row = !r.issues && h > 5;
+        let list_y = if show_meta_row {
+            let filter_spans = if filtering {
+                let cursor = if r.filtering { "▍" } else { "" };
+                let style = if r.filtering { Style::new().fg(Color::Yellow) } else { Style::new() };
+                vec![Span::styled("⌕ ", style), Span::styled(format!("{}{cursor}", r.filter), style)]
+            } else {
+                vec![Span::styled("⌕ filter", dim())]
+            };
+            let right_meta = if filtering {
+                Line::from(vec![Span::styled("esc", Style::new().fg(Color::Cyan).bold()), Span::styled(" clear", dim())])
+            } else if !built.prefix.is_empty() {
+                Line::styled(format!("all in {}", built.prefix), dim())
+            } else {
+                Line::default()
+            };
+            let rmw = right_meta.width() as u16;
+            let f_line = Line::from(filter_spans);
+            let show_rm = rmw > 0 && f_line.width() as u16 + 2 + rmw <= hw;
+            put(frame, tx + 1, 1, if show_rm { hw.saturating_sub(rmw + 1) } else { hw }, f_line);
+            if show_rm {
+                put(frame, tx + tw - rmw, 1, rmw, right_meta);
+            }
+            RULE + 2
+        } else {
+            RULE + 1
+        };
         if r.issues {
             let list = r.issue_list();
             let tb = h.saturating_sub(3) as usize;
@@ -3421,43 +3836,97 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 y += 2;
             }
         }
-        let rows = if r.issues { vec![] } else { tree(&r.files, &r.folded, &r.filter, !r.path.is_empty()) };
+        let rows = if r.issues { vec![] } else { built.rows };
         let held = here(&rows, r);
-        let tb = h.saturating_sub(3) as usize;
-        let ttop = held.saturating_sub(tb / 2).min(rows.len().saturating_sub(tb));
         let inner = tw.saturating_sub(1) as usize;
+        let layout = TreeLayout::new(&rows, inner, &r.filter, r.browse);
+        // Reserve a foot for the selected row when its name was cut; wrap long names whole.
+        let held_entry = rows.get(held);
+        let held_cut = held_entry.is_some_and(|e| {
+            let f = e.file.and_then(|i| r.files.get(i));
+            let kind = f.map_or(filetree::Kind::Modified, |f| filetree::Kind::from_letter(&f.status));
+            tree_row(e, kind, f.is_some_and(|f| f.read), &layout, true, r.side == Side::Files).1
+        });
+        let foot_name_lines = if !r.issues && held_cut {
+            held_entry.map(|e| wrap_name(&e.name, inner)).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let hint_rows = u16::from(!r.issues && h > list_y + 1);
+        let foot_rows = if !foot_name_lines.is_empty() && h > list_y + hint_rows + 3 {
+            (2 + foot_name_lines.len() as u16).min(h.saturating_sub(list_y + hint_rows + 1))
+        } else {
+            0
+        };
+        let tb = h.saturating_sub(list_y + foot_rows + hint_rows) as usize;
+        let ttop = held.saturating_sub(tb / 2).min(rows.len().saturating_sub(tb));
         for (k, e) in rows.iter().enumerate().skip(ttop).take(tb) {
             let y = list_y + (k - ttop) as u16;
-            // from the title's column on, as the right sidebar's files
-            let indent = format!(" {}", "  ".repeat(e.depth));
-            let mut line = match e.file {
-                None => Line::from(vec![Span::raw(indent), Span::styled(if r.folded.contains(&e.path) { "▸ " } else { "▾ " }, dim()), Span::styled(cut(&e.name, inner.saturating_sub(3 + 2 * e.depth)), dim())]),
-                Some(_) if r.browse => Line::from(vec![Span::raw(indent), Span::raw(cut(&e.name, inner.saturating_sub(1 + 2 * e.depth)))]),
-                Some(i) => {
-                    let f = &r.files[i];
-                    let status = Style::new().fg(match f.status.as_str() { "A" => Color::Green, "D" => Color::Red, _ => Color::Yellow });
-                    let right = format!("+{} −{} {}", f.added, f.removed, f.status);
-                    let name_w = inner.saturating_sub(right.chars().count() + 2 + 2 * e.depth);
-                    let name = cut_left(&e.name, name_w);
-                    let gap = inner.saturating_sub(1 + 2 * e.depth + name.chars().count() + right.chars().count());
-                    let mut spans = vec![Span::raw(indent), Span::styled(name, if f.read { dim() } else { Style::new() })];
-                    if f.threads > 0 {
-                        spans.push(Span::styled(" ●", Style::new().fg(Color::Yellow)));
-                    }
-                    let gap = gap.saturating_sub(if f.threads > 0 { 2 } else { 0 });
-                    spans.extend([Span::raw(" ".repeat(gap)), Span::styled(format!("+{}", f.added), Style::new().fg(Color::Green)), Span::styled(format!(" −{} ", f.removed), Style::new().fg(Color::Red)), Span::styled(f.status.clone(), status)]);
-                    Line::from(spans)
-                }
-            };
-            if k == held {
-                line = line.style(if r.side == Side::Files { lit } else { Style::new().add_modifier(Modifier::BOLD) });
+            let f = e.file.and_then(|i| r.files.get(i));
+            let kind = f.map_or(filetree::Kind::Modified, |f| filetree::Kind::from_letter(&f.status));
+            let selected = k == held;
+            let (line, _) = tree_row(e, kind, f.is_some_and(|f| f.read), &layout, selected, r.side == Side::Files);
+            if selected && r.side == Side::Files {
+                put(frame, tx, y, 1, Line::styled("▌", Style::new().fg(crate::view::accent()).bg(TREE_SELECTED)));
             }
-            put(frame, tx, y, tw, line);
+            put(frame, tx + 1, y, tw.saturating_sub(1), line);
             hits.push((Rect { x: tx, y, width: tw, height: 1 }, Hit::Tree(k)));
         }
+        if foot_rows >= 3 && let Some(e) = held_entry {
+            let fy = h.saturating_sub(hint_rows + foot_rows);
+            put(frame, tx + 1, fy, tw.saturating_sub(1), Line::styled("─".repeat(inner), dim()));
+            let max_name_rows = (foot_rows as usize).saturating_sub(2);
+            for (ni, nl) in foot_name_lines.iter().take(max_name_rows).enumerate() {
+                put(frame, tx + 1, fy + 1 + ni as u16, tw.saturating_sub(1), Line::styled(nl.clone(), Style::new().fg(Color::Indexed(255)).bold()));
+            }
+            let mut detail = Vec::new();
+            if e.added > 0 { detail.push(Span::styled(format!("+{}", e.added), Style::new().fg(Color::Green))); }
+            if e.removed > 0 {
+                if !detail.is_empty() { detail.push(Span::raw(" ")); }
+                detail.push(Span::styled(format!("\u{2212}{}", e.removed), Style::new().fg(Color::Red)));
+            }
+            let rel = e.path.strip_prefix(&built.prefix).unwrap_or(&e.path);
+            let parent = rel.rsplit_once('/').map_or("", |(p, _)| p);
+            if !parent.is_empty() {
+                if !detail.is_empty() { detail.push(Span::raw("  ")); }
+                detail.push(Span::styled(cut(parent, inner.saturating_sub(Line::from(detail.clone()).width())), dim()));
+            }
+            put(frame, tx + 1, fy + foot_rows - 1, tw.saturating_sub(1), Line::from(detail));
+        }
+        if hint_rows == 1 {
+            let hy = h.saturating_sub(1);
+            let hint = if r.filtering {
+                Line::from(vec![
+                    Span::styled("↑↓", Style::new().fg(Color::Cyan).bold()), Span::styled(" select  ", dim()),
+                    Span::styled("↵", Style::new().fg(Color::Cyan).bold()), Span::styled(" open  ", dim()),
+                    Span::styled("esc", Style::new().fg(Color::Cyan).bold()), Span::styled(" clear", dim()),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::styled("←→", Style::new().fg(Color::Cyan).bold()), Span::styled(" fold  ", dim()),
+                    Span::styled("z", Style::new().fg(Color::Cyan).bold()), Span::styled(" all  ", dim()),
+                    Span::styled("/", Style::new().fg(Color::Cyan).bold()), Span::styled(" filter", dim()),
+                ])
+            };
+            let below = rows.len().saturating_sub(ttop + tb);
+            let more = if below > 0 { Line::styled(format!("{below} more ↓"), dim()) } else { Line::default() };
+            let mw = more.width() as u16;
+            let show_more = mw > 0 && hint.width() as u16 + 2 + mw <= tw.saturating_sub(1);
+            put(frame, tx + 1, hy, if show_more { tw.saturating_sub(1 + mw + 1) } else { tw.saturating_sub(1) }, hint);
+            if show_more {
+                put(frame, tx + tw - mw, hy, mw, more);
+            }
+        }
     }
-    // the foot: what was done
-    put(frame, 1, h.saturating_sub(1), reviews.saturating_sub(2), Line::styled(r.foot(), dim()));
+    // the foot: what was done, else the hints (`t files` / `t hide files` kept at every width)
+    let foot = r.foot();
+    let hint_w = if alone { w } else { reviews };
+    let foot_avail = hint_w.saturating_sub(MARGIN * 2);
+    if !foot.is_empty() {
+        put(frame, MARGIN, h.saturating_sub(1), foot_avail, Line::styled(foot, dim()));
+    } else if !picture && h > 1 {
+        put(frame, MARGIN, h.saturating_sub(1), foot_avail, diff_hint(foot_avail as usize, r.browse, tw > 0 || (alone && r.tree_over)));
+    }
     // the walk's map: the change in its parts, each stop with why it is one
     if let Some(at) = r.map {
         let pw = (w * 3 / 4).max(40).min(w);
@@ -3576,21 +4045,22 @@ mod tests {
 
     #[test]
     fn files_are_a_tree_folders_first_and_fold() {
-        let f = |p: &str| File { path: p.into(), ..Default::default() };
-        let mut files = vec![f("README.md"), f("src/a.rs"), f("src/ui/b.rs"), f("tests/c.rs")];
-        files.sort_by_cached_key(|f| order(&f.path));
+        let f = |p: &str| filetree::Item { path: p.into(), ..Default::default() };
+        let files = vec![f("README.md"), f("src/a.rs"), f("src/ui/b.rs"), f("tests/c.rs")];
         let line = |e: &Entry| format!("{}{}", "  ".repeat(e.depth), e.name);
-        let t: Vec<String> = tree(&files, &Default::default(), "", false).iter().map(line).collect();
+        let t: Vec<String> = filetree::build(&files, &Default::default(), "").rows.iter().map(line).collect();
         assert_eq!(t, ["src", "  ui", "    b.rs", "  a.rs", "tests", "  c.rs", "README.md"]);
         let shut: std::collections::HashSet<String> = ["src".to_string()].into();
-        let t: Vec<String> = tree(&files, &shut, "", false).iter().map(line).collect();
+        let t: Vec<String> = filetree::build(&files, &shut, "").rows.iter().map(line).collect();
         assert_eq!(t, ["src", "tests", "  c.rs", "README.md"]);
         // a folder holding one folder is one line; the filter keeps the files with its words
-        let t: Vec<String> = tree(&files, &Default::default(), "B.RS", false).iter().map(line).collect();
+        let t: Vec<String> = filetree::build(&files, &Default::default(), "B.RS").rows.iter().map(line).collect();
         assert_eq!(t, ["src/ui", "  b.rs"]);
         let deep = [f("testdata/mallee/a.go"), f("testdata/mallee/b.go")];
-        let t: Vec<String> = tree(&deep, &Default::default(), "", false).iter().map(line).collect();
-        assert_eq!(t, ["testdata/mallee", "  a.go", "  b.go"]);
+        let built = filetree::build(&deep, &Default::default(), "");
+        assert_eq!(built.prefix, "testdata/mallee/");
+        let t: Vec<String> = built.rows.iter().map(line).collect();
+        assert_eq!(t, ["a.go", "b.go"]);
     }
 
     #[test]
@@ -3605,15 +4075,153 @@ mod tests {
         let names: Vec<&str> = r.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(names, ["tests/c.rs", "src/a.rs", "src/ui/b.rs", "README.md"]);
         assert_eq!(r.files[r.file].path, "README.md");
-        // listed as they come, each by its whole path, no folders, a folder folded before hiding nothing
+        // the tree is always grouped by folder, while r.files keeps reading order and indices point to it
         let shut: std::collections::HashSet<String> = ["src".to_string()].into();
-        let t: Vec<String> = tree(&r.files, &shut, "", true).iter().map(|e| format!("{}{}", "  ".repeat(e.depth), e.name)).collect();
-        assert_eq!(t, names);
-        assert_eq!(cut_left("src/ui/b.rs", 6), "…/b.rs");
+        r.folded = shut;
+        let rows = r.tree().rows;
+        assert_eq!(rows.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["src", "tests", "c.rs", "README.md"]);
+        assert_eq!(rows[2].file, Some(0));
+        assert_eq!(rows[3].file, Some(3));
         // opened on the overview, nothing read: the first file to read is in hand
         r.home = true;
         r.lay_out();
         assert_eq!(r.files[r.file].path, "tests/c.rs");
+    }
+
+    #[test]
+    fn j_k_keep_reading_order_and_folded_folder_lights_instead() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = ["README.md", "src/a.rs", "src/ui/b.rs", "tests/c.rs"].map(|p| File { path: p.into(), ..Default::default() }).to_vec();
+        r.path = [Stop { file: "tests/c.rs".into(), ..Default::default() }, Stop { file: "src/a.rs".into(), ..Default::default() }].to_vec();
+        r.home = true;
+        r.lay_out();
+        r.home = false;
+        r.side = Side::Diff;
+        let expected = ["tests/c.rs", "src/a.rs", "src/ui/b.rs", "README.md"];
+        assert_eq!(r.files[r.file].path, expected[0]);
+        for want in &expected[1..] {
+            r.key(KeyCode::Char('J').into());
+            assert_eq!(r.files[r.file].path, *want);
+        }
+        r.key(KeyCode::Char('K').into());
+        assert_eq!(r.files[r.file].path, expected[2]);
+        // Folding src keeps the file in view, lights the folded folder row, and never unfolds by itself.
+        r.folded.insert("src".into());
+        let rows = r.tree().rows;
+        let lit = here(&rows, &r);
+        assert_eq!(rows[lit].path, "src");
+        assert!(rows[lit].folded);
+        assert!(r.folded.contains("src"));
+    }
+
+    #[test]
+    fn tree_at_80_and_36_columns_never_cuts_left_or_overflows() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = (0..103).map(|i| {
+            let folder = if i < 52 { "packages/alpha" } else { "packages/beta" };
+            File {
+                path: format!("{folder}/VeryLongComponentNameForWrappingCheck_{i:03}.tsx"),
+                status: ["A", "M", "D"][i % 3].into(),
+                added: (i as u64 + 1) * 3,
+                removed: i as u64,
+                threads: if i % 20 == 0 { 1 } else { 0 },
+                read: i % 7 == 0,
+                ..Default::default()
+            }
+        }).collect();
+        let built = r.tree();
+        assert_eq!(built.prefix, "packages/");
+        assert_eq!(built.total, 103);
+        for width in [80usize, 36usize] {
+            let layout = TreeLayout::new(&built.rows, width, "", false);
+            for (k, e) in built.rows.iter().enumerate() {
+                let f = e.file.and_then(|i| r.files.get(i));
+                let kind = f.map_or(filetree::Kind::Modified, |f| filetree::Kind::from_letter(&f.status));
+                let (line, _) = tree_row(e, kind, f.is_some_and(|f| f.read), &layout, k == 3, true);
+                assert!(line.width() <= width, "row width {} > {width}: {}", line.width(), line);
+                let text = line.to_string();
+                let body = text.trim_start();
+                assert!(!body.starts_with('…'), "name cut from the left at {width}: {text:?}");
+                if let Some(i) = e.file && text.contains('…') {
+                    // beside a finding's mark at 36 columns five letters stay before the …, and the name's end after it
+                    let start = r.files[i].path.rsplit('/').next().unwrap().chars().take(5).collect::<String>();
+                    assert!(text.contains(&start), "expected prefix {start:?} in {text:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn file_name_lines_up_with_folder_name_and_counts_end_together() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = vec![
+            File { path: "src/alpha.rs".into(), status: "M".into(), added: 12, removed: 3, read: false, ..Default::default() },
+            File { path: "src/beta.rs".into(), status: "A".into(), added: 5, removed: 100, read: true, ..Default::default() },
+            File { path: "src/sub/gamma.rs".into(), status: "D".into(), added: 1000, removed: 9, read: false, ..Default::default() },
+            File { path: "README.md".into(), status: "M".into(), added: 1, removed: 20, read: false, ..Default::default() },
+        ];
+        let rows = r.tree().rows;
+        let wide = TreeLayout::new(&rows, 60, "", false);
+        assert_eq!(wide.del_w, 4, "−100 is 4 columns, not 6 bytes");
+        assert_eq!(wide.add_w, 5, "+1017 is 5 columns");
+        let draw_one = |name: &str, layout: &TreeLayout<'_>, selected: bool| {
+            let e = rows.iter().find(|e| e.name == name).unwrap();
+            let f = e.file.and_then(|i| r.files.get(i));
+            let kind = f.map_or(filetree::Kind::Modified, |f| filetree::Kind::from_letter(&f.status));
+            tree_row(e, kind, f.is_some_and(|f| f.read), layout, selected, true).0
+        };
+        let col_of = |line: &Line<'_>, needle: &str| {
+            let s = line.to_string();
+            let byte = s.find(needle).unwrap();
+            Span::raw(&s[..byte]).width()
+        };
+        let end_of = |line: &Line<'_>, needle: &str| {
+            let s = line.to_string();
+            let byte = s.rfind(needle).unwrap();
+            Span::raw(&s[..byte + needle.len()]).width()
+        };
+        // Wide: a file's name begins under its parent folder's name.
+        assert_eq!(col_of(&draw_one("alpha.rs", &wide, false), "alpha.rs"), col_of(&draw_one("src", &wide, false), "src"));
+        assert_eq!(col_of(&draw_one("gamma.rs", &wide, false), "gamma.rs"), col_of(&draw_one("sub", &wide, false), "sub"));
+        // Narrow: a file's name begins one column before its parent folder's name.
+        let narrow = TreeLayout::new(&rows, 36, "", false);
+        assert_eq!(col_of(&draw_one("alpha.rs", &narrow, false), "alpha.rs") + 1, col_of(&draw_one("src", &narrow, false), "src"));
+        // + and − columns end at the exact same column on every row.
+        let add_ends: Vec<usize> = rows.iter().filter(|e| e.added > 0).map(|e| {
+            let f = e.file.and_then(|i| r.files.get(i));
+            let kind = f.map_or(filetree::Kind::Modified, |f| filetree::Kind::from_letter(&f.status));
+            let line = tree_row(e, kind, f.is_some_and(|f| f.read), &wide, false, true).0;
+            end_of(&line, &format!("+{}", e.added))
+        }).collect();
+        let del_ends: Vec<usize> = rows.iter().filter(|e| e.removed > 0).map(|e| {
+            let f = e.file.and_then(|i| r.files.get(i));
+            let kind = f.map_or(filetree::Kind::Modified, |f| filetree::Kind::from_letter(&f.status));
+            let line = tree_row(e, kind, f.is_some_and(|f| f.read), &wide, false, true).0;
+            end_of(&line, &format!("\u{2212}{}", e.removed))
+        }).collect();
+        assert!(add_ends.windows(2).all(|w| w[0] == w[1]), "{add_ends:?}");
+        assert!(del_ends.windows(2).all(|w| w[0] == w[1]), "{del_ends:?}");
+        // Read file is dim as a whole (letter, name, counts) unless selected.
+        let beta_dim = draw_one("beta.rs", &wide, false);
+        assert_eq!(beta_dim.spans[0].style.fg, Some(Color::DarkGray));
+        assert!(beta_dim.spans.iter().filter(|s| s.content.contains("+5") || s.content.contains("−100")).all(|s| s.style.fg == Some(Color::DarkGray)));
+        let beta_sel = draw_one("beta.rs", &wide, true);
+        assert_eq!(beta_sel.spans[0].style.fg, Some(Color::Green));
+        assert!(beta_sel.spans.iter().filter(|s| s.content.contains("+5")).all(|s| s.style.fg == Some(Color::Green)));
+        assert!(beta_sel.spans.iter().filter(|s| s.content.contains("−100")).all(|s| s.style.fg == Some(Color::Red)));
+    }
+
+    #[test]
+    fn z_folds_and_unfolds_all_folders_in_files_pane() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = ["src/a.rs", "src/ui/b.rs", "tests/c.rs"].map(|p| File { path: p.into(), ..Default::default() }).to_vec();
+        r.home = false;
+        r.side = Side::Files;
+        r.key(KeyCode::Char('z').into());
+        assert!(!r.folded.is_empty());
+        assert!(r.tree().rows.iter().filter(|e| e.file.is_none()).all(|e| e.folded));
+        r.key(KeyCode::Char('z').into());
+        assert!(r.folded.is_empty());
     }
 
     #[test]
@@ -4145,5 +4753,184 @@ mod tests {
         r.at = 4;
         assert_eq!(r.hunk(true), 5);
         assert_eq!(r.hunk(false), 1);
+    }
+
+    #[test]
+    fn long_names_keep_numbers_and_cut_in_the_middle_at_narrow_widths() {
+        let file = Entry {
+            path: "src/ProductDetailsPanelThatWraps.tsx".into(),
+            name: "ProductDetailsPanelThatWraps.tsx".into(),
+            depth: 1,
+            file: Some(0),
+            added: 195,
+            removed: 528,
+            comments: 2,
+            ..Default::default()
+        };
+        let folder = Entry {
+            path: "packages/VeryLongFeatureComponentsDirectory".into(),
+            name: "VeryLongFeatureComponentsDirectory".into(),
+            depth: 0,
+            file: None,
+            folded: true,
+            files: 4,
+            added: 195,
+            removed: 528,
+            ..Default::default()
+        };
+        for width in [28usize, 34, 44] {
+            let layout = TreeLayout::new(&[file.clone()], width, "Wraps", false);
+            let (line, name_cut) = tree_row(&file, filetree::Kind::Modified, false, &layout, false, true);
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(line.width() <= width, "file row wider than {width}: {text:?}");
+            assert!(name_cut, "expected name_cut at width {width}");
+            assert!(text.contains("+195") && text.contains("\u{2212}528"), "counts lost at width {width}: {text:?}");
+            let tail = if width == 28 { "raps.tsx" } else { "Wraps.tsx" };
+            let hit = if width == 28 { "raps" } else { "Wraps" };
+            assert!(text.contains('…') && text.contains(tail), "ending unreadable at width {width}: {text:?}");
+            assert!(
+                line.spans.iter().any(|s| s.content.contains(hit) && s.style.fg == Some(Color::Yellow)),
+                "filter highlight lost in middle cut at width {width}: {line:?}"
+            );
+            if width >= 34 {
+                assert!(text.contains("◆2"), "mark lost at width {width}: {text:?}");
+            }
+
+            let flayout = TreeLayout::new(&[folder.clone()], width, "Dir", false);
+            let (fline, fcut) = tree_row(&folder, filetree::Kind::Modified, false, &flayout, false, true);
+            let ftext: String = fline.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(fline.width() <= width, "folder row wider than {width}: {ftext:?}");
+            assert!(fcut, "expected folder name_cut at width {width}");
+            assert!(ftext.contains("+195") && ftext.contains("\u{2212}528"), "folder counts lost at width {width}: {ftext:?}");
+            assert!(ftext.contains('…') && ftext.contains("ectory"), "folder ending unreadable at width {width}: {ftext:?}");
+        }
+        // When fewer than 8 columns would remain for the name, counts drop so the name stays readable.
+        let deep = Entry { depth: 8, ..file };
+        let layout = TreeLayout::new(&[deep.clone()], 24, "", false);
+        let (line, name_cut) = tree_row(&deep, filetree::Kind::Modified, false, &layout, false, true);
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(line.width() <= 24, "deep row wider than 24: {text:?}");
+        assert!(name_cut && !text.contains("+195") && text.contains("tsx"), "expected counts dropped: {text:?}");
+    }
+
+    #[test]
+    fn tree_shows_at_88_columns_and_hides_at_87_with_hint() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.label = "PR #1".into();
+        r.files = vec![File { path: "src/main.rs".into(), status: "M".into(), added: 3, removed: 1, ..Default::default() }];
+        r.rows = vec![Row { kind: "add".into(), new: Some(1), text: "fn main() {}".into(), ..Default::default() }];
+        let row_text = |t: &ratatui::Terminal<ratatui::backend::TestBackend>, y: u16, w: u16| -> String {
+            (0..w).map(|x| t.backend().buffer()[(x, y)].symbol().to_string()).collect()
+        };
+
+        let mut t88 = ratatui::Terminal::new(ratatui::backend::TestBackend::new(88, 24)).unwrap();
+        t88.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        assert!(r.tree_shown.get() && r.rule.get() == 59, "tree should stand beside diff at 88 cols (rule={})", r.rule.get());
+        assert!(row_text(&t88, 23, 88).contains("t hide files"), "88 cols diff hint missing t hide files: {:?}", row_text(&t88, 23, 88));
+        assert!(row_text(&t88, 23, 88).contains("←→ fold  z all  / filter"), "88 cols panel hint missing: {:?}", row_text(&t88, 23, 88));
+
+        // User tree_width clamps so diff keeps at least 50 columns.
+        r.tree_width = Some(50);
+        t88.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        assert!(r.rule.get() >= 50, "diff shrank below 50 cols: rule={}", r.rule.get());
+
+        r.tree_width = None;
+        let mut t87 = ratatui::Terminal::new(ratatui::backend::TestBackend::new(87, 24)).unwrap();
+        t87.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        assert!(!r.tree_shown.get() && r.rule.get() == 0, "tree should not stand beside diff at 87 cols");
+        let foot87 = row_text(&t87, 23, 87);
+        assert!(foot87.contains("t files") && !foot87.contains("t hide files"), "87 cols hint wrong: {foot87:?}");
+    }
+
+    #[test]
+    fn t_toggles_overlay_at_80_and_esc_closes_it_without_leaving_review() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.label = "PR #1".into();
+        r.files = vec![
+            File { path: "src/a.rs".into(), status: "M".into(), added: 2, ..Default::default() },
+            File { path: "src/b.rs".into(), status: "A".into(), added: 4, ..Default::default() },
+        ];
+        r.rows = vec![Row { kind: "add".into(), new: Some(1), text: "let x = 1;".into(), ..Default::default() }];
+        let mut t80 = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        assert!(!r.tree_shown.get() && !r.tree_over);
+
+        // First t opens the list over the diff.
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        assert!(r.tree_over && r.side == Side::Files);
+        t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let over_hint: String = (0..80).map(|x| t80.backend().buffer()[(x, 22)].symbol().to_string()).collect();
+        assert!(over_hint.contains("←→ fold  z all  / filter"), "overlay missing tree hint: {over_hint:?}");
+
+        // Second t puts it away.
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        assert!(!r.tree_over && r.side == Side::Diff);
+
+        // Re-open, then Esc puts it away without leaving the review; a second Esc leaves.
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        assert!(r.tree_over);
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Esc)), Out::Stay);
+        assert!(!r.tree_over && r.side == Side::Diff);
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Esc)), Out::Leave);
+
+        // Enter on a file opens it and puts the overlay away.
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        r.dir = None;
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Enter)), Out::Stay);
+        assert!(!r.tree_over && r.side == Side::Diff);
+
+        // From the overview at 80, t goes to the diff with the list laid over it.
+        r.home = true;
+        t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        assert!(!r.home && r.tree_over && r.side == Side::Files);
+    }
+
+    #[test]
+    fn t_is_a_letter_while_typing_in_filter_or_comment() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = vec![File { path: "src/test.rs".into(), status: "M".into(), ..Default::default() }];
+        r.side = Side::Files;
+        r.tree_room.set(false);
+        r.filtering = true;
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        assert_eq!(r.filter, "t");
+        assert!(!r.tree_over && !r.tree_hidden);
+
+        r.filtering = false;
+        r.side = Side::Diff;
+        r.mode = Mode::Comment;
+        r.writing = Some(String::new());
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        assert_eq!(r.writing.as_deref(), Some("t"));
+        assert!(!r.tree_over && !r.tree_hidden);
+    }
+
+    #[test]
+    fn clicking_a_file_in_overlay_opens_it_and_closes_overlay() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.label = "PR #1".into();
+        r.verdict = "no verdict".into();
+        r.files = vec![
+            File { path: "src/a.rs".into(), status: "M".into(), added: 2, ..Default::default() },
+            File { path: "src/b.rs".into(), status: "A".into(), added: 4, ..Default::default() },
+        ];
+        r.rows = vec![Row { kind: "add".into(), new: Some(1), text: "let x = 1;".into(), ..Default::default() }];
+
+        let mut t80 = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        // "no verdict" uses HOME_META in both the overview and the diff head.
+        r.home = true;
+        t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        assert_eq!(t80.backend().buffer()[(10, 1)].fg, crate::view::HOME_META.fg.unwrap());
+        r.home = false;
+        t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        assert_eq!(t80.backend().buffer()[(12, 0)].fg, crate::view::HOME_META.fg.unwrap());
+
+        // Open overlay at 80 cols; common prefix is "src/", filter row is y=1, rows start at y=3.
+        assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        assert!(r.tree_over && r.side == Side::Files);
+        t80.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        assert_eq!(r.click(4, 4), Out::Stay);
+        assert_eq!((r.file, r.tree_over, r.side), (1, false, Side::Diff));
     }
 }

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
 use mallee::alone::{self, Change, ChangedFile};
+use mallee::filetree;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -63,14 +64,14 @@ impl Group {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Uncommitted => "Uncommitted",
+            Self::Uncommitted => "Not committed",
             Self::Branch => "Committed",
         }
     }
 }
 
 enum Row {
-    File(review::Entry),
+    File(filetree::Entry),
     Change(ChangedFile, Group),
     Note { slug: String, title: String, file: PathBuf },
 }
@@ -107,8 +108,8 @@ pub(super) fn letter(kind: Change) -> &'static str {
 fn load(root: &Path, section: Section) -> Result<Vec<Row>, String> {
     match section {
         Section::Files => {
-            let files = review::checkout_files(root)?;
-            Ok(review::tree(&files, &HashSet::new(), "", false).into_iter().map(Row::File).collect())
+            let files: Vec<_> = review::checkout_files(root)?.into_iter().map(|f| filetree::Item { path: f.path, read: true, ..Default::default() }).collect();
+            Ok(filetree::build(&files, &HashSet::new(), "").rows.into_iter().map(Row::File).collect())
         }
         Section::Changes => {
             let (edits, branch) = changes(root)?;
@@ -126,11 +127,58 @@ fn load(root: &Path, section: Section) -> Result<Vec<Row>, String> {
     }
 }
 
+fn change_kind(kind: Change) -> filetree::Kind {
+    match kind {
+        Change::Added => filetree::Kind::Added,
+        Change::Modified => filetree::Kind::Modified,
+        Change::Deleted => filetree::Kind::Deleted,
+    }
+}
+
+fn group_items(rows: &[Row], group: Group) -> Vec<filetree::Item> {
+    rows.iter()
+        .filter_map(|r| match r {
+            Row::Change(f, g) if *g == group => Some(filetree::Item {
+                path: f.path.to_string_lossy().into_owned(),
+                kind: change_kind(f.kind),
+                added: f.added,
+                removed: f.deleted,
+                ..Default::default()
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn fold_key(group: Group, path: &str) -> String {
+    format!("{}::{path}", group.slug())
+}
+
+fn group_folded(folded: &HashSet<String>, group: Group) -> HashSet<String> {
+    let prefix = format!("{}::", group.slug());
+    folded.iter().filter_map(|k| k.strip_prefix(&prefix).map(str::to_owned)).collect()
+}
+
+/// The shared folder stripped from a `Files` tree, if every file sits inside one.
+fn rows_prefix(rows: &[Row]) -> String {
+    rows.iter()
+        .find_map(|r| {
+            let Row::File(e) = r else { return None };
+            (e.depth == 0)
+                .then(|| e.path.strip_suffix(&e.name).filter(|p| !p.is_empty()).map(str::to_owned))
+                .flatten()
+        })
+        .unwrap_or_default()
+}
+
 pub(super) struct Sidebar {
     root: PathBuf,
     section: Section,
     rows: Vec<Row>,
     visible: Vec<usize>,
+    /// Changes rows built as two folder trees (Not committed, then Committed), with each file's kind.
+    change_rows: Vec<(Group, filetree::Entry, filetree::Kind)>,
+    change_prefixes: Vec<(Group, String)>,
     at: usize,
     folded: HashSet<String>,
     filter: String,
@@ -145,7 +193,7 @@ pub(super) struct Sidebar {
 
 impl Sidebar {
     fn new(root: PathBuf, section: Section) -> Self {
-        let mut panel = Self { root, section, rows: vec![], visible: vec![], at: 0, folded: HashSet::new(),
+        let mut panel = Self { root, section, rows: vec![], visible: vec![], change_rows: vec![], change_prefixes: vec![], at: 0, folded: HashSet::new(),
             filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(), lent: false };
         if section != Section::Review { panel.reload(); }
         panel
@@ -163,7 +211,42 @@ impl Sidebar {
         self.visible.get(self.at).map(|&i| &self.rows[i])
     }
 
+    fn selected_change(&self) -> Option<&(Group, filetree::Entry, filetree::Kind)> {
+        self.change_rows.get(self.at)
+    }
+
+    fn item_count(&self) -> usize {
+        if self.section == Section::Changes { self.change_rows.len() } else { self.visible.len() }
+    }
+
+    fn selected_key(&self) -> Option<String> {
+        if self.section == Section::Changes {
+            let (g, e, _) = self.selected_change()?;
+            Some(fold_key(*g, &e.path))
+        } else {
+            self.selected().map(|r| r.name().to_owned())
+        }
+    }
+
     fn fold_or_parent(&mut self) {
+        if self.section == Section::Changes {
+            let Some((g, e, _)) = self.selected_change() else { return };
+            let (g, path, is_dir) = (*g, e.path.clone(), e.file.is_none());
+            let key = fold_key(g, &path);
+            if is_dir && !self.folded.contains(&key) {
+                self.folded.insert(key);
+                self.filter();
+                return;
+            }
+            for ancestor in Path::new(&path).ancestors().skip(1) {
+                let Some(parent) = ancestor.to_str().filter(|p| !p.is_empty()) else { continue };
+                if let Some(i) = self.change_rows.iter().position(|(cg, ce, _)| *cg == g && ce.file.is_none() && ce.path == parent) {
+                    self.at = i;
+                    return;
+                }
+            }
+            return;
+        }
         let Some(Row::File(e)) = self.selected() else { return };
         let path = e.path.clone();
         if e.file.is_none() && !self.folded.contains(&path) {
@@ -180,7 +263,56 @@ impl Sidebar {
         }
     }
 
+    fn toggle_fold_all(&mut self) {
+        if !self.folded.is_empty() {
+            self.folded.clear();
+            self.filter();
+            return;
+        }
+        match self.section {
+            Section::Files => {
+                for row in &self.rows {
+                    if let Row::File(e) = row && e.file.is_none() {
+                        self.folded.insert(e.path.clone());
+                    }
+                }
+            }
+            Section::Changes => {
+                for group in [Group::Uncommitted, Group::Branch] {
+                    let items = group_items(&self.rows, group);
+                    for folder in filetree::folders(&items) {
+                        self.folded.insert(fold_key(group, &folder));
+                    }
+                }
+            }
+            _ => return,
+        }
+        self.filter();
+    }
+
     fn filter(&mut self) {
+        if self.section == Section::Changes {
+            self.change_rows.clear();
+            self.change_prefixes.clear();
+            for group in [Group::Uncommitted, Group::Branch] {
+                let items = group_items(&self.rows, group);
+                if items.is_empty() {
+                    continue;
+                }
+                let shut = group_folded(&self.folded, group);
+                let built = filetree::build(&items, &shut, &self.filter);
+                if built.rows.is_empty() {
+                    continue;
+                }
+                self.change_prefixes.push((group, built.prefix));
+                for entry in built.rows {
+                    let kind = entry.file.and_then(|i| items.get(i)).map_or(filetree::Kind::Modified, |f| f.kind);
+                    self.change_rows.push((group, entry, kind));
+                }
+            }
+            self.at = self.at.min(self.change_rows.len().saturating_sub(1));
+            return;
+        }
         let query = self.filter.to_lowercase();
         self.visible = self.rows.iter().enumerate().filter_map(|(i, row)| {
             let path = row.name();
@@ -208,17 +340,26 @@ impl Sidebar {
         let job = self.loading.take().unwrap();
         match job.join().unwrap_or_else(|_| Err("Could not read this checkout".into())) {
             Ok(rows) => {
-                let held = self.selected().map(|row| row.name().to_owned());
+                let held = self.selected_key();
                 self.rows = rows;
                 self.error = None;
                 self.filter();
-                if let Some(name) = held && let Some(i) = self.visible.iter().position(|&i| self.rows[i].name() == name) {
-                    self.at = i;
+                if let Some(key) = held {
+                    let pos = if self.section == Section::Changes {
+                        self.change_rows.iter().position(|(g, e, _)| fold_key(*g, &e.path) == key)
+                    } else {
+                        self.visible.iter().position(|&i| self.rows[i].name() == key)
+                    };
+                    if let Some(i) = pos {
+                        self.at = i;
+                    }
                 }
             }
             Err(e) => {
                 self.rows.clear();
                 self.visible.clear();
+                self.change_rows.clear();
+                self.change_prefixes.clear();
                 self.error = Some(e);
             }
         }
@@ -435,6 +576,21 @@ impl App {
 
     fn open_right_row(&mut self) {
         let Some(panel) = &mut self.right else { return };
+        if panel.section == Section::Changes {
+            match panel.selected_change() {
+                Some((g, e, _)) if e.file.is_none() => {
+                    let key = fold_key(*g, &e.path);
+                    if !panel.folded.remove(&key) { panel.folded.insert(key); }
+                    panel.filter();
+                }
+                Some((g, e, _)) => {
+                    let tab = tabs::Tab::Diff { path: e.path.clone(), slug: g.slug().into() };
+                    self.show_tab(tab);
+                }
+                None => {}
+            }
+            return;
+        }
         match panel.selected() {
             Some(Row::File(e)) if e.file.is_none() => {
                 let path = e.path.clone();
@@ -526,7 +682,7 @@ impl App {
                 _ => {}
             }
         } else {
-            let last = panel.visible.len().saturating_sub(1);
+            let last = panel.item_count().saturating_sub(1);
             match key.code {
                 Up | Char('k') => panel.at = panel.at.saturating_sub(1),
                 Down | Char('j') => panel.at = (panel.at + 1).min(last),
@@ -535,15 +691,29 @@ impl App {
                 PageUp => panel.at = panel.at.saturating_sub(10),
                 PageDown => panel.at = (panel.at + 10).min(last),
                 Enter => self.open_right_row(),
-                Right | Char('l') => match panel.selected() {
-                    Some(Row::File(e)) if e.file.is_none() && !panel.folded.contains(&e.path) => {
-                        panel.at = (panel.at + 1).min(last);
-                    }
-                    _ => self.open_right_row(),
+                Right | Char('l') => match panel.section {
+                    Section::Changes => match panel.selected_change() {
+                        Some((g, e, _)) if e.file.is_none() && !panel.folded.contains(&fold_key(*g, &e.path)) => {
+                            panel.at = (panel.at + 1).min(last);
+                        }
+                        _ => self.open_right_row(),
+                    },
+                    _ => match panel.selected() {
+                        Some(Row::File(e)) if e.file.is_none() && !panel.folded.contains(&e.path) => {
+                            panel.at = (panel.at + 1).min(last);
+                        }
+                        _ => self.open_right_row(),
+                    },
                 },
-                Left | Char('h') if panel.section == Section::Files => panel.fold_or_parent(),
+                Left | Char('h') if matches!(panel.section, Section::Files | Section::Changes) => panel.fold_or_parent(),
+                Char('z') if matches!(panel.section, Section::Files | Section::Changes) => panel.toggle_fold_all(),
+                Char(' ') if panel.section == Section::Changes && panel.selected_change().is_some_and(|(_, e, _)| e.file.is_none()) => self.open_right_row(),
                 Char(' ') if matches!(panel.selected(), Some(Row::File(e)) if e.file.is_none()) => self.open_right_row(),
-                Char('/') => { panel.filtering = true; panel.folded.clear(); panel.filter(); }
+                Char('/') => {
+                    panel.filtering = true;
+                    if panel.section == Section::Files { panel.folded.clear(); }
+                    panel.filter();
+                }
                 Esc if !panel.filter.is_empty() => { panel.filter.clear(); panel.filter(); }
                 Esc | Char('q') => self.close_right(),
                 _ => {}
@@ -678,22 +848,49 @@ impl Sidebar {
         put(frame, x, RULE + 1, w, self.section.heading(checkout, host, w as usize));
         if self.section == Section::Review { return; }
         let bottom = area.height - 1;
-        let hint = if w >= 48 && self.docked.get() {
-            format!("1–4 section · {} · {} · ⌃H thread", app.keys.hint("enter", "open"), app.keys.hint("esc", "back"))
+        let hint = if matches!(self.section, Section::Files | Section::Changes) {
+            if self.filtering {
+                Line::from(vec![
+                    Span::styled("↑↓", Style::new().fg(accent()).bold()), Span::styled(" select  ", dim()),
+                    Span::styled("↵", Style::new().fg(accent()).bold()), Span::styled(" open  ", dim()),
+                    Span::styled("esc", Style::new().fg(accent()).bold()), Span::styled(" clear", dim()),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::styled("←→", Style::new().fg(accent()).bold()), Span::styled(" fold  ", dim()),
+                    Span::styled("z", Style::new().fg(accent()).bold()), Span::styled(" all  ", dim()),
+                    Span::styled("/", Style::new().fg(accent()).bold()), Span::styled(" filter", dim()),
+                ])
+            }
+        } else if w >= 48 && self.docked.get() {
+            Line::styled(format!("1–4 section · {} · {} · ⌃H thread", app.keys.hint("enter", "open"), app.keys.hint("esc", "back")), dim())
         } else if w >= 36 {
-            format!("1–4 section · {} · {}", app.keys.hint("enter", "open"), app.keys.hint("esc", "back"))
+            Line::styled(format!("1–4 section · {} · {}", app.keys.hint("enter", "open"), app.keys.hint("esc", "back")), dim())
         } else {
-            format!("1–4 section · {}", app.keys.hint("esc", "back"))
+            Line::styled(format!("1–4 section · {}", app.keys.hint("esc", "back")), dim())
         };
-        put(frame, x, bottom, w, Line::styled(hint, dim()));
+        put(frame, x, bottom, w, hint);
         let filter = if self.filtering || !self.filter.is_empty() {
             format!("/ {}{}", self.filter, if self.filtering { "▍" } else { "" })
         } else { "/ filter".into() };
-        put(frame, x, 3, w, Line::styled(filter, if self.filtering { Style::new().fg(accent()) } else { dim() }));
+        let files_prefix = if self.section == Section::Files { rows_prefix(&self.rows) } else { String::new() };
+        let filter_line = Line::styled(filter, if self.filtering { Style::new().fg(accent()) } else { dim() });
+        if !files_prefix.is_empty() {
+            let note = Line::styled(format!("all in {files_prefix}"), dim());
+            let nw = note.width() as u16;
+            let show = nw > 0 && filter_line.width() as u16 + 2 + nw <= w;
+            put(frame, x, 3, if show { w.saturating_sub(nw + 2) } else { w }, filter_line);
+            if show {
+                put(frame, x + w - nw, 3, nw, note);
+            }
+        } else {
+            put(frame, x, 3, w, filter_line);
+        }
         let mut y = 5;
         if let Some(error) = &self.error { return put(frame, x, y, w, Line::styled(error.as_str(), Style::new().yellow())); }
         if self.rows.is_empty() && self.loading.is_some() { return put(frame, x, y, w, Line::styled("Loading…", dim())); }
-        if self.visible.is_empty() {
+        let empty_now = if self.section == Section::Changes { self.change_rows.is_empty() } else { self.visible.is_empty() };
+        if empty_now {
             let empty = match self.section {
                 _ if !self.filter.is_empty() => "No matches",
                 Section::Notes => "No project notes",
@@ -704,26 +901,47 @@ impl Sidebar {
         }
         // Each row, with Changes' count line over each of its groups.
         let mut lines = vec![];
-        let mut group = None;
-        for (i, &index) in self.visible.iter().enumerate() {
-            let line = match &self.rows[index] {
-                Row::File(e) => {
-                    let indent = "  ".repeat(e.depth);
-                    let arrow = if e.file.is_some() { "  " } else if self.folded.contains(&e.path) { "▸ " } else { "▾ " };
-                    let label = cut(&e.name, (w as usize).saturating_sub(indent.len() + 2));
-                    Line::styled(format!("{indent}{arrow}{label}"), if e.file.is_none() && i != self.at { dim() } else { Style::new() })
-                }
-                Row::Change(file, g) => {
-                    if group != Some(*g) {
-                        if group.is_some() { lines.push((None, Line::default())); }
-                        lines.push((None, count(&self.rows, *g, group.is_none())));
-                        group = Some(*g);
+        if self.section == Section::Changes {
+            let entries: Vec<filetree::Entry> = self.change_rows.iter().map(|(_, e, _)| e.clone()).collect();
+            let layout = review::TreeLayout::new(&entries, w as usize, &self.filter, false);
+            let mut group = None;
+            for (i, (g, entry, kind)) in self.change_rows.iter().enumerate() {
+                if group != Some(*g) {
+                    if group.is_some() { lines.push((None, Line::default())); }
+                    let mut head = count(&self.rows, *g, group.is_none());
+                    let prefix_note = self.change_prefixes.iter().find(|(pg, _)| *pg == *g).map(|(_, p)| p.as_str()).filter(|p| !p.is_empty());
+                    if let Some(prefix) = prefix_note {
+                        let tail = format!("all in {prefix}");
+                        let tw = Span::raw(&tail).width();
+                        if head.width() + 2 + tw <= w as usize {
+                            head.spans.push(Span::styled(format!("  {tail}"), dim()));
+                            lines.push((None, head));
+                        } else {
+                            lines.push((None, head));
+                            lines.push((None, Line::styled(cut(&tail, w as usize), dim())));
+                        }
+                    } else {
+                        lines.push((None, head));
                     }
-                    change(file, w as usize)
+                    group = Some(*g);
                 }
-                Row::Note { slug, title, .. } => Line::from(vec![Span::raw(slug.as_str()), Span::styled(format!("  {title}"), dim())]),
-            };
-            lines.push((Some(i), line));
+                let (line, _) = review::tree_row(entry, *kind, false, &layout, i == self.at, !app.on_agent);
+                lines.push((Some(i), line));
+            }
+        } else {
+            for (i, &index) in self.visible.iter().enumerate() {
+                let line = match &self.rows[index] {
+                    Row::File(e) => {
+                        let indent = "  ".repeat(e.depth);
+                        let arrow = if e.file.is_some() { "  " } else if self.folded.contains(&e.path) { "▸ " } else { "▾ " };
+                        let label = cut(&e.name, (w as usize).saturating_sub(indent.len() + 2));
+                        Line::styled(format!("{indent}{arrow}{label}"), if e.file.is_none() && i != self.at { dim() } else { Style::new() })
+                    }
+                    Row::Change(file, _) => change(file, w as usize),
+                    Row::Note { slug, title, .. } => Line::from(vec![Span::raw(slug.as_str()), Span::styled(format!("  {title}"), dim())]),
+                };
+                lines.push((Some(i), line));
+            }
         }
         let n = bottom.saturating_sub(y) as usize;
         let held = lines.iter().position(|(i, _)| *i == Some(self.at)).unwrap_or(0);
@@ -736,7 +954,11 @@ impl Sidebar {
             };
             let rect = Rect::new(x - 1, y, w + 1, 1);
             if i == self.at {
-                frame.buffer_mut().set_style(rect, Style::new().bg(if app.on_agent { Color::Indexed(236) } else { SELECTED }));
+                let bg = if app.on_agent { Color::Indexed(236) } else { SELECTED };
+                frame.buffer_mut().set_style(rect, Style::new().bg(bg));
+                if !app.on_agent {
+                    put(frame, rect.x, y, 1, Line::styled("▌", Style::new().fg(accent()).bg(bg)));
+                }
             }
             put(frame, x, y, w, line);
             hit(app, rect.x, y, rect.width, 1, Hit::RightRow(i));
@@ -861,7 +1083,7 @@ mod tests {
         assert_eq!(count(&branch[1..2], Group::Branch, true).to_string(), "1 file · +52");
         // With edits above it, each group says which it is.
         let edits = [Row::Change(file("src/cart.js", Change::Deleted, 0, 7), Group::Uncommitted)];
-        assert_eq!(count(&edits, Group::Uncommitted, true).to_string(), "Uncommitted · 1 file · \u{2212}7");
+        assert_eq!(count(&edits, Group::Uncommitted, true).to_string(), "Not committed · 1 file · \u{2212}7");
         assert_eq!(count(&branch, Group::Branch, false).to_string(), "Committed · 3 files · +96 \u{2212}12");
         let row = |f: ChangedFile, w| change(&f, w).to_string();
         let pad = |n| " ".repeat(n);
@@ -887,13 +1109,13 @@ mod tests {
     #[test]
     fn left_folds_an_open_folder_and_steps_up_to_its_parent() {
         let files = vec![
-            review::File { path: "src/sub/deep/a.rs".into(), ..Default::default() },
-            review::File { path: "src/other.rs".into(), ..Default::default() },
-            review::File { path: "README.md".into(), ..Default::default() },
+            filetree::Item { path: "src/sub/deep/a.rs".into(), ..Default::default() },
+            filetree::Item { path: "src/other.rs".into(), ..Default::default() },
+            filetree::Item { path: "README.md".into(), ..Default::default() },
         ];
-        let rows: Vec<_> = review::tree(&files, &HashSet::new(), "", false).into_iter().map(Row::File).collect();
+        let rows: Vec<_> = filetree::build(&files, &HashSet::new(), "").rows.into_iter().map(Row::File).collect();
         let mut panel = Sidebar {
-            root: PathBuf::new(), section: Section::Files, visible: (0..rows.len()).collect(), rows, at: 2,
+            root: PathBuf::new(), section: Section::Files, visible: (0..rows.len()).collect(), rows, change_rows: vec![], change_prefixes: vec![], at: 2,
             folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(), lent: false,
         };
         assert_eq!(panel.selected().map(Row::name), Some("src/sub/deep/a.rs"));
@@ -915,7 +1137,7 @@ mod tests {
         assert!(std::process::Command::new("git").args(["add", "staged.rs"]).current_dir(root).status().unwrap().success());
         std::fs::write(root.join("fresh.rs"), "fn b() {}\nfn c() {}\n").unwrap();
         let rows = load(root, Section::Changes).unwrap();
-        assert_eq!(count(&rows, Group::Uncommitted, true).to_string(), "Uncommitted · 2 files · +3");
+        assert_eq!(count(&rows, Group::Uncommitted, true).to_string(), "Not committed · 2 files · +3");
         let names: Vec<_> = rows.iter().map(Row::name).collect();
         assert_eq!(names, ["staged.rs", "fresh.rs"]);
         // Opening one lists its group from the core without opening a review: no current review is written.
@@ -948,7 +1170,7 @@ mod tests {
             _ => unreachable!(),
         }).collect();
         assert_eq!(shown, ["Uncommitted notes.rs +2 -1", "Branch store.rs +2 -1"]);
-        assert_eq!(count(&rows, Group::Uncommitted, true).to_string(), "Uncommitted · 1 file · +2 \u{2212}1");
+        assert_eq!(count(&rows, Group::Uncommitted, true).to_string(), "Not committed · 1 file · +2 \u{2212}1");
         assert_eq!(count(&rows, Group::Branch, false).to_string(), "Committed · 1 file · +2 \u{2212}1");
         // The branch's group is what the checkout's totals count, from the same core function.
         let here = save.to_string_lossy();
@@ -977,7 +1199,7 @@ mod tests {
     #[test]
     fn paste_only_claims_text_while_filtering() {
         let mut panel = Sidebar {
-            root: PathBuf::new(), section: Section::Files, rows: vec![], visible: vec![], at: 0,
+            root: PathBuf::new(), section: Section::Files, rows: vec![], visible: vec![], change_rows: vec![], change_prefixes: vec![], at: 0,
             folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(), lent: false,
         };
         assert!(!panel.paste("hello"));
@@ -1005,7 +1227,7 @@ mod tests {
     #[test]
     fn a_click_on_a_review_row_under_the_sidebars_tabs_lands_on_that_row() {
         let panel = Sidebar {
-            root: PathBuf::new(), section: Section::Review, rows: vec![], visible: vec![], at: 0,
+            root: PathBuf::new(), section: Section::Review, rows: vec![], visible: vec![], change_rows: vec![], change_prefixes: vec![], at: 0,
             folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(), lent: false,
         };
         let top = review_top(Some(&panel));
@@ -1015,5 +1237,33 @@ mod tests {
         assert_eq!(tabs.review_point(click(REVIEW_TOP + 4), 107, top), Some((3, 4)));
         assert_eq!(tabs.review_point(click(1), 107, top), None, "a click on the sidebar's tabs is not the review's");
         assert_eq!(tabs.review_point(click(4), 107, review_top(None)), Some((3, 4)));
+    }
+
+    #[test]
+    fn changes_groups_render_as_separate_folder_trees_and_fold() {
+        let file = |path: &str, kind, added, deleted| ChangedFile { path: path.into(), kind, added, deleted };
+        let rows = vec![
+            Row::Change(file("src/a.rs", Change::Added, 10, 0), Group::Uncommitted),
+            Row::Change(file("src/b.rs", Change::Modified, 2, 1), Group::Uncommitted),
+            Row::Change(file("src/c.rs", Change::Modified, 5, 3), Group::Branch),
+            Row::Change(file("tests/c.rs", Change::Deleted, 0, 7), Group::Branch),
+        ];
+        let mut panel = Sidebar {
+            root: PathBuf::new(), section: Section::Changes, rows, visible: vec![], change_rows: vec![], change_prefixes: vec![], at: 0,
+            folded: HashSet::new(), filter: String::new(), filtering: false, loading: None, error: None, docked: Default::default(), lent: false,
+        };
+        panel.filter();
+        assert_eq!(panel.change_prefixes, [(Group::Uncommitted, "src/".into()), (Group::Branch, String::new())]);
+        assert_eq!(panel.change_rows.len(), 6);
+        // Folding src in Committed leaves Not committed's files untouched.
+        panel.folded.insert(fold_key(Group::Branch, "src"));
+        panel.filter();
+        assert_eq!(panel.change_rows.iter().filter(|(g, e, _)| *g == Group::Uncommitted && e.file.is_some()).count(), 2);
+        assert_eq!(panel.change_rows.iter().filter(|(g, e, _)| *g == Group::Branch && e.file.is_none() && e.name == "src" && e.folded).count(), 1);
+        // z unfolds all, then folds all.
+        panel.toggle_fold_all();
+        assert!(panel.folded.is_empty());
+        panel.toggle_fold_all();
+        assert!(panel.change_rows.iter().filter(|(_, e, _)| e.file.is_none()).all(|(_, e, _)| e.folded));
     }
 }

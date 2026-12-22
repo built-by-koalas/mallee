@@ -118,13 +118,15 @@ class Shot:
         blank = 0
         for y in range(2, self.rows - 1):
             at = self.first(y, x + 1)
+            # the row in hand has its bar in the column before the title's, its words where they always are
+            if at == x + 1 and self.grid[y][at] == "▌": at = self.first(y, x + 2)
             if at is not None and blank: self.want(at == x + 2, "a block not at the title's column", y)
             blank = 0 if at is not None else blank + 1
-            head = re.match(r"(Uncommitted|On this branch|READ NEXT|NEEDS YOU|FILES)", self.words(y, x + 2))
+            head = re.match(r"(Not committed|Committed|READ NEXT|NEEDS YOU|FILES)", self.words(y, x + 2))
             if head:
                 self.want(not self.words(y - 1, x + 1).strip() and self.words(y - 2, x + 1).strip() != "", "not one blank row over a heading", y)
                 self.want(self.first(y + 1, x + 1) is not None, "a blank row under a heading", y)
-            self.want(at is None or at >= x + 2 or self.grid[y][at] in "▌▎", "a row left of the title's column", y)
+            self.want(at is None or at >= x + 2 or self.grid[y][at] == "▎", "a row left of the title's column", y)
         self.want(all(not self.words(y, self.cols - 1).strip() for y in range(RULE + 1, self.rows)), "something in the last column", 2)
 
 
@@ -151,15 +153,18 @@ def check(shot: Shot) -> None:
         shot.want(shot.first(0) == MARGIN and shot.first(RULE) == MARGIN, "the review not at the margin", 0)
         shot.want(not shot.words(0, cols - MARGIN).strip(), "the review runs into the right margin", 0)
     elif name == "review":
-        shot.main(left, rules[-1]); shot.foot(left, rules[-1])
-        shot.want(shot.first(0, rules[-1] + 1) == rules[-1] + 1 + MARGIN, "the review's head not at its margin", 0)
+        edge = rules[0]     # beside it, from 88 columns on, the review has a rule of its own before its files
+        shot.main(left, edge); shot.foot(left, edge)
+        shot.want(shot.first(0, edge + 1) == edge + 1 + MARGIN, "the review's head not at its margin", 0)
     elif name in ("tabs", "tabs-diff"):
         shot.main(left, cols, marks=True)
         end = rules[-1] if cols >= 140 else cols
         if name == "tabs": shot.want([bool(shot.words(y, left, end).strip()) for y in (3, 4, 5)] == [True, False, True], "not one blank row under the file's header", 4)
         if cols >= 140:     # the review's own list of files, at the right
             files = [shot.first(y, end + 1) for y in (3, 4, 5)]
-            shot.want(files == [end + 2, None, end + 2], "the files not in their title's column, one blank row under it", 4)
+            shot.want(files == [end + 2, end + 2, None], "not the count, the filter and a blank row over the files", 4)
+            # a letter in the title's column, or a folder's arrow after it (the bar of the row in hand is before both)
+            shot.want(shot.first(6, end + 2) in (end + 2, end + 4), "the files not in their title's columns", 6)
     elif name == "tabs-list":
         shot.want("╭" in shot.words(RULE + 1) and "7 tabs" in shot.words(RULE + 2), "the tab list not just under the rule", RULE + 1)
     elif name in ("terminal-tab", "terminal-job", "terminal-split-fallback"): shot.main(left, cols, marks=True)
