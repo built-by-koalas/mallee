@@ -33,6 +33,8 @@ if "TMUX_PANE" not in os.environ:  # on another machine
     if "--resume" in sys.argv and (home / "slow").exists():
         print("Welcome to box", flush=True)
         while (home / "slow").exists(): time.sleep(.05)
+elif "--resume" in sys.argv:
+    while (home / "late").exists(): time.sleep(.05)  # slow to come up again
 def tag(k, v):
     if "TMUX_PANE" not in os.environ: return  # on another machine no hook of its reaches this one
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set-option", "-pt", os.environ["TMUX_PANE"], "@mallee_" + k, v])
@@ -80,6 +82,7 @@ while True:
         continue
     b = os.read(0, 65536)
     if not b: break
+    with (home / "typed").open("ab") as f: f.write(b)
     if (home / "deaf").exists(): continue  # up, and what is typed goes nowhere
     if b == b"\x03": b, held = b"\x1b", b""
     held += b

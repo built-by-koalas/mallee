@@ -572,6 +572,7 @@ impl ThreadView {
             follow: Some(task),
             front: None,
             _quit: cx.on_app_quit(|v, cx| {
+                v.compose.leave();
                 v.keep(cx);
                 async {}
             }),

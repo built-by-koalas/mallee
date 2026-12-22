@@ -109,7 +109,7 @@ impl Home {
             };
             let thread = once(&crate::config_file("phone-starts"), &key, made, |cwd| {
                 let koala = (place == Place::Koala).then_some(project);
-                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone() });
+                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), call: Default::default() });
                 let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into())) };
                 unsaid = said.err();
                 // gone again already: its words say why

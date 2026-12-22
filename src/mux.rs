@@ -749,7 +749,7 @@ pub(crate) fn starts_up(pane: &str) { tag(pane, "starting", &crate::session::now
 
 /// Whether its agent is still starting: what is typed now it may drop, or take for something else. One left behind by a
 /// mallee that was killed counts for no longer than an agent has.
-pub(crate) fn starting(pane: &str) -> bool {
+pub fn starting(pane: &str) -> bool {
     tagged(pane, "starting").parse::<i64>().is_ok_and(|at| (0..STARTING).contains(&(crate::session::now() - at)))
 }
 

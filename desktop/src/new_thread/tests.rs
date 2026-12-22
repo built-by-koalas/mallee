@@ -450,6 +450,18 @@ fn words_typed_while_the_agent_starts_wait_in_its_threads_composer() {
     cx.run_until_parked();
     view.read_with(cx, |s, cx| assert_eq!(s.document.as_ref().unwrap().read(cx).compose.draft.buf.text, "third\ny"));
 
+    // Called off while it starts: its agent comes up without it, and its thread opens with it in the message box.
+    let n = start(cx, "claude", "off", "not this", &["escape"]);
+    n.read_with(cx, |v, _| {
+        assert_eq!((v.draft.buf.text.as_str(), v.sent.is_none()), ("not this", true));
+        assert_eq!(v.notice.as_deref(), Some(mallee::session::CALLED_OFF));
+    });
+    let pane = started(cx, &n);
+    list(cx, &pane);
+    view.update(cx, |s, cx| assert!(!s.follow_new_thread(cx)));
+    cx.run_until_parked();
+    assert_eq!(composer(cx), "not this");
+
     // Closed before its thread opened, or never started: both stay here.
     let n = start(cx, "claude", "low", "fourth", &["z"]);
     mux::close(&started(cx, &n));
@@ -475,6 +487,7 @@ fn words_typed_while_the_agent_starts_wait_in_its_threads_composer() {
     assert_eq!(fs::read(repo.join("high")).unwrap(), b"first\r");
     assert_eq!(fs::read(repo.join("max")).unwrap(), b"second\r");
     assert_eq!(fs::read(repo.join("guard")).unwrap(), b"");
+    assert_eq!(fs::read(repo.join("off")).unwrap(), b"");
 }
 
 #[test]

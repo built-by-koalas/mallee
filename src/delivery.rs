@@ -2,11 +2,61 @@
 //! mallee's own screen (the desktop's composer, a phone).
 use crate::{
     mux::{self, Pane},
-    session::{Msg, Session, Target, resume_recipient},
+    session::{CALLED_OFF, Msg, Session, Target, resume_recipient},
     sub::{self, State},
     types::ConversationHead,
 };
 use std::sync::{Arc, Mutex, mpsc};
+
+/// A message on its way, which can wait half a minute for its agent to come up. Until the first of it is typed it can
+/// be called off, from the page's thread: the session that says it is with the delivery until then, and a sub's words
+/// go through none, so neither can be asked (`Session::call_off`).
+#[derive(Clone, Default)]
+pub struct Call(Arc<Mutex<Way>>);
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Way {
+    #[default]
+    Waits,
+    Goes,
+    Off,
+}
+
+impl Call {
+    fn at(&self) -> std::sync::MutexGuard<'_, Way> {
+        self.0.lock().unwrap()
+    }
+
+    /// True where it still waited: from now on nothing of it is typed, and its words are the caller's to put back.
+    pub fn off(&self) -> bool {
+        let mut way = self.at();
+        let waits = *way == Way::Waits;
+        if waits {
+            *way = Way::Off;
+        }
+        waits
+    }
+
+    pub fn waits(&self) -> bool {
+        *self.at() == Way::Waits
+    }
+
+    pub fn is_off(&self) -> bool {
+        *self.at() == Way::Off
+    }
+
+    /// Waits for the agent in this pane. Ok: its words are typed now, and can't be called off any more.
+    pub fn goes(&self, pane: &str) -> Result<(), String> {
+        let up = mux::wait_started(pane, || self.is_off());
+        let mut way = self.at();
+        if *way == Way::Off {
+            return Err(CALLED_OFF.into());
+        }
+        up?;
+        *way = Way::Goes;
+        Ok(())
+    }
+}
 
 // A live question or stop must never take up an ended agent. Keep the exact foreground job.
 pub fn session(head: &ConversationHead, pane: Option<&Arc<Pane>>) -> Box<Session> {
@@ -91,6 +141,7 @@ pub struct Start {
     pub model: String,
     pub effort: String,
     pub words: String,
+    pub call: Call,
 }
 
 /// Starts the agent, as the TUI's first message does, and says the words once it is ready: the new
@@ -126,6 +177,7 @@ pub fn start(new: Start) -> (Option<String>, Result<(), String>) {
         return (None, Err("The agent closed as it started.".into()));
     };
     let result = (|| {
+        new.call.goes(&id)?;
         if sub::observe(&p).0 == State::Waiting {
             return Err(format!("{} asks something first. Answer it, then send your message.", p.agent));
         }

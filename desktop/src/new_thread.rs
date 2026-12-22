@@ -74,6 +74,8 @@ pub(crate) struct NewThread {
     draft: Input,
     /// The first message, from the send until it comes back.
     sent: Option<Composer>,
+    /// What calls it off, while its agent comes up.
+    call: delivery::Call,
     focus: FocusHandle,
     attach: Attach,
     /// Set from the send until it fails or its agent is gone.
@@ -90,6 +92,13 @@ pub(crate) struct NewThread {
 
 impl EventEmitter<Started> for NewThread {}
 impl EventEmitter<Trees> for NewThread {}
+
+impl Drop for NewThread {
+    /// Its words are kept for the next time: they must not be typed as well.
+    fn drop(&mut self) {
+        self.call.off();
+    }
+}
 
 fn effort_label(e: &str) -> String {
     let mut c = e.chars();
@@ -125,6 +134,7 @@ impl NewThread {
             over: None,
             draft,
             sent: None,
+            call: Default::default(),
             focus: cx.focus_handle(),
             attach: Attach::default(),
             starting: None,
@@ -430,6 +440,7 @@ impl NewThread {
             self.notice = Some("No agent is installed here yet. Install one, then send this.".into());
             return cx.notify();
         }
+        self.call = delivery::Call::default();
         let mut start = Start {
             cwd: PathBuf::from(&self.cwd),
             koala: (self.koala || self.project.is_empty()).then(|| PathBuf::from(&self.project)),
@@ -437,6 +448,7 @@ impl NewThread {
             model: self.model.clone(),
             effort: self.effort.clone(),
             words: self.draft.buf.clone().sent(),
+            call: self.call.clone(),
         };
         self.sent = Some(std::mem::take(&mut self.draft).buf.clone());
         self.attach.close();
@@ -542,6 +554,12 @@ impl NewThread {
                 if !e.is_held {
                     self.send(cx);
                 }
+            }
+            // Its agent comes up without them, and its thread opens with them in the message box.
+            "escape" if !m.modified() && self.sent.is_some() && self.factory.picked.is_none() && self.call.off() => {
+                self.take_back();
+                self.notice = Some(mallee::session::CALLED_OFF.into());
+                cx.notify();
             }
             _ if self.draft.edit(e, cx) => self.edited(window, cx),
             _ => return,
@@ -1007,6 +1025,9 @@ impl Shell {
         });
         self.new_written = (was, Some(write));
         cx.on_app_quit(|shell, cx| {
+            for page in shell.kept_new.iter().chain(&shell.new_thread) {
+                page.read(cx).call.off();
+            }
             shell.keep_new_threads(cx);
             async {}
         })

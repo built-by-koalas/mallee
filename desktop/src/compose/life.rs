@@ -212,7 +212,7 @@ fn an_opencode_is_in_the_thread_its_window_says_and_in_no_other() {
     mux::untag(&pane, "session");
     let (head, none) = listed(&mut l);
     assert!(none.is_none() && find().is_none());
-    let say = |to: &mut Option<Arc<Pane>>| delivery::deliver(&head, to, &mut None, delivery::Action::Say("Now the pears".into()));
+    let say = |to: &mut Option<Arc<Pane>>| delivery::deliver(&head, to, &mut None, delivery::Action::Say("Now the pears".into()), &Default::default());
     assert!(say(&mut shown).unwrap_err().contains("Nothing was sent"));
 
     // Nor is a second one started while that window says nothing: it may show this thread after all.
@@ -418,6 +418,149 @@ fn a_queue_held_by_a_stop_says_so_and_can_be_sent() {
     l.click("queued-send-0");
     l.until("both", |l| l.told().len() == 4);
     assert_eq!(l.told()[2..], ["queued one", "queued two"]);
+}
+
+// Stop said "no longer working", and they were typed once the agent was up.
+#[test]
+fn words_that_wait_for_an_agent_still_starting_are_called_off_by_stop() {
+    let Some(repo) = fixture() else { return };
+    let home = repo.parent().unwrap().join("home");
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let first = l.start("Export notes");
+    let starts = |pane: &str| mux::tag(pane, "starting", &mallee::session::now().to_string());
+    // The test has one thread for the page and the delivery: these keys come before the delivery goes on.
+    let press = |l: &mut Life, keys: &[&str]| {
+        l.cx.update(|window, cx| {
+            for key in keys {
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            }
+        });
+    };
+    let call_off = |l: &mut Life, words: &str| {
+        l.cx.simulate_input(words);
+        press(l, &["enter", "escape"]);
+        assert_eq!(l.compose(|c| (c.draft.buf.text.clone(), c.pending.len(), c.sending)), (words.to_owned(), 0, true));
+        assert!(l.says().contains(mallee::session::CALLED_OFF), "{}", l.says());
+        // Its delivery is not over yet.
+        press(l, &["enter"]);
+        assert!(l.says().contains("still starting"), "{}", l.says());
+    };
+    let rest = |l: &mut Life, told: &[&str]| {
+        l.until("the words", |l| l.told().len() >= told.len());
+        l.until("rest", |l| l.compose(|c| !c.sending && !c.working() && c.state != State::Failed && c.pending.is_empty()));
+        for _ in 0..10 {
+            l.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(l.told(), told);
+    };
+
+    // One that runs, and whose agent comes up.
+    starts(&first);
+    call_off(&mut l, "sent twice");
+    l.tick();
+    mux::untag(&first, "starting");
+    rest(&mut l, &["Export notes"]);
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "sent twice");
+    press(&mut l, &["enter"]);
+    rest(&mut l, &["Export notes", "sent twice"]);
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "");
+
+    // One taken up again: it comes up without them.
+    l.dies(&first);
+    l.until("its end", |l| l.compose(|c| c.state == State::Failed));
+    let late = home.join("late");
+    fs::write(&late, "").unwrap();
+    call_off(&mut l, "taken up");
+    let up = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        fs::remove_file(late).unwrap();
+    });
+    rest(&mut l, &["Export notes", "sent twice"]);
+    up.join().unwrap();
+    let now = l.compose(|c| c.pane.clone()).unwrap();
+    assert!(now.id != first && mux::alive(&now.id));
+    assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "taken up");
+    press(&mut l, &["enter"]);
+    rest(&mut l, &["Export notes", "sent twice", "taken up"]);
+
+    // Called off in the middle of the wait, and not once they are typed.
+    let head = l.compose(|c| c.head.clone());
+    let deliver = |words: &str| {
+        let call = Call::default();
+        let (head, to, words, its) = (head.clone(), now.clone(), words.to_owned(), call.clone());
+        let ends = std::thread::spawn(move || delivery::deliver(&head, &mut Some(to), &mut None, delivery::Action::Say(words), &its));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(call.waits() && !ends.is_finished());
+        (call, ends)
+    };
+    starts(&now.id);
+    let (call, ends) = deliver("never");
+    assert!(call.off());
+    assert_eq!(ends.join().unwrap().unwrap_err(), mallee::session::CALLED_OFF);
+    let (call, ends) = deliver("this one");
+    mux::untag(&now.id, "starting");
+    ends.join().unwrap().unwrap();
+    assert!(!call.off());
+    rest(&mut l, &["Export notes", "sent twice", "taken up", "this one"]);
+
+    // The page goes meanwhile: they are kept as not read, and not typed.
+    starts(&now.id);
+    l.cx.simulate_input("left");
+    press(&mut l, &["enter"]);
+    l.view.update(l.cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, _| v.compose.leave()));
+    l.tick();
+    mux::untag(&now.id, "starting");
+    for _ in 0..10 {
+        l.tick();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!((l.told().len(), l.compose(|c| c.pending.len())), (4, 1));
+}
+
+// Once the words were called off, the Stop itself went to the agent, and a key can stop its start.
+#[test]
+fn an_agent_still_starting_gets_no_key_from_a_stop() {
+    let Some(repo) = fixture() else { return };
+    let typed = repo.parent().unwrap().join("home/typed");
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let pane = l.start("Export notes");
+    l.until("rest", |l| l.compose(|c| !c.sending && c.state == State::Done && c.pending.is_empty()));
+    let before = fs::read(&typed).unwrap();
+    // No hook has said anything of it yet, and its title turns.
+    mux::untag(&pane, "state");
+    mallee::tmux::run(&["select-pane", "-t", &pane, "-T", "⠋ claude"]).unwrap();
+    let now = mux::all_panes().into_iter().find(|p| p.id == pane).unwrap();
+    assert_eq!(mallee::sub::observe(&now).0, State::Working);
+    mux::tag(&pane, "starting", &mallee::session::now().to_string());
+    l.until("the look", |l| l.compose(|c| c.state == State::Idle));
+    // As the page has it when the last look was before that.
+    l.view.update(l.cx, |s, cx| {
+        s.document.as_ref().unwrap().update(cx, |v, cx| {
+            v.refresh_live(Live { state: State::Working, open: None }, cx);
+            v.compose.queue.push("queued".into());
+        });
+    });
+    l.cx.simulate_input("not yet");
+    l.cx.update(|window, cx| {
+        for key in ["enter", "escape"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        }
+    });
+    assert!(l.compose(|c| matches!(c.then, Some(Action::Stop))), "{}", l.says());
+    l.cx.run_until_parked();
+    assert!(l.says().contains("no turn to stop"), "{}", l.says());
+    mux::untag(&pane, "starting");
+    mallee::tmux::run(&["select-pane", "-t", &pane, "-T", "claude"]).unwrap();
+    for _ in 0..20 {
+        l.tick();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::read(&typed).unwrap(), before, "neither a key nor words");
+    let kept = l.compose(|c| (c.draft.buf.text.clone(), c.queue.clone(), c.pending.len(), c.sending));
+    assert_eq!(kept, ("not yet".into(), vec!["queued".to_owned()], 0, false));
 }
 
 // The same words said a moment before are another message: taken for this one, it was lost.
@@ -971,7 +1114,7 @@ fn a_sub_whose_connection_drops_goes_on_with_the_next_message() {
     l.dies(&pane);
     l.until("its end", |l| l.compose(|c| c.state == State::Failed));
     let ended = l.compose(|c| c.pane.clone()).unwrap();
-    mallee::sub::again(&ended, "from the terminal").unwrap();
+    mallee::sub::again(&ended, "from the terminal", || Ok(())).unwrap();
     l.read();
     assert!(!l.compose(|c| c.replaced), "{}", l.says());
 }
@@ -1077,7 +1220,7 @@ fn nothing_is_typed_to_a_sub_started_again_before_it_is_at_its_prompt() {
     let slow = l.away().with_file_name("slow");
     fs::write(&slow, "").unwrap();
     let ended = l.compose(|c| c.pane.clone()).unwrap();
-    let starts = std::thread::spawn(move || mallee::sub::again(&ended, "and then"));
+    let starts = std::thread::spawn(move || mallee::sub::again(&ended, "and then", || Ok(())));
     l.until("its greeting", |_| mux::alive(&pane) && mux::capture(&pane).contains("Welcome to box"));
     // As `mallee sub ask` and the page send.
     let now = mux::all_panes().into_iter().find(|p| p.id == pane).unwrap();
