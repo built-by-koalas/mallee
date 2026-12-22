@@ -295,6 +295,40 @@ fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
 }
 
 #[test]
+fn enter_after_a_question_that_ended_by_itself_sends_no_draft() {
+    alone("enter_after_a_question_that_ended_by_itself_sends_no_draft", || {
+        for given in [false, true] {
+            let come = || {
+                let (mut app, tx) = app();
+                drawn(&mut app, runs("npm test"));
+                app.question.given = given;
+                app.input.set("half a thought");
+                closes(&mut app, &tx);
+                (app, tx)
+            };
+            let kept = |app: &App| app.input.text == "half a thought" && app.session.pending.is_none() && app.session.queue.is_empty();
+            let (mut app, _tx) = come();
+            for key in [KeyCode::Enter, KeyCode::Enter, KeyCode::Char('1'), KeyCode::Down, KeyCode::Enter] { app.key(key.into()); }
+            assert!(kept(&app) && app.session.note == super::CARD_GONE, "{given} {:?} {}", app.input.text, app.session.note);
+            // Esc gives the keys back, and stops nothing
+            app.key(KeyCode::Esc.into());
+            assert!(kept(&app) && app.sub_card.is_none() && app.session.stopping.is_none());
+            app.key(KeyCode::Enter.into());
+            assert!(app.input.text.is_empty(), "{given} {}", app.session.note);
+            // so does a letter, and it is typed
+            let (mut app, _tx) = come();
+            types(&mut app, "s");
+            assert!(app.sub_card.is_none() && app.input.text == "half a thoughts");
+        }
+        // nothing waits in the box: nothing to hold back
+        let (mut app, tx) = app();
+        drawn(&mut app, runs("npm test"));
+        closes(&mut app, &tx);
+        assert!(app.sub_card.is_none());
+    });
+}
+
+#[test]
 fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
     alone("what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box", || {
         for result in [Ok(Some(1)), Err("codex is locked".to_string())] {

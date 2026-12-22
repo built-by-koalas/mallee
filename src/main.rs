@@ -2486,7 +2486,11 @@ impl App {
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
                 if self.question.stale { self.question.error = Some(CHOOSE_AGAIN.into()); }
-                if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
+                let unanswered = !old.sent && !old.sending;
+                if unanswered && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
+                // gone by itself: an Enter meant for it (held, or a moment late) is not the draft's. As with a sub's card whose
+                // question is gone, Esc, a click or a letter gives the message box the keys
+                if unanswered && self.session.state.asks.is_none() && !self.input.text.is_empty() { self.to_card("", 0); }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
