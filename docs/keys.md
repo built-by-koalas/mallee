@@ -28,7 +28,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | **Enter** | On an empty prompt, the agent at rest: send the first queued message |
 | **Shift+Enter** or **Ctrl+J** | New line |
 | **↑** **↓** | On an empty prompt: back through the conversation (on the home: this project's conversations) |
-| **Tab** | To the question of a sub in the thread: **↑** **↓** or a number choose, **Enter** sends, **Esc** goes back. With none, on an empty prompt: agents and models |
+| **Tab** | On an empty prompt: agents and models |
 | **Shift+Tab** | The agent's modes |
 | **/** | Commands and skills |
 | **@** | Attach a file |
