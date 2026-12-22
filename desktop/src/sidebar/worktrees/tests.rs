@@ -770,3 +770,38 @@ fn the_pick_moves_by_hand_alone_and_enter_takes_no_other_once_its_worktree_is_go
     press(cx, "enter");
     assert_eq!(said.get(), 1);
 }
+
+#[test]
+fn refreshing_scrolls_the_picked_worktree_into_view() {
+    struct Bounded(Entity<Picker>);
+    impl Render for Bounded {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(500.)).max_h(px(260.)).flex().flex_col().child(self.0.clone())
+        }
+    }
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (view, cx) = app.add_window_view(|_, cx| Bounded(cx.new(|cx| Picker::new("/app".into(), None, cx))));
+    let picker = view.read_with(cx, |v, _| v.0.clone());
+    cx.update(|window, cx| {
+        window.activate_window();
+        let focus = picker.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    let set = |cx: &mut VisualTestContext, all: Vec<Entry>| {
+        picker.update(cx, |p, cx| p.set(all, 1, cx));
+        cx.run_until_parked();
+    };
+    let initial: Vec<_> = (0..6).map(|i| entry(&format!("w-{i:02}"), "", 1)).collect();
+    set(cx, initial.clone());
+    press(cx, "down down");
+    assert_eq!(picker.read_with(cx, |p, _| p.tree(p.lines().get(p.at)).map(|e| e.name.clone())).as_deref(), Some("w-02"));
+    let mut grown: Vec<_> = (0..20).map(|i| entry(&format!("a-{i:02}"), "", 1)).collect();
+    grown.extend(initial);
+    set(cx, grown);
+    let list = cx.debug_bounds("worktree-list").unwrap();
+    let row = cx.debug_bounds("worktree-w-02").unwrap();
+    assert_eq!(picker.read_with(cx, |p, _| p.tree(p.lines().get(p.at)).map(|e| e.name.clone())).as_deref(), Some("w-02"));
+    assert!(picker.read_with(cx, |p, _| p.scroll.offset().y < px(0.)));
+    assert!(row.top() >= list.top() && row.bottom() <= list.bottom(), "row {row:?} outside list {list:?}");
+}

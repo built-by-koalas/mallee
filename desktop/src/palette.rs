@@ -169,7 +169,7 @@ impl Palette {
             scroll: ScrollHandle::new(),
             back,
         };
-        palette.filter(false);
+        palette.filter(false, false);
         palette
     }
 
@@ -186,8 +186,9 @@ impl Palette {
     }
 
     /// The rows that fit what is typed, each group capped, those whose title says it first. Files and notes wait for two letters, as in the TUI.
-    /// With `keep` the pick stays on its row while it still fits, else it is the best match.
-    fn filter(&mut self, keep: bool) {
+    /// With `keep` the pick stays on its row while it still fits. When a row picked by hand is gone after a `refresh`,
+    /// nothing is picked until the person picks or types.
+    fn filter(&mut self, keep: bool, refresh: bool) {
         let q = self.query.buf.text.trim().to_lowercase();
         let words: Vec<&str> = q.split_whitespace().collect();
         let wide = q.chars().count() >= 2;
@@ -211,23 +212,29 @@ impl Palette {
         }
         self.shown = shown;
         let kept = picked.and_then(|go| self.shown.iter().position(|&i| self.get(i).go == go));
-        self.moved &= kept.is_some();
-        self.picked = kept.unwrap_or(0);
-        if !self.shown.is_empty() {
+        self.picked = if refresh && self.moved {
+            kept.unwrap_or(self.shown.len())
+        } else {
+            self.moved &= kept.is_some();
+            kept.unwrap_or(0)
+        };
+        if self.picked < self.shown.len() {
             self.scroll.scroll_to_item(self.child_of(self.picked));
         }
     }
 
     fn set_found(&mut self, found: Arc<Vec<Row>>, cx: &mut Context<Self>) {
         (self.found, self.reading) = (found, false);
-        self.filter(true);
+        self.filter(true, true);
         cx.notify();
     }
 
     fn pick(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.shown.len() as isize;
         if n > 0 {
-            self.picked = (self.picked as isize + by).rem_euclid(n) as usize;
+            // With nothing picked, down goes to the first and up to the last.
+            let at = if by > 0 && self.picked as isize >= n { -1 } else { self.picked as isize };
+            self.picked = (at + by).rem_euclid(n) as usize;
             self.moved = true;
             self.scroll.scroll_to_item(self.child_of(self.picked));
             cx.notify();
@@ -399,7 +406,7 @@ impl Field for Palette {
             *text = text.replace(['\n', '\r', '\t'], " ");
         }
         window.notify_text_input_changed(&self.focus);
-        self.filter(self.moved);
+        self.filter(self.moved, false);
         cx.notify();
     }
 }
@@ -719,7 +726,7 @@ impl Shell {
         let rows = self.palette_rows(cx);
         palette.update(cx, |p, cx| {
             p.rows = rows;
-            p.filter(true);
+            p.filter(true, true);
             cx.notify();
         });
     }

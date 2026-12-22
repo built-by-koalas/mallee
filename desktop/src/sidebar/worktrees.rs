@@ -769,6 +769,9 @@ impl Picker {
         // The menu is its row's: it goes with a row that is no longer picked, and never acts out of sight.
         let picked = self.tree(lines.get(self.at)).cloned();
         self.menu = self.menu.take().and(picked).filter(|e| Some(&e.key) == key.as_ref());
+        if self.at + 1 < lines.len() {
+            self.scroll.scroll_to_item(self.at);
+        }
         cx.notify();
     }
 

@@ -382,3 +382,55 @@ fn title_matches_come_first_a_thread_shows_its_conversation_and_review_opens() {
     crate::review::tests::click(cx, format!("palette-row-{row}").leak());
     assert!(view.read_with(cx, |s, _| s.active_tab() == Some(&Tab::Review)));
 }
+
+#[test]
+fn refreshing_without_the_picked_row_leaves_no_pick_until_the_person_picks_or_types() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    let none_picked = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, cx| {
+            let p = s.palette.as_ref().unwrap().read(cx);
+            p.picked == p.shown.len()
+        })
+    };
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.simulate_keystrokes("down");
+    assert_eq!(picked(&view, cx), 1);
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().koala.subs.clear();
+        s.refresh_palette(cx);
+    });
+    cx.run_until_parked();
+    assert!(none_picked(cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.palette.is_some());
+        assert_eq!(s.selected, Some(ThreadKey::Pane("%1".into())));
+    });
+    // A second refresh keeps it unpicked.
+    view.update(cx, |s, cx| s.refresh_palette(cx));
+    cx.run_until_parked();
+    assert!(none_picked(cx));
+    // Picking by hand moves to the first row.
+    cx.simulate_keystrokes("down");
+    assert_eq!(picked(&view, cx), 0);
+    // Losing a pick again and then typing picks the best match.
+    cx.simulate_keystrokes("down down");
+    assert_eq!(titles(&view, cx)[2], "review-50");
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().projects[0].threads.pop();
+        s.refresh_palette(cx);
+    });
+    cx.run_until_parked();
+    assert!(none_picked(cx));
+    cx.simulate_input("rotate");
+    assert_eq!(titles(&view, cx), ["Rotate relay keys"]);
+    assert_eq!(picked(&view, cx), 0);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.palette.is_none());
+        assert_eq!(s.thread().unwrap().title(), "Rotate relay keys");
+    });
+}
