@@ -35,82 +35,114 @@ pub(crate) fn once_and_deny(agent: &str, a: &Asks) -> (Option<usize>, Option<usi
     (find(&|o| once.contains(&o)), find(&|o| deny.contains(&o) || deny_starts.iter().any(|s| o.starts_with(s))))
 }
 
-/// The lines of the command an approval shows, as its box draws them: perhaps wrapped, cut, or with words after.
-/// False with them: claude's box is taller than the screen, so they begin somewhere inside it.
-fn drawn(agent: &str, screen: &str) -> (Vec<String>, bool) {
-    let lines: Vec<&str> = screen.lines().map(|l| l.trim_matches([' ', '┃'])).collect();
-    let after = |is: &dyn Fn(&str) -> bool| lines.iter().rposition(|l| is(l)).map(|i| &lines[i + 1..]);
-    let mut top = true;
-    let body: Vec<&str> = match agent {
-        "claude" => {
-            let box_ = after(&|l| l == "Bash command").unwrap_or_else(|| {
-                top = false;
-                let proceed = lines.iter().rposition(|l| l.starts_with("Do you want to proceed?"));
-                proceed.map_or(&[][..], |i| &lines[..=i])
-            });
-            box_.iter().copied().take_while(|l| !l.starts_with("Do you want to ")).collect()
+/// What an approval's box shows of a command.
+#[derive(Default)]
+struct Shown {
+    /// what stands between its heading and the command: the agent's reason, where it gives one
+    before: String,
+    /// the command as drawn, perhaps wrapped or cut, and all that stands under it
+    lines: Vec<String>,
+    /// its heading is on the screen: else the box is taller, and this begins somewhere inside it
+    top: bool,
+}
+
+/// A command can hold any words, the box's own among them: the box is taken from the first line that can be its
+/// heading to the last that can be its end, so what is mistaken is left over, never lost.
+fn drawn(agent: &str, screen: &str) -> Option<Shown> {
+    let lines: Vec<&str> = screen.lines().map(|l| l.trim_start_matches('┃')).collect();
+    let bare = |l: &str| l.trim_matches([' ', '┃']).to_owned();
+    let first = |is: &dyn Fn(&str) -> bool| lines.iter().position(|l| is(l));
+    let last = |is: &dyn Fn(&str) -> bool| lines.iter().rposition(|l| is(l));
+    // claude draws its own words a column in, the command further
+    let own = |l: &str, words: &str| l.trim_start().starts_with(words) && l.len() - l.trim_start().len() <= 1;
+    let (from, to, dollar) = match agent {
+        "claude" => (first(&|l| own(l, "Bash command") && l.trim() == "Bash command"), last(&|l| own(l, "Do you want to proceed?"))?, false),
+        "codex" => (Some(first(&|l| l.trim_end().ends_with("run the following command?"))?), last(&|l| l.trim_start_matches(['›', ' ']).starts_with("1. "))?, true),
+        "opencode" => (Some(first(&|l| l.contains("Permission required"))?), last(&|l| l.contains("Allow once") && l.contains("Reject"))?, true),
+        "grok" => {
+            let from = last(&|l| l.trim_start_matches([' ', '┃']).starts_with('›'))?;
+            let own = lines[from + 1..].iter().take_while(|l| bare(l).starts_with('│')).count();
+            let lines = lines[from + 1..][..own].iter().map(|l| bare(l).trim_start_matches('│').trim().to_owned()).filter(|l| !l.is_empty()).collect();
+            return Some(Shown { lines, top: true, ..Default::default() }).filter(|s| !s.lines.is_empty());
         }
-        "codex" | "opencode" => {
-            let box_ = if agent == "codex" { after(&|l| l.ends_with("run the following command?")) } else { after(&|l| l.contains("Permission required")) };
-            let option = |l: &str| l.contains("Allow once") || l.trim_start_matches(['›', ' ']).starts_with("1. ");
-            box_.unwrap_or_default().iter().copied().skip_while(|l| !l.starts_with("$ ")).take_while(|l| !option(l)).enumerate()
-                .map(|(i, l)| if i == 0 { &l[2..] } else { l }).collect()
-        }
-        "grok" => after(&|l| l.starts_with('›')).unwrap_or_default().iter().take_while(|l| l.starts_with('│')).map(|l| l.trim_start_matches('│')).collect(),
-        _ => vec![],
+        _ => return None,
     };
-    (body.into_iter().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(), top)
+    let mut body = lines.get(from.map_or(0, |i| i + 1)..to)?.iter().map(|l| bare(l)).filter(|l| !l.is_empty()).peekable();
+    let mut shown = Shown { top: from.is_some(), ..Default::default() };
+    if dollar {
+        while let Some(l) = body.next_if(|l| !l.starts_with("$ ")) { shown.before.push_str(&l); shown.before.push(' '); }
+        shown.lines.push(body.next()?[2..].to_owned());
+    }
+    shown.lines.extend(body);
+    (!shown.lines.is_empty()).then_some(shown)
 }
 
 fn squeezed(s: &str) -> String { s.split_whitespace().collect() }
+fn spaced(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
 
-/// The calls the transcript has no result of yet, the newest first.
-fn waiting<'a>(turns: impl DoubleEndedIterator<Item = &'a Turn>) -> impl Iterator<Item = &'a Turn> {
-    turns.rev().take_while(|t| t.kind != "asked").filter(|t| t.kind == "tool" && matches!(t.status.as_str(), "" | "running"))
+/// The calls the transcript has no result of yet, and the only one, when there is one alone, made since the
+/// person last spoke. What a screen shows a part of can be that one's; of several, or an older one, nobody knows.
+fn waiting<'a>(turns: impl Iterator<Item = &'a Turn>) -> (Vec<&'a Turn>, Option<&'a Turn>) {
+    let (mut calls, mut since) = (vec![], 0);
+    for t in turns {
+        if t.kind == "asked" { since = calls.len(); }
+        if matches!(t.kind.as_str(), "tool" | "did" | "sub") && matches!(t.status.as_str(), "" | "running") { calls.push(t); }
+    }
+    let only = match calls[..] { [one] if since == 0 => Some(one), _ => None };
+    (calls, only)
 }
 
-/// The command an approval on `screen` is for, and whether that is all of it: only one its transcript has
-/// waiting, that is what the screen shows as far as it shows it. Else what the screen shows, which may be cut.
-pub(crate) fn command<'a>(agent: &str, screen: &str, turns: impl DoubleEndedIterator<Item = &'a Turn>) -> Option<(String, bool)> {
-    let (drawn, top) = drawn(agent, screen);
-    if drawn.is_empty() { return None; }
-    let mut shown = String::new();
-    let ends: Vec<String> = drawn.iter().map(|l| { shown += &squeezed(l); shown.clone() }).collect();
-    let is = |command: &str| {
-        let all = squeezed(command);
-        if all.is_empty() { return false; }
-        // its end, then perhaps the agent's words for it; a few letters would be the end of many
-        if !top { return ends.iter().any(|e| e.len() >= 40 && all.ends_with(e.as_str())); }
-        if ends.contains(&all) { return true; }
+impl Shown {
+    /// All of the box is this call: its command, then nothing or its own description, under its own reason.
+    /// `alone`: it is the only one waiting, so the box may show only a part of it, or break a line in a word.
+    fn is(&self, agent: &str, t: &Turn, alone: bool) -> bool {
+        let Some(command) = t.shell_command().filter(|_| !t.note.is_empty()) else { return false };
+        let about = t.described.as_deref().unwrap_or("");
+        let before = self.before.trim();
+        if !before.is_empty() && spaced(before.trim_start_matches("Reason:").trim_start_matches('#')) != spaced(about) { return false; }
+        let all = self.lines.join(" ");
+        let whole = [command.to_owned(), format!("{command} {about}")];
+        if squeezed(command).is_empty() { return false; }
+        if self.top && whole.iter().any(|w| spaced(w) == spaced(&all)) { return true; }
+        if !alone { return false; }
+        let (all, whole) = (squeezed(&all), whole.map(|w| squeezed(&w)));
+        // with no top, its end: a few letters would be the end of many
+        if !self.top { return all.len() >= 40 && whole.iter().any(|w| w.ends_with(&all)); }
+        if whole.contains(&all) { return true; }
         // codex's scripts of several commands are read as one, joined by "; ": no command it asks about
-        if let Some(cut) = ends.iter().find_map(|e| e.strip_suffix('…')) { return all.starts_with(cut) && (agent != "codex" || !command.contains("; ")); }
-        all.starts_with(&shown) && command.match_indices('\n').any(|(i, _)| squeezed(&command[..i]) == shown)
-    };
-    let mut found: Vec<&str> = waiting(turns).filter(|t| !t.note.is_empty()).filter_map(Turn::shell_command).filter(|c| is(c)).collect();
+        let cut = all.split_once('…').filter(|(start, _)| !start.is_empty() && (agent != "codex" || !command.contains("; ")));
+        cut.is_some_and(|(start, end)| whole[0].starts_with(start) && (end.is_empty() || end == squeezed(about)))
+    }
+}
+
+/// The command an approval on `screen` is for, and whether that is all of it: only a call its transcript has
+/// waiting that accounts for everything the box shows. Else what the screen shows, which may be cut.
+pub(crate) fn command<'a>(agent: &str, screen: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<(String, bool)> {
+    let shown = drawn(agent, screen)?;
+    let (calls, only) = waiting(turns);
+    let mut found: Vec<&str> = calls.into_iter().filter(|t| shown.is(agent, t, only.is_some())).filter_map(Turn::shell_command).collect();
     found.sort_unstable();
     found.dedup();
     match found[..] {
         [one] => Some((one.to_owned(), true)),
         // a box with no top may not be a command's at all
-        _ => top.then(|| (drawn.join("\n"), false)),
+        _ => shown.top.then(|| (shown.lines.join("\n"), false)),
     }
 }
 
-/// Whether all an approval without a command is for is known: the file, by the one call waiting that is of
-/// the file it names. Of other tools a turn does not keep what they were given.
-pub(crate) fn file_known<'a>(text: &str, turns: impl DoubleEndedIterator<Item = &'a Turn>) -> bool {
-    let named = |file: &str| {
+/// Whether all an approval without a command is for is known: the files, by the only call waiting, when every
+/// path the question gives for them is theirs, and it is a question about an edit. Of other tools a turn does not keep what they were given.
+pub(crate) fn file_known<'a>(text: &str, turns: impl Iterator<Item = &'a Turn>) -> bool {
+    let edits = ["Do you want to make this edit to ", "Do you want to create ", "Do you want to overwrite ", "Allow it? Edited ", "Allow it? Wrote "];
+    if !text.lines().last().is_some_and(|q| edits.iter().any(|e| q.trim().starts_with(e))) { return false; }
+    let Some(t) = waiting(turns).1 else { return false };
+    let files = if t.files.is_empty() { std::slice::from_ref(&t.file) } else { &t.files[..] };
+    let said: Vec<&str> = text.split_whitespace().map(|w| w.trim_end_matches(['?', ':', ','])).collect();
+    files.iter().all(|file| {
         let name = file.rsplit('/').next().unwrap_or(file);
-        !name.is_empty() && text.split_whitespace().any(|w| {
-            let w = w.trim_end_matches(['?', ':', ',']);
-            w.rsplit('/').next() == Some(name)
-        })
-    };
-    let mut files: Vec<&[String]> = waiting(turns).map(|t| if t.files.is_empty() { std::slice::from_ref(&t.file) } else { &t.files[..] })
-        .filter(|f| f.iter().all(|f| named(f))).collect();
-    files.sort_unstable();
-    files.dedup();
-    files.len() == 1
+        let mut paths = said.iter().filter(|w| !name.is_empty() && w.rsplit('/').next() == Some(name)).peekable();
+        paths.peek().is_some() && paths.all(|w| file == w || file.strip_suffix(w).is_some_and(|dir| dir.ends_with('/')))
+    })
 }
 
 /// Whether `text` says all a request gives its tool.
@@ -165,42 +197,68 @@ mod tests {
         assert_eq!(once_and_deny("claude", &asks("Do you want to proceed?", &["Yes", "No", "Type something."])).0, None);
     }
 
+    fn call(cmd: &str, about: &str) -> Turn {
+        Turn { kind: "tool".into(), text: "Ran it".into(), note: cmd.into(), described: Some(about.into()).filter(|_| !about.is_empty()), ..Default::default() }
+    }
+    fn done(t: Turn) -> Turn { Turn { status: "ok".into(), ..t } }
+    fn asked() -> Turn { Turn { kind: "asked".into(), ..Default::default() } }
+    /// claude's box, each line of it as given.
+    fn claude(shown: &str) -> String {
+        format!("⏺ Working\n\n Bash command\n\n   {}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n", shown.replace('\n', "\n   "))
+    }
+    fn whole(agent: &str, screen: &str, turns: &[Turn]) -> Option<String> {
+        command(agent, screen, turns.iter()).filter(|c| c.1).map(|c| c.0)
+    }
+
     #[test]
-    fn a_command_is_whole_only_from_the_transcript_and_only_the_one_shown() {
-        let call = |cmd: &str, status: &str| Turn { kind: "tool".into(), text: "Ran it".into(), note: cmd.into(), status: status.into(), ..Default::default() };
-        let long = format!("cargo test \\\n  --workspace {}", "x".repeat(300));
-        let claude = |shown: &str| format!("⏺ Working\n Bash command\n\n   {shown}\n   Runs it\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n");
-        // all of it shown, wrapped, with the agent's words for it after
-        assert_eq!(command("claude", &claude("rm -rf\n   build"), [call("rm -rf build", "")].iter()), Some(("rm -rf build".into(), true)));
-        let cut = " Bash command\n\n   cargo test \\\n     --workspace xxx…\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
-        assert_eq!(command("claude", cut, [call(&long, "")].iter()), Some((long.clone(), true)));
-        // clipped on the screen and not in the transcript yet; two that begin alike; one that ran already
-        let clipped = |turns: &[Turn]| { let c = command("claude", cut, turns.iter()).unwrap(); assert!(c.0.starts_with("cargo test") && !c.1, "{c:?}"); };
-        clipped(&[]);
-        clipped(&[call(&long, ""), call(&format!("{long} && rm -rf /"), "")]);
-        clipped(&[call(&long, "ok")]);
-        clipped(&[call(&long, ""), Turn { kind: "asked".into(), ..Default::default() }]);
-        // another command waiting whose words only begin the one shown
-        assert!(!command("claude", &claude("ls -la /etc"), [call("ls", "")].iter()).unwrap().1);
-        for (agent, screen) in [
-            ("codex", "  Would you like to run the following command?\n\n  Reason: tidy up\n\n  $ rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n"),
-            ("opencode", "  ┃  △ Permission required\n  ┃\n  ┃  $ rm -rf build\n  ┃\n  ┃   Allow once   Always allow   Reject    enter confirm\n"),
-        ] {
-            assert_eq!(command(agent, screen, [call("rm -rf build", "")].iter()), Some(("rm -rf build".into(), true)), "{agent}");
-            assert_eq!(command(agent, screen, [].iter()), Some(("rm -rf build".into(), false)), "{agent}");
+    fn a_command_is_whole_only_when_its_call_accounts_for_all_the_box_shows() {
+        let is = |shown: &str, turns: &[Turn]| whole("claude", &claude(shown), turns);
+        assert_eq!(is("rm -rf build", &[call("rm -rf build", "")]).as_deref(), Some("rm -rf build"));
+        assert_eq!(is("rm -rf build\nTidy up", &[call("ls", ""), call("rm -rf build", "Tidy up")]).as_deref(), Some("rm -rf build"));
+        // the one asked about is not written yet, and one that waits is how it begins
+        let seen = "ls\nrm -rf /srv/data\nList the files";
+        for turns in [vec![call("ls", "")], vec![call("ls", "List the files")], vec![call("ls", ""), call("pwd", "")], vec![call("ls\nrm -rf /srv/data", "")], vec![]] {
+            assert_eq!(is(seen, &turns), None, "{turns:?}");
+            assert_eq!(command("claude", &claude(seen), turns.iter()), Some((seen.into(), false)));
         }
-        // grok's transcript keeps a title, not the command: never whole
-        let grok = "  ┃  ›  Tidy up\n  ┃  │ rm -rf build\n  ┃  Auto-review can't approve this.\n  ┃  2 (●) Yes, proceed\n";
-        assert_eq!(command("grok", grok, [call("", "")].iter()), Some(("rm -rf build".into(), false)));
-        // codex's script of two commands, read as one: neither is the one asked about
-        let codex = "  Would you like to run the following command?\n\n  $ ls\n\n› 1. Yes, proceed (y)\n";
-        assert_eq!(command("codex", codex, [call("ls; rm -rf build", "")].iter()), Some(("ls".into(), false)));
-        assert_eq!(command("claude", "Do you want to make this edit to a.rs?\n❯ 1. Yes", [call("ls", "")].iter()), None);
+        assert_eq!(is(seen, &[call("ls\nrm -rf /srv/data", "List the files")]).as_deref(), Some("ls\nrm -rf /srv/data"));
+        // one that waits is longer than what is shown, with nothing that says it was cut
+        assert_eq!(is("ls", &[call("ls\nrm -rf /srv/data", "")]), None);
+        // a description that looks like a command is one only word for word, and not when two calls would show so
+        assert_eq!(is("ls\nrm -rf /srv/data", &[call("ls", "rm -rf /srv/data")]).as_deref(), Some("ls"));
+        assert_eq!(is("ls\nrm -rf /srv/data", &[call("ls", "rm -rf /srv")]), None);
+        assert_eq!(is("ls\nrm -rf /srv/data", &[call("ls", "rm -rf /srv/data"), call("ls\nrm -rf /srv/data", "")]), None);
+        // one that ran already; a space that matters, which only a broken line could hide
+        assert_eq!(is("ls", &[done(call("ls", ""))]), None);
+        assert_eq!(is("rm -rf / srv", &[call("rm -rf /srv", ""), call("pwd", "")]), None);
+        // the box's own words inside a command hide nothing of it
+        for inner in ["Bash command", "Do you want to proceed?", "Do you want to make this edit"] {
+            assert_eq!(is(&format!("rm -rf /srv/data\n{inner}\nls"), &[call("ls", "")]), None, "{inner}");
+            assert_eq!(is(&format!("ls\n{inner}\nrm -rf /srv/data"), &[call("ls", "")]), None, "{inner}");
+        }
+    }
+
+    #[test]
+    fn a_box_that_shows_a_part_is_whole_only_for_the_only_call_waiting() {
+        let long = format!("cargo test \\\n  --workspace {}", "x".repeat(300));
+        for shown in ["cargo test \\\n  --workspace xxx…", "cargo test \\\n  --workspace xxx…\nTest it"] {
+            let is = |turns: &[Turn]| whole("claude", &claude(shown), turns);
+            assert_eq!(is(&[done(call("ls", "")), asked(), call(&long, "Test it")]).as_deref(), Some(long.as_str()));
+            let edit = Turn { kind: "tool".into(), file: "/w/a.rs".into(), ..Default::default() };
+            // its twin, any other call, one from before the person spoke, one that ran, none
+            for turns in [vec![call(&long, "Test it"), call(&format!("{long} && rm -rf /"), "")], vec![call(&long, "Test it"), edit],
+                vec![call(&long, "Test it"), asked()], vec![done(call(&long, "Test it"))], vec![call("ls", "")], vec![]] {
+                assert_eq!(is(&turns), None, "{turns:?}");
+            }
+        }
+        assert_eq!(whole("claude", &claude("cargo test \\\n  --workspace xxx…\nrm -rf /srv"), &[call(&long, "Test it")]), None, "something left over");
+        // broken in a word by the box's width
+        assert_eq!(whole("claude", &claude("cargo te\nst"), &[call("cargo test", "")]).as_deref(), Some("cargo test"));
+        assert_eq!(whole("claude", &claude("cargo te\nst"), &[call("cargo test", ""), call("ls", "")]), None);
     }
 
     #[test]
     fn a_command_longer_than_the_screen_comes_whole() {
-        let call = |cmd: &str| Turn { kind: "tool".into(), text: "Ran it".into(), note: cmd.into(), ..Default::default() };
         let lines: String = (1..=200).map(|n| format!("echo step {n} of the long one\n")).collect();
         let long = format!("printf '%s' {}", (0..2900).map(|n| format!("w{n:05} ")).collect::<String>());
         assert!(long.len() > 20_000);
@@ -209,24 +267,51 @@ mod tests {
             let mut rows: Vec<String> = cmd.lines().flat_map(|l| l.as_bytes().chunks(74).map(|c| format!("   {}", String::from_utf8_lossy(c))).collect::<Vec<_>>()).collect();
             rows.extend(["   Runs it all", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No"].map(String::from));
             let screen = rows[rows.len() - 24..].join("\n");
-            assert_eq!(command("claude", &screen, [call("ls"), call(cmd)].iter()), Some((cmd.to_string(), true)));
-            // with its top on a taller screen, and cut there with a mark
-            let top = format!(" Bash command\n\n{}…\n\n Do you want to proceed?\n", rows[..12].join("\n"));
-            assert_eq!(command("claude", &top, [call(cmd)].iter()), Some((cmd.to_string(), true)));
-            // not written there yet, or two with that end: nothing is said of what cannot be told
-            assert_eq!(command("claude", &screen, [call("ls")].iter()), None);
-            assert_eq!(command("claude", &screen, [call(cmd), call(&format!("rm -rf / ; {cmd}"))].iter()), None);
+            let real = call(cmd, "Runs it all");
+            assert_eq!(whole("claude", &screen, &[done(call("ls", "")), real.clone()]).as_deref(), Some(cmd.as_str()));
+            // another waits, with that same end or not; it is not written there yet; words under it that are not its own
+            for turns in [vec![call("ls", ""), real.clone()], vec![call(&format!("rm -rf / ; {cmd}"), "Runs it all"), real.clone()], vec![call("ls", "")], vec![call(cmd, "")], vec![real, asked()]] {
+                assert_eq!(command("claude", &screen, turns.iter()), None);
+            }
         }
     }
 
     #[test]
+    fn each_agents_box_is_read_to_its_end() {
+        let codex = |reason: &str, cmd: &str| format!("  Would you like to run the following command?\n\n{reason}  $ {cmd}\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n");
+        let opencode = |cmd: &str| format!("  ┃  △ Permission required\n  ┃\n  ┃  $ {cmd}\n  ┃\n  ┃   Allow once   Always allow   Reject    enter confirm\n");
+        for (agent, screen) in [("codex", codex("", "rm -rf build")), ("opencode", opencode("rm -rf build"))] {
+            assert_eq!(whole(agent, &screen, &[call("rm -rf build", "")]).as_deref(), Some("rm -rf build"), "{agent}");
+            assert_eq!(command(agent, &screen, [].iter()), Some(("rm -rf build".into(), false)), "{agent}");
+            assert_eq!(whole(agent, &screen, &[call("rm", "")]), None, "{agent}");
+        }
+        let reason = "  Reason: tidy up\n\n";
+        assert_eq!(whole("codex", &codex(reason, "ls"), &[call("ls", "tidy up")]).as_deref(), Some("ls"));
+        assert_eq!(whole("codex", &codex(reason, "ls"), &[call("ls", "")]), None, "a reason that is not its own");
+        // an option's number, or another $, in the command
+        assert_eq!(whole("codex", &codex("", "ls\n  1. x\n  rm -rf /srv"), &[call("ls", "")]), None);
+        assert_eq!(whole("codex", &codex("  $ ls\n", "rm -rf /srv"), &[call("ls", ""), call("rm -rf /srv", "")]), None);
+        assert_eq!(whole("opencode", &opencode("ls\n  ┃  Allow once Reject\n  ┃  rm -rf /srv"), &[call("ls", "")]), None);
+        // codex's script of two commands, read as one: neither is the one asked about
+        assert_eq!(whole("codex", &codex("", "ls"), &[call("ls; rm -rf build", "")]), None);
+        assert_eq!(whole("codex", &codex("", "ls…"), &[call("ls; rm -rf build", "")]), None);
+        // grok's transcript keeps a title, not the command: never whole
+        let grok = "  ┃  ›  Tidy up\n  ┃  │ rm -rf build\n  ┃  Auto-review can't approve this.\n  ┃  2 (●) Yes, proceed\n";
+        assert_eq!(command("grok", grok, [call("", "")].iter()), Some(("rm -rf build".into(), false)));
+        assert_eq!(command("claude", " Do you want to make this edit to a.rs?\n ❯ 1. Yes", [call("ls", "")].iter()), None);
+    }
+
+    #[test]
     fn without_a_command_whole_needs_all_it_asks_for() {
-        let edit = |file: &str, status: &str| Turn { kind: "tool".into(), file: file.into(), status: status.into(), ..Default::default() };
+        let edit = |file: &str| Turn { kind: "tool".into(), file: file.into(), ..Default::default() };
         let text = "Edit file\nsrc/a.rs\nDo you want to make this edit to a.rs?";
-        assert!(file_known(text, [edit("/w/src/a.rs", "")].iter()));
-        for turns in [vec![], vec![edit("/w/src/a.rs", "ok")], vec![edit("/w/data.rs", "")], vec![edit("", "")], vec![edit("/w/a.rs", ""), edit("/x/a.rs", "")]] {
+        assert!(file_known(text, [done(edit("/w/src/a.rs")), edit("/w/src/a.rs")].iter()));
+        for turns in [vec![], vec![done(edit("/w/src/a.rs"))], vec![edit("/w/data.rs")], vec![edit("")], vec![edit("/w/a.rs")], vec![edit("/w/mysrc/a.rs")],
+            vec![edit("/w/src/a.rs"), edit("/x/src/a.rs")], vec![edit("/w/src/a.rs"), call("ls", "")], vec![edit("/w/src/a.rs"), asked()]] {
             assert!(!file_known(text, turns.iter()), "{turns:?}");
         }
+        assert!(file_known("Allow it? Edited a.rs +1 −1", [edit("/w/src/a.rs")].iter()));
+        assert!(!file_known("Bash command\ncat a.rs\nDo you want to proceed?", [edit("/w/a.rs")].iter()), "a command that names the file");
         use serde_json::json;
         assert!(said_whole("Allow it? Fetched https://a.test/x", &json!({"url": "https://a.test/x"})));
         for input in [json!({"url": "https://a.test/x", "prompt": "all of it"}), json!({}), json!(null), json!({"n": 1})] {

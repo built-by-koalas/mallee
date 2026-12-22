@@ -288,7 +288,7 @@ fn call(p: &Value, at: &str) -> Turn {
         return patch(args["input"].as_str().unwrap_or(""), at);
     }
     if !command.is_empty() {
-        return tool_turn("shell", &json!({ "command": command }), at);
+        return tool_turn("shell", &json!({ "command": command, "description": args["justification"] }), at);
     }
     tool_turn(name, &json!({}), at)
 }
