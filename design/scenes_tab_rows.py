@@ -3,13 +3,16 @@
 
 @scene
 def tab_rows():
-    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty")
+    # (with the window bar of its own, which it has where nothing says "here")
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty", start="koala")
     s.wait("Both tests pass")
-    s.wait("Thread")
+    s.wait("Empty search")
     s.shot("tab-rows-one")
     s.keys("C-q", "C")
-    s.wait("$")
+    s.wait("⏎ open")
+    s.keys("t")
+    s.wait("Terminal", gone="Both tests pass")
     s.keys("C-q", "p")
-    s.wait("Thread")
+    s.wait("Both tests pass")
     s.shot("tab-rows-multi")
     return s
