@@ -1246,6 +1246,44 @@ fn a_thread_answers_once_all_of_the_question_was_on_the_screen() {
     });
 }
 
+/// X11 without a window manager never says that the window is in front. The key that was on its way as the question
+/// was drawn answers nothing and doesn't count as a sign either; the next one starts the reading.
+#[test]
+fn a_window_never_said_to_be_in_front_answers_by_keys_and_none_sent_before_the_question_was_drawn() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (doc, cx) = app.add_window_view(|_, cx| ThreadView::new(Conversation::default(), cx));
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    doc.update_in(cx, |v, window, cx| window.focus(&v.compose.focus, cx));
+    cx.run_until_parked();
+    let picked = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.stage.pick);
+    let said = |cx: &mut VisualTestContext| doc.read_with(cx, |v, _| v.compose.notice.as_ref().map(|(why, _)| why.clone()).unwrap_or_default());
+    let wait = |cx: &mut VisualTestContext, ms: u64| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+
+    // In one go: the question comes, and the key that waited draws it and is handed on.
+    cx.update(|window, cx| {
+        let options = vec!["Yes".into(), "No".into()];
+        let asks = mallee::types::Asks { text: "$ ls build".into(), options, prompt: Some("a".into()), ..Default::default() };
+        let open = Open { pane: Arc::default(), question: mallee::sub::Question { asks, request: None, custom: false } };
+        doc.update(cx, |v, cx| v.refresh_live(Live { state: State::Waiting, open: Some(open) }, cx));
+        window.dispatch_keystroke(gpui::Keystroke::parse("1").unwrap(), cx);
+    });
+    cx.run_until_parked();
+    assert!(picked(cx).is_none() && said(cx).contains("is new"), "{}", said(cx));
+    wait(cx, 1000);
+    cx.simulate_keystrokes("1");
+    assert!(picked(cx).is_none() && said(cx).contains("behind something else"), "{}", said(cx));
+    wait(cx, 200);
+    cx.simulate_keystrokes("1");
+    assert!(picked(cx).is_none() && said(cx).contains("is new"), "{}", said(cx));
+    wait(cx, 100);
+    cx.simulate_keystrokes("1");
+    assert_eq!(picked(cx), Some(1));
+}
+
 /// Under ⌘K or the Inbox a question that came is not read, however long it is there.
 #[test]
 fn a_question_under_the_palette_or_the_inbox_is_not_read() {

@@ -1,5 +1,5 @@
 //! What of a question the person could have read before they answered it.
-use gpui::{App, Bounds, Hitbox, HitboxBehavior, IntoElement, Pixels, Size, Styled, Window, canvas, point, px};
+use gpui::{App, Bounds, Hitbox, HitboxBehavior, IntoElement, Pixels, Size, Styled, Subscription, Window, canvas, point, px};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -25,6 +25,20 @@ struct Seen {
     whole: Option<Instant>,
     /// Why what is drawn now doesn't count as seen: not yet known what lies over it, or something does.
     held: Option<&'static str>,
+    /// Something in its own window lay over it when it was last drawn.
+    over: bool,
+    /// Its window took a key since the question was first drawn: in front, though nothing said so.
+    front: bool,
+    keys: Option<Subscription>,
+}
+
+impl Seen {
+    /// Only being behind held it back. What lies over it in its own window still does, until it is drawn without.
+    fn in_front(&mut self) {
+        if !self.over {
+            self.held = None;
+        }
+    }
 }
 
 impl Sight {
@@ -43,7 +57,14 @@ impl Sight {
             // What lies over it is drawn after it.
             window.defer(cx, move |window, cx| {
                 let now = cx.background_executor().now();
-                if window.is_window_active() && uncovered(&hitbox, window) {
+                let active = window.is_window_active();
+                if !active {
+                    sight.listen(window, cx);
+                }
+                let front = active || sight.0.borrow().front;
+                let over = !uncovered(&hitbox, window);
+                sight.0.borrow_mut().over = over;
+                if front && !over {
                     sight.drawn(all, hitbox.content_mask.bounds, now);
                 } else {
                     sight.covered(now);
@@ -53,13 +74,39 @@ impl Sight {
         canvas(drawn, |_, _, _, _| {}).absolute().top_0().left_0().size_full()
     }
 
+    /// X11 without a window manager never says that a window is in front (gpui goes by its FocusIn). A key that comes
+    /// to it says so. Asked for only once the question was drawn, and heard only after that key did all it does: it
+    /// starts the reading, and answers nothing.
+    fn listen(&self, window: &Window, cx: &mut App) {
+        if self.0.borrow().keys.is_some() {
+            return;
+        }
+        let (ours, sight) = (window.window_handle(), Rc::downgrade(&self.0));
+        let keys = cx.intercept_keystrokes(move |_, window, cx| {
+            if window.window_handle() != ours || window.is_window_active() {
+                return;
+            }
+            let sight = sight.clone();
+            window.defer(cx, move |window, _| {
+                let Some(sight) = sight.upgrade() else { return };
+                let mut seen = sight.borrow_mut();
+                if !seen.front {
+                    seen.front = true;
+                    seen.in_front();
+                    window.refresh();
+                }
+            });
+        });
+        self.0.borrow_mut().keys = Some(keys);
+    }
+
     fn drawn(&self, all: Bounds<Pixels>, view: Bounds<Pixels>, now: Instant) {
         // Where it is drawn is rounded to the screen's pixels.
         let near = px(1.);
         let mut seen = self.0.borrow_mut();
         seen.held = None;
         if (seen.size.width - all.size.width).abs() > near || (seen.size.height - all.size.height).abs() > near {
-            *seen = Seen { size: all.size, ..Seen::default() };
+            *seen = Seen { size: all.size, front: seen.front, keys: seen.keys.take(), ..Seen::default() };
         }
         let (from, to) = (view.top().max(all.top()) - all.top(), view.bottom().min(all.bottom()) - all.top());
         if seen.whole.is_some() || to <= from {
@@ -75,10 +122,14 @@ impl Sight {
         }
     }
 
-    /// Its window came to the front or went behind. Hidden before it is drawn again, it was not read on.
+    /// Its window came to the front or went behind. Hidden before it is drawn again, it was not read on. In front
+    /// again, one scrolled out of sight is not drawn: nothing lies over it, it is to be scrolled to.
     pub fn window(&self, window: &Window, cx: &App) {
-        if !window.is_window_active() {
+        if window.is_window_active() {
+            self.0.borrow_mut().in_front();
+        } else {
             self.covered(cx.background_executor().now());
+            self.0.borrow_mut().front = false;
         }
     }
 
@@ -132,13 +183,15 @@ mod tests {
         sight: Sight,
         /// What lies over the question's corner, and its size.
         over: Option<Pixels>,
+        /// Scrolled out of sight, a list doesn't draw it.
+        away: bool,
     }
 
     impl Render for Page {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
-                .child(div().relative().w(px(400.)).h(px(100.)).child(self.sight.mark()))
+                .children((!self.away).then(|| div().relative().w(px(400.)).h(px(100.)).child(self.sight.mark())))
                 .children(self.over.map(|side| div().absolute().left(px(400.) - side).top(px(100.) - side).size(px(200.)).occlude()))
         }
     }
@@ -146,7 +199,7 @@ mod tests {
     #[test]
     fn a_question_is_read_only_while_nothing_lies_over_it_and_its_window_is_in_front() {
         let mut app = TestAppContext::single();
-        let (page, cx) = app.add_window_view(|_, _| Page { sight: Sight::default(), over: None });
+        let (page, cx) = app.add_window_view(|_, _| Page { sight: Sight::default(), over: None, away: false });
         let sight = page.read_with(cx, |p, _| p.sight.clone());
         macro_rules! over {
             ($over:expr) => {
@@ -213,6 +266,71 @@ mod tests {
         over!(Some(px(20.)));
         cx.deactivate_window();
         assert_eq!(read!(), Ok(()));
+    }
+
+    #[test]
+    fn a_key_in_its_window_is_as_good_as_being_told_it_is_in_front() {
+        let mut app = TestAppContext::single();
+        let (page, cx) = app.add_window_view(|_, _| Page { sight: Sight::default(), over: None, away: false });
+        let sight = page.read_with(cx, |p, _| p.sight.clone());
+        let read = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| sight.read(cx));
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(READ);
+            cx.run_until_parked();
+        };
+        // A key in another window says nothing of this one.
+        cx.add_empty_window().simulate_keystrokes("x");
+        wait(cx);
+        assert_eq!(read(cx), Err(COVERED));
+        cx.simulate_keystrokes("x");
+        assert_eq!(read(cx), Err(NEW), "the time before the key doesn't count");
+        // Told that it went behind, it takes another key.
+        cx.update(|window, cx| sight.window(window, cx));
+        wait(cx);
+        assert_eq!(read(cx), Err(COVERED));
+        cx.simulate_keystrokes("x");
+        wait(cx);
+        assert_eq!(read(cx), Ok(()));
+    }
+
+    #[test]
+    fn a_question_scrolled_away_behind_another_window_is_to_be_scrolled_to_once_back() {
+        let mut app = TestAppContext::single();
+        let (page, cx) = app.add_window_view(|_, _| Page { sight: Sight::default(), over: None, away: false });
+        let sight = page.read_with(cx, |p, _| p.sight.clone());
+        let read = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| sight.read(cx));
+        let away = |cx: &mut gpui::VisualTestContext, away: bool| {
+            page.update(cx, |p, cx| {
+                p.away = away;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(read(cx), Err(NEW));
+        cx.deactivate_window();
+        cx.update(|window, cx| sight.window(window, cx));
+        away(cx, true);
+        assert!(read(cx) == Err(COVERED) && !sight.cut());
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| sight.window(window, cx));
+        cx.executor().advance_clock(READ);
+        assert!(read(cx).is_err_and(|why| why.starts_with("Read the whole question")) && sight.cut());
+        // Scrolled to, it is still to be read.
+        away(cx, false);
+        assert_eq!(read(cx), Err(NEW));
+        cx.executor().advance_clock(READ);
+        assert_eq!(read(cx), Ok(()));
+        // What lies over it in its own window is not gone because the window is back.
+        page.update(cx, |p, cx| {
+            p.over = Some(px(20.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| sight.window(window, cx));
+        assert_eq!(read(cx), Err(COVERED));
     }
 
     #[test]
