@@ -230,8 +230,9 @@ class Host {
     const card = this.kind === "cards" ? CARDS.find((c) => c.thread === thread) : undefined;
     if (card) {
       this.hears.line({ event: "opened", thread });
-      this.hears.line({ event: "reset", count: 1 });
-      this.hears.line({ event: "turn", turn: said(1, "One thing decides how I go on, so I’d rather ask than guess.", card.plan) });
+      const turns = [...(card.before ?? []), said(100, "One thing decides how I go on, so I’d rather ask than guess.", card.plan)];
+      this.hears.line({ event: "reset", count: turns.length });
+      for (const turn of turns) this.hears.line({ event: "turn", turn });
       this.state();
       if (card.then?.ms !== undefined) this.after(card.then.ms, () => this.turns(thread, card.then?.asks));
       return;

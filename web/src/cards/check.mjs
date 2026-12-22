@@ -199,6 +199,21 @@ const rules = {
   },
 };
 
+Object.assign(rules, {
+  async "what was asked and planned before stands there, and a long plan opens for the keyboard too"() {
+    const p = await open("What was asked before");
+    const cards = p.locator(".t-card");
+    assert.match(await cards.nth(0).innerText(), /Question 1 of 2[^]*One table with every order$/);
+    assert.match(await cards.nth(1).innerText(), /Date\s+Tax\s+And the postcode\s*In your own words/);
+    assert.match(await cards.nth(2).innerText(), /no answer yet[^]*Next to the search/);
+    assert.match(await cards.nth(3).innerText(), /plan · approved/);
+    const plan = cards.nth(3).locator("button");
+    assert.equal(await plan.getAttribute("aria-expanded"), "false");
+    await cards.nth(3).locator("a").last().focus();
+    assert.equal(await plan.getAttribute("aria-expanded"), "true");
+  },
+});
+
 const only = process.argv[2] ?? "";
 let failed = 0;
 /** Four at a time. */
@@ -210,7 +225,7 @@ if (!process.env.SHOTS) await each(Object.entries(rules).filter(([name]) => name
   try { await rule(); console.log("ok    ", name); } catch (e) { failed++; console.log("FAILED", name, "\n", e.message.slice(0, 600)); }
 });
 else {
-  const all = ["Export the orders", "Choose the columns", "Three questions", "Add up the basket", "A long command", "Not all of a command", "A command with hidden", "Still being drawn", "A plan to agree"];
+  const all = ["Export the orders", "Choose the columns", "Three questions", "Add up the basket", "A long command", "Not all of a command", "A command with hidden", "Still being drawn", "A plan to agree", "What was asked before"];
   const shots = ["dark", "light"].flatMap((colorScheme) => [1440, 390].flatMap((width) => all.map((name, i) => ({ colorScheme, width, name, i }))));
   await each(shots, async ({ colorScheme, width, name, i }) => {
     const p = await open(name, { colorScheme, viewport: { width, height: width === 390 ? 844 : 900 } });

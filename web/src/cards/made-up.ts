@@ -12,6 +12,8 @@ export interface MadeUp {
   /** Its answer is given, and the agent asks on. */
   deaf?: true;
   plan?: string;
+  /** What was said before it asks. */
+  before?: Turn[];
 }
 
 const asks = (request: string, text: string, options: string[], more: Partial<Question> = {}): Question => ({
@@ -37,6 +39,12 @@ rm exports/orders-2026-*.csv
 node scripts/mail.js --to books@shop.example \\
   --file exports/orders-2026.csv`;
 
+export const said = (n: number, text: string, plan?: string): Turn => ({
+  n, kind: "said", at: "", text, status: "", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...(plan !== undefined && { plan }),
+});
+const asked = (n: number, text: string, options: string[], more: Partial<Turn>): Turn => ({ ...said(n, text), kind: "question", options, ...more });
+const LONG = `## Round once\n\n${Array.from({ length: 30 }, (_, i) => `${i + 1}. Look at [shelf ${i + 1}](https://shop.example/shelf/${i + 1})`).join("\n")}`;
+
 export const CARDS: MadeUp[] = [
   { thread: "ask-one", title: "Export the orders", asks: which },
   { thread: "ask-many", title: "Choose the columns", asks: asks("r3", "Which columns belong in the table?", columns, { multi: true, ticked: columns.map(() => false), write_in: 6, notes: ["", "", "Personal data"] }) },
@@ -53,9 +61,11 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },
   { thread: "ask-refused", title: "An answer that is refused", asks: which, told: { error: "The question changed or closed. Nothing was sent.", code: "changed" } },
   { thread: "ask-maybe", title: "An answer nobody knows of", asks: which, told: { error: "The connection was lost on the way.", code: "maybe" } },
+  { thread: "ask-before", title: "What was asked before", asks: back, before: [
+    asked(10, "Which file should the bookkeeper get?", which.options, { answer: "One table with every order", asking: { place: 1, of: 2, picked: [1] } }),
+    asked(11, "Which columns belong in the table?", columns, { answer: "Date, Tax", asking: { place: 2, of: 2, many: true, picked: [2, 5], own: "And the postcode" } }),
+    asked(12, "Where should the button go?", ["In the menu", "Next to the search"], {}),
+    { ...said(13, "Used ExitPlanMode", LONG), kind: "tool", name: "ExitPlanMode", status: "ok" },
+  ] },
   { thread: "ask-deaf", title: "An agent that asks on", asks: which, deaf: true },
 ];
-
-export const said = (n: number, text: string, plan?: string): Turn => ({
-  n, kind: "said", at: "", text, status: "", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...(plan !== undefined && { plan }),
-});
