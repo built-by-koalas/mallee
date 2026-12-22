@@ -558,6 +558,8 @@ impl Shell {
                     });
                 }
                 page.added = Some(added);
+                // Who asks there is followed from now on.
+                self.there.again();
                 self.read_machines(cx);
             }
             Test::Untried | Test::Failed(_) => {
