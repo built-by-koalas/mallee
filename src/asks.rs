@@ -2,7 +2,7 @@
 //! through mallee-mux; mallee adds claude's own question as its transcript has it, found by the session
 //! its hooks label the pane with.
 
-pub use mallee_driver::asks::{on, own_key};
+pub use mallee_driver::asks::{own_key, visible};
 mod codex;
 pub use codex::takes_note;
 use mallee_driver::Asks;
@@ -266,7 +266,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         return Err("Finish this question in Terminal. Its identity changes on redraw.".into());
     }
     if request.is_some_and(|id| expected.prompt.as_deref() != Some(id)) { return Err(CHANGED.into()); }
-    if mallee_driver::asks::unread(expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
+    if mallee_driver::asks::unread(agent, expected) { return Err("The whole command isn't on the screen. Open this conversation in Terminal to answer.".into()); }
     let prompt = Prompt::new(pane, agent, expected)?;
     let current = || parse(pane, agent, &crate::mux::capture(pane))
         .filter(|a| same_content(a, expected)).ok_or(CHANGED);
@@ -325,7 +325,7 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
         // A digit may submit one question before a second, identical one appears.
         let mux = crate::mux::under();
         let previous = std::cell::Cell::new(a.selected);
-        return mallee_driver::asks::answer(n, || mux.capture(pane), |keys| {
+        return mallee_driver::asks::answer(agent, n, || mux.capture(pane), |keys| {
             // Line-oriented pickers echo the chosen number on its own input line.
             if keys == ["Enter"] && a.numbered
                 && let Some((body, echo)) = mux.capture(pane).trim_end().rsplit_once('\n')
@@ -430,7 +430,7 @@ fn an_approval_is_for_the_command_its_box_draws() {
     assert!(shown("%1", "rm -rf /tmp") != shown("%1", "rm -rf / tmp") && shown("%1", "ls") != shown("%2", "ls"));
     assert!(a.text.ends_with("\n$ ls build"), "told with the question: {}", a.text);
     let cut = on_screen("codex", "  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n").unwrap();
-    assert!(mallee_driver::asks::unread(&cut) && mallee_driver::asks::unread(&codex("cargo test …")) && !mallee_driver::asks::unread(&a));
+    assert!(mallee_driver::asks::unread("codex", &cut) && mallee_driver::asks::unread("codex", &codex("cargo test …")) && !mallee_driver::asks::unread("codex", &a));
 }
 
 #[test]
@@ -571,7 +571,7 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
             });
         }
     }
-    on(screen)
+    mallee_driver::asks::by(agent, screen)
 }
 
 #[test]
@@ -596,6 +596,8 @@ fn parse(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
     let mut a = on_screen(agent, screen)?;
     if auto_notice(&a) { return Some(a); }
     if agent == "claude" {
+        // a line of its command can look like the bar over several questions, and none of these was asked
+        if mallee_driver::asks::approval(agent, &a) { return Some(a); }
         a.tabs = mallee_driver::asks::tabs(screen);
         if a.options.first().is_some_and(|o| o == "Submit answers") {
             a.tab = a.tabs.len();
@@ -608,10 +610,17 @@ fn parse(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
 }
 
 #[test]
+fn a_codex_question_in_an_approvals_words_can_be_answered() {
+    let card = "  Question 1/1 (1 unanswered)\n  Do you want to keep the old API?\n\n  › 1. Yes (Recommended)  Nothing breaks.\n    2. No                 Less to keep.\n\n  tab to add notes | enter to submit answer | esc to interrupt\n";
+    let a = on_screen("codex", card).unwrap();
+    assert!(a.own == "Tab" && !mallee_driver::asks::unread("codex", &a), "{a:?}");
+}
+
+#[test]
 fn a_list_agy_wrote_is_never_offered_as_choices() {
     let rule = "─".repeat(40);
     let rest = format!("{rule}\n> Review it.\n\n  Sent 2 items:\n  1. Fix the id.\n  2. Order the sections.\n  Press enter to open them.\n{rule}\n>\n{rule}\n? for shortcuts          auto · Gemini Neon · high\n");
-    assert!(on(&rest).is_some() && on_screen("agy", &rest).is_none());
+    assert!(mallee_driver::asks::on(&rest).is_some() && on_screen("agy", &rest).is_none());
     let asks = "Allow access to this file?\n\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel          auto · Gemini Neon · high\n";
     assert_eq!(on_screen("agy", asks).unwrap().options.len(), 2);
 }
