@@ -232,6 +232,9 @@ pub(super) fn deliver(
         if !message {
             return Err("The agent is offline. Nothing was sent.".into());
         }
+        if !resumable(head, None) {
+            return Err("No conversation to resume. Nothing was sent. Start a new thread with these words.".into());
+        }
         if !resumable(head, pane.as_deref()) {
             return Err(format!("{} has ended and can't be taken up again from here. Nothing was sent. Start a new thread with these words.", head.agent));
         }
