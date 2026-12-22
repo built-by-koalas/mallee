@@ -170,6 +170,17 @@ fn grok_plan(screen: &str) -> Option<Asks> {
     })
 }
 
+/// Whether agy's own chooser is up: its > on a choice, its keys ("↑/↓ Navigate · enter Select · esc Skip")
+/// the last thing on the screen but its status. At rest and at work its message box is there instead, so a
+/// numbered list in what it said, or in what it was told, is no question.
+pub fn agy_chooses(screen: &str) -> bool {
+    // the message box's rules count: under the keys there is at most a status
+    let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
+    let Some(keys) = lines.iter().rposition(|l| l.trim_start().starts_with("↑/↓ Navigate")) else { return false };
+    let choices = lines[..keys].iter().rposition(|l| l.trim_start().starts_with("────")).map_or(0, |i| i + 1);
+    lines.len() - keys <= 3 && lines[choices..keys].iter().any(|l| listed(l).is_some())
+}
+
 /// The question a screen ends with, when it shows one.
 pub fn on(screen: &str) -> Option<Asks> {
     if let Some(a) = grok_plan(screen) {
@@ -696,6 +707,33 @@ mod tests {
         // agy at work on a prompt that wrapped: its echo is no question
         let busy = "  ▄▀▀      ▀▀▄\n────────\n> Read-only review, change no files. In this Rust repo, read src/sub.rs and look for\n  behavior. Report each finding as file:line.\n⣾  Reading sub.rs... 6s\n└ Tip: Press ctrl+g to open an external editor.\n────────\n>\n────────\nesc to cancel        auto · Gemini 4 Neon · low\n";
         assert!(on(busy).is_none());
+    }
+
+    /// agy at rest after `said`: its message box under it, empty.
+    fn agy_at_rest(said: &str) -> String {
+        let rule = "─".repeat(40);
+        format!("{rule}\n> Review the branch and report.\n\n● Ran 2 commands\n\n{said}\n{rule}\n>\n{rule}\n? for shortcuts          auto · Gemini 4 Neon · high\n")
+    }
+
+    #[test]
+    fn agy_asks_only_with_its_own_chooser_up() {
+        // a review that ends in a numbered list (relay-lead's, taken for a question)
+        let list = "  I finished the review and sent 4 concrete items to gpui-team:\n  1. Bug fix: a stale answer is accepted.\n  2. Section order: members before invites.\n  3. Say what esc to close does.\n  4. Header summary: 3 members, 2 groups.\n  Press enter to open each one. Everything else matches.";
+        assert!(on(&agy_at_rest(list)).is_some_and(|a| a.options.len() == 4), "a list alone reads as choices");
+        assert!(!agy_chooses(&agy_at_rest(list)));
+        // even when it quotes a chooser, or is told with one
+        let quoted = "  A question counts only with this on screen:\n  > 1. Yes\n    2. No\n  ↑/↓ Navigate · enter Select · esc Skip";
+        assert!(!agy_chooses(&agy_at_rest(quoted)));
+        assert!(!agy_chooses(&agy_at_rest(list).replace("? for shortcuts", "esc to cancel")), "nor at work");
+        // the choosers it really draws: its question, a file, a folder
+        let asks = "? Which colour?\n\nQuestion\n────────\n\nQuestion 1/1: Which colour?\n\n> 1. (Recommended) Red — warm, bold\n  2. Green — calm\n  3. Blue — cool\n  4. Write-in...\n\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel        auto · Gemini Neon · high\n";
+        assert!(agy_chooses(asks));
+        let a = on(asks).unwrap();
+        assert_eq!((a.options.len(), a.selected, a.options[3].as_str()), (4, 1, "Write-in..."));
+        assert!(a.text.contains("Which colour?"), "{}", a.text);
+        let file = "File access\n────────\n\nRead: /src/shop/.git\n\nAllow access to this file?\n\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel        auto · Gemini Neon · high\n";
+        assert!(agy_chooses(file) && on(file).is_some_and(|a| a.options.len() == 2));
+        assert!(agy_chooses("Accessing workspace:\n/tmp/k/r\nDo you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm\n          auto · Gemini 4 Neon · low\n"));
     }
 
     #[test]
