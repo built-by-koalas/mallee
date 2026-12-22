@@ -20,6 +20,15 @@ const PAGE: &[u8] = include_bytes!("../web/dist/index.html");
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/app.js")),
     ("/app.css", "text/css; charset=utf-8", include_bytes!("../web/dist/app.css")),
+    ("/agy.png", "image/png", include_bytes!("../web/dist/agy.png")),
+    ("/claude.png", "image/png", include_bytes!("../web/dist/claude.png")),
+    ("/codex.png", "image/png", include_bytes!("../web/dist/codex.png")),
+    ("/grok.png", "image/png", include_bytes!("../web/dist/grok.png")),
+    ("/koala-small-idle.png", "image/png", include_bytes!("../web/dist/koala-small-idle.png")),
+    ("/koala-small-think.png", "image/png", include_bytes!("../web/dist/koala-small-think.png")),
+    ("/mallee.png", "image/png", include_bytes!("../web/dist/mallee.png")),
+    ("/opencode.png", "image/png", include_bytes!("../web/dist/opencode.png")),
+    ("/pi.png", "image/png", include_bytes!("../web/dist/pi.png")),
 ];
 const HEADERS: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'\r\n\
