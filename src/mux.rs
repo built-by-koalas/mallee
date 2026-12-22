@@ -464,8 +464,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 window: p.window,
                 pid: p.pid,
                 title: p.title.clone(),
+                conv: if terminal.is_some() || says_itself(&agent) { String::new() } else { l(1) },
                 agent,
-                conv: if terminal.is_some() { String::new() } else { l(1) },
                 state: terminal.as_ref().map_or_else(|| l(2), |sh| sh.state.clone()),
                 watched: p.watched,
                 parent,
@@ -502,6 +502,15 @@ pub fn tag(pane: &str, k: &str, value: &str) {
 /// A terminal's label, "" when it has none.
 pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
+}
+
+/// Whether an agent's conversation is only the one its window says (`session`, by mallee's plugin in opencode). The
+/// one mallee last saw there (`conv`) says nothing of it, for /new leaves that; where none is said, none is known.
+pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
+
+/// The conversation mallee last saw a terminal's agent in, "" for one that says its own.
+pub fn last_conv(pane: &str, agent: &str) -> String {
+    if says_itself(agent) { String::new() } else { tagged(pane, "conv") }
 }
 
 /// Takes a terminal's label off.

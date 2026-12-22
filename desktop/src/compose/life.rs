@@ -162,10 +162,10 @@ impl<'a> Life<'a> {
     }
 }
 
-/// opencode 2 without mallee's plugin says its session only by its title: two rows before, one of them with no
-/// conversation to read or write in. After /new its page is not the old conversation's.
+/// opencode's window says which session it shows (mallee's plugin in it), and nothing else does: the list, the terminal
+/// app and a message go by that alone. After /new, and where nothing is said, the old thread's words never go there.
 #[test]
-fn an_opencode_without_a_plugin_has_the_thread_its_title_names_until_new() {
+fn an_opencode_is_in_the_thread_its_window_says_and_in_no_other() {
     use std::os::unix::fs::PermissionsExt;
     let Some(repo) = fixture() else { return };
     let home = PathBuf::from(env::var_os("HOME").unwrap());
@@ -173,40 +173,57 @@ fn an_opencode_without_a_plugin_has_the_thread_its_title_names_until_new() {
     let mut app = TestAppContext::single();
     let mut l = Life::new(repo.clone(), &mut app);
     let at = repo.to_string_lossy().into_owned();
-    let shows = |title: &str| format!("printf '\\033]2;{title}\\007'");
-    let run = format!("{}; read -r _; {}; sleep 100", shows("OC | Pick the plums"), shows("OpenCode"));
-    let pane = mux::open(&at, &at, "opencode", &["sh".into(), "-c".into(), run]).unwrap();
+    let pane = mux::open(&at, &at, "opencode", &["cat".into()]).unwrap();
     mux::tag(&pane, "since", &(mallee::now() - 60).to_string());
+    // As an earlier mallee left it.
+    mux::tag(&pane, "conv", "ses_1");
     let ms = mallee::now() * 1000;
     let info = serde_json::json!({ "id": "ses_1", "title": "Pick the plums", "location": { "directory": at }, "time": { "created": ms, "updated": ms, "busy": ms, "idle": ms } });
     let list = serde_json::json!({ "data": [info], "cursor": {} });
     let whole = serde_json::json!({ "info": info, "messages": [{ "type": "user", "text": "Pick the plums", "time": { "created": ms } }] });
+    // Taken up again it is a window, which says its session where the plugin is.
     let program = home.join("bin/opencode");
-    fs::write(&program, format!("#!/bin/sh\ncase $1 in api) echo '{list}';; session) echo '{whole}';; esac\n")).unwrap();
+    let window = "[ ! -e \"$HOME/plugin\" ] || tmux -S \"$MALLEE_MUX_TMUX_SOCKET\" set-option -p -t \"$TMUX_PANE\" @mallee_session ses_1; echo '┃ Build · gpt-5'; exec cat";
+    fs::write(&program, format!("#!/bin/sh\ncase $1 in api) echo '{list}';; session) echo '{whole}';; *) {window};; esac\n")).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
     fs::create_dir_all(&data).unwrap();
     fs::write(data.join("opencode.db"), "").unwrap();
-    let rows = |l: &mut Life, title: &str| {
-        for _ in 0..100 {
-            if mux::state_and_title(&pane).is_some_and(|(_, t)| t == title) { break; }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        l.read();
-        l.view.read_with(l.cx, |s, _| {
-            let threads = &s.data.as_ref().unwrap().projects[0].threads;
-            threads.iter().map(|t| (t.head.conv.id.clone(), t.head.pane == pane)).collect::<std::collections::BTreeSet<_>>()
-        })
-    };
-    // The terminal app looks it up by the pane.
-    let found = || {
+    let find = || {
         let t = mallee::session::Target { pane: pane.clone(), agent: "opencode".into(), conversation: "ses_1".into(), ..Default::default() };
         mallee::session::find(&t, &at).map(|c| c.id)
     };
-    assert_eq!(rows(&mut l, "OC | Pick the plums"), [("ses_1".to_owned(), true)].into());
-    assert_eq!(found().as_deref(), Some("ses_1"));
-    mux::keys(&pane, &["Enter"]).unwrap();
-    assert_eq!(rows(&mut l, "OpenCode"), [("ses_1".to_owned(), false), (String::new(), true)].into());
-    assert_eq!(found(), None);
+    let listed = |l: &mut Life| {
+        l.read();
+        l.view.read_with(l.cx, |s, _| {
+            let threads = &s.data.as_ref().unwrap().projects[0].threads;
+            let thread = threads.iter().find(|t| t.head.conv.id == "ses_1").expect("the thread");
+            (thread.head.clone(), thread.pane.clone().filter(|p| p.id == pane))
+        })
+    };
+
+    // Said: the list, the terminal app and what a message is checked against agree.
+    mux::tag(&pane, "session", "ses_1");
+    let (_, shown) = listed(&mut l);
+    let mut shown = Some(shown.expect("its window"));
+    assert!(shown.as_ref().unwrap().current(&mux::all_panes()).is_ok());
+    assert_eq!(find().as_deref(), Some("ses_1"));
+
+    // /new: neither the page that was open nor the thread opened again has that window.
+    mux::untag(&pane, "session");
+    let (head, none) = listed(&mut l);
+    assert!(none.is_none() && find().is_none());
+    let say = |to: &mut Option<Arc<Pane>>| delivery::deliver(&head, to, &mut None, delivery::Action::Say("Now the pears".into()));
+    assert!(say(&mut shown).unwrap_err().contains("Nothing was sent"));
+
+    // Taken up again in a window of its own; one that never says what it shows is not kept for the next message.
+    let mut again = None;
+    let _ = say(&mut again);
+    assert!(again.is_none(), "{again:?}");
+    fs::write(home.join("plugin"), "").unwrap();
+    let _ = say(&mut again);
+    let again = again.expect("a window of its own");
+    assert_eq!((again.conversation(), again.id == pane), ("ses_1", false));
+    assert!(!mux::capture(&pane).contains("pears"), "{}", mux::capture(&pane));
 }
 
 // 1. The page kept the dead pane while something was unsent, and refused every message for good.
