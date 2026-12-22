@@ -10,14 +10,14 @@ use gpui::{
 };
 use jiff::Zoned;
 use mallee::drafts;
-use mallee::notes::{self, Comment, Note, Notes, PassageChange};
-use page::{Kind, Picked, Talk};
+use mallee::notes::{self, Comment, Kind, Note, Notes, PassageChange, Stamp, Talk};
+use page::Picked;
 use std::{
     cell::Cell,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use text::{Key, Text};
 
@@ -82,18 +82,6 @@ struct Shelf {
     unsaved: Option<Unsaved>,
 }
 
-fn changes(title: &str, summary: &str, body: &str, now: &Note) -> Vec<PassageChange> {
-    let mut out = vec![];
-    let said = |s: &str| (!s.is_empty()).then(|| s.to_owned());
-    for (heading, old, new) in [("Title", title, &now.title), ("Summary", summary, &now.summary)] {
-        if old != new {
-            out.push(PassageChange { heading: heading.into(), old: said(old), new: said(new) });
-        }
-    }
-    out.extend(notes::diff_passages(notes::body_without_title(body, title), notes::body_without_title(&now.body, &now.title)));
-    out
-}
-
 impl Shelf {
     /// Without a database there are only the files, and reading makes none.
     fn read(dir: &Path, page: &Page, keeps: Option<&Path>) -> Result<Self, String> {
@@ -111,20 +99,11 @@ impl Shelf {
             if let Some(v) = picked.or_else(|| shelf.history.get(1).map(|h| h.0))
                 && let Some((title, summary, body, _, _)) = store.version(slug, v)?
             {
-                shelf.old = Some((v, changes(&title, &summary, &body, note)));
+                shelf.old = Some((v, notes::changes(&title, &summary, &body, note)));
             }
         }
         Ok(shelf)
     }
-}
-
-type Stamp = [Option<(SystemTime, u64)>; 4];
-
-/// Changes when the notes do. ponytail: a file edited by hand that is not the note shown waits for the next write.
-fn stamp(dir: &Path, page: &Page) -> Stamp {
-    let file = page.slug().map_or_else(PathBuf::new, |slug| dir.join(format!("{slug}.md")));
-    [dir.to_owned(), dir.join("notes.db"), dir.join("notes.db-wal"), file]
-        .map(|path| std::fs::metadata(path).and_then(|m| Ok((m.modified()?, m.len()))).ok())
 }
 
 /// A note as its fields say it.
@@ -293,11 +272,11 @@ fn credit(by: &str, t: &Theme) -> Div {
 
 /// A note's words as its page shows them, without its title.
 pub(crate) fn words(title: &str, body: &str, mono: &'static str, t: &Theme, cx: &gpui::App) -> Vec<Div> {
-    page::blocks(notes::body_without_title(body, title)).iter().map(|b| block(b, &[], mono, t, cx).0).collect()
+    notes::blocks(notes::body_without_title(body, title)).iter().map(|b| block(b, &[], mono, t, cx).0).collect()
 }
 
 /// The block as drawn, and where its words are when they can be selected.
-fn block(block: &page::Block, marks: &[Range<usize>], mono: &'static str, t: &Theme, cx: &gpui::App) -> (Div, Option<TextLayout>) {
+fn block(block: &notes::Block, marks: &[Range<usize>], mono: &'static str, t: &Theme, cx: &gpui::App) -> (Div, Option<TextLayout>) {
     let styled = thread::marked(&block.text, marks, t, mono);
     let layout = (!matches!(block.kind, Kind::Code(_) | Kind::Table | Kind::Rule)).then(|| styled.layout().clone());
     let words = || styled;
@@ -339,7 +318,7 @@ fn block(block: &page::Block, marks: &[Range<usize>], mono: &'static str, t: &Th
             .children(block.text.lines().map(|line| div().min_h(px(20.)).child(thread::code(line, lang, t)))),
         // ponytail: equal columns; size them by their words if wide tables are common.
         Kind::Table => div().mb(px(16.)).text_size(px(14.)).line_height(px(21.)).children(
-            page::cells(&block.text).into_iter().enumerate().map(|(i, row)| {
+            notes::cells(&block.text).into_iter().enumerate().map(|(i, row)| {
                 div()
                     .flex()
                     .gap(px(12.))
@@ -415,13 +394,13 @@ impl NotesView {
         let (place, page, mut dir) = (self.place.clone(), self.page.clone(), self.dir.clone());
         let keeps = cx.try_global::<Keeps>().map(|k| k.0.clone());
         self.read = Some(cx.spawn(async move |this, cx| {
-            let mut seen = None;
+            let mut seen: Option<Stamp> = None;
             loop {
-                let (at, page, keeps, known, last) = (place.clone(), page.clone(), keeps.clone(), dir.clone(), seen);
+                let (at, page, keeps, known, last) = (place.clone(), page.clone(), keeps.clone(), dir.clone(), seen.clone());
                 let read = cx.background_spawn(async move {
                     let dir = known.map_or_else(|| at.dir(), Ok)?;
-                    let now = stamp(&dir, &page);
-                    let shelf = if last == Some(now) { None } else { Some(Shelf::read(&dir, &page, keeps.as_deref())?) };
+                    let now = notes::stamp(&dir, page.slug());
+                    let shelf = if last.as_ref() == Some(&now) { None } else { Some(Shelf::read(&dir, &page, keeps.as_deref())?) };
                     Ok((dir, now, shelf))
                 });
                 let shelf = match read.await {
@@ -812,7 +791,7 @@ impl NotesView {
                             On::Picked => {
                                 // Found again in the note as it is now: it may have changed since it was read.
                                 let note = notes.read(&slug)?.ok_or_else(|| format!("There is no note {slug} any more."))?;
-                                let texts = page::shown(&page::blocks(notes::body_without_title(&note.body, &note.title)));
+                                let texts = notes::shown(&notes::blocks(notes::body_without_title(&note.body, &note.title)));
                                 picked.ok_or(page::CHANGED)?.quote(&texts)?
                             }
                         };
@@ -1241,10 +1220,10 @@ impl NotesView {
     }
 
     fn article(&self, note: &Note, comments: &[Comment], t: &Theme, cx: &Context<Self>) -> Div {
-        let blocks = page::blocks(notes::body_without_title(&note.body, &note.title));
-        let texts = page::shown(&blocks);
+        let blocks = notes::blocks(notes::body_without_title(&note.body, &note.title));
+        let texts = notes::shown(&blocks);
         let own = comments.iter().filter(|c| c.slug == note.slug).cloned().collect();
-        let (placed, loose): (Vec<Talk>, Vec<Talk>) = page::talks(&blocks, own).into_iter().partition(|t| t.at.is_some());
+        let (placed, loose): (Vec<Talk>, Vec<Talk>) = notes::talks(&blocks, own).into_iter().partition(|t| t.at.is_some());
         let versions = Page::Versions(note.slug.clone(), None);
         let dot = || div().child("·");
         let meta = div()
@@ -1701,7 +1680,7 @@ impl Shell {
                     Some(("key", key)) => press(cx, key),
                     Some(("pick", words)) => view.update(cx, |v, cx| {
                         let note = v.note().expect("a note");
-                        let texts = page::shown(&page::blocks(notes::body_without_title(&note.body, &note.title)));
+                        let texts = notes::shown(&notes::blocks(notes::body_without_title(&note.body, &note.title)));
                         let (i, at) = texts.iter().enumerate().find_map(|(i, t)| Some((i, t.find(words)?))).expect("its words");
                         v.selected = Some(Picked { from: (i, at), to: (i, at + words.len()), said: Some(texts[i].clone()) });
                         cx.notify();
