@@ -317,7 +317,7 @@ impl ThreadView {
 
     /// The draft as its message, what is attached with it, and the comment it is while a plan line is picked.
     fn take_draft(&mut self) -> (String, Option<(mallee::plan::Plan, mallee::plan::Reply)>) {
-        let draft = std::mem::take(&mut self.compose.draft).buf;
+        let draft = std::mem::take(&mut std::mem::take(&mut self.compose.draft).buf);
         let command = draft.text.trim_start().starts_with('/');
         let words = draft.sent();
         let comment = if command { None } else { self.plan.comment(&words) };
