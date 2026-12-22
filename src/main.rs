@@ -806,7 +806,6 @@ struct App {
     outgoing: Option<(drafts::Draft, compose::Composer)>,
     /// it was the first of its thread, as far as was known
     outgoing_new: bool,
-    /// the process of the pane followed, asked once
     /// the pane of a thread with no id yet, and the run of its agent there (App::run), None while not known
     pane_run: std::cell::RefCell<(String, Option<String>)>,
     /// what is kept while that is not known is this mallee's alone
@@ -990,6 +989,10 @@ struct App {
     plan_sent: Option<((u64, String), String)>,
     /// the comment on it, sent through the agent's own approval: put in the message box if it does not arrive
     plan_words: Option<String>,
+    /// an answer of your own on its way, and to which agent (its epoch): yours again should it fail
+    answer_words: Option<(u64, String)>,
+    /// how much was typed in the message box while a question could not take it
+    ahead: usize,
     /// a wave, and what it says (hi as mallee opens, the agent that took the work over)
     pub(crate) wave: Option<(Instant, String)>,
     /// a handoff under way: the agent that starts waves once it runs
@@ -1158,6 +1161,8 @@ impl App {
             plan_line: None,
             plan_sent: None,
             plan_words: None,
+            answer_words: None,
+            ahead: 0,
             wave: Some((Instant::now(), "hi".into())),
             native_command: None,
             wave_next: false,
@@ -2145,7 +2150,7 @@ impl App {
 
     /// A draft stays with the conversation it was written for, including across subagent tabs.
     fn leave_thread(&mut self) -> bool {
-        if self.session.pending.is_some() || self.session.starting.is_some() || self.session.first.is_some() || !self.session.queue.is_empty() {
+        if self.session.pending.is_some() || self.session.starting.is_some() || self.session.first.is_some() || !self.session.queue.is_empty() || self.answering() {
             self.session.note = "Wait for delivery or clear your queue before switching".into();
             return false;
         }
@@ -2301,6 +2306,7 @@ impl App {
                 self.question.error = result.as_ref().err().cloned();
             }
             let mine = self.session.target().epoch;
+            let answered = matches!(&msg, Msg::Answered(e, ..) if *e == mine).then(|| matches!(msg, Msg::Answered(_, _, Err(_))));
             let failed = matches!(&msg, Msg::SendFailed(e, _) | Msg::Answered(e, _, Err(_)) if *e == mine);
             // it arrived: a later failure is not this comment's
             if matches!(&msg, Msg::Delivered(e) | Msg::Answered(e, _, Ok(_)) if *e == mine) {
@@ -2325,6 +2331,13 @@ impl App {
                 if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
+                self.keep_words(&words);
+            }
+            // the question may be gone, and its field with it
+            // (an agent that ended meanwhile says nothing of the answer: the words are yours to send or not)
+            let failed = answered.or(self.answer_words.as_ref().and_then(|(epoch, _)| (*epoch != self.session.target().epoch).then_some(true)));
+            if let Some(failed) = failed && let Some((_, words)) = self.answer_words.take()
+                && failed && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
             }
             // a menu that stays up after a choice: the Esc pressed meanwhile closes it
@@ -3026,8 +3039,9 @@ impl App {
                 }
                 return;
             }
-            if asks::takes_note(a) { return self.reply(asks::Reply::Note(n, words.text.clone())); }
-            return self.reply(asks::Reply::Words(words.text.clone()));
+            let (note, words) = (asks::takes_note(a), words.text.clone());
+            self.answer_words = Some((self.session.target().epoch, words.clone()));
+            return self.reply(if note { asks::Reply::Note(n, words) } else { asks::Reply::Words(words) });
         }
         if !a.ticked.is_empty() { return self.submit_ticks(); }
         if self.question.offscreen.get() {
@@ -3067,10 +3081,47 @@ impl App {
 
     /// Whether the question answered is the one on the screen; else nothing is sent, and its card says so.
     fn question_shown(&mut self) -> bool {
-        let same = self.question.shown.borrow().as_ref().zip(self.session.state.asks.as_ref())
-            .is_some_and(|((pane, shown, _), a)| *pane == self.session.pane() && asks::same(shown, a));
+        let same = self.question_drawn();
         if !same { self.question.error = Some(subs::CHANGED.into()); }
         same
+    }
+
+    fn question_drawn(&self) -> bool {
+        self.question.shown.borrow().as_ref().zip(self.session.state.asks.as_ref())
+            .is_some_and(|((pane, shown, _), a)| *pane == self.session.pane() && asks::same(shown, a))
+    }
+
+    /// Whether what is typed now is for the message box, as no question can take it. A draft begun before the
+    /// question came has its keys as ever.
+    fn typing_ahead(&self) -> bool {
+        self.question.sending || !self.question_drawn() && (self.ahead > 0 || !self.box_has_keys())
+    }
+
+    /// Whether an answer is on its way, its question still up or not.
+    fn answering(&self) -> bool {
+        self.question.sending || self.answer_words.as_ref().is_some_and(|(epoch, _)| *epoch == self.session.target().epoch)
+    }
+
+    /// Typed while an answer is on its way, or before the question that came next was on the screen: words for the
+    /// message box, never sent by the ↵ among them.
+    fn type_ahead(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => self.paste_ahead(c.encode_utf8(&mut [0; 4])),
+            KeyCode::Enter if self.ahead > 0 => self.paste_ahead("\n"),
+            // only what was typed here: not a draft from before
+            KeyCode::Backspace if self.ahead > 0 => {
+                self.ahead -= 1;
+                self.input.back();
+                self.edited();
+            }
+            _ => {}
+        }
+    }
+
+    fn paste_ahead(&mut self, text: &str) {
+        self.input.insert(text);
+        self.ahead += text.chars().count();
+        self.edited();
     }
 
     fn question_key(&mut self, key: KeyCode) {
@@ -3195,7 +3246,7 @@ impl App {
     /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
     /// writing is kept first, to be recovered in the next one.
     fn can_end(&mut self) -> bool {
-        let sending = self.outgoing.is_some() || self.question.sending
+        let sending = self.outgoing.is_some() || self.answering()
             || !self.sending_choice.is_empty() || !self.queued.is_empty() || self.later.is_some() || self.new_wt.busy;
         // written where no draft is kept
         let written = |c: &compose::Composer| !c.text.trim().is_empty();
@@ -6075,10 +6126,10 @@ impl App {
             }
         }
         if self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
-            if self.question.sending {
-                if !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) { self.question.closing = Some(key.code); }
-                return;
+            if self.question.sending && !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) {
+                return self.question.closing = Some(key.code);
             }
+            if self.typing_ahead() { return self.type_ahead(key); }
             // its first arrow gives the card the keys; every other key is still the message box's
             let boxed = self.box_has_keys();
             if boxed && key.modifiers.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down) {
@@ -6113,6 +6164,7 @@ impl App {
             }
         }
         if self.session.state.asks.is_none() { self.question.given = false; }
+        self.ahead = 0;
         let menu = self.menu();
         match key.code {
             // ↑ on an empty card goes up into the thread, line by line as Delta's; on the home, the conversations here
@@ -7475,9 +7527,10 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     app.session.note = "Open a conversation before pasting".into();
                 }
                 Term::Paste(_) if !app.thread_visible() && !app.writing_review() => {}
-                Term::Paste(text) if app.overlay == Overlay::None && (app.review.is_none() || app.on_agent) && app.session.state.asks.is_some() && !app.box_has_keys() => {
-                    if app.question.sending { continue; }
-                    if text.is_empty() || dropped_image(&text).is_some() {
+                Term::Paste(text) if app.overlay == Overlay::None && (app.review.is_none() || app.on_agent) && app.session.state.asks.is_some() && (app.typing_ahead() || !app.box_has_keys()) => {
+                    if app.typing_ahead() {
+                        if text.is_empty() { app.paste_image(); } else if let Some(image) = dropped_image(&text) { app.input.attach(image); app.edited(); } else { app.paste_ahead(&text); }
+                    } else if text.is_empty() || dropped_image(&text).is_some() {
                         app.question.error = Some("Attach images in the next message".into());
                     } else if app.session.own_key().is_some() {
                         app.question.type_words(&text);
