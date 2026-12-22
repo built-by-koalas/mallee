@@ -92,10 +92,14 @@ def page_inbox_unread():
 @scene
 def page_inbox_offline():
     """A machine that can't be reached: said under what waits here."""
-    mallee("machine", "add", "mini", "mini.invalid", check=False)
-    mallee("machine", "map", "mini", str(SHOP), check=False)
+    # (`machine add` keeps only one that answers: written down as if it had, and an ssh of the scene's own that never gets there)
+    known = HOME / "config/mallee/runtimes.json"
+    known.write_text('[{"name": "mini", "ssh": "mini.invalid"}]')
+    ssh = HOME / "bin/ssh"
+    ssh.write_text("#!/bin/sh\necho 'ssh: connect to host mini.invalid port 22: No route to host' >&2\nexit 255\n"); ssh.chmod(0o755)
     s = inbox_open(("phone-app", "claude", INBOX_PLATFORM, {}))
     s.wait("Send “iOS”"); s.wait("mini offline", secs=90); s.shot("page-inbox-offline")
+    known.unlink(); ssh.unlink()    # the other scenes have no such machine
     return s
 
 @scene
