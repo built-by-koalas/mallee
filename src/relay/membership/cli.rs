@@ -658,7 +658,7 @@ impl Session {
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{io, os::unix::fs::PermissionsExt};
 
     fn make_session(seed: u8) -> (Session, SigningKey, roster::Device, keys::Secret) {
         let key = SigningKey::from_bytes(&[seed; 32]);
@@ -779,5 +779,43 @@ mod tests {
         assert!(pin(home.path(), &session, "lab/l", 0, &e3).unwrap());
         assert!(pin(home.path(), &session, "lab/l", 1, &fork2).unwrap_err().contains("quarantined"));
         assert_eq!(pin_state(home.path(), &session, "lab/l"), (3, true));
+    }
+
+    /// A relay's answer, before which something else happens here.
+    struct Late<F: FnMut()>(F, io::Cursor<Vec<u8>>);
+    impl<F: FnMut()> io::Read for Late<F> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            (self.0)();
+            self.1.read(buf)
+        }
+    }
+
+    #[test]
+    fn an_older_answer_is_harmless_once_and_a_rollback_when_it_comes_again() {
+        let (session, key, me, wrap) = make_session(7);
+        let now = crate::notes::now();
+        let mut e1 = ThreadHistory::default();
+        extend(&mut e1, &session, &key, &me, &wrap, [1; 32], now - 20);
+        let mut answer = Vec::new();
+        let entry = serde_json::from_str(&serde_json::to_string(&e1.entries[0]).unwrap()).unwrap();
+        send(&mut answer, &Reply::Membership { entry: Some(entry) }).unwrap();
+        send(&mut answer, &Reply::Membership { entry: None }).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(pin(home.path(), &session, "lab/l", 0, &e1).unwrap());
+        let mut e2 = e1;
+        extend(&mut e2, &session, &key, &me, &wrap, [2; 32], now - 10);
+        let fetched = |meanwhile: &mut dyn FnMut()| {
+            let mut input = io::BufReader::new(Late(meanwhile, io::Cursor::new(answer.clone())));
+            fetch_and_pin(&session, home.path(), "lab", "l", "lab/l", &me, &wrap, &mut input, &mut io::sink())
+        };
+        // Another connection pins epoch 2 while epoch 1 is on its way: go on with epoch 2, never with the old one.
+        let mut other = Some(|| assert!(pin(home.path(), &session, "lab/l", 1, &e2).unwrap()));
+        let (before, history) = fetched(&mut || other.take().map_or((), |pin| pin())).ok().unwrap();
+        assert_eq!((before, history.epoch(), history.head()), (1, 2, e2.head()));
+        assert_eq!(pin_state(home.path(), &session, "lab/l"), (2, false));
+        // The same answer to a question asked after that is the relay going back.
+        assert!(fetched(&mut || ()).is_err());
+        assert_eq!(pin_state(home.path(), &session, "lab/l"), (2, true));
     }
 }
