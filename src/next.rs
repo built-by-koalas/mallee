@@ -151,6 +151,7 @@ impl App {
         let mut q = Queued { to, kept: self.next_taken.take().and_then(|q| q.kept), ..Queued::new(target, words, telling) };
         if let Err(e) = q.keep(&self.next_scope()).and_then(|()| q.mark(drafts::Kept::Unsent)) {
             self.input.set(format!("/next {target} {}", q.words));
+            self.next_for = Some(target.into());
             self.next_taken = Some(q);
             return self.session.note = format!("Not queued: {e}");
         }
@@ -265,12 +266,27 @@ impl App {
         let q = self.queued.remove(i);
         self.input.clear();
         self.input.set(format!("/next {} {}", q.target, q.words));
+        self.next_for = Some(q.target.clone());
         self.next_taken = Some(q);
+    }
+
+    /// A command mallee writes into the field for you: after /next the worktree you picked, whatever you say to it.
+    pub(super) fn fill(&mut self, command: String) {
+        self.next_for = command.strip_prefix("/next ").map(|name| name.trim_end().to_string()).filter(|name| !name.is_empty());
+        self.input.set(command);
+    }
+
+    /// Changed or emptied, what follows /next is typed by you.
+    pub(super) fn check_next_for(&mut self) {
+        let field = self.picker_draft.as_ref().unwrap_or(&self.input);
+        let said = |name: &String| field.text.strip_prefix("/next ").and_then(|rest| rest.strip_prefix(name.as_str()));
+        if !self.next_for.as_ref().and_then(said).is_some_and(|said| said.is_empty() || said.starts_with(char::is_whitespace)) { self.next_for = None; }
     }
 
     /// One taken back is let go of once the field is empty (you cleared it, or what it became was sent) or holds words
     /// that are a draft by now. Not while it holds a command, whichever: that is kept nowhere.
     pub(super) fn let_next_go(&mut self) {
+        self.check_next_for();
         let field = self.picker_draft.as_ref().unwrap_or(&self.input);
         let empty = field.text.trim().is_empty() && field.images.is_empty();
         let elsewhere = !field.text.trim_start().starts_with('/') && self.draft.is_some();

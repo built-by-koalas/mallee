@@ -907,8 +907,10 @@ struct App {
     pub queued: Vec<Queued>,
     /// what waited before was looked for
     next_read: bool,
-    /// the file of one taken back into the field
+    /// one taken back into the field
     next_taken: Option<Queued>,
+    /// the worktree mallee itself wrote after /next in the field, while that still begins with it
+    next_for: Option<String>,
     place_pick: PlaceRow,
     drawn_places: std::cell::RefCell<Vec<PlaceRow>>,
     pub place_height: std::cell::Cell<usize>,
@@ -1092,6 +1094,7 @@ impl App {
             queued: Vec::new(),
             next_read: false,
             next_taken: None,
+            next_for: None,
             place_pick: PlaceRow::Machine("local".into(), 0),
             drawn_places: Default::default(),
             place_height: std::cell::Cell::new(1),
@@ -1836,7 +1839,7 @@ impl App {
                     return self.session.note = "Finish the current draft or question first".into();
                 }
                 self.dash_card = true;
-                self.input.set(match c {
+                self.fill(match c {
                     'x' => format!("/remove {}", r.target),
                     _ => format!("/next {} ", r.target),
                 });
@@ -2039,16 +2042,18 @@ impl App {
             }
             // said to one agent once it has stopped working
             ["next", first, said @ ..] if !said.is_empty() => {
-                // the longest name it begins with, as one can hold spaces: "my side" is not "my", also with no agent
-                // there, with nothing said to it, or gone since its words were taken back
+                // the one mallee wrote there, else the longest name it begins with, as one can hold spaces: "my side" is
+                // not "my", also with no agent there, with nothing said to it, or gone since its words were taken back
                 let known = self.place_rows().into_iter().map(|(name, _)| name).chain(self.next_taken.as_ref().map(|q| q.target.clone()));
-                let target = known.filter(|name| words[1..].starts_with(&name.split_whitespace().collect::<Vec<_>>()))
+                let longest = known.filter(|name| words[1..].starts_with(&name.split_whitespace().collect::<Vec<_>>()))
                     .chain([first.to_string()]).max_by_key(String::len)?;
+                let target = self.next_for.clone().unwrap_or(longest);
                 let said = past(1 + target.split_whitespace().count());
                 if said.is_empty() {
                     self.input.set(format!("/{typed}"));
                     self.session.note = USAGE.into();
                 } else {
+                    self.next_for = None;
                     self.say_next(&target, said.into());
                 }
             }
@@ -4043,6 +4048,7 @@ impl App {
         self.menu_shut = false;
         self.pick = 0;
         self.quit_armed = None;
+        self.check_next_for();
     }
 
     /// ⌃\ and ⌃Z o: the agent's own window takes mallee's pane, exactly as
@@ -6545,13 +6551,13 @@ impl App {
             KeyCode::Up if !menu.is_empty() => self.pick = self.pick.checked_sub(1).unwrap_or(menu.len() - 1),
             KeyCode::Down if !menu.is_empty() => self.pick = (self.pick + 1) % menu.len(),
             KeyCode::Tab if !menu.is_empty() => {
-                self.input.set(menu[self.pick.min(menu.len() - 1)].insert.clone());
+                self.fill(menu[self.pick.min(menu.len() - 1)].insert.clone());
                 self.pick = 0;
             }
             KeyCode::Enter => {
                 if let Some(item) = menu.get(self.pick.min(menu.len().saturating_sub(1)))
                     && item.insert.trim_end() != self.input.text.trim_end() {
-                        self.input.set(item.insert.clone());
+                        self.fill(item.insert.clone());
                         self.pick = 0;
                         if !item.run {
                             return;

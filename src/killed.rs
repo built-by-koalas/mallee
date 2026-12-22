@@ -1076,8 +1076,46 @@ fn next_is_for_the_longest_name_it_begins_with() {
         // nothing said: not "side" to `my`
         assert!(says("/next my side").is_empty());
         assert_eq!(app.input.text, "/next my side");
-        // gone since its words were taken back: not "side one" to `my`
+        // the one mallee wrote there stays, whatever follows: `t` on its row, picked in the menu, or taken back
+        let sent = |app: &mut App| {
+            app.submit();
+            app.queued.drain(..).map(|q| (q.target, q.words)).collect::<Vec<_>>()
+        };
+        let to = |target: &str, words: &str| [(target.to_string(), words.to_string())];
+        let on_its_row = |app: &mut App| {
+            app.input.clear();
+            app.dash = true;
+            let row = app.dash_rows().into_iter().find(|r| r.target == "my").unwrap();
+            app.hold(Some(&row));
+            app.dash_key(KeyCode::Char('t').into());
+            assert_eq!(app.input.text, "/next my ");
+        };
+        on_its_row(&mut app);
+        app.input.insert("side words");
+        app.edited();
+        assert_eq!(sent(&mut app), to("my", "side words"));
+        // sent with nothing said first
+        on_its_row(&mut app);
+        assert!(sent(&mut app).is_empty());
+        app.input.insert(" side words");
+        app.edited();
+        assert_eq!(sent(&mut app), to("my", "side words"));
+        app.dash = false;
+        app.input.set("/next my");
+        app.pick = app.menu().iter().position(|item| item.insert == "/next my ").unwrap();
+        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        app.input.insert("side words");
+        assert_eq!(sent(&mut app), to("my", "side words"));
+        app.say_next("my", "side one".into());
+        takes_it_back(&mut app);
+        assert_eq!(sent(&mut app), to("my", "side one"));
+        // cleared, and typed by you
+        on_its_row(&mut app);
         app.input.clear();
+        app.edited();
+        app.input.set("/next my side words");
+        assert_eq!(sent(&mut app), to("my side", "words"));
+        // gone since its words were taken back: not "side one" to `my`
         app.say_next("my side", "one".into());
         takes_it_back(&mut app);
         app.world.as_mut().unwrap().worktrees.retain(|w| w.name != "my side");
