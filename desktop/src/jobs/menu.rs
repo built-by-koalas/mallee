@@ -15,7 +15,7 @@ impl JobInfo {
     }
 }
 
-fn button(label: &'static str, t: &Theme) -> Stateful<Div> {
+pub(crate) fn button(label: &'static str, t: &Theme) -> Stateful<Div> {
     let hover = t.sel;
     div()
         .id(label)
