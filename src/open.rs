@@ -946,7 +946,12 @@ mod tests {
         let first = held(dir.path(), "claude:a").unwrap();
         assert!(held(dir.path(), "claude:a").unwrap_err().contains("starting") && held(dir.path(), "claude:b").is_ok());
         drop(first);
-        assert!(held(dir.path(), "claude:a").is_ok());
+        // a child that another test starts holds the open file too, for the moment until it runs its program
+        let free = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while held(dir.path(), "claude:a").is_err() {
+            assert!(std::time::Instant::now() < free, "still held");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]
