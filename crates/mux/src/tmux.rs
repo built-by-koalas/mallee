@@ -239,19 +239,10 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
 /// editor has to have.
 pub fn say_checked(pane: &str, agent: &str, text: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
     let (images, text) = images(text);
-    say_parts(pane, agent, &images, &text, check)
-}
-
-/// `say_checked`, word for word: a picture it names stays a path among the words.
-pub fn say_whole(pane: &str, agent: &str, text: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
-    say_parts(pane, agent, &[], text, check)
-}
-
-fn say_parts(pane: &str, agent: &str, images: &[String], text: &str, check: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), String> {
     let mut pasted = false;
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
     check(None)?;
-    for path in images {
+    for path in &images {
         paste(pane, path)?;
         pasted = true;
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -260,25 +251,37 @@ fn say_parts(pane: &str, agent: &str, images: &[String], text: &str, check: impl
     let bracketed = matches!(agent, "claude" | "codex");
     if !text.is_empty() {
         if bracketed || text.contains('\n') || text.ends_with(';') || text.len() > 4096 {
-            paste(pane, text)?;
+            paste(pane, &text)?;
         } else {
-            press(pane, text)?;
+            press(pane, &text)?;
         }
         pasted = true;
     }
     // Both Claude and Codex can treat an immediate Enter as part of the paste.
     if pasted {
         std::thread::sleep(std::time::Duration::from_millis(if bracketed { 400 } else { 80 }));
-        check(Some(text).filter(|t| !t.is_empty())).map_err(partial)?;
+        check(Some(&text).filter(|t| !t.is_empty()).map(|t| t.as_str())).map_err(partial)?;
     }
     keys(pane, &["Enter"]).map_err(partial)
+}
+
+/// Whether a word is an image's path, there or not.
+fn image_path(w: &str) -> bool {
+    const KINDS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+    w.starts_with('/') && KINDS.iter().any(|k| w.to_lowercase().ends_with(k))
+}
+
+fn is_image(w: &str) -> bool { image_path(w) && std::path::Path::new(w).is_file() }
+
+/// Whether words name an image `images` would take out of them; for an agent that isn't `here`, whose files can't be
+/// seen, whether they name any.
+pub fn names_image(text: &str, here: bool) -> bool {
+    text.split_whitespace().any(if here { is_image } else { image_path })
 }
 
 /// The images in what you wrote (a path to an image file, as ⌃V or a drop puts
 /// in), and the words without them.
 fn images(text: &str) -> (Vec<String>, String) {
-    const KINDS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
-    let is_image = |w: &str| w.starts_with('/') && KINDS.iter().any(|k| w.to_lowercase().ends_with(k)) && std::path::Path::new(w).is_file();
     let images: Vec<String> = text.split_whitespace().filter(|w| is_image(w)).map(String::from).collect();
     if images.is_empty() {
         return (images, text.to_string());
@@ -943,10 +946,13 @@ mod tests {
         std::fs::write(&img, "x").unwrap();
         let p = img.to_string_lossy().to_string();
         let (i, w) = images(&format!("what is {p} this?\nsee /no/such.png"));
-        std::fs::remove_file(&img).unwrap();
         assert_eq!(i, [p]);
         assert_eq!(w, "what is this?\nsee /no/such.png");
         assert_eq!(images("plain words"), (vec![], "plain words".into()));
+        // one that isn't there is words here, and may be there for an agent elsewhere
+        assert!(names_image(&format!("see {p}"), true) && !names_image("see /no/such.png", true));
+        std::fs::remove_file(&img).unwrap();
+        assert!(names_image("see /no/such.png", false) && !names_image("see such.png", false));
     }
 }
 

@@ -218,6 +218,44 @@ while read line; do echo "$line" >> "$HOME/told"; done
     print("PASS  a task that may have arrived is not given again by itself")
 
 
+def pictures(root):
+    """A task naming pictures that are there is claude's argument, whole; with none there it is typed. Once, either way."""
+    home, repo, _, agent = prepare(root)
+    agent.write_text(r'''#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/argv"
+stty -echo
+echo "? for shortcuts"
+while read -r line; do printf '%s\n' "$line" >> "$HOME/typed"; done
+''')
+    agent.chmod(0o700)
+    env = environment(home)
+    task = f"Compare {root}/a.png with {root}/b.png"
+    start = [BIN, "sub", "start", "claude", "--new", task]
+
+    def counts():
+        return [(home / f).read_text().count(task) if (home / f).exists() else 0 for f in ("argv", "typed")]
+
+    def labels(key):
+        return subprocess.check_output(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "list-panes", "-a", "-F", "#{@mallee_" + key + "}"],
+                                       env=env, text=True).strip()
+
+    subprocess.run(start, cwd=repo, env=env, check=True, timeout=20)
+    wait_for(counts, [0, 1])
+    for name in ("a.png", "b.png"):
+        (root / name).touch()
+    said = subprocess.run(start, cwd=repo, env=env, capture_output=True, text=True, timeout=20)
+    assert "started on its task" in said.stdout and counts() == [1, 1], (said, counts())
+    # killed while it starts one: whoever watches after it gives it nothing again
+    killed = subprocess.Popen(start, cwd=repo, env=env)
+    wait_for(lambda: counts()[0], 2)
+    killed.kill()
+    killed.wait()
+    said = subprocess.run([BIN, "sub", "wait", "--timeout", "6"], cwd=repo, env=env, capture_output=True, text=True, timeout=20)
+    assert "may already be" not in said.stdout and counts() == [2, 1], (said, counts())
+    assert not labels("pending") + labels("giving") and "unsure" not in labels("reported"), labels("reported")
+    print("PASS  a task that names pictures arrives whole, once")
+
+
 def gone_folder(root):
     """+ New tab in a checkout that is gone: tmux opens the menu, and would open the agent, in the home folder."""
     home, repo, _, agent = prepare(root)
@@ -607,5 +645,5 @@ def run_exercise():
 
 if __name__ == "__main__":
     ends_cleanly()
-    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, gone_folder)), run_exercise]):
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, pictures, gone_folder)), run_exercise]):
         sys.exit(1)

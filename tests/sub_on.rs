@@ -110,14 +110,12 @@ done
     until("say hi\nsay hi\nsay hi\n");
     // one that asks first has its task once that is answered, by whoever, and not before
     std::fs::write(lab.join("asks"), "").unwrap();
-    // (pictures that are on this machine, which any other message would carry beside its words)
-    for picture in ["a.png", "b.png"] { std::fs::write(dir.join(picture), "").unwrap(); }
-    let task = &format!(r#"say "hi" to $HOME \n; it's ~ #{{pane_id}}. Compare {0}/a.png with {0}/b.png"#, dir.display());
+    let task = r#"say "hi" to $HOME \n; it's ~ #{pane_id}"#;
     mallee(&["sub", "start", "claude", "--name", "asked", "--worktree", "asked", "--on", "lab", task]);
     let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").arg("-S").arg(dir.join("mux")).args(args).output().unwrap().stdout).unwrap();
     let pane = tmux(&["list-panes", "-a", "-f", "#{==:#{@mallee_name},asked}", "-F", "#{pane_id}"]).trim().to_owned();
     let kept = || tmux(&["display", "-p", "-t", &pane, "#{@mallee_pending}"]).trim_end().to_owned();
-    assert_eq!((kept().as_str(), told().matches("hi").count()), (task.as_str(), 3));
+    assert_eq!((kept().as_str(), told().matches("hi").count()), (task, 3));
     tmux(&["send-keys", "-t", &pane, "1", "Enter"]);
     until("picked 1\n");
     let wait = || Command::new(env!("CARGO_BIN_EXE_mallee")).args(["sub", "wait", "asked", "--timeout", "6"]).current_dir(&linked)
@@ -127,9 +125,17 @@ done
     wait();
     until(&format!("{task}\n"));
     wait();
-    assert_eq!((kept().as_str(), told().matches(task.as_str()).count()), ("", 1));
+    assert_eq!((kept().as_str(), told().matches(task).count()), ("", 1));
     let argv = std::fs::read_to_string(lab.join("argv")).unwrap();
     assert!(argv.lines().count() == 4 && !argv.contains("hi"), "{argv}");
+    // one that names a picture, whose file can't be seen from here, has it as an argument, and nothing is typed or in doubt
+    std::fs::remove_file(lab.join("asks")).unwrap();
+    let task = "Compare /w/a.png with /w/b.png";
+    mallee(&["sub", "start", "claude", "--name", "pictures", "--worktree", "pictures", "--on", "lab", task]);
+    let argv = std::fs::read_to_string(lab.join("argv")).unwrap();
+    assert!(argv.matches(task).count() == 1 && argv.trim_end().ends_with(&format!(" -- {task}")) && !told().contains("Compare"), "{argv}");
+    let labels = tmux(&["list-panes", "-a", "-f", "#{==:#{@mallee_name},pictures}", "-F", "#{@mallee_pending}#{@mallee_giving}#{@mallee_reported}|#{?@mallee_sent,told,}"]);
+    assert_eq!(labels.trim(), "|told");
     // (asked's worktree is there and not here, as the others' are)
     assert_eq!((git(&main, &["worktree", "list"]), git(&main, &["branch"])), before, "nothing made here");
     assert!(!dir.join("strays").exists(), "only the named machine is reached");

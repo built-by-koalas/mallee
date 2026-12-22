@@ -548,16 +548,14 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 }
 
 /// Says words to a sub as its next turn, and when.
-pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> { tell_by(p, words, mux::say_to) }
-
-fn tell_by(p: &mux::Pane, words: &str, say: fn(&mux::Pane, &str) -> Result<(), String>) -> Result<(), String> {
+pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
     p.current(&mux::all_panes())?;
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
             crate::headless::say(std::path::Path::new(s), words)?;
         }
-        _ => say(p, words)?,
+        _ => mux::say_to(p, words)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
@@ -590,7 +588,7 @@ fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
         Err(format!("{} isn't at its prompt yet. Nothing was sent.", p.agent))
     } else {
         mux::tag(&p.id, "giving", &began);
-        if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) } else { tell_by(p, task, mux::say_task).and_then(|()| left_its_box(p, task)) }
+        if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) } else { tell(p, task).and_then(|()| left_its_box(p, task)) }
     };
     let unsure = told.as_ref().is_err_and(|e| maybe_sent(e));
     // followed as one that was told, for it may be at work on it
@@ -649,7 +647,7 @@ pub const CODEX_ENDED: &str = "Mallee can't take up a codex on another machine a
 
 /// `own`: what the session of a claude, codex or pi on another machine is noted by there, "" for none: `last_session`
 /// reads it. Claude is started as that one; pi says its own there, by an extension given to it alone; codex in its title.
-pub fn interactive_argv(mut argv: Vec<String>, on: &str, cwd: &str, own: &str) -> Vec<String> {
+pub fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str, own: &str) -> Vec<String> {
     let agent = argv[0].clone();
     if !own.is_empty() && agent == "codex" && codex_again() {
         // its default title, with its session: a hook given to it here would ask to be trusted there
@@ -660,6 +658,10 @@ pub fn interactive_argv(mut argv: Vec<String>, on: &str, cwd: &str, own: &str) -
         let note = format!(r#"s=$(tr -d '\n' | sed -n 's/.*"session_id" *: *"\([^"]*\)".*/\1/p'); echo "$s" > "$HOME/.cache/mallee/own-{own}""#);
         let on = serde_json::json!([{ "hooks": [{ "type": "command", "command": note }] }]);
         argv.extend(["--settings".into(), serde_json::json!({ "hooks": { "SessionStart": on, "UserPromptSubmit": on } }).to_string()]);
+    }
+    // ssh joins its trailing arguments as shell text. The task belongs inside the agent's argv.
+    if let Some(task) = task {
+        argv.extend(["--".into(), task.into()]);
     }
     if on.is_empty() { return argv; }
     if !own.is_empty() {
@@ -674,7 +676,6 @@ export default (pi) => {{ for (const event of ["session_start", "session_switch"
         let line = format!(r#"{}; mkdir -p "${{f%/*}}"; echo "$$ $(born $$)" > "$f.pid"; {run}"#, noted(own));
         argv.splice(0..0, ["sh".into(), "-c".into(), line, "sh".into()]);
     }
-    // ssh joins its trailing arguments as shell text.
     // Keep the interactive PATH without oh-my-zsh's update question taking the first paste.
     let line = format!("cd {} && exec {}", tmux::quote(cwd), mallee_machines::run::shell_join(&argv));
     vec!["ssh".into(), "-t".into(), on.into(), "--".into(), format!(r#"exec env DISABLE_AUTO_UPDATE=true "$SHELL" -lic {}"#, tmux::quote(&line))]
@@ -810,7 +811,7 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let then = [p.agent.clone(), resume.into(), last_session(p)?];
     let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
     let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
-    let mut argv = interactive_argv(argv, &p.ssh, &p.worktree, &p.own);
+    let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
     let dir = mux::cwd(&p.id);
     mux::under().restart_pane(&p.session, &p.id, &dir, None, &argv)?;
@@ -1016,7 +1017,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !new && !compare && mode != "plan" && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
-        tell_by(&p, &task, mux::say_task)?;
+        tell(&p, &task)?;
         mux::tag(&p.id, "task", &headline(&task));
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
@@ -1086,7 +1087,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             task = crate::plan::ask(agent, &task).ok_or_else(|| format!("mallee sub: {agent} is asked for a plan in words: its task cannot start with /, and mallee must be able to make its plans folder"))?;
         }
     }
-    if !headless {
+    // What claude or pi makes of an image's path typed into its box isn't known: such a task is an argument, whole, and
+    // nothing is typed. Its cost: any program there can read it in the process list for as long as the agent runs.
+    let given = !headless && matches!(agent.as_str(), "claude" | "pi") && tmux::names_image(&task, machine.is_empty());
+    if !headless && !given {
         // as it can be typed, and read back from where it is kept
         task = task.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect::<String>().trim().to_owned();
         // it would be run as a command there
@@ -1117,7 +1121,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             let line = format!("echo 'mallee: {agent} headless; its thread is in mallee'; {}", crate::headless::pipe(dir, &run));
             argv = vec!["sh".into(), "-c".into(), line];
         } else {
-            argv = interactive_argv(argv, &on, &cwd, &own);
+            argv = interactive_argv(argv, given.then_some(task.as_str()), &on, &cwd, &own);
             // a sub is an agent: the review takes what it says as the agent's, and keeps a person's verbs from it
             argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);
         }
@@ -1127,7 +1131,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
         let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)))?;
         // whoever tells it something meanwhile waits for `ready` below
-        if !headless {
+        if given {
+            mux::tag(&pane, "sent", &now().to_string());
+        } else if !headless {
             mux::starts_up(&pane);
             // From here on it has its task, whatever becomes of this mallee. Not on its command line, which any program can read
             if let Err(e) = keep(&pane, &task) {
@@ -1159,15 +1165,22 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if base.is_empty() { e } else { format!("{e}{}", put_away(root, &cwd, &base, &on, &machine)) }
     })?;
     crate::trace("sub tagged");
-    if headless {
+    if headless || given {
+        // A busy agent need never show an idle prompt. Allow time for ssh to connect first.
+        let began = Instant::now();
+        while !machine.is_empty() && !headless && began.elapsed() < Duration::from_secs(6) && mux::capture(&pane).trim().is_empty() {
+            crate::check_started(&pane, agent)?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
         std::thread::sleep(Duration::from_millis(1500));
         crate::check_started(&pane, agent)?;
         if let Some(dir) = &stream && let Ok(code) = std::fs::read_to_string(dir.join("exit")) {
             mux::close(&pane);
             return Err(format!("{agent} ended as it started: status {}, see {}", code.trim(), dir.join("err.log").display()));
         }
-        let at = if branch.is_empty() { String::new() } else { format!(" in {cwd} (branch {branch})") };
-        let _ = writeln!(out, "{name} {agent} started on its task, headless{at}; mallee sub wait {name} for its reply");
+        let at = if headless && !branch.is_empty() { format!(" in {cwd} (branch {branch})") } else { String::new() };
+        let how = if headless { ", headless" } else { "" };
+        let _ = writeln!(out, "{name} {agent} started on its task{how}{at}; mallee sub wait {name} for its reply");
         return Ok(out);
     }
     if let Err(e) = crate::ready(&pane, agent) {
@@ -2281,7 +2294,7 @@ mod tests {
         assert!(can_go_on(&p("claude")) && can_go_on(&p("pi")) && !can_go_on(&p("codex")));
         let why = again(&p("codex"), "go on", || panic!("typed")).unwrap_err();
         assert!(why.contains("not been tried") && why.contains("Nothing was sent") && !maybe_sent(&why), "{why}");
-        let argv = interactive_argv(vec!["codex".into()], "box", "/w", &session_id().unwrap());
+        let argv = interactive_argv(vec!["codex".into()], None, "box", "/w", &session_id().unwrap());
         assert!(!argv.concat().contains("terminal_title"));
     }
 
@@ -2316,10 +2329,10 @@ mod tests {
         std::process::Command::new("chmod").arg("+x").arg(&pi).status().unwrap();
         // (a login shell sets its own PATH first)
         std::fs::write(home.join(".profile"), "PATH=\"$HOME:$PATH\"\n").unwrap();
-        let bare = interactive_argv(vec!["pi".into(), "--model".into(), "a b".into()], "host", home.to_str().unwrap(), &own);
+        let bare = interactive_argv(vec!["pi".into(), "--model".into(), "a b".into()], Some("say hi"), "host", home.to_str().unwrap(), &own);
         let said = sh(&bare[4]);
         let ts = notes.join(format!("own-{own}.ts"));
-        assert_eq!(said, format!("-e\n{}\n--model\na b", ts.display()));
+        assert_eq!(said, format!("-e\n{}\n--model\na b\n--\nsay hi", ts.display()));
         let text = std::fs::read_to_string(ts).unwrap();
         for word in [format!("own-{own}\"").as_str(), "session_start", "session_switch", "session_fork", "agent_start", "getSessionId()"] { assert!(text.contains(word), "{word}: {text}"); }
 
@@ -2364,18 +2377,18 @@ mod tests {
     }
 
     #[test]
-    fn each_word_for_an_agent_there_is_one_literal_argument() {
+    fn remote_task_is_one_literal_agent_argument() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().join("agent's worktree");
         std::fs::create_dir(&cwd).unwrap();
         let task = "keep `printf tick` $(printf dollar) 'single' \"double\"; : < /dev/null > /dev/null\n:";
-        let agent = ["sh", "-c", r#"printf '%s\0' "$@" > received"#, "agent", "--model", task];
-        let ssh = interactive_argv(agent.map(String::from).into(), "host", cwd.to_str().unwrap(), "");
+        let agent = ["sh", "-c", r#"printf '%s\0' "$@" > received"#, "agent", "--model", "a b"];
+        let ssh = interactive_argv(agent.map(String::from).into(), Some(task), "host", cwd.to_str().unwrap(), "");
         // ssh joins all words after the host and -- into one command for the remote shell.
         let out = std::process::Command::new("sh").args(["-c", &ssh[4..].join(" ")])
             .env("SHELL", "/bin/sh").env("HOME", tmp.path()).output().unwrap();
         assert!(out.status.success(), "{out:?}");
-        assert_eq!(std::fs::read_to_string(cwd.join("received")).unwrap(), format!("--model\0{task}\0"));
+        assert_eq!(std::fs::read_to_string(cwd.join("received")).unwrap(), format!("--model\0a b\0--\0{task}\0"));
     }
 
     #[test]

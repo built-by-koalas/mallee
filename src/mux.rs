@@ -740,7 +740,7 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result
     let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
     if owner.conversation() != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
-    say_to_locked(&owner, text, false)
+    say_to_locked(&owner, text)
 }
 
 /// How many seconds an agent has to come up (`session::ready`).
@@ -786,21 +786,15 @@ pub(crate) fn say_locked(pane: &str, agent: &str, text: &str) -> Result<(), Stri
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text); }
     let owner = all_panes().into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
-    say_to_locked(&owner, text, false)
+    say_to_locked(&owner, text)
 }
 
 pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
     let _input = input_lock(&owner.id, &owner.agent)?;
-    say_to_locked(owner, text, false)
+    say_to_locked(owner, text)
 }
 
-/// `say_to` for a sub's task: word for word, a picture's path left where it stands.
-pub(crate) fn say_task(owner: &Pane, text: &str) -> Result<(), String> {
-    let _input = input_lock(&owner.id, &owner.agent)?;
-    say_to_locked(owner, text, true)
-}
-
-fn say_to_locked(owner: &Pane, text: &str, whole: bool) -> Result<(), String> {
+fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text); }
     tmux::check_draft(pane, agent)?;
@@ -815,15 +809,14 @@ fn say_to_locked(owner: &Pane, text: &str, whole: bool) -> Result<(), String> {
         if !takes_words(Some(p), agent, &screen) || asked_since(pane, &asked) { return Err(NO_PROMPT.into()); }
         Ok(())
     };
-    let check = |typed: Option<&str>| {
+    mallee_mux::tmux::say_checked(pane, agent, text, |typed| {
         ready()?;
         let Some(typed) = typed.filter(|_| !lines) else { return Ok(()) };
         // a slow agent draws the words late: Enter before that would be part of them
         let look = || ready().map(|()| tmux::screen(pane, agent));
         if tmux::arrived(agent, typed, look, |screen| tmux::pasted(agent, screen, typed) != Some(false))? { return ready(); }
         Err("The prompt changed after paste.".into())
-    };
-    if whole { mallee_mux::tmux::say_whole(pane, agent, text, check) } else { mallee_mux::tmux::say_checked(pane, agent, text, check) }
+    })
 }
 
 const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal.";
