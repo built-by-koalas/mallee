@@ -251,8 +251,9 @@ export interface Calls {
   kept: { params: { thread: ThreadId | "new" }; result: { draft: string; queue: Waiting[] } };
   /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough */
   draft: { params: { thread: ThreadId | "new"; text: string }; result: true };
-  /** 3. One more at the end. Its `key` is its id */
-  queue: { params: { thread: ThreadId; text: string }; result: { id: string } };
+  /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
+   *  Its `key` is its id */
+  queue: { params: { thread: ThreadId; target: Target; text: string }; result: { id: string } };
   /** 3. Takes one out. Read its words from `kept` first */
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. */
@@ -264,7 +265,7 @@ export interface Calls {
   };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
-  /** 4. Choices from 1 (several only where `multi`), or words of one's own where `custom` */
+  /** 4. The question as it came, every field: one left out is a difference, and nothing is sent. Choices from 1 (several only where `multi`), or words of one's own where `custom` */
   answer: { params: { thread: ThreadId; target: Target; question: Question } & ({ n: number[] } | { text: string; ticked?: boolean[] }); result: true };
 }
 export type Method = keyof Calls;

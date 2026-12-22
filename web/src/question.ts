@@ -1,0 +1,86 @@
+// What may be done with a question: what is offered, what must be seen in it, and when a press counts.
+import type { OpenState, Question } from "./wire.ts";
+
+const isText = (v: unknown): v is string => typeof v === "string";
+const isTexts = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
+const isPlace = (v: unknown, of: number): v is number => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= of;
+
+/** Whether all that the card relies on is there and of its kind. One that isn't is shown as nothing but its text, and
+ *  answered in the terminal. */
+export function understood(q: Question): boolean {
+  const n = isTexts(q.options) ? q.options.length : 0;
+  const place = (v: unknown): boolean => v === undefined || isPlace(v, n);
+  return isText(q.text) && isTexts(q.options) && isTexts(q.notes) && isText(q.machine) && isText(q.cwd)
+    && (q.kind === "permission" || q.kind === "question")
+    && typeof q.multi === "boolean" && typeof q.custom === "boolean"
+    && Array.isArray(q.ticked) && q.ticked.every((t) => typeof t === "boolean") && (!q.multi || q.ticked.length === n)
+    && Array.isArray(q.tabs) && (q.command === undefined || isText(q.command)) && (q.whole === undefined || typeof q.whole === "boolean")
+    && place(q.once) && place(q.deny) && (q.write_in === undefined || Number.isInteger(q.write_in));
+}
+
+export interface Offer {
+  /** the options that can be chosen, from 1 */
+  choices: number[];
+  words: boolean;
+}
+
+/** What can be answered from here. Nothing at all: "Answer in its terminal". */
+export function offer(q: Question): Offer {
+  if (!isText(q.request) || !understood(q)) return { choices: [], words: false };
+  if (q.kind === "permission" && q.whole !== true) return { choices: q.deny === undefined ? [] : [q.deny], words: false };
+  return { choices: q.options.map((_, i) => i + 1).filter((n) => !(q.custom && n === q.write_in)), words: q.custom };
+}
+
+/** Two are the same question while this is: a change of it clears the choice. The agent's cursor and ticks may move. */
+export function identity(state: Pick<OpenState, "thread" | "target">, q: Question): string {
+  const { selected: _, ticked: __, ...rest } = q;
+  return JSON.stringify([state.thread, state.target, Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : 1))]);
+}
+
+export type Piece = { text: string } | { sign: string };
+
+// What can't be seen, or turns the direction of what stands around it: a command could read as another one.
+const HIDDEN = /[\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}\u115f\u1160\u3164\uffa0]|(?![\n\t])\p{Cc}|(?! )\p{Zs}/gu;
+
+/** Text of an agent for an approval, each hidden character as a sign of its own: "U+202E". */
+export function signs(text: string): Piece[] {
+  const pieces: Piece[] = [];
+  let from = 0;
+  for (const found of text.matchAll(HIDDEN)) {
+    if (found.index > from) pieces.push({ text: text.slice(from, found.index) });
+    pieces.push({ sign: `U+${(found[0].codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}` });
+    from = found.index + found[0].length;
+  }
+  if (from < text.length) pieces.push({ text: text.slice(from) });
+  return pieces;
+}
+
+/** As in the terminal: this long after the question came, or Send appeared, moved or grew, a press does nothing. */
+export const STILL = 700;
+
+/** When a press of Send counts. `moved` is told whenever the question is another one, and whenever Send stands elsewhere
+ *  or has another size; `seen` whether all of the question has been in view. */
+export class Steady {
+  #since: number | undefined;
+  #question: string | undefined;
+  #seen = false;
+  moved(now: number): void { this.#since = now; }
+  /** True where it is another question: its choice must go. */
+  shows(question: string, now: number): boolean {
+    if (question === this.#question) return false;
+    this.#question = question;
+    this.#seen = false;
+    this.#since = now;
+    return true;
+  }
+  /** Its end was in view; the clock begins there. */
+  seen(now: number): void {
+    if (this.#seen) return;
+    this.#seen = true;
+    this.#since = now;
+  }
+  /** `repeat`: a key that is held down. */
+  counts(question: string, now: number, repeat = false): boolean {
+    return !repeat && this.#seen && question === this.#question && this.#since !== undefined && now - this.#since >= STILL;
+  }
+}
