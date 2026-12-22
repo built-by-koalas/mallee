@@ -24,16 +24,19 @@ host=${target#*@}
 [ "$1" = -O ] && exit 1
 echo "$host" >>"$FAKE/calls"
 [ -d "$FAKE/$host" ] && [ ! -f "$FAKE/$host/away" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
+# As sshd does: no more than ten sessions at once.
+n=0; for p in "$FAKE/open"/*; do kill -0 "${p##*/}" 2>/dev/null && n=$((n+1)); done
+[ $n -lt 10 ] || { echo "mux_client_request_session: session request failed: Session open refused by peer" >&2; exit 255; }
+mkdir -p "$FAKE/open"; : >"$FAKE/open/$$"; SSH_PID=$$; export SSH_PID
 HOME=$FAKE/$host; export HOME; cd; exec sh -c "$*"
 "#;
 
 const MALLEE: &str = r#"#!/bin/sh
 case "$1 $2" in
-"worktrees --json") if [ -f "$HOME/slow" ]; then mv "$HOME/slow" "$HOME/held"; while [ -f "$HOME/held" ]; do sleep 0.02; done; echo '[]'; exit; fi
+"worktrees --json") if [ "$3" = --inbox ]; then [ ! -f "$HOME/away" ] || kill "$SSH_PID"; cat "$HOME/says-${PWD##*/}" 2>/dev/null || echo '[]'; exit; fi
+  if [ -f "$HOME/slow" ]; then mv "$HOME/slow" "$HOME/held"; while [ -f "$HOME/held" ]; do sleep 0.02; done; echo '[]'; exit; fi
   printf '[{"name":"mallee","branch":"main","main":true,"path":"/h/mallee"},{"name":"phone","branch":"phone-app","path":"/h/mallee.phone","changed":3,"ahead":2,"windows":[{"agent":"codex"}]}]';;
 "worktree new") while [ -f "$HOME/hold" ]; do sleep 0.02; done; echo "$@" >"$HOME/asked"; echo "/h/mallee.$4";;
-"connect .") echo '{"connect":1}'; was=
-  while [ -f "$HOME/says" ] && [ ! -f "$HOME/away" ]; do now=$(cat "$HOME/says"); [ "$now" = "$was" ] || echo "$now"; was=$now; sleep 0.05; done; exit 255;;
 "worktree inbox-answer") echo "$@" >"$HOME/answered";;
 *) exit 2;;
 esac

@@ -4,7 +4,7 @@ use crate::{
     machines::tests::{click, private, tap, thread, until},
 };
 use gpui::{TestAppContext, VisualTestContext, px, size};
-use std::fs;
+use std::{fs, process::Command};
 
 /// What box's mallee says of its worktree: one claude in it, asking this.
 fn says(inbox: &str) -> String {
@@ -20,10 +20,11 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     let home = std::env::var("HOME").unwrap();
     let root = format!("{home}/src/mallee");
     let there = Path::new(&std::env::var("FAKE").unwrap()).join("box");
-    let say = |inbox: &str| {
-        fs::write(there.join("next"), says(inbox)).unwrap();
-        fs::rename(there.join("next"), there.join("says")).unwrap();
+    let say_of = |project: &str, inbox: &str| {
+        fs::write(there.join("next"), says(inbox).replace("/h/mallee", &format!("/h/{project}"))).unwrap();
+        fs::rename(there.join("next"), there.join(format!("says-{project}"))).unwrap();
     };
+    let say = |inbox: &str| say_of("mallee", inbox);
     machine::save("box", "dev@box", None).unwrap();
     say(r#""question":"Which format?","prompt":"p1","options":["CSV","JSON"]"#);
 
@@ -31,7 +32,16 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     app.set_global(Theme::dark());
     app.update(|cx| cx.bind_keys(crate::bindings(cfg!(target_os = "macos"))));
     let koala = crate::Thread { project: None, pane: None, ..thread("%9", "koala", State::Idle, "", None) };
-    let projects = vec![Project { root: root.clone(), threads: vec![] }];
+    // More projects than sshd takes sessions: each is on box too, and in the last one an agent asks as well.
+    let mut roots = vec![root.clone()];
+    for n in 1..12 {
+        let other = format!("{home}/src/p{n}");
+        for to in [Path::new(&other), &there.join(format!("src/p{n}"))] {
+            assert!(Command::new("git").args(["clone", "-q", &root]).arg(to).status().unwrap().success());
+        }
+        roots.push(other);
+    }
+    let projects = roots.iter().map(|root| Project { root: root.clone(), threads: vec![] }).collect();
     let (view, cx) = app.add_window_view(|_, _| Shell { data: Some(Catalog { projects, koala, unread: Default::default() }), ..Default::default() });
     cx.update(|window, _| window.activate_window());
     cx.simulate_resize(size(px(1440.), px(900.)));
@@ -54,18 +64,25 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     // Asked for the first time: not that nothing waits.
     view.update(cx, |s, cx| {
         s.follow_there(cx);
-        s.there.hear(&root, vec![Machine { name: "box".into(), ..Default::default() }]);
+        s.there.hear(&root, Machine { name: "box".into(), ..Default::default() });
     });
     assert_eq!(unread(cx), ["Asking box who waits there…"]);
     wait!("the question", waiting(cx) == 1);
-    assert!(unread(cx).is_empty());
+    wait!("all twelve projects", unread(cx).is_empty());
+    let calls = || fs::read_to_string(there.with_file_name("calls")).unwrap().lines().filter(|l| *l == "box").count();
+    assert_eq!(calls(), 1, "one connection for all of box's projects");
+    say_of("p11", r#""question":"And here?","prompt":"p9","options":["Yes","No"]"#);
+    wait!("the question in the twelfth", waiting(cx) == 2);
+    say_of("p11", r#""question":null,"options":[]"#);
+    wait!("the twelfth to go on", waiting(cx) == 1);
+    assert_eq!(calls(), 1);
     assert!(cx.debug_bounds("state-inbox").is_some());
 
     // On its machine's row, and in the filter its worktree is one with an agent that waits.
     click(cx, "Machines");
     assert!(cx.debug_bounds("machine-waits").is_some());
     click(cx, "box");
-    let read = [Machine { name: "box".into(), worktrees: view.read_with(cx, |s, _| s.there.0[&root].machines[0].worktrees.clone()), ..Default::default() }];
+    let read = [Machine { name: "box".into(), worktrees: view.read_with(cx, |s, _| s.there.projects[&root].machines[0].worktrees.clone()), ..Default::default() }];
     let entries = view.read_with(cx, |s, _| mallee::worktrees::entries(&read, &placed(&s.there, &root, &read)));
     assert_eq!((entries[0].name.as_str(), entries[0].waiting), ("phone", 1));
     let words = view.read_with(cx, |s, _| s.there_words(&entries[0].key)).unwrap();
@@ -106,6 +123,7 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     fs::remove_file(there.join("away")).unwrap();
     view.read_with(cx, |s, _| s.there.again());
     wait!("box to be back", waiting(cx) == 1);
-    assert!(unread(cx).is_empty() && cx.debug_bounds("inbox-unread").is_none());
+    wait!("all its projects", unread(cx).is_empty());
+    assert!(cx.debug_bounds("inbox-unread").is_none());
     wait!("the page to say box is back", !offline(cx));
 }

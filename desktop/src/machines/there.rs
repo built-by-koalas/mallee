@@ -13,18 +13,20 @@ use mallee::{
     worktrees::{Agent, Key},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::Path,
     sync::mpsc::{Sender, channel},
-    time::Duration,
 };
 
-/// By a project's root: what follows its machines, and what they last said.
+/// What follows the machines, and what they last said of each project by its root.
 #[derive(Default)]
-pub(crate) struct There(HashMap<String, Followed>);
+pub(crate) struct There {
+    projects: HashMap<String, Followed>,
+    follows: Option<Sender<Vec<String>>>,
+}
 
+#[derive(Default)]
 struct Followed {
-    again: Sender<()>,
     machines: Vec<Machine>,
     /// When each agent that asks was first heard to.
     since: HashMap<String, i64>,
@@ -133,7 +135,7 @@ fn agents(root: &str, machines: &[Machine]) -> Vec<Away> {
 
 /// Those agents for the worktree filter, by what each machine says now, else by what the picker last read.
 pub(crate) fn placed(there: &There, root: &str, read: &[Machine]) -> Vec<Agent> {
-    let now = there.0.get(root).map(|f| f.machines.as_slice()).unwrap_or_default();
+    let now = there.projects.get(root).map(|f| f.machines.as_slice()).unwrap_or_default();
     let now: Vec<Machine> = read.iter().map(|m| now.iter().find(|n| n.name == m.name && n.answers == Some(true)).unwrap_or(m).clone()).collect();
     let agent = |a: Away| Agent { id: a.id, parent: None, agent: a.agent, at: a.at, state: a.state, live: true };
     agents(root, &now).into_iter().map(agent).collect()
@@ -146,13 +148,13 @@ impl There {
             let up: Vec<_> = f.machines.iter().filter(|m| m.answers == Some(true)).cloned().collect();
             agents(root, &up).into_iter().map(|a| Away { since: f.since.get(&a.id).copied().unwrap_or_default(), ..a }).collect::<Vec<_>>()
         };
-        self.0.iter().flat_map(of).collect()
+        self.projects.iter().flat_map(of).collect()
     }
 
     /// Each machine that cannot be read now, once, however many projects it has.
     pub fn unread(&self) -> Vec<Unread> {
         let mut out: Vec<Unread> = vec![];
-        for (root, f) in &self.0 {
+        for (root, f) in &self.projects {
             for m in &f.machines {
                 // One without mallee or without the project has no agents to miss.
                 let refused = m.worktrees.is_empty() && m.detail.starts_with("its mallee");
@@ -179,29 +181,32 @@ impl There {
 
     /// Machines whose connection ended are tried again at once, and those added since are followed.
     pub fn again(&self) {
-        for f in self.0.values() {
-            let _ = f.again.send(());
+        if let Some(follows) = &self.follows {
+            let _ = follows.send(self.projects.keys().cloned().collect::<BTreeSet<_>>().into_iter().collect());
         }
     }
 
     pub fn forget(&mut self, machine: &str) {
-        for f in self.0.values_mut() {
+        for f in self.projects.values_mut() {
             f.machines.retain(|m| m.name != machine);
         }
     }
 
-    /// Whether a machine began or stopped answering, or has other worktrees than before.
-    fn hear(&mut self, root: &str, machines: Vec<Machine>) -> bool {
-        let Some(f) = self.0.get_mut(root) else { return false };
-        let key = |all: &[Machine]| {
-            let paths = |m: &Machine| m.worktrees.iter().map(|w| w.path.clone()).collect::<Vec<_>>();
-            all.iter().map(|m| (m.name.clone(), m.answers, paths(m))).collect::<Vec<_>>()
+    /// Whether the machine began or stopped answering, or has other worktrees of the project than before.
+    fn hear(&mut self, root: &str, machine: Machine) -> bool {
+        let Some(f) = self.projects.get_mut(root) else { return false };
+        let key = |m: &Machine| (m.answers, m.worktrees.iter().map(|w| w.path.clone()).collect::<Vec<_>>());
+        let new = key(&machine);
+        let changed = match f.machines.iter_mut().find(|m| m.name == machine.name) {
+            Some(m) => key(&std::mem::replace(m, machine)) != new,
+            None => {
+                f.machines.push(machine);
+                true
+            }
         };
-        let changed = key(&f.machines) != key(&machines);
-        let waits = agents(root, &machines).into_iter().filter(|a| a.state == State::Waiting);
+        let waits = agents(root, &f.machines).into_iter().filter(|a| a.state == State::Waiting);
         let now = mallee::session::now();
         f.since = waits.map(|a| (f.since.get(&a.id).copied().unwrap_or(now), a.id)).map(|(at, id)| (id, at)).collect();
-        f.machines = machines;
         changed
     }
 }
@@ -217,44 +222,34 @@ impl Shell {
         (!here.is_empty()).then(|| format!("{names} {runs} here on {}. {then}", at.machine))
     }
 
-    /// Follows every machine for each listed project that is not followed yet, while this window is open.
-    // ponytail: one connection for each project on each machine; one for all of a machine's when many are listed.
+    /// Follows every machine for the listed projects, over one connection to each, while this window is open.
     pub(crate) fn follow_there(&mut self, cx: &mut Context<Self>) {
         let Some(data) = &self.data else { return };
-        let roots: Vec<String> = data.projects.iter().map(|p| p.root.clone()).filter(|r| !self.there.0.contains_key(r)).collect();
         // A folder outside git has no worktrees anywhere.
-        for root in roots.into_iter().filter(|r| Path::new(r).join(".git").exists()) {
-            let (again, woken) = channel();
+        let roots: BTreeSet<String> = data.projects.iter().map(|p| p.root.clone()).filter(|r| Path::new(r).join(".git").exists()).collect();
+        if roots.len() == self.there.projects.len() && roots.iter().all(|r| self.there.projects.contains_key(r)) {
+            return;
+        }
+        self.there.projects.retain(|r, _| roots.contains(r));
+        for root in roots {
+            self.there.projects.entry(root).or_default();
+        }
+        if self.there.follows.is_none() {
+            let (follows, projects) = channel();
             let (tx, rx) = async_channel::unbounded();
-            self.there.0.insert(root.clone(), Followed { again, machines: vec![], since: HashMap::new() });
-            let of = root.clone();
+            self.there.follows = Some(follows);
             std::thread::spawn(move || {
-                // Until it has a commit, no other machine can have it, and none is asked.
-                while machine::project_guard(&of).is_err() {
-                    std::thread::sleep(Duration::from_secs(60));
-                    if tx.is_closed() {
-                        return;
-                    }
-                }
-                // Each is said only once it answers or fails: until then, that it is being asked.
-                let known = machine::list().unwrap_or_default().into_iter().filter(|m| m.name != "local");
-                let _ = tx.try_send(known.map(|m| Machine { name: m.name, ssh: m.ssh, ..Default::default() }).collect::<Vec<_>>());
-                alone::follow_machines(&of, woken, move |mut all| {
-                    // One removed is still said until its own connection says something.
-                    if let Ok(known) = machine::list() {
-                        all.retain(|m| known.iter().any(|k| k.name == m.name));
-                    }
-                    for m in all.iter_mut().filter(|m| m.answers != Some(true) && m.last_seen.is_none()) {
+                alone::follow_projects(projects, move |root, mut m| {
+                    if m.answers != Some(true) && m.last_seen.is_none() {
                         m.last_seen = machine::can_send(&m.name).err().and_then(|o| o.last_seen);
                     }
-                    tx.try_send(all).is_ok()
+                    tx.try_send((root.to_owned(), m)).is_ok()
                 })
             });
             cx.spawn(async move |this, cx| {
-                while let Ok(all) = rx.recv().await {
+                while let Ok((root, m)) = rx.recv().await {
                     let heard = this.update(cx, |s, cx| {
-                        let changed = s.there.hear(&root, all);
-                        if changed && s.machines.as_ref().is_some_and(|p| p.root == root) {
+                        if s.there.hear(&root, m) && s.machines.as_ref().is_some_and(|p| p.root == root) {
                             s.read_machines(cx);
                         }
                         s.place_agents(cx);
@@ -268,6 +263,7 @@ impl Shell {
             })
             .detach();
         }
+        self.there.again();
     }
 }
 
