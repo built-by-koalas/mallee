@@ -31,10 +31,12 @@ export function offer(q: Question): Offer {
   return { choices: q.options.map((_, i) => i + 1).filter((n) => !(q.custom && n === q.write_in)), words: q.custom };
 }
 
-/** Two are the same question while this is: a change of it clears the choice. The agent's cursor and ticks may move. */
-export function identity(state: Pick<OpenState, "thread" | "target">, q: Question): string {
+/** Two are the same question of a thread while this is: a change of it clears the choice. The agent's cursor and ticks may
+ *  move, and its conversation can get its name while it asks: it is the same process that asks the same. */
+export function identity(state: Pick<OpenState, "target">, q: Question): string {
   const { selected: _, ticked: __, ...rest } = q;
-  return JSON.stringify([state.thread, state.target, Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : 1))]);
+  const { pane, pid, agent, machine } = state.target ?? {};
+  return JSON.stringify([pane, pid, agent, machine, Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : 1))]);
 }
 
 export type Piece = { text: string } | { sign: string };

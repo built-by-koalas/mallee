@@ -1,0 +1,13 @@
+/* A question that was asked, and a plan, as they stand in the conversation. */
+.t-card { padding: 12px 18px 14px; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; }
+.t-head { display: flex; gap: 6px; margin-bottom: 6px; color: var(--t2); font-size: 12px; line-height: 18px; }
+.t-ok { color: var(--tint-t); }
+.t-step { margin-left: auto; color: var(--t3); }
+.t-asked { color: var(--t2); font-size: 14px; line-height: 20px; }
+.t-answer { margin-top: 2px; }
+.t-own { white-space: pre-wrap; }
+.t-how { margin-left: 8px; color: var(--t3); font-size: 12px; }
+.t-choices { margin-top: 6px; color: var(--t2); font-size: 14px; line-height: 22px; }
+.t-plan { font-size: 15px; line-height: 22px; }
+.t-folded { max-height: 320px; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent); }
+.t-more { margin-top: 8px; color: var(--tint-t); font-size: 13px; font-weight: 500; }

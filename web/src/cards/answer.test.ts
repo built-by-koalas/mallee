@@ -133,6 +133,17 @@ test("a question taller than its window was seen once all its parts were", () =>
   assert.equal(new Sight().sees(900, 1000, 800), false);
 });
 
+test("a thread that gets its name while it asks: an answered question stays answered, a choice stays picked", () => {
+  const q = asks();
+  const unnamed = { ...at, thread: "pane:1", target: { ...target, conv: "" } };
+  const picked = pick(meets(undefined, unnamed, q), q, 1);
+  assert.equal(meets(picked, at, q), picked);
+  const sent = settles(flies(picked, "k"), "k", { result: true }, "Long");
+  assert.equal(meets(sent, at, q), sent);
+  const taken = settles(meets(flies(picked, "k"), at, q), "k", { result: true }, "Long");
+  assert.equal(taken?.sent, "Long", "on its way as the name came");
+});
+
 test("an answer on its way finds its card under the thread's new name", () => {
   const q = asks();
   change("pane:1", () => flies(pick(fresh(q), q, 1), "k"));
