@@ -55,14 +55,14 @@ mod tabs;
 pub mod theme;
 mod thread;
 
-actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox, OpenSettings]);
+actions!(desktop, [Next, Previous, Close, Quit, TogglePanel, ToggleShell, OpenPalette, ToggleInbox, OpenSettings, OpenFolder]);
 
 /// The palette's key in tests: ⌘K on macOS, Ctrl-K elsewhere.
 #[cfg(test)]
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 
 /// The app's keys: ⌘ on macOS, ctrl elsewhere. Off macOS a shell that takes input (the "Terminal"
-/// context) keeps ctrl-k, ctrl-w and ctrl-q for itself: kill the line, delete a word, XON.
+/// context) keeps ctrl-k, ctrl-w, ctrl-q and ctrl-o for itself: kill the line, delete a word, XON, nano's save.
 fn bindings(mac: bool) -> Vec<KeyBinding> {
     let (close, quit, panel, palette) =
         if mac { ("cmd-w", "cmd-q", "cmd-alt-b", "cmd-k") } else { ("ctrl-w", "ctrl-q", "ctrl-alt-b", "ctrl-k") };
@@ -75,6 +75,7 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-`", ToggleShell, None),
         KeyBinding::new(palette, OpenPalette, None),
         KeyBinding::new(if mac { "cmd-," } else { "ctrl-," }, OpenSettings, None),
+        KeyBinding::new(if mac { "cmd-o" } else { "ctrl-o" }, OpenFolder, None),
         KeyBinding::new("ctrl-l", ToggleInbox, None),
         // A shell keeps ctrl-l to clear its screen, on every platform.
         KeyBinding::new("ctrl-l", gpui::NoAction, Some("Terminal")),
@@ -90,7 +91,7 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
         ];
         keys.extend(edit.map(|(key, command)| KeyBinding::new(key, preview::Edit(command), Some("Preview"))));
     } else {
-        keys.extend(["ctrl-k", "ctrl-w", "ctrl-q"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
+        keys.extend(["ctrl-k", "ctrl-w", "ctrl-q", "ctrl-o"].map(|key| KeyBinding::new(key, gpui::NoAction, Some("Terminal"))));
     }
     keys
 }
@@ -135,6 +136,8 @@ struct Shell {
     new_thread: Option<gpui::Entity<new_thread::NewThread>>,
     /// A new thread left with words on it, back when New thread is opened there again.
     kept_new: Vec<gpui::Entity<new_thread::NewThread>>,
+    /// A project opened here that no reading of the sidebar has had yet.
+    opened: Option<String>,
     /// Every agent mallee knows, read once for the new thread's picker.
     agents: Option<std::sync::Arc<Vec<mallee::agents::AgentInfo>>>,
     agents_read: Option<gpui::Task<()>>,
@@ -160,9 +163,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             #[cfg(all(debug_assertions, feature = "proof"))]
             let start = std::time::Instant::now();
-            while let Ok(data) = updates.recv().await {
+            while let Ok(mut data) = updates.recv().await {
                 if this
                     .update(cx, |shell, cx| {
+                        shell.with_opened(&mut data);
                         let root = shell.project().map(|p| p.root.as_str());
                         shell.project = data
                             .projects
@@ -648,6 +652,7 @@ fn main() {
             cx.on_action(palette::open);
             cx.on_action(inbox::open);
             cx.on_action(settings::open);
+            cx.on_action(new_thread::welcome::open);
             cx.set_global(Prefs::read());
             settings::dress(cx);
             // Settings alone does not keep the app open.

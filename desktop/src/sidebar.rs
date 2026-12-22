@@ -728,6 +728,8 @@ impl Shell {
 
     pub fn sidebar(&self, palette_key: String, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
+        // Read, and no project at all: the first page.
+        let bare = self.data.as_ref().is_some_and(|d| d.projects.is_empty());
         let initial = std::env::var("USER")
             .ok()
             .and_then(|name| name.chars().next())
@@ -750,8 +752,11 @@ impl Shell {
                 row()
                     .h(px(37.))
                     .text_color(t.t2)
-                    .child(label("koalas"))
-                    .child(icon!("updown", t.t2)),
+                    .map(|head| if bare {
+                        head.child(label("Local"))
+                    } else {
+                        head.child(label("koalas")).child(icon!("updown", t.t2))
+                    }),
             )
             .child(
                 button(row().mt(px(4.)), "sidebar-search".into(), "Search", false, t)
@@ -790,7 +795,17 @@ impl Shell {
                                     .border_color(t.line)
                                     .child(self.thread_row(&data.koala, 0, koala, cx)),
                             )
-                            .child(self.list_header(cx));
+                            .child(self.list_header(cx))
+                            .when(bare, |list| {
+                                list.child(
+                                    button(row(), "sidebar-open-folder".into(), "Open Folder…", false, t)
+                                        .debug_selector(|| "sidebar-open-folder".into())
+                                        .text_color(t.t2)
+                                        .child(icon!("plus", t.t2).size(px(13.)))
+                                        .child(label("Open Folder…"))
+                                        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenFolder), cx)),
+                                )
+                            });
                         if self.marks.options.by_project {
                             list.children(
                                 data.projects
@@ -816,10 +831,19 @@ impl Shell {
                         button(row(), "sidebar-notes".into(), "Notes", self.in_notes, t)
                             .debug_selector(|| "sidebar-notes".into())
                             .child(icon!("note", t.t2))
-                            .child("Notes")
-                            .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
+                            .child(label("Notes"))
+                            .map(|r| if bare {
+                                r.opacity(0.55).child(meta("Needs folder".into(), t))
+                            } else {
+                                r.on_click(cx.listener(|this, _, _, cx| this.open_notes(cx)))
+                            }),
                     )
-                    .child(row().child(icon!("design", t.t2)).child("Designs"))
+                    .child(
+                        row()
+                            .child(icon!("design", t.t2))
+                            .child(label("Designs"))
+                            .when(bare, |r| r.opacity(0.55).child(meta("Needs folder".into(), t))),
+                    )
                     .child(row().child(icon!("server", t.t2)).child("Machines")),
             )
             .child(

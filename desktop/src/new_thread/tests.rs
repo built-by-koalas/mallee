@@ -354,3 +354,95 @@ fn new_thread_starts_a_private_agent_with_the_picked_model_and_effort() {
         assert!(v.notice.as_ref().is_some_and(|w| w.contains("closed")));
     });
 }
+
+/// The app with no project: its first page.
+fn bare(app: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    let (view, cx) = shell(app, "/dev/null/mallee");
+    cx.update(|_, cx| {
+        cx.on_action(welcome::open);
+    });
+    view.update(cx, |s, cx| {
+        let data = s.data.as_mut().unwrap();
+        data.projects.clear();
+        data.koala = thread("", "", "");
+        (s.selected, s.document) = (None, None);
+        s.open_selected(cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+#[test]
+fn with_no_project_there_is_a_composer_the_agents_here_and_a_folder_to_open() {
+    let (home, _one) = crate::sidebar::tests::private_home();
+    let mut app = TestAppContext::single();
+    let (view, cx) = bare(&mut app);
+    for id in ["welcome", "open-folder", "sidebar-open-folder", "agent-claude", "agent-codex", "agents-missing", "new-send"] {
+        assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+    }
+    assert!(cx.debug_bounds("agent-grok").is_none() && cx.debug_bounds("chip-checkout").is_none());
+    // The composer has the keyboard; @ has nothing to offer without a project.
+    cx.simulate_input("fix @the tests");
+    let first = new(&view, cx);
+    first.read_with(cx, |v, _| assert_eq!(v.draft.buf.text, "fix @the tests"));
+    // Backing out of the picker changes nothing.
+    cx.simulate_keystrokes("secondary-o");
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files && !options.multiple);
+        None
+    });
+    cx.run_until_parked();
+    assert_eq!(new(&view, cx), first);
+    // A folder picked: kept for every app, its new thread open at once with the words, which are not koala's now.
+    let dir = home.join("shop");
+    fs::create_dir_all(&dir).unwrap();
+    click(cx, "open-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![dir.clone()]));
+    cx.run_until_parked();
+    let root = dir.to_str().unwrap().to_owned();
+    assert_eq!(mallee::alone::projects(&mallee::config_file("projects")), std::slice::from_ref(&root));
+    let page = new(&view, cx);
+    page.read_with(cx, |v, _| {
+        assert_eq!((&v.project, &v.cwd, v.koala), (&root, &root, false));
+        assert_eq!(v.draft.buf.text, "fix @the tests");
+    });
+    assert!(cx.debug_bounds("welcome").is_none() && cx.debug_bounds("sidebar-open-folder").is_none());
+    // A reading that began before has it too, until one that knows it.
+    view.update(cx, |s, _| {
+        let mut old = Catalog { projects: vec![], koala: thread("", "", ""), waiting: false, unread: Default::default() };
+        s.with_opened(&mut old);
+        assert_eq!(old.projects[0].root, root);
+        s.with_opened(&mut old);
+        assert!(s.opened.is_none());
+    });
+}
+
+#[test]
+fn the_first_page_gives_way_to_a_project_that_turns_up_and_says_when_nothing_can_start() {
+    let (home, _one) = crate::sidebar::tests::private_home();
+    let mut app = TestAppContext::single();
+    let (view, cx) = bare(&mut app);
+    // koala's own thread does not take its place; a project's does.
+    view.update(cx, |s, cx| {
+        s.data.as_mut().unwrap().koala = thread("%9", "", "");
+        assert!(s.follow_new_thread(cx));
+        s.data.as_mut().unwrap().projects.push(Project { root: "/dev/null/shop".into(), other_checkouts: vec![], threads: vec![] });
+        assert!(!s.follow_new_thread(cx));
+        s.data.as_mut().unwrap().projects.clear();
+    });
+    // No agent here: what is written stays, and why.
+    let page = new(&view, cx);
+    page.update(cx, |v, cx| v.set_agents(Arc::new(vec![AgentInfo { installed: false, ..agent("grok", &[], &[]) }]), cx));
+    cx.simulate_input("hello");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.read_with(cx, |v, _| {
+        assert!(v.starting.is_none() && v.draft.buf.text == "hello");
+        assert!(v.notice.as_ref().unwrap().contains("No agent is installed"));
+    });
+    // The home folder is no project.
+    assert!(welcome::keep(home, home).is_err());
+    assert!(welcome::keep(Path::new("/"), home).is_err());
+    assert!(!mallee::config_file("projects").exists());
+}

@@ -541,9 +541,10 @@ impl Settings {
 
     fn keys_page(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = cx.global::<Theme>();
-        let keys: [(&str, &dyn Action); 7] = [
+        let keys: [(&str, &dyn Action); 8] = [
             ("Search threads, files, notes and commands", &OpenPalette),
             ("Inbox", &ToggleInbox),
+            ("Open folder", &crate::OpenFolder),
             ("Right sidebar", &TogglePanel),
             ("Shell", &ToggleShell),
             ("Close the tab, else the window", &crate::Close),

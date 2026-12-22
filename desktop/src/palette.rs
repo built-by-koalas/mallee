@@ -1,7 +1,7 @@
 //! ⌘K: threads, open tabs and jobs, files, notes and commands, matched as the TUI's ⌃K matches them.
 use crate::compose::input::{Field, Input};
 use crate::{
-    OpenSettings, Shell, Theme, TogglePanel, ToggleShell,
+    OpenFolder, OpenSettings, Shell, Theme, TogglePanel, ToggleShell,
     catalog::{State, Thread, ThreadKey},
     icons::{agent_icon, state_glyph},
     tabs::Tab,
@@ -64,6 +64,7 @@ enum Command {
     NewShell,
     ShowPlan,
     Settings,
+    OpenFolder,
 }
 
 /// What Enter on a row does.
@@ -304,6 +305,7 @@ impl Palette {
         let hint = match &row.go {
             Go::Do(Command::Panel) => window.keystroke_text_for(&TogglePanel, cx),
             Go::Do(Command::Shell) => window.keystroke_text_for(&ToggleShell, cx),
+            Go::Do(Command::OpenFolder) => window.keystroke_text_for(&OpenFolder, cx),
             Go::Do(Command::Settings) => window.keystroke_text_for(&OpenSettings, cx),
             Go::New { koala: false } => NEW_KEY.into(),
             _ if on && row.hint.is_empty() => "⏎".into(),
@@ -596,6 +598,7 @@ impl Shell {
         if self.document.as_ref().is_some_and(|d| d.read(cx).has_plan()) {
             commands.push(("Show Claude's plan", svg!("note"), Command::ShowPlan));
         }
+        commands.push(("Open folder…", svg!("folder"), Command::OpenFolder));
         commands.push(("Settings", svg!("gear"), Command::Settings));
         for (title, icon, command) in commands {
             let shell = matches!(command, Command::Shell | Command::NewShell);
@@ -723,6 +726,7 @@ impl Shell {
                 cx.notify();
             }
             Go::Do(Command::Panel) => self.toggle_panel(cx),
+            Go::Do(Command::OpenFolder) => self.open_folder(cx),
             Go::Do(Command::Settings) => crate::settings::open(&OpenSettings, cx),
             Go::Do(Command::Shell) => {
                 // Opens or shows a shell; unlike ⌃` it never hides one.

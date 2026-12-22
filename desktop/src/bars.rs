@@ -463,20 +463,23 @@ impl Shell {
                     .when(self.selected.is_some(), |bar| bar.child(self.add_tab(cx)))
                     .child(drag()),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .px(px(8.))
-                    .mr(px(4.))
-                    .text_size(px(13.))
-                    .text_color(t.t2)
-                    .child(icon!("share", t.t2).size(px(14.)))
-                    .child("Share"),
-            )
-            .child(self.panel_toggle(cx))
+            // The first page has nothing to share or to show beside it.
+            .when(self.new_thread.is_none() || self.project().is_some(), |bar| {
+                bar.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(8.))
+                        .mr(px(4.))
+                        .text_size(px(13.))
+                        .text_color(t.t2)
+                        .child(icon!("share", t.t2).size(px(14.)))
+                        .child("Share"),
+                )
+                .child(self.panel_toggle(cx))
+            })
             .children(window_controls(window, t))
     }
 
@@ -545,8 +548,9 @@ impl Shell {
             .gap(px(5.))
             .text_size(px(13.))
             .text_color(t.t2)
-            .child(icon!("folder", t.t2).size(px(13.)))
-            .child(div().min_w_0().truncate().child(folder))
+            .when(!folder.is_empty(), |bar| {
+                bar.child(icon!("folder", t.t2).size(px(13.))).child(div().min_w_0().truncate().child(folder))
+            })
             .when_some(tree.filter(|w| w.added + w.deleted > 0), |bar, w| {
                 bar.child(
                     div()
