@@ -87,6 +87,8 @@ class Page implements Does {
     });
     // Another tab was given a new key: it is good for this one too.
     addEventListener("storage", (e) => e.key === KEY && e.newValue !== null && this.status.at === "key" && this.link.retry(e.newValue));
+    // (two windows side by side: this one stays in sight as the person goes to the other)
+    addEventListener("blur", () => this.desk.flush());
     addEventListener("pagehide", () => this.desk.closes());
     // (kept by the browser and shown again, it has no stream, and its last word was that it closes)
     addEventListener("pageshow", (e) => e.persisted && location.reload());

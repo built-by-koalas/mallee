@@ -194,3 +194,8 @@ th { font-weight: 600; }
   .queue .cut { flex: 1; }
   .queue .why { order: 9; flex: 1 0 100%; }
 }
+
+/* What was written in a window that lost its thread: as it was typed, to select, and never taller than a part of the window. */
+.own { margin-top: 8px; }
+.own p { margin: 0; }
+.own blockquote { margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; user-select: text; color: var(--t1); }

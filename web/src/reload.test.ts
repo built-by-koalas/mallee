@@ -23,7 +23,7 @@ const target = { pane: "%1", pid: 1, agent: "claude", conv: "c" };
 const all = [1, 2, 3, 4, 5].map((n) => `Count the plums ${n}.`);
 
 /** Five messages, each sent, or left to wait, or taken back; and at a moment by chance the window is loaded anew, with or
- *  without what it remembers, or another one takes the thread, or it gets its name. In half of the plays the line breaks
+ *  without what it remembers, or another one takes the thread, for good or for a while, or it gets its name. In half of the plays the line breaks
  *  within any call, or the disk refuses. Gives what is wrong at the end. */
 async function plays(seed: number, tick: (ms: number, step?: number) => Promise<void>): Promise<string | undefined> {
   const some = chance(seed);
@@ -36,7 +36,7 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
   let turns = ["Count the pears"];
   let [busy, name] = [false, "a"];
   let owner: object | undefined;
-  let here!: { desk: Desk; me: object; memory: { kept?: string } };
+  let here!: { desk: Desk; me: object; memory: { kept?: string }; closed: boolean };
   const now = (): Open => ({
     thread: name, by: name, view: 1, asked: false,
     state: { event: "state", thread: name, agent: "claude", busy, stopping: false, interrupted: false, starting: false, sign_in: false, unconfirmed: false, target } as OpenState,
@@ -58,10 +58,6 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
   /** All that mallee was ever told, and what it can't know: the window went, with its memory, before it told it. */
   let heard = "";
   const unheard = new Set<string>();
-  /** Arrived, but its answer was lost and `kept` failed too, and the next one went. The page can't know that it did, so its
-   *  words go along in that draft: where the window's memory is lost then as well, they stand in both. */
-  const doubted = new Set<string>();
-  let blind = false;
   const does = async (method: string, params: object, key: string): Promise<object> => {
     heard += `${JSON.stringify(params)}\n`;
     const gives = (r: object | true): object => (typeof r === "object" && "error" in r ? r : { result: r });
@@ -91,25 +87,25 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
   };
   const window = (memory: { kept?: string }): void => {
     const me = {};
-    const alive = (): boolean => here.me === me;
+    const own: typeof here = { desk: undefined!, me, memory, closed: false };
+    const alive = (): boolean => !own.closed;
     const ask = (async (method: string, params: object, key = "") => {
       if (!alive()) return new Promise<never>(() => {});
       await wait(30);
       const luck = breaks ? some(16) : 16;
-      if (method === "kept") blind = luck < 4;
-      const { draft = "" } = params as { draft?: string };
-      if (blind) for (const s of keeps.sent) if (s.failed === undefined && s.key !== key && draft.includes(s.text)) for (const t of all) if (s.text.includes(t)) doubted.add(t);
       if (luck < 4) story.push(`${method} ${["not connected", "never arrives", "answer lost", "refused by the disk"][luck]}`);
       if (luck === 0) return read(JSON.stringify({ error: "Not connected. Nothing was sent.", code: "stream" }));
       if (luck === 1) return read(JSON.stringify({ error: "The connection was lost on the way.", code: "maybe" }));
       if (luck === 3 && owner === me) return read(JSON.stringify({ error: "It couldn’t be saved.", code: "unsaved" }));
-      const told = owner === me ? await does(method, params, key) : { error: "Another window has it.", code: "changed" };
+      // (what is kept is told to each)
+      const told = owner === me || method === "kept" ? await does(method, params, key) : { error: "Another window has it.", code: "changed" };
       await wait(30);
       if (luck === 2) return alive() ? read(JSON.stringify({ error: "The connection was lost on the way.", code: "maybe" })) : new Promise<never>(() => {});
       return alive() ? read(JSON.stringify(told)) : new Promise<never>(() => {});
     }) as unknown as Link["ask"];
     const desk = new Desk(ask, () => {}, { read: () => memory.kept, write: (text) => void (alive() && (memory.kept = text)) });
-    here = { desk, me, memory };
+    own.desk = desk;
+    here = own;
     setTimeout(() => {
       if (!alive()) return;
       owner = me;
@@ -123,10 +119,13 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
     const how = some(3);
     story.push(["reload", "reload, nothing remembered", "another window"][how] ?? "");
     here.desk.closes();
+    here.closed = true;
     if (how !== 0) for (const text of all) if (typed.has(text) && !heard.includes(text)) unheard.add(text);
     window(how === 0 ? { ...here.memory } : {});
   };
   const typed = new Set<string>();
+  /** Typed, and to be seen nowhere while another window had the thread. */
+  const hidden: string[] = [];
   let waited: { desk: Desk; text: string } | undefined;
   const box = () => here.desk.box(name);
 
@@ -176,7 +175,39 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
       here.desk.back(name, failed.key);
     }
     await tick(some(120));
-    if (some(4) !== 0) anew();
+    if (some(4) === 0) {
+      // A second window has it for a while. What only the first has is shown there, and perhaps copied over; then the
+      // first one is used again.
+      const first = here;
+      story.push("taken");
+      window({});
+      await tick(100);
+      if (owner !== first.me) first.desk.look({ ...now(), refused: { error: "Another window has it.", code: "occupied" } } as Open);
+      await tick(some(300));
+      const held = first.desk.held(name);
+      const shown = held.map((h) => h.text);
+      const seen = [...turns, keeps.draft, ...keeps.queue.map((w) => w.text), ...keeps.sent.map((s) => s.text), ...shown, ...first.desk.box(name).sent.map((s) => s.text)].join("\n");
+      hidden.push(...all.filter((t) => typed.has(t) && !unheard.has(t) && !seen.includes(t)));
+      // (not over half a paragraph that window doesn't show yet: it can't know that this is the same one)
+      const halves = keeps.draft !== box().text && keeps.draft.split("\n\n").some((p) => !all.includes(p));
+      if (held.length > 0 && !halves && some(2) === 0) {
+        story.push("copied over");
+        // (one that may be there already only if it isn't to be seen; and in the place of what is there of it)
+        const there = [box().text, ...box().sent.map((s) => s.text), ...box().queue.map((w) => w.text)].join("\n");
+        const more = held.filter((h) => !h.maybe || !there.includes(h.text)).map((h) => h.text);
+        const parts = more.join("\n\n").split("\n\n");
+        here.desk.type(name, [...box().text.split("\n\n").filter((p) => p !== "" && !parts.some((m) => m.startsWith(p))), ...more].join("\n\n"));
+        await tick(some(900));
+      }
+      here.desk.closes();
+      here.closed = true;
+      here = first;
+      owner = first.me;
+      keeps.opened();
+      story.push("used here again");
+      void first.desk.load(name);
+      looks();
+    } else if (some(4) !== 0) anew();
     await tick(some(2) === 0 ? 150 : some(60)); // (typed on before it has heard what is kept)
     busy = false;
     looks();
@@ -191,9 +222,9 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
   await tick(5000, 25);
   const { text, sent, queue } = box();
   const places = [...turns, ...sent.map((s) => s.text), ...queue.filter((w) => !w.maybe || !turns.includes(w.text)).map((w) => w.text), text].join("\n");
-  const wrong = all.filter((t) => places.split(t).length !== 2 && !(doubted.has(t) && places.split(t).length === 3) && !(unheard.has(t) && !places.includes(t)));
+  const wrong = all.filter((t) => places.split(t).length !== 2 && !(unheard.has(t) && !places.includes(t)));
   const half = text.split("\n").filter((line) => line !== "" && !all.includes(line) && unheard.size === 0);
-  return wrong.length + half.length === 0 && !stuck ? undefined : JSON.stringify({ seed, stuck, wrong, half, story, turns: turns.slice(1), box: text, sent: sent.map((s) => [s.text, s.at]), queue, draft: keeps.draft });
+  return wrong.length + half.length + hidden.length === 0 && !stuck ? undefined : JSON.stringify({ seed, hidden, stuck, wrong, half, story, turns: turns.slice(1), box: text, sent: sent.map((s) => [s.text, s.at]), queue, draft: keeps.draft });
 }
 
 test("whatever happens to its window, each message is in exactly one place, and none in the box that went", async (t) => {

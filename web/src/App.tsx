@@ -1,9 +1,10 @@
+import { useState } from "preact/hooks";
 import { Changes } from "./changes/Changes.tsx";
 import { Go, Going } from "./Go.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import type { Link, Status } from "./link.ts";
 import { Composer } from "./Composer.tsx";
-import type { Desk, Start as Params } from "./desk.ts";
+import type { Desk, Held, Start as Params } from "./desk.ts";
 import { nameOf } from "./list.ts";
 import { Live, Logo } from "./Marks.tsx";
 import { New } from "./New.tsx";
@@ -120,7 +121,23 @@ function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?
     : code === "occupied" ? ["This thread is open in another window", "Or on your phone. Only one of them can follow it at a time.", "Use it here"]
     : ["This thread can’t be shown now", open.refused?.error, "Try again"];
   const act = button && <button class="plain" onClick={() => does.open(open.thread, code === "occupied" && !open.refused?.taken)}>{button}</button>;
-  return whole ? <Empty title={title ?? ""}><p>{why}</p>{act}</Empty> : <div class="band" role="status"><b>{title}.</b> {why} {act}</div>;
+  const held = does.desk.held(open.thread, whole).map((h) => <Left key={h.text} {...h} />);
+  return whole ? <Empty title={title ?? ""}><p>{why}</p>{act}{held}</Empty> : <div class="band"><div role="status"><b>{title}.</b> {why} {act}</div>{held}</div>;
+}
+
+/** Words that stand only in this window, to take along: not in a box, for nothing can be written here. */
+function Left({ text, maybe }: Held) {
+  const [copied, setCopied] = useState<boolean>();
+  const copy = (): void => void Promise.resolve().then(() => navigator.clipboard.writeText(text)).then(() => setCopied(true), () => setCopied(false));
+  return (
+    <div class="own">
+      <p>
+        <b>Not sent.</b> {maybe ? "These words may be in the other window already." : "These words are only in this window."}{" "}
+        <button class="plain" onClick={copy}>Copy</button> <span role="status">{copied === undefined ? "" : copied ? "Copied" : "This browser doesn’t allow it. Select the words instead."}</span>
+      </p>
+      <blockquote tabIndex={0} aria-label="Words not sent">{text}</blockquote>
+    </div>
+  );
 }
 
 function Lost({ status, known, retry }: { status: Status; known: boolean; retry: () => void }) {
