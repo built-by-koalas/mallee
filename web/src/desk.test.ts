@@ -339,3 +339,20 @@ test("what nobody knows of is still marked so after a reload", async (t) => {
   await after.load("a");
   assert.deepEqual([after.box("a").sent.map((s) => [s.text, s.at]), after.box("a").text], [[["one", "maybe"]], "two"]);
 });
+
+test("a start nobody knows of is the very same one after a reload too; one that surely failed is a new one", async (t) => {
+  const { mallee } = await setup(t);
+  const start = { machine: "macbook", project: "p1", agent: "codex", model: "", effort: "", text: "Begin" };
+  const kept = memory();
+  const keys = (): (string | undefined)[] => mallee.asked.filter((a) => a.method === "start").map((a) => a.key);
+  mallee.told["start"] = { error: "lost", code: "maybe" };
+  await new Desk(mallee.ask, () => {}, kept).starts(start);
+  const after = new Desk(mallee.ask, () => {}, kept);
+  assert.deepEqual([after.begin.at, after.undecided], ["maybe", start]);
+  mallee.told["start"] = { error: "No such folder.", code: "unsupported" };
+  await after.starts(start);
+  assert.equal(after.begin.at, "failed");
+  await after.starts(start);
+  assert.deepEqual([keys()[0] === keys()[1], keys()[1] === keys()[2]], [true, false]);
+  assert.equal(new Desk(mallee.ask, () => {}, kept).begin.at, "idle");
+});

@@ -23,20 +23,21 @@ export function Thread({ open, koala, now, ask, up, desk }: { open: Open; koala:
   const { sent } = desk.box(open.thread);
   // What is asked now stands in its card, not twice.
   const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
+  const going = sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />);
   if (!entries) {
     // Its state without a conversation: nothing was said in it yet. A moment is left for the conversation to come.
-    if (!open.asked && !open.coming && state) return <div class="scroll late"><Nothing kept={state.transcript !== false} /></div>;
-    return <div class="scroll"><div class="column"><Rows count={7} label="Reading the thread" /></div></div>;
+    if (!open.asked && !open.coming && state && sent.length === 0) return <div class="scroll late"><Nothing kept={state.transcript !== false} /></div>;
+    return <div class="scroll"><div class="column">{sent.length > 0 && !open.coming ? going : <Rows count={7} label="Reading the thread" />}</div></div>;
   }
   const last = all.at(-1);
   const folder = state?.cwd ?? "";
   return (
     <Log all={all} draw={(b) => <BlockView key={b.id} block={b} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
-      {sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />)}
+      {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {state?.writing && <Markdown text={state.writing} />}
-      {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
+      {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} plan={entries.findLast((e) => e.turn.plan)?.turn.plan} ask={ask} up={up} />}
       {state && <Now open={open} koala={koala} now={now} />}
     </Log>
   );

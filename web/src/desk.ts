@@ -46,6 +46,11 @@ export interface Memory {
   write(text: string): void;
 }
 
+interface Remembered {
+  sent: Record<ThreadId, Sent[]>;
+  start?: { key: string; params: Start };
+}
+
 export const NEW = "new";
 export type Start = Calls["start"]["params"];
 export type Begin = { at: "idle" | "starting" } | { at: "failed" | "maybe"; error: string };
@@ -90,7 +95,8 @@ export class Desk {
   /** Threads whose first waiting one is tried again later. */
   private pausing = new Set<ThreadId>();
   private last: { open: Open; failed: boolean } | undefined;
-  private start: { key: string; what: string } | undefined;
+  /** The last start, until it is known that it began. */
+  private start: { key: string; params: Start } | undefined;
   /** The thread being started, or why it was not. */
   begin: Begin = { at: "idle" };
   private readonly ask: Link["ask"];
@@ -101,6 +107,13 @@ export class Desk {
     this.ask = ask;
     this.changed = changed;
     this.memory = memory;
+    this.start = this.remembered().start;
+    if (this.start) this.begin = { at: "maybe", error: "" };
+  }
+
+  /** The start of which nobody knows whether it was done: only the very same is done once. */
+  get undecided(): Start | undefined {
+    return this.begin.at === "maybe" ? this.start?.params : undefined;
   }
 
   box(thread: ThreadId): Box {
@@ -131,15 +144,15 @@ export class Desk {
       const sent = box.sent.filter((s) => s.at !== "failed" && (s.rest || s.at !== "sent"));
       return sent.length > 0 ? [[thread, sent]] : [];
     });
-    const others = Object.entries(this.remembered()).filter(([thread]) => this.boxes.get(thread)?.saved === undefined && !this.boxes.get(thread)?.sent.length && !this.names.has(thread));
-    this.memory.write(JSON.stringify(Object.fromEntries([...others, ...doubtful])));
+    const others = Object.entries(this.remembered().sent).filter(([thread]) => this.boxes.get(thread)?.saved === undefined && !this.boxes.get(thread)?.sent.length && !this.names.has(thread));
+    this.memory.write(JSON.stringify({ sent: Object.fromEntries([...others, ...doubtful]), ...(this.start && { start: this.start }) } satisfies Remembered));
   }
 
-  private remembered(): Record<ThreadId, Sent[]> {
+  private remembered(): Remembered {
     try {
-      return JSON.parse(this.memory.read() ?? "{}") as Record<ThreadId, Sent[]>;
+      return JSON.parse(this.memory.read() ?? `{"sent":{}}`) as Remembered;
     } catch {
-      return {};
+      return { sent: {} };
     }
   }
 
@@ -164,7 +177,7 @@ export class Desk {
   /** The box and what was sent, once mallee's draft is known. */
   private joined(thread: ThreadId, box: Kept, draft: string, named: boolean): Partial<Kept> {
     if (box.saved === undefined && box.sent.length === 0) {
-      const sent = this.remembered()[thread] ?? [];
+      const sent = this.remembered().sent[thread] ?? [];
       const first = words(...sent.map((s) => s.text));
       if (first !== "" && (draft === first || draft.startsWith(`${first}\n\n`))) {
         const back = sent.map((s): Sent => ({ ...s, at: "maybe" }));
@@ -392,13 +405,15 @@ export class Desk {
   /** Begins a thread. Pressed again after nobody knew, it is the same start, which mallee does once. */
   async starts(params: Start): Promise<ThreadId | undefined> {
     if (this.begin.at === "starting") return undefined;
-    const what = JSON.stringify(params);
-    if (this.start?.what !== what) this.start = { key: crypto.randomUUID(), what };
+    if (JSON.stringify(this.start?.params) !== JSON.stringify(params)) this.start = { key: crypto.randomUUID(), params };
     this.begin = { at: "starting" };
+    this.remember();
     this.changed();
     const told = await this.ask("start", params, this.start.key);
     if ("error" in told) {
-      this.begin = { at: told.code === "maybe" ? "maybe" : "failed", error: told.error };
+      this.begin = { at: nothingSent(told.code) ? "failed" : "maybe", error: told.error };
+      if (this.begin.at === "failed") this.start = undefined;
+      this.remember();
       this.changed();
       return undefined;
     }

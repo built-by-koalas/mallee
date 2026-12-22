@@ -9,15 +9,18 @@ import type { Places, Row } from "./wire.ts";
 
 const IDEAS = ["Explain to me what is in this folder", "Find something that doesn’t work, and tell me before you change it", "Start it, so I can look at it"];
 
+const whereOf = (s: Start): Where => ({ project: s.project ?? "", agent: s.agent, model: s.model, effort: s.effort, own: s.worktree === undefined });
+
 export function New(props: { project: string | undefined; rows: readonly Row[]; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void }) {
   const { ask, up, desk, host } = props;
   const [told, setTold] = useState<Places | string>();
-  const [chosen, choose] = useState<Partial<Where>>({});
+  const [chosen, choose] = useState<Partial<Where>>(() => desk.undecided ? whereOf(desk.undecided) : {});
+  const [looks, look] = useState(0);
   useEffect(() => {
     let on = true;
     if (up) void ask("places", {}).then((t) => on && setTold("error" in t ? t.error : t.result));
     return () => void (on = false);
-  }, [up]);
+  }, [up, looks]);
 
   const box = desk.box(NEW);
   const { begin } = desk;
@@ -25,14 +28,19 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const at = typeof told === "object" ? places(told, host, props.project, props.rows, chosen) : undefined;
   const ready = up && !starting && box.text.trim() !== "" && at?.project !== undefined && at.agent !== undefined;
   const start = (): void => {
-    if (!ready || !at.project || !at.agent) return;
-    props.onStart({ machine: at.machine, project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), agent: at.agent.name, model: at.model, effort: at.effort, text: box.text });
+    // (what stands there now: Enter can come before the last key was drawn)
+    const { text } = desk.box(NEW);
+    if (!up || desk.begin.at === "starting" || text.trim() === "" || !at?.project || !at.agent) return;
+    const params: Start = { machine: at.machine, project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), agent: at.agent.name, model: at.model, effort: at.effort, text };
+    choose(whereOf(params)); // the list may bring another agent meanwhile: pressed again it has to be the same start
+    props.onStart(params);
   };
   const pick = (more: Partial<Where>): void => choose({ ...chosen, ...more });
   const name = at?.project?.name ?? props.project;
   const none = typeof told === "string" ? told
     : at && at.projects.length === 0 ? "There is no project on this computer yet."
     : at && at.agents.length === 0 ? "There is no agent on this computer yet."
+    : at && !at.project ? `${props.project ?? "This project"} is not in mallee’s list of projects.`
     : undefined;
 
   return (
@@ -52,11 +60,11 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           </div>
           {begin.at === "failed" && <p class="note bad" role="alert">It did not start. {begin.error} Your words are kept.</p>}
           {begin.at === "maybe" && <p class="note bad" role="alert">Nobody knows yet whether it began. Press Start again: mallee begins the same one only once.</p>}
-          {none !== undefined && <p class="note bad" role="alert">{none}</p>}
+          {none !== undefined && <p class="note bad" role="alert">{none} {typeof told === "object" && <button onClick={() => look(looks + 1)}>Look again</button>}</p>}
           <div class="picks" aria-busy={at === undefined}>
             {at && (
               <>
-                <Pick label="Project" value={at.project?.id ?? ""} of={at.projects.map((p) => [p.id, p.name])} still={starting} onPick={(project) => pick({ project })} />
+                <Pick label="Project" value={at.project?.id ?? ""} of={[...(at.project ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name])]} still={starting} onPick={(project) => pick({ project })} />
                 <Pick label="Agent" value={at.agent?.name ?? ""} of={at.agents.map((a) => [a.name, a.name])} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), agent })} />
                 {at.agent && at.agent.models.length > 0 && <Pick label="Model" value={at.model} of={[["", at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string] => [m.id, m.label || m.id])]} still={starting} onPick={(model) => pick({ model })} />}
                 {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" value={at.effort} of={[["", "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
@@ -64,7 +72,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
               </>
             )}
           </div>
-          {at && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${name} right away.`}</p>}
+          {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${name} right away.`}</p>}
           {box.text === "" && !starting && (
             <div class="ideas">
               <p>Not sure how to begin?</p>

@@ -187,6 +187,9 @@ th { font-weight: 600; }
   .b, .tic { min-height: 40px; }
   .b.sq, .tic { width: 40px; }
   .under .hint { display: none; }
+  .under { flex-wrap: wrap; }
+  .under .runs { flex: 1 0 auto; }
+  .under .b:last-child { margin-left: auto; }
   .queue li { flex-wrap: wrap; }
   .queue .cut { flex: 1; }
   .queue .why { order: 9; flex: 1 0 100%; }
