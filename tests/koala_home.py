@@ -276,7 +276,8 @@ done
 
     (home / "offline").touch()
     t.keys("C-l")
-    t.expect("offline")
+    t.expect("Nothing waits on you")
+    t.expect("alpha offline")
     back()
     t.expect("0 of 3 responding")
     # a machine seen before and now away: in the sidebar with when it was last seen
@@ -316,6 +317,8 @@ done
     (home / "reply").write_text(json.dumps([dict(name="shop", path="/shop", branch="main", windows=[window, helper])]))
     t.keys("C-l")
     t.expect("Ship this?")
+    # it came without an id, so it is answered where it is asked
+    t.expect("Answer in Terminal")
     back()
     t.expect("Needs you · 1 question")
     t.keys("Down")
@@ -323,7 +326,7 @@ done
     resize(46, 16)
     t.expect("› Needs you")
     t.keys("Enter")
-    t.expect("Inbox")
+    t.expect("Waiting on you")
     back()
     resize(186, 45)
     t.click("Needs you")
