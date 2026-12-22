@@ -3043,7 +3043,9 @@ impl App {
         let s = &self.session;
         if self.sending() || s.sending() { return None; }
         let back = self.host_socket.as_deref().and_then(|s| Path::new(s).file_name()).map_or(String::new(), |n| format!("tmux -L {} attach · ", n.to_string_lossy()));
-        Some(if !s.queue.is_empty() || !self.queued.is_empty() { Err(format!("{back}queued messages wait there")) }
+        self.keep_queue();
+        // (those for other agents, from the dashboard, are kept nowhere)
+        Some(if self.queue_kept.1 != self.session.queue || !self.queued.is_empty() { Err(format!("{back}queued messages wait there")) }
             else if self.unsaved() { Err(format!("{back}half-written words are there")) }
             else if !self.keep_draft() { Err(format!("{back}the draft there can't be saved")) }
             else { Ok(()) })

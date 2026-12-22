@@ -30,9 +30,11 @@ printf '{"type":"assistant","sessionId":"%s","cwd":"%s","timestamp":"%s","messag
 printf '\033[2J\033[H? for shortcuts\n❯ '
 while read more; do
 printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' $id "$here" $(date -u +%Y-%m-%dT%H:%M:%SZ) "$more" >> "$to/$id.jsonl"
+case $more in hooked*) tmux set -p -t $TMUX_PANE @mallee_state busy;; esac
 printf '\033[2J\033[H✻ Working… (esc to interrupt)\n'
 sleep 14
 printf '{"type":"assistant","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"assistant","model":"claude-opus-5-6","stop_reason":"end_turn","content":[{"type":"text","text":"The long turn is done."}]}}\n' $id "$here" $(date -u +%Y-%m-%dT%H:%M:%SZ) >> "$to/$id.jsonl"
+case $more in hooked*) tmux set -p -t $TMUX_PANE @mallee_state done;; esac
 printf '\033[2J\033[H? for shortcuts\n❯ '
 done
 "#;
@@ -202,6 +204,8 @@ fn with_tabs(lab: &Lab) -> String {
     let shell = until("a shell", || lab.tmux(&agents, &["list-panes", "-a", "-F", "#{session_name}"]).lines().find(|s| s.starts_with("mallee-shell-")).map(String::from));
     lab.tmux(&agents, &["send-keys", "-t", &shell, "echo said-$((40+2))", "Enter"]);
     lab.sees("said-42");
+    lab.keys(&["C-\\"]); // out of its own screen
+    lab.sees("fix it · claude");
     lab.keys(&["C-q", "g"]);
     lab.sees("sow them in rows");
     lab.keys(&["Enter"]);
@@ -277,10 +281,30 @@ fn a_thread_whose_terminal_was_closed_comes_to_the_next_mallee_at_once() {
     lab.sees("All done here.");
     lab.ends(&host);
     assert_eq!(lab.agents(), agents, "another agent was started, or its own ended");
-    lab.keys(&["C-z", "d"]);
     lab.sees("half a thought");
     lab.keys(&["C-u", "a long one", "Enter"]);
     until("the message", || lab.thread().contains("a long one").then_some(()));
+}
+
+#[test]
+fn what_waits_in_a_thread_comes_with_it_and_goes_once() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    lab.keys(&["hooked and long", "Enter"]);
+    until("the turn", || lab.thread().contains("hooked and long").then_some(()));
+    lab.keys(&["then the peas", "M-Enter"]);
+    lab.sees("alt ↑");
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.ends(&host);
+    lab.sees("then the peas");
+    assert!(!lab.thread().contains("then the peas"), "sent before the turn was over");
+    until("its turn", || { LAST.set(lab.screen()); lab.thread().contains("then the peas").then_some(()) });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(lab.thread().matches("\"content\":\"then the peas\"").count(), 1);
 }
 
 #[test]
