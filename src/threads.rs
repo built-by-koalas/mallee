@@ -108,11 +108,16 @@ fn resume(args: &[String]) -> Result<(), String> {
     };
     let c = readers::copied(c, &to)?;
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
-    let _turn = crate::mux::resuming(c.agent, &c.id, &to, |_| false)?;
+    let turn = crate::mux::resuming(c.agent, &c.id, &to, |_| false)?;
     let pane = crate::mux::open(&to, &to, c.agent, &argv)?;
+    crate::mux::starts_up(&pane);
     crate::mux::tag(&pane, "conv", &c.id);
+    drop(turn);
     println!("{:.80} ({} · {}) goes on in {pane}, in {to}", c.asked, c.agent, id_of(&c));
-    Ok(())
+    // a mallee that opens it meanwhile types nothing before it is up
+    let up = crate::session::ready(&pane, c.agent);
+    crate::mux::untag(&pane, "starting");
+    up
 }
 
 /// git in this folder: what it printed, trimmed.

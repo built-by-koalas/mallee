@@ -1053,6 +1053,8 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
         let sub = replacing_sub.then_some((mux::SWITCHING, ""));
         let (turn, conv) = match resumes { Some((turn, conv)) => (Ok(Some(turn)), conv), None => (mux::starts(&agent), String::new()) };
         let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub)?, turn))).and_then(|(pane, turn)| {
+            // before anyone can find it by its conversation: what they say waits for `ready`
+            mux::starts_up(&pane);
             // this mallee's from the start: no other mallee opened meanwhile takes it
             let claimed = mux::claim(&pane, None);
             // before its hooks say it: who takes the conversation up next finds it here, and starts no other
@@ -1061,7 +1063,9 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             if !claimed? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
-            if let Err(e) = ready(&pane, &agent) {
+            let up = ready(&pane, &agent);
+            mux::untag(&pane, "starting");
+            if let Err(e) = up {
                 mux::release(&pane);
                 if agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
                 return Err(e);
@@ -1603,6 +1607,7 @@ impl Session {
     /// A phone prompt may never double as a choice in a newly appeared permission dialog.
     pub(crate) fn phone_prompt(&mut self, words: &str) -> Result<(), String> {
         let target = self.target();
+        if mux::starting(&target.pane) { return Err(mux::STILL_STARTING.into()); }
         let _input = mux::input(&target.pane)?;
         target.check_input()?;
         let ready = |screen: &str| {
@@ -2634,6 +2639,7 @@ impl Session {
             Some(lines) => {
                 let t = self.target();
                 later(&self.tx, move || {
+                    mux::wait_started(&t.pane)?;
                     let _input = mux::input(&t.pane)?;
                     lines.iter().try_for_each(|l| t.check_input().and_then(|_| mux::say_locked(&t.pane, &t.agent, l)))
                 });

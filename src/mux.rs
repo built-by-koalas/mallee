@@ -706,10 +706,32 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result
     say_to_locked(&owner, text)
 }
 
+/// How many seconds an agent has to come up (`session::ready`).
+const STARTING: i64 = 30;
+
+/// Says that whoever opened this pane still waits for its agent to take words. Taken off (`untag`) once it does.
+pub(crate) fn starts_up(pane: &str) { tag(pane, "starting", &crate::session::now().to_string()) }
+
+/// Whether its agent is still starting: what is typed now it may drop, or take for something else. One left behind by a
+/// mallee that was killed counts for no longer than an agent has.
+pub(crate) fn starting(pane: &str) -> bool {
+    tagged(pane, "starting").parse::<i64>().is_ok_and(|at| (0..STARTING).contains(&(crate::session::now() - at)))
+}
+
+/// Before words are typed, never on a screen's thread: waits while the agent starts. Refused where it never said it was up.
+pub(crate) fn wait_started(pane: &str) -> Result<(), String> {
+    if !starting(pane) { return Ok(()); }
+    while starting(pane) { std::thread::sleep(std::time::Duration::from_millis(100)); }
+    if tagged(pane, "starting").is_empty() { Ok(()) } else { Err(STILL_STARTING.into()) }
+}
+
+pub(crate) const STILL_STARTING: &str = "The agent is still starting. Nothing was sent. Send again.";
+
 /// Desktop input already runs off the UI thread. Wait through a phone paste
 /// instead of dropping a queued message or sub report on lock contention.
 fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     reach(pane)?;
+    wait_started(pane)?;
     let file = pane_file(pane, "input")?;
     if let Err(e) = file.try_lock() {
         if let std::fs::TryLockError::Error(e) = e { return Err(e.to_string()); }

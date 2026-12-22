@@ -418,6 +418,69 @@ fn a_conversation_is_resumed_once_by_four_at_once() {
     });
 }
 
+/// Said to an agent another mallee has just started, which drops what is typed until its prompt is there.
+#[test]
+fn words_for_an_agent_still_starting_arrive_once() {
+    alone("words_for_an_agent_still_starting_arrive_once", || {
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        std::fs::write("agent.sh", r#"stty -echo
+i=0; while [ $i -lt 20 ]; do i=$((i+1)); echo "loading $i"; sleep 0.1; done
+stty -icanon min 0 time 0; cat > /dev/null; stty icanon echo
+echo ready
+while IFS= read -r line; do printf '%s\n' "$line" >> got; done
+"#).unwrap();
+        tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "own", "sleep 60"]);
+        let (tx, starts) = mpsc::channel();
+        mallee::session::launch_as(here.clone(), "fake".into(), vec!["sh".into(), "agent.sh".into()], tx, Msg::Started);
+        let pane = (0..1000).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            mallee::mux::all_panes().into_iter().find(|p| p.agent == "fake" && !p.follower.is_empty())
+        }).expect("its pane").id;
+        let (tx, said) = mpsc::channel();
+        let target = Arc::new(Mutex::new(Target { pane: pane.clone(), agent: "fake".into(), ..Default::default() }));
+        let mut s = mallee::Session::new(here.into(), "fake".into(), target, tx, mpsc::channel().1);
+        s.say("fix it");
+        let wait = std::time::Duration::from_secs(20);
+        let went = loop {
+            match said.recv_timeout(wait) {
+                Ok(Msg::Delivered(_)) => break Ok(()),
+                Ok(Msg::SendFailed(_, why)) => break Err(why),
+                Ok(_) => {}
+                Err(e) => break Err(e.to_string()),
+            }
+        };
+        let up = matches!(starts.recv_timeout(wait), Ok(Msg::Started(Ok(_))));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let label = tmux(&["show-options", "-pqv", "-t", &pane, "@mallee_starting"]);
+        tmux(&["kill-server"]);
+        assert_eq!((went, up, label.as_str()), (Ok(()), true, ""));
+        assert_eq!(std::fs::read_to_string("got").unwrap_or_default(), "fix it\n");
+    });
+}
+
+/// What a mallee that was killed left on the pane it was starting holds words back only while an agent may still start.
+#[test]
+fn an_agent_that_never_said_it_was_up_is_waited_for_no_longer_than_it_has() {
+    alone("an_agent_that_never_said_it_was_up_is_waited_for_no_longer_than_it_has", || {
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "echo ready; exec cat"]);
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "fake"]);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let says = |ago: i64, words: &str| {
+            tmux(&["set-option", "-p", "-t", &pane, "@mallee_starting", &(mallee::session::now() - ago).to_string()]);
+            let began = std::time::Instant::now();
+            (mallee::mux::say(&pane, "fake", words), began.elapsed().as_secs())
+        };
+        let (early, waited) = says(27, "too early");
+        let (late, at_once) = says(60, "in time");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let shown = tmux(&["capture-pane", "-p", "-t", &pane]);
+        tmux(&["kill-server"]);
+        assert!(early.as_ref().is_err_and(|e| e.contains("still starting")) && (1..15).contains(&waited), "{early:?} {waited}");
+        assert!(late.is_ok() && at_once < 15, "{late:?} {at_once}");
+        assert!(shown.contains("in time") && !shown.contains("too early"), "{shown}");
+    });
+}
+
 /// Another mallee's agent in a pane here, asked for twice: words typed after the first time still hold the change back.
 /// And a sub that could not be gone to is not kept from the others, but for one this mallee had.
 #[test]
