@@ -877,7 +877,8 @@ fn a_question_is_held_by_its_name_or_by_its_box() {
 #[cfg(test)]
 fn ticks_and_a_notice_are_held_by_what_answers_them(dir: &std::path::Path) {
     let colour = |bar: &str, what: &str| format!("{bar}\nWhich {what}?\n❯ 1. Red\n  2. Green\n  3. Type something.\n────────\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel\n");
-    let fruit = |tick: &str| format!("Which fruits?\n❯ 1. [{tick}] Apple\n  2. [ ] Banana\n  3. [ ] Type something\n     Submit\n────────\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel\n");
+    // (once it is ticked the mark is on Submit, where Enter answers)
+    let fruit = |tick: &str| format!("Which fruits?\n{} 1. [{tick}] Apple\n  2. [ ] Banana\n  3. [ ] Type something\n{}  Submit\n────────\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel\n", if tick == " " { "❯" } else { " " }, if tick == " " { "   " } else { "❯" });
     let agent = Late::new(dir, "claude", json!({
         "asked": [colour("←  ☐ Wall  ☐ Door  ✔ Submit  →", "wall")], "door": [colour("←  ☒ Wall  ☐ Door  ✔ Submit  →", "door")],
         "fruit": [fruit(" ")], "ticked": [fruit("✔")], "gone": ["Working"],
