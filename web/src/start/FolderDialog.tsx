@@ -26,6 +26,7 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
   const dlgRef = useRef<HTMLDialogElement>(null);
   const firstRowRef = useRef<HTMLButtonElement>(null);
   const backBtnRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | undefined>(undefined);
   const listSeqRef = useRef(0);
   const addSeqRef = useRef(0);
   const openRef = useRef(open);
@@ -58,6 +59,8 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
   useEffect(() => {
     const dlg = dlgRef.current;
     if (!open || !dlg) return;
+    const active = document.activeElement;
+    openerRef.current = active instanceof HTMLElement && active !== document.body ? active : undefined;
     if (!dlg.open) dlg.showModal();
     loadedRef.current = false;
     dispatch({ type: "reset" });
@@ -67,6 +70,9 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       loadedRef.current = false;
       dispatch({ type: "reset" });
       if (dlg.open) dlg.close();
+      const opener = openerRef.current;
+      openerRef.current = undefined;
+      if (opener?.isConnected) opener.focus();
     };
   }, [open]);
 

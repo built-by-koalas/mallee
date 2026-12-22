@@ -265,7 +265,13 @@
   color: var(--t1);
   padding: 0;
   width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
   box-shadow: 0 24px 70px rgb(0 0 0 / 40%);
+}
+
+.ws-dlg[open] {
+  display: flex;
+  flex-direction: column;
 }
 
 .ws-dlg::backdrop {
@@ -320,7 +326,9 @@
 
 .ws-dlg ul {
   border-block: 1px solid var(--line);
-  height: 264px;
+  flex: 1 1 auto;
+  min-height: 96px;
+  max-height: 264px;
   overflow-y: auto;
   padding: 4px 0;
 }
