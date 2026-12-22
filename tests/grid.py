@@ -140,12 +140,14 @@ def check(shot: Shot) -> None:
         shot.want(not shot.words(0, cols - MARGIN).strip(), "the review runs into the right margin", 0)
     elif name == "review":
         shot.main(left, rules[-1]); shot.foot(left, rules[-1])
-        shot.want(shot.first(0, rules[-1] + 1) == rules[-1] + 2, "the review's head not at its margin", 0)
+        shot.want(shot.first(0, rules[-1] + 1) == rules[-1] + 1 + MARGIN, "the review's head not at its margin", 0)
     elif name in ("tabs", "tabs-diff"):
         shot.main(left, cols, marks=True)
-        if name == "tabs-diff" and cols >= 140:     # the review's own list of files, at the right
-            files = [shot.first(y, rules[-1] + 1) is not None for y in (3, 4, 5)]
-            shot.want(files == [True, False, True], "not one blank row between the files' title and the files", 4)
+        end = rules[-1] if cols >= 140 else cols
+        if name == "tabs": shot.want([bool(shot.words(y, left, end).strip()) for y in (3, 4, 5)] == [True, False, True], "not one blank row under the file's header", 4)
+        if cols >= 140:     # the review's own list of files, at the right
+            files = [shot.first(y, end + 1) for y in (3, 4, 5)]
+            shot.want(files == [end + 2, None, end + 2], "the files not in their title's column, one blank row under it", 4)
     elif name == "tabs-list":
         shot.want("╭" in shot.words(RULE + 1) and "7 tabs" in shot.words(RULE + 2), "the tab list not just under the rule", RULE + 1)
     elif name in ("terminal-tab", "terminal-job", "terminal-split-fallback"): shot.main(left, cols, marks=True)

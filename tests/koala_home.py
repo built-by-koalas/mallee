@@ -119,6 +119,8 @@ done
     for host_name in ("alpha", "beta", "gamma"):
         expected = "mapped-shop" if host_name == "beta" else "shop.linked"
         checks = [s for s in calls if host_name + ".invalid" in s]
+        # Fails here on fedora, before and after the menu row went. What follows was changed for that (⌃N for
+        # Canvas, ⌃Z u for Popups, Jobs and servers in ⌃Z, no Review or Canvas button) and never seen to pass.
         assert checks and all(expected in s and "mallee/agent" not in s for s in checks), checks
     subprocess.run([tui_terminal.BIN, "go", "shop@alpha", "--pane", "%7"], cwd=checkout, env=env,
                    capture_output=True, timeout=8, check=True)

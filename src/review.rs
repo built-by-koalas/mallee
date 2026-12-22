@@ -2903,6 +2903,8 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         let lit = span * k / of.max(1);
         put(frame, 2, 1, inner - 2, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(span - lit), Style::new().fg(Color::Indexed(239)))]));
     }
+    // a file's own view has a blank row there
+    let under = 1 + u16::from(!picture);
     // under it: the tree's filter while there is one, or the walk's stop and why it is one
     let walking = r.stop.filter(|k| *k < r.path.len());
     let filtering = r.filtering || !r.filter.is_empty();
@@ -2912,13 +2914,13 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     };
     if filtering {
         let cursor = if r.filtering { "▍" } else { "" };
-        put(frame, 2, 1 + bar, reviews.saturating_sub(2), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
+        put(frame, 2, under, reviews.saturating_sub(2), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
     }
     for (i, l) in tour.iter().enumerate() {
-        frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: 1 + bar + i as u16, width: reviews, height: 1 });
+        frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: under + i as u16, width: reviews, height: 1 });
     }
     // the file in hand heads the stream and stays there as it scrolls, as Zed's multibuffer does
-    let head_y = 1 + bar + if filtering { 1 } else { tour.len() as u16 };
+    let head_y = under + if filtering { 1 } else { tour.len() as u16 };
     if let Some(f) = r.files.get(r.file) {
         let head = if picture {
             Line::default()
@@ -3264,18 +3266,19 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         let inner = tw.saturating_sub(1) as usize;
         for (k, e) in rows.iter().enumerate().skip(ttop).take(tb) {
             let y = list_y + (k - ttop) as u16;
-            let indent = "  ".repeat(e.depth);
+            // from the title's column on, as the right sidebar's files
+            let indent = format!(" {}", "  ".repeat(e.depth));
             let mut line = match e.file {
                 None => Line::from(vec![Span::raw(indent), Span::styled(if r.folded.contains(&e.path) { "▸ " } else { "▾ " }, dim()), Span::styled(cut(&e.name, inner.saturating_sub(3 + 2 * e.depth)), dim())]),
-                Some(_) if r.browse => Line::from(vec![Span::raw(format!("{indent}  ")), Span::raw(cut(&e.name, inner.saturating_sub(2 + 2 * e.depth)))]),
+                Some(_) if r.browse => Line::from(vec![Span::raw(indent), Span::raw(cut(&e.name, inner.saturating_sub(1 + 2 * e.depth)))]),
                 Some(i) => {
                     let f = &r.files[i];
                     let status = Style::new().fg(match f.status.as_str() { "A" => Color::Green, "D" => Color::Red, _ => Color::Yellow });
                     let right = format!("+{} −{} {}", f.added, f.removed, f.status);
-                    let name_w = inner.saturating_sub(right.chars().count() + 3 + 2 * e.depth);
+                    let name_w = inner.saturating_sub(right.chars().count() + 2 + 2 * e.depth);
                     let name = cut_left(&e.name, name_w);
-                    let gap = inner.saturating_sub(2 + 2 * e.depth + name.chars().count() + right.chars().count());
-                    let mut spans = vec![Span::raw(format!("{indent}  ")), Span::styled(name, if f.read { dim() } else { Style::new() })];
+                    let gap = inner.saturating_sub(1 + 2 * e.depth + name.chars().count() + right.chars().count());
+                    let mut spans = vec![Span::raw(indent), Span::styled(name, if f.read { dim() } else { Style::new() })];
                     if f.threads > 0 {
                         spans.push(Span::styled(" ●", Style::new().fg(Color::Yellow)));
                     }

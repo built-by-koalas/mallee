@@ -603,14 +603,16 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         0
     };
     if let Some(r) = app.review.as_ref().filter(|_| app.split_review()) {
-        r.x.set(x);
+        // beside the thread it starts after the rule; under the right sidebar's tabs, at the sidebar's edge
+        let off = u16::from(app.right.is_none());
+        r.x.set(x + off);
         if app.right.is_none() || (shown >= 8 && full.height >= 5) {
-            let area = Rect::new(x, top, shown, full.height.saturating_sub(top));
-            pane(frame, area, cols, false, |f| {
+            let area = Rect::new(x + off, top, shown.saturating_sub(off), full.height.saturating_sub(top));
+            pane(frame, area, cols - off, false, |f| {
                 let margin = if app.right.is_some() { 1 } else { MARGIN };
-                review::draw(r, f, Rect { width: cols.saturating_sub(margin), ..f.area() }, !app.on_agent)
+                review::draw(r, f, Rect { width: (cols - off).saturating_sub(margin), ..f.area() }, !app.on_agent)
             });
-            if shown == cols && r.rule.get() > 0 { hit(app, x + r.rule.get(), top, 1, area.height, Hit::Edge(Edge::Files)); }
+            if shown == cols && r.rule.get() > 0 { hit(app, area.x + r.rule.get(), top, 1, area.height, Hit::Edge(Edge::Files)); }
         }
     }
     if x > 0 && shown > 0 {
