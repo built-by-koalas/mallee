@@ -167,7 +167,7 @@ class Host {
     const r = this.rows.find((t) => t.thread === this.open);
     if (!r) return;
     const state: OpenState = {
-      event: "state", thread: r.thread, title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "/home/jo/src/shop",
+      event: "state", thread: r.thread, title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
       agent: r.agent, model: r.model, effort: r.effort, mode: "", busy: r.state === "working", stopping: false, interrupted: false, starting: false,
       sign_in: false, background: 0, writing: "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),

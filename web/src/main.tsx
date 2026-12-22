@@ -9,13 +9,12 @@ import "./page.css";
 
 const KEY = "mallee-key";
 
-/** The key from the address, which it leaves at once, else the one this address was opened with before. */
-function key(): string {
+/** The key from the address, which it leaves at once, then the one that was good before: any page can open this address
+ *  with a key of its own making. */
+function keys(): string[] {
   const given = /^#k=([\w-]+)$/.exec(location.hash)?.[1];
-  if (given === undefined) return localStorage.getItem(KEY) ?? "";
-  history.replaceState(undefined, "", location.pathname + location.search);
-  localStorage.setItem(KEY, given);
-  return given;
+  if (given !== undefined) history.replaceState(undefined, "", location.pathname + location.search);
+  return [given, localStorage.getItem(KEY) ?? undefined].filter((k) => k !== undefined);
 }
 
 class Page implements Does {
@@ -49,6 +48,7 @@ class Page implements Does {
 
   open = (thread: ThreadId, take: boolean): void => {
     this.world = ask(this.world, thread);
+    const { asks } = this.world;
     this.draw();
     if (this.status.at !== "up") return; // asked for once it is
     void this.link.ask("open", { thread, ...(take && { take: true }) }).then((told) => {
@@ -56,10 +56,10 @@ class Page implements Does {
       if (!("error" in told) || told.code === "stream") return;
       // This window's own stream before a reload ends a moment later than the new one starts.
       if (told.code === "occupied" && Date.now() - this.upSince < 3000) {
-        setTimeout(() => this.world.open?.thread === thread && this.world.open.asked && this.open(thread, false), 400);
+        setTimeout(() => this.world.open && this.world.asks === asks && this.open(thread, false), 400);
         return;
       }
-      this.world = refuse(this.world, thread, told);
+      this.world = refuse(this.world, asks, told);
       this.draw();
     });
   };
@@ -148,5 +148,5 @@ if (root) {
     root.replaceChildren();
     new Page(root, link);
   };
-  void made().then((link) => start(link ?? connect(key())));
+  void made().then((link) => start(link ?? connect(keys(), (good) => localStorage.setItem(KEY, good))));
 }

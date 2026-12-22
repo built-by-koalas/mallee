@@ -28,8 +28,13 @@ export type Connect = (hears: Hears) => Link;
 const SILENT = 12_000;
 const WAITS = [300, 1000, 2000, 5000];
 
-export function connect(key: string): Connect {
+/** A stream that ends sooner has not stood: one that says hello and fails each time is asked less and less often. */
+const STOOD = 10_000;
+
+/** `keys`: tried in turn until one is taken, which `good` hears. */
+export function connect(keys: string[], good: (key: string) => void): Connect {
   return (hears) => {
+    let key = keys.shift() ?? "";
     let stream: string | undefined;
     let since: number | undefined;
     let tries = 0;
@@ -47,6 +52,7 @@ export function connect(key: string): Connect {
       const stop = new AbortController();
       let silent = setTimeout(() => stop.abort(), SILENT);
       let why: string | undefined;
+      let from: number | undefined;
       full = false;
       try {
         const got = await fetch("/api/stream", { headers: { "x-mallee-key": key }, signal: stop.signal, cache: "no-store" });
@@ -60,7 +66,8 @@ export function connect(key: string): Connect {
           if (line.event === "hello") {
             stream = line.stream;
             since = undefined;
-            tries = 0;
+            from = Date.now();
+            good(key);
             hears.status({ at: "up" });
           }
           if (line.event === "over") {
@@ -74,6 +81,7 @@ export function connect(key: string): Connect {
       } finally {
         clearTimeout(silent);
         stop.abort();
+        if (from !== undefined && Date.now() - from > STOOD) tries = 0;
         lost(why);
       }
       return false;
@@ -81,7 +89,13 @@ export function connect(key: string): Connect {
 
     async function run(): Promise<void> {
       hears.status({ at: "connecting" });
-      while (!(await follow())) {
+      for (;;) {
+        if (await follow()) {
+          const other = keys.shift();
+          if (other === undefined) break;
+          key = other;
+          continue;
+        }
         const wait = WAITS[Math.min(tries++, WAITS.length - 1)];
         await new Promise<void>((done) => {
           wake = done;
