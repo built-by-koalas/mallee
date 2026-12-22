@@ -405,11 +405,12 @@ export class Desk {
   /** Begins a thread. Pressed again after nobody knew, it is the same start, which mallee does once. */
   async starts(params: Start): Promise<ThreadId | undefined> {
     if (this.begin.at === "starting") return undefined;
-    if (JSON.stringify(this.start?.params) !== JSON.stringify(params)) this.start = { key: crypto.randomUUID(), params };
+    const start = this.start && JSON.stringify(this.start.params) === JSON.stringify(params) ? this.start : { key: crypto.randomUUID(), params };
+    this.start = start;
     this.begin = { at: "starting" };
     this.remember();
     this.changed();
-    const told = await this.ask("start", params, this.start.key);
+    const told = await this.ask("start", params, start.key);
     if ("error" in told) {
       this.begin = { at: nothingSent(told.code) ? "failed" : "maybe", error: told.error };
       if (this.begin.at === "failed") this.start = undefined;

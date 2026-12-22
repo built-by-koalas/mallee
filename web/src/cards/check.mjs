@@ -1,0 +1,225 @@
+// The rules of the question card, played in a browser on made-up data. With `npm run dev` running:
+// PW=<path of playwright-core> [AT=http://127.0.0.1:5173] [SHOTS=<folder>] node src/cards/check.mjs
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
+const AT = process.env.AT ?? "http://127.0.0.1:5173";
+const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
+const STILL = 800;
+
+async function open(thread, more = {}) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
+  page.setDefaultTimeout(6000);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.goto(`${AT}/?sample=cards`);
+  await page.locator(".side a", { hasText: thread }).first().click();
+  await page.locator(".q").waitFor();
+  return page;
+}
+const send = (p) => p.locator(".q-send button");
+const option = (p, name) => p.locator(".q-option", { hasText: name }).first();
+const picked = (p) => p.locator(".q-option input:checked").count();
+const answers = async (p) => JSON.parse(await p.evaluate(() => JSON.stringify((window.answers ?? []).map(({ question, n, text, ticked }) => ({ to: question.request, n, text, ticked })))));
+
+const rules = {
+  async "nothing is picked at first, picking and Enter send nothing, Send sends once"() {
+    const p = await open("Export the orders");
+    assert.equal(await picked(p), 0);
+    await p.waitForTimeout(STILL);
+    await send(p).click({ force: true });
+    await option(p, "One PDF").click();
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("ArrowDown");
+    await p.keyboard.press("Enter");
+    assert.equal(await p.locator(".q-option input:checked").count(), 1);
+    assert.deepEqual(await answers(p), []);
+    await p.waitForTimeout(STILL);
+    await send(p).dblclick();
+    await p.locator(".q-sent", { hasText: "Both" }).waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r1", n: [3] }]);
+    await p.locator(".q").waitFor({ state: "detached" });
+    assert.equal(await p.locator(".q-over").count(), 0);
+  },
+  async "own words go whole, Enter in them is a new line"() {
+    const p = await open("Export the orders");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-own").fill("One for each year");
+    await p.locator(".q-own").press("Enter");
+    await p.keyboard.type("and one more");
+    assert.deepEqual(await answers(p), []);
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r1", text: "One for each year\nand one more" }]);
+  },
+  async "several, with words"() {
+    const p = await open("Choose the columns");
+    await p.waitForTimeout(STILL);
+    await option(p, "Order number").click();
+    await option(p, "Total").click();
+    await option(p, "Date").click();
+    await option(p, "Date").click();
+    await p.locator(".q-own").fill("Postcode");
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r3", text: "Postcode", ticked: [true, false, false, true, false, false] }]);
+  },
+  async "the next of several questions comes, unpicked, and takes no press meant for the one before"() {
+    const p = await open("Three questions");
+    await p.waitForTimeout(STILL);
+    await option(p, "Everything").click();
+    await send(p).click();
+    await p.locator("h2", { hasText: "Where should the button go" }).waitFor();
+    assert.equal(await picked(p), 0);
+    assert.equal(await p.locator(".q-noted").count(), 0);
+    assert.match(await p.locator(".q-step").innerText(), /3 of 3/);
+  },
+  async "a question that changes clears the choice, says so, and a press right then does nothing"() {
+    const p = await open("A question that changes");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-own").fill("for the bookkeeper");
+    await option(p, "One table").click();
+    await p.locator("h2", { hasText: "sent back" }).waitFor();
+    await option(p, "Yes, marked").click(); // (too soon: it takes no choice yet)
+    assert.equal(await picked(p), 0);
+    await p.locator(".q-noted", { hasText: "new question" }).waitFor();
+    assert.equal(await p.locator(".q-own").inputValue(), "for the bookkeeper");
+    await p.waitForTimeout(400);
+    await option(p, "Yes, marked").click();
+    await p.evaluate(() => { document.querySelector(".column").style.paddingTop = "90px"; });
+    await send(p).click();
+    await p.locator("#q-hint", { hasText: "just moved" }).waitFor();
+    assert.deepEqual(await answers(p), []);
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r2", n: [1] }]);
+  },
+  async "answered somewhere else is said, with the words that were written"() {
+    const p = await open("Answered somewhere else");
+    await p.locator(".q-own").fill("Ask the bookkeeper");
+    await p.locator(".q-over", { hasText: "answered somewhere else" }).waitFor();
+    assert.match(await p.locator(".q-over").innerText(), /Ask the bookkeeper/);
+    assert.equal(await p.evaluate(() => document.activeElement?.className), "scroll");
+    await p.locator(".q-over button").click();
+    assert.equal(await p.locator(".q-over").count(), 0);
+  },
+  async "a yes only after all of a long command, and only a no where not all is known"() {
+    let p = await open("A long command");
+    await p.waitForTimeout(STILL);
+    assert.deepEqual(await p.locator(".q-option input").evaluateAll((all) => all.map((i) => i.disabled)), [true, true, false]);
+    await p.locator(".q-command button").click();
+    await option(p, "Yes").click();
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r7", n: [1] }]);
+    p = await open("Not all of a command");
+    assert.deepEqual(await p.locator(".q-option input").evaluateAll((all) => all.map((i) => i.disabled)), [true, true, false]);
+    p = await open("Still being drawn");
+    assert.equal(await send(p).count(), 0);
+    assert.equal(await p.locator(".q-option input:enabled").count(), 0);
+  },
+  async "hidden characters have signs"() {
+    const p = await open("A command with hidden signs");
+    assert.deepEqual(await p.locator(".q-command .q-sign").allInnerTexts(), ["U+202E", "U+2066", "U+200B"]);
+  },
+  async "a question taller than the window has to be scrolled through"() {
+    const p = await open("A question taller");
+    await p.waitForTimeout(STILL);
+    await option(p, "The first half").click();
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator("#q-hint", { hasText: "Scroll through" }).waitFor();
+    assert.deepEqual(await answers(p), []);
+    for (let i = 0; i < 6; i++) { await p.locator(".scroll").evaluate((b) => b.scrollBy(0, -500)); await p.waitForTimeout(80); }
+    await p.locator(".scroll").evaluate((b) => b.scrollTo(0, b.scrollHeight));
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r10", n: [1] }]);
+  },
+  async "a key held down never sends"() {
+    const p = await open("Export the orders");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await p.waitForTimeout(STILL);
+    await p.evaluate(() => document.querySelector(".scroll").focus());
+    await p.keyboard.down("Enter");
+    await send(p).focus();
+    for (let i = 0; i < 5; i++) { await p.keyboard.down("Enter"); await p.waitForTimeout(40); }
+    await p.keyboard.up("Enter");
+    assert.deepEqual(await answers(p), []);
+    await p.keyboard.press("Enter");
+    await p.locator(".q-sent").waitFor();
+    assert.equal((await answers(p)).length, 1);
+  },
+  async "a refused answer keeps the choice, an unknown one is never sent again by itself"() {
+    let p = await open("An answer that is refused");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: "was not sent" }).waitFor();
+    assert.equal(await picked(p), 1);
+    p = await open("An answer nobody knows of");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: "Nobody knows" }).waitFor();
+    await p.waitForTimeout(1500);
+    assert.equal((await answers(p)).length, 1);
+  },
+  async "an agent that asks on after an answer says so, unpicked"() {
+    const p = await open("An agent that asks on");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: "still asks" }).waitFor({ timeout: 9000 });
+    assert.equal(await picked(p), 0);
+  },
+  async "a choice is kept while another thread is looked at"() {
+    const p = await open("Export the orders");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await p.locator(".side a", { hasText: "Choose the columns" }).click();
+    await p.locator("h2", { hasText: "Which columns" }).waitFor();
+    assert.equal(await picked(p), 0);
+    await p.locator(".side a", { hasText: "Export the orders" }).click();
+    await p.locator("h2", { hasText: "Which file" }).waitFor();
+    assert.equal(await picked(p), 1);
+  },
+  async "a plan is approved only where it is shown"() {
+    let p = await open("A plan to agree to");
+    await p.locator(".q-plan", { hasText: "Round the total" }).waitFor();
+    assert.equal(await p.locator(".q-option input:enabled").count(), 3);
+    p = await open("A plan that isn’t there");
+    assert.equal(await p.locator(".q-option input:enabled").count(), 0);
+  },
+};
+
+const only = process.argv[2] ?? "";
+let failed = 0;
+/** Four at a time. */
+async function each(all, act) {
+  const left = [...all];
+  await Promise.all(Array.from({ length: 4 }, async () => { for (let one = left.shift(); one; one = left.shift()) await act(one); }));
+}
+if (!process.env.SHOTS) await each(Object.entries(rules).filter(([name]) => name.includes(only)), async ([name, rule]) => {
+  try { await rule(); console.log("ok    ", name); } catch (e) { failed++; console.log("FAILED", name, "\n", e.message.slice(0, 600)); }
+});
+else {
+  const all = ["Export the orders", "Choose the columns", "Three questions", "Add up the basket", "A long command", "Not all of a command", "A command with hidden", "Still being drawn", "A plan to agree"];
+  const shots = ["dark", "light"].flatMap((colorScheme) => [1440, 390].flatMap((width) => all.map((name, i) => ({ colorScheme, width, name, i }))));
+  await each(shots, async ({ colorScheme, width, name, i }) => {
+    const p = await open(name, { colorScheme, viewport: { width, height: width === 390 ? 844 : 900 } });
+    await p.waitForTimeout(400);
+    if (i < 3) await p.locator(".q-option").nth(1).click();
+    await p.waitForTimeout(100);
+    await p.screenshot({ path: `${process.env.SHOTS}/${name.replaceAll(" ", "-")}-${colorScheme}-${width}.png` });
+    await p.close();
+  });
+}
+await browser.close();
+process.exitCode ||= failed ? 1 : 0;

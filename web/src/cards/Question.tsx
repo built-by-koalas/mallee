@@ -1,19 +1,331 @@
+// A question, a permission, or an agent's approval of its plan, at the end of the conversation. Picking only picks, and
+// only a press of Send sends: once all of the question was in view and stood still, and never by a key held down.
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { Link } from "../link.ts";
+import { Markdown } from "../Markdown.tsx";
+import { Logo } from "../Marks.tsx";
+import { offer, signs, Steady } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
+import { flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, write, type Draft, type Note } from "./answer.ts";
+import { change, draft, listen, moved, settle } from "./drafts.ts";
+import "./question.css";
 
 export interface QuestionProps {
   thread: ThreadId;
-  /** `target` and the rest of what an answer needs. */
+  /** `state.asks` is `question`; `target` and the rest of what an answer needs. */
   state: OpenState;
-  /** `state.asks`. Missing: nothing is asked now, and the card can still say what became of the last one. */
+  /** Missing: nothing is asked. What became of an answer begun before is said here still. */
   question: Question | undefined;
+  /** `planOf` the conversation. An agent's approval of its plan is given only to a plan that is shown. */
+  plan?: string | undefined;
   ask: Link["ask"];
   /** Without a connection nothing can be sent; what was picked stays. */
   up: boolean;
 }
 
-// web-cards' piece: questions, permissions and an agent's approval of its plan. It stands at the end of the conversation.
-export function QuestionCard({ state, question }: QuestionProps) {
-  if (!question) return null;
-  return <p class="now wait">◆ {state.agent} waits for your answer: {question.text} <span>Give it in mallee in the terminal.</span></p>;
+/** So long a new question takes no choice: a click meant for what stood there before must not land on an answer. */
+const OPENS = 300;
+/** So long after an answer was given the agent may still show its question. */
+const GOES_ON = 6000;
+
+export function QuestionCard(props: QuestionProps) {
+  const { thread, state, question, plan } = props;
+  const [, again] = useReducer((n: number) => n + 1, 0);
+  const was = draft(thread) ?? (state.was === undefined ? undefined : draft(state.was));
+  const now = question ? meets(was, state, question, plan) : was && leaves(was);
+  useEffect(() => listen(() => again(undefined)), []);
+  useLayoutEffect(() => {
+    if (state.was !== undefined) moved(state.was, thread);
+    change(thread, () => now);
+  });
+  // The keyboard was in the card: it goes on in the conversation, not at the top of the page.
+  const place = useRef<HTMLDivElement>(null);
+  const inside = useRef(false);
+  useLayoutEffect(() => {
+    if (question || !inside.current) return;
+    inside.current = false;
+    if (document.activeElement === document.body) place.current?.closest<HTMLElement>(".scroll")?.focus({ preventScroll: true });
+  }, [question]);
+  return (
+    <div
+      ref={place}
+      onFocusIn={() => { inside.current = true; }}
+      onFocusOut={(e) => {
+        // (to nowhere: also where what had it was taken away)
+        if (e.relatedTarget instanceof Node) inside.current = e.currentTarget.contains(e.relatedTarget);
+      }}
+    >
+      {question && now && <Card {...props} question={question} now={now} />}
+      {!question && now?.over && <Over agent={state.agent} now={now} close={() => change(thread, () => undefined)} />}
+      <Says text={question && now ? spoken(question, now) : ""} />
+    </div>
+  );
+}
+
+/** For a screen reader. Its place is there first: what comes into it later is read out. */
+function Says({ text }: { text: string }) {
+  const [said, say] = useState("");
+  useEffect(() => say(text), [text]);
+  return <p class="hidden" role="status">{said}</p>;
+}
+
+const who = (q: Question): string => q.asked_by.name || q.asked_by.agent;
+
+function spoken(q: Question, d: Draft): string {
+  if (d.sent !== undefined) return "Answer sent";
+  if (d.flies) return "Sending your answer";
+  return `${d.note?.of === "new" ? "This is a new question. " : ""}${who(q)} asks: ${q.kind === "permission" ? title(q) : q.text}`;
+}
+
+function title(q: Question): string {
+  if (q.plan) return `${who(q)} has a plan. May it start?`;
+  if (q.kind === "permission") return q.command === undefined ? `${who(q)} asks for your permission` : `${who(q)} wants to run a command`;
+  return q.text.split("\n")[0] ?? "";
+}
+
+/** An agent's text, with a sign for each character that can't be seen. */
+function Exact({ of }: { of: string }) {
+  return (
+    <>
+      {signs(of).map((p, i) => ("sign" in p ? <span key={i} class="q-sign" title="A character that can’t be seen">{p.sign}</span> : p.text))}
+    </>
+  );
+}
+
+function Card({ thread, state, question: q, plan, ask, up, now: d }: QuestionProps & { question: Question; now: Draft }) {
+  const body = useRef<HTMLDivElement>(null);
+  const send = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [steady] = useState(() => new Steady());
+  const sight = useRef(new Sight());
+  const at = useRef("");
+  const held = useRef(false);
+  const born = useRef(0);
+  const [seen, setSeen] = useState(false);
+  /** Why the last press did nothing. */
+  const [early, setEarly] = useState(false);
+
+  /** What is asked, and how much of it is shown: opened, a command has to be read on. */
+  const shown = `${d.id} ${d.opened}`;
+
+  /** Where all stands now. */
+  const look = (): void => {
+    const [b, s, box] = [body.current, send.current, body.current?.closest(".scroll")];
+    if (!b || !box || document.hidden) return;
+    const time = performance.now();
+    if (s) {
+      const r = s.getBoundingClientRect();
+      const place = [r.x, r.y, r.width, r.height].map(Math.round).join(" ");
+      if (place !== at.current) steady.moved(time);
+      at.current = place;
+    }
+    const [r, v] = [b.getBoundingClientRect(), box.getBoundingClientRect()];
+    if (sight.current.sees(Math.max(v.top, 0) - r.top, Math.min(v.bottom, innerHeight) - r.top, r.height)) {
+      steady.seen(time);
+      setSeen(true);
+    }
+  };
+  const looks = useRef(look);
+  looks.current = look;
+
+  useLayoutEffect(() => {
+    if (steady.shows(shown, performance.now())) {
+      sight.current = new Sight();
+      setSeen(false);
+      setEarly(false);
+    }
+    look();
+  });
+  const first = useRef(true);
+  useLayoutEffect(() => {
+    born.current = performance.now();
+    // Another question in the place of the one before: who was in it begins at its beginning.
+    if (!first.current && body.current?.parentElement?.contains(document.activeElement)) heading.current?.focus({ preventScroll: true });
+    first.current = false;
+  }, [d.id]);
+  useEffect(() => steady.moved(performance.now()), [up]);
+  useEffect(() => {
+    const box = body.current?.closest(".scroll");
+    const looked = (): void => looks.current();
+    // The window lay behind another, and what lay over it isn't known.
+    const front = (): void => {
+      if (document.hidden) return;
+      steady.moved(performance.now());
+      looks.current();
+    };
+    const sizes = new ResizeObserver(looked);
+    for (const el of [box, box?.firstElementChild, body.current]) if (el) sizes.observe(el);
+    box?.addEventListener("scroll", looked, { passive: true });
+    addEventListener("focus", front);
+    document.addEventListener("visibilitychange", front);
+    return () => {
+      sizes.disconnect();
+      box?.removeEventListener("scroll", looked);
+      removeEventListener("focus", front);
+      document.removeEventListener("visibilitychange", front);
+    };
+  }, []);
+  useEffect(() => {
+    if (d.sent === undefined) return;
+    const timer = setTimeout(() => change(thread, (was) => was && stands(was)), GOES_ON);
+    return () => clearTimeout(timer);
+  }, [d.sent, thread]);
+  useEffect(() => {
+    if (!early) return;
+    const timer = setTimeout(() => setEarly(false), 4000);
+    return () => clearTimeout(timer);
+  }, [early]);
+
+  const alter = (to: (was: Draft) => Draft): void => change(thread, (was) => (was?.id === d.id ? to(was) : was));
+  const answerable = state.target !== undefined && (q.plan !== true || Boolean(plan));
+  const may = open(q, d, answerable);
+  const whole = offer(q);
+  const none = !answerable || (whole.choices.length === 0 && !whole.words);
+  const folded = folds(q) && !d.opened;
+  const ready = up && reply(q, d, answerable) !== undefined;
+
+  const press = (e: MouseEvent): void => {
+    // (detail 0: a key, not a pointer)
+    const repeat = e.detail === 0 && held.current;
+    held.current = false;
+    look();
+    const mine = draft(thread);
+    if (!mine || mine.id !== d.id) return;
+    const what = params(thread, state, q, mine, up && answerable);
+    if (!what) return;
+    if (!steady.counts(shown, performance.now(), repeat)) return setEarly(true);
+    const key = crypto.randomUUID();
+    const says = told(q, mine);
+    change(thread, () => flies(mine, key));
+    void ask("answer", what, key).then((was) => settle(key, (then) => settles(then, key, was, says)));
+  };
+
+  if (d.sent !== undefined) return <section class="q" aria-label="Your answer"><p class="q-sent"><span aria-hidden="true">✓</span> You answered: <b><Exact of={d.sent} /></b></p></section>;
+
+  const [, ...more] = q.text.split("\n");
+  const under = q.kind === "permission" || q.plan ? q.text : more.join("\n").trim();
+  const kind = q.multi ? "checkbox" : "radio";
+  const mark = (n: number, on: boolean) => (q.multi ? <span class="q-tick" aria-hidden="true">{on ? "✓" : ""}</span> : <span class="q-num" aria-hidden="true">{n}</span>);
+  return (
+    <section class="q" aria-labelledby="q-title">
+      {d.note && <Noted note={d.note} agent={who(q)} text={d.text} />}
+      <div
+        onClickCapture={(e) => {
+          if (performance.now() - born.current >= OPENS) return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+      >
+        <div class="q-body" ref={body}>
+          <p class="q-by">
+            <Logo agent={q.asked_by.agent} /><span class="glyph asks" aria-hidden="true">◆</span><b>{who(q)} asks</b>
+            {q.tabs.length > 1 && <span class="q-step">Question {q.tab + 1} of {q.tabs.length}</span>}
+          </p>
+          <h2 id="q-title" ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
+          {under !== "" && <p class="q-text"><Exact of={under} /></p>}
+          {q.kind === "permission" && <p class="q-where">On {q.machine}, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
+          {q.plan && plan && <div class="q-plan" role="group" aria-label="The plan"><Markdown text={plan} /></div>}
+          {q.command !== undefined && (
+            <div class={folded ? "q-command q-folded" : "q-command"}>
+              <pre tabIndex={0} aria-label="The command"><bdo dir="ltr"><Exact of={q.command} /></bdo></pre>
+              {folded && <button type="button" onClick={() => alter((was) => ({ ...was, opened: true }))}>Show the whole command</button>}
+            </div>
+          )}
+          <fieldset class="q-options" aria-labelledby="q-title">
+            {q.options.map((o, i) => {
+              const n = i + 1;
+              if (whole.words && n === q.write_in) return undefined;
+              const on = d.picks.includes(n);
+              const shut = !may.choices.includes(n);
+              return (
+                <label key={n} class={shut && !d.flies ? "q-option q-shut" : "q-option"}>
+                  <input type={kind} name="q-option" checked={on} disabled={shut} onChange={() => alter((was) => pick(was, q, n))} />
+                  {mark(n, on)}
+                  <span class="q-label"><Exact of={o} /></span>
+                  {q.notes[i] && <span class="q-note"><Exact of={q.notes[i]} /></span>}
+                </label>
+              );
+            })}
+            {whole.words && (
+              <div class={may.words || d.flies ? "q-option" : "q-option q-shut"}>
+                <label class="q-pick">
+                  <input type={kind} name="q-option" checked={d.own} disabled={!may.words} aria-label="In your own words" onChange={() => alter((was) => pick(was, q, "own"))} />
+                  {mark(q.write_in ?? q.options.length + 1, d.own)}
+                </label>
+                <textarea
+                  class="q-own" rows={1} placeholder="Something else…" aria-label="Your own words" value={d.text} readOnly={!may.words}
+                  onInput={(e) => { const { value } = e.currentTarget; alter((was) => write(was, q, value)); }}
+                />
+              </div>
+            )}
+          </fieldset>
+        </div>
+        {none ? <Elsewhere agent={who(q)} why={q.request === undefined ? "drawn" : q.plan && !plan ? "plan" : undefined} /> : (
+          <>
+            {folded ? <p class="q-why">Read all of the command first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
+              : q.kind === "permission" && q.whole !== true && <p class="q-why">mallee can’t show all that this would run, so here you can only say no. To allow it, answer in mallee in the terminal.</p>}
+            <div class="q-send">
+              <button
+                type="button" ref={send} aria-disabled={!ready} aria-describedby="q-hint"
+                onKeyDown={(e) => { held.current = e.repeat; }} onClick={press}
+              >
+                {d.flies ? "Sending…" : d.note?.of === "failed" && !d.note.before ? "Try again" : "Send answer"}
+              </button>
+              <span id="q-hint" role={early ? "alert" : undefined}>{hint(q, d, { up, ready, seen, early })}</span>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function hint(q: Question, d: Draft, is: { up: boolean; ready: boolean; seen: boolean; early: boolean }): string {
+  if (d.flies) return "";
+  if (!is.up) return "Not connected. Your choice is kept, and nothing is sent by itself.";
+  if (is.early) return is.seen ? `Nothing was sent: this had just moved or changed. Look, then press again.` : "Nothing was sent. Scroll through the whole question first.";
+  if (d.picks.length === 0 && !d.own) return "Nothing picked yet.";
+  if (!is.ready) return d.own && d.text.trim() === "" ? "Write your answer first." : "This can’t be sent yet.";
+  if (!is.seen) return "Scroll through the whole question first.";
+  const many = d.picks.length + (d.own ? 1 : 0);
+  if (q.multi) return `${many} picked, not sent yet.`;
+  return q.tab + 1 < q.tabs.length ? "The next question comes after this one." : "Not sent yet.";
+}
+
+function Noted({ note, agent, text }: { note: Note; agent: string; text: string }) {
+  const answer = "before" in note && note.before ? "Your answer to the question before" : "Your answer";
+  const says =
+    note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still in the last line, but not picked."}`
+    : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the conversation before you answer again.`
+    : note.of === "still" ? `Your answer was given to ${agent}, but it still asks this, or asks it again. Read it before you answer again.`
+    : note.sure ? `${answer} was not sent. ${note.error}` : `${answer} may not have arrived. ${note.error}`;
+  return <p class="q-noted" role={note.of === "failed" || note.of === "maybe" ? "alert" : undefined}><span class="glyph asks" aria-hidden="true">◆</span><span>{says}</span></p>;
+}
+
+function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "plan" | undefined }) {
+  return (
+    <div class="q-why">
+      <p>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in {agent}’s own window.</p>
+      <details>
+        <summary>How to get there</summary>
+        <p>Open a terminal and run <code>mallee</code>. Choose this thread in its list, then “Answer in Terminal”.</p>
+      </details>
+    </div>
+  );
+}
+
+/** The question went away while someone was at it. */
+function Over({ agent, now: d, close }: { agent: string; now: Draft; close: () => void }) {
+  if (d.flies) return <p class="q-sent">Sending your answer…</p>;
+  const says =
+    d.note?.of === "maybe" ? "The connection was lost on the way. Nobody knows whether your answer arrived, but the question is closed now."
+    : d.note?.of === "failed" ? `${d.note.sure ? "Your answer was not sent." : "Your answer may not have arrived."} ${d.note.error}`
+    : `${agent} doesn’t ask this any more: it was answered somewhere else, or taken back. Nothing was sent from here.`;
+  return (
+    <div class="q-over" role="status">
+      <p>{says}</p>
+      {d.text.trim() !== "" && <p class="q-kept">You had written: “{d.text.trim()}”</p>}
+      <button type="button" class="plain" onClick={close}>Close</button>
+    </div>
+  );
 }

@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { OpenState, Question } from "../wire.ts";
+import { flies, folds, leaves, meets, params, pick, reply, settles, Sight, stands, write, type Draft } from "./answer.ts";
+import { change, draft, moved, settle } from "./drafts.ts";
+
+const target = { pane: "%1", pid: 7, agent: "claude", conv: "c1", machine: "here" };
+const at: OpenState = {
+  event: "state", thread: "claude:c1", target, agent: "claude", model: "", effort: "", mode: "", busy: true, stopping: false, interrupted: false,
+  starting: false, sign_in: false, background: 0, writing: "", doing: "", unconfirmed: false,
+};
+const asks = (more: Partial<Question> = {}): Question => ({
+  request: "r1", kind: "question", text: "Which bed?", options: ["Long", "Round", "Type something."], notes: [], selected: 1, multi: false, ticked: [],
+  tabs: [], tab: 0, custom: true, write_in: 3, asked_by: { name: "", agent: "claude" }, machine: "here", cwd: "~/shop", ...more,
+});
+const leave = (more: Partial<Question> = {}): Question =>
+  asks({ kind: "permission", text: "Bash command", options: ["Yes", "Always", "No"], custom: false, command: "npm test", whole: true, once: 1, deny: 3, ...more });
+const many = asks({ multi: true, ticked: [true, false, false] });
+const fresh = (q: Question): Draft => meets(undefined, at, q);
+const closed = { error: "The question changed or closed. Nothing was sent.", code: "changed" as const };
+
+test("nothing is picked at first, wherever the agent's cursor and ticks are", () => {
+  assert.equal(reply(asks({ selected: 2 }), fresh(asks()), true), undefined);
+  assert.equal(reply(many, fresh(many), true), undefined);
+});
+
+test("one choice, several, own words, and several with own words", () => {
+  const q = asks();
+  const two = pick(pick(fresh(q), q, 1), q, 2);
+  assert.deepEqual(reply(q, two, true), { n: [2] });
+  assert.deepEqual(reply(q, write(two, q, " by the wall "), true), { text: "by the wall" });
+  assert.equal(reply(q, write(two, q, "  "), true), undefined);
+  assert.deepEqual(reply(q, pick(write(two, q, "by the wall"), q, 1), true), { n: [1] }, "words that aren't picked don't go");
+  const both = pick(pick(fresh(many), many, 2), many, 1);
+  assert.deepEqual(reply(many, both, true), { n: [1, 2] });
+  assert.deepEqual(reply(many, pick(both, many, 1), true), { n: [2] });
+  assert.deepEqual(reply(many, write(both, many, "herbs"), true), { text: "herbs", ticked: [true, true, false] });
+  const { write_in: _, ...stream } = many;
+  assert.deepEqual(reply(stream, write(both, stream, "herbs"), true), { text: "Long, Round, herbs" });
+});
+
+test("a permission not known whole, or folded, takes only its No", () => {
+  for (const q of [leave({ whole: false }), leave({ command: "a\n".repeat(20) })]) {
+    assert.equal(reply(q, pick(fresh(q), q, 1), true), undefined);
+    assert.equal(reply(q, pick(fresh(q), q, 2), true), undefined);
+    assert.deepEqual(reply(q, pick(fresh(q), q, 3), true), { n: [3] });
+  }
+  const long = leave({ command: "x".repeat(900) });
+  assert.ok(folds(long) && !folds(leave()));
+  assert.deepEqual(reply(long, { ...pick(fresh(long), long, 1), opened: true }, true), { n: [1] });
+});
+
+test("another question begins with no choice, says so, and keeps what was written, unpicked", () => {
+  const q = asks();
+  const next = asks({ request: "r2", text: "Which herbs?" });
+  const was = write(fresh(q), q, "by the wall");
+  const now = meets(was, at, next);
+  assert.deepEqual([now.picks, now.own, now.text, now.note], [[], false, "by the wall", { of: "new" }]);
+  assert.equal(reply(next, now, true), undefined);
+  // asked again in the same words, under another request
+  const again = meets(pick(fresh(leave()), leave(), 1), at, leave({ request: "r2" }));
+  assert.deepEqual([again.picks, again.note], [[], { of: "new" }]);
+  assert.equal(meets(fresh(q), at, asks({ request: "r2" })).note, undefined, "nothing was picked, and it says the same");
+  // another agent process in the same place
+  assert.deepEqual(meets(pick(fresh(q), q, 1), { ...at, target: { ...target, pid: 8 } }, q).picks, []);
+});
+
+test("a choice belongs to the plan it was made for", () => {
+  const q = asks({ plan: true, custom: false });
+  const yes = pick(meets(undefined, at, q, "one"), q, 1);
+  assert.equal(meets(yes, at, q, "one"), yes);
+  assert.deepEqual([meets(yes, at, q, "two").picks, meets(yes, at, q, "two").note], [[], { of: "new" }]);
+  assert.deepEqual(meets(yes, at, q).picks, []);
+});
+
+test("drawn again without a request nothing can be sent, and with the same one the choice is still there", () => {
+  const q = asks();
+  const picked = pick(fresh(q), q, 1);
+  const { request: _, ...drawn } = q;
+  const now = meets(picked, at, drawn);
+  assert.equal(reply(drawn, now, true), undefined);
+  assert.deepEqual(reply(q, meets(now, at, q), true), { n: [1] });
+  assert.deepEqual(meets(now, at, asks({ request: "r2" })).picks, []);
+});
+
+test("answered here, the next of several questions comes without a word; answered elsewhere it is said", () => {
+  const q = asks();
+  const sent = settles(flies(pick(fresh(q), q, 1), "k"), "k", { result: true }, "Long");
+  assert.equal(sent?.sent, "Long");
+  assert.equal(sent && reply(q, sent, true), undefined, "not a second time");
+  assert.equal(sent && meets(sent, at, asks({ request: "r2", text: "And then?" })).note, undefined);
+  assert.equal(sent && leaves(sent), undefined);
+  assert.deepEqual(sent && stands(sent).note, { of: "still" });
+  assert.deepEqual(sent && stands(sent).picks, []);
+  assert.equal(leaves(fresh(q)), undefined);
+  assert.equal(leaves(pick(fresh(q), q, 1))?.over, true);
+});
+
+test("what became of an answer is said, also where the next question stands already", () => {
+  const q = asks();
+  const gone = flies(pick(fresh(q), q, 1), "k");
+  assert.equal(reply(q, gone, true), undefined, "one at a time");
+  assert.deepEqual(settles(gone, "k", closed, "Long")?.note, { of: "failed", error: closed.error, sure: true });
+  assert.deepEqual(settles(gone, "k", closed, "Long")?.picks, [1]);
+  assert.deepEqual(settles(gone, "k", { error: "claude still asks this." }, "Long")?.note, { of: "failed", error: "claude still asks this.", sure: false });
+  assert.deepEqual(settles(gone, "k", { error: "", code: "maybe" }, "Long")?.note, { of: "maybe" });
+  assert.equal(settles(gone, "other", closed, "Long"), gone);
+  const next = meets(gone, at, asks({ request: "r2", text: "And then?" }));
+  assert.deepEqual([next.picks, next.note], [[], undefined]);
+  assert.deepEqual(settles(next, "k", closed, "Long")?.note, { of: "failed", error: closed.error, sure: true, before: true });
+  assert.equal(settles(next, "k", { result: true }, "Long")?.sent, undefined, "the next one isn't answered");
+  const over = leaves(gone);
+  assert.equal(over && settles(over, "k", { result: true }, "Long"), undefined);
+  assert.equal(over && settles(over, "k", closed, "Long")?.over, true);
+});
+
+test("the question goes back whole and as it came, and nothing goes without a connection", () => {
+  const q = leave();
+  const yes = pick(fresh(q), q, 1);
+  assert.deepEqual(params("claude:c1", at, q, yes, true), { thread: "claude:c1", target, question: q, n: [1] });
+  assert.equal(params("claude:c1", at, q, yes, false), undefined);
+  const { target: _, ...rest } = at;
+  assert.equal(params("claude:c1", rest, q, yes, true), undefined);
+});
+
+test("a question taller than its window was seen once all its parts were", () => {
+  const sight = new Sight();
+  assert.equal(sight.sees(600, 1000, 1000), false);
+  assert.equal(sight.sees(0, 400, 1000), false, "not what lies between");
+  assert.equal(sight.sees(300, 700, 1000), false);
+  assert.equal(sight.sees(600, 1200, 1000), true);
+  assert.equal(new Sight().sees(-50, 900, 800), true);
+  assert.equal(new Sight().sees(900, 1000, 800), false);
+});
+
+test("an answer on its way finds its card under the thread's new name", () => {
+  const q = asks();
+  change("pane:1", () => flies(pick(fresh(q), q, 1), "k"));
+  moved("pane:1", "claude:c1");
+  settle("k", (was) => settles(was, "k", { result: true }, "Long"));
+  assert.equal(draft("pane:1"), undefined);
+  assert.equal(draft("claude:c1")?.sent, "Long");
+});

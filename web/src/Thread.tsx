@@ -8,6 +8,7 @@ import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
 import type { Desk, Sent } from "./desk.ts";
 import { mayWrite } from "./desk.ts";
+import { planOf } from "./cards/plan.ts";
 import { QuestionCard } from "./cards/Question.tsx";
 import type { Link } from "./link.ts";
 import type { AgentName, Turn } from "./wire.ts";
@@ -37,7 +38,7 @@ export function Thread({ open, koala, now, ask, up, desk }: { open: Open; koala:
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {state?.writing && <Markdown text={state.writing} />}
-      {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} plan={entries.findLast((e) => e.turn.plan)?.turn.plan} ask={ask} up={up} />}
+      {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} plan={planOf(entries)} ask={ask} up={up} />}
       {state && <Now open={open} koala={koala} now={now} />}
     </Log>
   );
