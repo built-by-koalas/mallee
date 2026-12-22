@@ -203,7 +203,8 @@ impl InboxPreview {
 
     pub fn detail(self, working: bool) -> Detail {
         let asks = self.question.map(|text| types::Asks {
-            text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
+            // the same words asked again are another question
+            prompt: self.prompt.clone(), text, options: self.options, notes: self.notes, own: self.own, ..Default::default()
         });
         Detail { said: self.said, doing: self.doing, sign_in: self.sign_in, working, asks, prompt: self.prompt, thread: self.thread, ..Default::default() }
     }
@@ -3632,6 +3633,12 @@ mod tests {
         // one asked for (/recap) is said all the same
         s.take(Msg::Recap(recap::Kind::Whole, Some("all of it".into())));
         assert!(s.recap.is_some());
+    }
+
+    #[test]
+    fn a_question_from_another_machine_is_known_by_its_prompt() {
+        let ask = |prompt: &str| InboxPreview { question: Some("Run ls?".into()), prompt: Some(prompt.into()), ..Default::default() }.detail(false).asks.unwrap();
+        assert!(asks::same(&ask("p1"), &ask("p1")) && !asks::same(&ask("p1"), &ask("p2")));
     }
 
     #[test]

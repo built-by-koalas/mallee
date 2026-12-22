@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BIN = str(Path(sys.argv[1]).resolve())
 SIZES = [(160, 48), (100, 30), (96, 30), (80, 24)]
-SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review", "thread-ask", "thread-subs", "thread-compare", "thread-stop"]
+SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review", "thread-ask", "thread-command", "thread-subs", "thread-compare", "thread-stop"]
 SIDEBAR = 32            # its columns are 0 to 31, the rule after it at 32
 MARGIN = 2              # clear columns at each side of the main area
 RULE = 1                # the row of the rule under the tabs
@@ -186,6 +186,10 @@ def check(shot: Shot) -> None:
         box = next((y for y in range(last, RULE, -1) if re.match(r"  (  )?[❯❮]", shot.words(y, left, end))), last)
         rows = [y for y in range(RULE + 2, box - 2) if shot.words(y, left, end).strip()]
         for a, b in zip(rows, rows[1:]): shot.want(b - a <= 2, "two blank rows between blocks", b)
+        if name.startswith("thread-command"):
+            says = [y for y in range(shot.rows) if re.search(r"more lines? · .+ shows all|lines shown · ", shot.words(y, left, end))]
+            shot.want(len(says) == 1, "a cut question doesn't say so once", last)
+            if says: shot.want(all(re.search(rf"\b{n}  (Yes|No)", shot.words(says[0] + n, left, end)) for n in (1, 2, 3)), "its choices not right under that", says[0])
     elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
     else: shot.main(left, rules[-1]); shot.foot(left, rules[-1])     # the agents beside the thread
 

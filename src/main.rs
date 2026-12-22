@@ -667,6 +667,11 @@ struct Question {
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
+    /// rows PageUp and PageDown go: all but one of those its text has
+    page: std::cell::Cell<usize>,
+    /// how far its text was shown, row after row from the first, at that width; and that all of it was, once
+    read: std::cell::Cell<(u16, usize)>,
+    whole: std::cell::Cell<bool>,
     /// blank rows its card has room for: 1 over what sends the answer, 2 between the choices as well
     air: std::cell::Cell<u8>,
     missing_since: Option<Instant>,
@@ -694,7 +699,14 @@ impl Question {
 
     fn scroll(&self, rows: isize) {
         self.follow.set(false);
-        self.offset.set(self.offset.get().saturating_add_signed(rows).min(self.overflow.get()));
+        // several keys before one drawing pass no row by unshown
+        let far = if self.whole.get() { self.overflow.get() } else { self.overflow.get().min(self.read.get().1) };
+        self.offset.set(self.offset.get().saturating_add_signed(rows).min(far));
+    }
+
+    fn turn_page(&self, up: bool) {
+        let rows = self.page.get().max(1) as isize;
+        self.scroll(if up { -rows } else { rows });
     }
 
     fn back(&mut self) {
@@ -749,6 +761,8 @@ struct App {
     pub sub_answer: Option<(String, u64, u64)>,
     /// a sub's question last answered, kept where another had taken its place: its pane, which
     pub sub_changed: Option<(String, u64)>,
+    /// the Send buttons of subs' questions last drawn as such, by their keys: the others open the sub's thread
+    pub sub_sends: std::cell::RefCell<std::collections::HashSet<String>>,
     /// the pane followed, and since when (seconds)
     pub followed: (String, i64),
     pub folds: Vec<(usize, String)>,
@@ -1086,6 +1100,7 @@ impl App {
             stop: None,
             composer_at: Default::default(),
             sub_changed: None,
+            sub_sends: Default::default(),
             followed: Default::default(),
             opened_folds: Default::default(),
             sub_open: None,
@@ -1676,7 +1691,7 @@ impl App {
                 continue;
             }
             if self.answer_row(&row.key, n).is_ok() {
-                self.session.note = format!("answering yes in {t}: {text}");
+                self.session.note = format!("answering yes in {t}: {}", sub::on_one_row(&text));
             }
             self.answered.insert(t, (text, Instant::now()));
         }
@@ -1799,6 +1814,9 @@ impl App {
                     if self.marks_first(&r) {
                         self.inbox_pick = Some((r.key, a, n));
                     } else { self.send_inbox(&r, n); }
+                } else if self.dash_shown.borrow().is_some() && self.shown_question().is_none() {
+                    self.session.note = "The question changed. Review the choices again.".into();
+                    self.session.dirty = true;
                 } else if r.state == "asks" {
                     self.session.note = format!("{} asks in {} · {}", r.actor(), r.name, self.keys.hint("enter", "open to answer"));
                 }
@@ -2952,10 +2970,21 @@ impl App {
 
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
+        if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
         self.question.sending = true;
         self.question.error = None;
         self.session.note.clear();
         self.session.answer(answer, self.question.ticks.clone());
+    }
+
+    /// Whether `n` is a yes to more than was shown of the question; its card says so then, and shows where it left off.
+    fn unread(&mut self, n: u64) -> bool {
+        let q = &mut self.question;
+        if q.whole.get() || !self.session.state.asks.as_ref().is_some_and(|a| sub::grants(a, n)) { return false; }
+        q.follow.set(false);
+        q.offset.set(q.offset.get().min(q.read.get().1));
+        q.error = Some(self.keys.questions.hint(&self.keys, KeyCode::PageDown, "shows the rest. A yes is only to what was shown whole"));
+        true
     }
 
     fn answer(&mut self, n: u64) {
@@ -3002,11 +3031,12 @@ impl App {
                 return;
             }
             let (note, words) = (asks::takes_note(a), words.text.clone());
+            if note && self.unread(n) { return; }
             self.answer_words = Some((self.session.target().epoch, words.clone()));
             return self.reply(if note { asks::Reply::Note(n, words) } else { asks::Reply::Words(words) });
         }
         if !a.ticked.is_empty() { return self.submit_ticks(); }
-        if self.question.offscreen.get() {
+        if self.question.offscreen.get() && sub::grants(a, n) {
             self.question.pick = Some(n as usize - 1);
             self.question.follow.set(true);
             return;
@@ -3095,7 +3125,7 @@ impl App {
                 KeyCode::Esc => self.question.back(),
                 KeyCode::Enter => self.submit_question(),
                 KeyCode::Up | KeyCode::Down => { field.vertical(key == KeyCode::Up); }
-                KeyCode::PageUp | KeyCode::PageDown => self.question.scroll(if key == KeyCode::PageUp { -4 } else { 4 }),
+                KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(key == KeyCode::PageUp),
                 _ => field.field_key(key),
             }
             return;
@@ -3112,7 +3142,7 @@ impl App {
         match action.unwrap_or(KeyCode::Null) {
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
             KeyCode::Down => self.question.pick = Some((i + 1).min(a.options.len() - 1)),
-            KeyCode::PageUp | KeyCode::PageDown => self.question.scroll(if action == Some(KeyCode::PageUp) { -4 } else { 4 }),
+            KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
             KeyCode::Left if !a.tabs.is_empty() => self.question_tab(a.tab.saturating_sub(1)),
             KeyCode::Tab if asks::takes_note(a) => self.question.type_words(""),
             KeyCode::Right | KeyCode::Tab if !a.tabs.is_empty() => self.question_tab(a.tab + 1),
@@ -4150,6 +4180,23 @@ impl App {
         self.folds.binary_search_by_key(&line, |(row, _)| *row).ok().map(|i| self.folds[i].1.as_str())
     }
 
+    /// The sub a Send button is for, and whether it sends a plain no.
+    pub fn sends(&self, key: &str) -> Option<(String, bool)> {
+        let (rest, n) = key.strip_prefix("send|")?.rsplit_once('|')?;
+        let (pane, asked) = rest.rsplit_once('|')?;
+        let (p, tab) = self.running_subs().into_iter().find(|(p, _)| p.id == pane)?;
+        let no = tab.and_then(|t| t.question).is_some_and(|q| q.key().to_string() == asked && n.parse::<u64>().is_ok_and(|n| !sub::grants(&q.asks, n)));
+        Some((p.name, no))
+    }
+
+    /// A line's key as the line was drawn: a Send button drawn as one that opens the sub's thread does that.
+    fn drawn_key(&self, key: &str) -> String {
+        match key.strip_prefix("send|").and_then(|rest| rest.rsplitn(3, '|').nth(2)) {
+            Some(pane) if !self.sub_sends.borrow().contains(key) => format!("tab|{pane}"),
+            _ => key.into(),
+        }
+    }
+
     /// What a line of the thread does, by its key: a fold opens or closes; a sub's line goes into it,
     /// answers it, or puts words about it in the message box.
     fn open_row(&mut self, key: &str) {
@@ -4203,7 +4250,7 @@ impl App {
         let Some(mut n) = self.nav.take() else { return };
         n.at = n.at.min(lines.len().saturating_sub(1));
         // ↵ or o on a fold (thinking, tool calls): opens it in place, or closes it again
-        let fold = self.fold_at(n.at).map(String::from);
+        let fold = self.fold_at(n.at).map(|k| self.drawn_key(k));
         if n.anchor.is_none() && matches!(key.code, KeyCode::Enter | KeyCode::Char('o')) && let Some(f) = fold {
             // a subagent's card: its thread, in place of this one
             if f.starts_with("sub|") {
@@ -5709,7 +5756,7 @@ impl App {
                 self.mode_pick = i;
                 self.overlay_key(enter);
             }
-            Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| k.clone()) {
+            Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| self.drawn_key(k)) {
                 Some(key) => self.open_row(&key),
                 None => self.session.note = "That line changed. Nothing was done.".into(),
             },
@@ -6042,7 +6089,9 @@ impl App {
         }
         // beside a review, the agent's card has the keys until ⌃R, or esc on it empty, gives them back
         if self.review.is_some() && self.on_agent {
-            let back = (ctrl && key.code == KeyCode::Char('r')) || (key.code == KeyCode::Esc && self.input.text.is_empty() && !self.session.working());
+            // a question's own Esc first: out of its note, or closing it
+            let asks = self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty());
+            let back = (ctrl && key.code == KeyCode::Char('r')) || (key.code == KeyCode::Esc && self.input.text.is_empty() && !self.session.working() && !asks);
             if back {
                 self.on_agent = false;
                 return;
