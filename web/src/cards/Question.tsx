@@ -62,7 +62,7 @@ export function QuestionCard(props: QuestionProps) {
         else {
           const { target } = e;
           setTimeout(() => {
-            if (target instanceof Node && target.isConnected && document.hasFocus() && document.activeElement === document.body) inside.current = false;
+            if (target instanceof Element && target.isConnected && !target.matches(":disabled") && document.hasFocus() && document.activeElement === document.body) inside.current = false;
           });
         }
       }}
@@ -219,6 +219,11 @@ function Card({ thread, state, question, ask, up, now: d, inside }: QuestionProp
   const may = open(question, d, answerable);
   const whole = offer(question);
   const none = !answerable || (whole.choices.length === 0 && !whole.words);
+  // Shut for a moment (drawn again), and what had the keyboard with it: it goes back to the choice.
+  useLayoutEffect(() => {
+    if (none || !inside.current || document.activeElement !== document.body) return;
+    (body.current?.querySelector<HTMLElement>("input:checked:enabled") ?? heading.current)?.focus({ preventScroll: true });
+  }, [none]);
   const folded = folds(q) && !d.opened;
   const ready = up && reply(question, d, answerable) !== undefined;
 

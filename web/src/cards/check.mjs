@@ -215,6 +215,18 @@ const rules = {
 };
 
 Object.assign(rules, {
+  async "a permission that claude draws again, for a moment without its command, keeps its choice and is no new question"() {
+    const p = await open("A permission drawn again");
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    await p.locator(".q-why", { hasText: "can’t be answered here yet" }).waitFor();
+    assert.equal(await p.locator(".q-option input").nth(2).isChecked(), true);
+    assert.equal(await p.locator(".q-noted, .q-send").count(), 0);
+    assert.deepEqual(await answers(p), []);
+  },
+});
+
+Object.assign(rules, {
   async "after words that were given the card goes without another word"() {
     const p = await open("Export the orders");
     await p.locator(".q-own").fill("For the bookkeeper");

@@ -16,6 +16,8 @@ export interface Draft {
   gave?: string;
   /** What that question says, for one that only is asked again. */
   says: string;
+  /** Of a permission: apart from what it says, as a redraw can be without it. */
+  command: string | undefined;
   /** Options from 1, in no order. */
   picks: readonly number[];
   /** Words of one's own are picked. What is written stays also where they aren't. */
@@ -48,14 +50,14 @@ export type Note =
   /** It was given to the agent, which still asks. */
   | { of: "still" };
 
-const saysOf = (q: Question): string => JSON.stringify([q.kind, q.text, q.options, q.command, q.cwd, q.plan_version]);
+const saysOf = (q: Question): string => JSON.stringify([q.kind, q.text, q.options, q.cwd, q.plan_version]);
 const begun = (d: Draft): boolean => d.picks.length > 0 || d.text.trim() !== "";
 
 /** The question that is asked now. A choice belongs to one question, whose plan is in it by its version: another one begins with none. */
 export function meets(was: Draft | undefined, state: Pick<OpenState, "target">, q: Question): Draft {
   const id = identity(state, q);
   const says = saysOf(q);
-  if (was && (was.id === id || (q.request === undefined && was.says === says))) {
+  if (was && (was.id === id || (q.request === undefined && was.says === says && (q.command === undefined || q.command === was.command)))) {
     // (without a request it is being drawn again: nothing can be sent until it is the same one, and then it is as it was)
     if (!was.over) return was;
     const { over: _, ...back } = was;
@@ -64,12 +66,13 @@ export function meets(was: Draft | undefined, state: Pick<OpenState, "target">, 
   // (one without a request can be the same one, drawn again)
   const request = q.request ?? was?.request;
   const went = was?.went !== undefined && was.request === request ? { went: was.went, ...(was.gave !== undefined && { gave: was.gave }) } : {};
-  const fresh: Draft = { id, request, ...went, says, picks: [], own: false, text: "", opened: false, round: 0 };
+  const fresh: Draft = { id, request, ...went, says, command: q.command, picks: [], own: false, text: "", opened: false, round: 0 };
   if (!was) return fresh;
   const flies = was.flies && { flies: was.flies };
   if (was.sent !== undefined || was.flies) return { ...fresh, ...flies };
   // What was written stays, picked by nobody.
-  if (begun(was) || was.says !== says) return { ...fresh, text: was.text, note: { of: "new" } };
+  // (seen first as it was being drawn, without a request, it is the same one)
+  if (begun(was) || was.says !== says || (was.request !== undefined && was.command !== q.command)) return { ...fresh, text: was.text, note: { of: "new" } };
   return fresh;
 }
 
