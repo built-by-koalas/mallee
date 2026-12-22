@@ -10,7 +10,7 @@ use crate::{
 use gpui::{Context, Div, Entity, EventEmitter, FontWeight, Role, SharedString, Stateful, Task, Window, deferred, div, prelude::*, px};
 use mallee::{
     agents::AgentInfo,
-    factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Purpose, Role as Part, STARTER, Way, Workflow},
+    factory::{self, By, Choice, Gate, Input, Listing, Origin, Preview, Purpose, Role as Part, STARTER, Way, Workflow, said::words},
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -60,31 +60,6 @@ pub(crate) struct Setup {
     agents: Arc<Vec<AgentInfo>>,
     note: Option<String>,
     task: Option<Task<()>>,
-}
-
-/// A command line as its words. Mallee runs it with no shell, so quotes only hold spaces together.
-fn words(line: &str) -> Result<Vec<String>, String> {
-    let (mut out, mut word, mut quote) = (vec![], None::<String>, None);
-    for c in line.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => word.get_or_insert_default().push(c),
-            None if c == '\'' || c == '"' => {
-                quote = Some(c);
-                word.get_or_insert_default();
-            }
-            None if c.is_whitespace() => out.extend(word.take()),
-            None => word.get_or_insert_default().push(c),
-        }
-    }
-    if quote.is_some() {
-        return Err("A quote is not closed.".into());
-    }
-    out.extend(word);
-    if out.iter().any(|w| matches!(w.as_str(), "|" | "||" | "&&" | ";" | ">" | "<")) {
-        return Err("A check is one command, run with no shell. Put more than one in a script.".into());
-    }
-    Ok(out)
 }
 
 /// The lines of `new` against `old`: each its number, sign and words.

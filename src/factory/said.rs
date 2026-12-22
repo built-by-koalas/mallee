@@ -80,6 +80,31 @@ pub fn reviewed(run: &Run) -> Option<(&Attempt, &str, usize, usize)> {
     reviews.next_back()
 }
 
+/// A command line as its words. Mallee runs it with no shell, so quotes only hold spaces together.
+pub fn words(line: &str) -> Result<Vec<String>, String> {
+    let (mut out, mut word, mut quote) = (vec![], None::<String>, None);
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.get_or_insert_default().push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => out.extend(word.take()),
+            None => word.get_or_insert_default().push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err("A quote is not closed.".into());
+    }
+    out.extend(word);
+    if out.iter().any(|w| matches!(w.as_str(), "|" | "||" | "&&" | ";" | ">" | "<")) {
+        return Err("A check is one command, run with no shell. Put more than one in a script.".into());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Answered, AskKey, AskKind, BUG_FIX, Base, FILE, Host, Input, Origin, Preview, RunStep, parse};
@@ -224,5 +249,13 @@ mod tests {
         let note = json!({"kind": "note", "slug": "plan", "version": 1});
         r.steps = vec![step("review", vec![attempt(1, json!([review("first", 3, 2)])), attempt(2, json!([review("second", 1, 0), note]))]), step("accept", vec![attempt(1, json!([]))])];
         assert_eq!(reviewed(&r).map(|(a, slug, findings, blockers)| (a.number, slug, findings, blockers)), Some((2, "second", 1, 0)));
+    }
+
+    #[test]
+    fn a_checks_words_are_split_as_typed() {
+        assert_eq!(words("  cargo test  'two words' a\"b c\"d ''").unwrap(), ["cargo", "test", "two words", "ab cd", ""]);
+        assert_eq!(words("grep 'a | b'").unwrap(), ["grep", "a | b"], "inside a word it is no pipe");
+        assert_eq!(words("sh 'it").unwrap_err(), "A quote is not closed.");
+        assert!(words("a && b").unwrap_err().starts_with("A check is one command"));
     }
 }
