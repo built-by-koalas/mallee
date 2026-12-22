@@ -739,6 +739,9 @@ impl Shell {
             cx,
             move |say| say(machine::remove(&name)),
             move |s, removed, cx| {
+                if removed.is_ok() {
+                    s.forget_worktrees(&gone, cx);
+                }
                 let Some(p) = &mut s.machines else { return };
                 match removed {
                     Ok(said) => {

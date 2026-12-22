@@ -431,7 +431,8 @@ impl Shell {
                 .pl(px(left))
                 .when(!root, |r| r.gap(px(4.)))
                 .when(place && !root, |r| r.h(px(44.))),
-            format!("thread-{key:?}"),
+            // Koala's sub can be on a narrowed list too.
+            format!("{}thread-{key:?}", if look.koala { "koala-" } else { "" }),
             title,
             selected,
             t,

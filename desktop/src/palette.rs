@@ -660,13 +660,17 @@ impl Shell {
             self.toggle_inbox(window, cx);
         }
         let rows = self.palette_rows(cx);
-        let back = window.focused(cx);
+        let picker = self.close_worktrees();
+        let back = window.focused(cx).filter(|_| !picker);
         let palette = cx.new(|cx| Palette::new(rows, back, cx));
         cx.subscribe_in(&palette, window, |shell, _, event: &Event, window, cx| match event {
             Event::Dismiss => shell.close_palette(window, cx),
             Event::Go(go) => {
                 shell.close_palette(window, cx);
                 shell.palette_go(go.clone(), cx);
+                if matches!(go, Go::Worktree(_)) {
+                    shell.focus_filter(window, cx);
+                }
             }
             Event::New { koala, words } => {
                 shell.close_palette(window, cx);

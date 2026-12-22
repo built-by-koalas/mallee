@@ -135,6 +135,19 @@ pub fn worktrees(root: &str) -> Vec<places::Worktree> {
     worktrees_for(root, None, true)
 }
 
+/// The same worktrees by name, label, branch and folder alone, for a picker over many: no status, diff or tmux.
+pub fn worktree_names(root: &str) -> Vec<places::Worktree> {
+    let all = mallee_branches::Repo::open(std::path::Path::new(root)).and_then(|r| r.worktrees()).unwrap_or_default();
+    all.into_iter().map(|w| places::Worktree {
+        label: label(&w), name: w.name, branch: w.branch.unwrap_or_default(), main: w.main, machine: "local".into(),
+        path: w.path.to_string_lossy().into_owned(), ..Default::default()
+    }).collect()
+}
+
+fn label(w: &mallee_branches::Worktree) -> Option<String> {
+    std::fs::read_to_string(w.git_dir.join("mallee-label")).ok().filter(|s| valid_label(s))
+}
+
 /// Git lists canonical paths. A conversation can run below a checkout or reach it via a symlink.
 pub fn checkout_path<'a>(cwd: &str, paths: impl Iterator<Item = &'a std::path::Path>) -> Option<&'a std::path::Path> {
     let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.into());
@@ -285,8 +298,7 @@ fn worktrees_for(root: &str, only: Option<&str>, panes: bool) -> Vec<places::Wor
     all.into_iter().zip(stats).map(|(w, (changed, Counts { added, deleted, ahead }, _))| {
         let path = w.path.to_string_lossy().into_owned();
         let windows = windows(&path, &panes);
-        let label = std::fs::read_to_string(w.git_dir.join("mallee-label")).ok().filter(|s| valid_label(s));
-        places::Worktree { label, session: !windows.is_empty(), name: w.name, branch: w.branch.unwrap_or_default(), main: w.main, machine: "local".into(), path, windows, dirty: changed > 0, added, deleted, changed, ahead, ..Default::default() }
+        places::Worktree { label: label(&w), session: !windows.is_empty(), name: w.name, branch: w.branch.unwrap_or_default(), main: w.main, machine: "local".into(), path, windows, dirty: changed > 0, added, deleted, changed, ahead, ..Default::default() }
     }).collect()
 }
 

@@ -611,7 +611,8 @@ impl Shell {
             self.toggle_palette(window, cx);
         }
         let items = self.inbox_items();
-        let back = window.focused(cx);
+        let picker = self.close_worktrees();
+        let back = window.focused(cx).filter(|_| !picker);
         let inbox = cx.new(|cx| Inbox::new(items, back, cx));
         cx.subscribe_in(&inbox, window, |shell, _, event: &Event, window, cx| match event {
             Event::Dismiss => shell.close_inbox(window, cx),

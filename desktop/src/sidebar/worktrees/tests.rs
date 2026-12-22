@@ -47,6 +47,13 @@ fn press(cx: &mut VisualTestContext, keys: &str) {
     cx.run_until_parked();
 }
 
+/// On a button: it is pressed as the key comes up.
+fn enter(cx: &mut VisualTestContext) {
+    press(cx, "enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+}
+
 fn click(cx: &mut VisualTestContext, name: &'static str) {
     let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("missing {name}")).center();
     cx.simulate_click(at, Modifiers::default());
@@ -113,6 +120,111 @@ fn a_few_quiet_worktrees_are_listed_all_when_typed_and_the_pick_stays_as_machine
     assert_eq!(picked(cx), (69, Some(all[40].name.clone())));
 }
 
+#[test]
+fn a_click_or_a_menu_is_for_the_worktree_that_was_drawn_and_nothing_acts_out_of_sight() {
+    let mut app = TestAppContext::single();
+    app.set_global(Theme::dark());
+    let (picker, cx) = app.add_window_view(|_, cx| Picker::new("/app".into(), None, cx));
+    let said = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let focus = picker.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        let said = said.clone();
+        cx.subscribe(&picker, move |_, event, _| {
+            if let Said::Pick(Some(key)) | Said::Open(key) = event {
+                said.borrow_mut().push(key.path.clone());
+            }
+        })
+        .detach();
+    });
+    let few = vec![entry("arusha", "", 1), entry("moshi", "", 1)];
+    let more = vec![entry("aba", "box", 1), entry("arusha", "", 1), entry("moshi", "", 1)];
+    let set = |cx: &mut VisualTestContext, all: &[Entry]| {
+        picker.update(cx, |p, cx| p.set(all.to_vec(), 3, cx));
+        cx.run_until_parked();
+    };
+    let heard = || std::mem::take(&mut *said.borrow_mut());
+    let button = |button, down, position| -> gpui::PlatformInput {
+        match down {
+            true => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button, position, click_count: 1, ..Default::default() }),
+            false => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button, position, click_count: 1, ..Default::default() }),
+        }
+    };
+    // A machine answers, and the window has not drawn it yet when the click comes: also with fewer rows than before.
+    for (before, after) in [(&few, &more), (&more, &few)] {
+        set(cx, before);
+        let at = cx.debug_bounds("worktree-moshi").unwrap().center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.update(|window, cx| {
+            picker.update(cx, |p, cx| p.set(after.clone(), 3, cx));
+            for down in [true, false] {
+                window.dispatch_event(button(MouseButton::Left, down, at), cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(heard(), ["/moshi"]);
+        set(cx, before);
+        cx.update(|window, cx| {
+            picker.update(cx, |p, cx| p.set(after.clone(), 3, cx));
+            window.dispatch_event(button(MouseButton::Right, true, at), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(picker.read_with(cx, |p, _| p.menu.as_ref().map(|m| m.name.clone())).as_deref(), Some("moshi"));
+        press(cx, "escape");
+    }
+    // Pressed on one row and let go on another that took its place: neither.
+    set(cx, &few);
+    let at = cx.debug_bounds("worktree-arusha").unwrap().center();
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    set(cx, &more);
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    assert!(heard().is_empty());
+
+    // What is typed over a menu does not search behind it, and the menu goes with its row.
+    let menu = |cx: &mut VisualTestContext| picker.read_with(cx, |p, _| (p.menu.as_ref().map(|m| m.name.clone()), p.typed.buf.text.clone()));
+    picker.update(cx, |p, cx| p.open_menu(&few[1].key, cx));
+    cx.run_until_parked();
+    cx.simulate_input("xb");
+    assert_eq!(menu(cx), (Some("moshi".into()), String::new()));
+    set(cx, &few);
+    assert_eq!(menu(cx).0.as_deref(), Some("moshi"));
+    assert!(shows(cx, "worktree-menu"));
+    set(cx, &few[..1]);
+    assert_eq!(menu(cx).0, None);
+    press(cx, "d");
+    assert!(picker.read_with(cx, |p, _| p.deleting.is_none()));
+    assert!(heard().is_empty());
+}
+
+#[test]
+fn a_waiting_agent_is_among_those_a_row_shows() {
+    let mut e = entry("arusha", "", 4);
+    e.agents.push(("agy".into(), State::Waiting));
+    let working = ("codex".to_owned(), State::Working);
+    assert_eq!(first(&e), [&("agy".to_owned(), State::Waiting), &working, &working]);
+}
+
+/// The catalog names a thread's checkout by its real folder; here a link is not looked up, on the window's thread.
+#[test]
+fn placing_a_thread_reads_no_disk() {
+    let temp = std::env::temp_dir().join(format!("mallee-place-{}", std::process::id()));
+    fs::create_dir_all(temp.join("app")).unwrap();
+    let temp = fs::canonicalize(temp).unwrap();
+    let at = |name: &str| temp.join(name).to_str().unwrap().to_owned();
+    std::os::unix::fs::symlink(at("app"), at("link")).unwrap();
+    let tree = |path: String| mallee::places::Worktree { path, ..Default::default() };
+    let here = |trees| Machine { worktrees: trees, ..Default::default() };
+    let away = Machine { name: "box".into(), ..here(vec![tree("/app".into())]) };
+    let places = [here(vec![tree(at("app")), tree(at("app/trees/fix")), tree(at("app/.claude/worktrees/own"))]), away];
+    let koala = thread("koala", "claude", State::Idle, "/", None, true, vec![]);
+    let found = |folder: &str| agents(&koala, &[thread("Saves", "codex", State::Idle, &at(folder), None, true, vec![])], 0, &places).remove(0).at.path;
+    let got = [found("link"), found("app/src"), found("app/trees/fix/src"), found("app.gone"), found("app/.claude/worktrees/own")];
+    fs::remove_dir_all(&temp).unwrap();
+    assert_eq!(got, [at("link"), at("app"), at("app/trees/fix"), at("app.gone"), at("app")]);
+    assert_eq!(place("box", "/app/src", &places), Key { machine: "box".into(), path: "/app".into() });
+}
+
 /// Reaches only the "machines" kept as folders in `$FAKE`; mini never answers.
 const SSH: &str = r#"#!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -*) shift; [ "$1" = -- ] || continue;; *) target=$1; shift; break;; esac; done
@@ -173,6 +285,8 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     let new = |branch: &str| alone::run(&["new".into(), root.clone(), branch.into()]).unwrap();
     let (arusha, dodoma, kilwa) = (new("factory-core"), new("plan-fixes"), new("tui-tabs"));
     assert!(arusha.ends_with(".arusha") && dodoma.ends_with(".dodoma") && kilwa.ends_with(".kilwa"));
+    // Not looked for: the picker shows no changes.
+    fs::write(format!("{kilwa}/note"), "x").unwrap();
     mallee::remote::machine::save("box", "dev@box", None).unwrap();
     mallee::remote::machine::save("mini", "mini", None).unwrap();
 
@@ -205,7 +319,10 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
         agents_read: Some(gpui::Task::ready(())),
         ..Default::default()
     });
-    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| {
+        cx.bind_keys(crate::bindings(false));
+        window.activate_window();
+    });
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.run_until_parked();
 
@@ -223,6 +340,27 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     assert_eq!(live, 6);
     let listed: Vec<_> = listed.iter().map(|(n, a)| (n.as_str(), *a)).collect();
     assert_eq!(listed, [("arusha", 4), ("mallee", 3), ("moshi", 1), ("mallee", 0), ("dodoma", 0), ("kilwa", 0)]);
+
+    assert!(view.read_with(cx, |s, _| s.worktrees.projects[&root].machines.iter().flat_map(|m| &m.worktrees).all(|w| !w.dirty)));
+
+    // Tab goes along its rows, and what is typed after is still the picker's. ⌘W and the Inbox take it away.
+    let picker = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, cx| s.worktrees.picker.as_ref().map(|(_, p)| (p.read(cx).at, p.read(cx).typed.buf.text.clone())))
+    };
+    press(cx, "tab tab shift-tab");
+    assert_eq!(picker(cx), Some((2, String::new())));
+    cx.simulate_input("aru");
+    assert_eq!(picker(cx).unwrap().1, "aru");
+    press(cx, "ctrl-w");
+    assert_eq!(picker(cx), None);
+    click(cx, "worktrees");
+    view.update_in(cx, |s, window, cx| s.toggle_inbox(window, cx));
+    cx.run_until_parked();
+    assert!(picker(cx).is_none() && view.read_with(cx, |s, _| s.inbox.is_some()));
+    press(cx, "escape");
+    assert!(view.read_with(cx, |s, _| s.inbox.is_none()));
+    click(cx, "worktrees");
+    until(cx, "arusha again", |cx| shows(cx, "worktree-arusha"));
 
     // Enter picks arusha: its threads with their subs, and subs that run there under a parent that does not.
     press(cx, "enter");
@@ -242,19 +380,56 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     for gone in ["Saves", "Relay API", "Old tabs", "label-Today", "New thread"] {
         assert!(!shows(cx, gone), "{gone}");
     }
-    // New thread starts there; Escape in the sidebar then shows every worktree again.
-    click(cx, "New thread in arusha");
-    assert_eq!(view.read_with(cx, |s, cx| s.new_thread.as_ref().unwrap().read(cx).cwd.clone()), arusha);
-    let focus_chip = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            let focus = view.read(cx).filter_of(view.read(cx).project().unwrap()).unwrap().focus.clone();
-            window.focus(&focus, cx);
+    // Koala's sub is on both lists, each row its own: Tab goes through all of them.
+    let stops = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.blur(cx));
+        let mut seen = vec![];
+        loop {
+            cx.update(|window, cx| window.focus_next(cx));
+            let now = cx.update(|window, cx| window.focused(cx));
+            if seen.contains(&now) {
+                return seen.len();
+            }
+            seen.push(now);
+        }
+    };
+    let fold = |cx: &mut VisualTestContext, fold: bool| {
+        view.update(cx, |s, cx| {
+            let koala = s.data.as_ref().unwrap().koala.key();
+            if fold { s.folded.insert(koala) } else { s.folded.remove(&koala) };
+            cx.notify();
         });
         cx.run_until_parked();
     };
-    focus_chip(cx);
+    let open = stops(cx);
+    fold(cx, true);
+    assert_eq!(open - stops(cx), 2, "factory-notes and elsewhere");
+    fold(cx, false);
+    // New thread starts there. Escape right after a pick shows every worktree again, and stops no agent.
+    click(cx, "New thread in arusha");
+    assert_eq!(view.read_with(cx, |s, cx| s.new_thread.as_ref().unwrap().read(cx).cwd.clone()), arusha);
+    click(cx, "Show all worktrees");
+    view.update(cx, |s, cx| s.select(ThreadKey::Pane("%Saves".into()), cx));
+    cx.run_until_parked();
+    let composing = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| view.read(cx).document.as_ref().unwrap().read(cx).compose.focus.is_focused(window))
+    };
+    click(cx, "worktrees");
+    press(cx, "escape");
+    assert!(composing(cx), "dismissed, the composer has the keys again");
+    click(cx, "worktrees");
+    cx.simulate_input("arusha");
+    press(cx, "enter");
+    assert!(shows(cx, "worktree-chip") && !composing(cx));
     press(cx, "escape");
     assert!(!shows(cx, "worktree-chip") && shows(cx, "Relay API"));
+    // The question that waits in arusha is in the Inbox whatever the list shows.
+    let asks = |cx: &mut VisualTestContext| {
+        let items = view.read_with(cx, |s, _| s.inbox_items().iter().filter_map(|i| Some(i.pane.as_ref()?.id.clone())).collect::<Vec<_>>());
+        (items, shows(cx, "state-inbox"))
+    };
+    let all = asks(cx);
+    assert!(all.0.contains(&"%factory-gate".to_owned()) && all.1);
 
     // One on another machine: its thread, and no new one from here.
     let find = |cx: &mut VisualTestContext, typed: &str| {
@@ -263,6 +438,18 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
         cx.run_until_parked();
     };
     find(cx, "relay-live");
+    press(cx, "enter");
+    assert_eq!(rows(cx), [row("Relay API", None)]);
+    assert_eq!(asks(cx), all);
+    // The repository there is gone: so is the filter. It comes back.
+    let there = format!("{}/box/.local/bin/mallee", std::env::var("FAKE").unwrap());
+    fs::write(&there, "#!/bin/sh\necho '[]'\n").unwrap();
+    click(cx, "worktrees");
+    until(cx, "the filter gone", |cx| !shows(cx, "worktree-chip"));
+    fs::write(&there, MALLEE).unwrap();
+    press(cx, "escape");
+    find(cx, "relay-live");
+    until(cx, "moshi again", |cx| shows(cx, "worktree-moshi"));
     press(cx, "enter");
     assert_eq!(rows(cx), [row("Relay API", None)]);
     assert!(shows(cx, "5 in other worktrees") && !shows(cx, "New thread in moshi") && !shows(cx, "New thread"));
@@ -311,12 +498,18 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     press(cx, "right d");
     until(cx, "why it stays", |cx| shows(cx, "worktree-stays"));
     assert!(!shows(cx, "Delete"));
-    press(cx, "enter escape");
+    // Tab has only Cancel to go to.
+    press(cx, "tab tab");
+    enter(cx);
+    assert!(!shows(cx, "worktree-stays") && shows(cx, "worktree-plans"));
     fs::remove_file(format!("{dodoma}/note")).unwrap();
     press(cx, "right d");
     until(cx, "Delete", |cx| shows(cx, "Delete"));
     assert!(Path::new(&dodoma).exists());
-    click(cx, "Delete");
+    press(cx, "tab tab shift-tab");
+    assert!(shows(cx, "Delete") && Path::new(&dodoma).exists());
+    press(cx, "tab");
+    enter(cx);
     until(cx, "the worktree gone", |cx| !shows(cx, "worktree-chip"));
     assert!(!Path::new(&dodoma).exists());
     assert_eq!(view.read_with(cx, |s, _| s.worktree_entries().iter().filter(|e| e.name == "plans").count()), 0);
@@ -326,13 +519,15 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     assert!(!Picker::can(&main, Do::Delete) && Picker::can(&main, Do::Rename) && Picker::can(&main, Do::Stack));
     press(cx, "escape");
 
-    // ⌘K finds one by its branch. Open goes on to its first thread.
+    // ⌘K, here over the picker, finds one by its branch. Open goes on to its first thread.
+    click(cx, "worktrees");
     view.update_in(cx, |s, window, cx| s.toggle_palette(window, cx));
     cx.run_until_parked();
     cx.simulate_input("factory-core");
     press(cx, "enter");
     assert!(shows(cx, "worktree-chip") && shows(cx, "New thread in arusha"));
-    click(cx, "Show all worktrees");
+    press(cx, "escape");
+    assert!(!shows(cx, "worktree-chip"));
     find(cx, "kilwa");
     press(cx, "right enter");
     assert_eq!(view.read_with(cx, |s, _| s.selected.clone()), Some(ThreadKey::Pane("%Old tabs".into())));
@@ -356,4 +551,16 @@ fn a_picked_worktree_narrows_the_list_and_is_renamed_and_deleted_from_its_row() 
     assert_eq!(places(cx, |s, cx| s.open_notes(cx)), (false, false, true));
     assert_eq!(places(cx, |s, cx| s.open_machines(At::List, cx)), (true, false, false));
     assert_eq!(places(cx, |s, cx| s.say("The folder is gone".into(), cx)), (false, false, false));
+
+    // A machine removed takes the filter on its worktree with it.
+    fs::remove_file(format!("{}/away", std::env::var("FAKE").unwrap())).unwrap();
+    find(cx, "relay-live");
+    until(cx, "moshi there", |cx| shows(cx, "worktree-moshi"));
+    press(cx, "enter");
+    assert_eq!(rows(cx), [row("Relay API", None)]);
+    assert!(places(cx, |s, cx| s.open_machines(At::List, cx)).0);
+    until(cx, "box on the page", |cx| shows(cx, "Remove box…"));
+    click(cx, "Remove box…");
+    click(cx, "Remove box");
+    until(cx, "the filter gone with box", |cx| !shows(cx, "worktree-chip"));
 }
