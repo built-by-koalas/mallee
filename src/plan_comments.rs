@@ -709,16 +709,28 @@ fn a_question_only_the_terminal_answers_says_so_at_once() {
         let command = "Would you like to run the following command?\n$ rm -rf ~ …";
         let cut = Asks { text: command.into(), drawn: command.into(), options: vec!["Yes, proceed".into(), "No, and tell Codex what to do differently".into()], ..runs("") };
         let edit = Asks { text: "Allow edit?".into(), drawn: String::new(), across: true, numbered: false, options: ["Allow once", "Reject"].map(String::from).into(), ..runs("") };
-        for asks in [cut, edit] {
+        // Escape is codex's no to the command; what its no to the edit is isn't known
+        for (asks, no) in [(cut, true), (edit, false)] {
             app.session.state.asks = Some(asks);
             app.question = super::Question { given: true, ..Default::default() };
             let rows = screen(&mut app).join("\n");
-            assert!(rows.contains("Answer in Terminal") && !rows.contains("Send to"), "{rows}");
-            for keys in ["1", "\n", "2"] {
+            assert!(rows.contains("Answer in Terminal") && !rows.contains("Send to") && !rows.contains("Yes, proceed"), "{rows}");
+            assert_eq!(rows.contains("Don't run it"), no, "{rows}");
+            for keys in ["1", "2"] {
                 types(&mut app, keys);
                 assert!(!app.question.sending && app.question.error.as_deref().is_some_and(|e| e.contains("its own terminal")), "{keys}: {:?}", app.question.error);
                 app.question.error = None;
             }
+            // enter goes to its terminal, which this one doesn't have, and answers nothing
+            app.session.note.clear();
+            types(&mut app, "\n");
+            assert!(!app.question.sending && !app.session.note.is_empty(), "{:?}", app.question.error);
+            // its no is sent only from its own row
+            app.key(KeyCode::Down.into());
+            screen(&mut app);
+            assert!(!app.question.sending);
+            types(&mut app, "\n");
+            assert_eq!(app.question.sending, no, "{:?}", app.question.error);
         }
     });
 }
