@@ -116,6 +116,8 @@ fn asks_leave(agent: &str, a: &Asks, said: &str) -> bool {
     let question = a.own == "Tab" || a.options.iter().any(|o| ["Type something", "Chat about this", "Yes, manually approve edits"].iter().any(|w| o.starts_with(w)));
     let claude = agent == "claude" || !known(agent);
     a.numbered && !question && (agent == "agy" && a.options.first().is_some_and(|o| o.starts_with("Yes, allow") || o.starts_with("Allow once"))
+        // its approval of a tool ("Allow   Run the tool and continue"): under a title of the tool's own, so `unread`
+        || agent == "codex" && a.options.first().is_some_and(|o| o.starts_with("Allow"))
         || agent != "claude" && (codex_or_agy(&a.options) || HEADINGS.iter().any(|h| a.drawn.starts_with(h)))
         || claude && a.options.first().is_some_and(|o| o.starts_with("Yes"))
             && said.split_whitespace().collect::<String>().contains("Doyouwantto"))
@@ -132,7 +134,7 @@ const HEADINGS: [&str; 3] = ["Would you like to ", "Requesting permission for:",
 // heading scrolled off, a line of the command in the same words is taken for it. Only its transcript could tell.
 pub fn unread(agent: &str, a: &Asks) -> bool {
     if a.drawn.is_empty() && a.text == GROK_UNREAD { return true; }
-    if approval(agent, a) && agent != "claude" && codex_or_agy(&a.options) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
+    if approval(agent, a) && (agent == "codex" || agent != "claude" && codex_or_agy(&a.options)) && !HEADINGS.iter().any(|h| a.drawn.starts_with(h)) { return true; }
     // claude's: to proceed, to make this edit, to create or overwrite this file
     if a.drawn.is_empty() { return a.across || approval(agent, a); }
     let command = approval(agent, a) || ["Would you like to ", "Requesting permission for:", "Bash command", "Tool use", "›"].iter().any(|h| a.drawn.starts_with(h))
@@ -919,6 +921,15 @@ mod tests {
         let whole = by("codex", screen).unwrap();
         assert!(whole.text.contains("example.com") && approval("codex", &whole) && !unread("codex", &whole), "{whole:?}");
         assert!(unread("codex", &by("codex", screen.split_once('?').unwrap().1).unwrap()));
+    }
+
+    #[test]
+    fn codexs_leave_for_a_tool_is_unread_whatever_its_title() {
+        // its choices as the installed codex has them; the box itself was not seen. A rule of the conversation is no edge of it
+        for above in ["", "────────────────────────────────\n• I'll look.\n\n"] {
+            let a = by("codex", &format!("{above}  Allow shop to run tool \"refund\"?\n\n› 1. Allow                   Run the tool and continue\n  2. Allow for this session  Run the tool and remember this choice for this session\n  3. Cancel                  Cancel this tool call\n\n  enter to submit | esc to cancel\n")).unwrap();
+            assert!(approval("codex", &a) && unread("codex", &a), "{a:?}");
+        }
     }
 
     #[test]
