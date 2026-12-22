@@ -1060,6 +1060,25 @@ fn a_thread_answers_only_the_command_it_showed() {
     let (command, yes) = (cx.debug_bounds("asks-text").unwrap(), cx.debug_bounds("answer-1").unwrap());
     assert!(command.top() >= px(0.) && command.bottom() <= yes.top() && yes.bottom() <= px(800.));
 
+    // A message that is a number, queued or on its way as the command came, is never the answer to it.
+    let head = &thread.head;
+    let said = delivery::deliver(head, &mut Some(pane.clone()), &mut None, Action::Say("1".into())).unwrap_err();
+    assert!(said.contains("waiting for an answer") && received().is_empty(), "{said}");
+    // It comes back to the message box, which the question has the place of, and shows there that it is kept.
+    assert!(cx.debug_bounds("kept-words").is_none());
+    doc.update(cx, |v, cx| {
+        v.compose.keep_words("1".into());
+        v.update_tail(false, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("kept-words").is_some());
+    doc.update(cx, |v, cx| {
+        assert_eq!(v.compose.draft.buf.text, "1");
+        v.compose.draft = Input::default();
+        v.update_tail(false, cx);
+    });
+    cx.run_until_parked();
+
     // Another command comes with the first one's choice staged, before the page has looked.
     seen(cx);
     click(cx, "answer-1");
@@ -1088,7 +1107,7 @@ fn a_thread_answers_only_the_command_it_showed() {
     told(cx, "Nothing was sent");
     assert_eq!(received(), b"1");
 
-    // One whose heading is off the screen says so, and gets nothing.
+    // One whose heading is off the screen offers no answer and says where it is given; its turn can still be stopped.
     show(repo, &pane, "cut");
     for _ in 0..100 {
         tick(cx);
@@ -1097,10 +1116,59 @@ fn a_thread_answers_only_the_command_it_showed() {
         }
     }
     seen(cx);
-    click(cx, "answer-1");
-    click(cx, "send-answer");
-    told(cx, "The whole command isn't on the screen. Open this conversation in Terminal to answer.");
+    assert!(cx.debug_bounds("refused").is_some());
+    assert!(cx.debug_bounds("answer-1").is_none() && cx.debug_bounds("send-answer").is_none());
+    cx.simulate_keystrokes("1 enter");
+    doc.update_in(cx, |v, window, cx| {
+        v.stage(1, window, cx);
+        assert_eq!(v.compose.stage.pick, None);
+        v.submit(cx);
+        assert!(!v.compose.sending);
+    });
+    told(cx, "choose Answer in Terminal");
+    click(cx, "copy-command");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.starts_with("cd '") && copied.ends_with("' && mallee"), "{copied}");
     assert_eq!(received(), b"1");
+    doc.update(cx, |v, _| v.compose.queue.push("later".into()));
+    click(cx, "stop-asking");
+    assert_eq!(written(&repo.join("parent"), |b| b.len() > 1), b"1\x1b");
+    // While it winds down it isn't stopped, and nothing queued goes.
+    mux::tag(&id, "state", "busy");
+    for _ in 0..5 {
+        tick(cx);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    doc.read_with(cx, |v, _| assert!(v.compose.sending && v.compose.queue == ["later"]));
+    let draws = |n: &str| {
+        let screen = repo.join("parent.screen");
+        fs::write(screen.with_extension("tmp"), n).unwrap();
+        fs::rename(screen.with_extension("tmp"), &screen).unwrap();
+    };
+    // Nor while something on its screen moves, whatever that is.
+    draws("10");
+    for _ in 0..25 {
+        tick(cx);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    doc.read_with(cx, |v, _| assert!(v.compose.sending));
+    assert_eq!(mux::tagged(&id, "state"), "busy");
+    // At rest, though its hook never says so, it is: the queue waits for the person, who can write again.
+    draws("0");
+    for _ in 0..500 {
+        tick(cx);
+        if doc.read_with(cx, |v, _| !v.compose.sending && !v.compose.asking() && v.compose.state == State::Done) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    tick(cx);
+    assert_eq!(mux::tagged(&id, "state"), "done");
+    doc.read_with(cx, |v, _| {
+        assert!(!v.compose.sending && v.compose.state == State::Done);
+        assert!(v.compose.queue == ["later"] && v.compose.held().is_some());
+    });
+    assert_eq!(received(), b"1\x1b");
 }
 
 /// Markdown would leave out the backticks of a command and where a link goes.

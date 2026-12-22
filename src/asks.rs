@@ -2,7 +2,7 @@
 //! through mallee-mux; mallee adds claude's own question as its transcript has it, found by the session
 //! its hooks label the pane with.
 
-pub use mallee_driver::asks::{own_key, visible};
+pub use mallee_driver::asks::{own_key, unread, visible};
 mod codex;
 pub(crate) mod leave;
 pub use codex::takes_note;
@@ -106,6 +106,10 @@ pub fn same_content(a: &Asks, b: &Asks) -> bool {
         && a.tab == b.tab && a.ambiguous_tab == b.ambiguous_tab && a.ticked.is_empty() == b.ticked.is_empty()
         && a.tabs.iter().map(|t| &t.0).eq(b.tabs.iter().map(|t| &t.0))
 }
+
+/// Whether only the agent's own terminal can answer it, as its screen shows: said before anybody picks, where `reply`
+/// would refuse the pick. (What came without a screen, streamed or from another machine, is refused there or not at all.)
+pub fn only_terminal(agent: &str, a: &Asks) -> bool { !a.drawn.is_empty() && mallee_driver::asks::unread(agent, a) }
 
 pub fn quick_choice(a: &Asks, agent: &str, n: u64) -> bool {
     (1..=9).contains(&a.options.len()) && (1..=a.options.len() as u64).contains(&n)
@@ -589,7 +593,7 @@ fn replies_follow_the_question_and_the_final_selection() {
 pub fn answer(pane: &str, agent: &str, n: u64) -> Result<(), String> {
     let a = on_pane(pane, agent, &crate::mux::capture(pane)).ok_or("The agent is no longer asking")?;
     // nothing here says which question was seen
-    if crate::sub::permission(&a) { return Err("Open this conversation to answer".into()); }
+    if crate::sub::leave(&a) { return Err("Open this conversation to answer".into()); }
     pick(pane, agent, &a, n)
 }
 
@@ -695,6 +699,13 @@ fn a_codex_question_in_an_approvals_words_can_be_answered() {
     let card = "  Question 1/1 (1 unanswered)\n  Do you want to keep the old API?\n\n  › 1. Yes (Recommended)  Nothing breaks.\n    2. No                 Less to keep.\n\n  tab to add notes | enter to submit answer | esc to interrupt\n";
     let a = on_screen("codex", card).unwrap();
     assert!(a.own == "Tab" && !mallee_driver::asks::unread("codex", &a), "{a:?}");
+    // the same card asking leave for a tool: whether it shows all the tool is given, nobody has seen
+    let card = "  Question 1/1 (1 unanswered)\n  Allow shop to run tool \"refund\"?\n\n  › 1. Allow                   Run the tool and continue.\n    2. Allow for this session  Run the tool and remember this choice for this session.\n    3. Cancel                  Cancel this tool call.\n\n  tab to add notes | enter to submit answer | esc to interrupt\n";
+    // whole, and in a window so low that its list has scrolled
+    for card in [card.to_string(), card.replace("    3. Cancel                  Cancel this tool call.\n", "")] {
+        let tool = on_screen("codex", &card).unwrap();
+        assert!(tool.own == "Tab" && mallee_driver::asks::unread("codex", &tool), "{tool:?}");
+    }
 }
 
 #[test]
