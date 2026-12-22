@@ -416,8 +416,9 @@ impl Home {
         if o.starting.is_some() { return Some(Err(Refusal::Busy("Its agent is starting. Nothing was sent.".into()))); }
         // "Go on" is said to what stopped after this message, by its time: a turn's number isn't the same in every window
         if let Some(at) = p["goes_on"].as_str() {
-            let last = s.live.values().rev().map(|t| &**t).chain(s.before.iter().rev()).find(|t| t.kind == "asked").map_or("", |t| t.at.as_str());
-            if at.is_empty() || at != last { return Some(Err(Refusal::WentOn)); }
+            let last = s.live.values().rev().map(|t| &**t).chain(s.before.iter().rev()).find(|t| t.kind == "asked");
+            let Some(last) = last else { return Some(Err(Refusal::Busy("Its conversation isn't read yet. Nothing was sent. Try again in a moment.".into()))) };
+            if at.is_empty() || at != last.at { return Some(Err(Refusal::WentOn)); }
         }
         if method.starts_with("plan-") { return Some(self.reply_plan(s, method, p)); }
         if method == "fix" {
@@ -897,7 +898,8 @@ mod tests {
         ] {
             assert_eq!(ask(&mut home, &mut s, 3, method, p.clone())[0]["code"], "gone", "{method} {p}");
         }
-        // to go on from the message it stopped after, and from none before it
+        // to go on from the message it stopped after, and from none before it; and not before they are read
+        assert_eq!(ask(&mut home, &mut s, 3, "say", json!({"thread": "claude:a", "target": target, "text": "Go on", "goes_on": "t3"}))[0]["code"], "busy");
         for (n, at) in [(1, "t1"), (3, "t3")] { s.live.insert(n, Box::new(types::Turn { n, kind: "asked".into(), at: at.into(), ..Default::default() })); }
         for (at, code) in [("t1", "went_on"), ("", "went_on"), ("t3", "gone")] {
             assert_eq!(ask(&mut home, &mut s, 3, "say", json!({"thread": "claude:a", "target": target, "text": "Go on", "goes_on": at}))[0]["code"], code, "{at}");
