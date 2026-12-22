@@ -389,7 +389,9 @@ impl App {
 
     pub(super) fn put_away_review(&mut self) {
         if let Some(r) = self.review.take() {
-            if parks_over(self.parked.as_ref().map(|p| p.slug.as_str()), &r.slug, self.tabs.strip.active != 0) {
+            // a comment half written is in no file yet: it is never what gives way
+            let written = self.parked.as_ref().is_some_and(|p| p.writing.is_some());
+            if r.writing.is_some() || !written && parks_over(self.parked.as_ref().map(|p| p.slug.as_str()), &r.slug, self.tabs.strip.active != 0) {
                 self.parked = Some(r);
             }
             self.on_agent = false;

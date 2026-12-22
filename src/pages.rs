@@ -108,9 +108,10 @@ impl App {
         true
     }
 
-    /// What is beside the thread goes before a page takes its place. false, with a note, while a comment is written there.
+    /// What is beside the thread goes before a page takes its place. false, with a note, while a comment is written there
+    /// or in a tab: nobody would see it under the page.
     fn clear_for_page(&mut self) -> bool {
-        if self.split_review() && self.writing_review() {
+        if self.writing_review() {
             self.session.note = "Finish or cancel your comment in the review first".into();
             return false;
         }
@@ -431,6 +432,27 @@ mod tests {
             assert!(app.right.is_none() && app.clear_for_page());
             assert!(app.review.is_none(), "it would be drawn beside the page, or over it");
             assert_eq!(app.parked.as_ref().map(|r| r.slug.as_str()), Some("worktree"));
+        });
+    }
+
+    #[test]
+    fn a_comment_half_written_in_a_tab_is_not_dropped_for_a_page() {
+        crate::plan_comments::alone("pages::tests::a_comment_half_written_in_a_tab_is_not_dropped_for_a_page", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let review = |slug: &str| crate::review::Review::kept(std::env::current_dir().unwrap(), slug);
+            app.tabs.strip.open.push(Tab::Diff { path: "Cargo.toml".into(), slug: "a-tab".into() });
+            app.tabs.strip.active = 1;
+            (app.review, app.parked) = (Some(review("a-tab")), Some(review("worktree")));
+            app.review.as_mut().unwrap().writing = Some("why this?".into());
+            assert!(!app.clear_for_page());
+            assert_eq!(app.review.as_ref().unwrap().writing.as_deref(), Some("why this?"));
+            // put away all the same (its thread changed, say), it waits in the place of one with nothing written
+            app.put_away_review();
+            assert_eq!(app.parked.as_ref().unwrap().writing.as_deref(), Some("why this?"));
+            app.review = Some(review("another"));
+            app.tabs.strip.active = 0;
+            app.put_away_review();
+            assert_eq!(app.parked.as_ref().unwrap().writing.as_deref(), Some("why this?"), "nor is it written over");
         });
     }
 
