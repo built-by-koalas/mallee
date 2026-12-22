@@ -105,7 +105,7 @@ pub struct Tabs {
     /// ⌃Q ⏎'s list of every tab, and the row picked in it
     list: Option<usize>,
     /// where the tab line was drawn, for the list under its end
-    line: Cell<Rect>,
+    pub(super) line: Cell<Rect>,
     pub(super) term: crate::terminals::Screen,
     // shell sessions this mallee started, ended as it quits
     pub(super) shells: Vec<String>,
