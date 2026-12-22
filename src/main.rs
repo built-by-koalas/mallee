@@ -4613,6 +4613,7 @@ impl App {
     fn enter_nav(&mut self) {
         self.nav = Some(nav::Nav::at_end(self.shown.len()));
         self.session.note.clear();
+        self.session.dirty = true;
         self.follow_nav();
     }
 
@@ -4636,6 +4637,12 @@ impl App {
         let mut rows = self.card_rows.borrow_mut();
         let row = rows.entry(at.into()).or_insert((y, Some(Instant::now())));
         if row.0 != y { *row = (y, Some(Instant::now())); }
+    }
+
+    /// A sub's card has the keys and did nothing with the last one: why is said also while the agent works.
+    pub fn refused_card(&self) -> bool {
+        let note = &self.session.note;
+        self.sub_card.is_some() && !note.is_empty() && !note.starts_with("Answered ") && !note.starts_with("Sending to ")
     }
 
     /// Tab: the keys to the card of the next sub that asks in the thread, after the last one back to the message box.
@@ -4857,7 +4864,10 @@ impl App {
             return self.follow_nav();
         }
         match n.key(key, &lines, page) {
-            nav::Did::Leave => return self.session.note.clear(),
+            nav::Did::Leave => {
+                self.session.dirty = true;
+                return self.session.note.clear();
+            }
             nav::Did::Copy(text, count) => {
                 self.session.note = match nav::copy(&nav::clean(&text)) {
                     Ok(()) => format!("copied {count} line{}", if count == 1 { "" } else { "s" }),
@@ -6823,8 +6833,9 @@ impl App {
         if self.session.state.asks.is_none() { self.question.given = false; }
         self.ahead = 0;
         let menu = self.menu();
-        // (a draft that begins a command has its menu open: with the keys on the card, they are the card's all the same)
-        if key.modifiers.is_empty() && (menu.is_empty() || self.sub_card.is_some()) && self.session.state.asks.is_none() && !self.dash {
+        // (a draft that begins a command or names a file has its menu open: Tab is the card's as the card says, and with the keys on
+        // it so are the others. What was meant as an answer would go with the draft)
+        if key.modifiers.is_empty() && (menu.is_empty() || key.code == KeyCode::Tab || self.sub_card.is_some()) && self.session.state.asks.is_none() && !self.dash {
             if key.code == KeyCode::Tab && self.next_card() || key.code != KeyCode::Tab && self.card_key(key.code) { return; }
         } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('j')) || self.session.state.asks.is_some() { self.sub_card = None; }
         match key.code {
