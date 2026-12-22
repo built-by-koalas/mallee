@@ -1,5 +1,5 @@
 //! What of a question the person could have read before they answered it.
-use gpui::{App, Bounds, IntoElement, Pixels, Size, Styled, canvas, px};
+use gpui::{App, Bounds, Hitbox, HitboxBehavior, IntoElement, Pixels, Size, Styled, Window, canvas, point, px};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -9,6 +9,9 @@ use std::{
 /// How long all of a question is on the screen before an answer to it counts. A window draws a new question
 /// before it hands on the next key, so a key already on its way would answer what nobody has read.
 pub(crate) const READ: Duration = Duration::from_millis(300);
+
+const NEW: &str = "This question is new. Read it, then answer. Nothing was sent.";
+const COVERED: &str = "The question was behind something else. Read it, then answer. Nothing was sent.";
 
 /// How much of one question has been on the screen, and since when all of it.
 #[derive(Clone, Default)]
@@ -20,14 +23,32 @@ struct Seen {
     /// The part shown so far, from its top. A question taller than its list is scrolled through.
     part: Option<(Pixels, Pixels)>,
     whole: Option<Instant>,
+    /// Why what is drawn now doesn't count as seen: not yet known what lies over it, or something does.
+    held: Option<&'static str>,
 }
 
 impl Sight {
     /// Goes last in a `relative` element that holds all of the question and its choices, and nothing that changes size.
     pub fn mark(&self) -> impl IntoElement + use<> {
         let sight = self.clone();
-        let drawn = move |all: Bounds<Pixels>, window: &mut gpui::Window, cx: &mut App| {
-            sight.drawn(all, window.content_mask().bounds, cx.background_executor().now());
+        let drawn = move |all: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let hitbox = window.insert_hitbox(all, HitboxBehavior::Normal);
+            {
+                // A key can come between this draw and the look at it: until then what the last look found holds.
+                let mut seen = sight.0.borrow_mut();
+                if seen.part.is_none() && seen.whole.is_none() {
+                    seen.held = Some(NEW);
+                }
+            }
+            // What lies over it is drawn after it.
+            window.defer(cx, move |window, cx| {
+                let now = cx.background_executor().now();
+                if window.is_window_active() && uncovered(&hitbox, window) {
+                    sight.drawn(all, hitbox.content_mask.bounds, now);
+                } else {
+                    sight.covered(now);
+                }
+            });
         };
         canvas(drawn, |_, _, _, _| {}).absolute().top_0().left_0().size_full()
     }
@@ -36,6 +57,7 @@ impl Sight {
         // Where it is drawn is rounded to the screen's pixels.
         let near = px(1.);
         let mut seen = self.0.borrow_mut();
+        seen.held = None;
         if (seen.size.width - all.size.width).abs() > near || (seen.size.height - all.size.height).abs() > near {
             *seen = Seen { size: all.size, ..Seen::default() };
         }
@@ -53,24 +75,145 @@ impl Sight {
         }
     }
 
-    pub fn whole(&self) -> bool {
-        self.0.borrow().whole.is_some()
+    /// Its window came to the front or went behind. Hidden before it is drawn again, it was not read on.
+    pub fn window(&self, window: &Window, cx: &App) {
+        if !window.is_window_active() {
+            self.covered(cx.background_executor().now());
+        }
+    }
+
+    /// Something lies over it, or the window is behind another: what was read stays read, what was not starts anew.
+    fn covered(&self, now: Instant) {
+        let mut seen = self.0.borrow_mut();
+        seen.held = Some(COVERED);
+        if seen.whole.is_some_and(|at| now.saturating_duration_since(at) < READ) {
+            (seen.part, seen.whole) = (None, None);
+        }
+    }
+
+    /// Part of it is still to be scrolled to.
+    pub fn cut(&self) -> bool {
+        let seen = self.0.borrow();
+        seen.whole.is_none() && seen.held.is_none()
     }
 
     /// Whether an answer counts now, or why not.
     pub fn read(&self, cx: &App) -> Result<(), &'static str> {
-        match self.0.borrow().whole {
+        let seen = self.0.borrow();
+        match seen.whole {
             Some(at) if cx.background_executor().now().saturating_duration_since(at) >= READ => Ok(()),
-            Some(_) => Err("This question is new. Read it, then answer. Nothing was sent."),
-            None => Err("Read the whole question first. Nothing was sent."),
+            Some(_) => Err(seen.held.unwrap_or(NEW)),
+            None => Err(seen.held.unwrap_or("Read the whole question first. Nothing was sent.")),
         }
     }
+}
+
+/// Nothing that takes the pointer (`occlude`: every menu, dialog and scrim does) lies over what is in view.
+/// ponytail: looks every 16 px, far less than the smallest menu.
+fn uncovered(hitbox: &Hitbox, window: &Window) -> bool {
+    let view = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+    let steps = |from: Pixels, to: Pixels| {
+        (0..).map(move |n| from + px(16.) * n as f32).take_while(move |at| *at < to).chain((to > from).then_some(to - px(0.5)))
+    };
+    steps(view.top(), view.bottom())
+        .all(|y| steps(view.left(), view.right()).all(|x| hitbox.is_hovered_at(point(x, y), window)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, size};
+    use gpui::{Context, InteractiveElement, ParentElement, Render, TestAppContext, div, size};
+
+    fn whole(sight: &Sight) -> bool {
+        sight.0.borrow().whole.is_some()
+    }
+
+    struct Page {
+        sight: Sight,
+        /// What lies over the question's corner, and its size.
+        over: Option<Pixels>,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(div().relative().w(px(400.)).h(px(100.)).child(self.sight.mark()))
+                .children(self.over.map(|side| div().absolute().left(px(400.) - side).top(px(100.) - side).size(px(200.)).occlude()))
+        }
+    }
+
+    #[test]
+    fn a_question_is_read_only_while_nothing_lies_over_it_and_its_window_is_in_front() {
+        let mut app = TestAppContext::single();
+        let (page, cx) = app.add_window_view(|_, _| Page { sight: Sight::default(), over: None });
+        let sight = page.read_with(cx, |p, _| p.sight.clone());
+        macro_rules! over {
+            ($over:expr) => {
+                page.update(cx, |p, cx| {
+                    p.over = $over;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            };
+        }
+        macro_rules! wait {
+            ($ms:expr) => {
+                cx.executor().advance_clock(Duration::from_millis($ms));
+                cx.run_until_parked();
+            };
+        }
+        macro_rules! read {
+            () => {
+                cx.update(|_, cx| sight.read(cx))
+            };
+        }
+
+        // Another window is in front.
+        wait!(1000);
+        assert_eq!(read!(), Err(COVERED));
+        assert!(!sight.cut(), "there is nothing to scroll to");
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(read!(), Err(NEW));
+        wait!(200);
+        cx.deactivate_window();
+        wait!(1000);
+        assert_eq!(read!(), Err(COVERED));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        wait!(200);
+        assert_eq!(read!(), Err(NEW), "the time before doesn't count");
+
+        // A corner of it is under something: not read, and what was not read before starts anew.
+        over!(Some(px(20.)));
+        wait!(1000);
+        assert_eq!(read!(), Err(COVERED));
+        over!(None);
+        assert_eq!(read!(), Err(NEW));
+        // Beside it, it covers nothing.
+        over!(Some(px(0.)));
+        wait!(300);
+        assert_eq!(read!(), Ok(()));
+
+        // Hidden before the next draw: what the window tells is enough.
+        cx.deactivate_window();
+        cx.update(|window, cx| {
+            let sight = Sight::default();
+            let all = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(100.)));
+            sight.drawn(all, all, cx.background_executor().now());
+            assert!(whole(&sight));
+            sight.window(window, cx);
+            assert!(!whole(&sight));
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        // Read once, it stays read.
+        over!(Some(px(20.)));
+        cx.deactivate_window();
+        assert_eq!(read!(), Ok(()));
+    }
 
     #[test]
     fn a_question_is_whole_once_every_part_was_on_the_screen() {
@@ -79,23 +222,23 @@ mod tests {
         let at = |top: f32, height: f32| Bounds::new(point(px(0.), px(top)), size(px(400.), px(height)));
         let sight = Sight::default();
         sight.drawn(at(250., 100.), view, now);
-        assert!(!sight.whole(), "its end is below the edge");
+        assert!(!whole(&sight), "its end is below the edge");
         sight.drawn(at(150., 100.), view, now);
-        assert!(sight.whole());
+        assert!(whole(&sight));
         sight.drawn(at(150., 130.), view, now);
-        assert!(sight.whole(), "another size is drawn whole again");
+        assert!(whole(&sight), "another size is drawn whole again");
         // Taller than the view: its top and its end are not enough, what is between them counts too.
         let sight = Sight::default();
         sight.drawn(at(100., 600.), view, now);
         sight.drawn(at(-300., 600.), view, now);
-        assert!(!sight.whole());
+        assert!(!whole(&sight));
         for top in [-120., 60., 100.] {
             sight.drawn(at(top, 600.), view, now);
         }
-        assert!(sight.whole());
+        assert!(whole(&sight));
         // Not on the screen at all.
         let sight = Sight::default();
         sight.drawn(at(400., 50.), view, now);
-        assert!(!sight.whole());
+        assert!(!whole(&sight));
     }
 }

@@ -25,6 +25,11 @@ pub(super) fn alone(name: &str, test: impl FnOnce()) {
     assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// A tmux of the test's own, by the folder `alone` gives it.
+fn tmux(args: &[&str]) -> String {
+    String::from_utf8(std::process::Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string()
+}
+
 /// codex with a plan of two lines waiting, and the sender its news comes by.
 pub(super) fn app() -> (App, mpsc::Sender<Msg>) {
     let (tx, rx) = mpsc::channel();
@@ -326,7 +331,7 @@ fn an_answer_of_your_own_that_failed_or_was_left_is_in_the_message_box_once() {
         // gone meanwhile
         let (mut app, tx) = answering();
         closes(&mut app, &tx);
-        assert!(!app.leave_thread() && !app.can_end(), "it is still on its way");
+        assert!(!app.leave_thread() && !app.can_end() && app.lets_go().is_none(), "it is still on its way");
         hear(&mut app, &tx, says(Err("no".into())));
         hear(&mut app, &tx, says(Err("no".into())));
         assert_eq!(app.input.text, "only the beds");
@@ -347,6 +352,98 @@ fn an_answer_of_your_own_that_failed_or_was_left_is_in_the_message_box_once() {
         assert!(app.leave_thread(), "{}", app.session.note);
         let kept = drafts::available(&scope).unwrap();
         assert_eq!((kept.len(), drafts::read(&scope, &kept[0]).unwrap().1.text.as_str()), (1, "only the"));
+    });
+}
+
+/// An opencode that doesn't say its conversation may be in the thread picked: none is started beside it, what was
+/// being written stays, and ⌃\ opens its terminal while the note says so.
+#[test]
+fn an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started() {
+    alone("an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started", || {
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "-c", &here, "sleep 60"]);
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "opencode"]);
+        let conv = mallee::readers::Conversation { agent: "opencode", id: "ses_old".into(), cwd: here.clone(), ..Default::default() };
+        let (mut app, _tx) = app();
+        app.session.root = here.into();
+        app.session.heads = vec![mallee::session::head(conv, &[])];
+        let picks = |app: &mut App| { app.input.set("not sent yet"); app.take_up("ses_old", false); };
+        picks(&mut app);
+        let said = app.session.note.clone();
+        app.own_screen();
+        let opened = app.foreground.take().map(|c| format!("{c:?}"));
+        // gone with its note
+        picks(&mut app);
+        app.session.note = "something else".into();
+        let after = app.takes_offer();
+        // the one this mallee is starting ahead is closed for it, another mallee's is not
+        let conv = app.session.heads[0].conv.clone();
+        app.session.warm = Some(Warm::Starting("opencode".into(), String::new(), String::new()));
+        let refused = [std::process::id(), 1].map(|pid| {
+            tmux(&["set-option", "-p", "-t", &pane, "@mallee_follower", &pid.to_string()]);
+            app.offers_terminal(&conv)
+        });
+        app.session.warm = None;
+        // one that says another conversation is no reason
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_session", "ses_other"]);
+        let free = !app.offers_terminal(&conv);
+        let panes = tmux(&["list-panes", "-a"]).lines().count();
+        tmux(&["kill-server"]);
+        assert!(said.starts_with("⌃\\ opens the terminal of the opencode that runs here"), "{said}");
+        assert_eq!((app.input.text.as_str(), app.session.starting.is_some(), panes), ("not sent yet", false, 1));
+        assert!(opened.as_ref().is_some_and(|c| c.contains("mallee-native-")), "{opened:?}");
+        assert_eq!((after, free, refused), (None, true, [false, true]));
+    });
+}
+
+/// Of those that take up one opencode conversation at once, one starts it.
+#[test]
+fn an_opencode_conversation_is_resumed_once_by_two_at_once() {
+    alone("an_opencode_conversation_is_resumed_once_by_two_at_once", || {
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "own", "-c", &here, "sleep 60"]);
+        let resumes = || {
+            let _turn = mallee::mux::resuming("opencode", "ses_old", &here, |_| false)?;
+            // slow to open: the others look meanwhile
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let pane = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "-c", &here, "sleep 60"]);
+            tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "opencode"]);
+            Ok::<_, String>(())
+        };
+        let all: Vec<_> = std::thread::scope(|s| [(); 4].map(|()| s.spawn(resumes)).into_iter().map(|t| t.join().unwrap()).collect());
+        tmux(&["kill-server"]);
+        assert_eq!(all.iter().filter(|r| r.is_ok()).count(), 1, "{all:?}");
+    });
+}
+
+/// Another mallee's agent in a pane here, asked for twice: words typed after the first time still hold the change back.
+/// And a sub that could not be gone to is not kept from the others, but for one this mallee had.
+#[test]
+fn a_thread_not_gone_to_takes_no_words_and_is_not_kept() {
+    alone("a_thread_not_gone_to_takes_no_words_and_is_not_kept", || {
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]);
+        let owner = || tmux(&["show-options", "-pqv", "-t", &pane, "@mallee_follower"]);
+        let (mut app, _tx) = app();
+        let me = std::process::id().to_string();
+        app.session.queue = vec!["it waits".to_string().into()];
+        app.session.tabs = vec![mallee::sub::Tab { pane: pane.clone(), agent: "codex".into(), name: "docs".into(), ..Default::default() }];
+        app.to_tab(0);
+        let free = owner();
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_follower", &me]);
+        app.to_tab(0);
+        let had = owner();
+        let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_follower", &other.id().to_string()]);
+        app.asking = Some(super::Asking { thread: "c2".into(), from: app.session.pane(), typed: true });
+        let asks = app.asks_for(&pane, std::path::Path::new("/x"), "c2");
+        let typed = app.asking.as_ref().is_some_and(|a| a.typed);
+        app.freed("/x".into(), "c2".into(), Ok(()));
+        let _ = other.kill();
+        let _ = other.wait();
+        tmux(&["kill-server"]);
+        assert_eq!((free.as_str(), had == me), ("", true));
+        assert!(asks && typed);
+        assert_eq!((app.session.note.as_str(), app.switch_to.is_none()), ("That thread is free now, open it again", true));
     });
 }
 
@@ -574,4 +671,68 @@ fn a_sub_that_asks_is_told_on_one_row_with_its_lines_ends_seen() {
 fn tab(name: &str, state: &'static str) -> mallee::sub::Tab {
     mallee::sub::Tab { pane: format!("%{name}"), pid: 0, agent: "codex".into(), name: name.into(), children: vec![], task: String::new(), state, doing: String::new(),
         said: String::new(), question: None, model: String::new(), place: String::new(), from: String::new(), thread: String::new() }
+}
+
+/// The agent ended, another picked: the next message starts that one, and only that one.
+#[test]
+fn an_agent_picked_once_the_other_ended_has_the_next_message() {
+    alone("an_agent_picked_once_the_other_ended_has_the_next_message", || {
+        let gone = std::env::current_dir().unwrap().join("gone").to_string_lossy().into_owned();
+        for typed in [true, false] {
+            let (mut app, tx) = app();
+            app.session.clear_turns();
+            // (nothing can be started there)
+            app.session.root = gone.clone().into();
+            app.session.conv = Some(mallee::readers::Conversation { agent: "codex", id: "c1".into(), cwd: gone.clone(), ..Default::default() });
+            hear(&mut app, &tx, Msg::Ended(0, String::new()));
+            assert!(app.session.disconnected());
+            if typed {
+                app.input.set("/harness claude");
+                app.submit();
+            } else {
+                app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
+                app.take_ribbon();
+            }
+            assert!(app.session.hand_next.is_some(), "typed: {typed}, {}", app.session.note);
+            app.input.set("go on");
+            app.submit();
+            let s = app.session.starting.as_ref().expect("one starts");
+            assert_eq!((s.agent.as_str(), s.words.as_deref(), s.conv.is_none()), ("claude", Some("go on"), true), "typed: {typed}");
+            // no second one while it starts
+            app.session.hand("pi", None, None);
+            app.session.fork(None, None, None, None);
+            assert!(app.session.hand_next.is_none());
+            // it could not start: the words are back, and the agent shown is the one they would go to
+            hear(&mut app, &tx, Msg::Started(Err("not installed".into())));
+            assert_eq!((app.input.text.as_str(), app.session.agent.as_str()), ("go on", "codex"));
+        }
+        // picked, then another thread gone to: that thread's words are its own
+        let (mut app, _tx) = app();
+        app.session.hand("claude", None, None);
+        assert!(app.session.hand_next.is_some());
+        app.session.tabs = vec![mallee::sub::Tab { agent: "codex".into(), name: "docs".into(), ..Default::default() }];
+        app.to_tab(0);
+        assert!(app.session.hand_next.is_none());
+    });
+}
+
+/// grok's turns have no time. The same words sent again: the old turn, read again as the thread is taken up, is not them.
+#[test]
+fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {
+    alone("an_old_turn_read_again_does_not_take_a_draft_for_sent", || {
+        let (mut app, tx) = app();
+        app.session.target.lock().unwrap().conversation = "c1".into();
+        app.session.sent_after = 8;
+        app.input.set("go on");
+        let mut draft = None;
+        drafts::checkpoint(&mut draft, &app.draft_path(), &app.input).unwrap();
+        app.outgoing = Some((draft.unwrap(), std::mem::take(&mut app.input)));
+        app.session.clear_turns();
+        let asked = |n| Msg::Turns(0, vec![Turn { n, kind: "asked".into(), text: "go on".into(), ..Default::default() }]);
+        hear(&mut app, &tx, asked(9));
+        assert!(app.outgoing.is_some(), "the only copy went");
+        app.session.sent_after = 9;
+        hear(&mut app, &tx, asked(10));
+        assert!(app.outgoing.is_none());
+    });
 }

@@ -134,8 +134,78 @@ impl Pane {
     }
 }
 
-fn followed_elsewhere(pid: &str) -> bool {
+/// Another mallee, by its process id, still runs.
+pub fn followed_elsewhere(pid: &str) -> bool {
     !pid.is_empty() && pid != std::process::id().to_string() && std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Another mallee, still running, has the agent in this pane.
+pub fn held_elsewhere(pane: &str) -> bool {
+    has(pane, &tagged(pane, "follower"))
+}
+
+/// `mallee serve`, a phone's: it follows agents beside the terminals here, and none of them asks it to let go.
+static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// On an agent's pane: the follower that is such a one.
+const PHONE: &str = "phone";
+
+pub(crate) fn go_beside() { BESIDE.store(true, std::sync::atomic::Ordering::Relaxed); }
+
+pub(crate) fn beside() -> bool { BESIDE.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// A mallee on this computer has the agent in this pane, where this one, a phone's, is beside it.
+pub(crate) fn in_a_terminal(pane: &str) -> bool {
+    if pane.is_empty() { return false; }
+    let owner = tagged(pane, "follower");
+    followed_elsewhere(&owner) && tagged(pane, PHONE) != owner
+}
+
+/// Whether this follower keeps the agent from this mallee: a phone's keeps it from another phone alone.
+fn has(pane: &str, owner: &str) -> bool {
+    followed_elsewhere(owner) && (beside() || tagged(pane, PHONE) != owner)
+}
+
+/// On an agent's pane: that a mallee would have it from the one that follows it, or that one's no.
+const WANTED: &str = "wanted";
+const PLEASE: &str = "please";
+
+/// Asks the mallee that follows this agent to let go of it. One left without a terminal keeps what was written
+/// there and ends itself, or where another thread is in hand there gives up this one alone; one with a terminal, or with something it can't keep, says no, and why.
+pub fn ask_free(pane: &str) -> Result<(), String> {
+    // (tmux takes no name for the pane it is asked from: another agent's, and its mallee would let go of that one)
+    if pane.is_empty() { return Ok(()); }
+    let owner = tagged(pane, "follower");
+    if !has(pane, &owner) { return Ok(()); }
+    if under() != Mux::Tmux { return Err("This agent already has a chat open.".into()); }
+    tag(pane, WANTED, PLEASE);
+    let asked = std::time::Instant::now();
+    let said = loop {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let said = tagged(pane, WANTED);
+        if !matches!(said.as_str(), "" | PLEASE) { break Err(said); }
+        // it ended, or let go of this one alone
+        if !followed_elsewhere(&owner) || tagged(pane, "follower") != owner { break Ok(()); }
+        if asked.elapsed().as_secs() >= 6 { break Err("Another Mallee still has this thread · try again in a moment".into()); }
+    };
+    untag(pane, WANTED);
+    said
+}
+
+/// The agents of this mallee's that another asks for.
+pub fn asked_for() -> Vec<String> {
+    let me = std::process::id().to_string();
+    let form = format!("#{{@{}}}\t#{{pane_id}}\t#{{@{}}}", key("follower"), key(WANTED));
+    let all = crate::tmux::run(&["list-panes", "-a", "-F", &form]).unwrap_or_default();
+    all.lines().filter_map(|l| {
+        let [owner, pane, wanted] = l.split('\t').collect::<Vec<_>>()[..] else { return None };
+        (owner == me && wanted == PLEASE).then(|| pane.to_string())
+    }).collect()
+}
+
+/// Says no to who asked for this agent.
+pub fn refuse(pane: &str, why: &str) {
+    // (one let go of since is not this mallee's to refuse)
+    if tagged(pane, "follower") == std::process::id().to_string() && tagged(pane, WANTED) == PLEASE { tag(pane, WANTED, why); }
 }
 
 // Serialize the read and write of the follower tag across processes, including SSH clients.
@@ -196,7 +266,8 @@ pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-pub(crate) fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
+/// Has this agent follow this mallee, or finds that it does. False where another, still running, has it.
+pub fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
     claim_locked(pane, project, false)
 }
 
@@ -210,7 +281,7 @@ fn claim_locked(pane: &str, project: Option<&std::path::Path>, require_free: boo
     let _lock = follower_lock().map_err(|e| format!("Claim agent: {e}"))?;
     let owner = tagged(pane, "follower");
     let me = std::process::id().to_string();
-    if followed_elsewhere(&owner) || (require_free && owner == me) { return Ok(false); }
+    if has(pane, &owner) || (require_free && owner == me) { return Ok(false); }
     if let Some(dir) = project {
         let old = tagged(pane, "koala_project");
         if !old.is_empty() && std::path::Path::new(&old) != dir { return Ok(false); }
@@ -219,6 +290,7 @@ fn claim_locked(pane: &str, project: Option<&std::path::Path>, require_free: boo
             if std::path::Path::new(&tagged(pane, "koala_project")) != dir { return Err("Could not identify the agent's project.".into()); }
         }
     }
+    if beside() { tag(pane, PHONE, &me); }
     tag(pane, "follower", &me);
     if tagged(pane, "follower") != me { return Err("Could not claim the agent's pane.".into()); }
     Ok(true)
@@ -525,6 +597,22 @@ pub fn in_conversation(pane: &str, agent: &str) -> String {
 /// one mallee last saw there (`conv`) says nothing of it, for /new leaves that; where none is said, none is known.
 pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
 
+/// The turn to start an agent that says its own conversation, until dropped: held till its pane is there, whoever
+/// asks next sees it. None for the others.
+pub(crate) fn starts(agent: &str) -> Result<Option<std::fs::File>, String> {
+    says_itself(agent).then(|| crate::files::turn(&crate::config_file("locks/start"))).transpose()
+}
+
+/// `can_resume` of the panes there are now, but for those that are closed for it, and the turn to start it: to be
+/// held until `open` has returned, so that of two who ask at once one starts it.
+pub fn resuming(agent: &str, id: &str, cwd: &str, closed: impl Fn(&Pane) -> bool) -> Result<Option<std::fs::File>, String> {
+    let Some(turn) = starts(agent)? else { return Ok(None) };
+    let mut now = try_all_panes()?;
+    now.retain(|p| !closed(p));
+    can_resume(agent, id, cwd, &now)?;
+    Ok(Some(turn))
+}
+
 /// The conversation mallee last saw a terminal's agent in, "" for one that says its own.
 pub fn last_conv(pane: &str, agent: &str) -> String {
     if says_itself(agent) { String::new() } else { tagged(pane, "conv") }
@@ -583,6 +671,19 @@ fn moved(was: &Option<String>, mut now: impl FnMut() -> Option<String>, wait: im
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
     let _input = input_lock(pane, agent)?;
     say_locked(pane, agent, text)
+}
+
+/// Why words are not typed to an agent that left the conversation they were written for.
+pub const ANOTHER: &str = "is in another conversation now";
+
+/// Types a message into the agent and sends it, if it is in this conversation: asked under the lock it is typed under,
+/// and by what is typed again before its Enter.
+pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result<(), String> {
+    let _input = input_lock(pane, agent)?;
+    let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
+        .ok_or("The agent changed or exited. Check Terminal.")?;
+    if owner.conversation() != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
+    say_to_locked(&owner, text)
 }
 
 /// Desktop input already runs off the UI thread. Wait through a phone paste

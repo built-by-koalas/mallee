@@ -2404,7 +2404,8 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
         }
     };
     let g = GUTTER as u16;
-    let covered = covered(app, frame.area().width);
+    // an overlay's panel or a note of several lines lies over some of these rows, and leaves what they do
+    let covered = covered(app, frame.area().width) || app.overlay != Overlay::None || app.session.note.lines().count() > 1;
     if !covered { app.sub_sends.borrow_mut().clear(); }
     for (i, line) in lines.iter().enumerate().rev() {
         // the gutter drawn on its own, the words wrapped beside it: a long line's next rows keep its column
@@ -4395,6 +4396,8 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
         item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
     }
     let end = app.tab_line(frame, x, edge.saturating_sub(x), labels);
+    // the folder has the end of the line in koala's home
+    let edge = Some(app.tabs.line.get().right()).filter(|e| *e < edge).map_or(edge, |e| e.saturating_sub(3));
     // its mood when it has something to say (a recap opens from it), after the tabs where there is room;
     // while it works or starts that is said at the bottom
     let (_, says, c) = mood(app);

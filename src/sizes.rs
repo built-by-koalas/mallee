@@ -195,6 +195,35 @@ fn what(app: &App, x: u16, y: u16) -> Option<super::Hit> {
 
 /// The wheel over the thread the sidebar covers moves nothing; a click anywhere beside the sidebar goes back.
 #[test]
+fn two_texts_never_share_a_place_on_the_top_line() {
+    let mut told = false;
+    for w in 60..=160 {
+        // koala's home: how the turn went, or the folder's end where both don't fit
+        let mut app = app("thread");
+        app.opened_in = Some("/tmp/garden".into());
+        app.session.done = Some((Instant::now(), 1));
+        app.session.done_quiet = false;
+        app.wave = None;
+        app.session.branch.clear();
+        app.session.heads[0].asked = "hi".into();
+        for t in app.session.live.values_mut() { t.text = "hi".into(); }
+        let screen = drawn(&mut app, w, 30);
+        let line: String = (0..w).map(|x| screen[(x, 0)].symbol()).collect();
+        if let Some((_, after)) = line.split_once("koala in ") { assert!(!after.contains('●'), "{w}: {line}"); }
+        if let Some((_, after)) = line.split_once("● done in 1s") { assert!(after.starts_with(' ') && line.contains("koala in "), "{w}: {line}"); }
+        told |= line.contains("● done in 1s");
+        // a review: where one is in it, and how far through
+        let mut app = self::app("diff tab");
+        show(&mut app, "diff tab");
+        app.review.as_mut().unwrap().stop = Some(0);
+        let screen = drawn(&mut app, w, 30);
+        let lines: Vec<String> = (0..30).map(|y| (0..w).map(|x| screen[(x, y)].symbol()).collect()).collect();
+        if let Some(line) = lines.iter().find(|l| l.contains("stop 1 of 3")) { assert!(line.contains("  stop 1 of 3"), "{w}: {line}"); }
+    }
+    assert!(told, "it is said where there is room");
+}
+
+#[test]
 fn nothing_under_the_sidebar_is_reached() {
     super::plan_comments::alone("sizes::nothing_under_the_sidebar_is_reached", || {
         let mut long = app("sidebar");

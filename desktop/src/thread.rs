@@ -395,6 +395,8 @@ pub struct ThreadView {
     pub(crate) initial: SharedString,
     pub(crate) loaded: bool,
     follow: Option<Task<()>>,
+    /// Told as its window goes behind another.
+    front: Option<gpui::Subscription>,
     _quit: gpui::Subscription,
 }
 
@@ -568,6 +570,7 @@ impl ThreadView {
             initial,
             loaded: false,
             follow: Some(task),
+            front: None,
             _quit: cx.on_app_quit(|v, cx| {
                 v.keep(cx);
                 async {}
@@ -1509,6 +1512,9 @@ impl ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.front.is_none() {
+            self.front = Some(cx.observe_window_activation(window, |v, window, cx| v.compose.stage.sight.window(window, cx)));
+        }
         let theme = cx.global::<Theme>().clone();
         let page = div()
             .size_full()
@@ -1521,19 +1527,30 @@ impl Render for ThreadView {
             return page.flex().justify_center().pt(px(36.)).text_color(theme.t3).child("Reading thread…");
         }
         let theme_ref = cx.global::<Theme>();
+        let (chip, notice) = (self.plan_reopen_chip(theme_ref, cx), self.floating_notice(theme_ref));
+        // Over a question they would hide what is to be read: there they have a row of their own.
+        let (row, over) = if self.compose.asking() && (chip.is_some() || notice.is_some()) {
+            let placed = [chip, notice].into_iter().flatten().map(|d| d.relative().top_0().right_0());
+            (Some(div().flex().flex_none().justify_end().gap(px(12.)).px(px(16.)).pt(px(14.)).children(placed)), [None, None])
+        } else {
+            (None, [chip, notice])
+        };
         let doc_pane = div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
+            .flex()
+            .flex_col()
+            .children(row)
             .child(
                 list(self.list.clone(), cx.processor(move |this, i, _, cx| this.row(i, &theme, cx).into_any()))
                     .size_full()
+                    .min_h_0()
                     .pt(px(30.))
                     .pb(px(23.)),
             )
-            .children(self.plan_reopen_chip(theme_ref, cx))
-            .children(self.floating_notice(theme_ref));
+            .children(over.into_iter().flatten());
         let plan_pane = self.plan.shown().map(|p| self.plan_panel(p, theme_ref, cx));
         self.bind_input(page.flex().min_w_0(), window, cx)
             .child(doc_pane)
