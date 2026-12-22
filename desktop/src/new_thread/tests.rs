@@ -344,6 +344,11 @@ fn an_open_menu_has_the_keyboard_and_nothing_reaches_the_draft_or_is_sent() {
 fn a_thread_that_opens_behind_the_inbox_or_the_palette_gets_none_of_its_keys() {
     let mut app = TestAppContext::single();
     let (view, cx) = shell(&mut app, "/dev/null/mallee");
+    // One with neither a transcript nor a pane has no page to open.
+    view.update(cx, |s, _| {
+        let conv = &mut s.data.as_mut().unwrap().projects[0].threads[0].head.conv;
+        (conv.id, conv.file) = ("one".into(), "/dev/null/mallee/one.jsonl".into());
+    });
     for inbox in [true, false] {
         click(cx, "New thread");
         new(&view, cx).update(cx, |v, _| v.pane = Some("%1".into()));
