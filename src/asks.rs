@@ -524,13 +524,14 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
             }
             let changed = previous.replace(live.selected) != live.selected;
             let redraw = changed && (keys == ["Enter"] || !live.numbered);
-            // claude takes the number as the answer. With no hook to name each question, one standing there now may
-            // be another in the same words that nobody has seen, its cursor on this number as if moved there
-            if keys == ["Enter"] && a.numbered && agent == "claude" && !hooked {
+            // claude takes the number as the answer, and may be slow to take its box away: an Enter would be the next question's.
+            // With no hook to name each question, one standing there now may be another in the same words that nobody has
+            // seen, its cursor on this number as if moved there
+            if keys == ["Enter"] && a.numbered && agent == "claude" {
                 prompt.check(redraw)?;
                 for _ in 0..20 {
                     std::thread::sleep(Duration::from_millis(100));
-                    if current().is_err() { return Ok(()); }
+                    if current().is_err() || hooked && permission(pane).is_none() { return Ok(()); }
                 }
                 return Err("claude still asks this, or asks it again. Look before you answer.".into());
             }

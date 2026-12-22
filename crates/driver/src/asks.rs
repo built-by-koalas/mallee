@@ -682,8 +682,6 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
             std::thread::sleep(std::time::Duration::from_millis(400));
             looks += 1;
             return match by(agent, &read()) {
-                // claude, slow to take its box away: an Enter now would be the next question's. Only a mark the number moved wants one
-                Some(now) if still(&now, &asks) && agent == "claude" && (asks.selected == n || now.selected != n) => Ok(()),
                 // drawn late, or the number was lost: Enter would take what is marked instead
                 // ponytail: if grok's number neither answers nor fills its button, its choices should not be offered at all: to be
                 // seen with the real grok
@@ -1177,8 +1175,9 @@ mod tests {
             let a = by("claude", &screen).unwrap();
             assert!(a.text.starts_with("Bash command") && a.text.contains("rm -rf /srv") && a.numbered && a.options == ["Yes", "No"], "{a:?}");
             let pressed = std::cell::RefCell::new(vec![]);
-            answer("claude", 2, || screen.clone(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).unwrap();
-            assert_eq!(pressed.borrow()[0], "2");
+            // (its mark never comes to the 2 here: no Enter)
+            assert!(answer("claude", 2, || screen.clone(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).is_err());
+            assert_eq!(*pressed.borrow(), ["2"]);
         }
         let codex = "  Would you like to run the following command?\n\n  $ rm -rf /srv\n  ok?\n  a: Yes, list files  y\n  b: No, stop here  n\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n";
         assert!(by("codex", codex).is_some_and(|a| a.numbered && a.text.contains("$ rm -rf /srv")), "{:?}", by("codex", codex));
@@ -1502,10 +1501,8 @@ mod tests {
         // (the agent, the choice, after how many looks its mark stands there if ever; what goes)
         let never = usize::MAX;
         for (agent, n, late, sent) in [
-            // claude slow to take its box away, on the choice marked already and on another
-            ("claude", 1, never, vec!["1"]), ("claude", 2, never, vec!["2"]),
-            // its number only moved the mark
-            ("claude", 2, 0, vec!["2", "Enter"]),
+            // claude slow to take its box away after a number not marked yet
+            ("claude", 2, never, vec!["2"]),
             ("codex", 1, never, vec!["1", "Enter"]), ("codex", 2, 0, vec!["2", "Enter"]), ("codex", 2, 3, vec!["2", "Enter"]),
             // the number lost: the yes marked is not taken for the no
             ("codex", 2, never, vec!["2"]),
@@ -1524,7 +1521,7 @@ mod tests {
                 screen(if looks.get() > late { n } else { 1 })
             }, |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) });
             assert_eq!(pressed.into_inner(), sent, "{agent} {n} {late}");
-            assert_eq!(said.is_err(), agent == "codex" && sent.len() == 1, "{agent} {n} {late}: {said:?}");
+            assert_eq!(said.is_err(), sent.len() == 1, "{agent} {n} {late}: {said:?}");
         }
     }
 
