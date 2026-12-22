@@ -22,12 +22,12 @@ fn base() -> PathBuf {
     home().join(".gemini").join("antigravity-cli")
 }
 
-/// agy keeps its current conversation's presence lock open. Old lock files
-/// survive exit, and even a whole exchange can be identical across two panes.
+/// The conversation an agy process says it has open, by the files it holds: see held(). None before
+/// its first message. Old lock files survive exit, and even a whole exchange can be identical across
+/// two panes, so neither says whose a conversation is.
 pub(crate) fn session(pid: &str) -> Option<String> {
-    let presence = base().join("presence");
     let pid = pid.parse::<u32>().ok()?;
-    if pid == 0 || !presence.is_dir() { return None; }
+    if pid == 0 { return None; }
     #[cfg(target_os = "macos")]
     let files = {
         use std::os::unix::ffi::OsStrExt;
@@ -39,9 +39,27 @@ pub(crate) fn session(pid: &str) -> Option<String> {
     #[cfg(not(target_os = "macos"))]
     let files = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten()
         .filter_map(|e| std::fs::read_link(e.path()).ok());
-    let mut held = files.into_iter().filter(|p| p.parent() == Some(&presence) && p.extension().is_some_and(|x| x == "lock"));
-    let id = held.next()?.file_stem()?.to_str()?.to_string();
-    held.all(|p| p.file_stem() == Some(id.as_ref())).then_some(id)
+    // the files are said by their real paths; a home can be a link
+    let base = base();
+    held(&base.canonicalize().unwrap_or(base), files)
+}
+
+/// The one conversation these open files are of: its presence lock, which agy moves to the new one at
+/// /clear; with no lock (one resumed takes it only once it is spoken to; macOS) the one whose folder
+/// is watched. None where they name several.
+fn held(base: &Path, files: impl IntoIterator<Item = PathBuf>) -> Option<String> {
+    let (presence, brain) = (base.join("presence"), base.join("brain"));
+    let (mut locks, mut watched) = (Vec::new(), Vec::new());
+    for p in files {
+        let into = if p.parent() == Some(&presence) && p.extension().is_some_and(|x| x == "lock") { &mut locks }
+            else if p.parent() == Some(&brain) { &mut watched }
+            else { continue };
+        into.extend(p.file_stem().and_then(|s| s.to_str()).map(str::to_string));
+    }
+    let mut ids = if locks.is_empty() { watched } else { locks };
+    ids.sort();
+    ids.dedup();
+    if ids.len() == 1 { ids.pop() } else { None }
 }
 
 /// A conversation's transcript, the full one where there is one.
@@ -293,28 +311,6 @@ pub fn pending(id: &str) -> Option<Conversation> {
     Some(Conversation { agent: "agy", id: id.into(), active: mtime(&file), file, asked, said, turns, model, ..Default::default() })
 }
 
-/// Conversations agy has not yet said the folder of (it writes that down
-/// late), begun since `since`: for mallee to find the one it just started.
-pub fn unplaced(since: i64) -> Vec<Conversation> {
-    let placed = folders();
-    let Ok(dirs) = std::fs::read_dir(base().join("brain")) else { return vec![] };
-    dirs.flatten()
-        .filter_map(|d| {
-            let id = d.file_name().to_string_lossy().into_owned();
-            if placed.contains_key(&id) {
-                return None;
-            }
-            let file = transcript(&id)?;
-            let born = std::fs::metadata(&file).and_then(|m| m.created()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-            if born < since {
-                return None;
-            }
-            let (asked, said, turns, model) = file_head(&file, line).unwrap_or_default();
-            Some(Conversation { agent: "agy", id, active: mtime(&file), file, cwd: String::new(), asked, said, turns, model, ..Default::default() })
-        })
-        .collect()
-}
-
 pub fn read(c: &Conversation) -> Vec<Turn> {
     let mut ctx = jsonl(&c.file, line);
     link(c, &mut ctx);
@@ -382,6 +378,18 @@ mod tests {
         assert_eq!(file_head(&file, line), Some(("fix it".into(), "done".into(), 1, "fast".into())));
         assert!(!crate::TAILS.lock().unwrap().as_ref().is_some_and(|tails| tails.contains_key(&file)));
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn an_agys_conversation_is_the_one_its_own_files_name() {
+        let base = Path::new("/h/.gemini/antigravity-cli");
+        let open = |files: &[&str]| held(base, files.iter().map(|f| base.join(f)));
+        assert_eq!(open(&["history.jsonl", "brain", "presence"]), None, "nothing said to it yet");
+        assert_eq!(open(&["brain/a", "brain/a/scratch", "presence/a.lock"]).as_deref(), Some("a"));
+        assert_eq!(open(&["brain/a", "brain/b", "presence/b.lock"]).as_deref(), Some("b"), "after /clear");
+        assert_eq!(open(&["brain/a", "brain/a/scratch"]).as_deref(), Some("a"), "resumed, not spoken to yet");
+        assert_eq!(open(&["brain/a", "brain/b"]), None);
+        assert_eq!(open(&["presence/a.lock", "presence/b.lock"]), None);
     }
 
     #[test]
