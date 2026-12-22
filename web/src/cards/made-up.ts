@@ -55,6 +55,7 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-long", title: "A long command", asks: leave("r7", MONTHS) },
   { thread: "ask-part", title: "Not all of a command", asks: leave("r8", "node scripts/export.js --year 2026 --out …", { whole: false }) },
   { thread: "ask-hidden", title: "A command with hidden signs", asks: leave("r9", "rm -rf build \u202e#\u2066 gnp.nalp\u200b") },
+  { thread: "ask-half", title: "Half a question", asks: { request: "r20", kind: "question", text: "Which one?", multi: false, custom: true } as unknown as Question },
   { thread: "ask-wait", title: "Still being drawn", asks: drawn },
   { thread: "ask-tall", title: "A question taller than the window", asks: asks("r10", `Which of these is right?\n${Array.from({ length: 70 }, (_, i) => `${i + 1}. The shelf by the door holds ${i + 3} pots.`).join("\n")}`, ["The first half", "The second half"]) },
   { thread: "ask-plan", title: "A plan to agree to", plan: "## Round once\n\n1. Add the rows first\n2. Round the total\n3. Mend the test in `till.test.ts`", asks: asks("r11", "Would you like to proceed?", ["Yes, and accept edits", "Yes, and ask for each edit", "Tell claude what to change"], { plan: true, custom: false }) },
@@ -63,6 +64,7 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },
   { thread: "ask-refused", title: "An answer that is refused", asks: which, told: { error: "The question changed or closed. Nothing was sent.", code: "changed" } },
   { thread: "ask-unsure", title: "An answer that may be there", asks: which, told: { error: "Check the write-in field in Terminal." } },
+  { thread: "ask-late", title: "An agent that is late", asks: which, told: { error: "claude still asks this, or asks it again. Look before you answer." }, then: { ms: 2600, asks: back } },
   { thread: "ask-maybe", title: "An answer nobody knows of", asks: which, told: { error: "The connection was lost on the way.", code: "maybe" } },
   { thread: "ask-unnamed", title: "A thread that gets its name", asks: which, named: "ask-named" },
   { thread: "ask-before", title: "What was asked before", asks: back, before: [

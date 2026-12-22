@@ -21,6 +21,9 @@ export interface Draft {
   flies?: { key: string; id: string };
   /** mallee gave it to the agent. */
   sent?: string;
+  /** How many answers to it may have arrived, and it is asked still. After each it is as if it was asked anew: a second press, or a key
+   *  still held, could land on the question after it. */
+  round: number;
   /** Its question is not asked any more, and the person had begun to answer it. */
   over?: true;
   note?: Note;
@@ -51,7 +54,7 @@ export function meets(was: Draft | undefined, state: Pick<OpenState, "target">, 
     const { over: _, ...back } = was;
     return back;
   }
-  const fresh: Draft = { id, says, picks: [], own: false, text: "", opened: false };
+  const fresh: Draft = { id, says, picks: [], own: false, text: "", opened: false, round: 0 };
   if (!was) return fresh;
   const flies = was.flies && { flies: was.flies };
   if (was.sent !== undefined || was.flies) return { ...fresh, ...flies };
@@ -82,23 +85,16 @@ export function open(q: Question, d: Draft, answerable: boolean): { choices: num
   return folds(q) && !d.opened ? { choices: may.choices.filter((n) => n === q.deny), words: false } : may;
 }
 
-const quiet = (d: Draft): Draft => {
-  if (d.note?.of !== "failed") return d;
-  const { note: _, ...rest } = d;
-  return rest;
-};
-
 /** Picks one, where there are several to pick picks it or lets it go. `"own"`: words of one's own. */
 export function pick(d: Draft, q: Question, n: number | "own"): Draft {
-  const now = quiet(d);
-  if (n === "own") return q.multi ? { ...now, own: !d.own } : { ...now, own: true, picks: [] };
-  if (!q.multi) return { ...now, picks: [n], own: false };
-  return { ...now, picks: d.picks.includes(n) ? d.picks.filter((p) => p !== n) : [...d.picks, n] };
+  if (n === "own") return q.multi ? { ...d, own: !d.own } : { ...d, own: true, picks: [] };
+  if (!q.multi) return { ...d, picks: [n], own: false };
+  return { ...d, picks: d.picks.includes(n) ? d.picks.filter((p) => p !== n) : [...d.picks, n] };
 }
 
 /** Writing is picking it. */
 export function write(d: Draft, q: Question, text: string): Draft {
-  return { ...quiet(d), text, own: true, picks: q.multi ? d.picks : [] };
+  return { ...d, text, own: true, picks: q.multi ? d.picks : [] };
 }
 
 /** What Send would send. Nothing where not all that is picked may be sent. */
@@ -126,7 +122,11 @@ export function flies(d: Draft, key: string): Draft {
   return { ...rest, flies: { key, id: d.id } };
 }
 
-/** What became of the answer with this key. */
+/** The choice is gone, and what was written is picked by nobody. */
+const anew = (d: Draft): Draft => ({ ...d, picks: [], own: false, round: d.round + 1 });
+
+/** What became of the answer with this key. Where nobody is sure that nothing was sent, it has to be chosen again on the
+ *  question as it stands then. */
 export function settles(d: Draft, key: string, was: Told<"answer">, says: string): Draft | undefined {
   if (d.flies?.key !== key) return d;
   const { flies: { id }, ...rest } = d;
@@ -136,15 +136,15 @@ export function settles(d: Draft, key: string, was: Told<"answer">, says: string
     return d.over ? undefined : { ...rest, sent: says };
   }
   const before = same ? {} : { before: true as const };
-  if (was.code === "maybe") return { ...rest, note: { of: "maybe", ...before } };
-  return { ...rest, note: { of: "failed", error: was.error, sure: was.code !== undefined, ...before } };
+  if (was.code === "maybe") return { ...anew(rest), note: { of: "maybe", ...before } };
+  return { ...(was.code === undefined ? anew(rest) : rest), note: { of: "failed", error: was.error, sure: was.code !== undefined, ...before } };
 }
 
 /** The agent had time to go on, and still asks the same. */
 export function stands(d: Draft): Draft {
   if (d.sent === undefined) return d;
   const { sent: _, ...rest } = d;
-  return { ...rest, picks: [], own: false, note: { of: "still" } };
+  return { ...anew(rest), note: { of: "still" } };
 }
 
 /** Which part of a question was in view, from its top, in pixels: one taller than the window is scrolled through. */

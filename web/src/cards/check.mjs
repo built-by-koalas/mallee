@@ -81,8 +81,15 @@ const rules = {
     await p.waitForTimeout(STILL);
     await p.locator(".q-own").fill("for the bookkeeper");
     await option(p, "One table").click();
-    await p.locator("h2", { hasText: "sent back" }).waitFor();
-    await option(p, "Yes, marked").click(); // (too soon: it takes no choice yet)
+    // a click in the moment the other one comes
+    await p.evaluate(() => new Promise((done) => {
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector(".q h2")?.textContent?.includes("sent back")) return;
+        watch.disconnect();
+        requestAnimationFrame(() => { document.querySelector(".q-option").click(); done(); });
+      });
+      watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    }));
     assert.equal(await picked(p), 0);
     await p.locator(".q-noted", { hasText: "new question" }).waitFor();
     assert.equal(await p.locator(".q-own").inputValue(), "for the bookkeeper");
@@ -156,7 +163,7 @@ const rules = {
     await p.locator(".q-sent").waitFor();
     assert.equal((await answers(p)).length, 1);
   },
-  async "a refused answer keeps the choice, an unknown one is never sent again by itself"() {
+  async "an answer surely refused keeps its choice, and an unknown one is never sent again by itself, nor by the next press"() {
     let p = await open("An answer that is refused");
     await p.waitForTimeout(STILL);
     await option(p, "Both").click();
@@ -168,6 +175,9 @@ const rules = {
     await option(p, "Both").click();
     await send(p).click();
     await p.locator(".q-noted", { hasText: "Nobody knows" }).waitFor();
+    assert.equal(await picked(p), 0);
+    await p.waitForTimeout(STILL);
+    await send(p).click({ force: true });
     await p.waitForTimeout(1500);
     assert.equal((await answers(p)).length, 1);
   },
@@ -201,6 +211,51 @@ const rules = {
 };
 
 Object.assign(rules, {
+  async "on a phone all that can be pressed is 44 high"() {
+    const narrow = { viewport: { width: 390, height: 844 } };
+    for (const name of ["A long command", "Still being drawn", "Export the orders"]) {
+      const p = await open(name, narrow);
+      const low = await p.locator(".q button, .q summary, .q-option").evaluateAll((all) => all.filter((e) => e.getBoundingClientRect().height < 44).map((e) => e.textContent));
+      assert.deepEqual(low, []);
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "nothing to the side");
+    }
+  },
+  async "who answers with the keyboard stays in the card, and goes on in the next question"() {
+    const p = await open("Three questions");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-option input").first().focus();
+    await p.keyboard.press("Space");
+    await p.waitForTimeout(STILL);
+    await send(p).focus();
+    await p.keyboard.press("Enter");
+    await p.locator(".q-sent").waitFor();
+    assert.equal(await p.evaluate(() => document.activeElement?.closest(".q") !== null), true, "at what was answered");
+    await p.locator("h2", { hasText: "Where should the button go" }).waitFor();
+    assert.equal(await p.evaluate(() => document.activeElement?.id), "q-title");
+  },
+  async "a question that lacks half of itself is drawn, and takes no answer"() {
+    const p = await open("Half a question");
+    assert.match(await p.locator(".q").innerText(), /Which one\?/);
+    assert.equal(await p.locator(".q input:enabled, .q-send").count(), 0);
+  },
+  async "the agent is late: a key held on, and more presses, reach neither this question again nor the next"() {
+    const p = await open("An agent that is late");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).focus();
+    await p.keyboard.down("Enter");
+    let next = false;
+    for (let i = 0; i < 60; i++) {
+      await p.keyboard.down("Enter"); // held
+      if (i % 6 === 5) { await p.keyboard.up("Enter"); await send(p).click({ force: true, timeout: 500 }).catch(() => {}); }
+      await p.waitForTimeout(50);
+      next ||= await p.locator("h2", { hasText: "sent back" }).isVisible();
+    }
+    await p.keyboard.up("Enter");
+    assert.ok(next, "the next question came meanwhile");
+    assert.equal(await picked(p), 0);
+    assert.deepEqual(await answers(p), [{ to: "r1", n: [3] }]);
+  },
   async "where nobody knows whether the words arrived they stay, and nothing says to try again"() {
     const p = await open("An answer that may be there");
     await p.waitForTimeout(STILL);
@@ -209,6 +264,10 @@ Object.assign(rules, {
     await send(p).click();
     await p.locator(".q-noted", { hasText: /may have arrived.*Look in the thread/ }).waitFor();
     assert.equal(await p.locator(".q-own").inputValue(), "For the bookkeeper");
+    assert.equal(await picked(p), 0);
+    await p.waitForTimeout(STILL);
+    for (let i = 0; i < 2; i++) await send(p).click({ force: true });
+    assert.equal((await answers(p)).length, 1);
     assert.equal(await send(p).innerText(), "Send answer");
   },
   async "a dialog over the card is not looked through, and a press right after it does nothing"() {

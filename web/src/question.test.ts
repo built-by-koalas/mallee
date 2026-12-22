@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { identity, offer, signs, Steady, STILL, understood } from "./question.ts";
+import { drawable, identity, offer, signs, Steady, STILL, understood } from "./question.ts";
 import type { Question } from "./wire.ts";
 
 const asks = (more: Partial<Question> = {}): Question => ({
@@ -23,10 +23,12 @@ test("the option that stands for words of one's own is not a choice", () => {
 });
 
 test("a question that isn't fully understood offers nothing", () => {
-  for (const wrong of [{ kind: "wish" }, { options: "Yes" }, { options: ["Yes", 2] }, { deny: 4 }, { once: 0 }, { whole: "yes" }, { command: 7 }, { multi: true, ticked: [true] }, { tabs: undefined }]) {
+  for (const wrong of [{ kind: "wish" }, { options: "Yes" }, { options: ["Yes", 2] }, { deny: 4 }, { once: 0 }, { whole: "yes" }, { command: 7 }, { multi: true, ticked: [true] }, { tabs: undefined }, { asked_by: undefined }, { notes: undefined }]) {
     const q = { ...asks(), ...wrong } as unknown as Question;
     assert.equal(understood(q), false, JSON.stringify(wrong));
     assert.deepEqual(offer(q), { choices: [], words: false });
+    const drawn = drawable(q, "claude");
+    assert.ok(Array.isArray(drawn.options) && Array.isArray(drawn.notes) && Array.isArray(drawn.tabs) && drawn.asked_by.agent !== "");
   }
 });
 
