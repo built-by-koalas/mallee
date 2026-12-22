@@ -260,6 +260,38 @@ while read -r line; do printf '%s\n' "$line" >> "$HOME/typed"; done
     print("PASS  a task that names pictures arrives whole, once")
 
 
+def late_prompt(root):
+    """An agent that draws its prompt late is said to have no task yet, and is given it once, whoever watches."""
+    home, repo, _, _ = prepare(root)
+    agent = home / "bin/pi"
+    agent.write_text(r'''#!/bin/sh
+stty -echo
+echo "loading"
+while test ! -f "$HOME/up"; do sleep .1; done
+echo "? for shortcuts"
+while read -r line; do printf '%s\n' "$line" >> "$HOME/typed"; done
+''')
+    agent.chmod(0o700)
+    env = environment(home)
+    typed = home / "typed"
+
+    def pending():
+        return subprocess.check_output(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "list-panes", "-a", "-F", "#{@mallee_pending}"],
+                                       env=env, text=True).strip()
+
+    said = subprocess.run([BIN, "sub", "start", "pi", "--name", "late", "Trim the API"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert said.returncode == 0 and "does not have its task yet" in said.stdout and "Nothing was sent" in said.stdout, said
+    assert pending() == "Trim the API" and not typed.exists(), pending()
+    watching = [subprocess.Popen([BIN, "sub", "wait", "late", "--timeout", "12"], cwd=repo, env=env, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+    time.sleep(3)
+    assert pending() == "Trim the API" and not typed.exists(), pending()
+    (home / "up").touch()
+    heard = [w.communicate(timeout=60)[0] for w in watching]
+    assert typed.read_text() == "Trim the API\n" and not pending(), (typed.read_text(), pending(), heard)
+    assert not any("may already be" in h for h in heard), heard
+    print("PASS  a task waits for a late prompt and arrives once, two of them watching")
+
+
 def gone_folder(root):
     """+ New tab in a checkout that is gone: tmux opens the menu, and would open the agent, in the home folder."""
     home, repo, _, agent = prepare(root)
@@ -649,5 +681,5 @@ def run_exercise():
 
 if __name__ == "__main__":
     ends_cleanly()
-    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, pictures, gone_folder)), run_exercise]):
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, pictures, late_prompt, gone_folder)), run_exercise]):
         sys.exit(1)
