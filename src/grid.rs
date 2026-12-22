@@ -3,7 +3,7 @@
 
 /// The left sidebar, the rule after it not counted.
 pub const SIDEBAR: u16 = 32;
-/// An icon, koala's ♣ or a project's arrow, and the name after it.
+/// An icon, koala's ⚇ or a project's arrow, and the name after it.
 pub const ICON: u16 = 1;
 pub const NAME: u16 = 3;
 /// A thread's row: its arrow (or the rail it hangs from), its agent's logo, its state, its title.

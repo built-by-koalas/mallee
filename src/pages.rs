@@ -58,8 +58,8 @@ impl Kind {
             Kind::Designs => ("⧉", "Designs"),
             Kind::Machines => ("⌂", "Machines"),
             Kind::Settings => ("", "Settings"),
-            Kind::Welcome => ("♣", "Welcome"),
-            Kind::SignIn => ("♣", "Mallee Relay · Sign in"),
+            Kind::Welcome => ("⚇", "Welcome"),
+            Kind::SignIn => ("⚇", "Mallee Relay · Sign in"),
             Kind::People => ("◇", "Members & groups"),
             Kind::Worktrees(_) => ("⑂", "Worktrees"),
         }
