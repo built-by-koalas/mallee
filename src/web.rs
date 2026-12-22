@@ -519,8 +519,9 @@ impl Server {
         if method == "visible" {
             let stream = self.streams.lock().unwrap().get(&ask.stream).cloned();
             if let Some(stream) = stream {
-                *stream.away.lock().unwrap() = (p["visible"] == false).then(Instant::now);
-                // (its child looks around less while nobody sees it)
+                // its child looks around less while nobody sees it. (Told under the lock: of two at once both keep the same)
+                let mut away = stream.away.lock().unwrap();
+                *away = (p["visible"] == false).then(Instant::now);
                 stream.tell(&json!({"id": 0, "method": "visible", "params": {"visible": p["visible"] != false}}));
             }
             return json!({"result": true});

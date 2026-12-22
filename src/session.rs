@@ -798,24 +798,34 @@ struct Begun {
     who: Option<Vec<(String, String, bool)>>,
     /// the conversations not read yet, and what their agents do: one is written down as its first turn begins
     new: Vec<(String, String)>,
-    /// how often one that isn't read yet was looked for: one that is never listed not for ever
-    tries: u8,
+    /// how often each of those was looked for: one that is never listed not for ever, and it keeps no other from it
+    tries: HashMap<String, u8>,
 }
 
 impl Begun {
-    /// Whether one began or ended: its folder can be new too. And the readers (of AGENTS) to ask again: the file of one not
-    /// read yet can be there now.
-    fn look(&mut self, panes: &[mux::Pane], roots: &HashSet<String>, known: &HashSet<&str>) -> (bool, HashSet<usize>) {
+    /// Whether one began or ended: its folder can be new too. And the conversations not read yet whose file can be there now,
+    /// each with its reader (of AGENTS), to be asked again.
+    fn look(&mut self, panes: &[mux::Pane], roots: &HashSet<String>, known: &HashSet<&str>) -> (bool, HashSet<(usize, String)>) {
         let mut who: Vec<_> = panes.iter().map(|p| (p.id.clone(), p.conversation().to_owned(), p.alive == Some(false))).collect();
         who.sort();
         let others = self.who.as_ref().is_some_and(|was| *was != who);
         self.who = Some(who);
-        if others { self.tries = 0; }
         let new = panes.iter().filter(|p| p.machine.is_empty() && !p.conversation().is_empty() && !known.contains(p.conversation()) && roots.contains(p.folder()));
         let (new, agents): (Vec<_>, Vec<_>) = new.map(|p| ((p.conversation().to_owned(), p.state.clone()), p.agent.as_str())).unzip();
-        let ask = new.iter().zip(agents).filter(|(n, _)| n.1 == "busy" || !self.new.contains(n)).filter_map(|(_, agent)| readers::AGENTS.iter().position(|a| *a == agent)).collect();
+        let ask = new.iter().zip(agents).filter(|(n, _)| n.1 == "busy" || !self.new.contains(n))
+            .filter_map(|(n, agent)| Some((readers::AGENTS.iter().position(|a| *a == agent)?, n.0.clone()))).collect();
+        self.tries.retain(|conv, _| new.iter().any(|n| n.0 == *conv));
         self.new = new;
         (others, ask)
+    }
+
+    /// The readers to ask for these now.
+    fn readers(&mut self, owed: HashSet<(usize, String)>) -> HashSet<usize> {
+        owed.into_iter().filter_map(|(reader, conv)| {
+            let tries = self.tries.entry(conv).or_default();
+            *tries = tries.saturating_add(1);
+            (*tries <= 10).then_some(reader)
+        }).collect()
     }
 }
 
@@ -831,7 +841,7 @@ fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: imp
     const LOOK: Duration = Duration::from_millis(200);
     let (send, results) = std::sync::mpsc::channel();
     // read now; to be read once more as soon as that is done; and to be read again
-    let (mut pending, mut again, mut owed) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let (mut pending, mut again, mut owed) = (HashSet::new(), HashSet::new(), HashSet::<(usize, String)>::new());
     let mut latest = BTreeMap::new();
     let mut begun = Begun::default();
     let (mut looked, mut pause) = (Instant::now(), LOOK);
@@ -852,7 +862,7 @@ fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: imp
         };
         for i in 0..readers::AGENTS.len() {
             // (what one still reading brings is from before)
-            if pending.insert(i) { ask(i); } else if due || owed.contains(&i) { again.insert(i); }
+            if pending.insert(i) { ask(i); } else if due || owed.iter().any(|(reader, _)| *reader == i) { again.insert(i); }
         }
         owed.clear();
         due = false;
@@ -893,9 +903,7 @@ fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: imp
             // its folder is known: its own agent's reader is enough
             if !owed.is_empty() && asked.elapsed() >= APART {
                 asked = Instant::now();
-                for i in std::mem::take(&mut owed) {
-                    if begun.tries >= 10 { break; }
-                    begun.tries += 1;
+                for i in begun.readers(std::mem::take(&mut owed)) {
                     if pending.insert(i) { ask(i); } else { again.insert(i); }
                 }
             }
@@ -4271,11 +4279,11 @@ mod tests {
     fn a_thread_just_begun_is_read_before_the_next_round() {
         let pane = |id: &str, conv: &str, state: &str| mux::Pane { id: id.into(), agent: "claude".into(), conv: conv.into(), state: state.into(), cwd: "/shop".into(), ..Default::default() };
         let (roots, known) = (HashSet::from(["/shop".to_owned()]), HashSet::from(["old"]));
-        let claude = HashSet::from([readers::AGENTS.iter().position(|a| *a == "claude").unwrap()]);
+        let claude = readers::AGENTS.iter().position(|a| *a == "claude").unwrap();
         // one look after another: did one begin or end, and is claude's reader to be asked
         let looks = |all: &[Vec<mux::Pane>]| {
             let mut begun = Begun::default();
-            all.iter().map(|panes| { let (others, ask) = begun.look(panes, &roots, &known); (others, ask == claude) }).last().unwrap()
+            all.iter().map(|panes| { let (others, ask) = begun.look(panes, &roots, &known); (others, ask == HashSet::from([(claude, "new".to_owned())])) }).last().unwrap()
         };
         let old = |state: &str| pane("%1", "old", state);
         assert_eq!(looks(&[vec![old("busy")], vec![old("done")]]), (false, false), "what a known one does is no news here");
@@ -4289,6 +4297,11 @@ mod tests {
         assert_eq!(looks(&[vec![new("done")], vec![new("done")]]), (false, false));
         // nor one of a folder that isn't read, or on another machine: it would never come
         for p in [mux::Pane { cwd: "/other".into(), ..new("busy") }, mux::Pane { machine: "box".into(), ..new("busy") }] { assert_eq!(looks(&[vec![p]]), (false, false)); }
+        // one that is never listed is given up after ten, and one beside it is still looked for
+        let mut begun = Begun::default();
+        let mut asks = |panes: &[mux::Pane]| { let ask = begun.look(panes, &roots, &known).1; begun.readers(ask) == HashSet::from([claude]) };
+        assert!((0..10).all(|_| asks(&[new("busy")])) && !asks(&[new("busy")]));
+        assert!(asks(&[new("busy"), pane("%3", "later", "busy")]) && !asks(&[new("busy")]));
     }
 
     /// `watch_with` for so long: when each round began and what its folders were read with, and each list.
