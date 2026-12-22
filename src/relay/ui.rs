@@ -1,4 +1,4 @@
-//! Relay views for the terminal, the TUI and the desktop: JSON view models plus sanitized text.
+//! Relay views for the CLI and the desktop app: JSON view models plus sanitized text.
 //! These views work offline. Only the `live` submodule reaches a relay: live updates, one-shot sync,
 //! presence and reviewed posts. Nothing here answers a prompt, runs an agent or types into a terminal.
 //! Every shown byte is verified first, then stripped of terminal control sequences.
