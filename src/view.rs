@@ -2662,7 +2662,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
 }
 
 /// A sub's card has the keys, and nothing over it or beside it takes them first.
-fn card_has_keys(app: &App) -> bool { app.sub_card.is_some() && app.overlay == Overlay::None && !app.dash && app.nav.is_none() }
+fn card_has_keys(app: &App) -> bool { app.sub_card.as_ref().is_some_and(|on| *on != (String::new(), 1)) && app.overlay == Overlay::None && !app.dash && app.nav.is_none() }
 
 fn canvas_lead(app: &App) -> Vec<Span<'static>> {
     // (dim while a sub's card has the keys)

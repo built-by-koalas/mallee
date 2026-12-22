@@ -295,36 +295,63 @@ fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
 }
 
 #[test]
-fn enter_after_a_question_that_ended_by_itself_sends_no_draft() {
-    alone("enter_after_a_question_that_ended_by_itself_sends_no_draft", || {
+fn enter_after_a_question_that_is_gone_sends_no_draft() {
+    alone("enter_after_a_question_that_is_gone_sends_no_draft", || {
+        let come = |given: bool| {
+            let (mut app, tx) = app();
+            drawn(&mut app, runs("npm test"));
+            app.question.given = given;
+            app.input.set("see you at ");
+            closes(&mut app, &tx);
+            (app, tx)
+        };
+        let kept = |app: &App| app.input.text == "see you at " && app.session.pending.is_none() && app.session.queue.is_empty();
         for given in [false, true] {
-            let come = || {
-                let (mut app, tx) = app();
-                drawn(&mut app, runs("npm test"));
-                app.question.given = given;
-                app.input.set("half a thought");
-                closes(&mut app, &tx);
-                (app, tx)
-            };
-            let kept = |app: &App| app.input.text == "half a thought" && app.session.pending.is_none() && app.session.queue.is_empty();
-            let (mut app, _tx) = come();
-            for key in [KeyCode::Enter, KeyCode::Enter, KeyCode::Char('1'), KeyCode::Down, KeyCode::Enter] { app.key(key.into()); }
+            let (mut app, _tx) = come(given);
+            types(&mut app, "\n\n\n");
             assert!(kept(&app) && app.session.note == super::CARD_GONE, "{given} {:?} {}", app.input.text, app.session.note);
             // Esc gives the keys back, and stops nothing
             app.key(KeyCode::Esc.into());
             assert!(kept(&app) && app.sub_card.is_none() && app.session.stopping.is_none());
-            app.key(KeyCode::Enter.into());
+            types(&mut app, "\n");
             assert!(app.input.text.is_empty(), "{given} {}", app.session.note);
-            // so does a letter, and it is typed
-            let (mut app, _tx) = come();
-            types(&mut app, "s");
-            assert!(app.sub_card.is_none() && app.input.text == "half a thoughts");
+            // so does a letter, small or not, and it is typed
+            for key in [KeyEvent::from(KeyCode::Char('s')), KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT)] {
+                let (mut app, _tx) = come(given);
+                app.key(key);
+                assert!(app.sub_card.is_none() && app.input.text.eq_ignore_ascii_case("see you at s"), "{given} {}", app.input.text);
+            }
         }
-        // nothing waits in the box: nothing to hold back
-        let (mut app, tx) = app();
-        drawn(&mut app, runs("npm test"));
+        // the card had the keys: a number was its as well
+        let (mut app, _tx) = come(true);
+        types(&mut app, "1\n");
+        assert!(kept(&app));
+        // the message box was written in: what is typed goes on, also with the question back before it
+        let (mut app, _tx) = come(false);
+        types(&mut app, "10");
+        assert!(app.input.text == "see you at 10" && app.sub_card.is_none());
+        let (mut app, tx) = come(false);
+        hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(runs("npm test")), ..Default::default() }));
+        types(&mut app, "10");
+        assert_eq!(app.input.text, "see you at 10");
+        // answered, and Enter held longer than the answer takes
+        let (mut app, tx) = self::app();
+        drawn(&mut app, approval());
+        app.input.set("see you at ");
+        app.question.sending = true;
+        hear(&mut app, &tx, answered(Ok(Some(1))));
         closes(&mut app, &tx);
-        assert!(app.sub_card.is_none());
+        types(&mut app, "\n\n");
+        assert!(kept(&app), "{}", app.session.note);
+        // vim's keys stay vim's, and with nothing in the box there is nothing to hold
+        for (vim, draft) in [(true, "see you at "), (false, "")] {
+            let (mut app, tx) = self::app();
+            drawn(&mut app, runs("npm test"));
+            app.input.set(draft);
+            app.vim = vim;
+            closes(&mut app, &tx);
+            assert!(app.sub_card.is_none() && app.vim == vim);
+        }
     });
 }
 

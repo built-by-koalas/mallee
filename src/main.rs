@@ -2486,11 +2486,13 @@ impl App {
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
                 if self.question.stale { self.question.error = Some(CHOOSE_AGAIN.into()); }
-                let unanswered = !old.sent && !old.sending;
-                if unanswered && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
-                // gone by itself: an Enter meant for it (held, or a moment late) is not the draft's. As with a sub's card whose
-                // question is gone, Esc, a click or a letter gives the message box the keys
-                if unanswered && self.session.state.asks.is_none() && !self.input.text.is_empty() { self.to_card("", 0); }
+                // the message box, or an answer in words, was being written
+                let writing = old.words.is_some() || self.ahead > 0 || !old.given && !self.input.text.is_empty();
+                if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
+                // gone, answered or by itself: an Enter meant for it (held, or a moment late) is not the draft's. As with a sub's
+                // card whose question is gone, Esc, a click or a letter gives the message box the keys; to who writes, any key
+                // but Enter. (vim's keys stay vim's)
+                if self.session.state.asks.is_none() && !self.input.text.is_empty() && !self.vim { self.to_card("", writing.into()); }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
@@ -4654,7 +4656,7 @@ impl App {
     /// A sub's card has the keys and did nothing with the last one: why is said also while the agent works.
     pub fn refused_card(&self) -> bool {
         let note = &self.session.note;
-        self.sub_card.is_some() && !note.is_empty() && !note.starts_with("Answered ") && !note.starts_with("Sending to ")
+        self.sub_card.as_ref().is_some_and(|(pane, _)| !pane.is_empty() || note == CARD_GONE) && !note.is_empty() && !note.starts_with("Answered ") && !note.starts_with("Sending to ")
     }
 
     /// Tab: the keys to the card of the next sub that asks in the thread, after the last one back to the message box.
@@ -4689,6 +4691,11 @@ impl App {
     fn card_key(&mut self, key: KeyCode) -> bool {
         let Some((pane, seen)) = self.sub_card.clone() else { return false };
         self.session.dirty = true;
+        // the thread's own question went while the message box was written in: only Enter is held (and the Esc its note asks for)
+        if pane.is_empty() && seen == 1 && key != KeyCode::Enter && !(key == KeyCode::Esc && self.session.note == CARD_GONE) {
+            self.sub_card = None;
+            return false;
+        }
         // (the keys a thread's own question has)
         let action = self.keys.questions.action(key);
         // a letter is the message box's again, and what goes over the whole page keeps the keys where they are. No other key gives
@@ -6807,7 +6814,7 @@ impl App {
                 return self.question.closing = Some(key.code);
             }
             // meant for a sub's card, it would answer the thread's own question
-            if self.sub_card.take().is_some() && !ctrl && (matches!(key.code, KeyCode::Enter | KeyCode::Char('0'..='9')) || self.keys.questions.action(key.code).is_some()) {
+            if self.sub_card.take().is_some_and(|on| on != (String::new(), 1) || key.code == KeyCode::Enter) && !ctrl && (matches!(key.code, KeyCode::Enter | KeyCode::Char('0'..='9')) || self.keys.questions.action(key.code).is_some()) {
                 self.session.dirty = true;
                 // nor does the same key pressed again
                 self.question.met = true;
@@ -6854,7 +6861,8 @@ impl App {
         // it so are the others. What was meant as an answer would go with the draft)
         if key.modifiers.is_empty() && (menu.is_empty() || key.code == KeyCode::Tab || self.sub_card.is_some()) && self.session.state.asks.is_none() && !self.dash {
             if key.code == KeyCode::Tab && self.next_card() || key.code != KeyCode::Tab && self.card_key(key.code) { return; }
-        } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('j')) || self.session.state.asks.is_some() { self.sub_card = None; }
+        } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('j')) || self.session.state.asks.is_some()
+            || matches!(key.code, KeyCode::Char(_)) && key.modifiers == KeyModifiers::SHIFT { self.sub_card = None; }
         match key.code {
             // ↑ on an empty card goes up into the thread, line by line as Delta's; on the home, the conversations here
             KeyCode::Down | KeyCode::Up if self.is_koala() && self.input.text.is_empty() && menu.is_empty()
