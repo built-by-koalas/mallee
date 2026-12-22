@@ -1,4 +1,4 @@
-//! Drawing: Mallee's eucalyptus grove on the
+//! Drawing: Mallee's koala on the
 //! home; the field is the agent's own prompt, `claude ›`, with nothing drawn
 //! around it; one status line under it. Menus are no boxes: they grow up out
 //! of the prompt as a tree (/), a ribbon of agents with their models (tab), a
@@ -74,13 +74,30 @@ fn baton(from: Option<&str>, to: &str, p: Option<f32>) -> Vec<Span<'static>> {
 pub(super) const SPINNING: &str = "\u{E000}";
 /// A span saying how long something runs, from the unix second after it: drawn in as the seconds go.
 pub(super) const SINCE: char = '\u{E001}';
+/// One row of the waiting `mini` koala (its row digit follows): drawn in live so the thread isn't laid out at 10 fps.
+const MINI: char = '\u{E002}';
 
 /// A line of the thread as it is drawn now: its spinners turned, its running times counted.
 fn live<'a>(line: &'a Line<'static>) -> std::borrow::Cow<'a, Line<'static>> {
     use std::borrow::Cow;
-    if !line.spans.iter().any(|s| s.content.contains(SPINNING) || s.content.starts_with(SINCE)) { return Cow::Borrowed(line); }
+    if !line.spans.iter().any(|s| s.content.contains(SPINNING) || s.content.starts_with(SINCE) || s.content.starts_with(MINI)) { return Cow::Borrowed(line); }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let mut l = line.clone();
+    if let Some(pos) = l.spans.iter().position(|s| s.content.starts_with(MINI)) {
+        if let Some(row) = l.spans[pos].content.strip_prefix(MINI).and_then(|r| r.parse::<usize>().ok())
+            && let Some(size) = LOGO.by_name("mini")
+        {
+            let elapsed = if reduced_motion() {
+                Duration::ZERO
+            } else {
+                let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                Duration::from_millis(ms)
+            };
+            let spans = LOGO.row_spans(size, Motion::Think, elapsed, row, reduced_motion());
+            l.spans.splice(pos..=pos, spans);
+            return Cow::Owned(l);
+        }
+    }
     for s in &mut l.spans {
         if let Some(at) = s.content.strip_prefix(SINCE) {
             s.content = format!("  {}", took((now - at.parse::<i64>().unwrap_or(now)).max(0))).into();
@@ -2144,9 +2161,15 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let streaming = app.session.working() && !writing.is_empty();
     if app.session.state.asks.is_none() && !streaming && ((app.session.working() && (head.is_none() || app.session.pending.is_some())) || (app.session.hand_started.is_some() && head.is_none())) {
         out.push(Line::default());
-        // not a mark alone: a spinner by it says the answer is on its way
+        // not a mark alone: koala shows its mini thinking mark, other agents keep the spinner
         out.push(header(app, &app.session.agent, true, ""));
-        out.push(Line::styled(SPINNING, Style::new().fg(Color::Blue)));
+        if app.is_koala() && let Some(size) = LOGO.by_name("mini") {
+            for r in 0..size.height {
+                out.push(Line::from(Span::raw(format!("{MINI}{r}"))));
+            }
+        } else {
+            out.push(Line::styled(SPINNING, Style::new().fg(Color::Blue)));
+        }
     }
     due.extend(subs.iter().filter(|s| open(s)));
     block(&mut due, &mut out);
@@ -5863,27 +5886,71 @@ fn home_context(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) -> u16 {
     row + 1
 }
 
-/// Pre-rendered from design/mallee-mark.mjs. Loading once keeps projection and particle
-/// work out of the input loop. Index zero leaves the terminal background untouched.
+/// Pre-rendered koala frames shipped in `icons/mallee.json.gz`. Loading once keeps decoding
+/// out of the input loop. Palette index zero leaves the terminal background untouched.
 #[derive(serde::Deserialize)]
+struct RawLogo {
+    interval: u64,
+    palette: Vec<Vec<String>>,
+    sizes: Vec<LogoSize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LogoCell {
+    ch: char,
+    fg: Option<Color>,
+    bg: Option<Color>,
+}
+
+impl LogoCell {
+    fn style(self) -> Style {
+        let mut style = Style::new();
+        if let Some(fg) = self.fg { style = style.fg(fg); }
+        if let Some(bg) = self.bg { style = style.bg(bg); }
+        style
+    }
+}
+
 struct Logo {
     interval: u64,
-    /// The frames that grow the tree, played once before the rest loop.
-    intro: u64,
-    palette: Vec<(char, u32)>,
+    palette: Vec<LogoCell>,
     sizes: Vec<LogoSize>,
 }
 
 #[derive(serde::Deserialize)]
 struct LogoSize {
+    name: String,
     width: u16,
     height: u16,
     frames: Vec<Vec<u16>>,
+    idle: Vec<usize>,
+    think: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Motion {
+    Idle,
+    Think,
+}
+
+fn parse_hex(hex: &str) -> Option<Color> {
+    let raw = hex.strip_prefix('#').unwrap_or(hex);
+    (raw.len() == 6).then(|| u32::from_str_radix(raw, 16).ok()).flatten().map(Color::from_u32)
 }
 
 static LOGO: std::sync::LazyLock<Logo> = std::sync::LazyLock::new(|| {
     let bytes = include_bytes!("icons/mallee.json.gz");
-    serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..])).expect("bundled Mallee logo")
+    let raw: RawLogo = serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..])).expect("bundled Mallee logo");
+    let palette = raw
+        .palette
+        .into_iter()
+        .map(|entry| LogoCell {
+            ch: entry.first().and_then(|s| s.chars().next()).unwrap_or(' '),
+            fg: entry.get(1).and_then(|s| parse_hex(s)),
+            bg: entry.get(2).and_then(|s| parse_hex(s)),
+        })
+        .collect();
+    Logo { interval: raw.interval, palette, sizes: raw.sizes }
 });
 
 /// Whether this computer asks for less motion (macOS's Reduce Motion, GNOME's animations off). Asked once,
@@ -5907,58 +5974,122 @@ fn reduced_motion() -> bool {
 }
 
 impl Logo {
-    /// The tree grown and standing still.
-    fn grown(&self) -> Duration {
-        Duration::from_millis(self.intro * self.interval)
+    fn by_name(&self, name: &str) -> Option<&LogoSize> {
+        self.sizes.iter().find(|s| s.name == name)
     }
 
+    /// First page picks `middle`, else `small`, else none (never a cut koala).
     fn fitting(&self, width: u16, height: u16) -> Option<&LogoSize> {
-        self.sizes.iter().find(|s| s.width <= width && s.height <= height)
+        ["middle", "small"]
+            .into_iter()
+            .filter_map(|name| self.by_name(name))
+            .find(|s| s.width <= width && s.height <= height)
     }
 
-    fn draw(&self, size: &LogoSize, frame: &mut Frame, x: u16, y: u16, elapsed: Duration) {
-        let tick = elapsed.as_millis() as u64 / self.interval;
-        let looped = size.frames.len() as u64 - self.intro;
-        let at = if tick < self.intro { tick } else { self.intro + (tick - self.intro) % looped };
-        let cells = &size.frames[at as usize];
+    fn frame_index(&self, size: &LogoSize, motion: Motion, elapsed: Duration) -> usize {
+        let list = match motion {
+            Motion::Idle => &size.idle,
+            Motion::Think => &size.think,
+        };
+        if list.is_empty() { return 0; }
+        let step = (elapsed.as_millis() as u64 / self.interval.max(1)) as usize;
+        list[step % list.len()]
+    }
+
+    fn draw_frame(&self, size: &LogoSize, frame: &mut Frame, x: u16, y: u16, at: usize) {
+        let cells = &size.frames[at];
         let buf = frame.buffer_mut();
         for (row, line) in cells.chunks_exact(size.width as usize).enumerate() {
             for (col, &id) in line.iter().enumerate() {
                 if id == 0 { continue; }
-                let (ch, rgb) = self.palette[id as usize];
-                buf[(x + col as u16, y + row as u16)].set_char(ch).set_fg(Color::from_u32(rgb));
+                let cell = self.palette[id as usize];
+                buf[(x + col as u16, y + row as u16)].set_char(cell.ch).set_style(cell.style());
             }
         }
+    }
+
+    fn draw(&self, size: &LogoSize, frame: &mut Frame, x: u16, y: u16, motion: Motion, elapsed: Duration) {
+        self.draw_frame(size, frame, x, y, self.frame_index(size, motion, elapsed));
+    }
+
+    fn row_spans(&self, size: &LogoSize, motion: Motion, elapsed: Duration, row: usize, still: bool) -> Vec<Span<'static>> {
+        let at = if still { 0 } else { self.frame_index(size, motion, elapsed) };
+        let w = usize::from(size.width);
+        let Some(line) = size.frames[at].chunks_exact(w).nth(row) else { return Vec::new(); };
+        line.iter()
+            .map(|&id| {
+                if id == 0 {
+                    Span::raw(" ")
+                } else {
+                    let cell = self.palette[id as usize];
+                    Span::styled(cell.ch.to_string(), cell.style())
+                }
+            })
+            .collect()
     }
 }
 
 #[test]
-fn logo_grows_once_then_loops_inside_its_slot_and_gives_way_to_home_actions() {
+fn koala_logo_frames_lists_ground_colour_reduced_motion_and_layout_fit() {
     use ratatui::{Terminal, backend::TestBackend};
-    assert!(LOGO.fitting(31, 40).is_none() && LOGO.fitting(80, 9).is_none());
+    // Read sizes from the file; where middle doesn't fit, small comes, never a cut koala.
+    let small = LOGO.by_name("small").unwrap();
+    let middle = LOGO.by_name("middle").unwrap();
+    let mini = LOGO.by_name("mini").unwrap();
+    assert!(LOGO.fitting(small.width - 1, middle.height).is_none());
+    assert!(LOGO.fitting(middle.width, small.height - 1).is_none());
+    assert_eq!(LOGO.fitting(small.width, small.height).unwrap().name, "small");
+    assert_eq!(LOGO.fitting(middle.width - 1, middle.height).unwrap().name, "small");
+    assert_eq!(LOGO.fitting(middle.width, middle.height - 1).unwrap().name, "small");
+    assert_eq!(LOGO.fitting(middle.width, middle.height).unwrap().name, "middle");
+    assert_eq!(LOGO.fitting(200, 100).unwrap().name, "middle");
+
+    let mut checked_ground = false;
     for size in &LOGO.sizes {
         let (w, h) = (size.width, size.height);
-        assert_eq!(LOGO.fitting(w, h).unwrap().width, w);
-        assert_eq!((size.frames.len() as u64 - LOGO.intro) * LOGO.interval, 10_200);
-        for (i, pixels) in size.frames.iter().enumerate() {
-            assert_eq!(pixels.len(), usize::from(w) * usize::from(h));
-            assert!(pixels.iter().all(|&i| usize::from(i) < LOGO.palette.len()));
-            assert!((i as u64) < LOGO.intro || pixels.iter().any(|&i| i != 0));
+        for pixels in &size.frames {
+            assert_eq!(pixels.len(), usize::from(w) * usize::from(h), "{}", size.name);
+            assert!(pixels.iter().all(|&i| usize::from(i) < LOGO.palette.len()), "{}", size.name);
         }
-        let mut terminal = Terminal::new(TestBackend::new(w + 2, h + 2)).unwrap();
-        let mut render = |ms| {
-            terminal.draw(|f| LOGO.draw(size, f, 1, 1, Duration::from_millis(ms))).unwrap();
-            let buf = terminal.backend().buffer();
-            assert!((0..w + 2).all(|x| buf[(x, h + 1)].symbol() == " "));
-            buf.clone()
-        };
-        let grown = LOGO.grown().as_millis() as u64;
-        let tree = render(grown);
-        assert_ne!(tree, render(0));
-        assert_ne!(tree, render(grown + 4900));
-        assert_ne!(tree, render(grown + 6200));
-        assert_eq!(tree, render(grown + 10_200));
+        for (label, list) in [("idle", &size.idle), ("think", &size.think)] {
+            assert!(!list.is_empty(), "{} {label}", size.name);
+            assert!(list.iter().all(|&f| f < size.frames.len()), "{} {label}", size.name);
+        }
+        // idle and think loop back to where they began.
+        let idle_period = Duration::from_millis(size.idle.len() as u64 * LOGO.interval);
+        let think_period = Duration::from_millis(size.think.len() as u64 * LOGO.interval);
+        assert_eq!(LOGO.frame_index(size, Motion::Idle, Duration::ZERO), LOGO.frame_index(size, Motion::Idle, idle_period));
+        assert_eq!(LOGO.frame_index(size, Motion::Think, Duration::ZERO), LOGO.frame_index(size, Motion::Think, think_period));
+
+        // Find any cell with both ink and ground in any frame of any size, and draw that frame.
+        if !checked_ground {
+            for (at, pixels) in size.frames.iter().enumerate() {
+                if let Some((idx, &id)) = pixels.iter().enumerate().find(|(_, id)| {
+                    let cell = LOGO.palette[**id as usize];
+                    **id != 0 && cell.fg.is_some() && cell.bg.is_some()
+                }) {
+                    let cell = LOGO.palette[id as usize];
+                    let mut terminal = Terminal::new(TestBackend::new(w + 2, h + 2)).unwrap();
+                    terminal.draw(|f| LOGO.draw_frame(size, f, 1, 1, at)).unwrap();
+                    let buf = terminal.backend().buffer();
+                    assert!((0..w + 2).all(|x| buf[(x, h + 1)].symbol() == " "));
+                    let cx = 1 + (idx % usize::from(w)) as u16;
+                    let cy = 1 + (idx / usize::from(w)) as u16;
+                    assert_eq!(buf[(cx, cy)].fg, cell.fg.unwrap());
+                    assert_eq!(buf[(cx, cy)].bg, cell.bg.unwrap());
+                    checked_ground = true;
+                    break;
+                }
+            }
+        }
     }
+    assert!(checked_ground, "expected at least one cell with both ink and ground");
+
+    // Reduced motion draws frame 0 for mini rows.
+    let still_row = LOGO.row_spans(mini, Motion::Think, Duration::from_millis(700), 1, true);
+    let zero_row = LOGO.row_spans(mini, Motion::Think, Duration::ZERO, 1, false);
+    assert_eq!(still_row.len(), usize::from(mini.width));
+    assert_eq!(still_row, zero_row);
 }
 
 /// The artwork and spacing give way before a launch action does.
@@ -5995,7 +6126,13 @@ fn welcome(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, room: u16) {
     let mut y = y + (u32::from(room.saturating_sub(total)) * 2 / 5) as u16;
     if let Some(size) = art {
         let still = reduced_motion();
-        LOGO.draw(size, frame, x + (w - size.width) / 2, y, if still { LOGO.grown() } else { app.opened.elapsed() });
+        let lx = x + (w - size.width) / 2;
+        if still {
+            LOGO.draw_frame(size, frame, lx, y, 0);
+        } else {
+            let motion = if app.session.working() { Motion::Think } else { Motion::Idle };
+            LOGO.draw(size, frame, lx, y, motion, app.opened.elapsed());
+        }
         app.logo_visible.set(!still);
         y += size.height + 2;
     }
