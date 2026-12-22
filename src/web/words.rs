@@ -16,9 +16,8 @@ pub(super) struct Words {
     /// the last number of each window's stream in each thread, for as long as this runs: what hung on its way can come
     /// after its window, and what goes to two threads in any order. A page of an earlier start hasn't this one's key
     pub counts: Mutex<HashMap<(String, String), u64>>,
-    /// the messages taken back into a box since this started: by which window's stream, and their words. Said again by that
-    /// one, it is done already
-    pub backs: Mutex<HashMap<String, (String, String)>>,
+    /// the messages that left the queue since this started: whether they were sent, else they were taken back, and their words
+    pub went: Mutex<HashMap<String, (bool, String)>>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,7 +114,7 @@ const GIVEN_BACK: &str = "These words were given back already. Nothing was sent.
 type May<'a> = &'a dyn Fn(&str) -> Result<(), Value>;
 
 impl Words {
-    pub fn new(dir: PathBuf, run: String) -> Self { Self { dir, run, names: Mutex::default(), counts: Mutex::default(), backs: Mutex::default() } }
+    pub fn new(dir: PathBuf, run: String) -> Self { Self { dir, run, names: Mutex::default(), counts: Mutex::default(), went: Mutex::default() } }
 
     /// The page's own words about them; `key` is that of what the person did, `may` whether this window can write there.
     /// None: not a method of these.
@@ -157,32 +156,34 @@ impl Words {
             }
             "draft" => text().and_then(|mut text| {
                 let ids = || p["unqueue"].as_array().into_iter().flatten().filter_map(Value::as_str);
-                let mut backs = vec![];
+                let mut went = vec![];
                 let told = self.change_if(thread, may, |k, now| {
                     if self.older(stream, now, p) { return changed("Something was written after this. This draft was not kept."); }
                     for id in ids() {
-                        // (this window took it back already, and never heard so. Not where it would be written over what is there)
-                        let known = self.backs.lock().unwrap().get(id).filter(|(by, _)| by == stream && p["over"].is_array()).map(|(_, words)| words.clone());
-                        if let Some(words) = known && k.queue.iter().all(|w| w.id != id) {
-                            // no more in the box: another window can have sent them since, so they don't go back there as unsent
-                            if !holds(&k.draft, &words) {
-                                if let Some((before, after)) = format!("\n\n{text}\n\n").rsplit_once(&format!("\n\n{words}\n\n")) {
-                                    text = [before, after].map(|part| part.trim_matches('\n')).into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
-                                }
-                                if k.sent.iter().all(|s| s.key != id) { k.sent.push(Sent { key: id.into(), text: words, ..Default::default() }); }
-                            }
+                        let at = k.queue.iter().position(|w| w.id == id);
+                        if let Some(at) = at && (!k.queue[at].maybe || p["anyway"] == true) {
+                            let back = k.queue.remove(at);
+                            k.given_back(&back.id);
+                            went.push((back.id, (false, back.text)));
                             continue;
                         }
-                        let Some(at) = k.queue.iter().position(|w| w.id == id && (!w.maybe || p["anyway"] == true)) else { return changed("This message may have been sent already, or doesn't wait any more. It stays where it is."); };
-                        let back = k.queue.remove(at);
-                        k.given_back(&back.id);
-                        backs.push((back.id, (stream.to_owned(), back.text)));
+                        // It was sent meanwhile, or taken back already, also by this window, which never heard so. The rest of the
+                        // box is kept all the same: a window that closes says this once. (Not where that is written over what is there)
+                        let known = at.map(|at| (true, k.queue[at].text.clone())).or_else(|| self.went.lock().unwrap().get(id).cloned());
+                        let Some((stands, words)) = known.filter(|_| p["over"].is_array()) else { return changed("This message may have been sent already, or doesn't wait any more. It stays where it is."); };
+                        if !stands && holds(&k.draft, &words) { continue; }
+                        // no more in the box: another window can have sent them since, so they don't go back there as unsent
+                        if let Some((before, after)) = format!("\n\n{text}\n\n").rsplit_once(&format!("\n\n{words}\n\n")) {
+                            text = [before, after].map(|part| part.trim_matches('\n')).into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+                        }
+                        if !stands && k.sent.iter().all(|s| s.key != id) { k.sent.push(Sent { key: id.into(), text: words, ..Default::default() }); }
                     }
                     k.sent.retain(|s| !has(&p["done"], &s.key));
-                    k.boxed(text, &p["left"], &p["over"])
+                    k.boxed(text, &p["left"], &p["over"])?;
+                    Ok(if p["text"] == *k.draft { json!(true) } else { json!({"draft": k.draft}) })
                 })?;
                 // (only once it is written down)
-                self.backs.lock().unwrap().extend(backs);
+                self.went.lock().unwrap().extend(went);
                 Ok(told)
             }),
             // its id is the key: asked again, it is the same message
@@ -198,8 +199,12 @@ impl Words {
                 Ok(json!({"id": key}))
             })),
             "unqueue" => self.change(thread, |k| {
-                while let Some(at) = k.queue.iter().position(|w| p["id"] == *w.id) { let back = k.queue.remove(at).id; k.given_back(&back); }
-                Ok(json!(true))
+                let back = k.queue.iter().position(|w| p["id"] == *w.id).map(|at| k.queue.remove(at));
+                if let Some(back) = &back { k.given_back(&back.id); }
+                Ok(back)
+            }).map(|back| {
+                self.went.lock().unwrap().extend(back.map(|w| (w.id, (false, w.text))));
+                json!(true)
             }),
             _ => return None,
         })
@@ -359,8 +364,8 @@ impl Words {
     }
 
     pub fn settle(&self, thread: &str, id: &str, told: &Value) -> Result<(), Value> {
-        self.change(thread, |k| {
-            if told.get("result").is_some() { k.queue.retain(|w| w.id != id); }
+        let sent = self.change(thread, |k| {
+            let sent = k.queue.iter().position(|w| w.id == id && told.get("result").is_some()).map(|at| k.queue.remove(at));
             if let Some(w) = k.queue.iter_mut().find(|w| w.id == id) {
                 w.held = match told["code"].as_str() {
                     Some("maybe") => Some(MAY_BE_THERE.into()),
@@ -372,8 +377,10 @@ impl Words {
                 };
                 w.maybe = !super::nothing_was_sent(told);
             }
-            Ok(())
-        })
+            Ok(sent)
+        })?;
+        self.went.lock().unwrap().extend(sent.map(|w| (w.id, (true, w.text))));
+        Ok(())
     }
 
     /// Whether a message waits there, by the name it has now.
@@ -414,8 +421,8 @@ impl Kept {
 
     /// What is in the box now. `left`: words of the page that went before and that it has no answer about. Those that are not
     /// here by now go back into the box, before the rest, and never go. So they are in one place, whichever arrives, and in
-    /// whatever order. `over`: see `joined`; told is the draft where it is another one than was said.
-    fn boxed(&mut self, draft: String, left: &Value, over: &Value) -> Result<Value, Value> {
+    /// whatever order. `over`: see `joined`.
+    fn boxed(&mut self, draft: String, left: &Value, over: &Value) -> Result<(), Value> {
         let mut all = vec![];
         for w in left.as_array().into_iter().flatten() {
             let (Some(key), Some(words)) = (w["key"].as_str().filter(|k| super::is_key(k)), w["text"].as_str()) else { return Err(super::refused("Words on their way were not named. This draft was not kept.", "unsupported")) };
@@ -432,9 +439,9 @@ impl Kept {
         let said = all.join("\n\n");
         self.draft = match over.as_array() {
             Some(over) => joined(&self.draft, &over.iter().filter_map(Value::as_str).collect::<Vec<_>>(), &said),
-            None => said.clone(),
+            None => said,
         };
-        Ok(if self.draft == said { json!(true) } else { json!({"draft": self.draft}) })
+        Ok(())
     }
 
     /// These words were surely not sent: said so with them, and whoever wants to go on from there can.
@@ -795,10 +802,8 @@ mod tests {
             back("a", "Then this\n\nwait-one", json!(["Then", "Then\n\nwait-one"]), json!(["wait-one"])).unwrap();
             assert_eq!((page.kept("draft"), page.kept("queue").as_array().unwrap().len()), (json!("Then this\n\nwait-one"), 1));
         }
-        // another window can have sent it since; and one that never waited, or is refused with it, isn't taken back either
-        for (stream, ids) in [("b", json!(["wait-one"])), ("a", json!(["wait-two", "no-such-one"]))] {
-            assert_eq!(back(stream, "wait-one", json!([""]), ids).unwrap_err()["code"], "changed");
-        }
+        // one that never waited is refused, and nothing is done of what was asked with it
+        assert_eq!(back("a", "wait-one", json!([""]), json!(["wait-two", "no-such-one"])).unwrap_err()["code"], "changed");
         assert_eq!((page.kept("draft"), page.kept("queue").as_array().unwrap().len()), (json!("Then this\n\nwait-one"), 1));
         // it sends them from the box, and only then the first one closes: they stand beside the box, once, and what was typed stays
         page.ask("b", "say", "press-one", json!({"text": "Then this\n\nwait-one", "draft": "Theirs"})).unwrap();
@@ -806,6 +811,53 @@ mod tests {
             back("a", "And more\n\nwait-one", json!(["Then", "Then this\n\nwait-one"]), json!(["wait-one"])).unwrap();
             let sent = page.kept("sent");
             assert_eq!((page.kept("draft"), sent.as_array().unwrap().len(), &sent[1]), (json!("Theirs\n\nAnd more"), 2, &json!({"key": "wait-one", "text": "wait-one", "seen": 0})));
+        }
+    }
+
+    #[test]
+    fn a_message_that_went_as_it_was_taken_back_takes_no_other_words_with_it() {
+        let target = json!({"pane": "%1", "pid": 7, "agent": "claude"});
+        for (how, waits, doubtful) in [("sent", 0, 0), ("on its way", 1, 0), ("taken back", 0, 1), ("thrown away", 0, 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let page = page(&dir);
+            page.ask("a", "queue", "wait-one", json!({"text": "Fix the cart", "draft": "Then", "target": target})).unwrap();
+            let close = |over: Value| page.ask("a", "draft", "", json!({"text": "Then this\n\nFix the cart", "over": over, "unqueue": ["wait-one"]}));
+            if doubtful == 0 { page.words.take("claude:c1", "wait-one", &target, "send-one").unwrap(); }
+            match how {
+                "sent" => page.words.settle("claude:c1", "wait-one", &json!({"result": {"through": 4}})).unwrap(),
+                "taken back" => {
+                    page.ask("b", "draft", "", json!({"text": "Then\n\nFix the cart", "over": ["Then"], "unqueue": ["wait-one"]})).unwrap();
+                    page.ask("b", "say", "press-one", json!({"text": "Fix the cart", "draft": "Then"})).unwrap();
+                    page.ask("b", "draft", "", json!({"text": "Then", "done": ["press-one"]})).unwrap();
+                }
+                "thrown away" => { page.ask("b", "unqueue", "", json!({"id": "wait-one"})).unwrap(); }
+                _ => {}
+            }
+            // (a page that doesn't say what it writes over is refused, as before)
+            assert_eq!((close(Value::Null).unwrap_err()["code"].clone(), page.kept("draft")), (json!("changed"), json!("Then")), "{how}");
+            // told what is kept, for it is less than was said; and the same again
+            for _ in 0..2 { assert_eq!(close(json!(["Then", "Then\n\nFix the cart"])), Ok(json!({"draft": "Then this"})), "{how}"); }
+            let there = |field: &str| page.kept(field).as_array().unwrap().len();
+            assert_eq!((page.kept("draft"), there("queue"), there("sent")), (json!("Then this"), waits, doubtful), "{how}");
+        }
+        // it went or it waits; the first take-back arrived, comes after the last save, or never; and the person typed the same words
+        for (gone, first, own) in [true, false].into_iter().flat_map(|gone| ["arrived", "late", "never"].into_iter().flat_map(move |first| ["", "Then this", "Fix the cart"].map(|own| (gone, first, own)))) {
+            let dir = tempfile::tempdir().unwrap();
+            let page = page(&dir);
+            let why = format!("gone {gone}, {first}, {own:?}");
+            page.ask("a", "queue", "wait-one", json!({"text": "Fix the cart", "draft": "Then", "target": target})).unwrap();
+            if gone {
+                page.words.take("claude:c1", "wait-one", &target, "send-one").unwrap();
+                page.words.settle("claude:c1", "wait-one", &json!({"result": {"through": 4}})).unwrap();
+            }
+            let back = || page.ask("a", "draft", "", json!({"text": "Then\n\nFix the cart", "over": ["Then"], "unqueue": ["wait-one"], "n": 1}));
+            if first == "arrived" { back().unwrap(); }
+            let text = if own.is_empty() { "Fix the cart".into() } else { format!("{own}\n\nFix the cart") };
+            let told = page.ask("a", "draft", "", json!({"text": text, "over": ["Then", "Then\n\nFix the cart"], "unqueue": ["wait-one"], "n": 2})).unwrap();
+            if first == "late" { assert_eq!(back().unwrap_err()["code"], "changed", "{why}"); }
+            let is = if gone { own } else { text.as_str() };
+            assert_eq!(told, if gone { json!({"draft": is}) } else { json!(true) }, "{why}");
+            assert_eq!((page.kept("draft"), page.kept("queue"), page.kept("sent")), (json!(is), json!([]), json!([])), "{why}");
         }
     }
 
