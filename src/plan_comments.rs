@@ -260,6 +260,24 @@ fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
 }
 
 #[test]
+fn a_number_marks_then_moves_or_goes_on_with_the_words_begun() {
+    alone("a_number_marks_then_moves_or_goes_on_with_the_words_begun", || {
+        let (mut app, _tx) = app();
+        app.keys = crate::keys::Keys::from("[questions]\ndown='j'\nup='k'").0;
+        drawn(&mut app, suites("Which suite?"));
+        types(&mut app, "1j");
+        assert_eq!((field(&app), app.question.pick, app.question.digit), (None, Some(1), None));
+        types(&mut app, "1 or");
+        assert_eq!(field(&app), Some("1 or"));
+        app.key(KeyCode::Esc.into());
+        // the first number shows what goes with it
+        types(&mut app, "2");
+        assert_eq!(field(&app), Some("1 or2"));
+        assert!(!app.question.sending);
+    });
+}
+
+#[test]
 fn no_key_or_click_answers_a_question_that_was_not_on_the_screen() {
     alone("no_key_or_click_answers_a_question_that_was_not_on_the_screen", || {
         let (mut app, tx) = app();
