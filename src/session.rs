@@ -21,6 +21,30 @@ use crate::{agents, asks, handoff, hc, live, memory, mux, recap, slash, sub, thr
 
 // ---- what the background tells the screen --------------------------------
 
+/// What mallee sends when its turn comes, not as you say it.
+#[derive(Clone)]
+pub enum Held {
+    /// of the queue: as it waited there, and as it is said (an ask for a plan)
+    Queued(String, String),
+    /// first words, held while it started or asked
+    First(String),
+    /// what its subs came to: each its pane, key and words
+    News(Vec<(String, String, String)>),
+}
+
+impl Held {
+    /// As the agent is told it.
+    fn words(&self) -> String {
+        match self {
+            Held::Queued(_, words) | Held::First(words) => words.clone(),
+            Held::News(news) => format!("[mallee] what your subs came to, while you were at rest:\n\n{}", news.iter().map(|n| n.2.as_str()).collect::<Vec<_>>().join("\n\n")),
+        }
+    }
+}
+
+/// How long what could not go waits to be tried again.
+const AGAIN: Duration = Duration::from_secs(30);
+
 pub enum Msg {
     /// One line for serve, or EOF when its caller closes stdin.
     Request(Option<String>),
@@ -29,6 +53,8 @@ pub enum Msg {
     /// what the dashboard's reader read of each worktree here
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),
+    /// words said to a dashboard row's agent: its target, the words, and whether they were
+    Told(String, String, Result<(), String>),
     /// turns of the conversation followed under this epoch
     Turns(u64, Vec<Turn>),
     /// the name the agent gave the conversation followed under this epoch
@@ -79,6 +105,8 @@ pub enum Msg {
     /// A checked write reached the bound pane. Transcript and stop confirmation follow separately.
     Delivered(u64),
     SendFailed(u64, String),
+    /// What mallee sent by itself did not go, which send it was, and why: it is held again, to be sent later.
+    Unsent(u64, u32, Held, String),
     /// a reply about a plan is no longer on its way; what came of it was said before
     PlanReplied,
     InterruptFailed(u64, Instant, String),
@@ -254,7 +282,7 @@ impl Target {
     /// Stage only in an empty prompt. A startup dialog, a draft or an unknown
     /// terminal gets the live view untouched. Enter always belongs to the user.
     pub fn stage_command(&self, command: &str) -> Result<(), String> {
-        let _input = mux::input(&self.pane)?;
+        let _input = mux::input_known(&self.pane)?;
         self.check_input()?;
         if mux::under() != mallee_mux::Mux::Tmux || command.chars().any(char::is_control) {
             return Err("Use the terminal to enter this command".into());
@@ -276,7 +304,7 @@ impl Target {
     }
 
     pub fn close_menu(&self, expected: &mallee_driver::Asks) -> Result<(), String> {
-        let _input = mux::input(&self.pane)?;
+        let _input = mux::input_known(&self.pane)?;
         self.check_input()?;
         let screen = mux::capture(&self.pane);
         if !(asks::auto_notice(expected) || closes_with_esc(&screen))
@@ -555,7 +583,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         // codex asks in the background, its question waiting under "Queued follow-up inputs"
         // until ⇧← opens it: opened, so it is asked as any question is
         if interactive && t.agent == "codex" && seen.lines().rev().take(12).any(|l| l.contains("⇧← to answer"))
-            && let Ok(_input) = mux::input(&t.pane) && t.check_input().is_ok() {
+            && let Ok(_input) = mux::input_known(&t.pane) && t.check_input().is_ok() {
             let _ = mux::keys(&t.pane, &["S-Left"]);
             thread::sleep(Duration::from_millis(300));
             seen = mux::capture(&t.pane);
@@ -1267,6 +1295,8 @@ pub struct Session {
     pub asked_at: Option<Instant>,
     /// what its subs came to, said to it once it rests: (sub's pane, key, words)
     pub sub_news: Vec<(String, String, String)>,
+    /// what mallee sends by itself could not go: not tried again before then
+    retry: Option<Instant>,
     /// the main agent and its subs, as tabs over the card (none while it has no subs)
     pub tabs: Vec<sub::Tab>,
     pub board: Vec<crate::board::Task>,
@@ -1481,10 +1511,10 @@ impl Session {
     /// Says `text` to the agent: a number while it asks answers that, words where it takes your own
     /// go there, anything else is typed in as what you say.
     pub fn send(&mut self, text: &str) {
-        self.send_reporting(text, Vec::new());
+        self.send_held(text, None);
     }
 
-    fn send_reporting(&mut self, text: &str, reports: Vec<(String, String, String)>) {
+    fn send_held(&mut self, text: &str, held: Option<Held>) {
         let (pane, agent) = (self.pane(), self.agent.clone());
         // A number while it asks answers the question
         let question = self.state.asks.clone();
@@ -1505,11 +1535,16 @@ impl Session {
                 None => mux::say(&pane, &agent, &line),
             },
         };
+        let nth = self.sends + 1; // as record_send counts it
         thread::spawn(move || {
             if let Err(e) = target.check_input().and_then(|_| send()) {
-                let _ = tx.send(Msg::SendFailed(target.epoch, e));
+                let _ = tx.send(match held {
+                    // (some of it typed: it is on its screen, not to be typed again)
+                    Some(held) if !sub::maybe_sent(&e) => Msg::Unsent(target.epoch, nth, held, e),
+                    _ => Msg::SendFailed(target.epoch, e),
+                });
             } else {
-                for (pane, key, _) in reports { mux::tag(&pane, "reported", &key); }
+                if let Some(Held::News(news)) = held { for (pane, key, _) in news { mux::tag(&pane, "reported", &key); } }
                 if target.recipient.is_some() { let _ = tx.send(Msg::Delivered(target.epoch)); }
             }
         });
@@ -1596,7 +1631,7 @@ impl Session {
         let Some(a) = &self.state.asks else { return Ok(()) };
         if i > a.tabs.len() || i == a.tab { return Ok(()); }
         let t = self.target();
-        let _input = mux::input(&t.pane)?;
+        let _input = mux::input_known(&t.pane)?;
         t.check_input()?;
         asks::current(&t.pane, &t.agent, a)?;
         mux::keys(&t.pane, &vec![if i < a.tab { "Left" } else { "Right" }; i.abs_diff(a.tab)])
@@ -1728,6 +1763,7 @@ impl Session {
             done_quiet: false,
             asked_at: None,
             sub_news: Vec::new(),
+            retry: None,
             tabs: Vec::new(),
             board: Vec::new(),
             said_in: HashMap::new(),
@@ -1873,6 +1909,30 @@ impl Session {
                 self.hand_started = None;
                 self.note = e;
             }
+            // (its pane may have ended or been opened again meanwhile: still this thread's, for none is left with
+            // words on their way but by a phone. First words were only for that pane: its end gave them back.)
+            Msg::Unsent(at, nth, held, why) if at == epoch || !(self.phone() || matches!(held, Held::First(_))) => {
+                // (you may have sent something since: that is still on its way)
+                if nth == self.sends {
+                    self.sent = None;
+                    self.awaiting = false;
+                    self.hand_started = None;
+                }
+                // (first words stay shown as on their way, and can be taken back)
+                if !matches!(held, Held::First(_)) { self.pending.take_if(|p| *p == held.words()); }
+                self.retry = Some(Instant::now() + AGAIN);
+                self.note = format!("{why} Kept, to send later.");
+                self.dirty = true;
+                match held {
+                    Held::First(words) => (self.first, self.first_after) = (Some(words), self.retry),
+                    Held::Queued(next, words) => {
+                        // it is to ask for a plan still (what you sent since has taken that over)
+                        if next != words { self.plan_next |= std::mem::take(&mut self.plan_asked); }
+                        self.queue.insert(0, next);
+                    }
+                    Held::News(news) => drop(self.sub_news.splice(0..0, news)),
+                }
+            }
             Msg::NoReply(at, send, e) => {
                 if at == epoch && send == self.sends && self.last_said <= self.sent_after
                     && !self.busy && self.stopped.is_none() && self.state.asks.is_none()
@@ -2000,7 +2060,8 @@ impl Session {
             && let Some(text) = self.first.take()
         {
             self.first_after = None;
-            self.send(&text);
+            // (a phone is told they did not go, and keeps them itself)
+            self.send_held(&text, (!self.phone()).then(|| Held::First(text.clone())));
         }
     }
     /// What the background works on now.
@@ -2775,11 +2836,18 @@ impl Session {
                 self.awaiting = false;
                 self.why_no_reply();
             }
-            if !self.phone() && let Some(next) = next_queued(&mut self.queue, self.busy, self.state.asks.is_some()) {
-                let next = self.planned(next);
-                self.send(&next);
-            }
+            self.send_queued();
+        } else if !self.busy && self.pending.is_none() && self.retry.is_some_and(|t| Instant::now() >= t) {
+            self.send_queued();
         }
+    }
+
+    fn send_queued(&mut self) {
+        if self.phone() || self.home() || self.retry.is_some_and(|t| Instant::now() < t) { return; }
+        let Some(next) = next_queued(&mut self.queue, self.busy, self.state.asks.is_some()) else { return };
+        self.retry = None;
+        let words = self.planned(next.clone());
+        self.send_held(&words, Some(Held::Queued(next, words.clone())));
     }
 
     /// What its subs came to, said to the agent once it rests (nothing asked, nothing on its way to
@@ -2787,7 +2855,7 @@ impl Session {
     pub fn tell_subs(&mut self) {
         // said to the main agent, while it is the one shown
         let on_main = self.tabs.first().is_none_or(|t| t.pane == self.pane());
-        if self.sub_news.is_empty() || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
+        if self.sub_news.is_empty() || self.retry.is_some_and(|t| Instant::now() < t) || !on_main || self.busy || self.stopped.is_some() || self.state.asks.is_some() || self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.pane().is_empty() {
             return;
         }
         let parent = self.pane();
@@ -2802,8 +2870,8 @@ impl Session {
         if news.is_empty() {
             return;
         }
-        let said = news.iter().map(|n| n.2.as_str()).collect::<Vec<_>>().join("\n\n");
-        self.send_reporting(&format!("[mallee] what your subs came to, while you were at rest:\n\n{said}"), news);
+        let news = Held::News(news);
+        self.send_held(&news.words(), Some(news));
     }
 
     /// An agent mallee started is ready (or not): it is the one in hand now.
@@ -3159,6 +3227,44 @@ mod tests {
         assert!(!s.dirty);
         s.take(Msg::State(e, WindowState { mode: "plan".into(), ..Default::default() }));
         assert!(s.dirty, "a screen that says something new");
+    }
+
+    #[test]
+    fn what_could_not_be_sent_comes_back_to_who_holds_it() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        let at = s.target().epoch;
+        s.queue = vec!["after it".into()];
+        // its pane ends before the send is refused
+        s.take(Msg::Ended(at, String::new()));
+        s.take(Msg::Unsent(at, 0, Held::Queued("queued".into(), "queued".into()), "mini is offline.".into()));
+        s.take(Msg::Unsent(at, 0, Held::News(vec![("%1".into(), "k".into(), "news".into())]), "mini is offline.".into()));
+        s.take(Msg::Unsent(at, 0, Held::First("for that pane".into()), "mini is offline.".into()));
+        assert_eq!((s.queue.len(), s.queue[0].as_str(), s.sub_news.len(), s.first.as_ref()), (2, "queued", 1, None));
+        // what you sent since stays on its way
+        s.record_send("sent since", None, false);
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into()), "mini is offline.".into()));
+        assert_eq!((s.pending.as_deref(), s.awaiting, s.queue[0].as_str()), (Some("sent since"), true, "before it"));
+        // and an answer since does not keep them shown as on theirs
+        s.record_send("before it", None, false);
+        s.record_send("1", Some(1), false);
+        s.take(Msg::Unsent(s.target().epoch, s.sends - 1, Held::Queued("before it".into(), "before it".into()), "mini is offline.".into()));
+        assert_eq!((s.pending.as_deref(), s.awaiting), (None, true));
+        // one that asked for a plan comes back as it was written, and asks for it again
+        let mut pi = Session::new("/x".into(), "pi".into(), Default::default(), s.tx.clone(), std::sync::mpsc::channel().1);
+        pi.plan_asked = true;
+        pi.record_send("add retries, as a plan", None, false);
+        pi.take(Msg::Unsent(pi.target().epoch, pi.sends, Held::Queued("add retries".into(), "add retries, as a plan".into()), "mini is offline.".into()));
+        assert_eq!((pi.queue[0].as_str(), pi.pending.as_ref(), pi.plan_next), ("add retries", None, true));
+        // a phone holds nothing here: it is told, and keeps its words
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = Arc::new(Mutex::new(Target { pane: "%none".into(), agent: "claude".into(), ..Default::default() }));
+        let mut s = Session::new("/x".into(), "claude".into(), target, tx, rx);
+        (s.preview, s.koala_project) = (false, Some("/x".into()));
+        assert!(s.phone());
+        (s.first, s.first_after) = (Some("from a phone".into()), Some(Instant::now()));
+        s.see(WindowState::default());
+        assert!(matches!(s.rx.recv_timeout(Duration::from_secs(20)), Ok(Msg::SendFailed(..))));
     }
 
     #[test]
