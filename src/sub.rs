@@ -454,7 +454,7 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
 
 /// Stops the turn of an agent at the question shown, for one that can't be answered where it is shown. Ok only once it
 /// rests: opencode's no can ask for a reason first, and another request can come next.
-// ponytail: that ⌃C is no yes at claude's, agy's and grok's own boxes was not tried.
+// ponytail: that ⌃C is no yes at agy's and grok's own boxes was not tried.
 pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
     let input = mux::queued_input(&p.id)?;
     let panes = mux::all_panes();
@@ -2019,6 +2019,7 @@ mod tests {
         assert!(wants_reason("opencode", page) && !wants_reason("codex", page) && !wants_reason("opencode", "Reject permission"));
         assert_eq!(crate::slash::stop_keys_asking("opencode"), ["Escape"], "a second one goes back to the request");
         assert_eq!(crate::slash::stop_keys_asking("codex"), ["Escape"]);
+        assert_eq!((crate::slash::stop_keys_asking("claude"), crate::slash::stop_keys("claude")), (["Escape"].as_slice(), ["C-c"].as_slice()));
     }
 
     #[test]
