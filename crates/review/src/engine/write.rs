@@ -274,7 +274,7 @@ impl Review {
         let now_text = if t.file.is_empty() { None } else { self.content(repo, &t.file, &t.side).ok() };
         let t = self.thread_mut(id)?;
         t.posts.push(post(author, note));
-        t.stands("addressed");
+        t.stand("addressed");
         t.claim = claim;
         if let Some(text) = now_text && t.line > 0 && t.state != "detached" {
             let now = lines(&text);
@@ -302,17 +302,17 @@ impl Review {
         let t = self.thread_mut(id)?;
         match verb {
             "resolve" if author.agent => return Err(refuse("an agent claims a fix with `address`; a person confirms it with `resolve`", "")),
-            "resolve" => t.stands("resolved"),
+            "resolve" => t.stand("resolved"),
             "reopen" => {
                 if !note.is_empty() {
                     t.posts.push(post(author, note));
                 }
-                t.stands("open");
+                t.stand("open");
             }
             "wontfix" if note.is_empty() => return Err(refuse("a decision not to fix needs a reason: `-m \"…\"`", "")),
             "wontfix" => {
                 t.posts.push(post(author, note));
-                t.stands("wontfix");
+                t.stand("wontfix");
             }
             _ => return Err(refuse(format!("no such verb `{verb}`"), "")),
         }
