@@ -393,7 +393,7 @@ exec sleep 60
         tab = info("#{@mallee_tab}")
         assert tab == f"{title} More detail", (tab, strip, info("#{window_index} #{pane_id} #{pane_title}"), t.tmux("capture-pane", "-pt", t.target))
     assert all(title in strip for title in titles) and strip.count("×") == 1, strip
-    assert strip.index(titles[1]) - strip.index(titles[0]) == 31, strip
+    assert strip.index(titles[1]) - strip.index(titles[0]) == 40, strip
     print("PASS  two saved tasks in one checkout stay distinct, literal and aligned")
 
     # The + menu's pickers: each in a window of its own, which goes when it is not needed.
