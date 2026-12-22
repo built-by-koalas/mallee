@@ -451,7 +451,7 @@ fn through_tmux() -> bool {
             let ask = |what: &[&str]| Command::new("tmux").args(what).stdin(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
             let pane = std::env::var("TMUX_PANE").unwrap_or_default();
             let mut was = String::new();
-            let (mut there, mut left): (bool, Option<Instant>) = (false, None);
+            let (first, mut there, mut left) = (Instant::now(), false, None::<Instant>);
             loop {
                 let passes = matches!(ask(&["show", "-gv", "allow-passthrough"]).as_str(), "on" | "all");
                 // tmux 3.2a can exit when display evaluates client_created on a detached session.
@@ -469,7 +469,7 @@ fn through_tmux() -> bool {
                 there = !front.is_empty();
                 was = front;
                 // with nothing passed on, no terminal would show them
-                let (looked, away) = next_look(there || !passes, left.map(|t| t.elapsed()));
+                let (looked, away) = next_look(there || !passes, left.map(|t| t.elapsed()), first.elapsed());
                 mallee::attention::wait(looked, away);
             }
         });
@@ -478,10 +478,12 @@ fn through_tmux() -> bool {
 }
 
 /// How long until the terminal in front is asked for again: looked at, and with no one looking. `gone`: how
-/// long one has been seen to be gone, None before the first. A terminal come in front says so by its focus or
-/// its size, but not where tmux has no focus-events and the size is the same: soon, while one is likely to come.
-fn next_look(there: bool, gone: Option<Duration>) -> (Duration, Duration) {
-    if !there && gone.is_none_or(|t| t < Duration::from_secs(60)) { return (Duration::from_secs(5), Duration::from_secs(5)); }
+/// long one has been seen to be gone, None before the first; `asked`: how long ago the first look was. A
+/// terminal come in front says so by its focus or its size, but not where tmux has no focus-events and the
+/// size is the same: soon, while one is likely to come.
+fn next_look(there: bool, gone: Option<Duration>, asked: Duration) -> (Duration, Duration) {
+    let likely = gone.map_or(asked < Duration::from_secs(600), |t| t < Duration::from_secs(60));
+    if !there && likely { return (Duration::from_secs(5), Duration::from_secs(5)); }
     (Duration::from_secs(60), Duration::from_secs(600))
 }
 
@@ -489,11 +491,14 @@ fn next_look(there: bool, gone: Option<Duration>) -> (Duration, Duration) {
 #[test]
 fn a_terminal_is_looked_for_often_only_while_one_is_likely_to_come() {
     let s = Duration::from_secs;
-    assert_eq!(next_look(false, None), (s(5), s(5)));
-    assert_eq!(next_look(true, None), (s(60), s(600)));
-    assert_eq!(next_look(false, Some(s(59))), (s(5), s(5)));
-    assert_eq!(next_look(false, Some(s(60))), (s(60), s(600)), "left behind");
-    assert_eq!(next_look(true, Some(s(3))), (s(60), s(600)), "back");
+    let (soon, calm) = ((s(5), s(5)), (s(60), s(600)));
+    assert_eq!(next_look(false, None, s(0)), soon);
+    assert_eq!(next_look(false, None, s(599)), soon);
+    assert_eq!(next_look(false, None, s(600)), calm, "none ever came");
+    assert_eq!(next_look(true, None, s(0)), calm);
+    assert_eq!(next_look(false, Some(s(59)), s(9999)), soon);
+    assert_eq!(next_look(false, Some(s(60)), s(61)), calm, "left behind");
+    assert_eq!(next_look(true, Some(s(3)), s(9999)), calm, "back");
 }
 
 /// kitty's graphics escape as tmux passes it on: in its passthrough, each ESC doubled.
