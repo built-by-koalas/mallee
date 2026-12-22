@@ -2121,8 +2121,15 @@ impl App {
         if !hand_to_mine && (h.pane.is_empty() || !mux::alive(&h.pane)) && self.offers_terminal(&h.conv) { return; }
         // in another window here, or to be asked for
         if !hand_to_mine && !h.pane.is_empty() && mux::held_elsewhere(&h.pane) { return self.open_checkout(h.cwd.into(), Some(h.id)); }
-        if !self.leave_thread() { return; }
+        let Some(draft) = self.put_away() else { return };
+        let epoch = self.session.target().epoch;
         self.session.take_up(h, hand_to_mine);
+        // refused all the same: this thread stays, and what was written in it
+        if !hand_to_mine && self.session.starting.is_none() && self.session.target().epoch == epoch && let Some(path) = draft {
+            let why = std::mem::take(&mut self.session.note);
+            self.load_draft(&path);
+            self.session.note = why;
+        }
     }
 
     /// Where no agent may be started on this conversation, as one that runs may have it (`mux::can_resume`): says why,
@@ -2148,23 +2155,26 @@ impl App {
     }
 
     /// A draft stays with the conversation it was written for, including across subagent tabs.
-    fn leave_thread(&mut self) -> bool {
+    fn leave_thread(&mut self) -> bool { self.put_away().is_some() }
+
+    /// Leaves the thread: the file of the draft left with it, if there was one. None where it can't be left.
+    fn put_away(&mut self) -> Option<Option<PathBuf>> {
         // it would wait where nobody sends it
         let kept = if self.session.queue.is_empty() { self.keep_yours() } else { Err("send or clear your queue first".into()) };
         if let Err(e) = kept {
             self.session.note = format!("Cannot switch · {e}");
-            return false;
+            return None;
         }
         self.close_right();
         self.input.clear();
-        self.draft = None;
+        let draft = self.draft.take().map(|d| d.path().to_path_buf());
         self.outgoing = None;
         self.question = Question::default();
         (self.plan_sent, self.plan_words) = (None, None);
         self.session.plan_left();
         self.nav = None;
         self.vim = false;
-        true
+        Some(draft)
     }
 
     fn menu(&self) -> Vec<Item> {

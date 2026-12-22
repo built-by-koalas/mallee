@@ -111,6 +111,10 @@ impl Draft {
         self.path.extension().unwrap_or_default().to_string_lossy().into_owned()
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn scope(&self) -> &Path {
         &self.scope
     }
