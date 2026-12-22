@@ -520,6 +520,21 @@ pub fn last_conv(pane: &str, agent: &str) -> String {
     if says_itself(agent) { String::new() } else { tagged(pane, "conv") }
 }
 
+/// Whether an agent can be started again on a conversation, else why not: asked right before it is, with the panes as
+/// they are then. An opencode that doesn't say what it shows may show this one, and two would write to it.
+pub fn can_resume(agent: &str, id: &str, cwd: &str, panes: &[Pane]) -> Result<(), String> {
+    if !says_itself(agent) { return Ok(()); }
+    for p in panes.iter().filter(|p| p.agent == agent && p.alive != Some(false) && p.in_directory(cwd)) {
+        if p.conversation().is_empty() {
+            return Err(format!("An {agent} in this folder doesn't say which conversation it shows. Nothing was sent. Close or restart that {agent}, then send again."));
+        }
+        if p.conversation() == id {
+            return Err(format!("An {agent} already has this conversation open. Nothing was sent. Send again."));
+        }
+    }
+    Ok(())
+}
+
 /// Takes a terminal's label off.
 pub fn untag(pane: &str, k: &str) {
     under().unlabel(pane, &key(k))
@@ -650,6 +665,18 @@ pub fn shut_out() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opencode_is_not_started_beside_one_that_may_show_its_conversation() {
+        let pane = |agent: &str, says: &str, cwd: &str| Pane { id: "%1".into(), agent: agent.into(), agent_session: says.into(), session: tmux::session(cwd), cwd: cwd.into(), ..Default::default() };
+        let can = |p: Pane| can_resume("opencode", "ses_1", "/shop", &[p]).is_ok();
+        assert!(!can(pane("opencode", "", "/shop")) && !can(pane("opencode", "ses_1", "/shop")));
+        assert!(!can(Pane { parent: "%2".into(), ..pane("opencode", "", "/shop") }), "a sub");
+        assert!(can(pane("opencode", "ses_2", "/shop")) && can(pane("opencode", "", "/other")) && can(pane("pi", "", "/shop")));
+        assert!(can(Pane { alive: Some(false), ..pane("opencode", "", "/shop") }));
+        assert!(can(Pane { machine: "box".into(), ..pane("opencode", "", "/shop") }), "on another machine");
+        assert!(can_resume("pi", "p1", "/shop", &[pane("pi", "", "/shop")]).is_ok());
+    }
 
     #[test]
     fn a_mode_is_read_once_a_slow_screen_has_changed() {
