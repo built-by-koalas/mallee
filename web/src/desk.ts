@@ -114,6 +114,9 @@ const EMPTY: Kept = { text: "", sent: [], queue: [], worked: false, taking: [], 
 const UNREAD = "Mallee can’t read what is kept for this thread now. Nothing was sent.";
 /** After the last key, until the draft is saved. */
 const PAUSE = 500;
+/** The same as words are on their way: long enough for `link` to have sent them a second time, for a draft that is there before
+ *  them stops them. */
+const MEANWHILE = 700;
 /** What "Go on" says. */
 const GO_ON = "Go on from where you stopped.";
 /** Until words with no sign of them are said to have none. */
@@ -550,7 +553,8 @@ export class Desk {
     clearTimeout(this.timers.get(at));
     this.timers.set(at, setTimeout(() => {
       const now = this.at(at);
-      if (!this.known(now) && this.mine.has(now) && !this.loading.has(now) && !this.going(now)) void this.reads(now);
+      if (this.going(now)) return wait < MEANWHILE || this.saving.has(now) ? this.save(now, MEANWHILE) : void this.saves(now, this.meanwhile(now));
+      if (!this.known(now) && this.mine.has(now) && !this.loading.has(now)) void this.reads(now);
       else void this.write(at);
     }, wait));
   }
@@ -560,6 +564,36 @@ export class Desk {
     const at = this.at(thread);
     const now = this.saving.get(at);
     return now ?? this.saves(at, this.writeAll(at));
+  }
+
+  /** What was typed since doesn't wait for the answer to the words on their way. They are named: those that aren't there by now
+   *  are the draft's again and never go, and that is what they are answered. */
+  private async meanwhile(thread: ThreadId): Promise<void> {
+    const box = this.kept(thread);
+    const text = this.unsent(box);
+    const left = this.unanswered(thread);
+    if (!this.known(thread) || !this.mine.has(thread) || box.taking.length > 0 || left.length === 0 || text === (box.asked.at(-1)?.text ?? box.saved)) return;
+    const given = words(...left.map((l) => l.text), text);
+    const asked: Asked[] = [{ text }, { text: given }];
+    const over = this.over(thread, box);
+    const done = this.replaced(box, left);
+    this.set(thread, { asked: [...box.asked, ...asked] });
+    const told = await this.ask("draft", { thread, text, over, ...(done.length > 0 && { done }), left, n: ++this.n });
+    const at = this.at(thread);
+    if ("error" in told) {
+      if (nothingSent(told.code)) this.set(at, { asked: this.kept(at).asked.filter((a) => !asked.includes(a)) });
+      if (told.code !== "stream" && told.code !== "changed") this.save(at, BUSY);
+      return;
+    }
+    // (another window's words are in it: they come into the box with the next one, which has them in no `over`)
+    const now = told.result === true ? text : told.result.draft;
+    if (now === text || now === given) this.set(at, { saved: now, asked: [] });
+    if (!this.going(at)) this.save(at, 0);
+  }
+
+  /** Those that failed and are sent again: named in `left` with their new key, and nowhere else. */
+  private replaced(box: Kept, left: readonly { key: string }[]): string[] {
+    return box.sent.flatMap((s) => (s.instead !== undefined && left.some((l) => l.key === s.key) ? [s.instead] : []));
   }
 
   private saves(at: ThreadId, going: Promise<void>): Promise<void> {
@@ -603,7 +637,7 @@ export class Desk {
       const own = this.unsent(box);
       const text = words(own, ...back);
       const left = this.unanswered(thread);
-      if (text === box.saved && done.length === 0 && taking.length === 0 && left.length === 0) return;
+      if (text === box.saved && box.asked.length === 0 && done.length === 0 && taking.length === 0 && left.length === 0) return;
       const asked: Asked = { text, ...(back.length > 0 && { back, ids: taking }) };
       const over = this.over(thread, box);
       this.set(thread, { asked: [...box.asked, asked] });
@@ -652,9 +686,7 @@ export class Desk {
       const left = this.unanswered(thread);
       if (thread === NEW && this.start && this.begin.at === "starting") left.push({ key: this.start.key, text: this.start.params.text });
       const ids = [...back.keys()];
-      // (one that failed and is sent again is in `left`, and nowhere else)
-      const again = box.sent.flatMap((s) => (s.instead !== undefined && left.some((l) => l.key === s.key) ? [s.instead] : []));
-      const done = [...had, ...again];
+      const done = [...had, ...this.replaced(box, left)];
       if (left.length === 0 && text === (box.saved ?? "") && box.asked.length === 0 && done.length === 0 && ids.length === 0) continue;
       const over = this.over(thread, box);
       const taken = ids.length > 0 && { back: [...back.values()], ids };
@@ -687,7 +719,7 @@ export class Desk {
     // (before it is heard that it is open too: mallee refuses its draft where another window has it)
     if (!(this.last?.open.refused && this.at(this.last.open.thread) === this.at(thread))) this.mine.add(this.at(thread));
     this.set(thread, { text, error: undefined }, typed);
-    this.save(thread, PAUSE);
+    this.save(thread, this.going(thread) ? MEANWHILE : PAUSE);
   }
 
   /** Noted at every key, for a window can be gone before its draft is saved, or its save may not arrive. */
@@ -766,9 +798,9 @@ export class Desk {
     const box = this.kept(thread);
     const draft = this.leavesDraft(thread);
     const done = [...box.done, ...(old ? [old.key] : [])];
-    const told = await this.ask("say", { thread: this.at(thread), text, draft, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...(state?.busy && { steer: true as const }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
+    const told = await this.ask("say", { thread: this.at(thread), text, draft: draft.text, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...(state?.busy && { steer: true as const }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
     // (refused before it was kept as sent, the draft is still the one before)
-    if ("result" in told) this.set(thread, { saved: draft, asked: [], done: this.kept(thread).done.filter((k) => !done.includes(k)) });
+    if ("result" in told) this.set(thread, { ...this.drafted(thread, draft), done: this.kept(thread).done.filter((k) => !done.includes(k)) });
     this.settle(thread, sent, told);
     this.save(thread, 0); // (none was saved while it was on its way)
   }
@@ -784,10 +816,15 @@ export class Desk {
   }
 
   /** The draft that goes with a `say` or `queue`: what is left. */
-  private leavesDraft(thread: ThreadId): string {
+  /** Words went, and their draft with them: mallee has it, but where one was saved since. */
+  private drafted(thread: ThreadId, draft: Asked): Partial<Kept> {
+    return this.kept(thread).asked.at(-1) === draft ? { saved: draft.text, asked: [] } : {};
+  }
+
+  private leavesDraft(thread: ThreadId): Asked {
     const box = this.kept(thread);
-    const draft = this.unsent(box);
-    this.set(thread, { asked: [...box.asked, { text: draft }] });
+    const draft: Asked = { text: this.unsent(box) };
+    this.set(thread, { asked: [...box.asked, draft] });
     return draft;
   }
 
@@ -905,12 +942,12 @@ export class Desk {
     }
     this.out.add(id);
     const draft = this.leavesDraft(thread);
-    const told = await this.ask("queue", { thread: this.at(thread), target, text, draft, n: ++this.n }, id);
+    const told = await this.ask("queue", { thread: this.at(thread), target, text, draft: draft.text, n: ++this.n }, id);
     if ("error" in told && !nothingSent(told.code)) return this.lost(thread, id);
     this.out.delete(id);
     const now = this.kept(thread);
     if ("error" in told) this.set(thread, { queue: now.queue.filter((w) => w.id !== id), text: words(text, now.text), done: [...now.done, id], error: told.error });
-    else this.set(thread, { saved: draft, asked: [] });
+    else this.set(thread, this.drafted(thread, draft));
     this.forget([id]);
     this.save(thread, 0);
     this.looksAgain(thread); // (its agent can have come to rest meanwhile)

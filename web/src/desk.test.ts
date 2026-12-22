@@ -28,8 +28,8 @@ class Mallee {
     if (method === "queue") told = gives(this.keeps.wait(params as Calls["queue"]["params"], key ?? ""));
     if (method === "say") {
       const says = params as Calls["say"]["params"];
-      if ("text" in says) this.keeps.say(says, key ?? "");
-      told = await this.said;
+      const kept = "text" in says ? this.keeps.say(says, key ?? "") : true;
+      told = kept === true ? await this.said : kept;
       if ("result" in told && "queued" in says) this.queue = this.queue.filter((w) => w.id !== says.queued);
     }
     return read(JSON.stringify(told));
@@ -107,18 +107,82 @@ test("to one at rest: kept until its turn is there, and given back if it could n
   assert.equal(new Set(keys).size, 2, "a new press has a new key");
 });
 
-test("while something is said no draft is saved, and what is written meanwhile comes after", async (t) => {
-  let answer = (_: object): void => {};
-  const { desk, mallee, pass } = await setup(t, { said: new Promise((done) => (answer = done)) });
-  desk.type("a", "one");
-  desk.send(open({ target }));
-  await pass();
-  desk.type("a", "two");
-  await pass(3000);
-  assert.deepEqual(mallee.of("draft").map((p) => p["text"]), ["one"]);
-  answer({ result: { through: 3 } });
-  await pass(1000);
-  assert.deepEqual(mallee.of("draft").map((p) => p["text"]), ["one", "two"]);
+/** A window whose words on their way (`method`) reach mallee when `arrive` is called, and are answered with `answer`. */
+async function slowly(t: TestContext, method: "say" | "queue"): Promise<Awaited<ReturnType<typeof setup>> & { arrive: () => Promise<void>; answer: () => void }> {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  const [there, told] = [later(), later()];
+  const ask: Link["ask"] = async (m, params, key) => {
+    if (m !== method) return mallee.ask(m, params, key);
+    await there.answer;
+    const its = await mallee.ask(m, params, key);
+    await told.answer;
+    return its;
+  };
+  const desk = new Desk(ask, () => {}, memory());
+  const pass = async (ms = 0): Promise<void> => {
+    for (let i = 0; i < 20; i++) {
+      await new Promise(setImmediate);
+      t.mock.timers.tick(ms / 20);
+    }
+    await new Promise(setImmediate);
+  };
+  await desk.load("a");
+  desk.type("a", "Sent");
+  if (method === "say") desk.send(open());
+  else desk.wait(open({ busy: true, target }));
+  await pass(20);
+  return { desk, mallee, pass, arrive: async () => (there.give({}), pass()), answer: () => told.give({}) };
+}
+
+/** All that mallee has, wherever it stands. */
+const has = (mallee: Mallee): string[] => [mallee.draft, ...mallee.queue.map((w) => w.text), ...mallee.keeps.sent.map((s) => s.text)].join("\n\n").split("\n\n").filter((p) => p !== "").sort();
+
+for (const method of ["say", "queue"] as const) {
+  for (const when of ["answered late", "arrived, never answered", "never arrived", "overtaken"]) test(`typed as a ${method} is on its way, which is ${when}: saved before the window closes, each once`, async (t) => {
+    const { desk, mallee, pass, arrive, answer } = await slowly(t, method);
+    if (when.startsWith("a")) await arrive();
+    desk.type("a", "Later");
+    await pass(600);
+    assert.equal(mallee.of("draft").length, 1, "not at once: sent a second time by `link` it has to be there first");
+    await pass(200);
+    // (a window that closes now, and whose last save is lost)
+    assert.deepEqual(has(mallee), ["Later", "Sent"]);
+    if (when.startsWith("never") || when.startsWith("arrived")) return;
+    await arrive();
+    answer();
+    await pass(1000);
+    const box = desk.box("a");
+    assert.deepEqual([has(mallee), box.text, mallee.draft], [["Later", "Sent"], when === "overtaken" && method === "queue" ? "Sent\n\nLater" : "Later", when === "overtaken" ? "Sent\n\nLater" : "Later"]);
+    desk.type("a", box.text.replace(/(\n\n)?Later/, ""));
+    await pass(1500);
+    assert.deepEqual(has(mallee), ["Sent"], "what is deleted since doesn't come back");
+  });
+}
+
+test("the window goes out of sight right after 'Send': no draft overtakes the message", async (t) => {
+  const { desk, mallee, pass, arrive, answer } = await slowly(t, "say");
+  desk.flush();
+  desk.type("a", "L");
+  desk.flush();
+  await pass(100);
+  assert.equal(mallee.of("draft").length, 1);
+  await arrive();
+  answer();
+  await pass(1500);
+  assert.deepEqual([mallee.draft, mallee.keeps.sent.map((s) => s.text), mallee.of("say").length], ["L", ["Sent"], 1]);
+});
+
+test("another window wrote as a message was on its way: its words are kept, and come into the box", async (t) => {
+  const { desk, mallee, pass, arrive, answer } = await slowly(t, "say");
+  await arrive();
+  mallee.draft = "Theirs";
+  desk.type("a", "Later");
+  await pass(800);
+  assert.deepEqual(has(mallee), ["Later", "Sent", "Theirs"]);
+  answer();
+  await pass(1500);
+  assert.deepEqual([has(mallee), desk.box("a").text.split("\n\n").sort()], [["Later", "Sent", "Theirs"], ["Later", "Theirs"]]);
 });
 
 test("where nobody knows, nothing goes again by itself", async (t) => {
