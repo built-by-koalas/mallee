@@ -980,6 +980,8 @@ pub enum Want {
 pub struct Review {
     pub(super) root: PathBuf,
     pub slug: String,
+    /// opened by its name, before an approval perhaps: no newer one takes its place
+    pub(super) named: bool,
     pub label: String,
     /// what was judged of it, as the review says (no verdict, approved…)
     pub verdict: String,
@@ -1098,7 +1100,7 @@ impl Review {
         let (done_tx, done) = channel();
         let (r, d) = (root.clone(), done_tx.clone());
         std::thread::spawn(move || work(r, rx, d));
-        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
+        Review { root, slug: slug.into(), named: false, label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
     }
 
     fn ask(&mut self, job: Job) {
@@ -1264,6 +1266,14 @@ impl Review {
         Self::opening_job(root, Job::Open(what))
     }
 
+    /// The review of this name, read off the screen's thread. Where it is gone it stays empty and its note says so.
+    pub fn named(root: PathBuf, slug: &str) -> Self {
+        let mut r = Review::new(root, slug);
+        r.named = true;
+        r.load();
+        r
+    }
+
     pub(super) fn current(root: PathBuf) -> Self {
         Self::opening_job(root, Job::Current)
     }
@@ -1299,6 +1309,8 @@ impl Review {
                 Done::State(slug, r) => {
                     self.busy = self.busy.saturating_sub(1);
                     match r {
+                        // (a name that is gone can match another review's label: that one isn't shown for it)
+                        Ok(v) if slug == self.slug && !slug.is_empty() && v.slug != slug => self.note = format!("The review {slug} is not here any more"),
                         Ok(v) if slug == self.slug => {
                             self.state(&v);
                             self.wanted();

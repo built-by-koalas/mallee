@@ -295,6 +295,11 @@ impl App {
             Thread::Pane(pane)
         } else { Thread::New };
         if thread == self.tabs.thread { return; }
+        // a page stays, with what is beside it and what has the keys: only the thread behind them changes
+        let front = self.page.take().map(|page| {
+            let review = if self.right.is_some() && self.split_review() { self.review.take() } else { None };
+            (page, review, self.right.take(), self.on_agent, self.left_at.clone())
+        });
         self.change_thread_tabs(thread);
         let row = &self.tabs.strip;
         if let Thread::Conversation(id) = &self.tabs.thread
@@ -302,6 +307,14 @@ impl App {
         {
             let id = id.clone();
             self.tabs_again(&id);
+        }
+        if let Some((page, review, right, on_agent, left_at)) = front {
+            if review.is_some() || self.split_review() {
+                self.put_away_review();
+                self.tabs.strip.active = 0;
+            }
+            if review.is_some() { self.review = review; }
+            (self.page, self.right, self.on_agent, self.left_at, self.tabs.typing) = (Some(page), right, on_agent, left_at, None);
         }
     }
 
@@ -332,6 +345,8 @@ impl App {
     /// The review beside the thread (⌃R) has no tab of its own. A file or diff tab follows the file its
     /// review shows, in place: moving through the tree never adds a tab (Enter does, `review_entered`).
     pub(super) fn sync_review_tab(&mut self) {
+        // (on_agent is the page's then, not the thread's)
+        if self.page.is_some() { return; }
         let Some(r) = &self.review else { return };
         let row = &mut self.tabs.strip;
         match row.open[row.active] {
@@ -345,7 +360,8 @@ impl App {
         // what an agent showed has no tab: beside the thread, as it opens there
         if gone { return row.active = 0; }
         // the keys to the agent (⌃H, backspace, ⌃⌥H, fix, attach): the thread, never half of one
-        if self.on_agent { return self.select_tab(0); }
+        // (asked every turn: with a comment half written it stays, and need not say why)
+        if self.on_agent { return if !self.writing_review() { self.select_tab(0) }; }
         self.review_slide = None;
         if let Some(tab) = showing { row.retarget(tab); }
     }
@@ -372,9 +388,11 @@ impl App {
         self.tabs.strip.active = 0;
     }
 
-    fn put_away_review(&mut self) {
+    pub(super) fn put_away_review(&mut self) {
         if let Some(r) = self.review.take() {
-            if parks_over(self.parked.as_ref().map(|p| p.slug.as_str()), &r.slug, self.tabs.strip.active != 0) {
+            // a comment half written is in no file yet: it is never what gives way
+            let written = self.parked.as_ref().is_some_and(|p| p.writing.is_some());
+            if r.writing.is_some() || !written && parks_over(self.parked.as_ref().map(|p| p.slug.as_str()), &r.slug, self.tabs.strip.active != 0) {
                 self.parked = Some(r);
             }
             self.on_agent = false;
@@ -387,8 +405,15 @@ impl App {
         self.review.as_ref().is_some_and(|r| r.writing.is_some())
     }
 
+    /// Whether a comment half written in a review keeps things as they are; the note says so.
+    pub(super) fn mid_comment(&mut self) -> bool {
+        let writing = self.writing_review();
+        if writing { self.session.note = "Finish or cancel your comment in the review first".into(); }
+        writing
+    }
+
     pub(super) fn show_tab(&mut self, tab: Tab) {
-        if self.writing_review() { return; }
+        if self.mid_comment() || !self.leave_page() { return; }
         let tab = match tab {
             Tab::File(path) => Tab::File(mallee::tab::normalize(Path::new(&path)).to_string_lossy().into_owned()),
             tab => tab,
@@ -399,7 +424,7 @@ impl App {
 
     pub(super) fn select_tab(&mut self, i: usize) {
         let Some(tab) = self.tabs.strip.open.get(i).cloned() else { return };
-        if self.writing_review() { return; }
+        if self.mid_comment() || !self.leave_page() { return; }
         self.left_at = None;
         self.tabs.hover = None;
         self.put_away_review();
@@ -427,7 +452,7 @@ impl App {
 
     pub(super) fn close_tab(&mut self, i: usize) {
         let active = self.tabs.strip.active;
-        if i == 0 || i == active && self.writing_review() { return; }
+        if i == 0 || i == active && (self.mid_comment() || !self.leave_page()) { return; }
         if let Some(&Tab::Terminal(n)) = self.tabs.strip.open.get(i) { self.close_shell(n); }
         // the closed tab's review put away as a tab's, before the one left of it is shown
         if i == active { self.put_away_review(); }
@@ -437,7 +462,14 @@ impl App {
     }
 
     pub(super) fn document_key(&mut self, c: char) {
-        if self.overlay != Overlay::None || self.dash || self.writing_review() { return; }
+        // a page's tab is the last, and in front: X closes it, not one behind it, and n and p go on from it
+        if self.page.is_some() && matches!(c, 'X' | 'n' | 'p') {
+            if self.overlay != Overlay::None { return; }
+            let to = if c == 'n' { 0 } else { self.tabs.strip.open.len() - 1 };
+            if c == 'X' { self.leave_page(); } else { self.select_tab(to); }
+            return;
+        }
+        if self.overlay != Overlay::None || self.dash || self.mid_comment() || !self.leave_page() { return; }
         self.sync_review_tab();
         match c {
             'X' => self.close_tab(self.tabs.strip.active),
@@ -479,8 +511,9 @@ impl App {
             return true;
         }
         match hit {
-            Some(Hit::Document(i)) if i == self.tabs.strip.active && !self.split_review() => return true,
+            Some(Hit::Document(i)) if i == self.tabs.strip.active && !self.split_review() && self.page.is_none() => return true,
             Some(Hit::Document(i)) => self.select_tab(i),
+            Some(Hit::CloseDocument(i)) if i == self.tabs.strip.open.len() => { self.leave_page(); }
             Some(Hit::CloseDocument(i)) => self.close_tab(i),
             Some(Hit::Palette) => self.open_palette(),
             Some(Hit::Term(act)) => self.term_act(act),
@@ -495,7 +528,7 @@ impl App {
     }
 
     pub(super) fn open_tab_list(&mut self) {
-        if self.overlay != Overlay::None || self.dash || self.writing_review() || self.only_thread() { return; }
+        if self.overlay != Overlay::None || self.dash || self.only_thread() || self.mid_comment() { return; }
         self.tabs.list = Some(self.tabs.strip.active);
     }
 
@@ -506,7 +539,7 @@ impl App {
         match key.code {
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.tabs.list = Some((pick + 1) % n),
             KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.tabs.list = Some((pick + n - 1) % n),
-            KeyCode::Enter if pick != self.tabs.strip.active => self.select_tab(pick),
+            KeyCode::Enter if pick != self.tabs.strip.active || self.page.is_some() => self.select_tab(pick),
             KeyCode::Char('x') => {
                 self.close_tab(pick);
                 self.tabs.list = Some(pick.min(self.tabs.strip.open.len() - 1));
@@ -622,22 +655,31 @@ impl App {
                 labels[0].detail = Some(format!(" {}{}", t.place, labels[0].detail.take().unwrap_or_default()));
             }
         }
+        // a page's, after them all: only drawn, never one of the thread's
+        if let Some((kind, page)) = &self.page {
+            let (sign, name) = kind.tab();
+            let prefix = if sign.is_empty() { vec![] } else { vec![Span::styled(sign, DIM)] };
+            labels.push(Label { prefix, name: page.title().unwrap_or_else(|| name.into()), detail: None });
+        }
         labels
     }
+
+    /// The tab in front, by its place among the labels: a page's while one is shown.
+    fn front(&self) -> usize { if self.page.is_some() { self.tabs.strip.open.len() } else { self.tabs.strip.active } }
 
     /// Whether tab `i` is on screen: the active one, or the terminal beside the thread.
     fn in_front(&self, i: usize) -> bool {
         let row = &self.tabs.strip;
-        i == row.active || self.split_terminal() && self.split_tab() == row.open.get(i)
+        i == self.front() || self.page.is_none() && self.split_terminal() && self.split_tab() == row.open.get(i)
     }
 
     /// The tabs from `x`; where they end, for what the title row says after them.
     pub(super) fn tab_line(&self, frame: &mut Frame, x: u16, width: u16, labels: Vec<Label>) -> u16 {
         let width = self.checkout_label(frame, x, width);
         self.tabs.line.set(Rect::new(x, 0, width, 1));
-        let row = &self.tabs.strip;
+        let front = self.front();
         let widths: Vec<_> = labels.iter().enumerate().map(|(i, l)| l.width(self.in_front(i) && i > 0)).collect();
-        let plan = layout(width as usize, &widths, row.active);
+        let plan = layout(width as usize, &widths, front);
         let end = x + width;
         let mut at = x;
         let button = |frame: &mut Frame, at: &mut u16, text: String, hit: Hit| {
@@ -677,12 +719,12 @@ impl App {
             }
             // the rule under the tab in front is lit; under the terminal beside the thread, only heavier
             if active && area.width > 0 && frame.area().height > 1 && matches!(self.overlay, Overlay::None | Overlay::Modes | Overlay::Split(_)) {
-                let style = if i == row.active { Style::new().fg(view::accent()) } else { DIM };
+                let style = if i == front { Style::new().fg(view::accent()) } else { DIM };
                 frame.render_widget(Span::styled("━".repeat(area.width as usize + 2), style), Rect::new(at - 1, crate::grid::RULE, area.width + 2, 1));
             }
             at += w.min(area.width + GAP as u16);
         }
-        let after = row.open.len() - plan.visible.end;
+        let after = widths.len() - plan.visible.end;
         if after > 0 { button(frame, &mut at, format!("{after}›{:GAP$}", ""), Hit::Document(plan.visible.end)); }
         button(frame, &mut at, "+".into(), Hit::Palette);
         at
@@ -759,12 +801,12 @@ impl Tabs {
 
 impl App {
     pub(super) fn thread_visible(&self) -> bool {
-        self.tabs.strip.active == 0 || self.overlay != Overlay::None
+        self.page.is_none() && (self.tabs.strip.active == 0 || self.overlay != Overlay::None)
     }
 
     pub(super) fn tab_action_space(&self, width: u16, labels: &[Label]) -> u16 {
         // the branch and machine controls take what the tabs leave, never room they need: the tabs and their +
-        if !self.only_thread() {
+        if !self.only_thread() || self.page.is_some() {
             let tabs = labels.iter().enumerate().map(|(i, l)| l.width(self.in_front(i) && i > 0)).sum::<usize>() as u16 + 2;
             return (width / 2).min(width.saturating_sub(tabs));
         }
@@ -778,7 +820,7 @@ impl App {
 
     // The coordinator's folder and the checkout its commands act on can be different.
     fn checkout_label(&self, frame: &mut Frame, x: u16, width: u16) -> u16 {
-        if !self.only_thread() || self.current_sub().is_some() { return width; }
+        if !self.only_thread() || self.page.is_some() || self.current_sub().is_some() { return width; }
         let text = if let Some(project) = &self.opened_in {
             let root = &self.session.root;
             let mut text = format!("koala in {}", view::home_path(root));
@@ -810,7 +852,8 @@ impl App {
     }
 
     pub(super) fn open_choice(&mut self, row: crate::Go, mods: KeyModifiers) {
-        if self.tabs.strip.active != 0 || self.review.is_some() { self.select_tab(0); }
+        // (over a page `go` does so, for what is not beside it)
+        if self.page.is_none() && (self.tabs.strip.active != 0 || self.review.is_some()) { self.select_tab(0); }
         if let crate::Go::File(path) = &row && mods == KeyModifiers::ALT {
             self.close_filter();
             self.terminal(Some(&format!("nvim {}", crate::tmux::quote(path))));

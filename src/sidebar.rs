@@ -20,6 +20,8 @@ pub enum Item {
     Project(String),
     Thread { id: String, path: String },
     Agent(String),
+    /// A factory run, its agents under it.
+    Run(String),
     Remote { target: String, pane: String },
     Earlier(String),
     /// A grey label over a group: Pinned, Today, Yesterday.
@@ -690,6 +692,17 @@ impl App {
         }
         let mut agents = Vec::new();
         let mut owners = HashMap::new();
+        let runs: Vec<_> = projects.iter().enumerate()
+            .flat_map(|(i, p)| crate::pages::factory::rows(self, &p.path).into_iter().map(move |r| (i, r))).collect();
+        for (i, run) in &runs {
+            let mut row = Row::new(Item::Run(run.id.clone()), &run.title);
+            row.glyph = Some(run.state);
+            let mut t = Thread::new(row);
+            t.at.path = crate::pages::factory::checkout(self, &run.id)
+                .map_or_else(|| projects[*i].path.clone(), |at| at.to_string_lossy().into_owned());
+            owners.insert(t.row.item.clone(), *i);
+            agents.push((run.id.as_str(), None, t));
+        }
         let koala_space = tmux::session(&config_file("agent").to_string_lossy());
         let mut selected = false;
         let rowless = rowless(&state.panes, &self.archived, &target);
@@ -727,6 +740,9 @@ impl App {
                 owners.insert(t.row.item.clone(), i);
             }
             let parent = rowless.get(p.parent.as_str()).copied().flatten().unwrap_or(&p.parent);
+            // A run's agents are under it, but one started by another of them stays under that one.
+            let run = runs.iter().map(|(_, r)| r).find(|r| r.agents.contains(&p.id) && !r.agents.iter().any(|a| a == parent));
+            let parent = run.map_or(parent, |r| r.id.as_str());
             agents.push((p.id.as_str(), (!parent.is_empty()).then_some(parent), t));
         }
         for mut t in nest(agents) {
@@ -833,6 +849,7 @@ impl App {
     }
 }
 
+use crate::pages::Kind;
 use crate::{KeyCode, KeyEvent, KeyModifiers, Overlay};
 use std::process::Command;
 
@@ -866,7 +883,9 @@ impl App {
     }
 
     pub(super) fn click_left(&mut self, i: usize, column: u16, width: u16) {
-        let Some(row) = self.sidebar.drawn.get(i).cloned() else { return };
+        let Some(mut row) = self.sidebar.drawn.get(i).cloned() else { return };
+        // beside a page the thread behind it isn't drawn as the one shown, but a click must not take it up again
+        if self.page.is_some() { row.selected = self.left_rows().iter().any(|r| r.selected && r.item == row.item); }
         if let Some(open) = row.open && column < row.arrow_end(width) {
             self.sidebar.folds.set(row.item.clone(), !open);
             if self.left_at.is_some() { self.left_at = Some(row.item); }
@@ -983,6 +1002,8 @@ impl App {
     fn left_do(&mut self, row: Row) {
         let focused = self.left_at.take().is_some();
         if let Item::Thread { id, .. } = &row.item { self.sidebar.returned.remove(id); }
+        if matches!(row.item, Item::Koala | Item::Project(_) | Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. } | Item::Pane(_) | Item::New | Item::NewIn(_) | Item::Archived)
+            && !self.leave_page() { return; }
         match row.item {
             Item::Search => self.open_palette(),
             Item::Inbox => self.toggle_dash(),
@@ -1013,9 +1034,13 @@ impl App {
                 if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i); }
                 else { self.show_terminal(&pane); }
             }
+            Item::Run(id) => if !self.open_page(&Kind::Run(id)) { self.session.note = "That run can't be shown".into(); },
             Item::Remote { target, pane } => self.go_pane(&target, &pane),
             Item::Pane(id) => self.host(&["select-pane", "-t", &id], &[]),
             Item::New => self.new_thread(self.checkout().to_string_lossy().into_owned()),
+            Item::Notes if self.open_page(&Kind::Notes) => {}
+            Item::Designs if self.open_page(&Kind::Designs) => {}
+            Item::Machines if self.open_page(&Kind::Machines) => {}
             Item::Notes | Item::Designs => {
                 let args = if row.item == Item::Notes { ["notes", "open"] } else { ["design", "open"] };
                 self.in_window(self.checkout().to_string_lossy().into_owned(), args);
@@ -1080,7 +1105,7 @@ impl Row {
     /// Where the label starts, on the grid.
     fn name_at(&self) -> u16 {
         match self.item {
-            Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
+            Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. } => grid::TITLE + self.deeper(),
             Item::Only(_) => grid::LOGO + 2,
             Item::Earlier(_) | Item::Hidden(_) | Item::Label | Item::Section { .. } | Item::New | Item::NewIn(_)
                 | Item::Elsewhere(_) | Item::Archived | Item::Pane(_) => grid::LOGO,
@@ -1105,7 +1130,7 @@ impl Row {
         let dim = Style::new().fg(Color::Indexed(245));
         let group = matches!(self.item, Item::Earlier(_) | Item::Hidden(_) | Item::Elsewhere(_));
         let section = matches!(self.item, Item::Section { .. });
-        let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. });
+        let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Run(_) | Item::Remote { .. });
         let name_at = self.name_in(width);
         let shift = (self.name_at() as usize).saturating_sub(name_at);
 
@@ -1202,7 +1227,17 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let x = origin + u16::from(right);
     let w = width - u16::from(!drawer);
     let bottom = full.height - 1;
-    let rows = app.left_rows();
+    let mut rows = app.left_rows();
+    // a page's own row is the one shown, not the thread's behind it (drawn only: a click on that thread goes back to it)
+    if let Some((kind, _)) = &app.page {
+        for row in &mut rows {
+            row.selected = match (&row.item, kind) {
+                (Item::Run(id), Kind::Run(shown)) => id == shown,
+                (Item::Inbox, Kind::Inbox) | (Item::Notes, Kind::Notes | Kind::Note(..)) | (Item::Designs, Kind::Designs) | (Item::Machines, Kind::Machines) => true,
+                _ => false,
+            };
+        }
+    }
     let footer = rows.len() - 3;
     let tall = full.height >= 16;
     let top = if tall { grid::RULE + 1 } else { 1 };

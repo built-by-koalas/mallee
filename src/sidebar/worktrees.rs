@@ -16,7 +16,7 @@ pub struct Only {
 /// Its own among all rows' agents, whatever the machine.
 fn id(item: &Item) -> String {
     match item {
-        Item::Thread { id, .. } | Item::Agent(id) => id.clone(),
+        Item::Thread { id, .. } | Item::Agent(id) | Item::Run(id) => id.clone(),
         Item::Remote { target, pane } => format!("{pane} {target}"),
         _ => String::new(),
     }

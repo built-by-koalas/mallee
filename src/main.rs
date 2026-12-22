@@ -18,6 +18,7 @@ mod in_hand;
 mod keys;
 mod nav;
 mod next;
+mod pages;
 mod popups;
 mod projects;
 mod review;
@@ -65,6 +66,8 @@ pub enum Edge { Review, Files, Nav, Agents }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HomeAction { Inbox, Resume, NewWorktree, Projects, Commands }
+
+const BEHIND: &str = "Open this review from its own thread to send its agent something";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
@@ -125,6 +128,8 @@ pub enum Hit {
     StopAct(stop::Act),
     Latest,
     Question(usize),
+    /// a place on the page shown, by its own number
+    Page(u32),
     Inbox(usize),
     InboxAnswer(u64),
     InboxConfirm,
@@ -871,6 +876,12 @@ struct App {
     pub world: Option<PlaceState>,
     /// the dashboard is up: every worktree's agent, in place of the conversation
     pub dash: bool,
+    /// a page in the thread's place (pages.rs)
+    pub(crate) page: Option<(pages::Kind, Box<dyn pages::Page>)>,
+    /// The note a page gave to its last key, click or paste: the next one takes it off, and no other note.
+    page_said: String,
+    #[allow(dead_code)] // until the factory's page is written
+    pub(crate) factory: pages::factory::Runs,
     /// the line of it in hand
     /// the card is typed in; else keys are the list's
     pub dash_card: bool,
@@ -949,7 +960,8 @@ struct App {
     foreground: Option<Command>,
     pending_projects: Option<projects::Start>,
     refresh_projects: Sender<()>,
-    switch_to: Option<(PathBuf, Option<String>)>,
+    /// the checkout, the thread in it, and the review it opens on, by its name
+    switch_to: Option<(PathBuf, Option<String>, Option<String>)>,
     /// the reviews here as last seen (their files' times), so one an agent opens or changes shows
     reviews_seen: Option<(PathBuf, std::collections::HashMap<String, std::time::SystemTime>)>,
     /// The commit each review was last opened at: a put-away one opened again (its head moved) shows again.
@@ -1071,6 +1083,9 @@ impl App {
             selection: None,
             world: None,
             dash: false,
+            page: None,
+            page_said: String::new(),
+            factory: Default::default(),
             dash_card: false,
             dash_all: false,
             inbox_checking: false,
@@ -1542,6 +1557,7 @@ impl App {
 
     /// ⌃L, /dash: the dashboard, or back to the conversation.
     fn toggle_dash(&mut self) {
+        if !self.dash && (self.open_page(&pages::Kind::Inbox) || !self.leave_page()) { return; }
         self.inbox_pick = None;
         if self.world.is_none() {
             return self.session.note = "the dashboard is still reading the worktrees".into();
@@ -1883,7 +1899,11 @@ impl App {
     }
 
     /// Prefer the existing host tab, including a shell-first checkout. A named thread must match exactly.
-    fn open_checkout(&mut self, path: PathBuf, thread: Option<String>) {
+    fn open_checkout(&mut self, path: PathBuf, thread: Option<String>) { self.open_checkout_at(path, thread, None); }
+
+    /// On a review of that checkout, by its name: a window of its own then, as one already open there shows what it
+    /// shows.
+    fn open_checkout_at(&mut self, path: PathBuf, thread: Option<String>, review: Option<String>) {
         if path == self.session.root && thread.is_none() {
             self.session.note = "Already here".into();
         } else if !path.is_dir() {
@@ -1903,7 +1923,7 @@ impl App {
             let hosted = std::env::var_os("TMUX").is_some();
             let agent = thread.as_ref().and_then(|id| mux::panes(&dir).into_iter()
                 .find(|p| p.alive != Some(false) && if p.agent_session.is_empty() { &p.conv == id } else { &p.agent_session == id }));
-            if hosted {
+            if hosted && review.is_none() {
                 let pid = agent.as_ref().map(|p| p.follower.clone());
                 if let Ok(out) = Command::new("tmux").args(["list-panes", "-s", "-F",
                     "#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}"]).output()
@@ -1913,7 +1933,7 @@ impl App {
                 }
             }
             if let (Some(id), Some(p)) = (&thread, &agent) && self.asks_for(&p.id, &path, id) { return; }
-            if thread.is_none() && mux::under() == mallee_mux::Mux::Tmux {
+            if thread.is_none() && review.is_none() && mux::under() == mallee_mux::Mux::Tmux {
                 let space = tmux::session(&dir);
                 if tmux::run(&["list-panes", "-s", "-t", &format!("={space}:"), "-F", "#{pane_dead}\t#{pane_current_command}"])
                     .is_ok_and(|out| out.lines().any(|l| l.starts_with("0\t")))
@@ -1925,7 +1945,7 @@ impl App {
             // Preserve a live conversation and any siblings. Reuse an empty home.
             self.host_panes.borrow_mut().0 = None;
             if !hosted || self.session.home() && self.host_panes().is_empty() && self.review.is_none() {
-                self.switch_to = Some((path, thread));
+                self.switch_to = Some((path, thread, review));
             } else {
                 let exe = match mallee::executable() {
                     Ok(exe) => exe,
@@ -1940,6 +1960,7 @@ impl App {
                 }
                 let mut command = format!("exec {} --here", tmux::quote(&exe.to_string_lossy()));
                 if let Some(id) = thread { command.push_str(&format!(" --thread {}", tmux::quote(&id))); }
+                if let Some(slug) = review { command.push_str(&format!(" --review {}", tmux::quote(&slug))); }
                 self.host(&["new-window", "-c", &dir, &command], &[]);
             }
         }
@@ -2095,6 +2116,9 @@ impl App {
     fn filter_changed(&mut self) {
         if self.overlay == Overlay::Ribbon {
             self.ribbon.1 = 0;
+        } else if self.overlay == Overlay::Timeline {
+            self.pick = 0;
+            self.search_turns();
         } else {
             self.pick = 0;
             if self.popup_choices.is_empty() {
@@ -2204,6 +2228,8 @@ impl App {
             self.session.note = format!("Cannot switch · {e}");
             return None;
         }
+        // whatever takes another thread up comes by here: never behind a page
+        if !self.leave_page() { return None; }
         self.close_right();
         self.input.clear();
         let draft = self.draft.take().map(|d| d.path().to_path_buf());
@@ -2374,7 +2400,8 @@ impl App {
             }
             if let Some(q) = refused { self.back_in_queue(&q); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
-                self.native_menu(command);
+                // (its terminal would take the keys meant for the page)
+                if self.page.is_some() { self.session.note = format!("{command} was not opened: a page is in front"); } else { self.native_menu(command); }
             }
             if asked.as_ref().is_some_and(|old| self.session.state.asks.as_ref().is_none_or(|q| !asks::same(old, q))) {
                 // an answer being written outlives its question
@@ -2847,6 +2874,7 @@ impl App {
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
         let Some(t) = self.session.tabs.get(i).cloned() else { return };
+        if !self.leave_page() { return; }
         if t.pane == self.session.pane() {
             return;
         }
@@ -3263,6 +3291,11 @@ impl App {
 
     /// Words to the agent as the card sends them (on the home, that starts it), what you were writing kept.
     fn tell(&mut self, text: &str) -> bool {
+        // the review beside a page is another checkout's: this thread's agent isn't the one to ask
+        if self.page.is_some() {
+            self.session.note = BEHIND.into();
+            return false;
+        }
         if self.session.state.asks.is_some() {
             self.session.note = "Answer the question before sending another message".into();
             return false;
@@ -3365,7 +3398,8 @@ impl App {
             Overlay::Memory => written(&self.input),
             _ => written(&self.new_wt.task),
         };
-        field || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
+        field || self.page.as_ref().is_some_and(|(_, p)| p.unsaved())
+            || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
             || command(self.picker_draft.as_ref().unwrap_or(&self.input))
     }
 
@@ -3492,7 +3526,8 @@ impl App {
         match said {
             Err(why) => self.session.note = why,
             // the rest of a sentence would go to the other thread's agent
-            Ok(()) if asked.typed || asked.from != self.session.pane() => self.session.note = "That thread is free now, open it again".into(),
+            // (nor is a page taken from under you)
+            Ok(()) if asked.typed || self.page.is_some() || asked.from != self.session.pane() => self.session.note = "That thread is free now, open it again".into(),
             Ok(()) if path == self.session.root && self.session.heads.iter().any(|h| h.id == thread) => self.take_up(&thread, false),
             Ok(()) => self.open_checkout(path, Some(thread)),
         }
@@ -4079,15 +4114,20 @@ impl App {
         if agent.is_empty() {
             return self.session.note = "no agent runs yet".into();
         }
+        self.screen_of(&agent);
+    }
+
+    /// An agent's own terminal in mallee's place, by its pane.
+    fn screen_of(&mut self, agent: &str) {
         if mux::through_hc() {
             // Herdr shows the agent's terminal in mallee's pane; its Terminal | mallee switch (or ⌘\\) brings mallee back
-            let shown = Command::new("herdr-app").args(["do", "terminal.show", "--terminal", &agent]).stdin(std::process::Stdio::null()).output();
+            let shown = Command::new("herdr-app").args(["do", "terminal.show", "--terminal", agent]).stdin(std::process::Stdio::null()).output();
             if !shown.is_ok_and(|o| o.status.success()) {
                 self.session.note = format!("Herdr would not show it: hc attach {agent} does");
             }
             return;
         }
-        self.show_terminal(&agent);
+        self.show_terminal(agent);
     }
 
     fn show_terminal(&mut self, pane: &str) {
@@ -4128,7 +4168,8 @@ impl App {
     /// left with you; what it is and why said in the note.
     fn watch_show(&mut self) {
         let pane = self.session.pane();
-        if pane.is_empty() {
+        // (shown once the page in its place has gone)
+        if pane.is_empty() || self.page.is_some() {
             return;
         }
         let Some((what, why)) = show::take(&pane) else { return };
@@ -4241,7 +4282,7 @@ impl App {
     /// Every second: a review an agent opened shows beside it, and the one open follows what is
     /// filed in it, as the review records change.
     fn watch_reviews(&mut self) {
-        if self.reviews_looked.elapsed() < Duration::from_secs(1) {
+        if self.page.is_some() || self.reviews_looked.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.reviews_looked = Instant::now();
@@ -4290,7 +4331,7 @@ impl App {
         match self.review.as_mut() {
             Some(r) if !closing && changed.iter().any(|(k, _)| **k == r.slug) => r.load(),
             // another review opened while the agent has the keys: that one, then
-            Some(r) if !closing && self.on_agent => {
+            Some(r) if !closing && self.on_agent && !r.named => {
                 *r = review::Review::kept(self.session.root.clone(), newest);
                 r.agent = self.session.agent.clone();
             }
@@ -4342,6 +4383,8 @@ impl App {
 
     fn leader_key(&mut self, c: char) {
         self.leader = false;
+        // what is done to the thread is not done behind a page
+        if !matches!(c, 'b' | 'e' | 'f' | 'i' | 'j' | ':' | '?') && !self.leave_page() { return; }
         if !matches!(c, 'i' | 'v' | 'b' | 'c' | 'y') { self.close_right(); }
         match c {
             'r' if self.session.disconnected() && self.session.starting.is_none() => {
@@ -5053,7 +5096,7 @@ impl App {
     }
 
     fn open_palette(&mut self) {
-        if self.overlay != Overlay::None || self.dash || self.writing_review() { return; }
+        if self.overlay != Overlay::None || self.dash || self.mid_comment() { return; }
         self.tabs.read_designs(&self.session.common);
         self.left_at = None;
         self.draft_choices.clear();
@@ -5129,6 +5172,13 @@ impl App {
     fn go(&mut self, row: Go) {
         self.close_filter();
         self.pick = 0;
+        // (these are beside a page or over it; anything else is of the thread, or takes its place)
+        let beside = matches!(row, Go::Do("Toggle sidebar" | "Focus sidebar" | "Focus worktree / show all" | "Show one worktree" | "Jobs and servers"
+            | "Keyboard shortcuts" | "Right sidebar · Files, Changes, Review, Notes", _));
+        let tab = self.page.is_some() && self.tabs.strip.active != 0;
+        if !beside && !self.leave_page() { return; }
+        // the thread itself, not a tab that was behind the page
+        if !beside && tab { self.select_tab(0); }
         match row {
             Go::Worktree(_, path) => {
                 let Some(_) = self.world.as_ref().and_then(|m| m.here(&path)) else {
@@ -5494,13 +5544,11 @@ impl App {
             (Overlay::Memory, KeyCode::Char(c)) if !key.modifiers.contains(KeyModifiers::CONTROL) => self.input.insert(&c.to_string()),
             (Overlay::Timeline, KeyCode::Backspace) => {
                 self.input.back();
-                self.pick = 0;
-                self.search_turns();
+                self.filter_changed();
             }
             (Overlay::Timeline, KeyCode::Char(c)) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.input.insert(&c.to_string());
-                self.pick = 0;
-                self.search_turns();
+                self.filter_changed();
             }
             // ←→ its family's efforts; tab, or ←→ on a family of one, the agents
             // searching: ↑↓ through what was found across the agents; no tabs or efforts until it is let go
@@ -5831,6 +5879,7 @@ impl App {
             if let Some(Hit::Left(i)) = hit {
                 return self.scroll_left(i, key);
             }
+            if self.page.is_some() { return self.page_scroll(key == KeyCode::Down); }
             if matches!(hit, Some(Hit::Menu(_))) { return self.key(key.into()); }
             if matches!(hit, Some(Hit::PlanBody | Hit::PlanLine(_))) {
                 let at = self.plan_scroll.get();
@@ -5855,6 +5904,13 @@ impl App {
         if !matches!(hit, Some(Hit::SideMenu(..))) && (self.sidebar.menu.take().is_some() || self.sidebar.pick.take().is_some()) {
             return self.session.dirty = true;
         }
+        // a click that is not one of these is the thread's (the head stays drawn over a page): the page goes first
+        let beside = match hit {
+            None | Some(Hit::Page(_) | Hit::Left(_) | Hit::SideMenu(..) | Hit::SideAll(_) | Hit::SideKey(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::ShowKeys | Hit::Leader(_)) => true,
+            Some(Hit::Choice(_) | Hit::Timeline(_) | Hit::Archive | Hit::Back | Hit::Search | Hit::Draft(..) | Hit::Document(_) | Hit::CloseDocument(_)) => self.overlay != Overlay::None,
+            _ => false,
+        };
+        if !beside && !self.leave_page() { return; }
         let enter = KeyEvent::from(KeyCode::Enter);
         // a question's card clicked: it has the keys now, and answers only what it showed
         let answers = matches!(hit, Some(Hit::Question(_) | Hit::Answer(_) | Hit::Submit | Hit::AddNote | Hit::ResetChecks));
@@ -5922,6 +5978,7 @@ impl App {
                 }
             }
             Some(Hit::Question(i)) => self.question_tab(i),
+            Some(Hit::Page(n)) => self.page_click(n),
             Some(Hit::Inbox(i)) => {
                 self.inbox_pick = None;
                 self.dash_card = false;
@@ -6048,13 +6105,15 @@ impl App {
     /// Chords belong to the host of this TUI. Never bind keys in the agent's tmux or the user's editor.
     fn pane_key(&mut self, key: KeyCode) {
         use KeyCode::*;
+        // the thread's own screen, reading it, and a shell of its own
+        if matches!(key, Char('v' | '[' | 'C' | 'T')) && !self.leave_page() { return; }
         if matches!(key, Char(':' | '[')) { self.close_right(); }
         let dir = self.checkout().to_string_lossy().into_owned();
         match key {
             Char(c @ ('b' | 'e' | 'f' | 'w')) => self.leader_key(c),
             Char(c @ ('g' | 'X')) => self.document_key(c),
             // the thread's tabs; with only the thread, the host's tabs as before
-            Char(c @ ('n' | 'p')) if !self.only_thread() => self.document_key(c),
+            Char(c @ ('n' | 'p')) if !self.only_thread() || self.page.is_some() => self.document_key(c),
             Enter => self.open_tab_list(),
             Char(c @ ('C' | 'T')) => self.terminal_key(c),
             Char(':') => self.open_palette(),
@@ -6175,7 +6234,7 @@ impl App {
             return;
         }
         if !self.leader && self.keys.starts_workspace(key) && self.overlay == Overlay::None
-            && (self.left_at.is_some() || (self.right.is_some() || self.nav.is_none() && !self.vim)
+            && (self.left_at.is_some() || (self.right.is_some() || self.page.is_some() || self.nav.is_none() && !self.vim)
                 && (self.on_agent || self.review.as_ref().is_none_or(|r| r.writing.is_none() && !r.filtering))) {
             self.leader = true;
             return;
@@ -6214,13 +6273,15 @@ impl App {
         if self.overlay == Overlay::Palette || self.overlay != Overlay::None && self.review.is_some() && !self.split_review() {
             return self.overlay_key(key);
         }
+        if self.page_key(key) { return; }
         // (over the thread the right sidebar closes for a chord: ⌃K is still not the draft's)
         let elsewhere = !self.on_agent && (self.right.is_some() || self.review.is_some()) && self.review.as_ref().is_none_or(|r| !r.filtering);
         if self.right_key(key) { return; }
         if self.document_input(key) { return; }
         // a thread not begun, nothing written: ⌥← ⌥→ the agent it starts with, as the dock over the card shows
         // ← → alone too: a terminal often sends ⌥← as a word's move, and with nothing written there is none
-        if !ctrl && !key.modifiers.contains(KeyModifiers::SHIFT) && self.input.text.is_empty() && self.overlay == Overlay::None && self.session.home() && matches!(key.code, KeyCode::Left | KeyCode::Right) {
+        if !ctrl && !key.modifiers.contains(KeyModifiers::SHIFT) && self.input.text.is_empty() && self.overlay == Overlay::None && self.session.home()
+            && (self.review.is_none() || self.on_agent) && matches!(key.code, KeyCode::Left | KeyCode::Right) {
             let n = self.ribbon_agents().len().max(1);
             let at = self.ribbon_agents().iter().position(|a| *a == self.session.agent).unwrap_or(0);
             return self.dock_to(if key.code == KeyCode::Right { (at + 1) % n } else { (at + n - 1) % n });
@@ -6344,6 +6405,8 @@ impl App {
                     self.fix_findings(&[]);
                 }
                 review::Out::Agent => self.on_agent = true,
+                // (what this thread's agent showed is not for beside a page)
+                review::Out::Shown(_) | review::Out::Show(_) if self.page.is_some() => {}
                 review::Out::Shown(by) => self.step_shown(by),
                 review::Out::Edit(path, line) => self.editing = Some((path, line)),
                 // a checklist's item: where it says so, the keys kept on the review
@@ -6355,6 +6418,7 @@ impl App {
                     Err(_) => self.session.note = format!("{at}: not a finding or a file's line"),
                 },
                 // lines of a file browsed: into the draft, on a line of their own, the keys to it to say what of them
+                review::Out::Attach(_) if self.page.is_some() => self.session.note = BEHIND.into(),
                 review::Out::Attach(text) => {
                     let sep = if self.input.text.is_empty() || self.input.text.ends_with('\n') { "" } else { "\n" };
                     self.input.insert(&format!("{sep}{text}\n"));
@@ -6622,6 +6686,8 @@ struct Args {
     /// --say: words said to the agent once mallee is open (a worktree made with its first task)
     say: Option<String>,
     thread: Option<String>,
+    /// --review: the review shown once this checkout is open, by its name
+    review: Option<String>,
     /// --new: a thread of its own, joining no agent running here
     new: bool,
     /// --here: open on this folder, not koala's home first
@@ -6629,7 +6695,7 @@ struct Args {
 }
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { dash: false, agent: None, model: None, effort: None, say: None, thread: None, new: false, here: false };
+    let mut a = Args { dash: false, agent: None, model: None, effort: None, say: None, thread: None, review: None, new: false, here: false };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -6637,6 +6703,7 @@ fn args() -> Result<Args, String> {
             "--effort" | "-e" => a.effort = it.next(),
             "--say" => a.say = it.next(),
             "--thread" => a.thread = Some(it.next().ok_or("--thread needs a conversation id")?),
+            "--review" => a.review = Some(it.next().ok_or("--review needs a review's name")?),
             "--new" => a.new = true,
             "--here" => a.here = true,
             "-h" | "--help" => {
@@ -7326,6 +7393,7 @@ fn run() -> Result<(), String> {
         app.session.warm_up();
         if let Err(why) = last { app.session.note = format!("{why} · a new thread here"); }
     }
+    if let Some(slug) = &args.review { app.show_named_review(slug); }
     // a first task: said as you would say it, which starts the agent with it
     if (args.thread.is_none() || app.session.starting.is_some() || app.session.conv.is_some())
         && let Some(say) = args.say.clone().filter(|s| !s.trim().is_empty())
@@ -7357,6 +7425,7 @@ fn run() -> Result<(), String> {
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     print!("\x1b[>4;1m");
     let result = ui(&mut app, &mut terminal);
+    app.leave_page();
     // it ended among keys just taken: what they wrote is kept too
     if result.is_err() {
         let _ = app.keep_answer();
@@ -7394,7 +7463,7 @@ fn run() -> Result<(), String> {
     if !app.session.home() && !app.stopped_all {
         eprintln!("mallee: {} keeps running (its pane {}); `mallee {}` joins it again, `mallee stop` ends every agent here", app.session.agent, app.session.pane(), app.session.agent);
     }
-    if let Some((path, thread)) = app.switch_to.take() {
+    if let Some((path, thread, review)) = app.switch_to.take() {
         use std::os::unix::process::CommandExt;
         let exe = mallee::executable().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
@@ -7404,6 +7473,7 @@ fn run() -> Result<(), String> {
             cmd.current_dir(path).arg("--here");
         }
         if let Some(id) = thread { cmd.args(["--thread", &id]); }
+        if let Some(slug) = review { cmd.args(["--review", &slug]); }
         return Err(cmd.exec().to_string());
     }
     result
@@ -7559,10 +7629,14 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             app.session.dirty = true;
         }
         app.drain();
+        app.page_tick();
+        if pages::factory::turn(app) { app.session.dirty = true; }
         app.put_words_back();
         app.follow_thread_tabs();
         app.sync_job_tabs();
-        if let Some((path, _)) = &app.switch_to {
+        // nothing goes on without a page's words
+        if app.switch_to.is_some() && !app.leave_page() { app.switch_to = None; }
+        if let Some((path, ..)) = &app.switch_to {
             if !path.is_dir() || !mallee::executable().is_ok_and(|exe| exe.is_file()) {
                 app.session.note = format!("Cannot switch to {} · check the folder and Mallee installation", path.display());
                 app.switch_to = None;
@@ -7872,7 +7946,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         app.layout_input(Hit::LayoutKey(KeyCode::Char('/')));
                     }
                 }
-                Term::Paste(text) if matches!(app.overlay, Overlay::Ribbon | Overlay::Palette) => {
+                Term::Paste(text) if matches!(app.overlay, Overlay::Ribbon | Overlay::Palette | Overlay::Timeline) => {
                     app.input.insert(text.lines().next().unwrap_or_default());
                     app.filter_changed();
                 }
@@ -7883,6 +7957,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         app.input.insert(text.lines().next().unwrap_or_default());
                     }
                 }
+                // over a page nothing is pasted behind it
+                Term::Paste(text) if app.page.is_some() => if app.overlay == Overlay::None { app.page_paste(&text); },
                 Term::Paste(text) if app.paste_right(&text) => {}
                 Term::Paste(_) if app.dash && !app.dash_card && app.overlay == Overlay::None => {
                     app.session.note = "Open a conversation before pasting".into();

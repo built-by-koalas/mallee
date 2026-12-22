@@ -4410,7 +4410,7 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
 }
 
 /// ◨ at the tab line's right end opens and closes the right sidebar, as ⌃Z i; the width left of it.
-fn right_button(app: &App, frame: &mut Frame, x: u16, w: u16) -> u16 {
+pub(super) fn right_button(app: &App, frame: &mut Frame, x: u16, w: u16) -> u16 {
     if w < 24 { return w; }
     let style = if app.right.is_some() { Style::new().fg(accent()) } else { grey() };
     put(frame, x + w - 1, 0, 1, Line::styled("◨", style));
@@ -4419,7 +4419,7 @@ fn right_button(app: &App, frame: &mut Frame, x: u16, w: u16) -> u16 {
 }
 
 /// The rule from the sidebar's to the edge, level with the sidebar's own; the tab line lights the part under its tab.
-fn rule_under_tabs(frame: &mut Frame, x: u16, w: u16) {
+pub(super) fn rule_under_tabs(frame: &mut Frame, x: u16, w: u16) {
     let w = w + grid::MARGIN * 2;
     put(frame, x - grid::MARGIN, grid::RULE, w, Line::styled("─".repeat(w as usize), branch()));
 }
@@ -4809,6 +4809,8 @@ pub fn side_w(app: &App) -> u16 {
 
 /// The agent's plan for review, while it is not started nor closed: shown in the right sidebar.
 pub fn plan_shown(app: &App) -> Option<mallee::plan::Plan> {
+    // never started from beside a page
+    if app.page.is_some() { return None; }
     app.session.plan().filter(|p| app.plan_closed.as_ref() != Some(&p.key()))
 }
 
@@ -5341,7 +5343,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     app.tabs.clear_body();
     if app.overlay == Overlay::Stack { return stack_page(app, frame); }
     if app.overlay == Overlay::NewWorktree { return new_wt_card(app, frame); }
-    if let Some(says) = opening(app) {
+    if app.page.is_none() && let Some(says) = opening(app) {
         return loading_screen(frame, &says);
     }
     crate::right::draw(app, frame);
@@ -5404,7 +5406,22 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let (px, pw) = workspace(app, full.width);
     let side = side_open(app, full.width);
     let top_y = if full.height >= 8 { grid::top(full.height) } else { 0 };
-    if top_y > 0 { title(app, frame, px, pw); }
+    if top_y > 0 && !crate::pages::top(app, frame, Rect::new(px, 0, pw, top_y)) { title(app, frame, px, pw); }
+    if app.page.is_some() {
+        let hits = app.hits.borrow().len();
+        crate::pages::draw(app, frame, Rect::new(px, top_y, pw, footer.saturating_sub(margin + top_y)));
+        // ⌃K stands on its last rows, never on the thread behind it, and nothing of the page takes a click meanwhile
+        if app.overlay != Overlay::None {
+            app.hits.borrow_mut().truncate(hits);
+            let bottom = footer.saturating_sub(margin);
+            wipe(frame, bottom, full.height);
+            let top = composer(app, frame, px, bottom.saturating_sub(2), pw, 1);
+            overlays(app, frame, px, top, pw, &menu);
+            status(app, frame, px, footer, pw, &menu);
+        } else { crate::pages::foot(app, frame, px, footer, pw); }
+        if side { sidebar(app, frame); }
+        return;
+    }
     if app.draw_tab(frame, Rect::new(px, top_y, pw, full.height.saturating_sub(top_y))) {
         if side { sidebar(app, frame); }
         return;
