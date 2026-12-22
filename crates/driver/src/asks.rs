@@ -144,9 +144,6 @@ pub fn unread(agent: &str, a: &Asks) -> bool {
         || agent == "opencode" && a.across && a.options.iter().any(|o| o == "Always allow")
 }
 
-/// None of grok's radio buttons is filled on the screen: which one Enter would take can't be read.
-const UNMARKED: &str = "Which choice is marked can't be read. Answer this in Terminal. Nothing was answered.";
-
 /// Choices are numbered past what one key says: of "10", opencode takes the 1 at once.
 pub const PAST_NINE: &str = "Choose this option in Terminal. Nothing was answered.";
 
@@ -660,12 +657,16 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
     if !asks.ticked.is_empty() {
         return keys(&[&n.to_string()]);
     }
-    if asks.numbered && asks.selected == 0 { return Err(UNMARKED.into()); }
     if asks.numbered {
         // claude takes the number as the answer; codex moves its cursor there and waits for Enter
         keys(&[&n.to_string()])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
         return match by(agent, &read()) {
+            // ponytail: if grok's number neither answers nor fills its button, its choices should not be offered at all: to be
+            // seen with the real grok
+            Some(now) if still(&now, &asks) && asks.selected == 0 && now.selected != n => {
+                Err("That choice isn't seen as marked. Finish this in Terminal.".into())
+            }
             Some(now) if still(&now, &asks) && !cut(agent, &now) => keys(&["Enter"]),
             _ => Ok(()),
         };
@@ -847,7 +848,12 @@ mod tests {
         assert!(a.options[0].starts_with("Switch to Grok 4.7"));
         assert!(a.numbered);
         assert_eq!(a.selected, 0, "none is filled");
-        assert_eq!(answer("grok", 1, || screen.into(), |k: &[&str]| panic!("{k:?}")), Err(UNMARKED.into()));
+        // its number goes; Enter only once that button is seen filled
+        for (then, sent) in [(screen.to_string(), "2"), (screen.replace("1 (○)", "1 (●)"), "2"), (screen.replace("2 (○)", "2 (●)"), "2 Enter")] {
+            let pressed = std::cell::RefCell::new(vec![]);
+            let said = answer("grok", 2, || if pressed.borrow().is_empty() { screen.into() } else { then.clone() }, |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) });
+            assert_eq!((said.is_ok(), pressed.borrow().join(" ").as_str()), (sent == "2 Enter", sent), "{then}");
+        }
         assert_eq!(a.text, "Buy credits or switch to a Grok model to continue.");
         assert!(!a.notes.iter().any(|n| n.contains("navigate")), "grok's hint is not an option's note");
         assert_eq!(a.own, "");

@@ -564,6 +564,7 @@ pub fn find(t: &Target, root: &str) -> Option<Conversation> {
 // Codex does not fire its Stop hook for an aborted turn. Read only the
 // status above the last prompt, never an interruption in older scrollback.
 // A numbered choice under the mark ("› 1. Yes") is no prompt, unless it is a message in its box that begins so.
+// ponytail: a question mallee doesn't know whose choices have no numbers ("› Go ahead") still reads as a prompt; none is known
 pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
     let choice = |line: &str| {
         let said = line.trim_start_matches('›').trim_start();
