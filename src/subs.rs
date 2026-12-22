@@ -209,6 +209,14 @@ fn nested(app: &App, s: &Sub, depth: usize, width: usize, page: &mut Page<'_>) {
 /// Whether a line of the thread, its gutter before it, is one of a sub's question that has the keys.
 pub fn asked(line: &Line) -> bool { line.spans.get(1).is_some_and(|s| *s == ask_card::bar(true)) }
 
+/// The lines of the thread's last question of a sub, where nothing but empty lines follows it.
+pub fn last_card(lines: &[Line]) -> Option<std::ops::Range<usize>> {
+    let of_card = |l: &Line| l.spans.get(1).is_some_and(|s| *s == ask_card::bar(true) || *s == ask_card::bar(false));
+    let end = lines.iter().rposition(|l| l.width() > 0 && l.spans.iter().any(|s| !s.content.trim().is_empty()))? + 1;
+    let start = end - lines[..end].iter().rev().take_while(|l| of_card(l)).count();
+    (start < end).then_some(start..end)
+}
+
 /// A choice's line with `⏎ send` at its end as one that opens the sub's thread.
 pub fn opens(line: &Line<'static>) -> Line<'static> {
     let mut opens = line.clone();
@@ -228,7 +236,8 @@ fn agy_says(option: &str) -> Option<String> {
         None => ("Yes, always, saved in settings", option.strip_prefix(SAVED)?.strip_suffix(" (Persist to settings.json)")?),
     };
     // (every command that begins so, not this one alone)
-    Some(format!("{says}: {} …", of.strip_prefix('\'')?.strip_suffix('\'')?))
+    let of = of.strip_prefix('\'')?.strip_suffix('\'')?;
+    Some(format!("{says}: {} …", of.strip_suffix("...").or(of.strip_suffix('…')).unwrap_or(of).trim_end()))
 }
 
 /// A sub's question where the sub is: whose it is, its choices, and where the answer goes.
@@ -286,6 +295,9 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
             else if app.nav.is_some() { ("Click to answer".into(), view::grey()) }
             else if !keyed { (app.keys.hint("tab", if fits { "or click to answer" } else { "or click to answer · a yes needs all of it shown" }), view::grey()) }
             else if picked.is_none() { (format!("Nothing picked yet. {}{}, a number or a click picks.", keys(KeyCode::Up, ""), keys(KeyCode::Down, "")), view::grey()) }
+            else if !fits && picked.is_some_and(|n| sub::grants(&asked, n)) {
+                (format!("{} · {}", if cut { "A yes needs all of it shown" } else { "A yes this long is given in its thread" }, keys(KeyCode::Esc, "message box")), view::grey())
+            }
             // (what Enter does stands at the choice's end, as only the drawing knows whether the card is whole in view)
             else { (format!("{}{} or number · {}", keys(KeyCode::Up, ""), keys(KeyCode::Down, ""), keys(KeyCode::Esc, "message box")), view::grey()) };
         (view::one_row(vec![Span::styled(said, style)], inner), (quick.is_none() && !sending).then(|| format!("tab|{}", p.id)))
@@ -518,6 +530,8 @@ mod tests {
         let saved = "Yes, and always allow for commands that start with 'rm -rf 'a b'' (Persist to settings.json)";
         assert_eq!(agy_says(here).as_deref(), Some("Yes, always in this conversation: rm …"));
         assert_eq!(agy_says(saved).as_deref(), Some("Yes, always, saved in settings: rm -rf 'a b' …"));
+        let cut = "Yes, and always allow in this conversation for commands that start with 'git show 4ec...'";
+        assert_eq!(agy_says(cut).as_deref(), Some("Yes, always in this conversation: git show 4ec …"));
         for other in ["Yes, run command", "No, cancel", "Yes, and always allow for commands that start with 'rm'", "Yes, and always allow in this conversation for commands that start with rm"] {
             assert_eq!(agy_says(other), None, "{other}");
         }
@@ -1033,6 +1047,26 @@ while True:
                 let (rows, key) = under(&|_| (), command, n, h);
                 assert!(rows.contains(says) && key == does, "{n} at {h}: {key} {rows}");
             }
+            // cut, a yes says why it only opens; a no needs no reason
+            for (n, says) in [(1, true), (2, false)] {
+                assert_eq!(under(&|_| (), &long, n, 60).0.contains("A yes needs all of it shown"), says, "{n}");
+            }
+            // another sub that asks has its row over the message box, but not where the card is whole only without it
+            let another = |a: &mut App| {
+                let (_, tab) = running("tests", "asks", "Which first?");
+                a.session.tabs.insert(0, sub::Tab::default());
+                a.session.tabs.push(tab.unwrap());
+            };
+            let mut gave_way = false;
+            for h in 12..40 {
+                let (alone, _) = under(&|_| (), "rm -rf ~", 1, h);
+                let (rows, key) = under(&another, "rm -rf ~", 1, h);
+                assert_eq!(rows.contains(SEND), alone.contains(SEND), "{h}: {rows}");
+                assert!(!rows.contains(SEND) || key == "send", "{h}: {key}");
+                gave_way |= rows.contains(SEND) && !rows.contains("Which first?");
+                assert!(h < 39 || rows.contains("Which first?"), "{rows}");
+            }
+            assert!(gave_way);
             // scrolled, a yes goes only with the card's last row in view as well as its first
             let mut seen = [false; 2];
             for scroll in 0..14 {
