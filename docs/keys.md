@@ -104,6 +104,19 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **?** | Shortcuts |
 | **Ctrl+Q** | A literal Ctrl+Q |
 
+### The rows of tabs
+
+The top row has mallee's own tabs: threads, shells and other machines. The second row belongs to the thread in front. Its first tab is the thread, and the others are the files, diffs and terminals you opened in it.
+
+| Sign | The thread or one of its subs |
+| --- | --- |
+| **◆** | asks you something |
+| **●** | is working |
+| **✓** | is done |
+| **✕** | failed |
+
+**‹** and **›** show that there are more tabs than fit. A name you give with **Ctrl+Q** then **,** stays until you change it.
+
 ## Sidebar (when focused)
 
 | Key | Does |
