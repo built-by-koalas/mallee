@@ -342,7 +342,11 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     assert_eq!(run["ask"]["title"], altered["ask"]["title"], "the same question again");
     // two of its agents are at work as the run ends, and one asks something
     let [first, second, third] = ["reproduce", "plan", "fix"].map(|s| last(&run, s)["sub"]["pane"].as_str().unwrap().to_owned());
-    for (p, state) in [(&first, "busy"), (&second, "asks"), (&third, "busy")] { lab.tag(p, "@mallee_state", state); }
+    for p in [&first, &third] { lab.tag(p, "@mallee_state", "busy"); }
+    let press = |keys: &[&str]| assert!(Command::new("tmux").arg("-S").arg(lab.dir.join("mux")).args(["send-keys", "-t", &second]).args(keys).status().unwrap().success());
+    lab.play("plan-asks", "");
+    press(&["You do one step, Plan", "Enter"]);
+    lab.until(&id, "a question on its screen", |_| lab.terminals().contains("Run rm?"));
     lab.answer(&altered, "approve", "");
     let run = lab.until(&id, "end", |r| r["state"]["kind"] == "finished");
     lab.until(&id, "its agents at rest closed", |_| lab.alive(&id).len() == 3);
@@ -353,8 +357,8 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     lab.until(&id, "it closed once at rest, with nobody pressing Stop", |_| lab.alive(&id).len() == 2);
     // with its process dead, opening it or stopping it again does that
     lab.kill(&id);
-    lab.tag(&second, "@mallee_state", "idle");
-    std::thread::sleep(Duration::from_secs(2));
+    press(&["1"]);
+    std::thread::sleep(Duration::from_secs(3));
     assert_eq!(lab.alive(&id).len(), 2);
     assert_eq!(lab.json(&["factory", "open", &id])["state"]["kind"], "finished");
     assert_eq!(lab.alive(&id).len(), 1);
