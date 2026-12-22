@@ -249,6 +249,8 @@ fn what_agy_asks_is_answered_by_the_id_it_was_read_with_and_once() {
     shows("Allow access");
     assert!(changes(), "no call is known yet");
     lab.turn("aaaa", "Looking.");
+    // the id is of its conversation too: the read that first finds that one notes it after it said the id
+    soon("its conversation is noted", || { id(); lab.tmux(&["display-message", "-p", "-t", &pane, "#{@mallee_conv}"]) == "aaaa" });
     let log = lab.home.join(".gemini/antigravity-cli/brain/aaaa/.system_generated/logs/transcript_full.jsonl");
     let writes = |v: Value| writeln!(std::fs::OpenOptions::new().append(true).open(&log).unwrap(), "{v}").unwrap();
     let calls = |step: u64, name: &str| writes(json!({"type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": step, "tool_calls": [{"name": name, "args": {"AbsolutePath": "/tmp/k/r/.git"}}]}));

@@ -1357,3 +1357,27 @@ fn a_sub_on_another_machine_is_known_by_its_terminal_and_its_start() {
         assert_eq!((stream.as_str(), said.as_str()), ("", "t1"));
     });
 }
+
+/// ⌃R in the moment a closed review slides out was taken by that review, which then went away all the same.
+#[test]
+fn ctrl_r_opens_the_review_while_another_still_slides_out() {
+    alone("killed::ctrl_r_opens_the_review_while_another_still_slides_out", || {
+        let mut app = open("c1", PANE);
+        let files = |app: &mut App| {
+            let root = app.checkout().to_path_buf();
+            app.show_review(review::Review::files(root), true);
+            app.leave_review();
+            assert!(app.review.is_some() && matches!(app.review_slide, Some((_, false))));
+        };
+        files(&mut app);
+        key(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+        assert!(app.review.as_ref().is_some_and(|r| !r.browse), "the review, not the files that close");
+        assert!(matches!(app.review_slide, Some((_, true))) && !app.on_agent);
+        // a second Esc gives nothing back to what closes: the letters after it are the message's
+        app.put_away_review();
+        files(&mut app);
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(app.input.text, "x");
+    });
+}
