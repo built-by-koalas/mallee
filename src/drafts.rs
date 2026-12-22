@@ -114,6 +114,15 @@ impl Unsent {
         crate::config_file("desktop-drafts").join(crate::hex(&name))
     }
 
+    /// What was kept by the first of these `old` names there is, from now on by `conversation`'s: moved, so that no
+    /// other thread finds it too. Nothing where that has its own.
+    pub fn adopt(agent: &str, old: &[&str], conversation: &str) {
+        let file = Self::file(agent, conversation);
+        if !file.exists() {
+            let _ = old.iter().any(|old| fs::rename(Self::file(agent, old), &file).is_ok());
+        }
+    }
+
     pub fn read(agent: &str, conversation: &str) -> Self {
         kept(&Self::file(agent, conversation))
     }

@@ -319,13 +319,24 @@ fn chip(id: &str, value: &str, t: &Theme) -> Stateful<Div> {
 
 impl Shell {
     pub(crate) fn open_machines(&mut self, at: At, cx: &mut Context<Self>) {
+        let root = self.status_project().map(|p| p.root.clone()).unwrap_or_default();
+        self.open_machines_of(root, at, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn machines_root(&self) -> Option<String> {
+        self.machines.as_ref().map(|p| p.root.clone())
+    }
+
+    /// For the project with this root, which the open thread may not be of.
+    pub(crate) fn open_machines_of(&mut self, root: String, at: At, cx: &mut Context<Self>) {
         if self.in_designs {
             self.leave_designs(cx);
             self.offer_new_thread(cx);
         }
         (self.in_notes, self.page) = (false, None);
-        let root = self.status_project().map(|p| p.root.clone()).unwrap_or_default();
-        let tree = self.tree.as_ref().map(|t| t.path.clone()).filter(|_| self.thread().is_some());
+        let here = self.thread().is_some() && self.status_project().is_some_and(|p| p.root == root);
+        let tree = self.tree.as_ref().map(|t| t.path.clone()).filter(|_| here);
         let checkout = tree.unwrap_or_else(|| root.clone());
         if self.machines.as_ref().is_none_or(|p| p.root != root) {
             let ssh = self.line("SSH target", "user@host", false, false, cx, |s, typed, cx| match typed {

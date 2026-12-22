@@ -51,8 +51,10 @@ pub(crate) struct Resume {
     /// Nothing is written down until the thread or page of the last run is open.
     pub on: bool,
     wait: Option<gpui::Task<()>>,
-    /// The account's page, which waits for who is signed in.
-    account: Option<Page>,
+    /// The account's page, which waits for who is signed in while the person stays where they are.
+    pub account: Option<Page>,
+    /// The thread being selected has a page put over it at once.
+    under: bool,
 }
 
 impl Shell {
@@ -66,6 +68,11 @@ impl Shell {
     /// Nothing is open yet, by the person or otherwise.
     fn nowhere(&self) -> bool {
         self.selected.is_none() && self.new_thread.is_none() && self.no_page()
+    }
+
+    /// Whether the selected thread is, or is about to be, what the person sees: one behind a page is not read by it.
+    pub(crate) fn thread_shows(&self) -> bool {
+        self.no_page() && !self.resume.under && self.resume.account.is_none()
     }
 
     fn no_page(&self) -> bool {
@@ -87,7 +94,10 @@ impl Shell {
         }
         if let Some(key) = &self.kept.thread {
             match data.now(key) {
-                Some(key) => self.select(key, cx),
+                Some(key) => {
+                    self.resume.under = self.kept.page.is_some();
+                    self.select(key, cx);
+                }
                 None if self.awaited(key) => {
                     self.resume.wait.get_or_insert_with(|| {
                         cx.spawn(async move |this, cx| {
@@ -121,6 +131,7 @@ impl Shell {
             }
             None => {}
         }
+        self.resume.under = false;
         false
     }
 
@@ -134,6 +145,7 @@ impl Shell {
 
     /// After each reading of the sidebar: where the person is, or was when the app last ended.
     pub(crate) fn show_listed(&mut self, cx: &mut Context<Self>) {
+        self.settle_new_threads(cx);
         if !self.resume(cx) && !self.follow_new_thread(cx) {
             self.open_selected(cx);
         }
@@ -141,10 +153,16 @@ impl Shell {
 
     /// The account's page once it is known who is signed in, unless the person has gone to another page.
     pub(crate) fn resume_account(&mut self, cx: &mut Context<Self>) {
-        if self.relay.as_ref().is_none_or(|r| r.read(cx).me.is_none()) {
+        let Some(relay) = &self.relay else { return };
+        if relay.read(cx).me.is_none() {
+            // Nobody is, or it can't be told: there is nothing to wait for.
+            if relay.read(cx).asked() {
+                self.resume.account = None;
+            }
             return;
         }
-        match self.resume.account.take().filter(|_| self.no_page()) {
+        let free = self.no_page() && self.new_thread.as_ref().is_none_or(|v| v.read(cx).blank());
+        match self.resume.account.take().filter(|_| free) {
             Some(Page::Org(org)) => self.open_org(org, cx),
             Some(Page::Team(log)) => self.open_team(log, cx),
             Some(_) => self.open_account(cx),
@@ -183,6 +201,8 @@ impl Shell {
                 (None, None) => None,
             }
         };
+        // Until it is back, the app may be ended.
+        let page = page.or_else(|| self.resume.account.clone());
         // Tabs of threads not opened since the start are kept as they were.
         let mut tabs = self.kept.tabs.clone();
         for (key, open) in &self.tabs {
@@ -201,6 +221,10 @@ impl Shell {
     pub(crate) fn keep_place(&mut self, cx: &mut Context<Self>) {
         if self.resume.on && self.nowhere() {
             return;
+        }
+        // The person went to another page.
+        if !self.no_page() {
+            self.resume.account = None;
         }
         let Some(Keeps(dir)) = cx.try_global() else { return };
         let now = self.place(cx);

@@ -68,7 +68,14 @@ impl NewThread {
         if self.factory.branch.is_none() {
             let line = Line::new("Branch", "", "a name for the new branch", cx);
             cx.subscribe(&line, |v, _, _: &Entered, cx| v.send(cx)).detach();
-            cx.observe(&line, |v, _, cx| v.read_run(cx)).detach();
+            cx.observe(&line, |v, line, cx| {
+                // The worktree to be made is called as the run's, for when Factory is off again.
+                if v.tree.is_some() {
+                    v.tree = Some(line.read(cx).text().to_owned()).filter(|name| !name.is_empty());
+                }
+                v.read_run(cx);
+            })
+            .detach();
             self.factory.branch = Some(line);
         }
         (self.factory.picked, self.factory.shown, self.notice) = (picked, None, None);
@@ -77,14 +84,21 @@ impl NewThread {
         cx.notify();
     }
 
-    /// A run makes its worktree itself: the branch of one to be made names the run's.
+    /// A run makes its worktree itself: the branch of one to be made names the run's, and is an agent's again with
+    /// Factory off.
     pub(super) fn run_takes_tree(&mut self, cx: &mut Context<Self>) {
         if self.factory.picked.is_some()
             && let Some(line) = self.factory.branch.clone()
-            && let Some(branch) = self.tree.take()
+            && let Some(branch) = self.tree.clone()
         {
             line.update(cx, |l, cx| l.set(&branch, cx));
         }
+    }
+
+    /// The picked workflow has no step that edits.
+    pub(super) fn run_only_reads(&self) -> bool {
+        let mut found = self.factory.listing.iter().flatten().flat_map(|l| &l.workflows);
+        self.factory.picked.as_ref().is_some_and(|p| found.any(|w| which(w) == *p && !w.edits()))
     }
 
     /// The branch the person named for the run, not the one its words suggest.
@@ -186,6 +200,8 @@ impl NewThread {
                     Ok(run) => {
                         v.sent = None;
                         v.factory = Picker::default();
+                        // Made, by the run.
+                        v.tree.take_if(|_| run.setup.workflow.edits());
                         cx.emit(Event::Started(Box::new(run)));
                     }
                     Err(why) => {

@@ -422,10 +422,22 @@ fn the_mark_beside_inbox_is_on_only_and_always_when_a_line_waits() {
     assert!(marked(cx), "hidden");
     view.update(cx, |s, _| s.marks.archived = ids());
     assert!(marked(cx), "archived");
+    // Nor is it out of sight with the sidebar: its button in the title bar has it then.
+    let toggle = |cx: &mut VisualTestContext| cx.debug_bounds("state-toggle").is_some();
+    assert!(!toggle(cx));
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(toggle(cx));
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(!toggle(cx));
     // One the list cannot show waits without a line, and a line that only finished waits for nothing.
     let sub = |s: &mut Shell, change: &dyn Fn(&mut Thread)| change(&mut s.data.as_mut().unwrap().projects[0].threads[0].subs[0]);
     view.update(cx, |s, _| sub(s, &|t| t.pane = None));
     assert!(!marked(cx), "no line");
     view.update(cx, |s, _| sub(s, &|t| (t.pane, t.state) = (pane().map(Arc::new), State::Done)));
     assert!(!marked(cx), "answered");
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-toggle").is_some() && !toggle(cx));
 }

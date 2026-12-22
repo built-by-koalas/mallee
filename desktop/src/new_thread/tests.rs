@@ -1049,6 +1049,8 @@ fn a_draft_comes_back_with_its_new_worktree_or_its_workflow_and_branch() {
         view.update(cx, |s, cx| {
             s.restore_new_threads(cx);
             s.kept_new.clear();
+            // An older one is left behind: a start opens the one that was open.
+            s.open_new_thread(false, "Older", cx);
             s.open_new_thread(false, "Keep my draft", cx);
         });
         let n = new(&view, cx);

@@ -105,7 +105,8 @@ fn agents(koala: &Thread, threads: &[Thread], project: usize, places: &[Machine]
                 agent: t.head.agent.clone(),
                 at: place(t.remote.as_ref().map_or("", |r| &r.machine), &t.head.cwd, places),
                 state: t.state,
-                live: t.pane.is_some(),
+                // A run has no terminal of its own, and may ask for one of its steps.
+                live: t.pane.is_some() || crate::factory::is_run(t) && matches!(t.state, State::Working | State::Waiting),
             });
         }
         for sub in &t.subs {
@@ -318,8 +319,8 @@ impl Shell {
                     self.focus_filter(window, cx);
                 }
             }
-            Said::New | Said::Make(_) => self.open_machines(At::New, cx),
-            Said::Stack(path) => self.open_machines(At::Stack(path.clone()), cx),
+            Said::New | Said::Make(_) => self.open_machines_of(picker.read(cx).root.clone(), At::New, cx),
+            Said::Stack(path) => self.open_machines_of(picker.read(cx).root.clone(), At::Stack(path.clone()), cx),
         }
     }
 

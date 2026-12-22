@@ -185,9 +185,14 @@ impl NewThread {
         around.max_by_key(|e| e.key.path.len()).filter(|_| !self.cwd.contains("/.claude/worktrees/"))
     }
 
+    /// The branch of the worktree to make for an agent. A run has its own, and one that edits nothing has none.
+    pub(crate) fn new_tree(&self) -> Option<&String> {
+        self.tree.as_ref().filter(|_| self.factory.picked.is_none())
+    }
+
     /// The one the list ticks.
     fn current(&self) -> Option<Key> {
-        self.here().filter(|_| self.tree.is_none()).map(|e| e.key.clone())
+        self.here().filter(|_| self.new_tree().is_none()).map(|e| e.key.clone())
     }
 
     /// The checkout chip's list: the worktrees here, found by typing, and a new one.
@@ -216,6 +221,9 @@ impl NewThread {
             }
             v.notice = None;
             v.run_takes_tree(cx);
+            if matches!(said, Said::Make(_)) && v.run_only_reads() {
+                v.notice = Some("This workflow edits nothing and makes no worktree: it runs in the checkout shown.".into());
+            }
             v.read_run(cx);
             v.close_places(window, cx);
         })
@@ -496,8 +504,10 @@ impl NewThread {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
             }
             this.update(cx, |v, cx| {
-                v.take_back();
-                v.notice = Some("The agent closed before its thread opened.".into());
+                if v.sent.is_some() {
+                    v.take_back();
+                    v.notice = Some("The agent closed before its thread opened.".into());
+                }
                 (v.pane, v.starting) = (None, None);
                 cx.notify();
             })
@@ -559,7 +569,7 @@ impl NewThread {
 
     fn bar(&self, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let branch = match &self.tree {
+        let branch = match self.new_tree() {
             Some(branch) => Some(format!("{branch} · new worktree")),
             None if self.gone.as_ref() == Some(&self.cwd) => Some(format!("{} · gone", folder(&self.cwd))),
             None => self.here().map(|e| if e.branch.is_empty() { e.name.clone() } else { e.branch.clone() }),
@@ -884,7 +894,7 @@ impl Shell {
     pub(crate) fn open_new_thread(&mut self, koala: bool, words: &str, cx: &mut Context<Self>) {
         // With no project at all, the first page: open a folder, or ask koala.
         let root = self.project().map(|p| p.root.clone()).unwrap_or_default();
-        (self.machines, self.page) = (None, None);
+        (self.machines, self.page, self.resume.account) = (None, None, None);
         // The worktree the list is narrowed to, if it is here.
         let only = self.worktree_filter().filter(|k| !koala && k.machine.is_empty()).map(|k| k.path.clone());
         let cwd = only.clone().unwrap_or_else(|| {
@@ -893,9 +903,10 @@ impl Shell {
         });
         self.leave_designs(cx);
         self.leave_new_thread(cx);
-        let kept = self.kept_new.iter().position(|page| {
+        // The one written on last.
+        let kept = self.kept_new.iter().rposition(|page| {
             let page = page.read(cx);
-            words.is_empty() && page.koala == koala && page.project == root && only.as_ref().is_none_or(|at| *at == page.cwd && page.tree.is_none())
+            words.is_empty() && page.koala == koala && page.project == root && only.as_ref().is_none_or(|at| *at == page.cwd && page.new_tree().is_none())
         });
         let again = kept.is_some();
         let view = kept.map(|i| self.kept_new.remove(i));
@@ -1026,6 +1037,20 @@ impl Shell {
         }));
     }
 
+    /// A thread listed with its transcript has its first message, whether it was opened or not: the page it was
+    /// written on, left with more words on it, never gives that back.
+    pub(crate) fn settle_new_threads(&self, cx: &mut Context<Self>) {
+        let Some(data) = &self.data else { return };
+        for page in &self.kept_new {
+            let Some(pane) = page.read(cx).pane.clone() else { continue };
+            let mut took = false;
+            data.each(&mut |t| took |= t.head.pane == pane && t.conversation().is_some());
+            if took {
+                page.update(cx, |v, _| v.sent = None);
+            }
+        }
+    }
+
     /// Closes the new thread page, keeping one with words on it.
     pub(crate) fn leave_new_thread(&mut self, cx: &mut Context<Self>) {
         if let Some(page) = self.new_thread.take()
@@ -1041,9 +1066,9 @@ impl Shell {
         let koala = self.selected == Some(data.koala.key());
         if !self.in_designs && self.document.is_none() && (koala || self.selected.is_none()) {
             // Behind Machines or the relay's page, when one is open: a reading of the sidebar must not close it.
-            let (machines, page) = (self.machines.take(), self.page.take());
+            let (machines, page, account) = (self.machines.take(), self.page.take(), self.resume.account.take());
             self.open_new_thread(koala, "", cx);
-            (self.machines, self.page) = (machines, page);
+            (self.machines, self.page, self.resume.account) = (machines, page, account);
             if let Some(page) = &self.new_thread {
                 page.update(cx, |v, _| v.offered = true);
             }
@@ -1091,9 +1116,9 @@ impl Shell {
             let koala = Some(&data.koala).filter(|k| k.conversation().is_some() || k.pane.is_some());
             let there = if v.koala { koala } else { self.project().and_then(|p| p.threads.first()) };
             if let Some(key) = there.map(crate::Thread::key) {
-                let machines = self.machines.take();
+                let (machines, account) = (self.machines.take(), self.resume.account.take());
                 self.select(key, cx);
-                (self.in_notes, self.machines, self.page) = (in_notes, machines, over);
+                (self.in_notes, self.machines, self.page, self.resume.account) = (in_notes, machines, over, account);
                 return false;
             }
         }

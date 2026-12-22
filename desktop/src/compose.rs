@@ -147,11 +147,14 @@ impl Compose {
 
     /// With what was unsent when the app last had this conversation open. The queue waits for a turn, or the person.
     fn restored(mut self) -> Self {
-        let conv = &self.head.conv;
-        if conv.id.is_empty() || !keeps_words() {
+        let key = self.key();
+        if key.is_empty() || !keeps_words() {
             return self;
         }
-        let was = Unsent::read(conv.agent, &conv.id);
+        let conv = &self.head.conv;
+        // Kept before it had a transcript, or by an app that knew it by its id alone.
+        Unsent::adopt(conv.agent, &[&format!("{}\0{}", conv.id, conv.cwd), &conv.id], &key);
+        let was = Unsent::read(conv.agent, &key);
         self.draft.buf.set(was.text.clone());
         self.draft.buf.attached.clone_from(&was.attached);
         self.line.clone_from(&was.line);
@@ -166,14 +169,25 @@ impl Compose {
         if was.quoted {
             self.notice = Some((quotes::NOT_KEPT.into(), Task::ready(())));
         }
-        self.kept = (conv.id.clone(), was);
+        self.kept = (key, was);
         self
+    }
+
+    /// What its unsent words are kept by. Taken up in a second worktree a conversation keeps its id and has another
+    /// transcript, or none yet: those are two threads, each with an agent of its own.
+    pub(super) fn key(&self) -> String {
+        let conv = &self.head.conv;
+        match conv.file.to_string_lossy() {
+            _ if conv.id.is_empty() => String::new(),
+            file if file.is_empty() => format!("{}\0{}", conv.id, conv.cwd),
+            file => format!("{}\0{file}", conv.id),
+        }
     }
 
     /// Writes down what is unsent, where that changed: often, for the app may be ended at any time.
     pub(crate) fn keep(&mut self) -> Result<(), String> {
-        let conv = &self.head.conv;
-        if conv.id.is_empty() || !keeps_words() {
+        let (key, agent) = (self.key(), self.head.conv.agent);
+        if key.is_empty() || !keeps_words() {
             return Ok(());
         }
         // A comment at the plan's own approval has a field of its own.
@@ -188,14 +202,14 @@ impl Compose {
             ..Default::default()
         });
         now.line.take_if(|_| now.text.is_empty() && now.attached.is_empty());
-        if self.kept.0 == conv.id && self.kept.1 == now || self.kept.0.is_empty() && now == Unsent::default() {
+        if self.kept.0 == key && self.kept.1 == now || self.kept.0.is_empty() && now == Unsent::default() {
             return Ok(());
         }
-        let was = std::mem::replace(&mut self.kept, (conv.id.clone(), now)).0;
-        let written = self.kept.1.write(conv.agent, &conv.id);
+        let was = std::mem::replace(&mut self.kept, (key.clone(), now)).0;
+        let written = self.kept.1.write(agent, &key);
         // The agent went on in another conversation, and the words with it.
-        if written.is_ok() && !was.is_empty() && was != conv.id {
-            Unsent::default().write(conv.agent, &was).ok();
+        if written.is_ok() && !was.is_empty() && was != key {
+            Unsent::default().write(agent, &was).ok();
         }
         written.map_err(|e| format!("Your unsent words can't be kept for a restart: {e}"))
     }

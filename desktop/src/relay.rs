@@ -146,13 +146,21 @@ impl Relay {
         let task = cx.spawn(async move |this, cx| {
             let Ok(me) = read.recv().await else { return };
             this.update(cx, |r, cx| match me {
-                Ok(None) => {}
+                Ok(None) => {
+                    r.rounds = None;
+                    cx.notify();
+                }
                 Ok(Some(me)) => r.enter(me, cx),
                 Err(e) => r.leave(Some(e), cx),
             })
             .ok();
         });
         Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), open: None, unsent: Default::default(), heard: false, page: None, leaving: None, stuck: None }
+    }
+
+    /// Whether it was told who is signed in.
+    pub(crate) fn asked(&self) -> bool {
+        self.me.is_some() || self.rounds.is_none()
     }
 
     fn enter(&mut self, me: Me, cx: &mut Context<Self>) {
