@@ -206,6 +206,7 @@ fn with_tabs(lab: &Lab) -> String {
     lab.sees("said-42");
     lab.keys(&["C-\\"]); // out of its own screen
     lab.sees("fix it · claude");
+    lab.settles("");
     lab.keys(&["C-q", "g"]);
     lab.sees("sow them in rows");
     lab.keys(&["Enter"]);
@@ -305,6 +306,27 @@ fn what_waits_in_a_thread_comes_with_it_and_goes_once() {
     until("its turn", || { LAST.set(lab.screen()); lab.thread().contains("then the peas").then_some(()) });
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(lab.thread().matches("\"content\":\"then the peas\"").count(), 1);
+}
+
+#[test]
+fn a_comment_half_written_in_a_review_comes_with_its_thread() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    std::fs::write(lab.root.join("shop/new.txt"), "a\nb\n").unwrap();
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    lab.settles("");
+    for k in [&["C-r"][..], &["Enter"], &["c"], &["half a comment"]] { let was = lab.screen(); lab.keys(k); lab.settles(&was); }
+    lab.sees("half a comment");
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.ends(&host);
+    // the review is the tab in front, as it was
+    lab.sees("new.txt · diff");
+    lab.settles("");
+    lab.sees("Unsent comment on new.txt:1");
+    lab.keys(&["Enter", "c"]);
+    lab.sees("half a comment");
 }
 
 #[test]

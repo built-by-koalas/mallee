@@ -3016,7 +3016,11 @@ impl App {
         };
         field || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
             || command(self.picker_draft.as_ref().unwrap_or(&self.input))
-            || [&self.review, &self.parked].into_iter().flatten().any(|r| r.writing.as_ref().is_some_and(|w| !w.trim().is_empty()) || !r.held_comment.is_empty())
+    }
+
+    /// A comment is half written in this review.
+    fn commenting(r: &Option<review::Review>) -> bool {
+        r.as_ref().is_some_and(|r| r.writing.as_ref().is_some_and(|w| !w.trim().is_empty()) || !r.held_comment.is_empty())
     }
 
     /// Whether this mallee may end by itself (`hosted`): nothing of yours is lost with it. What you were
@@ -3026,7 +3030,7 @@ impl App {
         if self.session.unfinished() || self.sending() || !self.queued.is_empty() || !self.auto.is_empty() || self.tabs.shells.iter().any(|s| tmux::run(&["has-session", "-t", &format!("={s}")]).is_ok()) { return false; }
         // nowhere is left to keep a draft, and nothing here to come back to
         if !hosted::home_there() { return true; }
-        !self.unsaved() && self.keep_draft()
+        !self.unsaved() && !Self::commenting(&self.review) && !Self::commenting(&self.parked) && self.keep_draft()
     }
 
     fn keep_draft(&mut self) -> bool {
@@ -3044,9 +3048,12 @@ impl App {
         if self.sending() || s.sending() { return None; }
         let back = self.host_socket.as_deref().and_then(|s| Path::new(s).file_name()).map_or(String::new(), |n| format!("tmux -L {} attach · ", n.to_string_lossy()));
         self.keep_queue();
+        self.keep_comment();
+        let comment = Self::commenting(&self.parked) || Self::commenting(&self.review)
+            && self.review.as_ref().is_some_and(|r| r.browse || r.unsent().get(1..) != self.comment_kept.1.get(1..));
         // (those for other agents, from the dashboard, are kept nowhere)
         Some(if self.queue_kept.1 != self.session.queue || !self.queued.is_empty() { Err(format!("{back}queued messages wait there")) }
-            else if self.unsaved() { Err(format!("{back}half-written words are there")) }
+            else if self.unsaved() || comment { Err(format!("{back}half-written words are there")) }
             else if !self.keep_draft() { Err(format!("{back}the draft there can't be saved")) }
             else { Ok(()) })
     }
