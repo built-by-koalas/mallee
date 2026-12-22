@@ -116,14 +116,21 @@ impl Drop for One {
     fn drop(&mut self) { self.0.fetch_sub(1, SeqCst); }
 }
 
+/// A folder of mallee's own that only this person can look into.
+pub(crate) fn private(name: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = crate::config_file(name);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
 /// Opens `url`, which holds a key, by way of a file only this person can read: everybody on this computer sees a
 /// program's arguments. A browser that can't read it (a snap) shows nothing, so the address is printed as well.
 pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     use std::process::{Command, Stdio};
-    let dir = crate::config_file("browser-open");
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    let dir = private("browser-open")?;
     let old = |f: &std::fs::DirEntry| f.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|t| t.as_secs() > 60);
     for f in std::fs::read_dir(&dir)?.flatten().filter(old) { let _ = std::fs::remove_file(f.path()); }
     let file = dir.join(format!("{}.html", key().map_err(std::io::Error::other)?));
@@ -131,9 +138,17 @@ pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?
         .write_all(format!("<!doctype html><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"refresh\" content=\"0;url={to}\"><title>Mallee</title>").as_bytes())?;
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let opened = Command::new(opener).arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let mut opener = Command::new(opener).arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    // one that finds no browser says so at once; one that is still there after this may be the browser itself
+    for _ in 0..20 {
+        match opener.try_wait()? {
+            Some(how) if !how.success() => return Err(std::io::Error::other(format!("no browser was opened ({how})"))),
+            Some(_) => break,
+            None => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
     std::thread::spawn(move || {
-        if let Ok(mut opener) = opened { let _ = opener.wait(); }
+        let _ = opener.wait();
         std::thread::sleep(Duration::from_secs(60));
         let _ = std::fs::remove_file(file);
     });
