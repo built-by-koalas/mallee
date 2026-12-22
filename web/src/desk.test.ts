@@ -17,6 +17,8 @@ class Mallee {
   ask: Link["ask"] = async (method, params, key) => {
     const p = params as unknown as Record<string, unknown>;
     this.asked.push({ method, params: p, ...(key !== undefined && { key }) });
+    // (without it mallee writes over what is there, whoever wrote it)
+    if (method === "draft") assert.ok(Array.isArray(p["over"]), "a draft without `over`");
     let told: object = { result: true };
     const instead = await this.told[method];
     if (instead) return read(JSON.stringify(instead));
@@ -1202,6 +1204,7 @@ const WAYS: Record<string, [does: (way: Way) => Promise<void>, box: string]> = {
     mallee.told["kept"] = kept.answer;
     const loads = desk.load("a");
     key("Own");
+    delete mallee.told["kept"];
     kept.give({ result: { draft: "X", queue: [], sent: [] } });
     await loads;
   }, "X\n\nOwnk"],
@@ -1448,4 +1451,70 @@ test("Go on of which nobody knows, pressed again, names the same turn, and isn't
   desk.again(begins, desk.box("a").sent[0]?.key ?? "");
   await pass(1000);
   assert.deepEqual(mallee.of("say").map((s) => s["goes_on"]), ["t2", "t2"]);
+});
+
+test("opened again as its words are on their way, and closed: what was typed since is saved, with those named", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  mallee.said = new Promise(() => {});
+  desk.type("a", "Sent");
+  desk.send(open());
+  await pass(10);
+  desk.type("a", "Later");
+  void desk.load("a");
+  desk.closes();
+  await pass(10);
+  assert.equal(mallee.draft, "Later");
+});
+
+test("closed before anything was read: what was typed is joined with what is there", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  mallee.draft = "Theirs";
+  mallee.told["kept"] = new Promise(() => {});
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  void desk.load("a");
+  desk.type("a", "Mine");
+  desk.closes();
+  await new Promise(setImmediate);
+  assert.deepEqual([mallee.of("draft")[0]?.["over"], mallee.draft], [[], "Theirs\n\nMine"]);
+});
+
+test("another window wrote meanwhile: mallee's joined draft stands in the box, with what was typed until then", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  mallee.draft = "Theirs";
+  const slow = later();
+  desk.type("a", "Mine");
+  mallee.told["draft"] = slow.answer;
+  await pass(600);
+  desk.type("a", "Mine, and more");
+  delete mallee.told["draft"];
+  slow.give({ result: { draft: "Theirs\n\nMine" } });
+  await pass(10);
+  assert.equal(desk.box("a").text, "Theirs\n\nMine, and more");
+  await pass(1000);
+  assert.equal(mallee.of("draft").at(-1)?.["text"], "Theirs\n\nMine, and more");
+});
+
+test("the thread's file was lost: the box stays, and is saved again", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  desk.type("a", "The only copy");
+  await pass(1000);
+  assert.equal(mallee.draft, "The only copy");
+  mallee.keeps.loses();
+  await desk.load("a");
+  assert.equal(desk.box("a").text, "The only copy");
+  await pass(1000);
+  assert.equal(mallee.draft, "The only copy");
+});
+
+test("loaded again with a message that never arrived, where another window wrote: all of it is in one write", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  const notes = memory();
+  notes.write(JSON.stringify({ notes: { a: [{ key: "k", text: "Before\n\nSent" }] }, typed: { a: { text: "", over: [{ text: "Before" }, { text: "" }], done: [] } } }));
+  mallee.draft = "Theirs\n\nBefore";
+  const desk = new Desk(mallee.ask, () => {}, notes);
+  await desk.load("a");
+  for (const { text } of mallee.of("draft") as { text: string }[]) assert.match(text, /Sent/, "no save leaves out what stands only here");
+  assert.equal(mallee.draft, "Theirs\n\nBefore\n\nSent");
 });

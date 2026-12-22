@@ -5,6 +5,30 @@ import type { Calls, Sent as Said, Waiting } from "./wire.ts";
 type Refused = { error: string; code: "changed" };
 type Says = Extract<Calls["say"]["params"], { text: string }>;
 
+const holds = (text: string, words: string): boolean => words.trim() !== "" && `\n\n${text}\n\n`.includes(`\n\n${words}\n\n`);
+const trimmed = (part: string): string => part.replace(/^\n+|\n+$/g, "");
+/** What stands before and after these words, where they stand in one piece. */
+function around(text: string, words: string, last = false): [before: string, after: string] | undefined {
+  const all = `\n\n${text}\n\n`;
+  const at = last ? all.lastIndexOf(`\n\n${words}\n\n`) : all.indexOf(`\n\n${words}\n\n`);
+  return at < 0 ? undefined : [trimmed(all.slice(0, at)), trimmed(all.slice(at + words.length + 4))];
+}
+
+/** As `joined` in words.rs: what is in the box once a window has written `said` over one of `over`. */
+export function joined(now: string, over: readonly string[], said: string): string {
+  if (over.includes(now)) return said;
+  if (holds(now, said)) return now;
+  const own = over.filter((o) => holds(now, o)).reduce((a, b) => (b.length >= a.length ? b : a), "");
+  const [before, after] = (own !== "" && around(now, own)) || [now, ""];
+  const mine = said.split("\n\n").filter((p) => over.some((o) => holds(o, p)));
+  const rest = (part: string): string => part.split("\n\n").filter((p) => {
+    const at = mine.indexOf(p);
+    if (at >= 0) mine.splice(at, 1);
+    return at < 0;
+  }).join("\n\n");
+  return [rest(before), said, rest(after)].filter((p) => p.trim() !== "").join("\n\n");
+}
+
 export class Keeps {
   draft = "";
   queue: Waiting[] = [];
@@ -13,6 +37,10 @@ export class Keeps {
   private past = new Set<string>();
   private none = new Set<string>();
   private n = 0;
+  /** The words of each that ever waited; `back`: taken back, and not sent. */
+  private left = new Map<string, { words: string; back: boolean }>();
+  private mark: string | undefined;
+  private times = 0;
 
   /** A window has it anew: what one before still had on its way comes too late. */
   opened(): void {
@@ -20,24 +48,47 @@ export class Keeps {
   }
 
   kept(mine: readonly string[] = []): Calls["kept"]["result"] {
-    const never = mine.filter((k) => !this.past.has(k));
+    for (const w of this.queue) if (!this.left.has(w.id)) this.left.set(w.id, { words: w.text, back: false }); // (put there by a test)
+    const doubt = this.mark === undefined ? [] : mine.filter((k) => !this.past.has(k));
+    const never = this.mark === undefined ? mine.filter((k) => !this.past.has(k)) : [];
     for (const k of never) this.none.add(k);
-    return { draft: this.draft, queue: [...this.queue], sent: [...this.sent], ...(never.length > 0 && { never }) };
+    return { draft: this.draft, queue: [...this.queue], sent: [...this.sent], ...(never.length > 0 && { never }), ...(doubt.length > 0 && { doubt }), ...(this.mark !== undefined && { lost: this.mark }) };
   }
 
-  save({ text, done = [], unqueue = [], left = [], anyway, n = 0 }: Calls["draft"]["params"]): true | Refused {
-    if (n < this.n || unqueue.some((id) => !this.queue.some((w) => w.id === id && (anyway || !w.maybe)))) return { error: "It doesn’t wait any more.", code: "changed" };
+  save({ text, done = [], unqueue = [], left = [], anyway, over, n = 0 }: Calls["draft"]["params"]): true | { draft: string } | Refused {
+    if (n < this.n) return { error: "Something was written after this.", code: "changed" };
     this.n = n;
+    const waits = (id: string): boolean => this.queue.some((w) => w.id === id && (anyway || !w.maybe));
+    if (unqueue.some((id) => !waits(id) && (over === undefined || !this.left.has(id)))) return { error: "It doesn’t wait any more.", code: "changed" };
+    const asked = text;
+    for (const id of unqueue) {
+      const { words, back } = this.left.get(id) ?? { words: "", back: false };
+      if (waits(id)) this.left.set(id, { words, back: true });
+      else if (!back || !holds(this.draft, words)) {
+        // (it went, or can have: its words are no more the box's)
+        const parts = around(text, words, true);
+        if (parts) text = parts.filter((p) => p !== "").join("\n\n");
+        if (back && !this.sent.some((s) => s.key === id)) this.sent = [...this.sent, { key: id, text: words, seen: 0 }];
+      }
+    }
     const lost = left.filter((l) => !this.past.has(l.key));
     for (const { key } of lost) this.none.add(key);
-    this.draft = [...lost.map((l) => l.text), text].filter((t) => t !== "").join("\n\n");
-    this.queue = this.queue.filter((w) => !unqueue.includes(w.id));
+    const said = [...lost.map((l) => l.text), text].filter((t) => t !== "").join("\n\n");
+    this.draft = over ? joined(this.draft, over, said) : said;
+    this.queue = this.queue.filter((w) => !(unqueue.includes(w.id) && waits(w.id)));
     this.sent = this.sent.filter((s) => !done.includes(s.key));
-    return true;
+    return this.draft === asked ? true : { draft: this.draft };
+  }
+
+  /** The thread's file could not be read, and is begun anew. */
+  loses(): void {
+    this.mark = `lost ${++this.times}`;
+    [this.draft, this.queue, this.sent] = ["", [], []];
+    this.past.clear();
   }
 
   /** What is left in the box; one that was overtaken, or doesn't know, leaves it as it is. */
-  private left(draft: string | undefined, n: number): void {
+  private leaves(draft: string | undefined, n: number): void {
     if (n < this.n) return;
     this.n = n;
     if (draft !== undefined) this.draft = draft;
@@ -47,7 +98,8 @@ export class Keeps {
     if (this.none.has(id)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(id);
     this.queue = [...this.queue, { id, text }];
-    this.left(draft, n);
+    this.left.set(id, { words: text, back: false });
+    this.leaves(draft, n);
     return { id };
   }
 
@@ -56,7 +108,7 @@ export class Keeps {
     if (this.none.has(key)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(key);
     this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen }];
-    this.left(draft ?? (this.draft.trim() === text.trim() ? "" : undefined), n);
+    this.leaves(draft ?? (this.draft.trim() === text.trim() ? "" : undefined), n);
     return true;
   }
 
