@@ -780,7 +780,7 @@ struct App {
     queue_took: Vec<String>,
     /// the comment half written in the review shown, as it is on disk
     comment_draft: Option<drafts::Draft>,
-    comment_kept: (Option<PathBuf>, Vec<String>),
+    comment_kept: (Option<PathBuf>, compose::Composer),
     picker_draft: Option<compose::Composer>,
     draft_choices: Vec<(String, PathBuf)>,
     popup_choices: Vec<popups::Popup>,
@@ -3012,7 +3012,7 @@ impl App {
         };
         let unsaved = field || [&self.question.words, &self.question.paused].into_iter().flatten().any(written)
             || command(self.picker_draft.as_ref().unwrap_or(&self.input))
-            || [&self.review, &self.parked].into_iter().flatten().any(|r| r.writing.as_ref().is_some_and(|w| !w.trim().is_empty()) || !r.held_comment.is_empty());
+            || [&self.review, &self.parked].into_iter().flatten().any(|r| r.unsent() != compose::Composer::default());
         // /auto's answers are this mallee's to give
         if self.session.unfinished() || sending || !self.auto.is_empty() || self.tabs.shells.iter().any(|s| tmux::run(&["has-session", "-t", &format!("={s}")]).is_ok()) { return false; }
         // nowhere is left to keep a draft, and nothing here to come back to
@@ -3396,32 +3396,32 @@ impl App {
         let scope = open.as_ref().map(|r| Self::path_of(&r.root, "terminal-reviews", &r.slug));
         if self.comment_kept.0 != scope {
             self.comment_draft = None;
-            self.comment_kept = (scope.clone(), vec![]);
+            self.comment_kept = (scope.clone(), Default::default());
             // never over what is written there now
-            if let (Some(r), Some(scope)) = (&mut self.review, &scope) && r.unsent().is_empty()
+            if let (Some(r), Some(scope)) = (&mut self.review, &scope) && r.unsent() == compose::Composer::default()
             {
                 // of every window closed here, the newest first
-                let mut files = drafts::available(scope).unwrap_or_default().iter().filter_map(|p| drafts::read(scope, p).ok()).collect::<Vec<_>>().into_iter();
-                let Some((file, mut words)) = files.next() else { return };
-                self.comment_draft = Some(file);
-                let others: Vec<_> = files.map(|(file, more)| { words.images.extend(more.images.into_iter().skip(1)); file }).collect();
-                if !others.is_empty() {
+                let files: Vec<_> = drafts::available(scope).unwrap_or_default().iter().filter_map(|p| drafts::read(scope, p).ok()).collect();
+                if files.is_empty() { return; }
+                for (_, words) in &files { r.offer(words); }
+                let words = r.unsent();
+                let mut files = files.into_iter().map(|(file, _)| file);
+                self.comment_draft = files.next();
+                if files.len() > 0 {
                     match drafts::checkpoint(&mut self.comment_draft, scope, &words) {
-                        Ok(()) => for file in others { let _ = file.delivered(); },
+                        Ok(()) => for file in files { let _ = file.delivered(); },
                         Err(e) => self.session.note = format!("Comment not saved: {e}"),
                     }
                 }
-                r.offer(&words.images);
-                self.comment_kept.1 = r.unsent();
+                self.comment_kept.1 = words;
                 return self.session.dirty = true;
             }
         }
         let (Some(r), Some(scope)) = (&self.review, scope) else { return };
         let unsent = r.unsent();
         // where it was said of, not where you are now
-        if unsent.get(1..) == self.comment_kept.1.get(1..) { return; }
-        let words = compose::Composer { images: unsent.clone(), ..Default::default() };
-        match drafts::checkpoint(&mut self.comment_draft, &scope, &words) {
+        if (&unsent.text, unsent.images.get(1..)) == (&self.comment_kept.1.text, self.comment_kept.1.images.get(1..)) { return; }
+        match drafts::checkpoint(&mut self.comment_draft, &scope, &unsent) {
             Ok(()) => self.comment_kept.1 = unsent,
             Err(e) => self.session.note = format!("Comment not saved: {e}"),
         }
@@ -5694,9 +5694,11 @@ impl App {
                     self.session.note = format!("Attached · {}", self.keys.hint("ctrl-alt-l", "back to the files"));
                 }
                 // a change asked at the lines chosen: to the agent, the review kept in front to watch it come
-                review::Out::Ask(words) => {
-                    if self.tell(&words) {
+                review::Out::Ask(words, at) => {
+                    if self.tell(&format!("{words}\n\n{at}")) {
                         self.session.note = format!("asked {}: the review follows its changes", self.session.agent);
+                    } else if let Some(r) = &mut self.review {
+                        r.put_aside(review::Mode::Comment, &words);
                     }
                 }
                 review::Out::FixOne(id) => {

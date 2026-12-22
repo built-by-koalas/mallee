@@ -287,7 +287,7 @@ fn comments_kept_by_two_windows_are_both_offered() {
         let mut app = open("c1", PANE);
         app.review = Some(review::Review::kept(root, "worktree"));
         app.keep_comment();
-        let held = app.review.as_ref().unwrap().held_comment.clone();
+        let held = app.review.as_ref().unwrap().unsent().images.join("\n");
         assert!(held.contains("why corn") && held.contains("why peas"), "{held}");
         app.keep_comment();
         drop(app);
