@@ -49,6 +49,7 @@ jobs:
           for suite in update review threads tui_terminal standalone_terminal projects_terminal; do
             python3 "tests/$suite.py" target/debug/mallee
           done
+          python3 tests/release_fallback.py
 
   desktop:
     # the gpui desktop app, its own workspace, on Linux; on pull requests and pushes
@@ -103,7 +104,7 @@ jobs:
   package:
     if: github.event_name == 'workflow_dispatch' && inputs.version != ''
     needs: check
-    timeout-minutes: ${{ startsWith(matrix.platform, 'linux-') && 60 || 35 }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -135,15 +136,6 @@ jobs:
             rustup target add "$target"
             CC=musl-gcc cargo build --locked --release --bin mallee --target "$target"
             ./linux/package.sh "$VERSION" "target/$target/release/mallee" dist
-            # the CLI ships without the desktop app rather than not at all
-            if ! (cargo build --locked --release --manifest-path desktop/Cargo.toml &&
-                  ./linux/package-desktop.sh "$VERSION" desktop/target/release/mallee-desktop dist); then
-              echo "::warning::mallee-desktop was not packaged for $PLATFORM"
-              rm -f dist/mallee-desktop-*
-              without_desktop=--without-desktop
-              mkdir missing
-              echo "$PLATFORM" > "missing/$PLATFORM"
-            fi
           else
             arch=$(uname -m | sed 's/^arm64$/aarch64/')
             test "$PLATFORM" = "macos-$arch"
@@ -151,6 +143,20 @@ jobs:
             cp target/release/mallee "dist/$name"
             if [[ "$arch" == aarch64 ]]; then codesign --verify --strict "dist/$name"; fi
             (cd dist && shasum -a 256 "$name" > "$name.sha256")
+            # the desktop app's shaders need macOS 12, so nothing in it is built for less
+            export MACOSX_DEPLOYMENT_TARGET=12.0
+            # Metal writes the build folder's path into the shaders, past the remapping above
+            export CARGO_BUILD_BUILD_DIR=/private/var/tmp/mallee-desktop
+          fi
+          # the CLI ships without the desktop app rather than not at all
+          if ! (cargo build --locked --release --manifest-path desktop/Cargo.toml &&
+                "./${PLATFORM%%-*}/package-desktop.sh" "$VERSION" desktop/target/release/mallee-desktop dist &&
+                python3 tests/release_assets.py dist --platform "$PLATFORM"); then
+            echo "::warning::mallee-desktop was not packaged for $PLATFORM"
+            rm -f dist/mallee-desktop-*
+            without_desktop=--without-desktop
+            mkdir missing
+            echo "$PLATFORM" > "missing/$PLATFORM"
           fi
           "dist/$name" --version | grep -Fx "mallee $VERSION"
           python3 tests/update.py "dist/$name"
@@ -190,7 +196,7 @@ jobs:
         # usually there is nothing to download; that must never stop the release
         continue-on-error: true
         with:
-          # one marker per Linux platform whose desktop package failed; usually none
+          # one marker per platform whose desktop package failed; usually none
           pattern: desktop-missing-${{ inputs.version }}-*-${{ github.sha }}
           path: missing
           merge-multiple: true
@@ -208,3 +214,10 @@ jobs:
           python3 tests/release_assets.py dist $without_desktop
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Mallee $VERSION" --notes-file "$notes" --draft
+      - name: Fail when the desktop app is missing
+        # the draft is there to publish without it, but never without anyone noticing
+        run: |
+          if ls missing/* >/dev/null 2>&1; then
+            echo "::error::v$VERSION was drafted without mallee-desktop: it failed to build or package on $(cat missing/* | sort | paste -sd, -)"
+            exit 1
+          fi
