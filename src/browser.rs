@@ -271,6 +271,17 @@ mod tests {
             hears(&mut app, &tx, Some(&b), &here(&a));
             app.key(KeyCode::Char('1').into());
             assert!(app.question.sending, "{:?}", app.question.error);
+            // the same words at once under another id: an agy's is another call, and a key can be meant for the one before
+            for (agent, held) in [("agy", true), ("claude", false), ("codex", false)] {
+                let (mut app, tx) = new();
+                app.session.agent = agent.into();
+                hears(&mut app, &tx, Some(&a), "");
+                hears(&mut app, &tx, Some(&again), &first);
+                assert_eq!(app.closed.take().is_some(), held, "{agent}");
+                // (and drawn anew it is the same)
+                hears(&mut app, &tx, Some(&again), &first);
+                assert!(app.closed.is_none(), "{agent}");
+            }
             // several questions in one: their next tab, come to from here or from there
             let set = |tab: usize| Asks { tabs: vec![("Checks".into(), true), ("Runner".into(), false), ("Style".into(), false)], tab, ..runs(&format!("tab {tab}")) };
             assert!(goes(&[(Some(&set(0)), ""), (Some(&set(1)), &here(&set(0)))]));

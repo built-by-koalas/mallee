@@ -3278,8 +3278,9 @@ impl App {
     /// since the question was shown here, or is for its very words, answered before that by an agent slow to take it away.
     fn answered_elsewhere(&mut self, was: Option<&types::Asks>) {
         let (now, mark) = (self.session.state.asks.as_ref(), &self.session.state.moved_on);
-        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now));
-        // (the same one, drawn anew under another id: it is not gone)
+        // the same one, drawn anew under another id: it is not gone. (An agy's id is its call's: another is another question,
+        // and there the hold on the pane lets a second answer go)
+        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.agent != "agy" || was.prompt == now.prompt));
         if anew { return; }
         if let Some(was) = was && asks::by_another(mark) && *mark != self.marks.1 && (*mark != self.marks.0 || asks::marks(mark, was)) {
             self.closed = Some(Instant::now());
