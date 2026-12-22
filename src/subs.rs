@@ -287,7 +287,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         rows.push((button(&label, inner), key));
         // the message box has the keys while the agent works: how the card gets them is said here, with hints off as well
         if quick.is_some() && !app.sending_choice.contains(&p.id) {
-            let refused = [crate::CLICK_FIRST, crate::CHOOSE, crate::ASKS_ANEW, crate::CARD_MOVED].into_iter().find(|w| app.session.note == *w);
+            let refused = crate::CARD_REFUSED.into_iter().find(|w| app.session.note == *w);
             let keys = |action, label| app.keys.questions.hint(&app.keys, action, label);
             use ratatui::crossterm::event::KeyCode;
             let how = if app.session.state.asks.is_some() { "Click to answer".to_string() }
@@ -620,6 +620,10 @@ mod tests {
             // the sub's own mark is no choice of yours
             app.key(KeyCode::Enter.into());
             assert!(app.sending_choice.is_empty() && draw(&mut app, "one").contains(crate::CHOOSE));
+            // the keys given back, the card says again how it gets them
+            app.key(KeyCode::Esc.into());
+            assert!(draw(&mut app, "one").contains("Tab or click"));
+            app.key(KeyCode::Tab.into());
             app.key(KeyCode::Char('2').into());
             assert_eq!(app.sub_answer.get("%docs"), Some(&(question("one").key(), 2)));
             // its button is still drawn for the yes: enter in the same moment sends neither

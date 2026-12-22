@@ -663,6 +663,8 @@ const CLICK_FIRST: &str = "Nothing was sent. Click a choice first, then Send.";
 const ASKS_ANEW: &str = "Another question now. Look, then choose.";
 const CHOOSE: &str = "Nothing was sent. Choose first, with an arrow or a number.";
 const CARD_MOVED: &str = "The card just moved. Nothing was done: click again.";
+/// Why a sub's card did nothing, said in it in place of how it gets the keys.
+const CARD_REFUSED: [&str; 4] = [CLICK_FIRST, CHOOSE, ASKS_ANEW, CARD_MOVED];
 const ON_ITS_WAY: &str = "The answer before is still on its way.";
 /// Enter in a thread come to with its question up already.
 const CHOOSE_ONE: &str = "Nothing was sent. Choose an answer first.";
@@ -4695,7 +4697,11 @@ impl App {
                 }
                 return true;
             }
-            KeyCode::Esc => { self.sub_card = None; return true; }
+            KeyCode::Esc => {
+                self.sub_card = None;
+                if CARD_REFUSED.contains(&self.session.note.as_str()) { self.session.note.clear(); }
+                return true;
+            }
             KeyCode::Char(c) if let Some(n) = c.to_digit(10).map(u64::from).filter(|n| (1..=last).contains(n)) => n,
             _ => { self.sub_card = None; return false; }
         };
@@ -4736,7 +4742,7 @@ impl App {
                 self.sub_card = Some((pane.into(), asked));
                 // (vim's keys would take what the card says it takes, and Enter send the draft)
                 if self.vim { self.vim = false; self.vim_ed.reset(); }
-                if [CLICK_FIRST, CHOOSE, ASKS_ANEW, CARD_MOVED].contains(&self.session.note.as_str()) { self.session.note.clear(); }
+                if CARD_REFUSED.contains(&self.session.note.as_str()) { self.session.note.clear(); }
                 self.sub_changed.remove(pane);
             },
             Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]

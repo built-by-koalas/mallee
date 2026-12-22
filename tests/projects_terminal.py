@@ -3328,6 +3328,12 @@ while True:
     t.expect("First message", absent="With docs")
     print("PASS  a sub's question and the stop menu live through any window")
     # a queued message stays with its thread, and the menu says so before it is ended
+    # (claude hears of the sub's questions by itself: that turn over first, or its end lets the queue go)
+    told, since = None, time.monotonic()
+    while time.monotonic() - since < 3:
+        now = (history / "First.jsonl").read_text()
+        if now != told: told, since = now, time.monotonic()
+        time.sleep(.1)
     t.expect("Noted.")
     private("set-option", "-p", "-t", main, "@mallee_state", "busy")
     t.expect("Esc stop")

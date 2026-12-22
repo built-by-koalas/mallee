@@ -3272,7 +3272,10 @@ impl Session {
             return;
         }
         let news = Held::News(news);
+        // (sent by itself: what is said to you meanwhile, as why an Enter sent nothing, stays to be read)
+        let said = std::mem::take(&mut self.note);
         self.send_held(&news.words(), Some(news));
+        if self.note.is_empty() { self.note = said; }
     }
 
     /// An agent mallee started is ready (or not): it is the one in hand now.
