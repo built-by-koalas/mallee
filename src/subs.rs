@@ -150,7 +150,15 @@ fn reply(style: view::Content<'_>, words: &str, width: usize) -> Vec<Line<'stati
         let mut said = Vec::new();
         view::reply_lines(style, words, width.min(view::READING as usize), &mut said);
         // wrapped here, so each row keeps the rule beside it
-        for l in said { view::hang(Span::raw(""), l.spans, width, rows); }
+        for l in said {
+            let from = rows.len();
+            view::hang(Span::raw(""), l.spans, width, rows);
+            // a word wider than the row (an address, a sentence without spaces) is cut where it must be
+            for mut row in rows.split_off(from) {
+                if let Some(last) = row.spans.iter_mut().rfind(|s| !s.content.is_empty()) { last.content = last.content.trim_end().to_owned().into(); }
+                if row.width() <= width { rows.push(row); } else { rows.extend(view::rows_of(row.spans, width).into_iter().map(Line::from)); }
+            }
+        }
     });
     rows
 }
@@ -268,9 +276,7 @@ fn compare(app: &App, style: view::Content<'_>, all: &[(&Sub, Now)], width: usiz
             let beside = |x: Vec<Span<'static>>, y: Vec<Span<'static>>| Line::from([x, vec![Span::raw(" ".repeat(width.saturating_sub(2 * half)))], y].concat());
             page.out.push(beside(top(a), top(b)));
             let boxed = |l: Option<&Line<'static>>| {
-                let mut l = l.cloned().unwrap_or_default();
-                // a wrapped row keeps the space it broke at, one more than the box holds
-                if let Some(last) = l.spans.last_mut() { last.content = last.content.trim_end().to_owned().into(); }
+                let l = l.cloned().unwrap_or_default();
                 let pad = half.saturating_sub(4 + l.width());
                 [vec![Span::styled("│ ", edge)], l.spans, vec![Span::styled(format!("{} │", " ".repeat(pad)), edge)]].concat()
             };
@@ -291,7 +297,8 @@ fn compare(app: &App, style: view::Content<'_>, all: &[(&Sub, Now)], width: usiz
             let quoted: Vec<String> = words.lines().map(|l| format!("> {l}")).collect();
             page.fold(Line::styled(format!("Continue with {}", s.name), Style::new().fg(view::accent())), FOLD, format!("stage|Continue with {}. Its reply:\n{}", s.name, quoted.join("\n")));
         }
-        page.out.push(Line::styled(view::cut("Continue puts its reply in the message box. Nothing is merged or stopped.", width), view::dim()));
+        let note = ["Continue puts its reply in the message box. Nothing is merged or stopped.", "Nothing is merged or stopped."];
+        if let Some(note) = note.into_iter().find(|n| n.len() <= width) { page.out.push(Line::styled(note, view::dim())); }
     }
 }
 
@@ -414,9 +421,9 @@ mod tests {
     fn two_replies_stand_in_boxes_of_one_width_from_edge_to_edge() {
         crate::plan_comments::alone("subs::tests::two_replies_stand_in_boxes_of_one_width_from_edge_to_edge", || {
             let (app, _tx) = crate::plan_comments::app();
-            let sub = |name: &str, agent: &str| Sub { name: name.into(), agent: agent.into(), key: name.into(), compared: true, ..Default::default() };
+            let sub = |name: &str, agent: &str| { let mut s = Sub::default(); (s.name, s.agent, s.key, s.compared) = (name.into(), agent.into(), name.into(), true); s };
             let (a, b) = (sub("save-claude", "claude"), sub("save-codex", "codex"));
-            let long = "A reply of many words that has to wrap in its own box, 東京 in it, and ends with a list.\n\n- one\n- two";
+            let long = "A reply of many words that has to wrap in its own box, 東京 in it, and ends with a list.\n\nhttps://example.com/a/very/long/address/that/no/box/here/can/hold/without/cutting/it\n\n東京の返事には空白がないので箱の幅で切らなければならないし二行目もそうである\n\n- one\n- two";
             let all = [(&a, Now::Replied(long.into())), (&b, Now::Replied("Short.".into()))];
             for width in [90, 91, 96, 123] {
                 let (mut out, mut keys) = (Vec::new(), Vec::new());

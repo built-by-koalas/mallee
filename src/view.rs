@@ -1126,7 +1126,7 @@ const WRAPPED: Style = Style::new().fg(Color::Indexed(16));
 pub const SOFT: char = '\u{2060}';
 
 pub(super) fn hang(mark: Span<'static>, body: Vec<Span<'static>>, width: usize, out: &mut Vec<Line<'static>>) {
-    let indent = mark.content.chars().count();
+    let indent = mark.width();
     let room = width.saturating_sub(indent).max(8);
     // words with the spaces after them, each in its span's style
     let mut words: Vec<Span<'static>> = Vec::new();
@@ -1138,20 +1138,20 @@ pub(super) fn hang(mark: Span<'static>, body: Vec<Span<'static>>, width: usize, 
     let mut row = vec![mark];
     let mut used = 0;
     for w in words {
-        let n = w.content.trim_end().chars().count();
+        let n = Span::raw(w.content.trim_end()).width();
         if used > 0 && used + n > room {
             row.push(Span::styled("", WRAPPED));
             out.push(Line::from(std::mem::replace(&mut row, vec![Span::raw(" ".repeat(indent))])));
             used = 0;
         }
-        used += w.content.chars().count();
+        used += w.width();
         row.push(w);
     }
     out.push(Line::from(row));
 }
 
 /// Spans cut into rows of at most `width` characters, each span's style kept.
-fn rows_of(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
+pub(super) fn rows_of(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
     let mut rows = vec![Vec::new()];
     let mut used = 0;
     for s in spans {
@@ -2324,9 +2324,8 @@ fn not_echo(writing: &str, sent: &str) -> String {
 
 pub use crate::handoff::is_handoff;
 
-/// Draws lines bottom-up into area, each wrapped, `scroll` rows up from the end. `over`: the row over
-/// it is blank, so a blank one at its top gives way to the line before it, drawn there.
-fn draw_lines(app: &App, frame: &mut Frame, mut area: Rect, lines: &[Line<'static>], scroll: usize, mut over: bool) {
+/// Draws lines bottom-up into area, each wrapped, `scroll` rows up from the end.
+fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>], scroll: usize) {
     if area.height == 0 || area.width == 0 {
         return;
     }
@@ -2343,9 +2342,6 @@ fn draw_lines(app: &App, frame: &mut Frame, mut area: Rect, lines: &[Line<'stati
     };
     let g = GUTTER as u16;
     for (i, line) in lines.iter().enumerate().rev() {
-        if over && y == area.y && lines.get(i + 1).is_some_and(|l| l.spans.iter().all(|s| s.content.trim().is_empty())) {
-            (area.y, area.height, over) = (area.y - 1, area.height + 1, false);
-        }
         // the gutter drawn on its own, the words wrapped beside it: a long line's next rows keep its column
         let line = live(line);
         let (mark, words) = gutter_split(&line);
@@ -5421,7 +5417,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         let mut transcript = body;
         transcript.height -= visible.min(transcript.height as usize) as u16;
         let scroll = app.scroll.saturating_sub(tail);
-        draw_lines(app, frame, transcript, &app.shown, scroll, gap > 0 && opened.is_empty() && below > toolbar_y + 1);
+        draw_lines(app, frame, transcript, &app.shown, scroll);
     }
     app.composer_at.set(if inline { (queue.y, input.bottom()) } else { (top, bottom) });
     if let Some(field) = field {
@@ -6524,6 +6520,13 @@ pub(crate) mod tests {
     fn a_link_is_its_words() {
         let text: String = inline("v[0] see [README.md](file:///x/README.md) and `a[0](b)`", Style::new()).iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "v[0] see README.md and a[0](b)");
+    }
+
+    #[test]
+    fn wide_characters_wrap_by_the_columns_they_take() {
+        let mut rows = Vec::new();
+        super::hang(super::Span::raw("• "), vec![super::Span::raw("東京 大阪 京都 奈良 神戸")], 12, &mut rows);
+        assert_eq!(rows.iter().map(|l| l.to_string().trim_end().to_string()).collect::<Vec<_>>(), ["• 東京 大阪", "  京都 奈良", "  神戸"]);
     }
 
     #[test]
