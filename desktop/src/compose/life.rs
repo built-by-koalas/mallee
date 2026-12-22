@@ -243,3 +243,26 @@ fn a_conversation_taken_up_again_is_listed_once_with_its_living_agent() {
         pane = l.compose(|c| c.pane.as_ref().unwrap().id.clone());
     }
 }
+
+// 18. It said only "Queued", with nothing running that would let it go.
+#[test]
+fn a_queue_held_by_a_stop_says_so_and_can_be_sent() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    l.start("Export notes");
+    l.works_on("a long job");
+    l.keys("queued one", "alt-enter");
+    l.keys("queued two", "alt-enter");
+    assert!(l.cx.debug_bounds("queued-send-0").is_none(), "it waits for the turn");
+    l.cx.simulate_keystrokes("escape");
+    l.until("the stop", |l| l.compose(|c| c.state == State::Done));
+    for _ in 0..20 {
+        l.tick();
+    }
+    assert_eq!(l.told().len(), 2, "not by itself after a stop");
+    assert_eq!(l.compose(|c| c.held()), Some("Waits: you stopped claude".into()));
+    l.click("queued-send-0");
+    l.until("both", |l| l.told().len() == 4);
+    assert_eq!(l.told()[2..], ["queued one", "queued two"]);
+}

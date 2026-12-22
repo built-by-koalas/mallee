@@ -118,6 +118,18 @@ impl Compose {
         }
     }
 
+    /// Why the queue does not go by itself, where it doesn't.
+    pub(super) fn held(&self) -> Option<String> {
+        let agent = &self.head.agent;
+        if self.state == State::Failed {
+            Some(format!("Waits: {agent} stopped"))
+        } else if self.session.as_ref().is_some_and(|s| s.stopped.is_some()) {
+            Some(format!("Waits: you stopped {agent}"))
+        } else {
+            (self.hold == Hold::Turn && !self.working()).then(|| "Waits for your next message".into())
+        }
+    }
+
     pub(crate) fn unfinished(&self) -> bool {
         self.sending
             || self.awaiting_advance.is_some()
@@ -323,6 +335,28 @@ impl ThreadView {
             self.plan.picked = None;
         }
         (words, comment)
+    }
+
+    /// Queued, and sent by the person now: one the queue would hold until a next turn that may never come.
+    fn send_now(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.compose.queue.len() && self.takes_message(cx) {
+            let words = self.compose.queue.remove(i);
+            self.dispatch(Action::Say(words), None, cx);
+        }
+    }
+
+    /// Whether a message can go now; the page says why not.
+    fn takes_message(&mut self, cx: &mut Context<Self>) -> bool {
+        let c = &self.compose;
+        let why = if c.asking() || c.state == State::Waiting {
+            "Answer the question first. Nothing was sent."
+        } else if c.replaced || c.sending || c.awaiting_advance.is_some() {
+            "Another message is on its way. Nothing was sent."
+        } else {
+            return true;
+        };
+        self.notice(why.into(), cx);
+        false
     }
 
     pub(crate) fn unqueue(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -683,35 +717,67 @@ impl ThreadView {
         )
     }
 
-    /// A message queued for the end of the turn, with its ×.
+    /// A message queued for the end of the turn, with its ×, and why it waits where nothing will let it go.
     fn queued(&self, i: usize, words: &str, t: &Theme, cx: &Context<Self>) -> Div {
+        let held = self.compose.held();
+        let send = held.is_some().then_some(("Send now", Self::send_now as fn(&mut Self, usize, &mut Context<Self>)));
+        let drop = ("Remove from the queue", Self::unqueue as fn(&mut Self, usize, &mut Context<Self>));
+        self.unsent(["queued", "queued-send", "unqueue"], i, words, held.unwrap_or_else(|| "Queued".into()), send, drop, t, cx)
+    }
+
+    /// Words the agent does not have, with what can be done about them. `ids` are the row's, its send's and its ×'s.
+    #[allow(clippy::too_many_arguments)]
+    fn unsent(
+        &self,
+        ids: [&'static str; 3],
+        i: usize,
+        words: &str,
+        says: String,
+        send: Option<(&'static str, fn(&mut Self, usize, &mut Context<Self>))>,
+        (dropped, drop): (&'static str, fn(&mut Self, usize, &mut Context<Self>)),
+        t: &Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let hover = t.hov;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id((id, i))
+                .debug_selector(move || format!("{id}-{i}"))
+                .role(Role::Button)
+                .aria_label(label)
+                .flex_none()
+                .h(px(18.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+        };
         self.person().pb(px(18.)).child(
             div()
-                .debug_selector(move || format!("queued-{i}"))
+                .debug_selector(move || format!("{}-{i}", ids[0]))
                 .flex()
                 .items_start()
                 .gap(px(10.))
                 .text_color(t.t2)
                 .child(div().flex_1().min_w_0().child(self.plan_person_body(words, &[], t)))
-                .child(div().flex_none().pt(px(2.)).text_size(px(12.)).text_color(t.t3).child("Queued"))
+                .child(div().flex_none().pt(px(2.)).text_size(px(12.)).text_color(t.t3).child(says))
+                .children(send.map(|(label, send)| {
+                    button(ids[1], label)
+                        .mt(px(2.))
+                        .px(px(5.))
+                        .text_size(px(12.))
+                        .text_color(t.t1)
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| send(this, i, cx)))
+                }))
                 .child(
-                    div()
-                        .id(("unqueue", i))
-                        .debug_selector(move || format!("unqueue-{i}"))
-                        .role(Role::Button)
-                        .aria_label("Remove from the queue")
-                        .flex_none()
+                    button(ids[2], dropped)
                         .mt(px(3.))
-                        .size(px(18.))
-                        .rounded(px(4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
+                        .w(px(18.))
                         .child(icon!("x", t.t3).size(px(10.)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.unqueue(i, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| drop(this, i, cx))),
                 ),
         )
     }
