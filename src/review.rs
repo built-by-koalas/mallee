@@ -3021,7 +3021,6 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         Line::from(l)
     };
     hits.push((Rect { x: 0, y: 0, width: Span::raw(&r.label).width() as u16 + 4, height: 1 }, Hit::Picker));
-    put(frame, 0, 0, reviews, head);
     // how far through: a bar of the files read, then the count, and what is open (yellow while any is)
     let counts = if picture {
         Line::styled("esc back", dim())
@@ -3038,9 +3037,9 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     let cw = counts.width() as u16;
     // where the head and its rule end: a column short of the files' rule
     let inner = reviews - u16::from(tw > 0);
-    if inner > cw + 30 {
-        put(frame, inner - cw, 0, cw, counts);
-    }
+    let counted = inner > cw + 30;
+    put(frame, 0, 0, if counted { inner - cw - 2 } else { reviews }, head);
+    if counted { put(frame, inner - cw, 0, cw, counts); }
     // under it, a thin line of how far through: the stops passed while walking, else the files read
     let bar = u16::from(!picture && !r.browse);
     if bar == 1 && reviews > 2 {

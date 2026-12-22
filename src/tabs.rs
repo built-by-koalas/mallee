@@ -14,7 +14,7 @@ use ratatui::text::{Line, Span};
 
 use crate::{App, Hit, Overlay, review, view};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
     Thread,
     File(String),
@@ -36,6 +36,8 @@ pub(super) struct Strip {
     pub(super) split: Option<Tab>,
     // which thread's tabs, to name its shells by
     pub(super) id: u64,
+    // shells a mallee before this one started, by their number
+    pub(super) shells: HashMap<u32, String>,
 }
 
 #[derive(Default)]
@@ -49,7 +51,7 @@ struct Saved {
 impl Default for Strip {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self { open: vec![Tab::Thread], active: 0, hidden: HashSet::new(), split: None, id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+        Self { open: vec![Tab::Thread], active: 0, hidden: HashSet::new(), split: None, shells: HashMap::new(), id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 }
 
@@ -106,11 +108,13 @@ pub struct Tabs {
     /// ⌃Q ⏎'s list of every tab, and the row picked in it
     list: Option<usize>,
     /// where the tab line was drawn, for the list under its end
-    line: Cell<Rect>,
+    pub(super) line: Cell<Rect>,
     pub(super) term: crate::terminals::Screen,
     pub(super) typing: Option<crate::terminals::Typing>,
     // shell sessions this mallee started, ended as it quits
     pub(super) shells: Vec<String>,
+    // the tmux server they run on
+    pub(super) server: String,
 }
 
 // Reserve the two counters before fitting neighbours. The pinned title yields to the active name.
@@ -277,6 +281,17 @@ impl App {
             Thread::Pane(pane)
         } else { Thread::New };
         if thread == self.tabs.thread { return; }
+        self.change_thread_tabs(thread);
+        let row = &self.tabs.strip;
+        if let Thread::Conversation(id) = &self.tabs.thread
+            && row.open.len() == 1 && row.split.is_none() && row.hidden.is_empty() && self.review.is_none()
+        {
+            let id = id.clone();
+            self.tabs_again(&id);
+        }
+    }
+
+    fn change_thread_tabs(&mut self, thread: Thread) {
         let old = std::mem::replace(&mut self.tabs.thread, thread);
         // a pane left before its first transcript: its tabs, kept under the pane, are this conversation's
         let next = self.tabs.others.remove(&self.tabs.thread).or_else(|| match &self.tabs.thread {
@@ -368,7 +383,7 @@ impl App {
         self.select_tab(i);
     }
 
-    fn select_tab(&mut self, i: usize) {
+    pub(super) fn select_tab(&mut self, i: usize) {
         let Some(tab) = self.tabs.strip.open.get(i).cloned() else { return };
         if self.writing_review() { return; }
         self.left_at = None;

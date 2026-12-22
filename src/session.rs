@@ -97,6 +97,8 @@ pub enum Msg {
     /// an agent come to run in this worktree just after mallee began (mallee opening its windows again
     /// after a move, mallee's first): its pane and which agent
     Join(String, String),
+    /// the mallee that had this thread's agent let go of it, or said why not: its folder, the thread
+    Freed(PathBuf, String, Result<(), String>),
 }
 
 /// Says PlanReplied once dropped, however the thread that has it ends.
@@ -1365,6 +1367,15 @@ impl Session {
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
         // said before the thread on screen is cleared for it
         if !runs && let Err(e) = mux::folder(&h.cwd) { return self.note = e; }
+        if runs && selected.is_empty() {
+            // left for another thread and not let go: still this session's to come back to
+            let claimed = if self.left.contains(&h.pane) { mux::claim(&h.pane, None) } else { mux::claim_available(&h.pane) };
+            match claimed {
+                Ok(true) => {}
+                Ok(false) => return self.note = "This agent already has a chat open.".into(),
+                Err(why) => return self.note = why,
+            }
+        }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
@@ -1373,13 +1384,7 @@ impl Session {
             self.model = h.model.clone();
             self.skills = slash::skills(&self.agent, &self.root);
             if selected.is_empty() {
-                // left for another thread and not let go: still this session's to come back to
-                let claimed = if self.left.contains(&h.pane) { mux::claim(&h.pane, None) } else { mux::claim_available(&h.pane) };
-                match claimed {
-                    Ok(true) => self.retarget_with(h.pane.clone(), tmux::terminal(&h.pane)),
-                    Ok(false) => return self.note = "This agent already has a chat open.".into(),
-                    Err(why) => return self.note = why,
-                }
+                self.retarget_with(h.pane.clone(), tmux::terminal(&h.pane));
             } else {
                 self.retarget(h.pane.clone());
             }
@@ -2399,6 +2404,13 @@ impl Session {
         self.recent.iter().rev().take(4).cloned().collect()
     }
 
+    /// An agent left for another thread is let go of, for another mallee to have. False where this isn't one.
+    pub fn gives_up(&mut self, pane: &str) -> bool {
+        let left = self.left.remove(pane);
+        if left { mux::release(pane); }
+        left
+    }
+
     pub fn retarget(&mut self, pane: String) {
         // Explicit terminal switches can also take over a watched pane.
         if !pane.is_empty() && self.phone_lease.is_none() { mux::tag(&pane, "follower", &std::process::id().to_string()); }
@@ -2650,11 +2662,16 @@ impl Session {
         });
     }
 
+    /// Something said here is on its way to the agent this moment.
+    pub fn sending(&self) -> bool {
+        self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.plan_replies > 0
+    }
+
     /// Something said here is still on its way, or its subs' news is still to be passed on: only this mallee
     /// does either. (An agent at work needs no mallee.)
     pub fn unfinished(&self) -> bool {
-        self.starting.is_some() || self.pending.is_some() || self.first.is_some() || self.recapping || !self.queue.is_empty()
-            || matches!(self.warm, Some(Warm::Starting(..))) || self.plan_replies > 0 || !self.sub_news.is_empty()
+        self.sending() || self.recapping || !self.queue.is_empty()
+            || matches!(self.warm, Some(Warm::Starting(..))) || !self.sub_news.is_empty()
             || self.tabs.iter().skip(1).any(|t| t.state == "working")
     }
 

@@ -157,8 +157,7 @@ impl App {
         if !self.keep_queue() { return Err("its queue is not saved".into()); }
         self.keep_answer()?;
         if self.input.text.trim_start().starts_with('/') { return Err("finish or clear the command first".into()); }
-        let scope = self.draft_path();
-        crate::drafts::checkpoint(&mut self.draft, &scope, &self.input).map_err(|e| format!("the draft is not saved: {e}"))
+        self.save_draft().map_err(|e| format!("the draft is not saved: {e}"))
     }
 }
 

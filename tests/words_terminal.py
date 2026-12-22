@@ -107,7 +107,8 @@ class Garden:
         self.runs = 0
         self.open()
         self.t.expect("What should claude work on?")
-        self.say("Plant the peas")
+        # (its reply is on the screen before its turn is read, and till then no other message goes)
+        self.works("Plant the peas")
         self.t.expect("Done: Plant the peas")
 
     def git(self, *args):
@@ -121,6 +122,8 @@ class Garden:
         """Mallee ended (killed, or by these keys) and opened again in the same thread."""
         pid = self.t.tmux("display-message", "-pt", self.t.target, "#{pane_pid}").strip()
         self.t.tmux("set-option", "-t", self.t.target, "remain-on-exit", "on")
+        # its last session closed, a tmux on its way out takes no new one
+        self.t.tmux("set-option", "-s", "exit-empty", "off")
         if quit: self.t.keys(*quit)
         else: os.kill(int(pid), signal.SIGKILL)
         until(lambda: self.t.tmux("display-message", "-pt", self.t.target, "#{pane_dead}").strip() == "1", "mallee's end")
@@ -490,7 +493,7 @@ def comment(root: Path):
     g.t.expect("why corn")
     time.sleep(.5)
     g.again()
-    review()
+    # its tab is in front again
     g.t.expect("Unsent comment on seeds.txt:")
     g.t.keys("Enter")
     g.t.expect("runner beans")
@@ -510,7 +513,6 @@ def comment(root: Path):
     g.t.keys("j")
     g.t.expect("Unsent comment on seeds.txt:")
     g.again()
-    review()
     g.t.expect("Unsent comment on seeds.txt:")
     g.t.keys("Enter")
     time.sleep(.5)
@@ -527,7 +529,6 @@ def comment(root: Path):
     g.t.expect("Unsent reply on seeds.txt:")
     time.sleep(.5)
     g.again()
-    review()
     g.t.expect("Unsent reply on seeds.txt:")
     g.t.keys("Enter")
     time.sleep(.5)
@@ -539,7 +540,6 @@ def comment(root: Path):
     # Filed, it is offered no more.
     time.sleep(.5)
     g.again()
-    review()
     time.sleep(1)
     assert "Unsent comment" not in g.t.expect("2 open"), g.t.expect("")
     print("PASS  a half-written review comment is offered when the review opens again, and no more once filed")

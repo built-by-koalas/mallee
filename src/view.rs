@@ -4319,6 +4319,8 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
         item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
     }
     let end = app.tab_line(frame, x, edge.saturating_sub(x), labels);
+    // the folder has the end of the line in koala's home
+    let edge = Some(app.tabs.line.get().right()).filter(|e| *e < edge).map_or(edge, |e| e.saturating_sub(3));
     // its mood when it has something to say (a recap opens from it), after the tabs where there is room;
     // while it works or starts that is said at the bottom
     let (_, says, c) = mood(app);
