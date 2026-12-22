@@ -1098,3 +1098,70 @@ for (const own of ["", "Own words"]) for (const how of ["not sent yet", "never a
   const all = [...text.split("\n\n"), ...queue.map((w) => w.text)].filter((p) => p !== "").sort();
   assert.deepEqual(all, [...(own === "" ? [] : [own]), "Taken back", "Typed after"]);
 });
+
+/** What a window that remembers nothing finds after this one was closed for good. */
+async function found(mallee: Mallee, pass: (ms?: number) => Promise<void>): Promise<string[]> {
+  const next = new Desk(mallee.ask, () => {}, memory());
+  await next.load("a");
+  await pass(50);
+  const { text, sent, queue } = next.box("a");
+  return [...text.split("\n\n"), ...sent.map((s) => s.text), ...queue.map((w) => w.text)].filter((t) => t !== "").sort();
+}
+
+for (const first of ["lost", "never"] as const) for (const reads of ["never", "unsaved", "stream", "hangs"] as const) test(`sent (${first}), what is kept not read since (${reads}), typed on and closed for good: nothing is lost`, async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  const desk = window();
+  await desk.load("a");
+  mallee.said = { result: { through: 0 } };
+  desk.type("a", "First");
+  await pass(600);
+  line["say"] = first;
+  line["kept"] = reads;
+  desk.send(open({ target }));
+  await pass(50);
+  desk.type("a", "Typed since");
+  await pass(2000);
+  desk.closes();
+  await pass(50);
+  assert.deepEqual(await found(mallee, pass), ["First", "Typed since"]);
+});
+
+// (Not where the take-back's answer is lost and nothing was read since, or where it arrived and has no answer yet: what
+// was typed after it is then in this tab's memory alone.)
+for (const [how, reads] of [["lost", undefined], ["never", undefined], ["hangs", undefined], ["hangs", "never"]] as const) test(`taken back (${how})${reads ? ", what is kept can't be read" : ""}, typed on and closed for good: nothing is lost`, async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "Waiting");
+  void desk.wait(open({ target, busy: true }));
+  await pass(100);
+  line["kept"] = reads;
+  line["draft"] = how;
+  void desk.takeBack("a", desk.box("a").queue[0]?.id ?? "");
+  await pass(20);
+  line["draft"] = undefined;
+  desk.type("a", [desk.box("a").text, "Typed since"].filter(Boolean).join("\n\n"));
+  await pass(50);
+  desk.closes();
+  await pass(50);
+  assert.deepEqual(await found(mallee, pass), ["Typed since", "Waiting"]);
+});
+
+for (const how of ["sent", "to wait"] as const) for (const reads of ["never", "hangs"] as const) test(`one waits, a second is ${how} and never arrives, what is kept ${reads === "never" ? "can't be read" : "has no answer"}, typed on and closed for good: nothing is lost`, async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  mallee.queue = [{ id: "q1", text: "First waits" }];
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "Second");
+  await pass(600);
+  line[how === "sent" ? "say" : "queue"] = "never";
+  line["kept"] = reads;
+  if (how === "sent") desk.send(open({ target }));
+  else void desk.wait(open({ target, busy: true }));
+  await pass(50);
+  desk.type("a", "Typed on");
+  await pass(2000);
+  desk.closes();
+  await pass(50);
+  assert.deepEqual(await found(mallee, pass), ["First waits", "Second", "Typed on"]);
+});

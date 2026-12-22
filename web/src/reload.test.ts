@@ -36,7 +36,7 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
   let turns = ["Count the pears"];
   let [busy, name] = [false, "a"];
   let owner: object | undefined;
-  let here!: { desk: Desk; me: object; memory: { kept?: string }; closed: boolean };
+  let here!: { desk: Desk; me: object; memory: { kept?: string }; closed: boolean; read: boolean };
   const now = (): Open => ({
     thread: name, by: name, view: 1, asked: false,
     state: { event: "state", thread: name, agent: "claude", busy, stopping: false, interrupted: false, starting: false, sign_in: false, unconfirmed: false, target } as OpenState,
@@ -87,10 +87,12 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
   };
   const window = (memory: { kept?: string }): void => {
     const me = {};
-    const own: typeof here = { desk: undefined!, me, memory, closed: false };
+    const own: typeof here = { desk: undefined!, me, memory, closed: false, read: false };
     const alive = (): boolean => !own.closed;
     const ask = (async (method: string, params: object, key = "") => {
       if (!alive()) return new Promise<never>(() => {});
+      // (the last save, where it does arrive: before all that is still on its way)
+      if (arrives) return owner === me ? does(method, params, key) as never : new Promise<never>(() => {});
       await wait(30);
       const luck = breaks ? some(16) : 16;
       if (luck < 4) story.push(`${method} ${["not connected", "never arrives", "answer lost", "refused by the disk"][luck]}`);
@@ -98,9 +100,15 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
       if (luck === 1) return read(JSON.stringify({ error: "The connection was lost on the way.", code: "maybe" }));
       if (luck === 3 && owner === me) return read(JSON.stringify({ error: "It couldn’t be saved.", code: "unsaved" }));
       // (what is kept is told to each)
+      // (a take-back without an answer: what is typed after it is saved once that came)
+      const back = method === "draft" && "unqueue" in params;
+      if (back) own.read = false;
       const told = owner === me || method === "kept" ? await does(method, params, key) : { error: "Another window has it.", code: "changed" };
       await wait(30);
       if (luck === 2) return alive() ? read(JSON.stringify({ error: "The connection was lost on the way.", code: "maybe" })) : new Promise<never>(() => {});
+      if (back && alive() && "result" in told) own.read = true;
+      // (named meanwhile, it is read once more)
+      if (method === "kept" && alive() && owner === me && (params as { thread: string }).thread === name) own.read = true;
       return alive() ? read(JSON.stringify(told)) : new Promise<never>(() => {});
     }) as unknown as Link["ask"];
     const desk = new Desk(ask, () => {}, { read: () => memory.kept, write: (text) => void (alive() && (memory.kept = text)) });
@@ -114,13 +122,19 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
       looks();
     }, some(40));
   };
+  let arrives = false;
   /** Loaded anew, or in another browser. */
   const anew = (): void => {
     const how = some(3);
     story.push(["reload", "reload, nothing remembered", "another window"][how] ?? "");
+    // For good, and its last save arrives: then nothing may be missing.
+    arrives = how !== 0 && some(3) !== 0;
+    const safe = arrives && here.read && owner === here.me;
     here.desk.closes();
     here.closed = true;
-    if (how !== 0) for (const text of all) if (typed.has(text) && !heard.includes(text)) unheard.add(text);
+    if (arrives) story.push("last save arrives");
+    arrives = false;
+    if (how !== 0 && !safe) for (const text of all) if (typed.has(text) && !heard.includes(text)) unheard.add(text);
     window(how === 0 ? { ...here.memory } : {});
   };
   const typed = new Set<string>();
@@ -206,6 +220,7 @@ async function plays(seed: number, tick: (ms: number, step?: number) => Promise<
       here.closed = true;
       here = first;
       owner = first.me;
+      first.read = false;
       keeps.opened();
       story.push("used here again");
       void first.desk.load(name);
