@@ -552,12 +552,12 @@ fn a_runs_review_opens_by_its_own_name() {
             s.review_view(None, cx)
         });
         let shown = shown.unwrap();
-        shown.update(cx, |v, cx| v.show("another".into(), cx));
+        shown.update(cx, |v, cx| v.show_kept("another".into(), cx));
         view.update(cx, |s, cx| s.activate_tab(0, cx));
         cx.run_until_parked();
         click(cx, button);
         view.read_with(cx, |s, _| assert_eq!(s.active_tab(), Some(&Tab::Review)));
-        assert_eq!(shown.read_with(cx, |v, _| v.slug().map(str::to_owned)).as_deref(), Some("pass-2"), "{button}");
+        assert_eq!(shown.read_with(cx, |v, _| v.slug.clone()).as_deref(), Some("pass-2"), "{button}");
     }
 }
 

@@ -265,7 +265,7 @@ impl Shell {
             run::Event::Review(slug) => {
                 shell.open_review(None, cx);
                 if let (Some(slug), Some(view)) = (slug, shell.review_view(None, cx)) {
-                    view.update(cx, |v, cx| v.show(slug.clone(), cx));
+                    view.update(cx, |v, cx| v.show_kept(slug.clone(), cx));
                 }
             }
             run::Event::Sub(sub) => {

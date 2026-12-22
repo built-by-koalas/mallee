@@ -271,7 +271,7 @@ impl Shell {
         let hover = t.line2;
         let icon = match tab {
             Tab::File(_) => Some(icon!("file", t.t3)),
-            Tab::Diff(_) | Tab::Uncommitted(_) => Some(icon!("split", t.t3)),
+            Tab::Diff(_) | Tab::Uncommitted(_) | Tab::Committed(_) => Some(icon!("split", t.t3)),
             Tab::Shell(_) => Some(icon!("term", t.t3)),
             Tab::Job(_) => None,
             Tab::Note(_) => Some(icon!("note", t.t3)),
@@ -281,6 +281,7 @@ impl Shell {
         let kind = match tab {
             Tab::Diff(_) => Some("· diff"),
             Tab::Uncommitted(_) => Some("· uncommitted"),
+            Tab::Committed(_) => Some("· committed"),
             _ => None,
         };
         let label = self.tab_label(tab, cx);

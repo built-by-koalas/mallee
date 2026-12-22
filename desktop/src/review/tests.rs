@@ -261,7 +261,12 @@ fn a_reply_quotes_its_line_and_stays_here_when_it_cannot_be_sent() {
     cx.simulate_input("Compare the plan ID too.");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let sent = "src/plan.rs:4 `let active = self.session.plan()?;`\n\nCompare the plan ID too.";
+    // The finding on that line goes along, by its id and in its words.
+    let id = view.read_with(cx, |v, _| v.state().unwrap().threads[0].id.clone());
+    let sent = format!(
+        "src/plan.rs:4 `let active = self.session.plan()?;`\n\nReview finding {id}, major, from claude:\n> Same revision, different plan\n\
+         > If you switch plans, this sends A's comment to B.\n\nCompare the plan ID too."
+    );
     assert_eq!(*words.borrow(), [sent]);
     // With no conversation to resume it fails: the reply stays here, saying why, and the composer keeps its own.
     view.read_with(cx, |v, _| {
@@ -318,4 +323,139 @@ fn a_range_of_whole_hashes_is_named_by_short_ones() {
     let (a, b) = ("0e87fcec54088e5ed532e15fc2c5c63b02149368", "054a986c06914e74aacf65ede15e7e8a84b950d9");
     assert_eq!(short_ends(&format!("{a}..{b}")), "0e87fce..054a986");
     assert_eq!(short_ends("main..fix/draft"), "main..fix/draft");
+}
+
+#[test]
+fn a_review_with_no_reading_path_is_read_by_its_findings() {
+    let f = fixture("no-path");
+    let on = Reviews::at(&f.repo).on(&f.slug);
+    on.set_path(&[]).unwrap();
+    on.add(&Add { body: "Say what the release needs".into(), ..Default::default() }).unwrap();
+    let ids: Vec<_> = on.state().unwrap().threads.iter().map(|t| t.id.clone()).collect();
+    let resolve = |i: usize| selector(format!("resolve-{}", ids[i]));
+    let mut app = TestAppContext::single();
+    let (shell, view, cx) = open(&f, &mut app);
+    // The first finding, under its line, to resolve and reply to.
+    assert!(cx.debug_bounds(resolve(0)).is_some() && cx.debug_bounds("review-reply").is_some());
+    view.read_with(cx, |v, _| assert_eq!(v.quote().unwrap().0, "src/plan.rs:4"));
+    // Then the one about no file.
+    click(cx, "review-next");
+    assert!(cx.debug_bounds(resolve(1)).is_some() && cx.debug_bounds(resolve(0)).is_none());
+    view.read_with(cx, |v, _| assert_eq!((v.step, v.quote()), (1, None)));
+    // A path written meanwhile doesn't take the finding away; one clicked in the panel opens, resolved or not.
+    on.set_path(&[NewStop { file: "src/test.rs".into(), line: 1, why: "Replay a plan switch".into(), ..Default::default() }]).unwrap();
+    on.resolve(&ids[0]).unwrap();
+    view.update(cx, |v, cx| v.refresh(cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!(v.stop().unwrap().id, ids[1]));
+    click(cx, "panel-toggle");
+    click(cx, "panel-Review");
+    click(cx, "panel-row-2");
+    view.read_with(cx, |v, _| assert_eq!((v.step, v.stop().unwrap().id), (1, ids[0].clone())));
+    assert!(cx.debug_bounds("review-row-3").is_some() && cx.debug_bounds(resolve(0)).is_none());
+    // Another review picked: the panel's finding is the checkout's own.
+    view.update(cx, |v, _| v.slug = Some(f.slug.clone()));
+    shell.update(cx, |s, cx| s.open_review(Some(Step::Finding(ids[1].clone())), cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!((v.slug.clone(), v.stop().unwrap().id), (None, ids[1].clone())));
+}
+
+#[test]
+fn an_open_review_follows_what_an_agent_writes() {
+    let f = fixture("follow");
+    let on = Reviews::at(&f.repo).on(&f.slug);
+    let path = |stops: &[&str]| {
+        let stops: Vec<_> = stops.iter().map(|why| NewStop { file: "src/plan.rs".into(), line: 20, why: (*why).into(), ..Default::default() }).collect();
+        on.set_path(&stops).unwrap();
+    };
+    path(&[]);
+    on.resolve(&on.state().unwrap().threads[0].id).unwrap();
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    let writes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let wrote = writes.clone();
+    cx.update(|_, cx| cx.subscribe(&view, move |_, _: &Wrote, _| wrote.set(wrote.get() + 1)).detach());
+    let recheck = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(RECHECK);
+        cx.run_until_parked();
+    };
+    recheck(cx);
+    assert_eq!(writes.get(), 0, "nothing changed");
+    // A path and a finding written outside show with nothing clicked, and the panel hears of it.
+    path(&["Send the text", "Then again"]);
+    on.as_agent(true).add(&Add { file: "src/plan.rs".into(), line: 20, body: "Sent twice".into(), ..Default::default() }).unwrap();
+    recheck(cx);
+    assert_eq!(writes.get(), 1);
+    let id = Reviews::at(&f.repo).on(&f.slug).state().unwrap().threads[1].id.clone();
+    assert!(cx.debug_bounds(selector(format!("resolve-{id}"))).is_some());
+    view.read_with(cx, |v, _| assert_eq!(v.state().unwrap().path.len(), 2));
+}
+
+#[test]
+fn a_quoted_line_is_followed_as_its_file_changes() {
+    let f = fixture("follow-line");
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    let row = |kind: &str, text: &str| Row { kind: kind.into(), text: text.into(), ..Default::default() };
+    view.update(cx, |v, _| {
+        let file = "src/plan.rs".to_owned();
+        v.rows.insert(file.clone(), Ok(vec![row("add", "a"), row("add", "b")]));
+        v.line = Some(1);
+        let rows = Ok(vec![row("add", "new"), row("add", "a"), row("add", "b")]);
+        v.follow_line(&file, &rows);
+        assert_eq!((v.line, v.quoting), (Some(2), true));
+        v.rows.insert(file.clone(), rows);
+        v.follow_line(&file, &Ok(vec![row("add", "a")]));
+        assert_eq!((v.line, v.quoting), (None, false));
+    });
+}
+
+#[test]
+fn a_reply_the_agent_has_is_kept_under_its_finding() {
+    let f = fixture("reply-kept");
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    let posts = || Reviews::at(&f.repo).on(&f.slug).state().unwrap().threads[0].posts.len();
+    let id = view.read_with(cx, |v, _| v.state().unwrap().threads[0].id.clone());
+    // Delivered as the shell does it, with an agent that takes it.
+    let send = |words: &str, outcome: Result<(), String>, cx: &mut VisualTestContext| {
+        view.update(cx, |v, cx| {
+            v.reply.buf.set(words);
+            v.send(cx);
+            v.replying(cx);
+            let taken = outcome.is_ok();
+            v.delivered(outcome, cx);
+            assert_eq!(v.sent.is_some(), taken);
+        });
+        cx.run_until_parked();
+    };
+    send("Compare the plan ID too.", Err("offline".into()), cx);
+    assert_eq!(posts(), 1);
+    // The shell's own delivery fails here (no conversation to resume), so only the page's part is asked.
+    send("Compare the plan ID too.", Ok(()), cx);
+    assert_eq!(posts(), 2);
+    assert!(cx.debug_bounds(selector(format!("reply-{id}-1"))).is_some());
+    // Another line is no reply to it.
+    let line = view.read_with(cx, |v, _| v.rows["src/plan.rs"].as_ref().unwrap().iter().position(|r| r.new == Some(5)).unwrap());
+    click(cx, selector(format!("review-row-{line}")));
+    view.read_with(cx, |v, _| assert!(v.answered().is_none()));
+    send("And this?", Ok(()), cx);
+    assert_eq!(posts(), 2);
+}
+
+#[test]
+fn a_runs_own_review_is_followed_and_stays_the_one_shown() {
+    let f = fixture("follow-kept");
+    let on = Reviews::at(&f.repo).on(&f.slug);
+    let mut app = TestAppContext::single();
+    let (_, view, cx) = open(&f, &mut app);
+    click(cx, "review-next");
+    view.update(cx, |v, cx| v.show_kept(f.slug.clone(), cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!((v.slug.as_deref(), v.step, v.state().unwrap().slug.as_str()), (Some(&*f.slug), 0, &*f.slug)));
+    let had = view.read_with(cx, |v, _| v.state().unwrap().threads.len());
+    on.as_agent(true).add(&Add { file: "src/plan.rs".into(), line: 20, body: "Sent twice".into(), ..Default::default() }).unwrap();
+    cx.executor().advance_clock(RECHECK);
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!((v.slug.as_deref(), v.state().unwrap().threads.len()), (Some(&*f.slug), had + 1)));
 }
