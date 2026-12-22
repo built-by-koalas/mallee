@@ -302,7 +302,7 @@ impl NewThread {
             };
             let back = s.step.on_fail.as_deref().map_or(String::new(), |to| format!(", or back to {}", title(to)));
             let gate = match &s.step.gate {
-                Some(Gate::Person) => "asks you".to_owned(),
+                Some(Gate::Person) => "you approve".to_owned(),
                 Some(Gate::Review) => format!("no blockers{back}"),
                 Some(Gate::Judgment { .. }) => format!("meets the plan{back}"),
                 Some(Gate::Tests { .. }) => p.commands.iter().filter(|c| c.step.as_ref() == Some(&s.step.id) && !c.argv.is_empty()).map(|c| factory::shown_line(&c.argv)).collect::<Vec<_>>().join(" · "),

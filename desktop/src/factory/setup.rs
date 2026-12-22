@@ -792,7 +792,7 @@ fn rows(p: &Preview) -> Vec<(&'static str, Vec<(Kind, String)>)> {
         0 => "Every return asks you first.".to_owned(),
         n => format!("After {n} automatic return{}, the run waits with ◆ in your Inbox.", if n == 1 { "" } else { "s" }),
     };
-    out.push(("On failure", if back.is_empty() { vec![(Kind::Main, "It stops and asks you".into())] } else { vec![(Kind::Main, back.join(" · ")), (Kind::Small, limit)] }));
+    out.push(("If not", if back.is_empty() { vec![(Kind::Main, "It stops and asks you".into())] } else { vec![(Kind::Main, back.join(" · ")), (Kind::Small, limit)] }));
     let mut commands: Vec<_> = p.commands.iter().filter(|c| !c.argv.is_empty()).flat_map(|c| {
         let time = c.timeout_s.map_or(String::new(), |s| format!("{s} s · "));
         let why = match c.purpose {
