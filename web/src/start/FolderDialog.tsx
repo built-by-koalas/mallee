@@ -10,6 +10,7 @@ import {
   INITIAL_FOLDER_STATE,
   reduceFolder,
   targetFolderId,
+  targetFolderName,
 } from "./logic.ts";
 
 export interface FolderDialogProps {
@@ -76,9 +77,9 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
     void loadFolder(undefined);
   }, [open, up, state.loading, state.listError]);
 
-  // Move focus to the first row after navigating into a subfolder, or Back if the folder is empty (C1).
+  // Move focus to the first row when Home loads and after navigating into a subfolder, or Back if empty (C1).
   useEffect(() => {
-    if (!open || state.loads <= 1 || state.loading || state.selected !== undefined) return;
+    if (!open || state.loads < 1 || state.loading || state.selected !== undefined) return;
     (firstRowRef.current ?? backBtnRef.current ?? dlgRef.current)?.focus();
   }, [open, state.loads, state.loading, state.selected]);
 
@@ -108,7 +109,12 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
   };
 
   const handleUse = async (): Promise<void> => {
+    if (state.addedProject !== undefined) {
+      onAdded(state.addedProject.project);
+      return;
+    }
     if (!usable || targetId === undefined) return;
+    const pickedName = targetFolderName(state);
     const seq = ++addSeqRef.current;
     dispatch({ type: "add_start" });
     const told = await ask("add", { folder: targetId });
@@ -119,6 +125,10 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
         error: told.error,
         ...(told.code !== undefined && { code: told.code }),
       });
+      return;
+    }
+    if (told.result.project !== pickedName && pickedName !== "") {
+      dispatch({ type: "add_other", picked: pickedName, project: told.result.project });
       return;
     }
     dispatch({ type: "add_reset" });
@@ -226,9 +236,19 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
           {shownError}
         </p>
       )}
+      {state.addedProject !== undefined && shownError === undefined && (
+        <p class="ws-note" role="status">
+          “{state.addedProject.picked}” is inside the project <strong>{state.addedProject.project}</strong>, so mallee added <strong>{state.addedProject.project}</strong>.
+        </p>
+      )}
       {state.adding && shownError === undefined && (
         <p class="ws-note" role="status">
           Adding this folder. Closing this window won’t stop it.
+        </p>
+      )}
+      {!state.adding && state.addedProject === undefined && state.selected !== undefined && !state.selected.git && shownError === undefined && (
+        <p class="ws-note">
+          If this folder is inside a project, mallee adds that project.
         </p>
       )}
 
