@@ -739,6 +739,7 @@ struct App {
     prefix: bool,
     /// the worktree's files, as git lists them, for @
     files: Arc<Mutex<Vec<String>>>,
+    files_read: std::cell::Cell<Instant>,
     /// the footer: the worktree's folder from home, and its branch
     place: String,
     /// the repository's name
@@ -1028,6 +1029,7 @@ impl App {
             host_panes: Default::default(),
             later: None,
             files,
+            files_read: std::cell::Cell::new(Instant::now()),
             unfold_tools: false,
             opened_folds: Default::default(),
             sub_open: None,
@@ -2059,8 +2061,17 @@ impl App {
             }
             slash::complete(&self.input.text, &self.session.agent, &self.session.model, &self.session.agents, &self.session.skills)
         } else {
+            if self.input.text.contains('@') { self.read_files(); }
             slash::files(&self.input.text, &self.files.lock().unwrap())
         }
+    }
+
+    /// The files @ offers, read again while one is being named: those made since are among them.
+    fn read_files(&self) {
+        // (whoever reads them holds them too: one at a time)
+        if self.files_read.get().elapsed() < Duration::from_secs(2) || Arc::strong_count(&self.files) > 1 { return; }
+        self.files_read.set(Instant::now());
+        list_files(self.files.clone(), self.session.root.clone());
     }
 
     /// /stop: the agent in hand and its subs ended (each sub's worktree as mallee sub stop leaves it),
@@ -6573,14 +6584,7 @@ fn run() -> Result<(), String> {
     };
     // the repository's files, for @: read after mallee is up, not before
     let files = Arc::new(Mutex::new(Vec::new()));
-    {
-        let (files, root) = (files.clone(), root.clone());
-        thread::spawn(move || {
-            let root = Path::new(&root);
-            let listed = alone::checkout_files(root).unwrap_or_else(|_| files_under(root));
-            *files.lock().unwrap() = listed;
-        });
-    }
+    list_files(files.clone(), PathBuf::from(&root));
     let repo = root.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("").to_string();
     let root = PathBuf::from(root);
     // links in the thread: the repository's files and its reviews
@@ -6667,6 +6671,13 @@ fn run() -> Result<(), String> {
 
 /// How often an open review or file list is read again, looked at and not.
 const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(30));
+
+fn list_files(files: Arc<Mutex<Vec<String>>>, root: PathBuf) {
+    thread::spawn(move || {
+        let listed = alone::checkout_files(&root).unwrap_or_else(|_| files_under(&root));
+        *files.lock().unwrap() = listed;
+    });
+}
 
 /// Lend this terminal to an editor, shell or Git client until it exits.
 fn foreground(terminal: &mut DefaultTerminal, root: &Path, host: Option<&str>, mut command: Command) -> Result<(), String> {
