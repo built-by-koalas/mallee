@@ -783,7 +783,7 @@ impl RunView {
     }
 
     pub fn proof_reason(&mut self, words: &str, cx: &mut Context<Self>) {
-        self.reason.update(cx, |r, _| r.set(words));
+        self.reason.update(cx, |r, cx| r.set(words, cx));
         cx.notify();
     }
 }
