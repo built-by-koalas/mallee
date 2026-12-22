@@ -90,7 +90,8 @@ function Choose({ world }: { world: World }) {
 }
 
 function Page({ world, now, does, thread, up }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean }) {
-  const open: Open = world.open ?? { thread, by: thread, view: 0, asked: true };
+  // (not asked for yet: with the number it gets then, so that the box somebody already types in stays the same one)
+  const open: Open = world.open ?? { thread, by: thread, view: (world.asks ?? 0) + 1, asked: true };
   const row = find(world.threads, thread);
   const state = open.state;
   const koala = row?.koala === true;
