@@ -151,7 +151,7 @@ class Host {
   private connected(): void {
     if (this.up) return;
     this.up = true;
-    this.hears.line({ event: "hello", stream: "s", host: "macbook", version: "0" });
+    this.hears.line({ event: "hello", stream: "s", host: "macbook", version: "0", os: "mac" });
     this.hears.status({ at: "up" });
     this.home();
     if (this.kind !== "quiet" && this.rows.length > 0) this.tick(1);
