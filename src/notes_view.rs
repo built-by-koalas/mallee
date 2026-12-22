@@ -175,13 +175,55 @@ pub fn changes(title: &str, summary: &str, body: &str, now: &Note) -> Vec<Passag
     out
 }
 
-pub type Stamp = [Option<(SystemTime, u64)>; 4];
+/// What changes when notes or their `.md` files do, taken while the database is closed.
+/// Tracks `notes.db`, `notes.db-wal`, the open note's file, and the sorted listing of `.md` files
+/// (name, modified time, size) without the folder's own mtime — SQLite updates the folder's mtime
+/// whenever it touches `-wal`/`-shm` during a read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stamp {
+    db: Option<(SystemTime, u64)>,
+    wal: Option<(SystemTime, u64)>,
+    open: Option<(SystemTime, u64)>,
+    md_files: Vec<(String, Option<SystemTime>, u64)>,
+}
 
-/// Changes when the notes do.
+fn file_stamp(path: PathBuf) -> Option<(SystemTime, u64)> {
+    std::fs::symlink_metadata(path).and_then(|m| Ok((m.modified()?, m.len()))).ok()
+}
+
+fn list_md_stamps(dir: &Path) -> Vec<(String, Option<SystemTime>, u64)> {
+    let mut found = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir.join(&rel)) else { continue };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            let next = rel.join(&name);
+            if kind.is_dir() {
+                stack.push(next);
+            } else if kind.is_file() && name.ends_with(".md") {
+                let meta = std::fs::symlink_metadata(entry.path()).ok();
+                let (mtime, len) = meta.map_or((None, 0), |m| (m.modified().ok(), m.len()));
+                found.push((next.to_string_lossy().into_owned(), mtime, len));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+/// Changes when the notes do. Take while `Notes` is closed (before or after opening, never within).
 pub fn stamp(dir: &Path, slug: Option<&str>) -> Stamp {
-    let file = slug.map_or_else(PathBuf::new, |slug| dir.join(format!("{slug}.md")));
-    [dir.to_owned(), dir.join("notes.db"), dir.join("notes.db-wal"), file]
-        .map(|path| std::fs::metadata(path).and_then(|m| Ok((m.modified()?, m.len()))).ok())
+    Stamp {
+        db: file_stamp(dir.join("notes.db")),
+        wal: file_stamp(dir.join("notes.db-wal")),
+        open: slug.and_then(|s| file_stamp(dir.join(format!("{s}.md")))),
+        md_files: list_md_stamps(dir),
+    }
 }
 
 #[cfg(test)]
@@ -224,5 +266,44 @@ mod tests {
         ]);
         let got: Vec<_> = talks.iter().map(|t| (t.at.clone(), t.comments.iter().map(|c| c.id).collect::<Vec<_>>())).collect();
         assert_eq!(got, [(Some((1, 4..15)), vec![1, 3]), (Some((0, 4..15)), vec![2]), (None, vec![4]), (Some((0, 0..22)), vec![5]), (None, vec![6])]);
+    }
+
+    #[test]
+    fn stamp_notices_md_file_added_renamed_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.md"), "one\n").unwrap();
+        let s0 = stamp(root, None);
+        std::fs::write(root.join("b.md"), "two\n").unwrap();
+        let s1 = stamp(root, None);
+        assert_ne!(s1, s0, "added .md must change stamp");
+        std::fs::rename(root.join("b.md"), root.join("c.md")).unwrap();
+        let s2 = stamp(root, None);
+        assert_ne!(s2, s1, "renamed .md must change stamp");
+        std::fs::remove_file(root.join("c.md")).unwrap();
+        let s3 = stamp(root, None);
+        assert_ne!(s3, s2, "removed .md must change stamp");
+        // Adding and removing a non-.md file changes the folder mtime alone, not the stamp.
+        std::fs::write(root.join("notes.db-shm"), "x").unwrap();
+        std::fs::remove_file(root.join("notes.db-shm")).unwrap();
+        let s4 = stamp(root, None);
+        assert_eq!(s4, s3);
+    }
+
+    #[test]
+    fn two_looks_at_an_unchanged_folder_keep_the_same_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        {
+            let mut store = notes::Notes::open(root).unwrap();
+            store.write("one", Some("One".into()), None, "hello\n".into(), None, "you", None).unwrap();
+        }
+        let s1 = stamp(root, Some("one"));
+        {
+            let store = notes::Notes::open(root).unwrap();
+            assert_eq!(store.list().unwrap().len(), 1);
+        }
+        let s2 = stamp(root, Some("one"));
+        assert_eq!(s1, s2, "a mere look at an unchanged folder must not change the stamp");
     }
 }
