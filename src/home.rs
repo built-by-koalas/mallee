@@ -83,7 +83,7 @@ pub enum News {
     /// a thread at rest that was said something: its agent's pane, if it started, and how saying it went
     Resumed(String, Option<Arc<mux::Pane>>, Result<(), String>),
     /// a phone's `start`, by its request: the thread, and why its words were not said
-    Began(Value, Result<String, String>, Option<String>),
+    Began(Value, Result<String, crate::serve::Refusal>, Option<String>),
     /// what a phone asked for that is read off the session's thread (changes, agents), by its request
     Reviewed(Value, Result<Value, String>),
 }
