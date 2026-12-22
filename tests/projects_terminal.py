@@ -1564,8 +1564,7 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
-    t.expect("Back to Mallee")
-    t.keys("F12")
+    t.expect("‹ Back  F12")
     t.expect("shell ×")
     t.expect("shell · ")
     def shells():
@@ -1580,8 +1579,7 @@ def thread_tabs(root: Path):
     t.keys("C-q", ":", "terminal tab")
     t.expect("New terminal tab")
     t.keys("Enter")
-    t.expect("Back to Mallee")
-    t.keys("F12")
+    t.expect("‹ Back  F12")
     t.expect("shell · ")
     both = shells()
     assert len(both) == 2 and first < both, both

@@ -84,6 +84,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **L** | Last tab |
 | **Enter** | Every tab of the thread: Enter goes to one, X closes it |
 | **G** | Browse files |
+| **T** | A shell beside the thread, with the keys in it; **F12** or a click goes back |
 | **Shift+X** | Close the thread's tab |
 | **0**–**9** | Tab by number |
 | **\|** or **%** | Split right with a shell |
