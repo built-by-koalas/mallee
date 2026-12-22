@@ -232,12 +232,12 @@ fn sends(dir: &Path) {
     // what mallee holds to send stays held: the queue, first words, its subs' news, a sub's task
     net("offline");
     let mut queue = session(pane("typed").id);
-    queue.queue = vec!["queued words".into(), "after it".into()];
+    queue.queue = ["queued words", "after it"].map(|w| w.to_string().into()).into();
     queue.observe_turn(sub::State::Working);
     queue.see(Default::default());
     sends_queued(&mut queue);
     returned(&mut queue);
-    assert_eq!(queue.queue, ["queued words", "after it"]);
+    assert_eq!(waiting(&queue), ["queued words", "after it"]);
     let mut first = session(pane("typed").id);
     (first.first, first.first_after) = (Some("first words".into()), Some(Instant::now()));
     first.see(Default::default());
@@ -330,9 +330,11 @@ fn sends(dir: &Path) {
         sends_queued(s);
         until(words, || heard("lab").contains(words).then_some(()));
     }
-    assert_eq!(queue.queue, ["after it"]);
+    assert_eq!(waiting(&queue), ["after it"]);
     assert_eq!(heard("lab").matches("queued words\n").count(), 1);
 }
+
+fn waiting(s: &Session) -> Vec<&str> { s.queue.iter().map(|q| q.words.as_str()).collect() }
 
 /// As the screen does, which writes it down first (main.rs).
 fn sends_queued(s: &mut Session) {
