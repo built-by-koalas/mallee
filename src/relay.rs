@@ -67,7 +67,7 @@ mallee relay ops delete account|org|thread <target> --confirm <target>   tombsto
 mallee relay ops migrate export|verify|import ...   signed read-only archive migration
 mallee relay ops stats            print server operational sizes and counts
 Use org/thread for <log>. Names start with a lowercase letter and use a-z, digits, - or _ (32 maximum).
-Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to org, group, thread or membership for a pipe.
+Event IDs use 1–128 visible ASCII characters without spaces. Add --stdio to roster, recover, org, group, thread, membership, watch or presence for a pipe.
 Without --stdio, connect to the local relay, or add --remote <name> for a pinned SSH relay. Passwords are prompted on the terminal.
 Local signup and login can read a single password from a pipe with --password-stdin.
 Posts are end-to-end encrypted and signed per epoch; routing metadata and timing remain visible to the relay.

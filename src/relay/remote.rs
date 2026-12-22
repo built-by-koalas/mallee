@@ -284,7 +284,7 @@ fn insert(root: &Path, name: &str, remote: Remote) -> Result<(), String> {
 /// The command that reaches `target` before it is pinned, to read its origin.
 pub(super) fn unpinned(target: &str) -> Result<Command, String> {
     if !target_ok(target) {
-        return Err("a relay's address is an SSH destination, such as relay@box, without spaces".into());
+        return Err("a relay's address is an SSH destination, such as relay@relay.example.net, without spaces".into());
     }
     Ok(ssh(&Remote { target: target.into(), origin: String::new(), command: None }))
 }
