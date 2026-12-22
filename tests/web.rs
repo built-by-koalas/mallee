@@ -418,6 +418,8 @@ fn a_running_agent_is_one_windows_at_a_time_and_nothing_is_typed_to_it() {
 
     // what is sent to the group, as ⌃C is, reaches mallee web alone. The window's process ends by its stdin.
     // (not -INT itself, which a test run started with & has ignored)
+    // (the first window's process can still be ending)
+    soon("the first window's process is left", || web.children().len() == 1);
     let children = web.children();
     assert_eq!(children.len(), 1, "{children:?}");
     let (child, group) = &children[0];
