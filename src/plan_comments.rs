@@ -387,7 +387,8 @@ fn an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started() {
         // one that says another conversation is no reason
         tmux(&["set-option", "-p", "-t", &pane, "@mallee_session", "ses_other"]);
         let free = !app.offers_terminal(&conv);
-        let panes = tmux(&["list-panes", "-a"]).lines().count();
+        // (mallee's own tmux client sits in a session of its own)
+        let panes = tmux(&["list-panes", "-a", "-F", "#{session_name}"]).lines().filter(|s| *s != mallee_mux::tmux::WATCH).count();
         tmux(&["kill-server"]);
         assert!(said.starts_with("⌃\\ opens the terminal of the opencode that runs here"), "{said}");
         assert_eq!((app.input.text.as_str(), app.session.starting.is_some(), panes), ("not sent yet", false, 1));
