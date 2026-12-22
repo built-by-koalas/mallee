@@ -120,6 +120,12 @@ impl<'a> Life<'a> {
         self.cx.run_until_parked();
     }
 
+    fn click(&mut self, id: &'static str) {
+        let at = self.cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}: {}", self.says())).center();
+        self.cx.simulate_click(at, Default::default());
+        self.cx.run_until_parked();
+    }
+
     /// What the agents began a turn with, in order.
     fn told(&self) -> Vec<String> {
         let told = fs::read_to_string(self.repo.parent().unwrap().join("home/told")).unwrap_or_default();
@@ -207,4 +213,33 @@ fn a_thread_whose_agent_dies_in_view_says_so_and_can_be_written_to() {
     assert_eq!(l.told()[2], "half a thought");
     l.until("rest", |l| l.compose(|c| c.state == State::Done));
     assert!(l.cx.debug_bounds("agent-stopped").is_none());
+}
+
+// 9. The dead pane and the one that took the conversation up are one thread.
+#[test]
+fn a_conversation_taken_up_again_is_listed_once_with_its_living_agent() {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut l = Life::new(repo, &mut app);
+    let mut pane = l.start("Export notes");
+    // Again after the second one died too: two dead panes have it then.
+    for words in ["a long job", "one more long job"] {
+        l.works_on(words);
+        l.read();
+        assert_eq!(l.rows(), [("Export notes".to_owned(), State::Working)]);
+        l.dies(&pane);
+        l.read();
+        assert_eq!(l.rows(), [("Export notes".to_owned(), State::Failed)]);
+        // Come back to, so that it can be written to.
+        l.view.update(l.cx, |s, cx| s.open_new_thread(false, "", cx));
+        l.cx.run_until_parked();
+        l.select("Export notes");
+        let before = l.told().len();
+        l.keys("are you there", "enter");
+        l.until("the words", |l| l.told().len() == before + 1);
+        l.until("rest", |l| l.compose(|c| c.state == State::Done && c.pending.is_empty()));
+        l.read();
+        assert_eq!(l.rows(), [("Export notes".to_owned(), State::Done)]);
+        pane = l.compose(|c| c.pane.as_ref().unwrap().id.clone());
+    }
 }
