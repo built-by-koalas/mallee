@@ -53,14 +53,21 @@ struct May {
     /// The roles they can have, their own among them. Empty when it is not this person's to change.
     roles: Vec<Role>,
     remove: bool,
-    withdraw: bool,
-    approve: bool,
+    /// Their devices to approve and to withdraw, by signing key.
+    approve: Vec<String>,
+    withdraw: Vec<String>,
+}
+
+/// Still to be approved. One an owner recovered with can count as approved already, and yet do little until another
+/// owner approves it.
+fn waits(d: &OrgDevice) -> bool {
+    d.requires_owner || !d.approved
 }
 
 impl May {
     fn of(view: &Org, m: &Member, me: &AccountInfo) -> Self {
         let own = m.name == me.name;
-        let sound = |d: &OrgDevice| d.approved && d.fingerprint.is_some() && !d.requires_owner;
+        let sound = |d: &OrgDevice| !waits(d) && d.fingerprint.is_some();
         // An owner back on a new device changes no roles and approves nothing until another owner approved it.
         let held = view.devices.iter().any(|d| d.requires_owner && d.name == me.name && d.fingerprint == me.fingerprint);
         let manages = match view.role {
@@ -74,18 +81,30 @@ impl May {
             owners.any(|o| view.devices.iter().any(|d| d.name == o.name && sound(d)))
         };
         let changes = view.role == Role::Owner && !held && (m.role != Role::Owner || own && another());
+        let theirs = || view.devices.iter().filter(|d| d.name == m.name);
         // Only one with an approved device can become more than a member.
-        let approved = view.devices.iter().any(|d| d.name == m.name && d.approved);
+        let approved = theirs().any(|d| d.approved);
         let mut roles = vec![Role::Member, Role::Admin, Role::Owner];
         roles.retain(|r| changes && (*r == Role::Member || *r == m.role || approved));
         if roles == [m.role] {
             roles.clear();
         }
-        Self { roles, remove: manages && !own && m.role != Role::Owner, withdraw: manages, approve: manages && !held }
-    }
-
-    fn approves(&self, d: &OrgDevice, me: &AccountInfo) -> bool {
-        self.approve && d.fingerprint.is_some() && !(d.requires_owner && d.name == me.name)
+        let approves = |d: &&OrgDevice| {
+            let by_owner = view.role == Role::Owner && !own;
+            manages && !held && waits(d) && d.fingerprint.is_some() && (by_owner || !d.requires_owner)
+        };
+        // An owner's own while they have another one to go on with. Another owner's only for minutes after their
+        // sessions were revoked, which this page can't see.
+        let withdraws = |d: &&OrgDevice| {
+            let spare = || own && theirs().any(|o| o.signing != d.signing && sound(o));
+            manages && d.approved && d.fingerprint.is_some() && (m.role != Role::Owner || spare())
+        };
+        Self {
+            roles,
+            remove: manages && !own && m.role != Role::Owner,
+            approve: theirs().filter(approves).map(|d| d.signing.clone()).collect(),
+            withdraw: theirs().filter(withdraws).map(|d| d.signing.clone()).collect(),
+        }
     }
 }
 
@@ -261,7 +280,7 @@ impl OrgPage {
         let groups: Vec<_> = view.groups.iter().filter(|g| g.members.contains(&m.name)).map(|g| format!("#{}", g.name)).collect();
         let may = May::of(view, m, &self.me.info);
         let devices: Vec<&OrgDevice> = view.devices.iter().filter(|d| d.name == m.name).collect();
-        let waiting: Vec<&OrgDevice> = devices.iter().copied().filter(|d| !d.approved).collect();
+        let waiting: Vec<&OrgDevice> = devices.iter().copied().filter(|d| waits(d)).collect();
         let approved = devices.len() - waiting.len();
         let open = self.open.as_deref() == Some(&*m.name);
         let state = match (waiting.len(), approved) {
@@ -300,7 +319,7 @@ impl OrgPage {
             }))
             .child(div().flex_1().min_w_0().truncate().child(small(groups.join(" "), t)))
             .child(small(state, t).when(!waiting.is_empty(), |d| d.text_color(t.wait)))
-            .when(!open && waiting.iter().any(|d| may.approves(d, &self.me.info)), |r| {
+            .when(!open && !may.approve.is_empty(), |r| {
                 let (name, one) = (m.name.to_string(), if let [d] = waiting[..] { Some(d.clone()) } else { None });
                 r.child(button(format!("approve-{}", m.name), "Approve…", Look::Main, true, t).on_click(cx.listener(move |v, _, _, cx| {
                     cx.stop_propagation();
@@ -424,14 +443,14 @@ impl OrgPage {
 
     fn device(&self, d: &OrgDevice, may: &May, mono: &'static str, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let state = match (d.approved, d.requires_owner) {
-            (true, _) => "Approved",
-            (false, true) => "Another owner has to approve it",
+        let state = match (d.requires_owner, d.approved) {
+            (true, _) => "Another owner has to approve this device",
+            (false, true) => "Approved",
             (false, false) => "Not approved",
         };
         // With its whole key, longer than any name, so that no other row can have the same.
         let id = format!("{}-{}", d.name, d.signing);
-        let device = d.clone();
+        let (device, trusted) = (d.clone(), d.clone());
         div()
             .flex()
             .items_start()
@@ -441,17 +460,16 @@ impl OrgPage {
                 None => c.child(small("Not set up by its owner yet, so there is no fingerprint to compare.", t)),
             }))
             .child(div().flex_1().child(small(state, t)))
-            .when(if d.approved { may.withdraw && d.fingerprint.is_some() } else { may.approves(d, &self.me.info) }, |r| {
-                r.child(if d.approved {
-                    button(format!("withdraw-{id}"), "Withdraw…", Look::Plain, true, t).on_click(cx.listener(move |v, _, _, cx| {
-                        let (account, key) = (device.name.to_string(), device.signing.clone());
-                        let ask = format!("Withdraw this device of {account}?");
-                        let about = "It stops reading and posting here now. Posts it already has stay on it.";
-                        v.offer(OrgAction::Unapprove { account, device: key }, ask, about, device.fingerprint.clone(), "Withdraw it", cx);
-                    }))
-                } else {
-                    button(format!("approve-{id}"), "Approve…", Look::Main, true, t).on_click(cx.listener(move |v, _, _, cx| v.trust(&device, cx)))
-                })
+            .when(may.withdraw.contains(&d.signing), |r| {
+                r.child(button(format!("withdraw-{id}"), "Withdraw…", Look::Plain, true, t).on_click(cx.listener(move |v, _, _, cx| {
+                    let (account, key) = (device.name.to_string(), device.signing.clone());
+                    let ask = format!("Withdraw this device of {account}?");
+                    let about = "It stops reading and posting here now. Posts it already has stay on it.";
+                    v.offer(OrgAction::Unapprove { account, device: key }, ask, about, device.fingerprint.clone(), "Withdraw it", cx);
+                })))
+            })
+            .when(may.approve.contains(&d.signing), |r| {
+                r.child(button(format!("approve-{id}"), "Approve…", Look::Main, true, t).on_click(cx.listener(move |v, _, _, cx| v.trust(&trusted, cx))))
             })
     }
 

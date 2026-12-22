@@ -997,6 +997,31 @@ fn another_owner_has_no_role_or_remove_and_stepping_down_gives_up_ownership() {
     assert!(there(cx, "more-bo") && there(cx, "approve-bo") && !there(cx, "more-dee") && !there(cx, "more-cam"));
     click(cx, "member-dee");
     assert!(there(cx, "devices-dee") && !there(cx, "withdraw-dee-key-of-dee"));
+
+    // Nor one of a member that needs an owner.
+    let (_app, _, _, cx) = page(Rank::Admin, &|org| org.devices.iter_mut().filter(|d| *d.name == *"bo").for_each(|d| d.requires_owner = true));
+    click(cx, "member-bo");
+    assert!(there(cx, "devices-bo") && !there(cx, "approve-bo-key-of-bo"));
+
+    // An owner's only device stays, and so does another owner's.
+    let (_app, _, _, cx) = page(Rank::Owner, &|_| {});
+    click(cx, "member-ada");
+    assert!(there(cx, "devices-ada") && !there(cx, "withdraw-ada-key-of-ada"));
+    click(cx, "member-dee");
+    assert!(there(cx, "devices-dee") && !there(cx, "withdraw-dee-key-of-dee"));
+
+    // With a second one either can go. An owner who recovered is approved by another, though the relay calls their
+    // device approved.
+    let (_app, fake, _, cx) = page(Rank::Owner, &|org| {
+        let ada = org.devices.iter().find(|d| *d.name == *"ada").unwrap().clone();
+        org.devices.push(OrgDevice { signing: "laptop-of-ada".into(), fingerprint: Some("e".repeat(64)), ..ada });
+        org.devices.iter_mut().filter(|d| *d.name == *"dee").for_each(|d| d.requires_owner = true);
+    });
+    click(cx, "member-ada");
+    assert!(there(cx, "withdraw-ada-key-of-ada") && there(cx, "withdraw-ada-laptop-of-ada"));
+    click(cx, "approve-dee");
+    click(cx, "offer-yes");
+    assert_eq!(steps(&fake), [Step::Org("lab".into(), OrgAction::Approve { account: "dee".into(), device: "key-of-dee".into() })]);
 }
 
 #[test]
