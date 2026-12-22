@@ -516,6 +516,17 @@ fn claude_interrupted(screen: &str) -> bool {
     false
 }
 
+/// A screen that will do, looked at for half a second: an agent draws in pieces. The last look when none does.
+pub(crate) fn settled(read: impl Fn() -> String, will_do: impl Fn(&str) -> bool) -> String {
+    let mut screen = read();
+    for _ in 0..5 {
+        if will_do(&screen) { break; }
+        thread::sleep(Duration::from_millis(100));
+        screen = read();
+    }
+    screen
+}
+
 /// Whether an agent whose hooks said last that it asks does not: claude refused a permission stops, and no hook
 /// says so. Its screen does, with nothing asked on it.
 pub(crate) fn asks_no_more(agent: &str, screen: &str) -> bool {
@@ -1586,10 +1597,12 @@ impl Session {
                 && !asks::may_ask(&self.agent, screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
-        let screen = tmux::screen(&target.pane, &self.agent);
-        if (self.busy && !steer) || self.stopping.is_some() || self.state.asks.is_some() || self.state.sign_in || self.first.is_some() || !ready(&screen) {
+        if (self.busy && !steer) || self.stopping.is_some() || self.state.asks.is_some() || self.state.sign_in || self.first.is_some() {
             return Err(CHECK.into());
         }
+        let read = || tmux::screen(&target.pane, &self.agent);
+        let screen = settled(read, |screen| ready(screen) && tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok());
+        if !ready(&screen) { return Err(CHECK.into()); }
         tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
         let canonical = tmux::line_input(&target.pane)?;
         if canonical && words.contains('\n') {
@@ -1609,8 +1622,10 @@ impl Session {
             mux::under().paste(&target.pane, words)?;
             thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
             target.check_input()?;
-            let shown = tmux::screen(&target.pane, &self.agent);
-            if !tmux::after_paste(&self.agent, &screen, &shown, words, canonical).is_some_and(|ui| ready(&ui)) {
+            let sent = |shown: &str| tmux::after_paste(&self.agent, &screen, shown, words, canonical).is_some_and(|ui| ready(&ui));
+            // each look is at the same thread still: Enter follows the last one at once
+            let look = || if target.check_input().is_ok() { read() } else { String::new() };
+            if !sent(&settled(look, sent)) {
                 return Err("The prompt changed after paste. Check the draft in Terminal.".into());
             }
             mux::keys(&target.pane, &["Enter"])
@@ -3217,6 +3232,13 @@ mod tests {
         s.take(Msg::Ended(s.target().epoch, String::new()));
         assert!(s.pending.is_none() && s.first.is_none() && s.first_after.is_none());
         assert!(s.note.contains("/resume"));
+    }
+
+    #[test]
+    fn a_half_drawn_screen_is_looked_at_again() {
+        let left = std::cell::RefCell::new(vec!["whole", "half", ""]);
+        assert_eq!(settled(|| left.borrow_mut().pop().unwrap().into(), |s| s == "whole"), "whole");
+        assert_eq!(settled(|| "draft".into(), |s| s.is_empty()), "draft");
     }
 
     #[test]

@@ -33,13 +33,16 @@ pub(crate) fn matches(t: &session::Target, pid: u32) -> bool {
     let threads = readers::list(&t.agent, std::slice::from_ref(&root));
     let Some(current) = threads.iter().find(|c| c.id == cached) else { return false };
     let panes = mux::panes(&root);
-    let screen = crate::tmux::screen(&t.pane, &t.agent);
+    let read = || crate::tmux::screen(&t.pane, &t.agent);
+    let latest = readers::read_end(current, 32 * 1024);
+    // a screen caught half drawn is looked at again
+    let screen = session::settled(read, |screen| shown(&t.agent, screen, &latest).is_some());
     let shows = |c| shown(&t.agent, &screen, &readers::read_end(c, 32 * 1024));
     // opencode's screen holds one conversation alone: another is this pane's only if it is the one drawn there
     let others = threads.iter().filter(|c| c.id != cached && c.active >= current.active && !other_owns(&panes, t, &c.id));
     if others.into_iter().any(|c| t.agent != "opencode" || shows(c).is_some()) { return false; }
     // A hookless /new can replace the editor before there is a second file.
-    match shows(current) {
+    match shown(&t.agent, &screen, &latest) {
         Some(Shown::End(end)) => !threads.iter().any(|c| c.id != cached && !other_owns(&panes, t, &c.id) && ends(c, &end)),
         shown => shown.is_some(),
     }

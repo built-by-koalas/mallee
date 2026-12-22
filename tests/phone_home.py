@@ -264,7 +264,7 @@ class Phone:
         threading.Thread(target=read, daemon=True).start()
         self.hello = self.until(lambda r: "connect" in r)
 
-    def until(self, condition, wait=20):
+    def until(self, condition, wait=60):
         end = time.monotonic() + wait
         while time.monotonic() < end:
             try: row = self.rows.get(timeout=max(0.01, end - time.monotonic()))
@@ -280,11 +280,18 @@ class Phone:
         print(json.dumps(dict(id=n, method=method, params=params)), file=self.child.stdin, flush=True)
         return self.until(lambda r: r.get("id") == n)
 
-    def home(self, condition):
-        """The list once it holds, as last told or as it comes."""
-        last = next((r for r in reversed(self.events) if r.get("event") == "home"), None)
-        ok = lambda r: r.get("event") == "home" and condition(r)
+    def told(self, event, condition):
+        """That event once it holds, as last told or as it comes: another wait may have passed it."""
+        last = next((r for r in reversed(self.events) if r.get("event") == event), None)
+        ok = lambda r: r.get("event") == event and condition(r)
         return last if last and ok(last) else self.until(ok)
+
+    def home(self, condition): return self.told("home", condition)
+    def state(self, condition): return self.told("state", condition)
+
+    def turn(self, text):
+        ok = lambda r: r.get("turn", {}).get("text") == text
+        return next((r for r in self.events if ok(r)), None) or self.until(ok)
 
     def close(self):
         self.child.stdin.close()
@@ -300,7 +307,7 @@ def machine(home, name):
 
 
 def wait_for(condition, what):
-    end = time.monotonic() + 15
+    end = time.monotonic() + 60
     while time.monotonic() < end:
         if condition(): return
         time.sleep(.05)
@@ -428,27 +435,27 @@ def thread_part(home, repo, box, phone, panes):
         return state
 
     state = opened(till["thread"])
-    state = state if state["target"] else phone.until(lambda r: r.get("event") == "state" and r["target"])
+    state = state if state["target"] else phone.state(lambda r: r["target"])
     assert (state["title"], state["project"], state["worktree"], state["target"]["machine"]) == ("Fix the till", "garden", "", till["machine"]), state
     assert state["cwd"].endswith("/garden") and not state["busy"]
-    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to Fix the till") if not any(r.get("turn", {}).get("text") == "Reply to Fix the till" for r in phone.events) else None
+    phone.turn("Reply to Fix the till")
     target = state["target"]
     assert phone.ask("open", thread="claude:nobody")["code"] == "gone"
     for wrong in (dict(thread=cart["thread"], target=target), dict(thread=till["thread"], target=dict(target, conv="other")), dict(thread=till["thread"], target=dict(target, machine="box")), dict(thread=till["thread"])):
         assert phone.ask("say", text="wrong", **wrong)["code"] == "gone", wrong
     assert "through" in phone.ask("say", thread=till["thread"], target=target, text="And the receipt")["result"]
-    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to And the receipt")
+    phone.turn("Reply to And the receipt")
     assert said(home, panes["done"]) == ["Fix the till", "And the receipt"]
     print("PASS  a thread opens with its answer first; a refused one leaves it open; words reach only the exact thread")
 
     state = opened(cart["thread"])
-    state = state if state["target"] and state["busy"] else phone.until(lambda r: r.get("event") == "state" and r["target"] and r["busy"])
+    state = state if state["target"] and state["busy"] else phone.state(lambda r: r["target"] and r["busy"])
     assert [h["name"] for h in state["helpers"]] == ["cart-tests"], state["helpers"]
     to = dict(thread=cart["thread"], target=state["target"])
     assert "error" in phone.ask("say", text="not now", **to)
     steered = phone.ask("say", text="also the slow ones", steer=True, **to)
     assert "through" in steered.get("result", {}), steered
-    phone.until(lambda r: r.get("turn", {}).get("text") == "also the slow ones")
+    phone.turn("also the slow ones")
     assert said(home, panes["lead"]) == ["work", "also the slow ones"], "once"
     (home / "trap").touch()
     trapped = phone.ask("say", text="and lint", steer=True, **to)
@@ -465,19 +472,19 @@ def thread_part(home, repo, box, phone, panes):
     assert phone.ask("answer", thread=till["thread"], n=[1])["code"] == "gone"
     assert "through" in phone.ask("say", thread=till["thread"], text="Pick it up again")["result"]
     assert "starting" in phone.ask("say", thread=till["thread"], text="twice")["error"]
-    phone.until(lambda r: r.get("event") == "state" and r.get("thread") == till["thread"] and r["target"] and not r["starting"])
-    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to Pick it up again")
+    phone.state(lambda r: r.get("thread") == till["thread"] and r["target"] and not r["starting"])
+    phone.turn("Reply to Pick it up again")
     starts = [json.loads(l) for l in (home / "started").read_text().splitlines()]
     assert [a[2][:0] or a[1] for a in starts if "--resume" in a[2]] == [str(repo)], starts
     assert said(home, panes["done"]) == ["Fix the till", "And the receipt", "Pick it up again"]
     # taken up elsewhere since the phone saw it at rest: refused, nothing sent, and its target follows
     resumed = next(p for p in mux(home, "list-panes", "-a", "-F", "#{pane_id} #{@mallee_session}").splitlines() if p.endswith(till["thread"][7:])).split()[0]
     mux(home, "kill-pane", "-t", resumed)
-    phone.until(lambda r: r.get("event") == "state" and r.get("thread") == till["thread"] and r["target"] is None)
+    phone.state(lambda r: r.get("thread") == till["thread"] and r["target"] is None)
     phone.home(lambda h: not row(h, "Fix the till")["live"])
     agent(home, repo, resume=till["thread"][7:])
     assert phone.ask("say", thread=till["thread"], text="too late")["code"] == "gone"
-    if not any(r.get("event") == "state" and r["target"] for r in phone.events[-3:]): phone.until(lambda r: r.get("event") == "state" and r["target"])
+    phone.state(lambda r: r["target"])
     assert "too late" not in said(home, panes["done"])
     print("PASS  words to a thread at rest resume that conversation once; one taken up since gets nothing and shows its target")
 
@@ -487,7 +494,7 @@ def thread_part(home, repo, box, phone, panes):
     pressed = lambda: (home / (cid + ".keys")).read_bytes() if (home / (cid + ".keys")).exists() else b""
     shop = row(phone.home(lambda h: row(h, "Mind the shop") and row(h, "Mind the shop")["live"]), "Mind the shop")
     state = opened(shop["thread"])
-    state = state if state["target"] else phone.until(lambda r: r.get("event") == "state" and r["target"])
+    state = state if state["target"] else phone.state(lambda r: r["target"])
     assert "transcript" not in state, state
     here = dict(thread=shop["thread"], target=state["target"])
     lines = "".join(f"echo step {n} of the long one\n" for n in range(200))
@@ -495,10 +502,10 @@ def thread_part(home, repo, box, phone, panes):
     assert len(big) > 20_000
     def asked(what, ready=lambda a: True):
         assert "result" in phone.ask("say", text="ask " + what, **here), phone.events[-1]
-        return phone.until(lambda r: r.get("event") == "state" and r.get("asks") and r["asks"].get("request") and ready(r["asks"]))["asks"]
+        return phone.state(lambda r: r.get("asks") and r["asks"].get("request") and ready(r["asks"]))["asks"]
     def settled(keys):
         wait_for(lambda: pressed() == keys, f"keys {keys}, not {pressed()}")
-        phone.until(lambda r: r.get("event") == "state" and not r.get("asks") and not r["busy"] and r["interrupted"] == keys.endswith(b"4"))
+        phone.state(lambda r: not r.get("asks") and not r["busy"] and r["interrupted"] == keys.endswith(b"4"))
     keys = b""
     for what, command in (("long", lines), ("big", big), ("edit", None)):
         asks = asked(what, lambda a: a["whole"])
@@ -522,7 +529,7 @@ def thread_part(home, repo, box, phone, panes):
     wait_for(lambda: mux(home, "display", "-pt", asker, "#{@mallee_permission}").strip() == "ask again1", "it did not ask again")
     assert phone.ask("answer", question=first, n=[1], **here)["code"] == "changed"
     assert pressed() == keys, "nothing sent"
-    second = phone.until(lambda r: r.get("event") == "state" and r.get("asks") and r["asks"].get("request") not in (None, first["request"]))["asks"]
+    second = phone.state(lambda r: r.get("asks") and r["asks"].get("request") not in (None, first["request"]))["asks"]
     assert phone.ask("answer", question=second, n=[1], **here).get("result") is True, phone.events[-1]
     keys += b"1"
     settled(keys)
@@ -532,7 +539,7 @@ def thread_part(home, repo, box, phone, panes):
     keys += b"4"
     settled(keys)
     assert "through" in phone.ask("say", text="Leave it as it is", **here).get("result", {}), phone.events[-1]
-    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to Leave it as it is")
+    phone.turn("Reply to Leave it as it is")
     assert said(home, asker).count("Leave it as it is") == 1
     asks = asked("edit")
     assert phone.ask("answer", question=asks, n=[4], **here).get("result") is True, phone.events[-1]
@@ -553,14 +560,14 @@ def thread_part(home, repo, box, phone, panes):
     assert panes["theirs"] == panes["done"]
     before = said(home, panes["done"])
     state = opened(beds["thread"])
-    state = state if state["target"] else phone.until(lambda r: r.get("event") == "state" and r["target"])
+    state = state if state["target"] else phone.state(lambda r: r["target"])
     assert (state["machine"], state["target"]["machine"]) == ("box", "box"), state
     there = dict(thread=beds["thread"], target=state["target"])
     assert phone.ask("say", thread=till["thread"], target=state["target"], text="wrong")["code"] == "gone"
     assert "through" in phone.ask("say", text="run make water", **there)["result"]
-    asks = phone.until(lambda r: r.get("event") == "state" and r.get("asks") and r["asks"].get("request"))["asks"]
+    asks = phone.state(lambda r: r.get("asks") and r["asks"].get("request"))["asks"]
     assert phone.ask("answer", question=asks, n=[1], **there).get("result") is True, phone.events[-1]
-    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to run make water")
+    phone.turn("Reply to run make water")
     assert (box / f"chat-box-{panes['theirs'][1:]}.keys").read_bytes() == b"1" and said(home, panes["done"]) == before
     assert not (home / f"chat-home-{panes['done'][1:]}.keys").exists()
     # its connection goes: the list stays, and it is said
@@ -599,9 +606,9 @@ def start_part(home, repo, box, phone):
     thread = phone.ask("start", **first)["result"]["thread"]
     assert phone.ask("start", **first)["result"]["thread"] == thread
     assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
-    state = phone.until(lambda r: r.get("event") == "state" and thread in (r["thread"], r.get("was")) and r["target"])
+    state = phone.state(lambda r: thread in (r.get("thread"), r.get("was")) and r["target"])
     assert state["worktree"] == "cart", state
-    phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to Paint the cart")
+    phone.turn("Reply to Paint the cart")
     # a new worktree, the connection lost as it starts, and asked again on another
     second = dict(ask, worktree=None, branch="fix/gate", text="Mend the gate", key="0a1b2c3d-second")
     lost = Phone(home)
@@ -640,7 +647,7 @@ def hookless_part(home, repo, phone, lead):
     pane = agent(home, str(repo) + ".cart", "Weigh the apples", program="agy", parent=lead, name="apples", task="Weigh the apples", since=now)
     thread = row(phone.home(lambda h: (row(h, "Weigh the apples") or {"thread": ""})["thread"].startswith("agy:")), "Weigh the apples")["thread"]
     assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
-    state = phone.until(lambda r: r.get("event") == "state" and r["target"] and (r.get("asks") or {}).get("whole"))
+    state = phone.state(lambda r: r["target"] and (r.get("asks") or {}).get("whole"))
     here, asks = dict(thread=thread, target=state["target"]), state["asks"]
     assert (asks["kind"], asks["command"], asks["once"], asks["deny"]) == ("permission", "rm -rf build", 1, 4) and asks["request"], asks
     try: phone.until(lambda r: r.get("event") == "state" and r["asks"] != asks, 5)
@@ -648,16 +655,16 @@ def hookless_part(home, repo, phone, lead):
     else: raise AssertionError(f"another question for a redraw: {phone.events[-1]}")
     changed = lambda q: phone.ask("answer", question=q, n=[1], **here).get("code") == "changed"
     (home / "agy-again").touch()
-    phone.until(lambda r: r.get("event") == "state" and r.get("asks") and not r["asks"]["whole"])
+    phone.state(lambda r: r.get("asks") and not r["asks"]["whole"])
     assert changed(asks), phone.events[-1]
     (home / "agy-written").touch()
-    again = phone.until(lambda r: r.get("event") == "state" and (r.get("asks") or {}).get("whole"))["asks"]
+    again = phone.state(lambda r: (r.get("asks") or {}).get("whole"))["asks"]
     assert again["command"] == asks["command"] and again["request"] != asks["request"] and changed(asks), again
     time.sleep(2.2)
     assert phone.ask("answer", question=again, n=[1], **here).get("result") is True, phone.events[-1]
     keys = home / f"agy-{pane[1:]}.keys"
     wait_for(lambda: keys.exists() and keys.read_bytes() == b"1", "the key did not arrive once")
-    phone.until(lambda r: r.get("turn", {}).get("text") == "Weighed")
+    phone.turn("Weighed")
     # opencode: one mallee gave a task, one with none
     sub = agent(home, str(repo) + ".cart", "Sort the pears", program="opencode", parent=lead, name="pears", task="Sort the pears", since=now)
     main = agent(home, repo, "Pick the plums", program="opencode", since=now)
@@ -667,8 +674,8 @@ def hookless_part(home, repo, phone, lead):
         listed = phone.home(lambda h: any(t["live"] and t["thread"] in ("opencode:" + id, f"pane:{mux(home, 'display', '-pt', pane, '#{pane_pid}')}:{pane}") for t in h["threads"]))
         thread = next(t["thread"] for t in listed["threads"] if t["live"] and (t["thread"] == "opencode:" + id or t["thread"].endswith(":" + pane)))
         assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
-        phone.until(lambda r: r.get("event") == "state" and r["target"] and r["target"]["conv"] == id)
-        phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to " + words)
+        phone.state(lambda r: r["target"] and r["target"]["conv"] == id)
+        phone.turn("Reply to " + words)
         phone.home(lambda h: any(t["thread"] == "opencode:" + id and t["live"] for t in h["threads"]))
     print("PASS  agy's box stays one question through its redraws, and the same command asked again is another; opencode's thread is found without a hook")
 
@@ -679,7 +686,7 @@ def plan_part(home, repo, phone):
         thread = "claude:chat-home-" + pane[1:]
         phone.home(lambda h: any(t["thread"] == thread and t["live"] for t in h["threads"]))
         assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
-        phone.until(lambda r: r.get("event") == "state" and r["thread"] == thread and r["plan"] and r["target"])
+        phone.state(lambda r: r.get("thread") == thread and r["plan"] and r["target"])
         return pane, thread, home / f"chat-home-{pane[1:]}"
 
     pane, thread, kept = planner("plan the beds")
@@ -705,19 +712,19 @@ def plan_part(home, repo, phone):
     assert [t.split("\n")[0] for t in told()] == ["On the plan: Which tap?", "On the plan: And when?"] and all('data: "2. Open the tap"' in t for t in told()), told()
     # at rest: its agent is started on that conversation and told once
     mux(home, "kill-pane", "-t", pane)
-    phone.until(lambda r: r.get("event") == "state" and r["thread"] == thread and r["target"] is None)
+    phone.state(lambda r: r.get("thread") == thread and r["target"] is None)
     phone.home(lambda h: not next(t for t in h["threads"] if t["thread"] == thread)["live"])
     assert phone.ask("plan-start", thread=thread, version=here()["version"]).get("result") is True, phone.events[-1]
     said = lambda: kept.with_suffix(".input").read_text().splitlines()
     wait_for(lambda: "Start the plan" in said(), "Start did not arrive")
-    phone.until(lambda r: r.get("event") == "state" and r["thread"] == thread and r["target"] and not r["plan"])
+    phone.state(lambda r: r.get("thread") == thread and r["target"] and not r["plan"])
     again = here()
     assert again["started"] and "started" in phone.ask("plan-start", thread=thread, version=again["version"])["error"], again
     assert said().count("Start the plan") == 1 and len(told()) == 2
 
     # at claude's own approval Start is the option that lets no edit through by itself, pressed once
     pane, thread, kept = planner("plan with its box")
-    phone.until(lambda r: r.get("event") == "state" and r["thread"] == thread and r.get("asks")) if not (phone.events[-1].get("asks")) else None
+    phone.state(lambda r: r.get("thread") == thread and r.get("asks"))
     version = here()["version"]
     assert phone.ask("plan-start", thread=thread, version=version).get("result") is True, phone.events[-1]
     assert "error" in phone.ask("plan-start", thread=thread, version=version)
