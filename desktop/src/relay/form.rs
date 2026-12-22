@@ -132,6 +132,8 @@ impl Render for Line {
             .border_1()
             .border_color(if focused { t.tint } else { t.line2 })
             .on_key_down(cx.listener(Self::key_down));
+        #[cfg(all(debug_assertions, feature = "proof"))]
+        let field = field.child(super::proof::spot(label));
         div()
             .w_full()
             .flex()
@@ -172,7 +174,12 @@ pub(crate) enum Look {
 pub(crate) fn button(id: impl Into<SharedString>, words: impl Into<SharedString>, look: Look, enabled: bool, t: &Theme) -> Stateful<Div> {
     let (id, words) = (id.into(), words.into());
     let (hover, focus, tag) = (t.sel, t.tint, id.clone());
-    div()
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    let spot = super::proof::spot(&id);
+    let button = div();
+    #[cfg(all(debug_assertions, feature = "proof"))]
+    let button = button.relative().child(spot);
+    button
         .id(id)
         .debug_selector(move || tag.to_string())
         .role(Role::Button)
@@ -261,6 +268,10 @@ impl Prompter {
             Secret::NewPassword => "New password",
             Secret::ConfirmPassword => "New password again",
         };
+        #[cfg(all(debug_assertions, feature = "proof"))]
+        if let Secret::Save(kit) = &secret {
+            super::proof::KIT.lock().unwrap().clone_from(kit);
+        }
         let field = Line::secret(label, cx);
         cx.subscribe(&field, |p, _, _: &Entered, cx| p.answer(cx)).detach();
         self.asking = Some(Asking { secret, field, reply });

@@ -1,23 +1,38 @@
 //! The relay in the app: who is signed in, and the pages shown in place of a thread. Nobody without a relay sees
 //! more than the account row's way in, and nothing here asks the keychain until this machine has used one.
+mod account;
 mod api;
 pub(crate) mod form;
+mod org;
 mod sign_in;
+mod steps;
 
 use crate::{Shell, Theme};
 use api::{Api, Door};
-use form::{Look, blocking, button, small};
-use gpui::{Context, Div, Entity, FontWeight, Role, Task, Window, div, prelude::*, px, rgb};
-use mallee::relay::ui::AccountInfo;
+use account::{Account, OpenOrg};
+use form::blocking;
+use gpui::{Context, Div, Entity, FontWeight, Role, Task, div, prelude::*, px, rgb};
+use mallee::relay::ui::{AccountInfo, OrgRow, Refreshed, session_over};
+use org::OrgPage;
 use sign_in::SignIn;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// How often the organizations and the threads nobody is looking at are read again.
+const ROUND: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub(crate) struct Relay {
     door: Arc<dyn Door>,
     pub me: Option<Me>,
     /// Why nobody is signed in, when someone was or the keychain would not say.
     note: Option<String>,
-    task: Option<Task<()>>,
+    /// What the last round with the relay said, and why the one after it failed.
+    seen: Option<Refreshed>,
+    pub offline: Option<String>,
+    /// Finding out who is signed in, then reading again and again.
+    rounds: Option<Task<()>>,
     /// A sign-in page with a step still running, or one that ended while the person was elsewhere.
     page: Option<Entity<SignIn>>,
     leaving: Option<Task<()>>,
@@ -25,41 +40,64 @@ pub(crate) struct Relay {
     stuck: Option<String>,
 }
 
+/// Who is signed in, until they are signed out.
 #[derive(Clone)]
 pub(crate) struct Me {
     api: Arc<dyn Api>,
     pub info: AccountInfo,
+    here: Arc<AtomicBool>,
+}
+
+impl Me {
+    fn new(api: Arc<dyn Api>) -> Self {
+        Self { info: api.info(), api, here: Arc::new(true.into()) }
+    }
+
+    /// False once signed out, also for whoever signs in next, as the same account or another.
+    fn here(&self) -> bool {
+        self.here.load(Ordering::Relaxed)
+    }
+
+    /// Asks off the UI thread. Everything the relay or this machine's copy answers an account comes back this way.
+    fn ask<T: Send + 'static>(&self, job: impl FnOnce(&dyn Api) -> T + Send + 'static) -> Late<T> {
+        let api = self.api.clone();
+        Late { answer: blocking(move || job(&*api)), me: self.clone() }
+    }
+}
+
+/// An answer on its way to the account that asked.
+pub(crate) struct Late<T> {
+    answer: async_channel::Receiver<T>,
+    me: Me,
+}
+
+impl<T> Late<T> {
+    /// None once that account is signed out: nobody else gets its answer.
+    async fn get(self) -> Option<T> {
+        self.answer.recv().await.ok().filter(|_| self.me.here())
+    }
 }
 
 impl Relay {
     fn new(door: Arc<dyn Door>, cx: &mut Context<Self>) -> Self {
         let read = door.clone();
-        let read = cx.background_spawn(async move { Ok::<_, String>(read.signed_in()?.map(|api| Me { info: api.info(), api })) });
+        let read = blocking(move || Ok::<_, String>(read.signed_in()?.map(Me::new)));
         let task = cx.spawn(async move |this, cx| {
-            let me = read.await;
-            this.update(cx, |r, cx| {
-                match me {
-                    Ok(me) => r.me = me,
-                    Err(e) => r.note = Some(e),
-                }
-                cx.notify();
+            let Ok(me) = read.recv().await else { return };
+            this.update(cx, |r, cx| match me {
+                Ok(None) => {}
+                Ok(Some(me)) => r.enter(me, cx),
+                Err(e) => r.leave(Some(e), cx),
             })
             .ok();
         });
-        Self { door, me: None, note: None, task: Some(task), page: None, leaving: None, stuck: None }
+        Self { door, me: None, note: None, seen: None, offline: None, rounds: Some(task), page: None, leaving: None, stuck: None }
     }
 
-    fn enter(&mut self, api: Arc<dyn Api>, cx: &mut Context<Self>) {
-        (self.page, self.stuck) = (None, None);
-        let read = cx.background_spawn(async move { Me { info: api.info(), api } });
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let me = read.await;
-            this.update(cx, |r, cx| {
-                (r.me, r.note) = (Some(me), None);
-                cx.notify();
-            })
-            .ok();
-        }));
+    fn enter(&mut self, me: Me, cx: &mut Context<Self>) {
+        self.end(Some(me));
+        (self.note, self.page, self.stuck) = (None, None, None);
+        self.refresh(cx);
     }
 
     /// Goes on wherever the person goes meanwhile.
@@ -70,9 +108,9 @@ impl Relay {
             let Ok(done) = done.recv().await else { return };
             this.update(cx, |r, cx| {
                 r.leaving = None;
-                r.stuck = done.err();
-                if r.stuck.is_none() {
-                    r.me = None;
+                match done {
+                    Ok(()) => r.leave(None, cx),
+                    Err(e) => r.stuck = Some(e),
                 }
                 cx.notify();
             })
@@ -80,67 +118,75 @@ impl Relay {
         }));
         cx.notify();
     }
-}
 
-/// The account: who, where, and until when.
-pub(crate) struct Account {
-    relay: Entity<Relay>,
-}
-
-impl Account {
-    fn new(relay: Entity<Relay>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&relay, |_, _, cx| cx.notify()).detach();
-        Self { relay }
+    /// The account before `next` is over, and so is all it still waits for.
+    fn end(&mut self, next: Option<Me>) {
+        if let Some(old) = std::mem::replace(&mut self.me, next) {
+            old.here.store(false, Ordering::Relaxed);
+        }
     }
 
-    fn sign_out(&self, here_alone: bool, cx: &mut Context<Self>) {
-        self.relay.update(cx, |r, cx| r.sign_out(here_alone, cx));
+    /// Signed out: nothing of the account stays on screen.
+    fn leave(&mut self, why: Option<String>, cx: &mut Context<Self>) {
+        self.end(None);
+        (self.seen, self.offline, self.rounds, self.note) = (None, None, None, why);
+        // One still signing out must not end the next session, nor say it failed there.
+        (self.leaving, self.stuck) = (None, None);
+        cx.notify();
+    }
+
+    pub fn orgs(&self) -> &[OrgRow] {
+        self.seen.as_ref().map_or(&[], |s| &s.orgs)
+    }
+
+    /// Reads now, then every [`ROUND`].
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(me) = self.me.clone() else { return };
+        self.rounds = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Some(seen) = me.ask(|api| api.refresh(None)).get().await else { return };
+                let on = this.update(cx, |r, cx| r.took(seen, cx));
+                if !matches!(on, Ok(true)) {
+                    return;
+                }
+                cx.background_executor().timer(ROUND).await;
+            }
+        }));
+        cx.notify();
+    }
+
+    /// False once the session is over.
+    fn took(&mut self, seen: Result<Refreshed, String>, cx: &mut Context<Self>) -> bool {
+        match seen {
+            Ok(seen) => (self.seen, self.offline) = (Some(seen), None),
+            Err(e) if session_over(&e) => {
+                self.leave(Some("Your session ended. Sign in again.".into()), cx);
+                return false;
+            }
+            Err(e) => self.offline = Some(e),
+        }
+        cx.notify();
+        true
     }
 }
 
-impl Render for Account {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.global::<Theme>();
-        let relay = self.relay.read(cx);
-        let Some(Me { info, .. }) = &relay.me else { return div() };
-        let at = match &info.unpinned {
-            Some(_) => "a relay that is not pinned here".into(),
-            None => info.remote.clone().unwrap_or_else(|| mallee::places::this_host().into()),
-        };
-        let until = jiff::Timestamp::from_second(info.expires)
-            .map(|at| at.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string())
-            .unwrap_or_default();
-        let idle = relay.leaving.is_none();
-        div()
-            .debug_selector(|| "account-page".into())
-            .size_full()
-            .flex()
-            .justify_center()
-            .text_size(px(13.5))
-            .child(
-                div()
-                    .w(px(720.))
-                    .pt(px(36.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(div().text_size(px(19.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(info.name.clone()))
-                    .child(small(format!("Signed in to {at} until {until}"), t))
-                    .child(div().flex().child(
-                        button("sign-out", if idle { "Sign out" } else { "Signing out…" }, Look::Plain, idle, t)
-                            .on_click(cx.listener(|v, _, _, cx| v.sign_out(false, cx))),
-                    ))
-                    .children(info.unpinned.clone().filter(|_| relay.stuck.is_none()).map(|why| div().text_color(t.delt).child(why)))
-                    .when_some(relay.stuck.clone(), |d, why| {
-                        d.child(div().text_color(t.delt).child(why))
-                            .child(small("You can sign out on this machine alone. The relay ends the session itself within 24 hours.", t))
-                            .child(div().flex().child(
-                                button("forget", "Sign out here only", Look::Danger, idle, t)
-                                    .on_click(cx.listener(|v, _, _, cx| v.sign_out(true, cx))),
-                            ))
-                    }),
-            )
-    }
+/// A page's scrolling column, centred as the thread's is.
+fn blank(id: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .size_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .items_center()
+        .text_size(px(13.5))
+}
+
+/// A part of a page under its heading.
+fn headed(words: &'static str) -> Div {
+    let words = div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(words);
+    div().flex().flex_col().gap(px(8.)).pt(px(22.)).child(words)
 }
 
 /// What is shown in place of a thread.
@@ -150,6 +196,7 @@ pub(crate) enum Page {
     Account(Entity<Account>),
     /// A project's workflows: not the relay's, and there with nobody signed in.
     Factory(Entity<crate::factory::setup::Setup>),
+    Org(Entity<OrgPage>),
 }
 
 impl Page {
@@ -158,6 +205,7 @@ impl Page {
             Self::SignIn(v) => v.clone().into_any_element(),
             Self::Account(v) => v.clone().into_any_element(),
             Self::Factory(v) => v.clone().into_any_element(),
+            Self::Org(v) => v.clone().into_any_element(),
         }
     }
 
@@ -165,7 +213,21 @@ impl Page {
         match self {
             Self::SignIn(_) => "Sign in".into(),
             Self::Account(_) => "Account".into(),
+            Self::Org(_) => "Organization".into(),
             Self::Factory(v) => v.read(cx).title(),
+        }
+    }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "proof")))]
+impl Page {
+    /// No step of it runs, but for one that waits for a secret.
+    fn settled(&self, cx: &gpui::App) -> bool {
+        match self {
+            Self::SignIn(p) => !p.read(cx).busy() || p.read(cx).prompter.read(cx).open(),
+            Self::Account(p) => p.read(cx).settled(cx),
+            Self::Factory(_) => true,
+            Self::Org(p) => p.read(cx).settled(cx),
         }
     }
 }
@@ -210,8 +272,10 @@ impl Shell {
     /// The account row: its page, or the way in.
     pub(crate) fn open_account(&mut self, cx: &mut Context<Self>) {
         let Some(relay) = self.relay.clone() else { return };
-        let page = if relay.read(cx).me.is_some() {
-            Page::Account(cx.new(|cx| Account::new(relay, cx)))
+        let page = if let Some(me) = relay.read(cx).me.clone() {
+            let account = cx.new(|cx| Account::new(relay, me, cx));
+            cx.subscribe(&account, |shell, _, OpenOrg(org), cx| shell.open_org(org.clone(), cx)).detach();
+            Page::Account(account)
         } else if let Some(page) = relay.read(cx).page.clone() {
             // Once its step has ended, being shown is all that was left.
             if !page.read(cx).busy() {
@@ -234,6 +298,11 @@ impl Shell {
             .detach();
             Page::SignIn(page)
         };
+        self.show_page(page, cx);
+    }
+
+    /// Over whatever thread, new thread or notes were there.
+    fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.leave_new_thread(cx);
         self.leave_designs(cx);
         (self.in_notes, self.page) = (false, Some(page));
@@ -242,11 +311,50 @@ impl Shell {
         cx.notify();
     }
 
+    fn open_org(&mut self, org: String, cx: &mut Context<Self>) {
+        let Some(relay) = self.relay.clone() else { return };
+        let Some(me) = relay.read(cx).me.clone() else { return };
+        let page = cx.new(|cx| OrgPage::new(relay, me, org, cx));
+        self.show_page(Page::Org(page), cx);
+    }
+
+    /// The organizations this device may act in, over the sidebar. Nothing without one.
+    pub(crate) fn org_row(&self, row: Div, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let t = cx.global::<Theme>();
+        let orgs: Vec<_> = self.relay.as_ref()?.read(cx).orgs().iter().filter(|o| o.approved).map(|o| o.org.clone()).collect();
+        let open = match &self.page {
+            Some(Page::Org(page)) => Some(page.read(cx).org.clone()),
+            _ => None,
+        };
+        let shown = open.clone().or_else(|| orgs.first().cloned())?;
+        let hover = t.hov;
+        let several = orgs.len() > 1;
+        // The next one, once one is open.
+        let next = match orgs.iter().position(|o| Some(o) == open.as_ref()) {
+            Some(at) => orgs[(at + 1) % orgs.len()].clone(),
+            None => shown.clone(),
+        };
+        Some(
+            row.id("org-row")
+                .debug_selector(|| "org-row".into())
+                .role(Role::Button)
+                .aria_label(format!("Organization {shown}"))
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .text_color(t.t2)
+                .hover(move |s| s.bg(hover))
+                .child(div().min_w_0().flex_1().truncate().child(shown))
+                .when(several, |r| r.child(icon!("updown", t.t3).size(px(12.))))
+                .on_click(cx.listener(move |shell, _, _, cx| shell.open_org(next.clone(), cx))),
+        )
+    }
+
     pub(crate) fn account_row(&self, row: Div, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let t = cx.global::<Theme>();
         let me = self.relay.as_ref().and_then(|r| r.read(cx).me.as_ref());
         let hover = t.hov;
-        let open = !self.in_notes && matches!(self.page, Some(Page::Account(_) | Page::SignIn(_)));
+        let open = !self.in_notes && matches!(self.page, Some(Page::Account(_) | Page::SignIn(_) | Page::Org(_)));
         let name = me.map_or("Sign in…", |m| &m.info.name).to_owned();
         row.id("account-row")
             .debug_selector(|| "account-row".into())
@@ -269,52 +377,7 @@ impl Shell {
 }
 
 #[cfg(all(debug_assertions, feature = "proof"))]
-impl Shell {
-    /// `MALLEE_DESKTOP_RELAY`: steps parted by `;` (`account`, `key:<keys>`, `type:<words>`, `wait:<ms>`, and `secret`,
-    /// which types a made-up password), then prints `ready` and stays up to be photographed from outside.
-    pub(crate) fn proof_relay(&mut self, cx: &mut Context<Self>) -> bool {
-        let Ok(steps) = std::env::var("MALLEE_DESKTOP_RELAY") else { return false };
-        if std::mem::replace(&mut self.proof_started, true) {
-            return true;
-        }
-        cx.spawn(async move |_, cx| {
-            let executor = cx.background_executor().clone();
-            let wait = |ms| executor.timer(std::time::Duration::from_millis(ms));
-            wait(2500).await;
-            let Some(shell) = cx.update(|cx| crate::shell_window(cx)) else { return };
-            let window = gpui::AnyWindowHandle::from(shell);
-            for step in steps.split(';').filter(|s| !s.is_empty()) {
-                let (step, with) = step.split_once(':').unwrap_or((step, ""));
-                let typed = if step == "secret" { "a made up password" } else { with };
-                match step {
-                    "account" => {
-                        shell.update(cx, |s, _, cx| s.open_account(cx)).ok();
-                    }
-                    "key" => {
-                        let stroke = gpui::Keystroke::parse_with_os(with, cx.update(|cx| cx.platform_info().os));
-                        window.update(cx, |_, w, cx| w.dispatch_keystroke(stroke.expect("key"), cx)).ok();
-                    }
-                    "type" | "secret" => {
-                        for c in typed.chars() {
-                            let stroke = gpui::Keystroke {
-                                key: if c == ' ' { "space".into() } else { c.to_string() },
-                                key_char: Some(c.to_string()),
-                                modifiers: Default::default(),
-                            };
-                            window.update(cx, |_, w, cx| w.dispatch_keystroke(stroke, cx)).ok();
-                        }
-                    }
-                    "wait" => wait(with.parse().expect("ms")).await,
-                    _ => panic!("no step {step}"),
-                }
-                wait(400).await;
-            }
-            println!("ready");
-        })
-        .detach();
-        true
-    }
-}
+mod proof;
 
 #[cfg(test)]
 mod tests;

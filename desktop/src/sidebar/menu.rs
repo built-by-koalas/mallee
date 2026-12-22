@@ -106,7 +106,7 @@ const ITEM: f32 = 22.;
 const RULE: f32 = 9.;
 const PAD: f32 = 5.;
 
-fn panel(id: &'static str, width: f32, t: &Theme) -> Stateful<Div> {
+pub(crate) fn panel(id: &'static str, width: f32, t: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
