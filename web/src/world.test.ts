@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { read, type FromServer } from "./wire.ts";
-import { apply, ask, find, refuse, type World } from "./world.ts";
+import { apply, ask, close, find, refuse, type World, unasked } from "./world.ts";
 
 const after = (world: World, ...lines: object[]): World => lines.reduce<World>((w, line) => apply(w, read<FromServer>(JSON.stringify(line))), world);
 const turn = (n: number, text: string, before = false): object => ({ event: "turn", turn: { n, kind: "said", text }, ...(before && { before }) });
@@ -101,4 +101,8 @@ test("after Stop not confirmed, once the agent ends by itself, a new turn shows 
   // C32: a Stop note arriving right after a resting state is ignored so it never leaks into the next turn
   w = after(w, { event: "note", text: "Stop not confirmed · check the agent's screen or try again" });
   assert.equal(w.open?.note, "Cancelled before sending");
+});
+
+test("the box that is shown while the page still connects is the same one once its thread is asked for", () => {
+  for (const world of [{}, close(ask({}, "b"))]) assert.equal(unasked(world, "a").view, ask(world, "a").open?.view);
 });
