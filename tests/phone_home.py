@@ -313,7 +313,7 @@ cid = "queued-" + pane[1:]
 file = home / ".codex/sessions/2026/12/22" / f"rollout-2026-12-22T10-00-00-{cid}.jsonl"
 file.parent.mkdir(parents=True, exist_ok=True)
 def tag(key, value): subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_" + key, value], check=True)
-def write(type, **payload):
+def write(type, /, **payload):
     with file.open("a") as out: print(json.dumps(dict(type=type, timestamp="2026-12-22T10:00:00Z", payload=payload)), file=out)
 def item(type, **more): write("response_item", type=type, **more)
 def message(role, text): item("message", role=role, content=[dict(type="text", text=text)])
@@ -887,12 +887,16 @@ def paste_part(home, repo, phone):
     phone.state(lambda r: r.get("thread") == thread and r["busy"])
     (home / "opencode-other").write_text(pane[1:])
     wait_for(lambda: "Whose plums?" in mux(home, "capture-pane", "-pt", pane), "the other one is not drawn")
-    time.sleep(3.5)
-    assert "This thread changed" in phone.ask("say", text="Stop that", steer=True, **here).get("error", ""), phone.events[-1]
-    assert "This thread changed" in phone.ask("interrupt", **here).get("error", ""), phone.events[-1]
+    # refused from the first moment, and once mallee has let go of the window that says so
+    for let_go in (False, True):
+        if let_go: phone.state(lambda r: r.get("thread") == thread and not r["target"])
+        for no in (phone.ask("say", text="Stop that", steer=True, **here), phone.ask("interrupt", **here)):
+            assert no.get("code") == "gone" or not let_go and "This thread changed" in no.get("error", ""), no
     assert len(keys.read_text().splitlines()) == 2, keys.read_text()
     (home / "opencode-other").unlink()
     wait_for(lambda: "Whose plums?" not in mux(home, "capture-pane", "-pt", pane), "the other one is still drawn")
+    # the next list has it in its thread again
+    phone.state(lambda r: r.get("thread") == thread and r["target"] == target and r["busy"])
     assert phone.ask("interrupt", **here).get("result") is True, phone.events[-1]
     phone.state(lambda r: r.get("thread") == thread and not r["busy"] and not r["stopping"])
     assert [json.loads(l) for l in keys.read_text().splitlines()] == ["\x1b"] * 4 and len(said(pane)) == 9, keys.read_text()
@@ -1020,6 +1024,7 @@ def queued_part(home, repo, phone):
     # as it ships: shown, and answered on its machine, a no too
     other = Phone(home, ships=True)
     try:
+        assert other.ask("watch")["result"] is True
         other.home(lambda h: any(t["thread"] == thread and t["live"] for t in h["threads"]))
         assert other.ask("open", thread=thread).get("result") is True, other.events[-1]
         shown = other.state(lambda r: r.get("thread") == thread and r["target"] and (r.get("asks") or {}).get("command") == "ls build" and r["asks"]["request"])

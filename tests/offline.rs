@@ -95,8 +95,9 @@ nested*) gone ;;
 esac
 export HOME="{1}" XDG_CONFIG_HOME="{1}/.config" SHELL=/bin/sh
 cd "$HOME"
-# (its stdin kept open for it as 3: where sh is dash, one run behind has /dev/null for 0 already, and ends at once)
-case "$*" in *"mallee connect"*) exec 3<&0; sh -c "$*" <&3 & echo $! > "$D/stream"; wait; exit 255 ;; esac
+# (its stdin kept open for it as 3: where sh is dash, one run behind has /dev/null for 0 already, and ends at once.
+# exec: Ubuntu's dash stays in front of the command it runs, and a kill of it would leave the stream standing)
+case "$*" in *"mallee connect"*) exec 3<&0; sh -c "exec $*" <&3 & echo $! > "$D/stream"; wait; exit 255 ;; esac
 exec sh -c "$*"
 "#, dir.display(), lab.display()));
     std::fs::write(dir.join("net"), "up").unwrap();
@@ -419,6 +420,17 @@ fn app(dir: &Path) {
     // its stream open and heard first: a machine whose word comes while a send asks for it is there, and is
     // told; one whose stream never opened is tried again and again
     shows("1 of 1 responding", 15);
+    // which conversation it is in is not known: yours to send or not, never sent by itself
+    types("/next garden.side first words");
+    enter();
+    shows("does not say which conversation it is in", 5);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!heard().contains("first words"), "{}", heard());
+    tmux(&["send-keys", "-t", "=app:", "M-Up"]);
+    shows("/next garden.side first words", 2);
+    clear("/next garden.side first words");
+    // it says so from here on, as an agent's hooks do
+    mux::tag(&mux::all_panes().into_iter().find(|p| p.name == "typed").unwrap().id, "session", "c1");
     // told once it rests: ssh takes 3s to find the machine gone, and what is typed shows all the while
     net("sinking");
     let _ = std::fs::remove_file(dir.join("master"));

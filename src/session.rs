@@ -671,6 +671,8 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             "claude" => (live::working(&t.agent, &seen), claude_interrupted(&seen)),
             _ => (live::working(&t.agent, &seen), false),
         };
+        // (a question under the banner: it asks, whatever was stopped before)
+        let interrupted = interrupted && !asks::may_ask(&t.agent, &seen);
         let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
         // a sub with no screen of its own asks in its stream
         let asks = match t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
@@ -3119,9 +3121,11 @@ impl Session {
         let just_sent = self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
         if self.state.interrupted && self.stopping.is_some() && self.steered && self.pending.is_some() { return self.goes_on(); }
         if self.state.interrupted && (!just_sent || self.stopping.is_some()) && self.state.asks.is_none() {
-            // stopped from here in a command it was allowed, its hook still says it asks
-            if self.hook == "busy" || (self.hook == "asks" && self.stopping.is_some()) {
-                if !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
+            // (claude and codex say nothing to their hooks after a no, or stopped in a command they were allowed: "asks" stays.
+            // After a no it is only read as rest here: the pane's own mark may be of a request whose box isn't drawn yet)
+            if matches!(self.hook.as_str(), "busy" | "asks") {
+                let ours = self.hook == "busy" || self.stopping.is_some();
+                if ours && !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
                 self.hook = "done".into();
             }
             if self.stopped.is_none() { self.confirm_stop(); }
@@ -3801,6 +3805,10 @@ mod tests {
         s.take(Msg::Pane(0, "busy".into(), String::new()));
         assert!(!s.busy && s.stopped.is_some() && s.stopping.is_none() && s.done.is_none());
         assert_eq!(s.note, "Interrupted");
+        // after a no its hooks still say it asks
+        s.hook = "asks".into();
+        s.settle();
+        assert_eq!(s.hook, "done");
         s.record_send("continue", None, false);
         s.settle();
         assert!(s.working() && s.note.is_empty());

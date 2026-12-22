@@ -28,7 +28,10 @@ echo "$host" >>"$FAKE/calls"
 n=0; for p in "$FAKE/open"/*; do kill -0 "${p##*/}" 2>/dev/null && n=$((n+1)); done
 [ $n -lt 10 ] || { echo "mux_client_request_session: session request failed: Session open refused by peer" >&2; exit 255; }
 mkdir -p "$FAKE/open"; : >"$FAKE/open/$$"; SSH_PID=$$; export SSH_PID
-HOME=$FAKE/$host; export HOME; cd; exec sh -c "$*"
+HOME=$FAKE/$host; export HOME; cd
+# Ubuntu's dash stays in front of the one command it runs: killed as SSH_PID, it would leave that running, connected.
+case "$*" in "'"*) exec sh -c "exec $*";; esac
+exec sh -c "$*"
 "#;
 
 const MALLEE: &str = r#"#!/bin/sh

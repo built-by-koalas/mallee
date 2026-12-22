@@ -387,7 +387,8 @@ fn an_opencode_that_may_have_the_thread_is_offered_and_no_second_one_started() {
         // one that says another conversation is no reason
         tmux(&["set-option", "-p", "-t", &pane, "@mallee_session", "ses_other"]);
         let free = !app.offers_terminal(&conv);
-        let panes = tmux(&["list-panes", "-a"]).lines().count();
+        // (mallee's own tmux client sits in a session of its own)
+        let panes = tmux(&["list-panes", "-a", "-F", "#{session_name}"]).lines().filter(|s| *s != mallee_mux::tmux::WATCH).count();
         tmux(&["kill-server"]);
         assert!(said.starts_with("⌃\\ opens the terminal of the opencode that runs here"), "{said}");
         assert_eq!((app.input.text.as_str(), app.session.starting.is_some(), panes), ("not sent yet", false, 1));
@@ -668,6 +669,39 @@ fn screen(app: &mut App) -> Vec<String> {
 }
 
 #[test]
+fn a_long_question_stays_under_the_tabs() {
+    alone("a_long_question_stays_under_the_tabs", || {
+        for h in [12, 16, 24, 30, 48] {
+            let (mut app, _tx) = app();
+            app.session.state.asks = Some(long_approval());
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
+            t.draw(|f| view::draw(&mut app, f)).unwrap();
+            let b = t.backend().buffer();
+            let rows: Vec<String> = (0..h).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect()).collect();
+            assert!(rows[1].chars().all(|c| matches!(c, '─' | '━')) && (h < 16 || rows[2].trim().is_empty()), "{h}: {rows:#?}");
+            assert!(rows[2..].iter().any(|r| r.contains("codex asks you")) && rows.iter().any(|r| r.contains("Bash command")) && rows.iter().any(|r| r.contains("1  Yes")), "{h}: {rows:#?}");
+        }
+    });
+}
+
+#[test]
+fn a_question_one_row_too_long_is_shown_whole() {
+    alone("a_question_one_row_too_long_is_shown_whole", || {
+        // eight rows: a line of the draft, what sends, two choices, and four for a text of four or five
+        for (command, whole) in [("ls\npwd", true), ("ls\npwd\nid", false)] {
+            let (mut app, _tx) = app();
+            app.layout.questions.rows = 8;
+            app.input.set("next draft");
+            app.session.state.asks = Some(runs(command));
+            let rows = screen(&mut app);
+            let has = |words: &str| rows.iter().any(|r| r.contains(words));
+            assert!(has("Bash command") && has("1  Yes") && has("2  No") && has("next draft"), "{rows:#?}");
+            assert_eq!((has("Do you want to proceed?"), has("more line"), app.question.whole.get()), (whole, !whole, whole), "{rows:#?}");
+        }
+    });
+}
+
+#[test]
 fn a_question_only_the_terminal_answers_says_so_at_once() {
     alone("a_question_only_the_terminal_answers_says_so_at_once", || {
         let (mut app, _tx) = app();
@@ -860,6 +894,32 @@ fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
     });
 }
 
+#[test]
+fn the_same_command_wrapped_anew_is_read_from_its_start() {
+    alone("the_same_command_wrapped_anew_is_read_from_its_start", || {
+        let (mut app, _tx) = app();
+        let words: Vec<String> = (1..=120).map(|n| format!("part-{n:03}")).collect();
+        let wrapped = |n: usize| Asks { text: words.chunks(n).map(|l| l.join(" ")).collect::<Vec<_>>().join("\n"), ..long_approval() };
+        let (narrow, wide) = (wrapped(3), wrapped(7));
+        assert!((narrow.text.lines().count(), wide.text.lines().count()) == (40, 18) && mallee::asks::same_content(&narrow, &wide));
+        app.session.state.asks = Some(narrow.clone());
+        app.question.given = true;
+        screen(&mut app);
+        // 30 of its 40 rows read, and back at its top
+        app.question.read.set((app.question.read.get().0, 30));
+        app.session.state.asks = Some(wide);
+        assert!(!screen(&mut app).iter().any(|r| r.contains("part-120")));
+        assert!(!app.question.whole.get() && app.question.read.get().1 < 18, "{:?}", app.question.read.get());
+        types(&mut app, "1\n");
+        assert!(!app.question.sending);
+        // read whole, it stays so however it is wrapped
+        app.question.whole.set(true);
+        app.session.state.asks = Some(narrow);
+        screen(&mut app);
+        assert!(app.question.whole.get());
+    });
+}
+
 /// An approval of these lines, as claude's box has them.
 pub(super) fn runs(command: &str) -> Asks {
     let text = format!("Bash command\n{command}\nDo you want to proceed?");
@@ -879,7 +939,8 @@ fn the_card_shows_a_commands_own_lines_and_marks_the_rows_it_makes() {
         let (mut app, _tx) = app();
         app.session.state.asks = Some(runs("echo\nrm -rf ~"));
         let rows = screen(&mut app);
-        assert!(two(&rows) && !rows.iter().any(|r| r.contains('⏎') || r.contains('↪')), "{rows:#?}");
+        // (the ⏎ on its button is the key's)
+        assert!(two(&rows) && !rows.iter().any(|r| r.contains('⏎') && !r.contains("⏎ Send to codex") || r.contains('↪')), "{rows:#?}");
         // a character that hides is spelled out, and the question kept as it came
         app.session.state.asks = Some(runs("echo a\u{202e}b"));
         assert!(screen(&mut app).iter().any(|r| r.contains("echo a\\u{202e}b")));

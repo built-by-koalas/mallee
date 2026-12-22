@@ -626,11 +626,12 @@ fn noted(own: &str) -> String {
 }
 
 /// The session a sub's claude was in last on its machine, its process there ended if it runs on without its
-/// connection: two would write to one session.
+/// connection: two would write to one session. One that ended and is not yet collected (Z) is still listed, by name.
 fn last_session(p: &mux::Pane) -> Result<String, String> {
-    let line = format!(r#"{}; read -r p at < "$f.pid" && [ -n "$at" ] || {{ echo "mallee-own none"; exit; }}
-if [ "$(born "$p")" = "$at" ]; then kill "$p"; n=0; while kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done; fi
-case "$(ps -o args= -p "$p")" in *claude*) echo "mallee-own running" ;; *) s=$(cat "$f"); echo "mallee-own ${{s:-none}}" ;; esac"#, noted(&p.own));
+    let line = format!(r#"{}; runs() {{ case "$(ps -o stat= -o args= -p "$p")" in [!Z]*claude*) ;; *) false ;; esac; }}
+read -r p at < "$f.pid" && [ -n "$at" ] || {{ echo "mallee-own none"; exit; }}
+if [ "$(born "$p")" = "$at" ]; then kill "$p"; n=0; while runs && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done; fi
+if runs; then echo "mallee-own running"; else s=$(cat "$f"); echo "mallee-own ${{s:-none}}"; fi"#, noted(&p.own));
     use crate::remote::machine as hosts;
     let m = hosts::Machine { name: p.machine.clone(), ssh: p.ssh.clone(), ..Default::default() };
     match hosts::request(&m, &line).unwrap_or_default().lines().find_map(|l| l.strip_prefix("mallee-own ")) {

@@ -381,6 +381,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     let room = bottom.saturating_sub(y + 1) as usize - editing;
     let mut rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
     let text = question_text(&rows);
+    // one row too many: the blank one over the choices goes, never a line for a row that says one is missing
+    if rows.len() == room + 1 { rows.remove(text); }
     // too long for the screen: its text goes by over the choices, which stay. Where they leave it no two rows, all goes by
     let win = room.saturating_sub(rows.len() - text);
     let pinned = rows.len() > room && win >= 2;
@@ -391,7 +393,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         q.whole.set(false);
         q.read.set((w, 0));
         q.offset.set(0);
-    } else if q.read.get().0 != w && !q.whole.get() {
+    } else if !q.whole.get() && (q.read.get().0 != w || q.shown.borrow().as_ref().is_some_and(|(_, was, _)| was.text != a.text)) {
+        // (its agent's window can wrap the same words anew: as many rows are not the same rows)
         q.read.set((w, 0));
         q.offset.set(0);
     }
@@ -2734,7 +2737,8 @@ fn composer_rows(app: &App, w: u16, height: u16) -> u16 {
         app.question.air.set(if height >= 28 && a.options.len() <= 5 { 2 } else { u8::from(height >= 20) });
         // laid out as wide as it is drawn: inside its bar and margins
         let w = w.saturating_sub(4);
-        let room = height.saturating_sub(5 + composer_chips(app));
+        // under the tabs, with who asks over it and a row of its ground below
+        let room = height.saturating_sub(3 + grid::top(height) + footer_spacing(height).1 + composer_chips(app));
         let limit = if prefs.rows == 0 { room } else { room.min(prefs.rows) } as usize;
         let fixed = 1 + (!a.tabs.is_empty()) as usize + answer_rows(app, w);
         let lay = || question_body(&app.question, a, app.session.own_key(), w, prefs.notes, limit.saturating_sub(fixed));

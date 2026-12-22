@@ -799,11 +799,12 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     crate::sub::at_prompt(owner)?;
     // a terminal that takes whole lines echoes them, and has no editor to look in
     let lines = !matches!(tmux::line_input(pane), Ok(false));
+    let asked = tagged(pane, "permission");
     let ready = || {
         let panes = all_panes();
         let p = owner.current(&panes)?;
         let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane])?;
-        if !takes_words(Some(p), agent, &screen) { return Err(NO_PROMPT.into()); }
+        if !takes_words(Some(p), agent, &screen) || asked_since(pane, &asked) { return Err(NO_PROMPT.into()); }
         Ok(())
     };
     mallee_mux::tmux::say_checked(pane, agent, text, |typed| {
@@ -820,10 +821,14 @@ const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal
 
 /// Whether words typed on this screen are a message: at a question, the Enter after them would take its marked choice.
 fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
-    !(screen.trim().is_empty() || p.is_some_and(|p| p.state == "asks" || crate::sub::background_question(p, screen))
+    !(screen.trim().is_empty() || p.is_some_and(|p| p.state == "asks" && !crate::session::stopped_short(agent, screen) || crate::sub::background_question(p, screen))
         || crate::asks::on_screen(agent, screen).is_some() || crate::live::sign_in(screen)
         || (agent == "codex" && crate::session::codex_locked(screen)))
 }
+
+/// Whether the agent asked leave for something new since `asked` was read: its hook notes that before it says "asks", so a
+/// fresh request isn't taken for the one an "Interrupted" on its screen was about, before its box is drawn.
+fn asked_since(pane: &str, asked: &str) -> bool { tagged(pane, "permission") != asked }
 
 /// Ghostty gives no screen out: whether the agent asks something there can't be seen, so nothing is typed.
 fn can_look(mux: Mux) -> Result<(), String> {
@@ -836,13 +841,14 @@ fn can_look(mux: Mux) -> Result<(), String> {
 fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> Result<(), String> {
     let mux = under();
     can_look(mux)?;
+    let asked = tagged(pane, "permission");
     let ready = || {
         let panes = all_panes();
         let p = match owner {
             Some(owner) => Some(owner.current(&panes)?),
             None => panes.iter().find(|p| p.id == pane && p.agent == agent),
         };
-        if takes_words(p, agent, &capture(pane)) { Ok(()) } else { Err(NO_PROMPT.to_string()) }
+        if takes_words(p, agent, &capture(pane)) && !asked_since(pane, &asked) { Ok(()) } else { Err(NO_PROMPT.to_string()) }
     };
     ready()?;
     if mux == Mux::Hc { return mux.say(pane, agent, text); }
@@ -927,6 +933,11 @@ mod tests {
         assert!(!takes_words(None, "codex", approval) && !takes_words(None, "codex", " \n") && takes_words(None, "codex", &rest));
         let asks = Pane { agent: "codex".into(), state: "asks".into(), ..Default::default() };
         assert!(!takes_words(Some(&asks), "codex", &rest) && takes_words(Some(&Pane { state: "done".into(), ..asks.clone() }), "codex", &rest));
+        // claude after a no: no hook says that it rests, its screen does (seen with 2.x, 2026-12-22)
+        let rule = "─".repeat(40);
+        let no = format!("❯ make it\n  Did not run 1 call\n  ⎿  $ touch made-by-test\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on\n");
+        assert!(takes_words(Some(&asks), "claude", &no));
+        assert!(!takes_words(Some(&asks), "claude", &no.replace("Interrupted · What should Claude do instead?", "done")));
     }
 
     #[test]

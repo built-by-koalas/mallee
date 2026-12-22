@@ -1,4 +1,5 @@
 """Nothing a person typed vanishes, goes to another agent, or goes twice. Run with python3 tests/words_terminal.py target/debug/mallee [check…]."""
+from functools import partial
 from pathlib import Path
 import json
 import os
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from run_all import run_all
 from tui_terminal import Terminal, end_servers, ends_cleanly, environment, prepare
 
 # claude as mallee sees it: its prompt, hooks, transcript, steering, and that, stopped, it goes on at once with what steered it.
@@ -99,7 +101,8 @@ class Garden:
         self.home, self.repo, _, agent = prepare(root)
         agent.write_text(CLAUDE)
         agent.chmod(0o700)
-        (self.home / ".zshrc").touch() # else zsh asks to make one
+        # a short prompt: one with the machine's name and the folder breaks what is typed after it over two rows
+        for rc in (".zshrc", ".bashrc", ".profile"): (self.home / rc).write_text("PS1='$ '\n")
         self.git("init", "-q", "-b", "main")
         (self.repo / "seeds.txt").write_text("peas\nbeans\n")
         self.git("add", ".")
@@ -602,7 +605,7 @@ def number(root: Path):
     g.t.expect("Type something")
     # It could begin words of your own: marked, and sent by Enter.
     g.t.keys("2")
-    g.t.expect("Choose 2")
+    g.t.expect("❯ 2  Integration")
     time.sleep(.5)
     assert unsent()
     g.t.keys("Enter")
@@ -672,9 +675,10 @@ CHECKS = [steered, esc, shell, inbox, unsent, queued, ends, killed, ended, comme
 
 if __name__ == "__main__":
     ends_cleanly()
-    for check in CHECKS:
-        if sys.argv[2:] and check.__name__ not in sys.argv[2:]: continue
-        with tempfile.TemporaryDirectory(prefix="mw-", dir="/tmp") as directory:
+
+    def run_check(check):
+        # (a shell that ends can still write its history while the folder goes)
+        with tempfile.TemporaryDirectory(prefix="mw-", dir="/tmp", ignore_cleanup_errors=True) as directory:
             root = Path(directory).resolve()
             try:
                 check(root)
@@ -686,3 +690,7 @@ if __name__ == "__main__":
                 raise
             finally:
                 end_servers(root)
+
+    checks = [check for check in CHECKS if not sys.argv[2:] or check.__name__ in sys.argv[2:]]
+    if not run_all(partial(run_check, check) for check in checks):
+        sys.exit(1)

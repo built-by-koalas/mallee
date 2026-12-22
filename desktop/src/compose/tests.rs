@@ -1130,31 +1130,37 @@ fn a_thread_answers_only_the_command_it_showed() {
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert!(copied.starts_with("cd '") && copied.ends_with("' && mallee"), "{copied}");
     assert_eq!(received(), b"1");
-    doc.update(cx, |v, _| v.compose.queue.push("later".into()));
+    // Drawn before the click: the queued row moves the button down.
+    doc.update(cx, |v, cx| {
+        v.compose.queue.push("later".into());
+        v.update_tail(false, cx);
+    });
+    cx.run_until_parked();
+    // The stop waits for the agent on the test's own thread, so the agent goes on from another.
+    let agent = std::thread::spawn({
+        let (repo, id) = (repo.to_path_buf(), id.clone());
+        move || {
+            let draws = |n: &str| {
+                let screen = repo.join("parent.screen");
+                fs::write(screen.with_extension("tmp"), n).unwrap();
+                fs::rename(screen.with_extension("tmp"), &screen).unwrap();
+            };
+            assert_eq!(written(&repo.join("parent"), |b| b.len() > 1), b"1\x1b");
+            // While it winds down it isn't stopped.
+            mux::tag(&id, "state", "busy");
+            std::thread::sleep(Duration::from_millis(500));
+            // Nor while something on its screen moves, whatever that is.
+            draws("10");
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!(mux::tagged(&id, "state"), "busy");
+            draws("0");
+            Instant::now()
+        }
+    });
     click(cx, "stop-asking");
-    assert_eq!(written(&repo.join("parent"), |b| b.len() > 1), b"1\x1b");
-    // While it winds down it isn't stopped, and nothing queued goes.
-    mux::tag(&id, "state", "busy");
-    for _ in 0..5 {
-        tick(cx);
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    doc.read_with(cx, |v, _| assert!(v.compose.sending && v.compose.queue == ["later"]));
-    let draws = |n: &str| {
-        let screen = repo.join("parent.screen");
-        fs::write(screen.with_extension("tmp"), n).unwrap();
-        fs::rename(screen.with_extension("tmp"), &screen).unwrap();
-    };
-    // Nor while something on its screen moves, whatever that is.
-    draws("10");
-    for _ in 0..25 {
-        tick(cx);
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    doc.read_with(cx, |v, _| assert!(v.compose.sending));
-    assert_eq!(mux::tagged(&id, "state"), "busy");
+    let rests = agent.join().unwrap();
+    assert!(rests.elapsed() > Duration::from_millis(1500), "stopped before it rested");
     // At rest, though its hook never says so, it is: the queue waits for the person, who can write again.
-    draws("0");
     for _ in 0..500 {
         tick(cx);
         if doc.read_with(cx, |v, _| !v.compose.sending && !v.compose.asking() && v.compose.state == State::Done) {
