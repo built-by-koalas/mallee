@@ -353,3 +353,35 @@ fn new_thread_is_always_last_and_says_what_is_typed() {
         assert_eq!(s.new_thread.as_ref().unwrap().read(cx).draft_text(), "zzz nothing");
     });
 }
+
+#[test]
+fn title_matches_come_first_a_thread_shows_its_conversation_and_review_opens() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = shell(&mut app, None);
+    view.update(cx, |s, cx| {
+        // The first only runs in a worktree named so.
+        let threads = &mut s.data.as_mut().unwrap().projects[0].threads;
+        threads[0].head.worktree = "review-fixes".into();
+        s.open_tab(Tab::Review, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.simulate_input("review");
+    let found = titles(&view, cx);
+    assert_eq!(found[..2], ["review-50", "Make saving atomic"]);
+    // Both shells' second line has the worktree's name.
+    assert_eq!(found[found.len() - 3..], ["Review", "Open shell", "New shell"]);
+    assert_eq!(picked(&view, cx), 0);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.simulate_input("saving");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| s.active_tab().is_none() && s.current_tabs().unwrap().other == [Tab::Review]));
+    cx.simulate_keystrokes(crate::PALETTE_KEY);
+    cx.simulate_input("review");
+    cx.run_until_parked();
+    let row = titles(&view, cx).iter().position(|t| t == "Review").unwrap();
+    crate::review::tests::click(cx, format!("palette-row-{row}").leak());
+    assert!(view.read_with(cx, |s, _| s.active_tab() == Some(&Tab::Review)));
+}
