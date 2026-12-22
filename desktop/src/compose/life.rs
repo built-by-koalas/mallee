@@ -221,6 +221,14 @@ fn an_opencode_is_in_the_thread_its_window_says_and_in_no_other() {
     let refused = |r: Result<bool, String>| assert!(r.unwrap_err().contains("doesn't say which conversation"));
     refused(say(&mut again));
     assert_eq!(running(), std::slice::from_ref(&pane));
+    // On its start page it shows none, and says so for as long as it runs.
+    let can = || mux::can_resume("opencode", "ses_1", &at, &mux::all_panes()).is_ok();
+    mux::tag(&pane, "start", "999999");
+    assert!(!can());
+    mux::tag(&pane, "start", &mux::pid(&pane).unwrap().to_string());
+    assert!(can());
+    mux::untag(&pane, "start");
+    assert!(!can());
 
     // Once it says another, the thread is taken up again in a window of its own. One that never says what it shows is
     // not kept for the next message, which starts no third.

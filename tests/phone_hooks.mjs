@@ -50,6 +50,7 @@ try {
     at = id ? { type: 'session', sessionID: id } : { type: 'home' };
     if (id === 'deeper') await delay(600);
     await until(() => display('#{@mallee_session}') === named, 'opencode 2 did not name the session it went to: ' + id);
+    await until(() => display('#{@mallee_start}') === (id ? '' : String(process.pid)), 'opencode 2 said its start page wrongly: ' + id);
   }
   // tmux not answering for a while
   const path = process.env.PATH;

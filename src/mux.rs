@@ -134,7 +134,7 @@ impl Pane {
     }
 }
 
-/// Another mallee, by its process id, still runs.
+/// Another mallee, or the window of an opencode, by its process id, still runs.
 pub fn followed_elsewhere(pid: &str) -> bool {
     !pid.is_empty() && pid != std::process::id().to_string() && std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
@@ -659,6 +659,8 @@ pub fn can_resume(agent: &str, id: &str, cwd: &str, panes: &[Pane]) -> Result<()
     if !says_itself(agent) { return Ok(()); }
     for p in panes.iter().filter(|p| p.agent == agent && p.alive != Some(false) && p.in_directory(cwd)) {
         if p.conversation().is_empty() {
+            // on its start page, as its window says while it runs: it shows none
+            if followed_elsewhere(&tagged(&p.id, "start")) { continue; }
             return Err(format!("An {agent} in this folder doesn't say which conversation it shows. Nothing was sent. Close or restart that {agent}, then send again."));
         }
         if p.conversation() == id {

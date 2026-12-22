@@ -213,14 +213,16 @@ export default {
 const OPENCODE_WINDOW: &str = r#"// mallee-state: written by `mallee hooks on`; `mallee hooks off` takes it out.
 // Says on this opencode window's tmux pane which session it shows, as @mallee_session, and takes it off on its
 // start page (/new): all mallee knows of the pane's conversation. A subagent's session looked at is its root's
-// still. One this window has not read yet is not known: a wrong one is worse than none.
+// still. One this window has not read yet is not known: a wrong one is worse than none. That it is on its start
+// page is said as @mallee_start, this process's id: it shows no session at all.
 import { execFile } from "node:child_process";
 
 const pane = process.env.TMUX_PANE;
 const hc = process.env.MALLEE_MUX === "hc" ? process.env.HC_TERMINAL_ID : undefined;
-const say = (id) => new Promise((done, fail) => {
-  const [cmd, ...args] = hc ? ["hc", "label", hc, "mallee_session=" + id]
-    : id ? ["tmux", "set-option", "-p", "-t", pane, "@mallee_session", id] : ["tmux", "set-option", "-p", "-u", "-t", pane, "@mallee_session"];
+const label = (name, value) => ["set-option", "-p", ...(value ? ["-t", pane, name, value] : ["-u", "-t", pane, name])];
+const say = (id, start) => new Promise((done, fail) => {
+  const [cmd, ...args] = hc ? ["hc", "label", hc, "mallee_session=" + id, "mallee_start=" + start]
+    : ["tmux", ...label("@mallee_session", id), ";", ...label("@mallee_start", start)];
   execFile(cmd, args, { timeout: 3000 }, (e) => e ? fail(e) : done());
 });
 
@@ -238,9 +240,9 @@ export default {
         const get = (id) => ctx.data?.session?.get?.(id);
         let shown = at.type === "session" ? get(at.sessionID) : undefined;
         while (shown?.parentID) shown = get(shown.parentID);
-        const id = shown?.id ?? "";
+        const id = shown?.id ?? "", start = at.type === "home" ? String(process.pid) : "";
         // said once tmux has it: one that failed is said again at the next look
-        if (id !== said) { await say(id); said = id; }
+        if (id + " " + start !== said) { await say(id, start); said = id + " " + start; }
       } catch {} finally { saying = false; }
     };
     look();
