@@ -191,6 +191,50 @@ fn a_host_with_nothing_to_lose_ends_and_its_agent_and_draft_stay() {
     lab.sees("half a thought");
 }
 
+const TAKE_UP: &str = "claude --here --thread a1b2c3d4-0000-4000-8000-000000000001";
+
+#[test]
+fn a_thread_whose_terminal_was_closed_comes_to_the_next_mallee_at_once() {
+    // long before its host would end by itself
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.agents();
+    lab.keys(&["half a thought"]);
+    lab.sees("half a thought");
+    lab.close();
+    lab.open(TAKE_UP);
+    lab.sees("All done here.");
+    lab.ends(&host);
+    assert_eq!(lab.agents(), agents, "another agent was started, or its own ended");
+    lab.keys(&["C-z", "d"]);
+    lab.sees("half a thought");
+    lab.keys(&["C-u", "a long one", "Enter"]);
+    until("the message", || lab.thread().contains("a long one").then_some(()));
+}
+
+#[test]
+fn a_thread_that_cannot_come_is_refused_and_starts_nothing() {
+    let mut lab = Lab::new();
+    lab.grace = 600;
+    let host = lab.open("claude --here --say 'fix it'");
+    lab.sees("All done here.");
+    let agents = lab.agents();
+    lab.keys(&["/model opus"]);
+    lab.sees("/model opus");
+    // a second terminal, the first still there
+    lab.tmux(&lab.terminal(), &["new-window", "env", "-u", "TMUX", "-u", "TMUX_PANE", "/bin/sh"]);
+    lab.open(TAKE_UP);
+    lab.sees("This thread is open in another terminal window");
+    lab.close();
+    std::thread::sleep(Duration::from_secs(1));
+    lab.open(TAKE_UP);
+    lab.sees("half-written words are there");
+    assert!(!lab.tmux(&host, &["list-panes", "-a"]).is_empty(), "it ended with words not kept");
+    assert_eq!(lab.agents(), agents, "another agent was started, or its own ended");
+}
+
 /// From koala: a window host never takes an agent down with it.
 #[test]
 fn an_agent_in_the_middle_of_a_turn_finishes_it_after_its_host_is_gone() {

@@ -119,6 +119,50 @@ fn followed_elsewhere(pid: &str) -> bool {
     !pid.is_empty() && pid != std::process::id().to_string() && std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
+/// Another mallee, still running, follows the agent in this pane.
+pub fn held_elsewhere(pane: &str) -> bool {
+    followed_elsewhere(&tagged(pane, "follower"))
+}
+
+/// On an agent's pane: that a mallee would have it from the one that follows it, or that one's no.
+const WANTED: &str = "wanted";
+const PLEASE: &str = "please";
+
+/// Asks the mallee that follows this agent to let go of it. One left without a terminal keeps what was written
+/// there and ends itself; one with a terminal, or with something it can't keep, says no, and why.
+pub fn ask_free(pane: &str) -> Result<(), String> {
+    let owner = tagged(pane, "follower");
+    if !followed_elsewhere(&owner) { return Ok(()); }
+    if under() != Mux::Tmux { return Err("This agent already has a chat open.".into()); }
+    tag(pane, WANTED, PLEASE);
+    let asked = std::time::Instant::now();
+    let said = loop {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let said = tagged(pane, WANTED);
+        if !matches!(said.as_str(), "" | PLEASE) { break Err(said); }
+        if !followed_elsewhere(&owner) { break Ok(()); }
+        if asked.elapsed().as_secs() >= 6 { break Err("Another Mallee still has this thread · try again in a moment".into()); }
+    };
+    untag(pane, WANTED);
+    said
+}
+
+/// The agents of this mallee's that another asks for.
+pub fn asked_for() -> Vec<String> {
+    let me = std::process::id().to_string();
+    let form = format!("#{{@{}}}\t#{{pane_id}}\t#{{@{}}}", key("follower"), key(WANTED));
+    let all = crate::tmux::run(&["list-panes", "-a", "-F", &form]).unwrap_or_default();
+    all.lines().filter_map(|l| {
+        let [owner, pane, wanted] = l.split('\t').collect::<Vec<_>>()[..] else { return None };
+        (owner == me && wanted == PLEASE).then(|| pane.to_string())
+    }).collect()
+}
+
+/// Says no to who asked for this agent.
+pub fn refuse(pane: &str, why: &str) {
+    if tagged(pane, WANTED) == PLEASE { tag(pane, WANTED, why); }
+}
+
 // Serialize the read and write of the follower tag across processes, including SSH clients.
 fn follower_lock() -> std::io::Result<std::fs::File> {
     let path = crate::config_file("followers.lock");

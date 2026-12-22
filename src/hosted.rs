@@ -6,10 +6,11 @@
 //! so none goes with a host.
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use mallee::attention;
+use mallee::{attention, mux};
 
 /// How long a host waits for a terminal to come back. MALLEE_HOST_GRACE (seconds) sets it, for tests.
 const GRACE: Duration = Duration::from_secs(600);
@@ -22,9 +23,33 @@ const ENDS: u8 = 1;
 const READY: &str = "@mallee_ready";
 static STATE: AtomicU8 = AtomicU8::new(STAYS);
 
-/// No one can come back to this mallee, and nothing else runs beside it but other mallees.
+/// The agents another mallee asks this one for, which no terminal shows any more.
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// No one can come back to this mallee, and nothing else runs beside it but other mallees; or another asks for its agent.
 pub fn over() -> bool {
-    STATE.load(Relaxed) != STAYS
+    STATE.load(Relaxed) != STAYS || asked()
+}
+
+pub fn asked() -> bool {
+    !ASKED.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+pub fn refuse(why: &str) {
+    for pane in std::mem::take(&mut *ASKED.lock().unwrap_or_else(|e| e.into_inner())) { mux::refuse(&pane, why); }
+}
+
+/// Listens for another mallee that asks for an agent of this one's (`mux::ask_free`): refused at once where a
+/// terminal shows this one, else for the screen's loop to answer. Asked over the one connection kept to tmux.
+pub fn listen(socket: Option<String>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let mut panes = mux::asked_for();
+        if !panes.is_empty() && !socket.as_deref().is_some_and(deserted) {
+            for pane in std::mem::take(&mut panes) { mux::refuse(&pane, "This thread is open in another terminal window"); }
+        }
+        *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = panes;
+    });
 }
 
 /// No server is on this socket: no one can come by it.
