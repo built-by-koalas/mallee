@@ -617,6 +617,11 @@ def number(root: Path):
     assert "Chosen 1" not in g.t.expect("")
     g.t.keys("Escape")
     g.t.expect("Resume typed answer")
+    # The first number shows the words it goes behind; emptied, a number is a choice again.
+    g.t.keys("1")
+    g.t.expect("10 minutes1")
+    g.t.keys("C-u", "Escape")
+    g.t.expect("Type something", absent="10 minutes")
     g.t.keys("1", "Enter")
     g.t.expect("Chosen 1", absent="Type something")
     g.t.expect("Message claude")

@@ -216,7 +216,7 @@ fn a_queued_comment_is_not_picked_again_by_another_messages_failure() {
         app.session.busy = true;
         app.input.set("add retries");
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
-        let queued = &app.session.queue[0];
+        let queued = &app.session.queue[0].words;
         assert!(matches!(mallee::plan::said(queued), Some(mallee::plan::Said::Comment { line, words: "add retries" }) if line == "Step two"), "{queued}");
         hear(&mut app, &tx, Msg::SendFailed(0, "offline".into()));
         assert_eq!((app.input.text.as_str(), app.plan_pick()), ("", None));
@@ -259,6 +259,24 @@ fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
             assert_eq!((app.question.sending, app.session.state.asks.is_some()), (false, failed));
             assert_eq!((app.input.text.as_str(), app.session.pending.is_none()), ("later: 2 beds\nand corn", true));
         }
+    });
+}
+
+#[test]
+fn a_number_marks_then_moves_or_goes_on_with_the_words_begun() {
+    alone("a_number_marks_then_moves_or_goes_on_with_the_words_begun", || {
+        let (mut app, _tx) = app();
+        app.keys = crate::keys::Keys::from("[questions]\ndown='j'\nup='k'").0;
+        drawn(&mut app, suites("Which suite?"));
+        types(&mut app, "1j");
+        assert_eq!((field(&app), app.question.pick, app.question.digit), (None, Some(1), None));
+        types(&mut app, "1 or");
+        assert_eq!(field(&app), Some("1 or"));
+        app.key(KeyCode::Esc.into());
+        // the first number shows what goes with it
+        types(&mut app, "2");
+        assert_eq!(field(&app), Some("1 or2"));
+        assert!(!app.question.sending);
     });
 }
 

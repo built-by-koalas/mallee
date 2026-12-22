@@ -1801,11 +1801,7 @@ impl Review {
             let i = self.aside.iter().position(|(m, _)| *m == mode).unwrap_or_else(|| { self.aside.push((mode, String::new())); self.aside.len() - 1 });
             &mut self.aside[i].1
         };
-        // of two windows' words made one, killed before the second's file went: they are here already
-        let has = |all: &str, some: &str| format!("\n\n{all}\n\n").contains(&format!("\n\n{some}\n\n"));
-        if has(to, words) { return; }
-        if to.is_empty() || has(words, to) { return *to = words.into(); }
-        to.push_str("\n\n");
+        if !to.is_empty() { to.push_str("\n\n"); }
         to.push_str(words);
     }
 
@@ -1838,13 +1834,18 @@ impl Review {
         match replies.len() + usize::from(comment) - 1 { 0 => first, more => format!("{first} · {more} more") }
     }
 
+    /// The files these words were taken from as they became one, a name a line before the replies.
+    pub fn made_of(kept: &crate::compose::Composer) -> impl Iterator<Item = &str> {
+        kept.text.lines().filter(|l| !l.starts_with('['))
+    }
+
     /// Words kept from before, offered.
     pub fn offer(&mut self, kept: &crate::compose::Composer) {
         if let Some((place, words)) = kept.images.split_first() {
             for words in words { self.put_aside(Mode::Comment, words); }
             self.held_at = place.clone();
         }
-        let replies: Vec<(Mode, String)> = serde_json::from_str(&kept.text).unwrap_or_default();
+        let replies: Vec<(Mode, String)> = serde_json::from_str(kept.text.lines().last().unwrap_or_default()).unwrap_or_default();
         for (mode, words) in replies { self.put_aside(mode, &words); }
     }
 
@@ -3756,6 +3757,10 @@ mod tests {
         r.key(KeyCode::Esc.into());
         r.key(KeyCode::Char('c').into());
         assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Comment, Some("why")));
+        // the same words again are not the same comment
+        r.put_aside(Mode::Comment, "a\n\nfix");
+        r.put_aside(Mode::Comment, "fix");
+        assert_eq!(std::mem::take(&mut r.held_comment), "a\n\nfix\n\nfix");
         // no longer wanted: emptied, then Esc
         for _ in 0..3 { r.key(KeyCode::Backspace.into()); }
         r.key(KeyCode::Esc.into());

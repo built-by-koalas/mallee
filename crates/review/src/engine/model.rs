@@ -324,6 +324,12 @@ impl Thread {
         }
     }
 
+    /// What was done about it. One whose line is gone stays detached, as only finding the line again ends that.
+    pub fn stands(&mut self, as_: &str) {
+        let state = if self.state == "detached" { &mut self.detached_from } else { &mut self.state };
+        *state = as_.into();
+    }
+
     /// open, or addressed and waiting to be confirmed
     pub fn live(&self) -> bool {
         matches!(self.standing(), "open" | "addressed")

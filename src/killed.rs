@@ -48,13 +48,20 @@ fn hears(app: &mut App, text: &str) {
     takes(app, Msg::Turns(0, vec![*asked(n, text, "2099-01-01T00:00:00.000Z")]));
 }
 
+fn offered(app: &App) -> Option<String> {
+    let scope = app.draft_path();
+    drafts::available(&scope).ok()?.first().and_then(|p| Some(drafts::read(&scope, p).ok()?.0.id()))
+}
+
 /// The first of the queue was sent, and its machine is offline.
 fn refused(app: &mut App, words: &str) {
-    takes(app, Msg::Unsent(0, app.session.sends, mallee::session::Held::Queued(words.into(), words.into(), false), "mini is offline.".into()));
+    let id = app.outgoing.as_ref().map(|(draft, _)| draft.id()).or(offered(app)).unwrap();
+    let q = drafts::Queued { id, words: words.into() };
+    takes(app, Msg::Unsent(0, app.session.sends, mallee::session::Held::Queued(q, words.into(), false), "mini is offline.".into()));
 }
 
 fn wait(app: &mut App, words: &[&str]) {
-    app.session.queue = words.iter().map(|w| w.to_string()).collect();
+    app.session.queue = words.iter().map(|w| w.to_string().into()).collect();
     assert!(app.keep_queue());
 }
 
@@ -77,21 +84,21 @@ fn at_every_step(set_up: impl Fn() -> App, does: impl Fn(&mut App), then: impl F
 fn places(app: &App, words: &str) -> (usize, usize) {
     let scope = app.draft_path();
     let yours = drafts::available(&scope).unwrap().iter().filter(|p| drafts::read(&scope, p).unwrap().1.text == words).count();
-    (app.session.queue.iter().filter(|q| *q == words).count(), yours + usize::from(app.input.text == words))
+    (app.session.queue.iter().filter(|q| q.words == words).count(), yours + usize::from(app.input.text == words))
 }
 
 #[test]
 fn what_waits_stays_with_a_thread_that_is_ended() {
     alone("killed::what_waits_stays_with_a_thread_that_is_ended", || {
         let mut app = open("c1", PANE);
-        app.session.queue = vec!["one".into(), "two".into()];
+        app.session.queue = ["one", "two"].map(|w| w.to_string().into()).into();
         app.keep_draft().unwrap();
         app.leave_queue();
         // the loop goes on till it has gone elsewhere
         assert!(app.keep_queue() && app.session.queue.is_empty());
         let mut again = open("c1", PANE);
         again.put_words_back();
-        assert_eq!(again.session.queue, ["one", "two"]);
+        assert_eq!(again.session.queue.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), ["one", "two"]);
     });
 }
 
@@ -142,7 +149,7 @@ fn a_waiting_message_that_is_refused_waits_again_in_one_place() {
         let mut app = set_up();
         turns_ends(&mut app);
         refused(&mut app, "one");
-        assert_eq!(app.session.queue, ["one", "two"]);
+        assert_eq!(app.session.queue.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), ["one", "two"]);
         assert!(app.outgoing.is_none() && app.input.text.is_empty());
         // not again at once
         turns_ends(&mut app);
@@ -156,13 +163,146 @@ fn a_waiting_message_that_is_refused_waits_again_in_one_place() {
             assert_eq!((goes + yours, places(&app, "two")), (1, (1, 0)), "step {n}: ({goes}, {yours})");
         });
         assert!(steps >= 6, "{steps}");
-        // its agent ended first: given back to you then, it does not wait as well
+        // its agent ended first: offered to you then, it does not wait as well
         let _ = std::fs::remove_dir_all(mallee::config_file(""));
         let mut app = set_up();
         turns_ends(&mut app);
         takes(&mut app, Msg::Ended(0, String::new()));
         refused(&mut app, "one");
-        assert_eq!((app.input.text.as_str(), &app.session.queue[..]), ("one", &["two".to_string()][..]));
+        assert_eq!((app.input.text.as_str(), places(&app, "one"), places(&app, "two")), ("", (0, 1), (1, 0)));
+    });
+}
+
+#[test]
+fn the_same_words_said_twice_are_two_messages() {
+    alone("killed::the_same_words_said_twice_are_two_messages", || {
+        let again = || {
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            app
+        };
+        // said by hand while the same waits: only that one may have arrived
+        let mut app = open("c1", PANE);
+        wait(&mut app, &["go on"]);
+        app.session.busy = true;
+        for c in "go on".chars() { key(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((app.session.sends, app.session.queue.len()), (1, 1));
+        drop(app);
+        assert_eq!(places(&again(), "go on"), (1, 1));
+        // written, and not sent
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        let mut app = open("c1", PANE);
+        wait(&mut app, &["go on"]);
+        for c in "go on".chars() { key(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
+        drop(app);
+        let app = again();
+        assert_eq!((app.session.queue.len(), app.input.text.as_str()), (1, "go on"));
+        drop(app);
+        // two that wait, the first of them sent; the files' times are as one
+        at_every_step(|| { let mut app = open("c1", PANE); wait(&mut app, &["go on", "go on"]); app }, turns_ends, |n, app| {
+            let sent = u64::from(app.session.sends);
+            drop(app);
+            let now = std::time::SystemTime::now();
+            for file in ["terminal-drafts", "terminal-queues"].iter().filter_map(|f| std::fs::read_dir(mallee::config_file(f)).ok()).flatten().flatten() {
+                std::fs::File::open(file.path()).unwrap().set_modified(now).unwrap();
+            }
+            let (goes, yours) = places(&again(), "go on");
+            assert!(goes + yours == 2 && goes >= 1 && (sent == 0 || goes == 1), "step {n}: ({goes}, {yours})");
+        });
+    });
+}
+
+#[test]
+fn what_waits_for_an_opencode_goes_by_itself_only_to_the_conversation_its_window_says() {
+    alone("killed::what_waits_for_an_opencode_goes_by_itself_only_to_the_conversation_its_window_says", || {
+        let open = |conversation: &str| {
+            let mut app = open(conversation, PANE);
+            app.session.agent = "opencode".into();
+            app.session.target.lock().unwrap().agent = "opencode".into();
+            app
+        };
+        // its window says none
+        let mut app = open("c1");
+        wait(&mut app, &["one"]);
+        turns_ends(&mut app);
+        assert_eq!((app.session.sends, app.session.queue.len()), (0, 1));
+        // /new: another conversation, and what waited is still the first one's
+        app.session.target.lock().unwrap().conversation = "c2".into();
+        assert!(app.keep_queue() && app.session.queue.is_empty());
+        drop(app);
+        let mut app = open("c1");
+        app.put_words_back();
+        assert_eq!(places(&app, "one"), (1, 0));
+        // you send it
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((app.session.sends, app.session.queue.len()), (1, 0));
+        drop(app);
+        // never said: its process's, there again, and yours to send
+        let mut app = open("");
+        wait(&mut app, &["one"]);
+        for c in "two".chars() { key(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
+        drop(app);
+        let mut app = open("");
+        app.session.live.clear();
+        app.put_words_back();
+        assert_eq!((app.input.text.as_str(), places(&app, "one")), ("two", (1, 0)));
+        turns_ends(&mut app);
+        assert_eq!((app.session.sends, app.session.queue.len()), (0, 1));
+    });
+}
+
+#[test]
+fn a_message_taken_back_leaves_what_was_in_the_field_as_a_draft() {
+    alone("killed::a_message_taken_back_leaves_what_was_in_the_field_as_a_draft", || {
+        at_every_step(|| {
+            let mut app = open("c1", PANE);
+            wait(&mut app, &["one"]);
+            for c in "two".chars() { key(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
+            app
+        }, |app| key(app, KeyCode::Up, KeyModifiers::ALT), |n, mut app| {
+            // (at a kill the field is only on the disk)
+            app.input.clear();
+            drop(app);
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            let scope = app.draft_path();
+            let has = |app: &App, words: &str| app.input.text == words
+                || app.session.queue.iter().any(|q| q.words == words)
+                || drafts::available(&scope).unwrap().iter().any(|p| drafts::read(&scope, p).unwrap().1.text == words);
+            assert!(has(&app, "one") && has(&app, "two"), "step {n}");
+            let (goes, yours) = places(&app, "one");
+            assert_eq!(goes + yours, 1, "step {n}");
+        });
+    });
+}
+
+#[test]
+fn a_message_to_an_agent_that_ended_is_yours_to_send_again_or_not() {
+    alone("killed::a_message_to_an_agent_that_ended_is_yours_to_send_again_or_not", || {
+        let transcript = std::env::current_dir().unwrap().join("c1.jsonl");
+        let line = |at: &str| serde_json::json!({ "type": "user", "uuid": "u", "timestamp": at, "message": { "role": "user", "content": "one" } }).to_string() + "\n";
+        // typed to it: it can't be known. Its turn written at the last: it arrived
+        for (at, left) in [("2020-01-01T00:00:00.000Z", 1), ("2099-01-01T00:00:00.000Z", 0)] {
+            let _ = std::fs::remove_dir_all(mallee::config_file(""));
+            std::fs::write(&transcript, line(at)).unwrap();
+            let mut app = open("c1", PANE);
+            app.session.conv = Some(Conversation { agent: "claude", id: "c1".into(), file: transcript.clone(), ..Default::default() });
+            app.input.set("one");
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            takes(&mut app, Msg::Delivered(0));
+            takes(&mut app, Msg::Ended(0, String::new()));
+            assert_eq!((app.input.text.as_str(), places(&app, "one")), ("", (0, left)), "{at}");
+            assert_eq!(app.session.note.starts_with("Delivery unconfirmed"), left == 1, "{}", app.session.note);
+        }
+        // held for one that was starting: it never went
+        let _ = std::fs::remove_dir_all(mallee::config_file(""));
+        let mut app = open("c1", PANE);
+        app.input.set("one");
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        app.session.first = Some("one".into());
+        takes(&mut app, Msg::Ended(0, String::new()));
+        assert_eq!(app.input.text, "one");
     });
 }
 
