@@ -40,10 +40,11 @@ export type Note =
 const saysOf = (q: Question): string => JSON.stringify([q.kind, q.text, q.options, q.command, q.cwd]);
 const begun = (d: Draft): boolean => d.picks.length > 0 || d.text.trim() !== "";
 
-/** The question that is asked now. A choice belongs to one question: another one begins with none. */
-export function meets(was: Draft | undefined, state: Pick<OpenState, "thread" | "target">, q: Question): Draft {
-  const id = identity(state, q);
-  const says = saysOf(q);
+/** The question that is asked now. A choice belongs to one question, and to the plan shown with it: another one begins with none. */
+export function meets(was: Draft | undefined, state: Pick<OpenState, "thread" | "target">, q: Question, plan?: string): Draft {
+  const about = q.plan ? (plan ?? "") : "";
+  const id = `${identity(state, q)}${about}`;
+  const says = `${saysOf(q)}${about}`;
   if (was && (was.id === id || (q.request === undefined && was.says === says))) {
     // (without a request it is being drawn again: nothing can be sent until it is the same one, and then it is as it was)
     if (!was.over) return was;

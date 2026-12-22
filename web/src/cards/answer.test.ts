@@ -65,6 +65,14 @@ test("another question begins with no choice, says so, and keeps what was writte
   assert.deepEqual(meets(pick(fresh(q), q, 1), { ...at, target: { ...target, pid: 8 } }, q).picks, []);
 });
 
+test("a choice belongs to the plan it was made for", () => {
+  const q = asks({ plan: true, custom: false });
+  const yes = pick(meets(undefined, at, q, "one"), q, 1);
+  assert.equal(meets(yes, at, q, "one"), yes);
+  assert.deepEqual([meets(yes, at, q, "two").picks, meets(yes, at, q, "two").note], [[], { of: "new" }]);
+  assert.deepEqual(meets(yes, at, q).picks, []);
+});
+
 test("drawn again without a request nothing can be sent, and with the same one the choice is still there", () => {
   const q = asks();
   const picked = pick(fresh(q), q, 1);

@@ -16,7 +16,7 @@ export interface QuestionProps {
   state: OpenState;
   /** Missing: nothing is asked. What became of an answer begun before is said here still. */
   question: Question | undefined;
-  /** The plan of the conversation's last turn that has one. An agent's approval of its plan is given only to a plan that is shown. */
+  /** `planOf` the conversation. An agent's approval of its plan is given only to a plan that is shown. */
   plan?: string | undefined;
   ask: Link["ask"];
   /** Without a connection nothing can be sent; what was picked stays. */
@@ -29,10 +29,10 @@ const OPENS = 300;
 const GOES_ON = 6000;
 
 export function QuestionCard(props: QuestionProps) {
-  const { thread, state, question } = props;
+  const { thread, state, question, plan } = props;
   const [, again] = useReducer((n: number) => n + 1, 0);
   const was = draft(thread) ?? (state.was === undefined ? undefined : draft(state.was));
-  const now = question ? meets(was, state, question) : was && leaves(was);
+  const now = question ? meets(was, state, question, plan) : was && leaves(was);
   useEffect(() => listen(() => again(undefined)), []);
   useLayoutEffect(() => {
     if (state.was !== undefined) moved(state.was, thread);
