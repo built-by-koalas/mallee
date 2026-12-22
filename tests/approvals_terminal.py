@@ -187,7 +187,12 @@ def card(root: Path) -> None:
     # mallee presses Escape for an agent only where its box says "esc to close"
     agent.ask(long("closed"), esc="close")
     cut("closed")
-    t.keys("Escape")
+    # refused while the No before it is still being delivered: nothing was sent then, and it is pressed again
+    for _ in range(20):
+        t.keys("Escape")
+        time.sleep(.5)
+        if agent.got() != sent: break
+        assert "Another input is being delivered" in t.tmux("capture-pane", "-pt", t.target)
     sent += b"\x1b"
     agent.gets(sent)
     # what came after the Esc, if anything did, stands before this
