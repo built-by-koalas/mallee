@@ -169,6 +169,9 @@ impl Shell {
         let Some(data) = &self.data else { return };
         for (i, p) in data.projects.iter().enumerate() {
             if let Some(at) = self.worktrees.projects.get_mut(&p.root) {
+                for m in at.machines.iter_mut().filter(|m| !m.name.is_empty()) {
+                    m.answers = self.there.answers(&p.root, m);
+                }
                 at.agents = agents(&data.koala, &p.threads, i, &at.machines);
                 at.agents.extend(placed(&self.there, &p.root, &at.machines));
             }

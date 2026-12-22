@@ -188,8 +188,6 @@ pub(crate) struct Page {
     folders: HashMap<String, String>,
     /// Machines not heard from since they were last asked.
     asking: HashSet<String>,
-    /// Machines ssh could not reach, in the words a refused message has.
-    offline: HashMap<String, Offline>,
     /// Machines shown open, this computer by an empty name.
     open: HashSet<String>,
     /// None until it is read.
@@ -366,7 +364,6 @@ impl Shell {
                 machines: vec![],
                 folders: HashMap::new(),
                 asking: HashSet::new(),
-                offline: HashMap::new(),
                 open: HashSet::new(),
                 context: None,
                 agents: vec![],
@@ -452,6 +449,9 @@ impl Shell {
 
     /// Reads the worktrees here, then asks every machine; each shows as it answers.
     pub(crate) fn read_machines(&mut self, cx: &mut Context<Self>) {
+        if self.machines.is_some() {
+            self.look_at_machines(cx);
+        }
         enum Heard {
             Context(Result<NewWorktreeContext, String>),
             Here(Vec<Worktree>, Vec<String>),
@@ -462,7 +462,7 @@ impl Shell {
         let Some(page) = &mut self.machines else { return };
         page.read += 1;
         let read = page.read;
-        let hear = move |s: &mut Self, heard: Heard, _: &mut Context<Self>| {
+        let hear = move |s: &mut Self, heard: Heard, cx: &mut Context<Self>| {
             // Read again since: only the last reading is shown.
             let Some(p) = s.machines.as_mut().filter(|p| p.read == read) else { return };
             match heard {
@@ -490,11 +490,13 @@ impl Shell {
                 }
                 Heard::One(m, offline) => {
                     p.asking.remove(&m.name);
-                    p.offline.remove(&m.name);
-                    p.offline.extend(offline.map(|o| (m.name.clone(), o)));
+                    let mut now = s.there.offline.clone();
+                    now.remove(&m.name);
+                    now.extend(offline.map(|o| (m.name.clone(), o)));
                     if let Some(known) = p.machines.iter_mut().find(|k| k.name == m.name) {
                         *known = *m;
                     }
+                    s.hear_offline(now, cx);
                 }
                 Heard::All => p.asking.clear(),
             }
@@ -844,7 +846,7 @@ impl Shell {
         } else {
             (icon!("server", t.t2), m.name.clone())
         };
-        let offline = page.offline.get(&m.name);
+        let offline = self.there.offline.get(&m.name);
         let state = if local { "Local".into() } else { standing(m, page.asking.contains(&m.name), offline.is_some()) };
         let arrow = if open { icon!("down", t.t2) } else { icon!("chev", t.t2) };
         let name = m.name.clone();

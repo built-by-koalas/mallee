@@ -82,10 +82,15 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     click(cx, "Machines");
     assert!(cx.debug_bounds("machine-waits").is_some());
     click(cx, "box");
-    let read = [Machine { name: "box".into(), worktrees: view.read_with(cx, |s, _| s.there.projects[&root].machines[0].worktrees.clone()), ..Default::default() }];
-    let entries = view.read_with(cx, |s, _| mallee::worktrees::entries(&read, &placed(&s.there, &root, &read)));
-    assert_eq!((entries[0].name.as_str(), entries[0].waiting), ("phone", 1));
-    let words = view.read_with(cx, |s, _| s.there_words(&entries[0].key)).unwrap();
+    view.update(cx, |s, cx| {
+        s.worktrees_for_palette(cx);
+        s.reread_worktrees(&root, true, cx);
+    });
+    let phone = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.worktree_entries().into_iter().find(|e| e.key.machine == "box" && e.name == "phone"));
+    wait!("box's worktrees in the filter", phone(cx).is_some());
+    let entry = phone(cx).unwrap();
+    assert_eq!((entry.waiting, entry.unreachable), (1, false));
+    let words = view.read_with(cx, |s, _| s.there_words(&entry.key)).unwrap();
     assert_eq!(words, "claude runs here on box. What it asks you is in Inbox.");
 
     // Its worktree's row opens the Inbox; the choice sent goes to that agent there, for that question.
@@ -111,19 +116,48 @@ fn who_asks_on_another_machine_is_in_the_inbox_and_answered_there_and_a_lost_mac
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert_eq!(copied, format!("cd '{root}' && mallee go 'phone@box' '--pane' '%3'"));
 
+    // The Inbox, Machines, the filter and a thread on box say the same of it.
+    let pane = mallee::mux::Pane { machine: "box".into(), ssh: "dev@box".into(), ..Default::default() };
+    let all_say_offline = |cx: &mut VisualTestContext| {
+        let o = pane.watch_machine().unwrap_err().to_string();
+        assert!(o.starts_with("box is offline. Last seen"), "{o}");
+        assert_eq!(unread(cx), [format!("{o} Agents that wait there are not shown; 1 waited on you then.")]);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.there.offline["box"].to_string(), o);
+            assert_eq!(s.there_words(&entry.key).unwrap(), format!("{o} Agents that run there are not shown."));
+        });
+        assert!(phone(cx).unwrap().unreachable);
+        assert!(waiting(cx) == 0 && cx.debug_bounds("inbox-unread").is_some());
+    };
+    let look = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(LOOK);
+        cx.run_until_parked();
+    };
+    // Found silent by another look at it, such as the thread's, while its connection here still stands. (Lost an hour
+    // from now, so that what the connection still says does not clear it.)
+    let hex: String = "dev@box".bytes().map(|b| format!("{b:02x}")).collect();
+    let reach = Path::new(&home).join("config/mallee/reach").join(hex);
+    let now = mallee::session::now() as u64 * 1000;
+    fs::write(&reach, format!(r#"{{"seen":{now},"lost":{}}}"#, now + 3_600_000)).unwrap();
+    look(cx);
+    all_say_offline(cx);
+    fs::write(&reach, format!(r#"{{"seen":{now},"lost":null}}"#)).unwrap();
+    look(cx);
+    assert!(waiting(cx) == 1 && unread(cx).is_empty() && !phone(cx).unwrap().unreachable);
+
     // Lost: it is no longer shown as asking, and which machine and what waited there is said instead.
     fs::write(there.join("away"), "").unwrap();
-    wait!("box to be lost", !unread(cx).is_empty());
-    let said = unread(cx);
-    assert_eq!(said, ["box can't be read now, so agents that wait there are not shown. Last read just now, when 1 agent waited on you."]);
-    assert!(waiting(cx) == 0 && cx.debug_bounds("inbox-unread").is_some());
-    // The page, open all the while, is read again as box goes and as it comes back.
-    let offline = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.machines.as_ref().unwrap().offline.contains_key("box"));
-    wait!("the page to say so", offline(cx));
+    wait!("box to be lost", {
+        look(cx);
+        view.read_with(cx, |s, _| s.there.offline.contains_key("box"))
+    });
+    all_say_offline(cx);
     fs::remove_file(there.join("away")).unwrap();
     view.read_with(cx, |s, _| s.there.again());
     wait!("box to be back", waiting(cx) == 1);
     wait!("all its projects", unread(cx).is_empty());
     assert!(cx.debug_bounds("inbox-unread").is_none());
-    wait!("the page to say box is back", !offline(cx));
+    look(cx);
+    assert!(view.read_with(cx, |s, _| s.there.offline.is_empty()) && !phone(cx).unwrap().unreachable);
+    pane.watch_machine().unwrap();
 }

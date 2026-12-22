@@ -201,10 +201,10 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "Machines");
     view.read_with(cx, |s, _| {
         let page = s.machines.as_ref().unwrap();
-        let said: Vec<_> = page.machines.iter().map(|m| standing(m, page.asking.contains(&m.name), page.offline.contains_key(&m.name))).collect();
+        let said: Vec<_> = page.machines.iter().map(|m| standing(m, page.asking.contains(&m.name), s.there.offline.contains_key(&m.name))).collect();
         assert!(said[0].starts_with("Online · ") && said[0].ends_with(" ms"), "{said:?}");
         assert_eq!(said[1], "Offline");
-        assert_eq!(page.offline["mini"].to_string(), "mini is offline. Last seen 2 days ago.");
+        assert_eq!(s.there.offline["mini"].to_string(), "mini is offline. Last seen 2 days ago.");
         assert_eq!(page.folders["box"], "~/src/mallee");
     });
     assert!(cx.debug_bounds("run-Start the phone app").is_none());

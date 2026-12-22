@@ -7,7 +7,7 @@ use mallee::{
     alone,
     asks::own_key,
     places::Machine,
-    remote::machine,
+    remote::machine::{self, Offline},
     sub::Question,
     types::Asks,
     worktrees::{Agent, Key},
@@ -16,13 +16,21 @@ use std::{
     collections::{BTreeSet, HashMap},
     path::Path,
     sync::mpsc::{Sender, channel},
+    time::Duration,
 };
+
+/// How often the window looks whether a machine went away or came back.
+pub(super) const LOOK: Duration = Duration::from_secs(2);
 
 /// What follows the machines, and what they last said of each project by its root.
 #[derive(Default)]
 pub(crate) struct There {
     projects: HashMap<String, Followed>,
     follows: Option<Sender<Vec<String>>>,
+    /// The machines ssh cannot reach, by name: what the Inbox, Machines and the worktree filter all go by, as each
+    /// thread on one does (`Pane::watch_machine`).
+    pub offline: HashMap<String, Offline>,
+    look: Option<gpui::Task<()>>,
 }
 
 #[derive(Default)]
@@ -77,11 +85,19 @@ pub(crate) struct Unread {
     waited: usize,
     /// Why, when it is not that it cannot be reached.
     why: String,
+    offline: Option<Offline>,
 }
 
 impl Unread {
     pub fn words(&self) -> String {
         let name = &self.machine;
+        if let Some(offline) = &self.offline {
+            let waited = match self.waited {
+                0 => String::new(),
+                n => format!("; {n} waited on you then"),
+            };
+            return format!("{offline} Agents that wait there are not shown{waited}.");
+        }
         if self.first {
             return format!("Asking {name} who waits there…");
         }
@@ -145,7 +161,8 @@ impl There {
     /// The agents on machines that answer: one that does not may have been answered since.
     pub fn agents(&self) -> Vec<Away> {
         let of = |(root, f): (&String, &Followed)| {
-            let up: Vec<_> = f.machines.iter().filter(|m| m.answers == Some(true)).cloned().collect();
+            let up = f.machines.iter().filter(|m| m.answers == Some(true) && !self.offline.contains_key(&m.name));
+            let up: Vec<_> = up.cloned().collect();
             agents(root, &up).into_iter().map(|a| Away { since: f.since.get(&a.id).copied().unwrap_or_default(), ..a }).collect::<Vec<_>>()
         };
         self.projects.iter().flat_map(of).collect()
@@ -158,12 +175,13 @@ impl There {
             for m in &f.machines {
                 // One without mallee or without the project has no agents to miss.
                 let refused = m.worktrees.is_empty() && m.detail.starts_with("its mallee");
-                if m.answers == Some(true) && !refused {
+                let offline = self.offline.get(&m.name);
+                if m.answers == Some(true) && !refused && offline.is_none() {
                     continue;
                 }
                 let waited = agents(root, std::slice::from_ref(m)).iter().filter(|a| a.state == State::Waiting).count();
                 let i = out.iter().position(|u| u.machine == m.name).unwrap_or_else(|| {
-                    out.push(Unread { machine: m.name.clone(), first: true, seen: None, waited: 0, why: String::new() });
+                    out.push(Unread { machine: m.name.clone(), first: true, seen: None, waited: 0, why: String::new(), offline: offline.cloned() });
                     out.len() - 1
                 });
                 let u = &mut out[i];
@@ -186,7 +204,20 @@ impl There {
         }
     }
 
+    /// Whether a machine the picker read answers, by what is known of it now.
+    pub fn answers(&self, root: &str, read: &Machine) -> Option<bool> {
+        let up = |f: &Followed| f.machines.iter().any(|m| m.name == read.name && m.answers == Some(true));
+        if self.offline.contains_key(&read.name) {
+            Some(false)
+        } else if self.projects.get(root).is_some_and(up) {
+            Some(true)
+        } else {
+            read.answers
+        }
+    }
+
     pub fn forget(&mut self, machine: &str) {
+        self.offline.remove(machine);
         for f in self.projects.values_mut() {
             f.machines.retain(|m| m.name != machine);
         }
@@ -214,6 +245,9 @@ impl There {
 impl Shell {
     /// Who works in this worktree on another machine, whose threads this window does not list.
     pub(crate) fn there_words(&self, at: &Key) -> Option<String> {
+        if let Some(offline) = self.there.offline.get(&at.machine) {
+            return Some(format!("{offline} Agents that run there are not shown."));
+        }
         let here: Vec<_> = self.there.agents().into_iter().filter(|a| a.at == *at).collect();
         let names = here.iter().map(|a| a.agent.as_str()).collect::<Vec<_>>().join(", ");
         let runs = if here.len() == 1 { "runs" } else { "run" };
@@ -222,8 +256,60 @@ impl Shell {
         (!here.is_empty()).then(|| format!("{names} {runs} here on {}. {then}", at.machine))
     }
 
+    /// Looks all the while whether ssh reaches the machines, as any mallee here last found.
+    pub(super) fn look_at_machines(&mut self, cx: &mut Context<Self>) {
+        if self.there.look.is_some() {
+            return;
+        }
+        self.there.look = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let look = || -> Result<HashMap<String, Offline>, String> {
+                    let known = machine::list()?.into_iter().filter(|m| m.name != "local");
+                    Ok(known.filter_map(|m| machine::can_send(&m.name).err().map(|o| (m.name, o))).collect())
+                };
+                let now = cx.background_executor().spawn(async move { look() }).await;
+                let told = this.update(cx, |s, cx| {
+                    if now.is_ok_and(|now| s.hear_offline(now, cx)) {
+                        s.read_machines(cx);
+                    }
+                });
+                if told.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(LOOK).await;
+            }
+        }));
+    }
+
+    /// Everything that says a machine is away follows at once. True when one came back.
+    pub(super) fn hear_offline(&mut self, now: HashMap<String, Offline>, cx: &mut Context<Self>) -> bool {
+        let there = &mut self.there;
+        let back: Vec<String> = there.offline.keys().filter(|m| !now.contains_key(*m)).cloned().collect();
+        let changed = there.offline != now;
+        // How long ago it was last seen goes on too.
+        if changed || !now.is_empty() {
+            cx.notify();
+        }
+        there.offline = now;
+        if !back.is_empty() {
+            // Its connection ended: it is asked again, and what was wrong before no longer holds.
+            for m in there.projects.values_mut().flat_map(|f| &mut f.machines) {
+                if back.contains(&m.name) && m.answers == Some(false) {
+                    (m.answers, m.detail) = (None, String::new());
+                }
+            }
+            there.again();
+        }
+        if changed {
+            self.place_agents(cx);
+            self.sync_inbox(cx);
+        }
+        !back.is_empty()
+    }
+
     /// Follows every machine for the listed projects, over one connection to each, while this window is open.
     pub(crate) fn follow_there(&mut self, cx: &mut Context<Self>) {
+        self.look_at_machines(cx);
         let Some(data) = &self.data else { return };
         // A folder outside git has no worktrees anywhere.
         let roots: BTreeSet<String> = data.projects.iter().map(|p| p.root.clone()).filter(|r| Path::new(r).join(".git").exists()).collect();
