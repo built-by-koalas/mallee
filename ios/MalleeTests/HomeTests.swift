@@ -277,6 +277,43 @@ private func question(_ fields: String, options: String = #""Yes","Yes, always",
     } catch let error as ConnectionError { #expect(error == .closed) }
 }
 
+@Test func aPlanKeepsItsOrderAndLosesNothing() throws {
+    let plan = try JSONDecoder().decode(ThreadPlan.self, from: Data(#"""
+    {"version":"v","title":"Save","markdown":"# Save\n\nWhy.\n\n1. One\n   more on one\n2. Two\n\nLeft out.","steps":[{"n":1,"line":"1. One","text":"One"},{"n":2,"line":"2. Two","text":"Two"},{"n":3,"line":"3. Gone","text":"Gone"}]}
+    """#.utf8))
+    #expect(plan.parts == [.prose("Why."), .step(plan.steps[0]), .prose("more on one"), .step(plan.steps[1]), .prose("Left out."), .step(plan.steps[2])])
+}
+
+@Test func aPlanWithoutStepsTakesACommentOnAnyLine() throws {
+    let plan = try JSONDecoder().decode(ThreadPlan.self, from: Data(#"""
+    {"version":"v","title":"Save","markdown":"# Save\r\n\n  Use a **temp** file.\n```\n# `run`\n```\n","steps":[]}
+    """#.utf8))
+    let steps = plan.parts.compactMap { if case .step(let step) = $0 { step } else { nil } }
+    #expect(steps.map(\.line) == ["# Save", "  Use a **temp** file.", "```", "# `run`", "```"])
+    #expect(steps.map(\.text) == ["Save", "Use a temp file.", "```", "# `run`", "```"])
+    #expect(steps.allSatisfy { $0.n == nil })
+}
+
+@Test func onlyAMarkedQuestionStandsForThePlan() throws {
+    let plain = #"{"text":"Would you like to proceed?","options":["Yes, manually approve edits"],"notes":[],"multi":false,"ticked":[],"tabs":[],"tab":0,"custom":true,"write_in":null}"#
+    func decode(_ json: String) throws -> Question { try JSONDecoder().decode(Question.self, from: Data(json.utf8)) }
+    #expect(try decode(plain).plan == nil)
+    #expect(try decode(plain.replacing(#""multi""#, with: #""plan":true,"multi""#)).plan == true)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aChangedPlanDoesNotStart() async throws {
+    let phone = try Phone()
+    defer { phone.close() }
+    async let start = phone.chat.call(.planStart, PlanStart(thread: "a", version: "v1"))
+    let sent = try await phone.call()
+    #expect(sent.method == "plan-start" && sent.params.version == "v1")
+    try phone.receive(#"{"id":\#(sent.id),"error":"The plan changed.","code":"changed"}"#)
+    do {
+        _ = try await start
+        Issue.record("A changed plan must not start")
+    } catch let refused as Refused { #expect(refused.code == .changed) }
+}
+
 @MainActor @Test(.timeLimit(.minutes(1))) func aThreadThatGetsItsLastingIdKeepsItsDraftAndTrail() async throws {
     let phone = try Phone()
     defer { phone.close() }

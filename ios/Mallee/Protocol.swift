@@ -223,6 +223,7 @@ struct Question: Codable, Hashable {
     // One-based options the host knows to mean "this one time" and "refuse".
     var once: Int?
     var deny: Int?
+    var plan: Bool? // This question is the approval of the thread's plan. Absent, it is a question like any other.
 
     var title: String {
         guard !tabs.isEmpty else { return "koala asks" }
@@ -264,6 +265,7 @@ struct SessionState: Decodable {
     var helpers: [AgentThread]?
     // Only what this thread changed. Absent when the host can't tell it from the rest of the checkout.
     var files: [FileChange]?
+    var plan: Bool?
     // False when the conversation is kept on the machine it runs on, and only its state comes here.
     var transcript: Bool?
 
@@ -308,7 +310,7 @@ struct Refused: LocalizedError {
 
 // A reply that carries more than "done".
 enum Outcome {
-    case done, unreadable, places(Places), started(String)
+    case done, unreadable, places(Places), started(String), plan(ThreadPlan)
 }
 
 enum Packet: Decodable {
@@ -318,7 +320,7 @@ enum Packet: Decodable {
     case result(Int, Outcome)
 
     fileprivate enum Key: CodingKey { case connect, event, agents, koalas, id, result, withdrawn, through, error, code, turn, before, count, text, thread }
-    fileprivate enum ResultKey: CodingKey { case machines, thread }
+    fileprivate enum ResultKey: CodingKey { case machines, thread, markdown }
 
     init(from decoder: Decoder) throws {
         if var array = try? decoder.unkeyedContainer() {
@@ -369,6 +371,7 @@ private extension Packet {
     // One answer this app can't read must not take the whole connection down with it.
     static func outcome(_ result: KeyedDecodingContainer<ResultKey>, _ fields: KeyedDecodingContainer<Key>) -> Outcome? {
         if result.contains(.machines) { return (try? fields.decode(Places.self, forKey: .result)).map(Outcome.places) ?? .unreadable }
+        if result.contains(.markdown) { return (try? fields.decode(ThreadPlan.self, forKey: .result)).map(Outcome.plan) ?? .unreadable }
         if result.contains(.thread) { return (try? result.decode(String.self, forKey: .thread)).map(Outcome.started) ?? .unreadable }
         return nil
     }
@@ -428,7 +431,8 @@ struct Transcript {
 }
 
 enum Method: String, Encodable {
-    case say, answer, interrupt, select, home, new, ping, watch, read, open, places, start
+    case say, answer, interrupt, select, home, new, ping, watch, read, open, places, start, plan
+    case planComment = "plan-comment", planStart = "plan-start"
 }
 
 struct Request<Parameters: Encodable>: Encodable {
