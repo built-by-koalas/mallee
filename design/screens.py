@@ -741,7 +741,7 @@ def thread_subs():
     s.shot("thread-subs")
     s.keys("PageUp"); s.shot("thread-subs-up"); s.keys("PageDown", "PageDown", "PageDown", "PageDown")
     # folded to one line, in reading mode
-    s.keys("C-g", "lit:/4 subs", "Enter", "Enter"); s.wait("▸ 4 subs"); s.keys("Escape"); s.shot("thread-subs-folded")
+    s.keys("C-g", "lit:/3 subs", "Enter", "Enter"); s.wait("▸ 3 subs"); s.keys("Escape"); s.shot("thread-subs-folded")
     return s
 
 @scene
