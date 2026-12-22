@@ -331,9 +331,9 @@ impl Repo {
     pub fn resolve(&self, query: &str) -> Result<Worktree, String> {
         let all = self.worktrees()?;
         let path = if query.contains('/') || query == "." { toplevel(Path::new(query)).ok() } else { None };
-        // One whose own .git is gone lies in another as git sees it: never that one in its place, it may be to be removed.
+        // In one whose own .git is gone, git sees the one around it: never that one in its place, it may be to be removed.
         if let Some(outer) = &path
-            && let Some(w) = all.iter().find(|w| w.path != *outer && w.path == resolved(Path::new(query)))
+            && let Some(w) = all.iter().find(|w| w.path != *outer && w.path.starts_with(outer) && resolved(Path::new(query)).starts_with(&w.path))
         {
             return Err(format!("{} has lost its .git: what is there belongs to {} now", w.path.display(), outer.display()));
         }
@@ -597,11 +597,14 @@ mod tests {
         let path = inner.display().to_string();
         git(&dir, &["worktree", "add", "-q", "-b", "inner", &path]).unwrap();
         assert_eq!(repo.resolve(&path).unwrap().path, inner);
+        std::fs::create_dir(inner.join("src")).unwrap();
         std::fs::remove_file(inner.join(".git")).unwrap();
         // git still lists it, and there is nothing uncommitted around it to stop a removal
         assert!(repo.worktrees().unwrap().iter().any(|w| w.path == inner) && !dirty(&outer).unwrap());
         assert!(repo.resolve(&path).unwrap_err().contains("lost its .git"));
-        assert!(repo.remove(&path, true).is_err() && outer.exists());
+        for asked in [path.clone(), format!("{path}/src")] {
+            assert!(repo.remove(&asked, true).unwrap_err().contains("lost its .git") && outer.exists(), "{asked}");
+        }
         // a folder of the outer one still finds that one
         std::fs::create_dir(outer.join("src")).unwrap();
         assert_eq!(repo.resolve(&outer.join("src").display().to_string()).unwrap().path, outer);
