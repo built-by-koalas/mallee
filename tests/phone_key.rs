@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 /// What stands in `command="…"`, its quotes as the shell gets them.
-const FORCED: &str = r#"exec env "PATH=$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" mallee connect --koala --sessions --phone"#;
+const FORCED: &str = r#"exec env "PATH=$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" mallee connect --phone"#;
 
 /// The phone's request, as `Machine.command` in ios/Mallee/Machine.swift writes it.
 fn phone(cd: &str, dir: &str) -> String {
@@ -80,9 +80,24 @@ fn the_phones_key_runs_mallee_and_nothing_else() {
         let hello = greeted(sh(&home, FORCED, Some(&asked)));
         assert_eq!((&hello["connect"], &hello["sessions"], &hello["only_mallee"]), (&json!(1), &json!(true), &json!(true)), "{asked}");
     }
-    assert_eq!(greeted(sh(&home, &good, None))["only_mallee"], false);
-    // some other wrapper chose it: not known, so not said
-    assert_eq!(greeted(sh(&home, &good, Some("mallee"))).get("only_mallee"), None);
+    // Over an older line sshd starts just what was asked. A shell called sshd stands in for it.
+    let sshd = home.join("sshd");
+    let which = Command::new("sh").args(["-c", "command -v sh"]).output().unwrap();
+    std::os::unix::fs::symlink(String::from_utf8(which.stdout).unwrap().trim(), &sshd).unwrap();
+    let from = |parent: &Path, asked: Option<&str>, ssh: bool| {
+        let mut run = Command::new(parent);
+        // not its last command, so that it stays the parent
+        run.args(["-c", r#"sh -c "$GOOD"; :"#]).current_dir(&home).env_clear().env("PATH", std::env::var_os("PATH").unwrap()).env("HOME", &home)
+            .env("MALLEE_MUX_TMUX_SOCKET", home.join("private.sock")).env("TMUX_TMPDIR", &home).env("GOOD", &good);
+        if let Some(asked) = asked { run.env("SSH_ORIGINAL_COMMAND", asked); }
+        if ssh { run.env("SSH_CONNECTION", "192.0.2.1 5 192.0.2.2 22"); }
+        greeted(run).get("only_mallee").cloned()
+    };
+    assert_eq!(from(&sshd, None, true), Some(json!(false)));
+    // a wrapper chose it, or cleared what sshd says, or something else let the phone in: not known, so not said
+    assert_eq!(from(&sshd, Some("mallee"), true), None);
+    assert_eq!(from(&sshd, None, false), None);
+    assert_eq!(from(Path::new("sh"), None, true), None);
 }
 
 /// A text of the app, as it stands in its source.
@@ -111,7 +126,7 @@ fn the_line_to_paste_locks_nobody_out() {
     ].map(String::into_bytes);
     let ours = [
         format!("restrict ssh-ed25519 {key} mallee-iphone"), format!("ssh-ed25519 {key}"), format!(" ssh-ed25519 {key}\r"),
-        format!("command=\"a \\\"b c\\\" d\",no-pty ssh-ed25519 {key} old"), line.clone(),
+        format!("\trestrict\tssh-ed25519 {key} old"), line.clone(),
     ].map(String::into_bytes);
     // mixed, with a byte that is no UTF-8, and without a last line end
     let mut before: Vec<Vec<u8>> = ours.iter().zip(&theirs).flat_map(|(o, t)| [o.clone(), t.clone()]).collect();
@@ -135,20 +150,34 @@ fn the_line_to_paste_locks_nobody_out() {
     let there = home();
     let file = there.path().join(".ssh/authorized_keys");
     std::fs::write(&file, &before).unwrap();
-    // again changes nothing more, and keeps the file as it was at first
+    // again changes nothing more, and keeps no second copy
     for _ in 0..2 {
         let out = run(there.path());
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&std::fs::read(&file).unwrap()), String::from_utf8_lossy(&after));
         assert_eq!(std::fs::read(&file).unwrap(), after);
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(names(there.path()), ["authorized_keys", "authorized_keys.old"]);
-        assert_eq!(std::fs::read(file.with_extension("old")).unwrap(), before);
+        let all = names(there.path());
+        assert!(all.len() == 2 && all[1].starts_with("authorized_keys.old-"), "{all:?}");
+        assert_eq!(std::fs::read(there.path().join(".ssh").join(&all[1])).unwrap(), before);
     }
     let new = home();
     assert!(run(new.path()).status.success());
     assert_eq!(std::fs::read(new.path().join(".ssh/authorized_keys")).unwrap(), format!("{line}\n").into_bytes());
     assert_eq!(names(new.path()), ["authorized_keys"]);
+
+    // a limit the person put on the key is never dropped: left as it is, and the line shown
+    for limit in ["from=\"100.64.0.0/10\",restrict", "restrict,expiry-time=\"20370101\"", "restrict,command=\"mine \\\"a b\\\"\"", "no-pty"] {
+        let own = home();
+        let file = own.path().join(".ssh/authorized_keys");
+        let was = [before.as_slice(), format!("\n{limit} ssh-ed25519 {key} mallee-iphone\n").as_bytes()].concat();
+        std::fs::write(&file, &was).unwrap();
+        let out = run(own.path());
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("limits of its own") && said.contains(&line), "{limit}: {said}");
+        assert_eq!(std::fs::read(&file).unwrap(), was, "{limit}");
+        assert_eq!(names(own.path()), ["authorized_keys"], "{limit}");
+    }
 
     // kept by something else: left as it is, and the line shown
     let link = home();

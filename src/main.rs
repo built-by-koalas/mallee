@@ -7074,9 +7074,13 @@ fn run() -> Result<(), String> {
         return mallee::relay::run(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "connect") {
+        // the phone's key runs this and nothing else, whatever is asked over it. An older mallee takes it for a folder,
+        // and its greeting tells the phone that it is too old
+        if all[1..] == ["--phone"] {
+            mallee::serve::enter_asked()?;
+            return mallee::serve::run_with_project(&["--sessions".into(), "--phone".into()], Some(enter_koala()?));
+        }
         if all.get(1).is_some_and(|a| a == "--koala") {
-            // the phone's key runs this and nothing else, whatever is asked over it
-            if all.iter().any(|a| a == "--phone") { mallee::serve::enter_asked()?; }
             return mallee::serve::run_with_project(&all[2..], Some(enter_koala()?));
         }
         if all.len() > 2 { return Err("mallee connect [<dir> | --koala [--new | --sessions]]".into()); }

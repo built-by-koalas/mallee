@@ -175,7 +175,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     });
     let out = Output::new(std::fs::File::from(stdout), &s, Duration::from_secs(45));
     let home = project.as_ref().filter(|_| sessions).map(|dir| Home::new(dir.clone()));
-    let key = only_mallee(args.iter().any(|a| a == "--phone"), std::env::var_os("SSH_ORIGINAL_COMMAND").is_some());
+    let key = if sessions { only_mallee(args.iter().any(|a| a == "--phone")) } else { None };
     let hello = project.as_ref().map(|_| if let Some(home) = &home { with_home(sessions_greeting(key), &home.host) }
         else { greeting(machines, crate::alone::projects(&crate::config_file("projects"))) });
     let inbox = project.map(|dir| {
@@ -231,7 +231,7 @@ fn asked_folder(asked: &str, home: &str) -> Option<std::path::PathBuf> {
     Some(if under { format!("{home}{dir}") } else { dir }.into())
 }
 
-/// `--phone`, in the line of the phone's key (`command="… mallee connect --koala --sessions --phone"`): sshd runs that
+/// `--phone`, in the line of the phone's key (`command="… mallee connect --phone"`): sshd runs that
 /// whatever is asked, and hands over what was asked as text. It is never run. Only the folder is read from it, and
 /// anything but the phone's own request is refused.
 pub fn enter_asked() -> Result<(), String> {
@@ -241,10 +241,21 @@ pub fn enter_asked() -> Result<(), String> {
     std::env::set_current_dir(dir).map_err(|e| format!("cd: {e}"))
 }
 
-/// Whether the key the phone came with can run only mallee. Not known where some other line or wrapper chose the
-/// command.
-fn only_mallee(phone: bool, wrapped: bool) -> Option<bool> {
-    if phone { Some(true) } else if wrapped { None } else { Some(false) }
+/// Whether the key the phone came with can run only mallee. Said only where it is known: the key is open when sshd itself
+/// started this for what was asked. Not when its line or a wrapper chose the command, nor over Tailscale SSH, which
+/// starts it from tailscaled and never reads authorized_keys.
+fn only_mallee(phone: bool) -> Option<bool> {
+    if phone { return Some(true); }
+    if std::env::var_os("SSH_ORIGINAL_COMMAND").is_some() || std::env::var_os("SSH_CONNECTION").is_none() { return None; }
+    let parent = std::os::unix::process::parent_id().to_string();
+    let out = std::process::Command::new("ps").args(["-o", "comm=", "-p", &parent]).stdin(std::process::Stdio::null()).output().ok()?;
+    by_sshd(&String::from_utf8_lossy(&out.stdout)).then_some(false)
+}
+
+/// `sshd`, or `sshd-session` since OpenSSH 9.8; a Mac gives the path or the title: `sshd-session: jo@notty`.
+fn by_sshd(parent: &str) -> bool {
+    let name = parent.split_whitespace().next().unwrap_or_default().trim_end_matches(':');
+    matches!(name.rsplit('/').next(), Some("sshd" | "sshd-session"))
 }
 
 fn sessions_greeting(only_mallee: Option<bool>) -> Value {
@@ -702,6 +713,12 @@ fn say(out: &mut impl Write, v: &impl serde::Serialize) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_called_open_only_under_sshd() {
+        for sshd in ["sshd\n", "sshd-session\n", "/usr/sbin/sshd\n", "sshd-session: jo@notty\n", "sshd: jo@notty\n"] { assert!(by_sshd(sshd), "{sshd}"); }
+        for other in ["", "tailscaled\n", "sh\n", "/home/sshd/wrapper\n", "sshdog\n"] { assert!(!by_sshd(other), "{other}"); }
+    }
 
     /// In a process with a tmux server of its own: a message is said only to a terminal that runs.
     #[test]

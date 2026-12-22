@@ -5,14 +5,16 @@ import SwiftUI
 extension Identity {
     // Everything the machine needs, as one line to paste. It takes out the older lines of this key and adds the new one.
     // Every other line stays byte for byte, in a new file that takes the old one's place only when all went well. A link,
-    // or a file someone else keeps, is left alone. No single quote, "!" or doubled backslash, so that any login shell
-    // hands it to sh as it stands. tests/phone_key.rs runs it from here.
+    // a file someone else keeps, or a line of this key with limits of the person's own (from=, a command) is left alone.
+    // No single quote, "!" or doubled backslash, so that any login shell hands it to sh as it stands.
+    // tests/phone_key.rs runs it from here.
     static func setup(_ key: String) -> String { "sh -c '\(replace)' mallee '\(key)' '\(others)'" }
 
-    static let replace = #"set -eu; umask 077; cd "$HOME"; f=.ssh/authorized_keys; stop() { echo "Nothing was changed: $1 Put this line there by hand, in place of any older one that ends in mallee-iphone:" >&2; printf "%s\n" "$line" >&2; exit 1; }; line=$1; mkdir -p .ssh; [ -O .ssh ] || stop "~/.ssh belongs to someone else."; if [ -L $f ]; then stop "~/$f is a link."; fi; if [ -e $f ]; then [ -f $f ] && [ -O $f ] && [ -w $f ] || stop "~/$f is not yours to write."; if grep -qiE "^#.*(managed by|do not edit|generated)" $f; then stop "~/$f is kept by another program."; fi; fi; old=$(mktemp $f.XXXXXX); trap "rm -f $old" 0; new=$(mktemp $f.XXXXXX); trap "rm -f $old $new" 0; if [ -e $f ]; then cat $f > $old; fi; key=${line% *}; LC_ALL=C awk -v key="${key##* }" "$2" $old > $new; printf "%s\n" "$line" >> $new; if [ -e $f ]; then cmp -s $f $old || stop "~/$f changed meanwhile."; ln $old $f.old 2>/dev/null || :; fi; chmod 700 .ssh; mv -f $new $f; echo "Done. With its key the phone can run only mallee here.""#
+    static let replace = #"set -eu; umask 077; cd "$HOME"; f=.ssh/authorized_keys; stop() { echo "Nothing was changed: $1 Put this line there by hand, in place of any older one that ends in mallee-iphone:" >&2; printf "%s\n" "$line" >&2; exit 1; }; line=$1; mkdir -p .ssh; [ -O .ssh ] || stop "~/.ssh belongs to someone else."; if [ -L $f ]; then stop "~/$f is a link."; fi; if [ -e $f ]; then [ -f $f ] && [ -O $f ] && [ -w $f ] || stop "~/$f is not yours to write."; if grep -qiE "^#.*(managed by|do not edit|generated)" $f; then stop "~/$f is kept by another program."; fi; fi; old=$(mktemp $f.XXXXXX); trap "rm -f $old" 0; new=$(mktemp $f.XXXXXX); trap "rm -f $old $new" 0; if [ -e $f ]; then cat $f > $old; fi; key=${line% *}; own="${line%% ssh-ed25519 *}" LC_ALL=C awk -v key="${key##* }" "$2" $old > $new || { [ $? -eq 3 ] && stop "a line of this key in ~/$f has limits of its own. Carry over the ones you want to keep."; stop "~/$f could not be read."; }; printf "%s\n" "$line" >> $new; if [ -e $f ]; then cmp -s $f $old || stop "~/$f changed meanwhile."; if cmp -s $new $f; then :; else was=$(mktemp $f.old-XXXXXX); cat $old > $was; echo "The file as it was is now ~/$was."; fi; fi; chmod 700 .ssh; mv -f $new $f; echo "Done. With its key the phone can run only mallee here.""#
 
     // The lines that are not this key's: its type and key stand first, or after the options. What is quoted isn't looked at.
-    static let others = #"{ s = $0; sub(/\r$/, "", s); b = sprintf("%c", 92); gsub(b b "\"", "", s); gsub(/"[^"]*"/, "", s); n = split(s, w, /[ \t]+/); i = w[1] == "" ? 2 : 1; if (w[i] ~ /^#/) { print; next } for (j = i; j <= i + 1; j++) if (w[j] == "ssh-ed25519" && w[j + 1] == key) next; print }"#
+    // It ends with 3 at one of this key's that has other options than `restrict` or the new line's.
+    static let others = #"{ s = $0; sub(/\r$/, "", s); b = sprintf("%c", 92); gsub(b b "\"", "", s); gsub(/"[^"]*"/, "", s); n = split(s, w, /[ \t]+/); i = w[1] == "" ? 2 : 1; if (w[i] ~ /^#/) { print; next } for (j = i; j <= i + 1; j++) if (w[j] == "ssh-ed25519" && w[j + 1] == key) { t = $0; sub(/^[ \t]+/, "", t); if (j == i || w[i] == "restrict" || index(t, ENVIRON["own"] " ") == 1) next; exit 3 } print }"#
 }
 
 extension ConnectionError {
