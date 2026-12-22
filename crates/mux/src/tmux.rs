@@ -267,12 +267,14 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl
     let mut pasted = false;
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
     let after = |pasted: bool, why: String| if pasted { partial(why) } else { why };
+    // for the sender to know: the words are there and didn't go
+    let unsent = |why: String| partial(format!("It was not sent: Enter wasn't pressed. {}", why.trim_end_matches("Nothing was sent.").trim_end()));
     check(None)?;
     for path in &images {
         paste(pane, path).map_err(|e| after(pasted, e))?;
         pasted = true;
         std::thread::sleep(std::time::Duration::from_millis(300));
-        check(None).map_err(partial)?;
+        check(None).map_err(unsent)?;
     }
     if !text.is_empty() {
         let typed = if by_keys(agent, &text) { press(pane, &text) } else { paste(pane, &text) };
@@ -282,12 +284,12 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl
     // Both Claude and Codex can treat an immediate Enter as part of the paste.
     if pasted {
         std::thread::sleep(std::time::Duration::from_millis(if matches!(agent, "claude" | "codex") { 400 } else { 80 }));
-        check(Some(&text).filter(|t| !t.is_empty()).map(|t| t.as_str())).map_err(partial)?;
+        check(Some(&text).filter(|t| !t.is_empty()).map(|t| t.as_str())).map_err(unsent)?;
     }
     let enter = format!("send-keys -t {pane} Enter ; display-message -p -t {pane} pressed");
     match run(&["if-shell", "-F", "-t", pane, quiet, &enter]) {
         Ok(said) if said.trim() == "pressed" => Ok(()),
-        Ok(_) => Err(partial("The agent asks something now.".into())),
+        Ok(_) => Err(unsent("The agent asks something now.".into())),
         Err(e) => Err(partial(e)),
     }
 }
@@ -950,7 +952,7 @@ mod tests {
             if capture(editor).contains("unconfirmed") { return Err("new question".into()); }
             Ok(())
         }).unwrap_err();
-        assert!(error.contains("new question"));
+        assert!(error.contains("not sent") && error.contains("new question"), "{error}");
         // it asks right after the last look
         let error = say_checked(editor, "claude", "too late", "#{!=:#{@mallee_state},asks}", |typed| {
             if typed.is_some() { label(editor, "mallee_state", "asks"); }

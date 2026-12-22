@@ -3,6 +3,7 @@ from functools import partial
 from pathlib import Path
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -401,6 +402,60 @@ def queued(root: Path):
     print("PASS  queued messages wait again after quitting and after a kill, and each goes once")
 
 
+# tmux whose list of panes doesn't have the agent for `blind` looks after a paste, by turns failing and coming empty; at the
+# first of them the agent asks, where `asks` is there. (Without a control client each look is a tmux of its own.)
+BLIND = r"""#!/bin/sh
+case " $* " in
+  *" -C "*) exit 1;;
+  *" paste-buffer "*) "$REAL" "$@"; r=$?; touch "$HOME/pasted"; exit $r;;
+  *" list-panes "*) if [ -e "$HOME/pasted" ]; then
+      echo x >> "$HOME/looks"; n=$(($(wc -l < "$HOME/looks")))
+      if [ $n = 1 ] && [ -e "$HOME/asks" ]; then "$REAL" -S "$MALLEE_MUX_TMUX_SOCKET" set -pt "$(cat "$HOME/asks")" @mallee_state asks; fi
+      if [ $n -le "$(cat "$HOME/blind")" ]; then exit $((n % 2)); fi
+    fi;;
+esac
+exec "$REAL" "$@"
+"""
+
+
+def asked(root: Path):
+    """`mallee sub ask` while the list of panes comes back without the agent, between the paste and the Enter."""
+    home, repo, _, agent = prepare(root)
+    agent.write_text(CLAUDE)
+    agent.chmod(0o700)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    real, env = shutil.which("tmux"), environment(home)
+    def mux(*args): return subprocess.run([real, "-S", str(home / "private.sock"), *args], text=True, capture_output=True, check=True, timeout=10).stdout.strip()
+    pane = mux("new-session", "-dPF", "#{pane_id}", "-s", "mallee-plot", "-x", "112", "-y", "32", "-c", str(repo), "env", *(f"{k}={v}" for k, v in env.items()), str(agent))
+    for key, value in dict(agent="claude", parent="%99", name="plot", started="1", session="c-plot").items(): mux("set", "-pt", pane, "@mallee_" + key, value)
+    until(lambda: "auto mode" in mux("capture-pane", "-pt", pane), "the agent's prompt")
+    (home / "bin/tmux").write_text(BLIND)
+    (home / "bin/tmux").chmod(0o700)
+    def ask(words, blind):
+        for name in ("pasted", "looks"): (home / name).unlink(missing_ok=True)
+        (home / "blind").write_text(str(blind))
+        return subprocess.run([Path(sys.argv[1]).resolve(), "sub", "ask", "plot", words], cwd=repo, env=dict(env, REAL=real), text=True, capture_output=True, timeout=60)
+    def told(): return [json.loads(line)[1] for line in (home / "told").read_text().splitlines()] if (home / "told").exists() else []
+    first = "water the beans\nand then the peas"
+    out = ask(first, 3)
+    assert out.returncode == 0 and "was told" in out.stdout, out
+    until(lambda: told() == [first], lambda: f"the words; told {told()}")
+    assert len((home / "looks").read_text().splitlines()) > 3, "it was never blind"
+    until(lambda: "Done: water the beans" in mux("capture-pane", "-pt", pane), "the turn's end")
+    # It asks something meanwhile: no Enter, and the sender hears that the words stand there. Nor where it stays unseen.
+    for words, blind, asks in (("prune the plums", 3, True), ("rake the path", 9999, False)):
+        if asks: (home / "asks").write_text(pane)
+        out = ask(words, blind)
+        assert out.returncode and "not sent" in out.stderr and "Nothing was sent" not in out.stderr, out
+        time.sleep(.6)
+        assert words in mux("capture-pane", "-pt", pane) and told() == [first], (told(), mux("capture-pane", "-pt", pane))
+        (home / "asks").unlink(missing_ok=True)
+        mux("set", "-pt", pane, "@mallee_state", "done")
+        mux("send-keys", "-t", pane, "C-u")
+        until(lambda: words not in mux("capture-pane", "-pt", pane), "an empty box")
+    print("PASS  words asked of a sub go once though a list misses it for a moment; where it asks or stays unseen, no Enter, and the sender is told")
+
+
 def ends(root: Path):
     g = Garden(root)
     g.works("work on the pond")
@@ -685,7 +740,7 @@ def answers(g):
     return [t for t in texts if t.startswith("Chosen")]
 
 
-CHECKS = [steered, esc, shell, inbox, unsent, queued, ends, killed, ended, comment, search, panel, new_file, number]
+CHECKS = [steered, esc, shell, inbox, unsent, queued, asked, ends, killed, ended, comment, search, panel, new_file, number]
 
 if __name__ == "__main__":
     ends_cleanly()
