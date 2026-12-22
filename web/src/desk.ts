@@ -65,7 +65,7 @@ interface Kept extends Box {
   done: readonly string[];
   /** What mallee has can be another than this knows: nothing is saved or sent until it is read. */
   stale: boolean;
-  /** Opened, or asked for, and not read since: another window can have written, so not even the last save goes. */
+  /** Opened, and not read since: another window can have written, so not even the last save goes. */
   opened: boolean;
 }
 
@@ -288,15 +288,10 @@ export class Desk {
     this.remember();
   }
 
-  /** It is asked for: mallee can have given it before this hears so, and another window can have had it until then. */
-  opens(thread: ThreadId): void {
-    this.set(thread, { opened: true });
-  }
-
   /** It was opened, again after a lost connection too: what mallee keeps for it. */
   load(thread: ThreadId): Promise<void> {
     this.names.delete(thread); // it is really this one now
-    this.opens(thread);
+    this.set(thread, { opened: true });
     return this.reads(thread);
   }
 
