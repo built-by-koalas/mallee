@@ -52,7 +52,7 @@ pub struct Row {
     pub count: Option<usize>,
     /// No unread bold; the selected row's place says so.
     pub muted: bool,
-    /// Grey words at the row's right: `until reply`, its project, how long ago.
+    /// Grey words at the row's right: its project, how long ago.
     pub aside: Option<String>,
     /// Hidden until it replies: drawn dim.
     pub quiet: bool,
@@ -300,10 +300,7 @@ impl Project {
             .collect::<HashSet<_>>().len();
         let suffix = if n == 1 { "" } else { "s" };
         group(Item::Other(self.path.clone()), format!("{n} other checkout{suffix}"), other, self.checkouts);
-        for t in &mut hidden {
-            t.row.quiet = true;
-            t.row.aside = Some("until reply".into());
-        }
+        for t in &mut hidden { t.row.quiet = true; }
         group(Item::Hidden(self.path), "Hidden".into(), hidden, vec![]);
         if selected { self.extra.push(Row::new(Item::New, "New thread")); }
         for mut row in self.extra {
@@ -1308,7 +1305,7 @@ mod tests {
         let back = rows(koala(), vec![project(vec![asked])], "/mallee", NOW, &Folds::default(), &ListOptions::default());
         assert_eq!(&labels(&back)[4..8], ["mallee", "Quiet", "relay-tests", "New thread"]);
         assert!(back[5].unread);
-        assert!(tree[15].quiet && tree[15].aside.as_deref() == Some("until reply"));
+        assert!(tree[15].quiet && tree[15].aside.is_none(), "the heading says it, the title has the room");
         // Group None: one Threads list of every project's, each row ending with its project.
         let mut wazo = project(vec![root("Gpui", "/wazo", 1)]);
         wazo.path = "/wazo".into();
@@ -1418,7 +1415,7 @@ mod tests {
                     let mut row = Row::new(item.clone(), label);
                     (row.depth, row.sub, row.agent, row.glyph) = (depth, depth > 1, Some("codex".into()), Some(sub::State::Working));
                     (row.count, row.open, row.selected) = (Some(12), Some(true), true);
-                    row.aside = (depth % 2 == 1).then(|| "until reply".into());
+                    row.aside = (depth % 2 == 1).then(|| "orchard · 5h".into());
                     let line = row.line(width, true, "⌃K");
                     assert_eq!(line.width(), width, "{item:?} {depth} deep: {line}");
                 }

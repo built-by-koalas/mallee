@@ -133,7 +133,7 @@ impl App {
                 entry(if self.pinned.contains(id) { "Unpin" } else { "Pin" }, Some('p'), "", Act::Pin),
                 entry("Add to section", Some('s'), "›", Act::Sections),
                 entry(if marks.muted.contains(id) { "Unmute" } else { "Mute" }, Some('m'), "", Act::Mute),
-                if row.is_some_and(|r| r.quiet) { entry("Unhide", Some('h'), "", Act::Unhide) } else { entry("Hide", Some('h'), "›", Act::Hide) },
+                if row.is_some_and(|r| r.quiet) { entry("Unhide · until reply", Some('h'), "", Act::Unhide) } else { entry("Hide", Some('h'), "›", Act::Hide) },
                 entry("Copy", Some('c'), "›", Act::Copy),
                 rule(),
                 entry("Delete…", Some('d'), "", Act::Delete),

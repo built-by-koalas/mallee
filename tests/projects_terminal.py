@@ -2885,10 +2885,10 @@ def sidebar_hidden(root: Path):
             t.expect("Hidden", absent="Parent thread")
             to(t, "Hidden")
             t.keys("Space")
-        t.expect("until reply")
-        to(t, "Parent thr")   # cut: "until reply" has the room first
+        to(t, "Parent thread")   # whole: only its menu says until when
+        assert "until reply" not in t.expect("Parent thread")
         t.keys(".")
-        t.expect("Unhide")
+        t.expect("Unhide · until reply")
         t.keys(*back)
         t.expect("Parent thread", absent="Hidden")
         assert not kept.read_text()
