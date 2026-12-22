@@ -1,6 +1,5 @@
-// Pure helpers and state for the first-start page, folder chooser, and new-thread page.
-import type { Agent, AgentName, Code, Folder, FolderId, Places } from "../wire.ts";
-import type { Start } from "../desk.ts";
+// Pure helpers and folder-chooser state for the first-start page.
+import type { Agent, AgentName, Code, Folder, FolderId } from "../wire.ts";
 
 export interface AgentMeta {
   by: string;
@@ -66,27 +65,11 @@ export function formatReadyHeading(ready: readonly Agent[]): string {
   return `${names} ${ready.length === 1 ? "is" : "are"} ready`;
 }
 
-/** C2: singular and plural grammar for agents not yet installed. */
-export function formatMissingNote(missing: readonly Agent[]): string {
-  if (missing.length === 0) return "";
-  const names = joinList(missing.map((a) => a.name));
-  return missing.length === 1
-    ? `${names} works too, once it’s on this computer.`
-    : `${names} work too, once they’re on this computer.`;
-}
-
 /** Agents to list when none are installed. */
 export function installChoices(agents: readonly Agent[] | undefined): AgentName[] {
   const fromServer = (agents ?? []).map((a) => a.name);
   if (fromServer.length > 0) return fromServer;
   return [...DEFAULT_AGENT_NAMES];
-}
-
-/** Display-only label for an agent's current model. Never sent as an override when starting. */
-export function modelLabel(agent: Agent): string {
-  if (!agent.model) return "";
-  const match = agent.models.find((m) => m.id === agent.model);
-  return match?.label || agent.model;
 }
 
 /** Host OS from the server when given; otherwise a gentle browser fallback. */
@@ -133,18 +116,24 @@ export function addErrorText(error: string, code?: Code): string {
 }
 
 export interface FolderState {
+  /** Whether at least one folder listing has succeeded for this dialog session. */
   loaded: boolean;
+  /** Which folder id is shown (`undefined` = home). */
   currentId?: FolderId;
+  /** Which folder id we are trying to load right now, if retrying. */
   requestedId?: FolderId;
   path: string;
   parentId?: FolderId;
   folders: Folder[];
   selected?: Folder;
   loading: boolean;
+  /** Error from `ask("folders", …)`. Disables `Use` because the listing isn't trusted. */
   listError?: string;
+  /** Error from `ask("add", …)`. Keeps `Try again` enabled unless the folder itself is closed. */
   addError?: string;
   addUncertain: boolean;
   adding: boolean;
+  /** Increments on each successful load so focus can move cleanly. */
   loads: number;
 }
 
@@ -159,6 +148,7 @@ export const INITIAL_FOLDER_STATE: FolderState = {
 };
 
 export type FolderEvent =
+  | { type: "reset" }
   | { type: "load_start"; folderId?: FolderId }
   | { type: "load_ok"; folderId?: FolderId; path: string; up?: FolderId; folders: Folder[] }
   | { type: "load_err"; error: string }
@@ -169,6 +159,8 @@ export type FolderEvent =
 
 export function reduceFolder(state: FolderState, event: FolderEvent): FolderState {
   switch (event.type) {
+    case "reset":
+      return INITIAL_FOLDER_STATE;
     case "load_start": {
       const { listError: _, addError: __, selected: ___, requestedId: ____, ...rest } = state;
       return {
@@ -249,104 +241,3 @@ export function folderUseLabel(state: FolderState): string {
   const name = targetFolderName(state);
   return name ? `Use “${name}”` : "Use this folder";
 }
-
-/* New thread helpers (aligned with desk.ts + READ-3 A4, A6, B1, B2, B7, C2) */
-
-export interface NewChoice {
-  project: string;
-  agent: string;
-  model: string;
-  effort: string;
-  /** True: own copy (worktree omitted). False: in the folder itself (worktree: ""). */
-  own: boolean;
-}
-
-export type Machine = Places["machines"][number];
-export type PlaceProject = Machine["projects"][number];
-
-export interface ResolvedPlace {
-  machine: string;
-  projects: PlaceProject[];
-  agents: Agent[];
-  missingAgents: Agent[];
-  project?: PlaceProject;
-  agent?: Agent;
-  /** "" means the agent's own default model (A4). */
-  model: string;
-  /** "" means the agent's own default effort (A4). */
-  effort: string;
-  /** Missing: own copy. "": in the folder itself. */
-  worktree?: "";
-}
-
-/** B7: preserve the exact Start choices after `maybe`. */
-export function choiceFromStart(s: Start): NewChoice {
-  return {
-    project: s.project ?? "",
-    agent: s.agent,
-    model: s.model,
-    effort: s.effort,
-    own: s.worktree === undefined,
-  };
-}
-
-/** Resolves machine, project, agent, model, effort and worktree from `places`.
- *  - A6: when `requestedProject` is named and isn't in `places`, leaves `project` undefined (never picks another folder).
- *  - B1: prefers signed-in agents, then unknown sign-in (e.g. claude on Mac), then the project's last-used agent, then first installed.
- *  - A4: leaves `model` and `effort` as "" unless explicitly chosen so the agent's own settings decide. */
-export function resolvePlace(
-  told: Places,
-  host: string | undefined,
-  requestedProject: string | undefined,
-  rows: readonly { project: string; parent?: string; koala: boolean; agent: string; active: number }[],
-  picked: Partial<NewChoice>,
-): ResolvedPlace {
-  const here = told.machines.find((m) => m.name === host) ?? told.machines[0];
-  const projects = here?.projects ?? [];
-  const allAgents = here?.agents ?? [];
-  const agents = allAgents.filter((a) => a.installed);
-  const missingAgents = allAgents.filter((a) => !a.installed);
-
-  const project =
-    projects.find((p) => p.id === picked.project) ??
-    (requestedProject !== undefined ? projects.find((p) => p.name === requestedProject) : projects[0]);
-
-  const last = rows
-    .filter((r) => r.project === project?.name && r.parent === undefined && !r.koala)
-    .toSorted((a, b) => b.active - a.active)[0];
-  const lastAgent = last !== undefined ? agents.find((a) => a.name === last.agent) : undefined;
-  const usable = agents.filter((a) => a.signed_in !== false);
-
-  const agent =
-    agents.find((a) => a.name === picked.agent) ??
-    (lastAgent !== undefined && lastAgent.signed_in !== false ? lastAgent : undefined) ??
-    usable.find((a) => a.signed_in === true) ??
-    usable[0] ??
-    agents[0];
-
-  return {
-    machine: here?.name ?? "",
-    projects,
-    agents,
-    missingAgents,
-    ...(project !== undefined && { project }),
-    ...(agent !== undefined && { agent }),
-    model: agent?.models.some((m) => m.id === picked.model) ? (picked.model ?? "") : "",
-    effort: agent?.efforts.includes(picked.effort ?? "") ? (picked.effort ?? "") : "",
-    ...(picked.own === false && { worktree: "" as const }),
-  };
-}
-
-/** B2: plain message for a failed or uncertain start; never mixes "did not start" with "may have started". */
-export function beginErrorText(begin: { at: "failed" | "maybe"; error: string }): string {
-  if (begin.at === "maybe" || /may have started/i.test(begin.error)) {
-    return "Nobody knows yet whether it began. Press Start again: mallee begins the same one only once.";
-  }
-  return begin.error ? `It did not start. Your words are kept. (${begin.error})` : "It did not start. Your words are kept.";
-}
-
-export const STARTER_IDEAS: readonly string[] = [
-  "Explain to me what is in this folder",
-  "Find something that doesn’t work, and tell me before you change it",
-  "Start it, so I can look at it",
-];
