@@ -333,7 +333,12 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     cx.simulate_keystrokes("backspace");
     enter(cx);
     assert_eq!(machine::list().unwrap().len(), 2);
+    // What follows the machines is told, so that who asks on the new one is shown.
+    let (told, heard) = std::sync::mpsc::channel();
+    let follows = view.update(cx, |s, _| s.there.follows.replace(told));
     click(cx, "Add lab");
+    assert!(heard.try_recv().is_ok(), "the new machine is not followed");
+    view.update(cx, |s, _| s.there.follows = follows);
     assert_eq!(machine::list().unwrap().iter().map(|m| m.ssh.as_str()).collect::<Vec<_>>(), ["dev@box", "dev@lab", "dev@mini"]);
     assert!(cx.debug_bounds("lab").is_some());
 

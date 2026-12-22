@@ -26,7 +26,7 @@ pub(super) const LOOK: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(crate) struct There {
     projects: HashMap<String, Followed>,
-    follows: Option<Sender<Vec<String>>>,
+    pub(super) follows: Option<Sender<Vec<String>>>,
     /// The machines ssh cannot reach, by name: what the Inbox, Machines and the worktree filter all go by, as each
     /// thread on one does (`Pane::watch_machine`).
     pub offline: HashMap<String, Offline>,
