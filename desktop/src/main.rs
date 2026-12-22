@@ -317,6 +317,7 @@ impl Shell {
                 doc
             });
         self.drafts = drafts;
+        self.hand_over(cx);
         self.follow_tabs(key.as_ref());
         if self.adding_tab != key {
             self.adding_tab = None;

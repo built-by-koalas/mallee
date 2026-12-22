@@ -14,6 +14,7 @@ use mallee::{
     agents::AgentInfo,
     alone,
     branch::WorktreeSpec,
+    compose::Composer,
     places::Worktree,
     removal::{self, Made},
     worktrees::{Entry, Key},
@@ -63,7 +64,12 @@ pub(crate) struct NewThread {
     pub model: String,
     pub effort: String,
     pub menu: Option<Menu>,
+    /// The option of the open menu the arrows went to; the one in hand until they do.
+    over: Option<String>,
+    /// What is being written: once the first message is sent, what waits for its thread's composer.
     draft: Input,
+    /// The first message, from the send until it comes back.
+    sent: Option<Composer>,
     focus: FocusHandle,
     attach: Attach,
     /// Set from the send until it fails or its agent is gone.
@@ -111,7 +117,9 @@ impl NewThread {
             model,
             effort: String::new(),
             menu: None,
+            over: None,
             draft,
+            sent: None,
             focus: cx.focus_handle(),
             attach: Attach::default(),
             starting: None,
@@ -185,7 +193,7 @@ impl NewThread {
         if self.koala || self.starting.is_some() {
             return;
         }
-        self.menu = None;
+        (self.menu, self.draft.marked) = (None, None);
         let current = self.current();
         let (root, entries) = (self.project.clone(), self.entries.clone());
         let places = cx.new(|cx| {
@@ -221,9 +229,17 @@ impl NewThread {
         &self.draft.buf.text
     }
 
-    /// Nothing written or attached.
+    /// Nothing written or attached, nor sent and not with an agent yet.
     fn blank(&self) -> bool {
-        self.draft.buf.text.trim().is_empty() && self.draft.buf.attached.is_empty()
+        let going = self.sent.is_some() && self.pane.is_none();
+        !going && self.draft.buf.text.trim().is_empty() && self.draft.buf.attached.is_empty()
+    }
+
+    /// The first message did not go, or its agent is gone: back before what was written since.
+    fn take_back(&mut self) {
+        if let Some(said) = self.sent.take() {
+            self.draft.put_before(said);
+        }
     }
 
     /// The agents to pick from; the one in hand stays if it is there, else the first installed.
@@ -288,10 +304,63 @@ impl NewThread {
 
     fn toggle(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu == Some(menu) { None } else { Some(menu) };
+        (self.over, self.draft.marked) = (None, None);
         cx.notify();
     }
 
-    /// Starts the agent with the first message; the draft stays here when that fails.
+    fn chosen(&self, menu: Menu) -> &String {
+        match menu {
+            Menu::Agent => &self.agent,
+            Menu::Model => &self.model,
+            Menu::Effort => &self.effort,
+        }
+    }
+
+    /// Which of a menu's options ⏎ takes.
+    fn at(&self, menu: Menu, options: &[(String, String)]) -> usize {
+        let over = self.over.as_ref().unwrap_or(self.chosen(menu));
+        options.iter().position(|(value, _)| value == over).unwrap_or(0)
+    }
+
+    fn step(&mut self, menu: Menu, by: isize, cx: &mut Context<Self>) {
+        let options = self.options(menu);
+        if !options.is_empty() {
+            let to = (self.at(menu, &options) as isize + by).rem_euclid(options.len() as isize);
+            self.over = Some(options[to as usize].0.clone());
+            cx.notify();
+        }
+    }
+
+    /// An open menu has the keyboard: ↑↓ and ⇥ move, ⏎ takes, esc closes it, and no other key does anything.
+    fn menu_key(&mut self, menu: Menu, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        match e.keystroke.key.as_str() {
+            _ if e.keystroke.modifiers.modified() => {}
+            "up" => self.step(menu, -1, cx),
+            "down" => self.step(menu, 1, cx),
+            "enter" if !e.is_held => {
+                let options = self.options(menu);
+                if let Some((value, _)) = options.get(self.at(menu, &options)) {
+                    self.choose(menu, value.clone(), cx);
+                }
+            }
+            "escape" => {
+                self.menu = None;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn tab(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu {
+            self.step(menu, by, cx);
+        } else if self.places.is_some() || by < 0 || !self.attach_take(cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Starts the agent with the first message, which comes back when that fails. What is written meanwhile waits
+    /// for its thread's composer, and is never sent by itself.
     pub fn send(&mut self, cx: &mut Context<Self>) {
         if self.starting.is_some() || self.draft.marked.is_some() {
             return;
@@ -312,7 +381,8 @@ impl NewThread {
             effort: self.effort.clone(),
             words: self.draft.buf.clone().sent(),
         };
-        let said = self.draft.buf.clone();
+        self.sent = Some(std::mem::take(&mut self.draft).buf.clone());
+        self.attach.close();
         let (tree, was) = (self.tree.clone(), self.cwd.clone());
         let spec = tree.clone().map(|branch| WorktreeSpec { checkout: self.project.clone(), branch, ..Default::default() });
         self.starting = Some(cx.spawn(async move |this, cx| {
@@ -330,10 +400,14 @@ impl NewThread {
                             made = Some(new);
                         }
                         Ok(Tree::There(w)) => {
+                            v.take_back();
                             v.notice = Some(format!("{} is already in the worktree {}. Send again to start there.", w.branch, w.name));
                             (v.cwd, v.tree, v.starting) = (w.path, None, None);
                         }
-                        Err(why) => (v.notice, v.starting) = (Some(why), None),
+                        Err(why) => {
+                            v.take_back();
+                            (v.notice, v.starting) = (Some(why), None);
+                        }
                     }
                     v.read_trees(cx);
                     cx.notify();
@@ -359,12 +433,10 @@ impl NewThread {
                 .ok();
             }
             this.update(cx, |v, cx| {
-                match result {
-                    Ok(()) => v.draft = Input::default(),
-                    Err(why) => {
-                        v.notice = Some(why);
-                        v.read_trees(cx);
-                    }
+                if let Err(why) = result {
+                    v.notice = Some(why);
+                    v.take_back();
+                    v.read_trees(cx);
                 }
                 v.pane = pane.clone();
                 match pane {
@@ -381,9 +453,7 @@ impl NewThread {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
             }
             this.update(cx, |v, cx| {
-                if v.blank() {
-                    v.draft.buf = said;
-                }
+                v.take_back();
                 v.notice = Some("The agent closed before its thread opened.".into());
                 (v.pane, v.starting) = (None, None);
                 cx.notify();
@@ -400,6 +470,10 @@ impl NewThread {
         if self.places.is_some() {
             return;
         }
+        if let Some(menu) = self.menu {
+            self.menu_key(menu, e, cx);
+            return cx.stop_propagation();
+        }
         if self.draft.marked.is_some() || self.attach_key(e, cx) {
             return cx.stop_propagation();
         }
@@ -410,11 +484,7 @@ impl NewThread {
                     self.send(cx);
                 }
             }
-            "escape" if !m.modified() && self.menu.is_some() => {
-                self.menu = None;
-                cx.notify();
-            }
-            _ if self.starting.is_none() && self.draft.edit(e, cx) => self.edited(window, cx),
+            _ if self.draft.edit(e, cx) => self.edited(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -528,12 +598,13 @@ impl NewThread {
 
     fn menu(&self, menu: Menu, cx: &Context<Self>) -> Div {
         let t = cx.global::<Theme>();
-        let (title, current) = match menu {
-            Menu::Agent => ("Agent", &self.agent),
-            Menu::Model => ("Model", &self.model),
-            Menu::Effort => ("Effort", &self.effort),
+        let title = match menu {
+            Menu::Agent => "Agent",
+            Menu::Model => "Model",
+            Menu::Effort => "Effort",
         };
         let options = self.options(menu);
+        let (current, at) = (self.chosen(menu), self.at(menu, &options));
         let pop = div()
             .debug_selector(|| "new-menu".into())
             .absolute()
@@ -576,8 +647,8 @@ impl NewThread {
                 .items_center()
                 .gap(px(8.))
                 .cursor_pointer()
-                .when(on, |r| r.bg(t.sel))
-                .when(!on, |r| r.hover(move |s| s.bg(hover)))
+                .when(i == at, |r| r.bg(t.sel))
+                .when(i != at, |r| r.hover(move |s| s.bg(hover)))
                 .when(menu == Menu::Agent, |r| r.child(agent_icon(&value, 14., t)))
                 .child(div().flex_1().min_w_0().truncate().child(words))
                 .when(on, |r| r.child(div().text_size(px(12.)).text_color(t.t2).child("✓")))
@@ -619,7 +690,10 @@ impl Field for NewThread {
         &self.focus
     }
     fn editable(&self) -> bool {
-        self.starting.is_none()
+        self.menu.is_none() && self.places.is_none()
+    }
+    fn clicked(&mut self) {
+        self.menu = None;
     }
     fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
@@ -654,6 +728,7 @@ impl Render for NewThread {
         let who = if self.koala { "koala".to_owned() } else { self.agent.clone() };
         let first = self.project.is_empty();
         let hint = match first {
+            _ if self.starting.is_some() => "What you write now waits in the thread's composer".to_owned(),
             true => "⏎ asks koala, who can work without a folder".to_owned(),
             false => format!("@ attaches a note, design frame or PR · ⏎ starts {who}"),
         };
@@ -682,27 +757,28 @@ impl Render for NewThread {
                     .relative()
                     .mt(px(6.))
                     .child(person)
+                    .children(self.sent.as_ref().map(|said| div().pb(px(14.)).child(said.clone().sent())))
+                    .when_some(self.starting.as_ref(), |d, _| {
+                        d.child(
+                            div()
+                                .pb(px(14.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(14.))
+                                .text_color(t.t2)
+                                .child(agent_icon(&self.agent, 18., &t))
+                                .child(match &self.tree {
+                                    Some(branch) => format!("Making a worktree for {branch}…"),
+                                    None => format!("Starting {}…", self.agent),
+                                }),
+                        )
+                    })
                     .children(self.attached(&t, cx))
                     .child(self.field(ask, 23., &t, cx)),
             )
             .child(div().mt(px(16.)).text_size(px(12.)).line_height(px(16.)).text_color(t.t3).child(hint))
             .children(self.attach_menu(&t, cx))
-            .when_some(self.starting.as_ref(), |d, _| {
-                d.child(
-                    div()
-                        .mt(px(14.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(14.))
-                        .text_color(t.t2)
-                        .child(agent_icon(&self.agent, 18., &t))
-                        .child(match &self.tree {
-                            Some(branch) => format!("Making a worktree for {branch}…"),
-                            None => format!("Starting {}…", self.agent),
-                        }),
-                )
-            })
             .when_some(self.notice.clone(), |d, why| {
                 d.child(div().debug_selector(|| "new-notice".into()).mt(px(14.)).text_size(px(14.)).text_color(t.t2).child(why))
             });
@@ -728,6 +804,8 @@ impl Render for NewThread {
             .font_family(".SystemUIFont")
             .text_color(t.t1)
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(|v, _: &crate::Next, _, cx| v.tab(1, cx)))
+            .on_action(cx.listener(|v, _: &crate::Previous, _, cx| v.tab(-1, cx)))
             .children(welcome)
             .child(page)
             .child(self.bar(cx))
@@ -772,6 +850,8 @@ impl Shell {
                     shell.follow_new_thread(cx);
                 } else if view.read(cx).blank() {
                     shell.kept_new.retain(|kept| *kept != view);
+                } else {
+                    shell.hand_over(cx);
                 }
             })
             .detach();
@@ -879,7 +959,6 @@ impl Shell {
             let found = data.projects.iter().enumerate().find_map(|(i, p)| Some((i, p.threads.iter().find(|t| listed(t))?.key())));
             let found = found.or_else(|| listed(&data.koala).then(|| (self.project, data.koala.key())));
             let Some((project, key)) = found else { return true };
-            let (draft, notice) = page.update(cx, |v, _| (std::mem::take(&mut v.draft), v.notice.take()));
             self.project = project;
             // Picked elsewhere than the worktree the list is narrowed to: it would open and not be listed.
             let (koala, made, cwd) = page.read_with(cx, |v, _| (v.koala, v.made, v.cwd.clone()));
@@ -893,15 +972,7 @@ impl Shell {
             self.select(key, cx);
             (self.in_notes, self.machines, self.page) = (in_notes, machines, over);
             if let Some(doc) = &self.document {
-                doc.update(cx, |v, cx| {
-                    v.compose.focus_on_open = true;
-                    if !draft.buf.text.is_empty() || !draft.buf.attached.is_empty() {
-                        v.compose.draft = draft;
-                    }
-                    if let Some(why) = notice {
-                        v.notice(why, cx);
-                    }
-                });
+                doc.update(cx, |v, _| v.compose.focus_on_open = true);
             }
             return false;
         }
@@ -921,6 +992,21 @@ impl Shell {
             }
         }
         true
+    }
+
+    /// What was written on the page that started the open thread, given to its composer, with what the page said.
+    pub(crate) fn hand_over(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.document.clone() else { return };
+        let pane = doc.read(cx).compose.head.pane.clone();
+        let Some(i) = self.kept_new.iter().position(|p| p.read(cx).pane.as_ref() == Some(&pane)) else { return };
+        let page = self.kept_new.remove(i);
+        let (draft, notice) = page.update(cx, |v, _| (std::mem::take(&mut v.draft), v.notice.take()));
+        doc.update(cx, |v, cx| {
+            v.compose.draft.put_before(draft.buf.clone());
+            if let Some(why) = notice {
+                v.notice(why, cx);
+            }
+        });
     }
 
     pub(crate) fn new_thread_view(&self) -> Option<&Entity<NewThread>> {
