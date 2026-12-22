@@ -161,16 +161,46 @@ pub(crate) fn pasted(agent: &str, after: &str, words: &str) -> Option<bool> {
     // a command draws its own hint beside itself
     if words.trim_start().starts_with(['/', '!']) || letters(words).is_empty() { return None; }
     let (prompt, _) = boxed(agent, after)?;
-    let mut prompt = prompt.as_str();
-    // pictures go in before the words
-    while let Some((_, rest)) = prompt.strip_prefix("[Image #").and_then(|p| p.split_once(']')) { prompt = rest.trim_start(); }
+    let prompt = past_images(&prompt);
     // one whose folding rule is not known here (grok's program says "Pasted: 15 lines", not when) is not held up by it
     let chip = prompt.strip_prefix('[').and_then(|p| p.strip_suffix(']')).filter(|p| !p.contains(['[', ']'])).is_some_and(|p| p.to_lowercase().contains("paste"))
         || (prompt.starts_with("Pasted: ") && prompt.split(' ').count() == 3);
     if chip && !matches!(agent, "claude" | "codex" | "opencode" | "pi") { return None; }
-    // a word broken at the editor's edge is the same word, and a tall message shows only its end
+    // a word broken at the editor's edge is the same word, and a tall message shows only its end: where the same
+    // letters stand earlier too, it may be a part of it still being drawn
     let (shown, sent) = (letters(prompt), letters(words));
-    Some(holds(agent, prompt, words) || shown == sent || (shown.chars().count() >= 40 && sent.ends_with(&shown)))
+    Some(holds(agent, prompt, words) || shown == sent || (shown.chars().count() >= 40 && sent.find(&shown) == Some(sent.len() - shown.len().min(sent.len()))))
+}
+
+/// Pictures go in before the words.
+fn past_images(mut prompt: &str) -> &str {
+    while let Some((_, rest)) = prompt.strip_prefix("[Image #").and_then(|p| p.split_once(']')) { prompt = rest.trim_start(); }
+    prompt
+}
+
+/// How far the editor has drawn these words, in letters: a beginning of them, or in a tall message a piece from
+/// further on. None when it holds anything else.
+fn drawn(agent: &str, after: &str, words: &str) -> Option<usize> {
+    let letters = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let (shown, sent) = (letters(past_images(&boxed(agent, after)?.0)), letters(words));
+    if shown.is_empty() { return None; }
+    if sent.starts_with(&shown) { return Some(shown.len()); }
+    sent.find(&shown).filter(|_| shown.chars().count() >= 40).map(|at| at + shown.len())
+}
+
+/// Looks until all the words are in the editor, as `whole` knows it: a loaded machine draws a long paste bit by bit.
+/// Waited for while more of them comes, 20 seconds at most; false once nothing came for 2.
+pub(crate) fn arrived(agent: &str, words: &str, look: impl Fn() -> Result<String, String>, whole: impl Fn(&str) -> bool) -> Result<bool, String> {
+    use std::time::{Duration, Instant};
+    let begun = Instant::now();
+    let (mut most, mut grew) = (0, begun);
+    loop {
+        let screen = look()?;
+        if whole(&screen) { return Ok(true); }
+        if let Some(n) = drawn(agent, &screen, words).filter(|n| *n > most) { (most, grew) = (n, Instant::now()); }
+        if grew.elapsed() >= Duration::from_secs(2) || begun.elapsed() >= Duration::from_secs(20) { return Ok(false); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// What is in an agent's editor, and the screen around it.
@@ -531,6 +561,32 @@ mod tests {
         assert_ne!(session("/a/shop"), session("/b/shop"));
         assert_eq!(quote("--model"), "--model");
         assert_eq!(quote("it's here"), "'it'\\''s here'");
+    }
+
+    #[test]
+    fn a_paste_drawn_bit_by_bit_is_waited_for_and_never_entered_in_part() {
+        let words = "Water the beds, then the pots by the wall and at last the trees behind the shed.";
+        let screen = |typed: &str| format!("────────\n> {typed}\n────────\n? for shortcuts");
+        let whole = |s: &str| pasted("agy", s, words) != Some(false);
+        // pieces, each after the last look: how many are drawn in the end
+        let run = |pieces: &[&str]| {
+            let n = std::cell::Cell::new(0);
+            let took = arrived("agy", words, || { n.set(n.get() + 1); Ok(screen(pieces[((n.get() - 1) / 6).min(pieces.len() - 1)])) }, whole).unwrap();
+            (took, n.get())
+        };
+        std::thread::scope(|t| {
+            t.spawn(|| assert!(run(&["", &words[..10], &words[..30], &words[..50], &words[..70], words]).0));
+            t.spawn(|| { let (took, looks) = run(&["", &words[..30]]); assert!(!took && looks > 10, "stopped half way"); });
+            t.spawn(|| { let (took, looks) = run(&["mine"]); assert!(!took && looks <= 21, "something else"); });
+            t.spawn(|| assert!(arrived("agy", words, || Err("gone".into()), whole).is_err()));
+        });
+        // the end of a tall message is all of it, unless those letters come before as well
+        let tall = format!("{} the end of it all, where nothing comes again", "again ".repeat(30));
+        assert_eq!(pasted("agy", &screen(&tall[90..]), &tall), Some(true));
+        assert_eq!(pasted("agy", &screen(&"again ".repeat(10)), &"again ".repeat(30)), Some(false));
+        assert_eq!(drawn("agy", &screen("Water the"), words), Some(8));
+        assert_eq!(drawn("agy", &screen("[Image #1] Water the"), words), Some(8));
+        assert_eq!(drawn("agy", &screen("the pots"), words), None);
     }
 
     #[test]

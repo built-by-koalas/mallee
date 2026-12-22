@@ -718,10 +718,24 @@ def paste_part(home, repo, phone):
     assert out.returncode == 0, out
     wait_for(lambda: len(said(pane)) == 5, "sub ask did not send it")
     assert said(pane) == ["Pick the red plums", *words], said(pane)
+    # drawn bit by bit over 4 seconds: waited for; stopped half way: left there, not entered
+    slow = "slowly come the plums\nof the old tree by the wall"
+    assert "through" in phone.ask("say", thread=thread, target=target, text=slow, steer=True).get("result", {}), phone.events[-1]
+    wait_for(lambda: len(said(pane)) == 6, "the slow words were not sent")
+    out = subprocess.run([binary, "sub", "ask", "plums", slow + " again"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out
+    wait_for(lambda: len(said(pane)) == 7, "sub ask did not send the slow words")
+    assert said(pane)[5:] == [slow, slow + " again"], said(pane)
+    half = "half way down the path\nstands the last tree of plums"
+    assert "error" in phone.ask("say", thread=thread, target=target, text=half, steer=True), phone.events[-1]
+    mux(home, "send-keys", "-t", pane, "C-u")
+    out = subprocess.run([binary, "sub", "ask", "plums", half], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 7, out
+    mux(home, "send-keys", "-t", pane, "C-u")
     # words already in the box: nothing is entered, whoever sends
     mux(home, "send-keys", "-t", pane, "-l", "mine")
     out = subprocess.run([binary, "sub", "ask", "plums", words[0]], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
-    assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 5, out
+    assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 7, out
     # the terminal app's session, which its composer sends by
     own = home / "own-plot"
     shutil.copytree(repo, own)

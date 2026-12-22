@@ -1653,8 +1653,8 @@ impl Session {
             target.check_input()?;
             let sent = |shown: &str| tmux::after_paste(&self.agent, &screen, shown, words, canonical).is_some_and(|ui| ready(&ui));
             // each look is at the same thread still: Enter follows the last one at once
-            let look = || if target.check_input().is_ok() { read() } else { String::new() };
-            if !sent(&settled(look, sent)) {
+            let look = || target.check_input().map(|()| read());
+            if !tmux::arrived(&self.agent, words, look, sent)? {
                 return Err("The prompt changed after paste. Check the draft in Terminal.".into());
             }
             mux::keys(&target.pane, &["Enter"])
