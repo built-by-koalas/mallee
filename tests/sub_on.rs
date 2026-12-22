@@ -46,7 +46,7 @@ cd "$HOME" && exec sh -c "$*"
 "#, dir.display(), lab.display()));
     std::fs::write(lab.join(".profile"), "PATH=\"$HOME/.local/bin:$PATH\"\n").unwrap();
     symlink(env!("CARGO_BIN_EXE_mallee"), lab.join(".local/bin/mallee")).unwrap();
-    script(&lab.join(".local/bin/claude"), "#!/bin/sh\n(pwd; git rev-parse HEAD; git branch --show-current) > \"$HOME/ran.tmp\"\nmv \"$HOME/ran.tmp\" \"$HOME/ran\"\necho ready\nexec sleep 60\n");
+    script(&lab.join(".local/bin/claude"), "#!/bin/sh\n(pwd; git rev-parse HEAD; git branch --show-current; while [ $# -gt 1 ]; do [ \"$1\" = --session-id ] && echo \"$2\"; shift; done) > \"$HOME/ran.tmp\"\nmv \"$HOME/ran.tmp\" \"$HOME/ran\"\necho ready\nexec sleep 60\n");
     script(&bin.join("claude"), "#!/bin/sh\nexit 1\n");
 
     let mallee = |args: &[&str]| {
@@ -69,7 +69,12 @@ cd "$HOME" && exec sh -c "$*"
         mallee(&["sub", "start", "claude", "--worktree", branch, "--on", "lab", "say hi"]);
         let said = std::fs::read_to_string(lab.join("ran")).unwrap();
         std::fs::remove_file(lab.join("ran")).unwrap();
-        said.lines().map(str::to_owned).collect::<Vec<_>>()
+        let mut said: Vec<_> = said.lines().map(str::to_owned).collect();
+        // The session it was given there is kept here, to be taken up again by.
+        let own = said.remove(3);
+        let kept = Command::new("tmux").arg("-S").arg(dir.join("mux")).args(["list-panes", "-a", "-F", "#{@mallee_own}"]).output().unwrap();
+        assert!(own.len() == 36 && String::from_utf8(kept.stdout).unwrap().lines().any(|l| l == own), "{own}");
+        said
     };
     let at = |name: &str| lab.join("src").join(name).to_string_lossy().into_owned();
     // no checkout there yet: made, and the branch only this machine has reaches it

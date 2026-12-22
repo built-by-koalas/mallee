@@ -48,6 +48,8 @@ pub struct Pane {
     pub cwd: String,
     pub alive: Option<bool>,
     pub stream: String,
+    /// the session a sub on another machine was started as, and what is noted there of it goes by: "" for none
+    pub own: String,
     /// the factory run it belongs to, "" for none
     pub factory: String,
 }
@@ -57,6 +59,13 @@ impl Pane {
     pub fn can_send(&self) -> Result<(), crate::remote::machine::Offline> {
         if self.machine.is_empty() { return Ok(()); }
         crate::remote::machine::known(&self.machine, &self.ssh)
+    }
+
+    /// The same for a page that shows it: one not heard of for a while is looked at too, for a machine gone silent
+    /// says nothing itself.
+    pub fn watch_machine(&self) -> Result<(), crate::remote::machine::Offline> {
+        if self.ssh.is_empty() { return Ok(()); }
+        crate::remote::machine::watched(&self.machine, &self.ssh)
     }
 
     pub(crate) fn actor(&self) -> &str {
@@ -428,7 +437,7 @@ pub fn try_all_panes() -> Result<Vec<Pane>, String> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -475,7 +484,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 stream: l(16),
                 ssh: l(17),
                 factory: l(18),
-                task: l(19),
+                own: l(19),
+                task: l(20),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
@@ -603,6 +613,7 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
         return under().say(pane, agent, text);
     }
     tmux::check_draft(pane, agent)?;
+    crate::sub::at_prompt(owner)?;
     mallee_mux::tmux::say_checked(pane, agent, text, || {
         let panes = all_panes();
         let p = owner.current(&panes)?;

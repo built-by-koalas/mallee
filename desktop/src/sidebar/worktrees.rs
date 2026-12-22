@@ -6,7 +6,7 @@ use crate::{
     catalog::{State, Thread},
     compose::input::{Field, Input},
     icons::{agent_icon, state_glyph},
-    machines::{At, tilde},
+    machines::{At, placed, tilde},
 };
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Pixels, Role, ScrollHandle,
@@ -38,8 +38,21 @@ struct Places {
     machines: Vec<Machine>,
     agents: Vec<Agent>,
     filter: Option<Filter>,
+    /// What the list was narrowed to until it was deleted: said in the chip's place until the next pick.
+    gone: Option<String>,
     /// Which reading this is: what an earlier one still says is dropped.
     read: u64,
+}
+
+impl Worktrees {
+    /// ssh reaches these machines again: that they did not answer no longer holds, whoever asked them.
+    pub fn came_back(&mut self, back: &[String]) {
+        for m in self.projects.values_mut().flat_map(|at| &mut at.machines) {
+            if m.answers == Some(false) && back.contains(&m.name) {
+                m.answers = None;
+            }
+        }
+    }
 }
 
 impl Places {
@@ -51,10 +64,11 @@ impl Places {
         self.agents.iter().filter(|a| a.live).count()
     }
 
-    /// A machine's answer. One that did not answer keeps the worktrees it last had.
+    /// A machine's answer. One that did not answer, or whose mallee could not say them, keeps the worktrees it last had.
     fn hear(&mut self, mut m: Machine) {
         let Some(old) = self.machines.iter_mut().find(|o| o.name == m.name) else { return self.machines.push(m) };
-        if m.answers != Some(true) && !m.name.is_empty() {
+        let said = m.answers == Some(true) && (!m.worktrees.is_empty() || m.detail.is_empty() || m.detail == alone::NOT_THERE);
+        if !said && !m.name.is_empty() {
             m.worktrees = std::mem::take(&mut old.worktrees);
         }
         *old = m;
@@ -62,9 +76,11 @@ impl Places {
 
     /// The filter under the name its worktree has now, or none once that is gone.
     fn follow(&mut self) {
-        let Some(key) = self.filter.as_ref().map(|f| &f.key) else { return };
-        let entry = self.entries().into_iter().find(|e| e.key == *key);
-        self.filter = self.filter.take().zip(entry).map(|(f, e)| Filter { name: e.name, branch: e.branch, ..f });
+        let Some(f) = self.filter.take() else { return };
+        match self.entries().into_iter().find(|e| e.key == f.key) {
+            Some(e) => self.filter = Some(Filter { name: e.name, branch: e.branch, ..f }),
+            None => self.gone = Some(called(&f.name, &f.branch).0.to_owned()),
+        }
     }
 }
 
@@ -74,6 +90,12 @@ pub(super) struct Filter {
     branch: String,
     /// The chip's, so that Escape right after a pick clears it.
     focus: FocusHandle,
+}
+
+/// A worktree's name and its branch, or the branch alone where its folder's name only says that again.
+fn called<'a>(name: &'a str, branch: &'a str) -> (&'a str, &'a str) {
+    let same = !branch.is_empty() && (name == branch || name.ends_with(&format!(".{}", alone::worktree_name(branch))));
+    if same { (branch, "") } else { (name, branch) }
 }
 
 /// Each thread's own, whatever its machine.
@@ -159,7 +181,11 @@ impl Shell {
         let Some(data) = &self.data else { return };
         for (i, p) in data.projects.iter().enumerate() {
             if let Some(at) = self.worktrees.projects.get_mut(&p.root) {
+                for m in at.machines.iter_mut().filter(|m| !m.name.is_empty()) {
+                    m.answers = self.there.answers(&p.root, m);
+                }
                 at.agents = agents(&data.koala, &p.threads, i, &at.machines);
+                at.agents.extend(placed(&self.there, &p.root, &at.machines));
             }
         }
         let Some((_, picker)) = &self.worktrees.picker else { return };
@@ -225,6 +251,28 @@ impl Shell {
         }
     }
 
+    /// After each reading of the threads: the folder the list is narrowed to may have been deleted since.
+    pub(crate) fn check_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.project().map(|p| p.root.clone()) else { return };
+        let Some(path) = self.worktree_filter().filter(|k| k.machine.is_empty()).map(|k| k.path.clone()) else { return };
+        let gone = cx.background_spawn(async move { (!Path::new(&path).is_dir()).then_some(path) });
+        cx.spawn(async move |this, cx| {
+            let Some(path) = gone.await else { return };
+            this.update(cx, |s, cx| {
+                let Some(at) = s.worktrees.projects.get_mut(&root) else { return };
+                // Git goes on listing a folder that was deleted without it.
+                for m in at.machines.iter_mut().filter(|m| m.name.is_empty()) {
+                    m.worktrees.retain(|w| w.path != path);
+                }
+                at.follow();
+                s.place_agents(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The open project's list narrowed to the worktree in this folder, with no machine asked.
     #[cfg(test)]
     pub(crate) fn narrow(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -266,17 +314,22 @@ impl Shell {
         self.read_worktrees(true, cx);
     }
 
-    /// Another panel takes the picker's place: whether it was open.
-    pub(crate) fn close_worktrees(&mut self) -> bool {
-        self.worktrees.picker.take().is_some()
+    /// Another panel takes the place of the picker, or of New thread's: what has the keyboard once that closes.
+    pub(crate) fn close_worktrees(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        let page = self.new_thread.as_ref().and_then(|page| page.update(cx, |v, cx| v.leave_places(cx)));
+        cx.notify();
+        page.or_else(|| window.focused(cx).filter(|_| self.worktrees.picker.take().is_none()))
     }
 
     /// A machine is forgotten, and what was shown of it.
     pub(crate) fn forget_worktrees(&mut self, machine: &str, cx: &mut Context<Self>) {
         for at in self.worktrees.projects.values_mut() {
             at.machines.retain(|m| m.name != machine);
-            at.follow();
+            // Taken away by the person: nothing to tell.
+            at.filter.take_if(|f| f.key.machine == machine);
         }
+        self.there.forget(machine);
+        self.sync_inbox(cx);
         self.place_agents(cx);
     }
 
@@ -335,6 +388,7 @@ impl Shell {
         let Some(root) = self.project().map(|p| p.root.clone()) else { return };
         let Some(at) = self.worktrees.projects.get_mut(&root) else { return };
         let entry = key.and_then(|key| at.entries().into_iter().find(|e| e.key == key));
+        at.gone = None;
         at.filter = entry.map(|e| Filter { key: e.key, name: e.name, branch: e.branch, focus: cx.focus_handle() });
         let narrowed = at.filter.is_some();
         self.project_folded = false;
@@ -375,11 +429,52 @@ impl Shell {
         out
     }
 
+    fn clear_filter(cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.global::<Theme>();
+        button(div(), "worktree-clear".into(), "Show all worktrees", false, t)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .rounded(px(4.))
+            .child(icon!("x", t.t3).size(px(11.)))
+            .on_click(cx.listener(|s, _, window, cx| {
+                s.show_worktree(None, cx);
+                s.focus_back(None, window, cx);
+            }))
+    }
+
+    /// In the chip's place, once the worktree the open project's list was narrowed to is deleted.
+    pub(super) fn worktree_gone(&self, cx: &Context<Self>) -> Option<Div> {
+        let name = self.places(self.project()?)?.gone.as_ref()?;
+        let words = format!("{name} is gone. All worktrees are shown.");
+        Some(
+            div()
+                .debug_selector(|| "worktree-gone".into())
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .mt(px(2.))
+                .mr(px(13.))
+                .mb(px(6.))
+                .ml(px(32.))
+                .text_size(px(12.))
+                .text_color(cx.global::<Theme>().t2)
+                .child(div().flex_1().min_w_0().child(words))
+                .child(Self::clear_filter(cx)),
+        )
+    }
+
     /// The open project's rows: all of its threads, or the chip and one worktree's.
     pub(super) fn project_threads(&self, project: &Project, cx: &Context<Self>) -> Div {
         let Some(at) = self.places(project) else { return self.all_threads(project, cx) };
-        let Some(filter) = &at.filter else { return self.all_threads(project, cx) };
+        let Some(filter) = &at.filter else {
+            return div().children(self.worktree_gone(cx)).child(self.all_threads(project, cx));
+        };
         let t = cx.global::<Theme>();
+        let (name, branch) = called(&filter.name, &filter.branch);
+        let machine = &filter.key.machine;
         let others = worktrees::shown(&filter.key, &at.agents).left_out;
         let chip = div()
             .id("worktree-chip")
@@ -399,7 +494,7 @@ impl Shell {
             .rounded(px(6.))
             .bg(t.sel)
             .child(icon!("branch", t.tint).size(px(13.)))
-            .child(div().min_w_0().truncate().child(filter.name.clone()))
+            .child(div().min_w_0().truncate().child(name.to_owned()))
             .child(
                 div()
                     .min_w_0()
@@ -407,22 +502,13 @@ impl Shell {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(t.t3)
-                    .when(filter.branch != filter.name, |d| d.child(filter.branch.clone())),
+                    .child(branch.to_owned()),
             )
-            .child(
-                button(div(), "worktree-clear".into(), "Show all worktrees", false, t)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.))
-                    .rounded(px(4.))
-                    .child(icon!("x", t.t3).size(px(11.)))
-                    .on_click(cx.listener(|s, _, window, cx| {
-                        s.show_worktree(None, cx);
-                        s.focus_back(None, window, cx);
-                    })),
-            );
+            .when(!machine.is_empty(), |c| {
+                let on = div().debug_selector(|| "worktree-chip-machine".into()).flex_none().text_size(px(12.)).text_color(t.t3);
+                c.child(on.child(machine.clone()))
+            })
+            .child(Self::clear_filter(cx));
         let list = div().child(chip).child(self.threads(self.in_worktree(project), Some(filter), cx));
         list.when(others > 0, |l| {
             l.child(
@@ -492,6 +578,7 @@ impl Shell {
                     div()
                         .absolute()
                         .left(px(246.))
+                        .right(px(8.))
                         .top(top)
                         .max_h(window.viewport_size().height - top - px(16.))
                         .flex()
@@ -574,8 +661,10 @@ pub(crate) struct Picker {
     live: usize,
     /// The one picked, in `lines`.
     at: usize,
-    /// Picked by hand: it stays where it is as machines answer.
+    /// Picked by hand: it stays where it is as machines answer, and once its worktree is gone nothing is picked.
     moved: bool,
+    /// What the lines were last found by.
+    found: String,
     /// Every worktree without agents, not the first few.
     all: bool,
     menu: Option<Entry>,
@@ -594,6 +683,9 @@ const LOGOS: usize = 3;
 /// The branch's and the machine's columns: "this computer" is wider than "this Mac".
 const COLUMNS: (f32, f32) = if cfg!(target_os = "macos") { (120., 72.) } else { (98., 94.) };
 
+/// A row's first column, its name.
+const NAME: f32 = 92.;
+
 impl Picker {
     fn new(root: String, current: Option<Key>, cx: &mut Context<Self>) -> Self {
         Self {
@@ -607,6 +699,7 @@ impl Picker {
             live: 0,
             at: 0,
             moved: false,
+            found: String::new(),
             all: false,
             menu: None,
             renaming: None,
@@ -648,11 +741,15 @@ impl Picker {
         }
     }
 
+    /// Whether it is the shown worktree's line.
+    fn is_current(&self, line: &Line) -> bool {
+        self.tree(Some(line)).is_some_and(|e| Some(&e.key) == self.current.as_ref())
+    }
+
     /// The shown worktree's line, else the first worktree's, else the first.
     fn home(&self) -> usize {
         let lines = self.lines();
-        let current = |l: &Line| self.tree(Some(l)).is_some_and(|e| Some(&e.key) == self.current.as_ref());
-        lines.iter().position(current).or_else(|| lines.iter().position(|l| matches!(l, Line::Tree(_)))).unwrap_or(0)
+        lines.iter().position(|l| self.is_current(l)).or_else(|| lines.iter().position(|l| matches!(l, Line::Tree(_)))).unwrap_or(0)
     }
 
     pub fn set(&mut self, entries: Vec<Entry>, live: usize, cx: &mut Context<Self>) {
@@ -660,13 +757,15 @@ impl Picker {
         let key = self.tree(was.as_ref()).map(|e| e.key.clone());
         (self.entries, self.live) = (entries, live);
         // The shown one is never behind "more".
-        let shown = |l: &Line| self.tree(Some(l)).is_some_and(|e| Some(&e.key) == self.current.as_ref());
-        if self.current.is_some() && !self.lines().iter().any(shown) {
+        if self.current.is_some() && !self.lines().iter().any(|l| self.is_current(l)) {
             self.all = true;
         }
         let lines = self.lines();
         let same = was.and_then(|was| self.find(was, key.as_ref()));
-        self.at = same.filter(|_| self.moved).unwrap_or_else(|| self.home());
+        // Never another in place of the one picked: Enter may be on its way. By hand, not even once that is gone.
+        // Told from what was drawn it could not be: gpui draws a change before it hands on a key, shown or not.
+        let stays = same.filter(|_| key.is_some() && !lines.iter().any(|l| self.is_current(l)));
+        self.at = if self.moved { same.unwrap_or(lines.len()) } else { stays.unwrap_or_else(|| self.home()) };
         // The menu is its row's: it goes with a row that is no longer picked, and never acts out of sight.
         let picked = self.tree(lines.get(self.at)).cloned();
         self.menu = self.menu.take().and(picked).filter(|e| Some(&e.key) == key.as_ref());
@@ -700,7 +799,10 @@ impl Picker {
     }
 
     fn pick(&mut self, by: isize, cx: &mut Context<Self>) {
-        self.at = (self.at as isize + by).rem_euclid(self.lines().len() as isize) as usize;
+        let len = self.lines().len() as isize;
+        // With nothing picked, down goes to the first and up to the last.
+        let at = if by > 0 && self.at as isize >= len { -1 } else { self.at as isize };
+        self.at = (at + by).rem_euclid(len) as usize;
         self.moved = true;
         self.scroll.scroll_to_item(self.at);
         cx.notify();
@@ -730,6 +832,13 @@ impl Picker {
         }
     }
 
+    #[cfg(test)]
+    pub fn branches_for_test(&mut self, read: Option<Result<NewWorktreeContext, String>>) {
+        if let Some(naming) = &mut self.naming {
+            naming.context = read;
+        }
+    }
+
     /// The branch as it will be called, what is said of it, and the worktree that has it already.
     pub fn named(&self) -> Option<(String, String, Option<&Entry>)> {
         let naming = self.naming.as_ref()?;
@@ -743,7 +852,7 @@ impl Picker {
         let folder = tilde(&branch::destination_path(&at.root, typed, at.names.place.as_deref()));
         let says = match there {
             Some(e) => format!("{branch} is already in the worktree {}", e.name),
-            None if at.names.exists(&branch) => format!("{branch} · {folder}"),
+            None if at.names.exists(&branch) => format!("{branch} exists already · {folder}"),
             None => format!("{branch} from {} · {folder}", at.from[0]),
         };
         Some((branch, says, there))
@@ -978,11 +1087,8 @@ impl Picker {
             .cursor_pointer()
             .when(on, |r| r.bg(t.tint_s))
             .child(div().flex_none().w(px(26.)).pl(px(7.)).text_size(px(12.)).child(if checked { "✓" } else { "" }))
-            .on_hover(cx.listener(move |p, &on, _, cx| {
-                if on {
-                    p.point(line, over.as_ref(), cx);
-                }
-            }))
+            // Not on_hover, which also tells of a row that came to be under a mouse at rest.
+            .on_mouse_move(cx.listener(move |p, _, _, cx| p.point(line, over.as_ref(), cx)))
             .on_click(cx.listener(move |p, _, _, cx| match &key {
                 Some(key) => cx.emit(Said::Pick(Some(key.clone()))),
                 None => p.go(line, cx),
@@ -990,8 +1096,11 @@ impl Picker {
         r = match tree {
             Some(e) => {
                 let (quiet, key) = (e.agents.is_empty(), e.key.clone());
-                r.child(cell(92.).flex_none().when(quiet, |d| d.text_color(t.t2)).child(e.name.clone()))
-                    .child(cell(COLUMNS.0).min_w_0().text_color(t.t3).when(e.branch != e.name, |d| d.child(e.branch.clone())))
+                let (name, branch) = called(&e.name, &e.branch);
+                let (wide, all) = (branch.is_empty(), format!("worktree-name-{}", e.name));
+                let first = cell(if wide { NAME + COLUMNS.0 } else { NAME }).debug_selector(move || all);
+                r.child(first.map(|d| if wide { d.min_w_0() } else { d.flex_none() }).when(quiet, |d| d.text_color(t.t2)).child(name.to_owned()))
+                    .when(!wide, |r| r.child(cell(COLUMNS.0).min_w_0().text_color(t.t3).child(branch.to_owned())))
                     .child(cell(COLUMNS.1).flex_none().text_color(t.t3).child(host_label(&e.key.machine)))
                     .child(div().flex_1())
                     .child(self.logos(e, t))
@@ -1099,6 +1208,7 @@ impl Picker {
         let empty = if self.query().is_empty() { "Reading worktrees…" } else { "No worktree matches" };
         let list = div()
             .id("worktree-list")
+            .debug_selector(|| "worktree-list".into())
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
@@ -1158,7 +1268,14 @@ fn first(e: &Entry) -> Vec<&(String, State)> {
 /// Why it stays, as the TUI refuses it: work not committed, something running, or ignored files that would go too.
 fn refused(p: &Preview) -> Option<String> {
     if p.blocked() {
-        return Some(format!("It stays: {}", p.problems().join(" · ")));
+        // Each as its agent or program, without the tmux ids: "2 claude, zsh".
+        let mut counts = std::collections::BTreeMap::new();
+        for r in &p.running {
+            let who = if r.starts_with("job ") { r } else { r.split(' ').next().unwrap_or(r) };
+            *counts.entry(who).or_insert(0) += 1;
+        }
+        let running = counts.into_iter().map(|(who, n)| if n == 1 { who.to_owned() } else { format!("{n} {who}") }).collect();
+        return Some(format!("It stays: {}", Preview { running, ..p.clone() }.problems().join(" · ")));
     }
     (p.ignored > 0).then(|| format!("It stays: {}", p.ignored_note()))
 }
@@ -1196,7 +1313,9 @@ impl Field for Picker {
             *text = text.replace(['\n', '\r', '\t'], " ");
         }
         self.note = None;
-        if self.renaming.is_none() && self.naming.is_none() {
+        // A caret that moved, or a word no longer composed, finds the same lines: the pick stays.
+        if self.renaming.is_none() && self.naming.is_none() && self.found != self.query() {
+            self.found = self.query().to_owned();
             self.moved = false;
             self.at = self.home();
             self.scroll.scroll_to_item(self.at);
@@ -1207,7 +1326,11 @@ impl Field for Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn after what is behind it, which may have taken the keyboard: a thread that opened by itself does.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let t = cx.global::<Theme>();
         let (hint, icon) = match (&self.renaming, &self.naming) {
             (Some(_), _) => ("Its folder's name", icon!("pencil", t.t2)),
@@ -1230,6 +1353,7 @@ impl Render for Picker {
                 let words = div().px(px(10.)).py(px(4.)).text_size(px(11.5)).text_color(t.t3);
                 let named = self.named();
                 let hint = match &named {
+                    None => "Esc back",
                     Some((_, _, Some(_))) => "⏎ start there · Esc back",
                     _ => "⏎ use it, made when you send · Esc back",
                 };
@@ -1240,8 +1364,11 @@ impl Render for Picker {
                 };
                 vec![
                     top.child(field.flex_1().min_w_0().aria_value(self.input().buf.text.clone())).into_any_element(),
-                    words.child(place).child(hint).into_any_element(),
                 ]
+                .into_iter()
+                // A name that is refused gets no folder and no Enter: only why, below.
+                .chain(self.note.is_none().then(|| words.debug_selector(|| "worktree-place".into()).child(place).child(hint).into_any_element()))
+                .collect()
             }
             _ => {
                 let find = top.child(field.flex_1().min_w_0().aria_value(self.input().buf.text.clone()));
@@ -1255,6 +1382,7 @@ impl Render for Picker {
             .aria_label("Worktrees")
             .occlude()
             .w(px(466.))
+            .max_w_full()
             .min_h_0()
             .p(px(6.))
             .flex()
