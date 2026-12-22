@@ -404,7 +404,9 @@ exec sleep 60
         t.keys("Escape")
         at(mine, windows)
         t.expect("draft in hand")
-    # a thread that is open already: its window comes forward, and nothing starts
+    # a thread that is open already: its window comes forward, and nothing starts (a tab has its title without "#[")
+    reviews = lambda: len(re.findall(r"Review #?\[", t.tmux("capture-pane", "-pt", t.target)))
+    named = reviews()
     t.click("+ New tab")
     t.expect("Somewhere else")
     t.keys("o")
@@ -412,14 +414,14 @@ exec sleep 60
     t.keys("Review")
     # in the list too, not only on its tab
     for _ in range(100):
-        if t.tmux("capture-pane", "-pt", t.target).count("Review #") > 1: break
+        if reviews() > named: break
         time.sleep(.05)
     t.keys("Enter")
     for _ in range(100):
-        if info("#{@mallee_tab}") == titles[0]: break
+        if info("#{@mallee_tab}").startswith("Review "): break
         time.sleep(.05)
     first = info("#{pane_id}")
-    assert first != mine and info("#{@mallee_tab}") == titles[0], t.tmux("capture-pane", "-pt", t.target)
+    assert first != mine and info("#{@mallee_tab}").startswith("Review "), t.tmux("capture-pane", "-pt", t.target)
     at(first, windows)
     assert agents() == running, (running, agents())
     host("select-window", "-t", mine)
