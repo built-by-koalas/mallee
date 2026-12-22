@@ -184,7 +184,7 @@ impl Compose {
         // Kept before it had a transcript, or by an app that knew it by its id alone.
         Unsent::adopt(conv.agent, &[&format!("{}\0{}", conv.id, conv.cwd), &conv.id], &key);
         let was = Unsent::read(conv.agent, &key);
-        self.draft.buf.set(was.text.clone());
+        self.draft.prepend(&was.text);
         self.draft.buf.attached.clone_from(&was.attached);
         self.line.clone_from(&was.line);
         self.line_restored = was.line.is_some();

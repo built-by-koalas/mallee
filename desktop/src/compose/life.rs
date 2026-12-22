@@ -618,11 +618,14 @@ fn unsent_words_are_there_after_a_restart_and_none_is_sent_twice() {
         open(l);
         let there = l.compose(|c| (c.draft.buf.text.clone(), c.draft.buf.attached.len(), c.queue.clone(), c.pending.len()));
         assert_eq!(there, ("a draft I have not sent".into(), 1, vec!["queued one".into()], 1));
+        // The next key goes on with it: it came back selected, and one letter took its place.
+        l.keys(" yet", "left");
+        assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "a draft I have not sent yet");
         assert!(l.cx.debug_bounds("unread-0").is_none());
         fs::write(home.join("finish"), "").unwrap();
         l.until("both", |l| l.told().len() == 4 && l.compose(|c| c.state == State::Done && c.pending.is_empty()));
         assert_eq!(l.told(), ["Export notes", "a long job", "then the tests", "queued one"]);
-        assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "a draft I have not sent");
+        assert_eq!(l.compose(|c| c.draft.buf.text.clone()), "a draft I have not sent yet");
         l.view.update(l.cx, |s, cx| s.document.as_ref().unwrap().update(cx, |v, _| v.compose.draft = Input::default()));
         l.works_on("another long job");
         // The same words as an earlier turn's.
