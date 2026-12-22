@@ -675,6 +675,11 @@ while True:
         }
         let said = send(&mut app, &key);
         assert_eq!(typed(), "4", "{said}");
+        // it went, though the same words stand there again: the card doesn't say that nothing did
+        assert!(!app.sub_answer.contains_key(id), "{said}");
+        // (as if chosen still: it is the question's id that refuses it)
+        let asked = |key: &str| key.split('|').nth(2).unwrap().parse::<u64>().unwrap();
+        app.sub_answer.insert(id.clone(), (asked(&key), 4));
         // Send again on the card as it was drawn, before the next question is read, and after
         let said = send(&mut app, &key);
         assert_eq!(typed(), "4", "the next question was answered: {said}");
@@ -692,6 +697,7 @@ while True:
         let key = keys.into_iter().find(|k| k.starts_with("send|") && k.ends_with("|1")).unwrap_or_else(|| panic!("the choice fell back in\n{rows}"));
         let said = send(&mut app, &key);
         assert_eq!(typed(), "4\r", "the choice marked takes one Enter, and no more goes: {said}");
+        app.sub_answer.insert(id.clone(), (asked(&key), 1));
         let said = send(&mut app, &key);
         assert_eq!(typed(), "4\r", "the next question was answered: {said}");
         let (rows, keys) = read(&mut app);
