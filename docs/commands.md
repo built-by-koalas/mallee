@@ -88,7 +88,7 @@ To start a thread:
 - Send `{"id":6,"method":"start","params":{"machine":"…","project":"…","worktree":"…","agent":"claude","model":"","effort":"","text":"…","key":"…"}}` with names and IDs from `places`; any other is refused. A null `project` starts a koala, and only there `agent` may be empty: the one koala last ran as, else claude. A null `worktree` makes a new one, on `branch` or one named after the first words. The answer is `{"thread":"…"}`, ready to open. If the words could not be said, `send_failed` follows with that thread.
 - Give each new thread its own `key` (8 to 64 letters, digits or `-`) and repeat it when you try again, on any connection. The host keeps keys for a day and starts one agent for each.
 
-The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had: show them as last seen. A thread’s ID can change once, from its pane’s to its conversation’s when the agent names that. Requests take either.
+The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had: show them as last seen. A thread’s ID can change once, from its pane’s to its conversation’s when the agent names that. Its row then has the earlier one as `was`, to move what you kept under it. Requests take either.
 
 The list holds every thread that runs, asks, failed or is unread, and what started it, plus the latest 100 at rest on each machine. `more` on a machine counts the ones left out.
 

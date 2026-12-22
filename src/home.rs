@@ -55,7 +55,7 @@ pub struct Row {
     /// Between two hosts only, never the phone's: its folder and pane there, by which the TUI here keeps it unread.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
-    /// Between two hosts only too: the id it had until its agent named the conversation.
+    /// The id it was listed under until its agent named the conversation: what a phone kept under that moves here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was: Option<String>,
 }
@@ -236,13 +236,13 @@ impl Home {
     /// This machine's rows with the others' after them.
     fn beside(&self, mut rows: Vec<Row>) -> Vec<Row> {
         if self.only_here { return rows; }
-        for r in &mut rows { (r.at, r.was) = (None, None); }
+        for r in &mut rows { r.at = None; }
         for link in &self.links {
             // an agent running there from a pane here is one thread: this one, which can be spoken to
             let mine: HashSet<String> = rows.iter().filter(|r| r.live && r.machine == link.name).map(|r| link.id(&r.thread)).collect();
             rows.extend(link.rows.iter().filter(|r| !mine.contains(&r.thread)).map(|r| {
                 let unread = r.state == State::Idle && !self.kept_unread(&link.name, r).is_empty();
-                Row { at: None, was: None, state: if unread { State::Unread } else { r.state }, ..r.clone() }
+                Row { at: None, state: if unread { State::Unread } else { r.state }, ..r.clone() }
             }));
         }
         rows
@@ -804,5 +804,20 @@ mod tests {
         home.changes = false;
         home.threads[0].row.doing.clear();
         assert!(home.changed().unwrap().get("changes").is_none());
+    }
+
+    #[test]
+    fn a_row_says_the_id_it_was_listed_under_before() {
+        let mut home = sample();
+        (home.threads[0].row.was, home.threads[0].row.at) = (Some("pane:7:%2".into()), Some("/x#%2".into()));
+        let theirs = Row { thread: "claude:t".into(), was: Some("pane:9:%4".into()), at: Some("/y#%4".into()), live: true, ..Default::default() };
+        let row = home.links[0].adopt(theirs);
+        let now = row.thread.clone();
+        home.links[0].rows.push(row);
+        let list = home.list();
+        let row = |id: &str| rows_of(&list).find(|(r, _)| *r == id).unwrap().1.clone();
+        let mine = row(&home.threads[0].row.thread);
+        assert_eq!((mine["was"].as_str(), mine.get("at")), (Some("pane:7:%2"), None));
+        assert_eq!((row(&now)["was"].as_str(), row(&now).get("at")), (Some(home.links[0].id("pane:9:%4").as_str()), None));
     }
 }
