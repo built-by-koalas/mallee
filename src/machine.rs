@@ -1,5 +1,5 @@
 //! A project can live at a different path on each machine. mallee-machines keeps the SSH targets.
-use mallee_machines::{Machine, Store};
+use mallee_machines::{Error, Failure, Machine, Store};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,6 +8,164 @@ type Roots = BTreeMap<String, BTreeMap<String, String>>;
 
 fn file() -> PathBuf {
     mallee_machines::run::mallee_home().with_file_name("mallee").join("machine-roots.json")
+}
+
+/// What a send says when some of its words may already be there: not to be sent again unseen.
+pub const MAYBE_SENT: &str = "may already be";
+
+/// A machine ssh could not reach when it was last asked. Its words (`to_string`) are for a person.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offline {
+    pub machine: String,
+    /// when it last answered (seconds since 1970), None when it never has
+    pub last_seen: Option<u64>,
+    /// when ssh last failed to reach it: how fresh this is
+    pub checked: u64,
+}
+
+impl std::fmt::Display for Offline {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} is offline.", self.machine)?;
+        let Some(seen) = self.last_seen else { return Ok(()) };
+        let (n, unit) = match now().saturating_sub(seen) {
+            s if s < 60 => return f.write_str(" Last seen just now."),
+            s if s < 3600 => (s / 60, "minute"),
+            s if s < 86400 => (s / 3600, "hour"),
+            s => (s / 86400, "day"),
+        };
+        write!(f, " Last seen {n} {unit}{} ago.", if n == 1 { "" } else { "s" })
+    }
+}
+
+impl From<Offline> for String {
+    fn from(o: Offline) -> String { o.to_string() }
+}
+
+/// What ssh last found at a target, kept for every mallee here. By target and not by machine: a name can
+/// be given to another host, and a pane opened before that is still on the old one. In milliseconds
+/// since 1970, `lost` set while it is offline.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Found {
+    seen: Option<u64>,
+    lost: Option<u64>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+fn now() -> u64 { now_ms() / 1000 }
+
+fn found_file(ssh: &str) -> PathBuf {
+    crate::config_file("reach").join(crate::hex(ssh.as_bytes()))
+}
+
+fn found(ssh: &str) -> Found {
+    let read = || {
+        let file = std::fs::File::open(found_file(ssh)).ok()?;
+        file.lock_shared().ok()?;
+        serde_json::from_reader(file).ok()
+    };
+    read().unwrap_or_default()
+}
+
+/// Kept: whether ssh reached the target, `at` when. The later of two wins, whichever ends first.
+fn note(ssh: &str, reached: bool, at: u64) {
+    let write = || -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Seek, Write};
+        std::fs::create_dir_all(crate::config_file("reach"))?;
+        let mut file = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(found_file(ssh))?;
+        file.lock()?;
+        let mut f: Found = serde_json::from_reader(&file).unwrap_or_default();
+        if reached {
+            f.seen = f.seen.max(Some(at));
+            f.lost = f.lost.filter(|t| *t > at);
+        } else if f.seen.max(f.lost).is_none_or(|t| t <= at) { f.lost = Some(at) }
+        file.rewind()?;
+        file.set_len(0)?;
+        file.write_all(&serde_json::to_vec(&f)?)?;
+        Ok(())
+    };
+    if let Err(e) = write() { crate::session::log(format!("keep how {ssh} was found: {e}")); }
+}
+
+/// It answers now (a line of its stream came).
+pub(crate) fn answered(ssh: &str) { note(ssh, true, now_ms()); }
+
+fn offline(machine: &str, ssh: &str) -> Option<Offline> {
+    let f = found(ssh);
+    f.lost.map(|t| Offline { machine: machine.into(), last_seen: f.seen.map(|s| s / 1000), checked: t / 1000 })
+}
+
+/// Whether a machine can take a message now, else why not ("" and "local" are this computer). For a
+/// thread, `Pane::can_send`, which knows the host its pane is on. Never waits: it is what ssh last
+/// found, by any mallee here (`Offline::checked` says when), and a machine never asked is not offline.
+/// Anything there that answers clears it. Asked of one found offline over 30s ago, it has it looked at
+/// again in the background, so a screen that keeps asking sees it come back. A send does not trust it:
+/// it asks ssh itself (`ask_now`).
+pub fn can_send(machine: &str) -> Result<(), Offline> {
+    if matches!(machine, "" | "local") { return Ok(()); }
+    target(machine).map_or(Ok(()), |m| known(machine, &m.ssh))
+}
+
+pub(crate) fn known(machine: &str, ssh: &str) -> Result<(), Offline> {
+    static LOOKED: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
+    const AGAIN: Duration = Duration::from_secs(30);
+    let Some(off) = offline(machine, ssh) else { return Ok(()) };
+    if now().saturating_sub(off.checked) >= AGAIN.as_secs() {
+        // one look at a time, and no sooner after one that came to nothing
+        let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+        if looked.get(ssh).is_none_or(|t| t.elapsed() >= AGAIN) {
+            looked.insert(ssh.into(), std::time::Instant::now());
+            let ssh = ssh.to_string();
+            std::thread::spawn(move || drop(probe(&ssh)));
+        }
+    }
+    Err(off)
+}
+
+/// The same, asked of ssh now: for a send, off any screen's thread. A slow answer changes nothing.
+pub(crate) fn ask_now(machine: &str, ssh: &str) -> Result<(), Offline> {
+    if probe(ssh).is_ok() { return Ok(()); }
+    offline(machine, ssh).map_or(Ok(()), Err)
+}
+
+/// `true` run at a target, and what that says of it kept: on the connection mallee shares when there is
+/// one, given 2s, for that outlives the machine's network and would only hang; else on a new one.
+fn probe(ssh: &str) -> Result<(), Error> {
+    let prefix = mallee_machines::Where::of(ssh).prefix();
+    let Some((binary, rest)) = prefix.split_first() else { return Ok(()) };
+    let run = |before: &[&str], after: &[&str], secs: u64| {
+        let args: Vec<&str> = before.iter().copied().chain(rest.iter().map(String::as_str)).chain(after.iter().copied()).collect();
+        let mut tool = mallee_machines::Tool::new(mallee_machines::Where::Here, binary);
+        tool.within = Some(Duration::from_secs(secs));
+        tool.capture(&args).map(|_| ())
+    };
+    let shared = run(&[], &["-O", "check"], 2).is_ok();
+    if shared {
+        if run(&[], &["--", "true"], 2).is_ok() { note(ssh, true, now_ms()); return Ok(()); }
+        // what is still on it goes on, and the next command opens another
+        let _ = run(&[], &["-O", "stop"], 2);
+    }
+    let began = now_ms();
+    // over ssh's own limit for connecting (6s an address), so only a slow machine takes this long
+    let ran = run(if shared { &["-o", "ControlPath=none"] } else { &[] }, &["--", "true"], 20);
+    match &ran {
+        Ok(()) => note(ssh, true, now_ms()),
+        Err(Error::Failed(Failure { code: Some(code), stderr, .. })) => match mallee_machines::reached(*code, stderr) {
+            Some(true) => note(ssh, true, now_ms()),
+            Some(false) => note(ssh, false, began),
+            None => {}
+        },
+        Err(_) => {}
+    }
+    ran
+}
+
+/// Why a run on a machine mallee knows failed, when that is because it is offline.
+pub(crate) fn why_offline(m: &Machine, e: &Error) -> Option<String> {
+    let lost = matches!(e, Error::TooLong(_) | Error::Failed(Failure { code: Some(255), .. }));
+    offline(&m.name, &m.ssh).filter(|_| lost && target(&m.name).is_ok()).map(String::from)
 }
 
 fn roots() -> Result<Roots, String> {
@@ -44,16 +202,24 @@ pub fn target(name: &str) -> Result<Machine, String> {
     Ok(m)
 }
 
-pub(crate) fn request(m: &Machine, line: &str) -> Result<String, mallee_machines::Error> {
-    mallee_machines::machines::run(&m.at(), &["sh", "-c", line], Some(Duration::from_secs(15)))
+/// How long a line run on a machine is given.
+pub(crate) const WITHIN: Duration = Duration::from_secs(15);
+
+/// A line run on a machine. It is looked for first, so one gone is said at once and not after the 15s.
+pub(crate) fn request(m: &Machine, line: &str) -> Result<String, Error> {
+    probe(&m.ssh)?;
+    let ran = mallee_machines::machines::run(&m.at(), &["sh", "-c", line], Some(WITHIN));
+    // gone meanwhile, or what the line itself said: only ssh's own word is that it is offline
+    if matches!(ran, Err(Error::TooLong(_) | Error::Failed(Failure { code: Some(255), .. }))) { let _ = probe(&m.ssh); }
+    ran
 }
 
 fn query(m: &Machine, line: &str) -> Result<String, String> {
-    request(m, line).map_err(|e| match e.exit_code() {
+    request(m, line).map_err(|e| why_offline(m, &e).unwrap_or_else(|| match e.exit_code() {
         127 => format!("Install mallee on {}", m.name),
         255 => format!("Check SSH for {}: {e}", m.name),
         _ => e.to_string(),
-    })
+    }))
 }
 
 pub const PATH: &str = r#"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#;
@@ -205,5 +371,49 @@ mod tests {
         assert_eq!(without_login("git@example.com:a/b.git"), "git@example.com:a/b.git");
         assert!(add("local", "somewhere").is_err());
         assert!(add("lab", "-V").is_err());
+    }
+
+    #[test]
+    fn offline_is_only_sshs_last_word_and_the_latest_look_at_that_host() {
+        use mallee_machines::reached;
+        let gone = "ssh: connect to host mini port 22: No route to host";
+        for (code, said, is) in [
+            (255, format!("{gone}\r\n"), Some(false)),
+            (255, "ssh: Could not resolve hostname mini: nodename nor servname provided".into(), Some(false)),
+            (255, format!("{gone}\nkex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535"), Some(false)),
+            // one address of two, and the other let nobody in
+            (255, format!("{gone}\nme@mini: Permission denied (publickey)."), Some(true)),
+            (255, format!("{gone}\nkex_exchange_identification: read: Connection reset by peer"), None),
+            (255, "Connection timed out during banner exchange".into(), None),
+            (255, "it failed".into(), None),
+            (1, gone.into(), Some(true)),
+        ] { assert_eq!(reached(code, &said), is, "{said}"); }
+        if std::env::var_os("MALLEE_TEST_REACH").is_some() {
+            let up = |ssh: &str| known("mini", ssh).is_ok();
+            assert!(up("old"), "never asked");
+            note("old", false, 5_000);
+            assert!(!up("old") && up("new"), "the name on another host says nothing of it");
+            // a look begun before the last one, ending after it
+            note("old", true, 9_000);
+            note("old", false, 8_000);
+            assert!(up("old"));
+            note("old", false, 10_000);
+            note("old", true, 9_500);
+            assert_eq!(known("mini", "old").unwrap_err(), Offline { machine: "mini".into(), last_seen: Some(9), checked: 10 });
+            // many at once lose nothing
+            std::thread::scope(|s| for n in 0..32 { s.spawn(move || note("busy", n % 2 == 0, 1_000 + n)); });
+            let f = found("busy");
+            assert_eq!((f.seen, f.lost), (Some(1_030), Some(1_031)));
+            assert_eq!((can_send("other"), can_send(""), can_send("local")), (Ok(()), Ok(()), Ok(())));
+            return;
+        }
+        let said = |ago: u64| Offline { machine: "mini".into(), last_seen: Some(now() - ago), checked: now() }.to_string();
+        assert_eq!(said(2 * 86400 + 60), "mini is offline. Last seen 2 days ago.");
+        assert_eq!(said(3700), "mini is offline. Last seen 1 hour ago.");
+        assert_eq!(said(5), "mini is offline. Last seen just now.");
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", std::thread::current().name().unwrap()])
+            .env("MALLEE_TEST_REACH", "1").env("XDG_CONFIG_HOME", dir.path()).env("HOME", dir.path()).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
 }

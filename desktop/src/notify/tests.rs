@@ -16,7 +16,7 @@ fn catalog(one: State, sub: State, two: State, muted: State) -> Catalog {
         thread("n-4", muted, vec![thread("n-5", muted, vec![])]),
     ];
     let projects = vec![Project { root: "/dev/null/mallee".into(), other_checkouts: vec![], threads }];
-    Catalog { projects, koala: thread("", State::Idle, vec![]), waiting: false, unread: Default::default() }
+    Catalog { projects, koala: thread("", State::Idle, vec![]), unread: Default::default() }
 }
 
 #[test]
@@ -111,4 +111,18 @@ fn only_a_program_inside_an_app_can_notify_on_macos() {
     ] {
         assert!(!of(path), "{path}");
     }
+}
+
+#[test]
+fn a_runs_question_is_said_once_by_koala_or_by_the_agent_that_asks() {
+    use State::*;
+    let said = |run, sub| {
+        let mut data = catalog(run, sub, Idle, Idle);
+        data.projects[0].threads[0].head.pane = "factory:0a1b2c3d".into();
+        let was = HashMap::from([("factory:0a1b2c3d".to_owned(), Working), ("%n-2".to_owned(), Working)]);
+        since(&was, &data, &Marks::default()).iter().map(|(post, ..)| format!("{}: {}", post.tag, post.body)).collect::<Vec<_>>()
+    };
+    assert_eq!(said(Waiting, Done), ["factory:0a1b2c3d: koala is waiting on you"]);
+    assert_eq!(said(Waiting, Waiting), ["%n-2: codex is waiting on you"]);
+    assert_eq!(said(Done, Done), ["factory:0a1b2c3d: koala finished"]);
 }

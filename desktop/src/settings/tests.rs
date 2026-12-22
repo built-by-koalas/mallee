@@ -29,7 +29,7 @@ fn open<'a>(app: &'a mut TestAppContext, root: &str) -> (AnyWindowHandle, Entity
         started: 0,
     };
     let project = Project { root: root.into(), other_checkouts: vec![], threads: vec![] };
-    let data = Catalog { projects: vec![project], koala, waiting: false, unread: Default::default() };
+    let data = Catalog { projects: vec![project], koala, unread: Default::default() };
     let agents = vec![agent("claude", true, &["opus"]), agent("codex", true, &["gpt-6.3"]), agent("grok", false, &["grok-9"])];
     let (_, cx) = app.add_window_view(|_, _| Shell { data: Some(data), agents: Some(Arc::new(agents)), agents_read: Some(gpui::Task::ready(())), ..Default::default() });
     cx.update(|window, _| window.activate_window());

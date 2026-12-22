@@ -266,6 +266,70 @@ fn credit(by: &str, t: &Theme) -> Div {
         .child(div().min_w_0().truncate().child(who(by).to_owned()))
 }
 
+/// A note's words as its page shows them, without its title.
+pub(crate) fn words(title: &str, body: &str, mono: &'static str, t: &Theme, cx: &gpui::App) -> Vec<Div> {
+    page::blocks(notes::body_without_title(body, title)).iter().map(|b| block(b, &[], mono, t, cx).0).collect()
+}
+
+/// The block as drawn, and where its words are when they can be selected.
+fn block(block: &page::Block, marks: &[Range<usize>], mono: &'static str, t: &Theme, cx: &gpui::App) -> (Div, Option<TextLayout>) {
+    let styled = thread::marked(&block.text, marks, t, mono);
+    let layout = (!matches!(block.kind, Kind::Code(_) | Kind::Table | Kind::Rule)).then(|| styled.layout().clone());
+    let words = || styled;
+    let block = match &block.kind {
+        Kind::Heading => div()
+            .mt(px(31.))
+            .mb(px(8.))
+            .text_size(prose(18., cx))
+            .line_height(prose(25., cx))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(words()),
+        Kind::Text => div().mb(px(16.)).child(words()),
+        Kind::Quote => div()
+            .mt(px(19.))
+            .mb(px(22.))
+            .py(px(1.))
+            .pl(px(18.))
+            .border_l_2()
+            .border_color(t.line2)
+            .text_size(prose(16., cx))
+            .line_height(prose(24., cx))
+            .child(words()),
+        Kind::Item(mark, indent) => div()
+            .flex()
+            .mb(px(6.))
+            .pl(px(*indent as f32 * 8.))
+            .gap(px(8.))
+            .child(div().flex_none().min_w(px(16.)).text_color(t.t3).child(mark.clone()))
+            .child(div().flex_1().min_w_0().child(words())),
+        Kind::Code(lang) => div()
+            .mb(px(16.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(6.))
+            .bg(t.code)
+            .font_family(mono)
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .children(block.text.lines().map(|line| div().min_h(px(20.)).child(thread::code(line, lang, t)))),
+        // ponytail: equal columns; size them by their words if wide tables are common.
+        Kind::Table => div().mb(px(16.)).text_size(px(14.)).line_height(px(21.)).children(
+            page::cells(&block.text).into_iter().enumerate().map(|(i, row)| {
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(t.line)
+                    .when(i == 0, |d| d.font_weight(FontWeight::MEDIUM))
+                    .children(row.into_iter().map(|cell| div().flex_1().min_w_0().child(thread::marked(cell, &[], t, mono))))
+            }),
+        ),
+        Kind::Rule => div().my(px(16.)).h(px(1.)).bg(t.line2),
+    };
+    (block, layout)
+}
+
 fn title(note: &Note) -> &str {
     if note.title.is_empty() { &note.slug } else { &note.title }
 }
@@ -1027,65 +1091,6 @@ impl NotesView {
             }))
     }
 
-    /// The block as drawn, and where its words are when they can be selected.
-    fn block(&self, block: &page::Block, marks: &[Range<usize>], t: &Theme, cx: &gpui::App) -> (Div, Option<TextLayout>) {
-        let styled = thread::marked(&block.text, marks, t, self.mono);
-        let layout = (!matches!(block.kind, Kind::Code(_) | Kind::Table | Kind::Rule)).then(|| styled.layout().clone());
-        let words = || styled;
-        let block = match &block.kind {
-            Kind::Heading => div()
-                .mt(px(31.))
-                .mb(px(8.))
-                .text_size(prose(18., cx))
-                .line_height(prose(25., cx))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(words()),
-            Kind::Text => div().mb(px(16.)).child(words()),
-            Kind::Quote => div()
-                .mt(px(19.))
-                .mb(px(22.))
-                .py(px(1.))
-                .pl(px(18.))
-                .border_l_2()
-                .border_color(t.line2)
-                .text_size(prose(16., cx))
-                .line_height(prose(24., cx))
-                .child(words()),
-            Kind::Item(mark, indent) => div()
-                .flex()
-                .mb(px(6.))
-                .pl(px(*indent as f32 * 8.))
-                .gap(px(8.))
-                .child(div().flex_none().min_w(px(16.)).text_color(t.t3).child(mark.clone()))
-                .child(div().flex_1().min_w_0().child(words())),
-            Kind::Code(lang) => div()
-                .mb(px(16.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(t.code)
-                .font_family(self.mono)
-                .text_size(px(13.))
-                .line_height(px(20.))
-                .children(block.text.lines().map(|line| div().min_h(px(20.)).child(thread::code(line, lang, t)))),
-            // ponytail: equal columns; size them by their words if wide tables are common.
-            Kind::Table => div().mb(px(16.)).text_size(px(14.)).line_height(px(21.)).children(
-                page::cells(&block.text).into_iter().enumerate().map(|(i, row)| {
-                    div()
-                        .flex()
-                        .gap(px(12.))
-                        .py(px(6.))
-                        .border_b_1()
-                        .border_color(t.line)
-                        .when(i == 0, |d| d.font_weight(FontWeight::MEDIUM))
-                        .children(row.into_iter().map(|cell| div().flex_1().min_w_0().child(thread::marked(cell, &[], t, self.mono))))
-                }),
-            ),
-            Kind::Rule => div().my(px(16.)).h(px(1.)).bg(t.line2),
-        };
-        (block, layout)
-    }
-
     fn article(&self, note: &Note, comments: &[Comment], t: &Theme, cx: &Context<Self>) -> Div {
         let blocks = page::blocks(notes::body_without_title(&note.body, &note.title));
         let texts = page::shown(&blocks);
@@ -1131,7 +1136,7 @@ impl NotesView {
         for (i, block) in blocks.iter().enumerate() {
             let mut marks: Vec<_> = placed.iter().filter_map(|t| t.at.clone()).filter(|at| at.0 == i).map(|at| at.1).collect();
             marks.extend(selected.and_then(|p| p.within(i, &texts)));
-            let (block, layout) = self.block(block, &marks, t, cx);
+            let (block, layout) = self::block(block, &marks, self.mono, t, cx);
             let mut row = div().relative().child(self.selectable(i, block, layout, &texts, cx));
             if let Some((_, talks)) = beside.iter().find(|(at, _)| *at == i) {
                 let cards = div().children(talks.iter().filter_map(|talk| match talk {

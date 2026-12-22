@@ -6,6 +6,7 @@
 //! (Files, Changes, Review or Notes) opens the right sidebar on that section. `MALLEE_DESKTOP_PALETTE`
 //! opens ⌘K and types its value. `MALLEE_DESKTOP_OPEN=review` walks the checkout's review (see `proof_review`);
 //! `=notes` walks the project's notes (see `proof_notes`).
+//! `MALLEE_DESKTOP_FACTORY` walks the factory's pages (see `proof_factory`).
 //! `=designs` opens the project's designs (see `proof_designs`).
 //! `MALLEE_DESKTOP_RELAY` walks the relay's pages (see `proof_relay`).
 //! `MALLEE_DESKTOP_INBOX=1` opens the Inbox (see `proof_inbox`).
@@ -41,6 +42,7 @@ mod bars;
 mod catalog;
 mod compose;
 mod designs;
+mod factory;
 mod icons;
 mod inbox;
 mod palette;
@@ -159,6 +161,7 @@ struct Shell {
     /// The sidebar's Notes, kept with its page and edit while a thread is shown.
     notes: Option<gpui::Entity<notes::NotesView>>,
     in_notes: bool,
+    factory: factory::Factory,
     /// The sidebar's Designs, kept with its canvas while a thread is shown.
     designs: Option<gpui::Entity<designs::DesignsView>>,
     in_designs: bool,
@@ -211,6 +214,7 @@ impl Shell {
                             shell.selected = Some(thread.key());
                         }
                         shell.finished_since(&data);
+                        shell.place_runs(&mut data);
                         shell.marks = sidebar::Marks::read();
                         shell.marks.take_back(&data);
                         shell.notify_since(&data, cx);
@@ -237,6 +241,7 @@ impl Shell {
             ..Default::default()
         };
         shell.start_relay(cx);
+        shell.watch_runs(cx);
         shell.restore_new_threads(cx);
         shell
     }
@@ -451,7 +456,7 @@ impl Shell {
                     panel.update(cx, |p, cx| p.proof_section(&section, cx));
                 }
             }
-            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_designs(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) {
+            if self.proof_preview(cx) || self.proof_review(cx) || self.proof_notes(cx) || self.proof_designs(cx) || self.proof_relay(cx) || self.proof_terminal(cx) || self.proof_palette(cx) || self.proof_inbox(cx) || self.proof_sidebar(cx) || self.proof_plan(cx) || self.proof_new(cx) || self.proof_factory(cx) {
                 return cx.notify();
             }
             // ponytail: polls until the thread and the panel have read, fine for a one-shot proof.
@@ -798,7 +803,6 @@ fn sidebar_clicks_select_fold_and_restore() {
         data: Some(Catalog {
             projects: vec![project, other],
             koala: thread("koala", vec![helper]),
-            waiting: false,
             unread,
         }),
         ..Default::default()
@@ -928,8 +932,8 @@ fn sidebar_clicks_select_fold_and_restore() {
     // A folded row shows no count; koala's rollup lines up under Inbox's.
     view.update(cx, |s, cx| {
         let data = s.data.as_mut().unwrap();
-        data.waiting = true;
         data.koala.subs[0].state = State::Waiting;
+        data.koala.subs[0].pane = Some(std::sync::Arc::new(mallee::mux::Pane { id: "%12".into(), ..Default::default() }));
         cx.notify();
     });
     cx.run_until_parked();
@@ -996,7 +1000,6 @@ fn a_thread_that_finishes_unopened_stays_unread_until_opened() {
                 day: Day::Today,
                 started: 0,
             },
-            waiting: false,
             unread: HashMap::new(),
         }
     };

@@ -398,6 +398,11 @@ pub struct ThreadView {
     _quit: gpui::Subscription,
 }
 
+/// The person's own letter, beside what they write.
+pub(crate) fn initial() -> SharedString {
+    std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into()
+}
+
 impl ThreadView {
     pub(crate) fn belongs_to(&self, thread: &crate::Thread) -> bool {
         let c = &self.compose;
@@ -454,8 +459,7 @@ impl ThreadView {
         .detach();
         list.set_follow_mode(FollowMode::Tail);
         let mono = crate::theme::mono(cx);
-        let initial =
-            std::env::var("USER").ok().and_then(|u| u.chars().next()).unwrap_or('Y').to_uppercase().to_string().into();
+        let initial = initial();
         let cwd = PathBuf::from(&conv.cwd);
         let id = conv.id.clone();
         let compose = Compose::new(mallee::head(conv.clone(), &[]), cx);

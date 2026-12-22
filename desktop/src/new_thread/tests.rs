@@ -42,7 +42,6 @@ fn shell<'a>(app: &'a mut TestAppContext, root: &str) -> (Entity<Shell>, &'a mut
     let catalog = Catalog {
         projects: vec![Project { root: root.into(), other_checkouts: vec![], threads: vec![thread("%1", "Make saving atomic", root)] }],
         koala: thread("%9", "", root),
-        waiting: false,
         unread: Default::default(),
     };
     let agents = vec![agent("claude", &["opus"], &["high", "max"]), agent("codex", &["gpt-6.3"], &["high"]), AgentInfo {
@@ -655,7 +654,7 @@ fn with_no_project_there_is_a_composer_the_agents_here_and_a_folder_to_open() {
     assert!(cx.debug_bounds("welcome").is_none() && cx.debug_bounds("sidebar-open-folder").is_none());
     // A reading that began before has it too, until one that knows it.
     view.update(cx, |s, _| {
-        let mut old = Catalog { projects: vec![], koala: thread("", "", ""), waiting: false, unread: Default::default() };
+        let mut old = Catalog { projects: vec![], koala: thread("", "", ""), unread: Default::default() };
         s.with_opened(&mut old);
         assert_eq!(old.projects[0].root, root);
         s.with_opened(&mut old);

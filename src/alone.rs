@@ -546,6 +546,7 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
             if !matches!(out.read_line(&mut line), Ok(1..)) || !line.ends_with('\n') { break; }
             let ws = if first { version(&line).map(|()| None) } else { snapshot(&line).map(Some) };
             first = false;
+            hosts::answered(&host.ssh);
             match ws {
                 Err(e) => { refused = Some(e); let _ = child.kill(); break; }
                 Ok(None) => {}
@@ -557,6 +558,8 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
         }
         let code = child.wait_with_output().ok().and_then(|o| o.status.code());
         let stderr = stderr.join().unwrap_or_default();
+        // (the connection it was on ended: the machine asked whether it is still there, not told by that)
+        if code == Some(255) { let _ = hosts::ask_now(name, &host.ssh); }
         // a wake that came while it was open is not one to open it again for
         let _ = woken.try_recv();
         if !tell(&|m| ended(m, refused.as_deref(), code, &stderr, &host.at().to_string())) { return; }
@@ -620,7 +623,10 @@ fn mallee_line(words: &[&str]) -> String {
 /// mallee run on a machine with these words: what it said, or its exit code and why not.
 fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> {
     if m.ssh.is_empty() || m.ssh.starts_with('-') { return Err((1, "invalid SSH target".into())); }
-    mallee_machines::machines::run(&m.at(), &["sh", "-c", &mallee_line(words)], Some(std::time::Duration::from_secs(15))).map_err(|e| (e.exit_code(), e.to_string()))
+    hosts::request(m, &mallee_line(words)).map_err(|e| (e.exit_code(), hosts::why_offline(m, &e).unwrap_or_else(|| match e {
+        mallee_machines::Error::TooLong(t) if t == hosts::WITHIN => format!("{} is slow to answer. What was sent {} there.", m.name, hosts::MAYBE_SENT),
+        _ => e.to_string(),
+    })))
 }
 
 /// What another machine's mallee does to this repository's worktree there (`<worktree>@<machine>`):

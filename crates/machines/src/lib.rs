@@ -12,5 +12,5 @@ pub mod reach;
 pub mod run;
 
 pub use machines::{LOCAL, Machine, Store, probe};
-pub use reach::{Examined, Health, Reach, ReachState, diagnose, examine, health};
+pub use reach::{Examined, Health, Reach, ReachState, diagnose, examine, health, reached};
 pub use run::{Error, Failure, Tool, Where};
