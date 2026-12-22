@@ -189,6 +189,8 @@ pub enum Overlay {
     Split(bool),
 }
 
+/// The agent's terminal in a tmux pane beside mallee; its own screen where there is no tmux.
+const SPLIT_TERMINAL: &str = "Agent terminal in a split";
 /// ⌃K's commands: what each is called, and its keys as keys.toml writes them (or the command that does it).
 pub const COMMANDS: &[(&str, &str)] = &[
     ("Conversations here", "up"),
@@ -224,6 +226,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Agents, board, memory", "ctrl-s"),
     ("Places on every machine", "ctrl-w"),
     ("The agent's own screen", "ctrl-\\"),
+    (SPLIT_TERMINAL, ""),
     ("Fork this thread", "ctrl-f"),
     ("Recap the thread", "/recap"),
     ("Memory", "/memory"),
@@ -4264,6 +4267,7 @@ impl App {
                 "Agents, board, memory" => self.open_subs(),
                 "Places on every machine" => self.open_places(),
                 "The agent's own screen" => self.own_screen(),
+                SPLIT_TERMINAL => self.tool(Hit::Terminal),
                 "Fork this thread" => self.session.fork_thread(),
                 "Recap the thread" => self.recap_thread(),
                 "Memory" => {
@@ -4660,7 +4664,7 @@ impl App {
                 // the review's width: the screen's past its start (cols is mallee's own beside it)
                 let screen = ratatui::crossterm::terminal::size().map_or(cols, |(w, _)| w);
                 // in a tab: the tab's body, which a sidebar either side narrows
-                let w = self.tabs.body_width().unwrap_or(screen.saturating_sub(r.x.get() + grid::MARGIN));
+                let w = self.tabs.body_width().unwrap_or(screen.saturating_sub(r.x.get() + if self.right.is_some() { 1 } else { grid::MARGIN }));
                 r.tree_width = Some(w.saturating_sub(x.saturating_sub(r.x.get()) + 1).clamp(20, w.saturating_sub(50).max(20)));
             },
             Edge::Nav => {
@@ -6671,6 +6675,9 @@ fn near(said: &str, word: &str) -> String {
 
 #[cfg(test)]
 mod plan_comments;
+
+#[cfg(test)]
+mod sizes;
 
 #[cfg(test)]
 mod tests {

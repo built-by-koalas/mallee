@@ -414,6 +414,7 @@ fn setting(layout: &Layout, args: &[String]) -> Result<Layout, String> {
     let mut values = toml::Table::try_from(layout).map_err(|e| e.to_string())?;
     for pair in args.as_chunks::<2>().0 {
         let (path, value) = (&pair[0], &pair[1]);
+        if GONE.contains(&path.as_str()) { return Err(format!("{path} was removed with the menu row. Its buttons are in ⌃Z and ⌃K")); }
         let mut parts = path.splitn(3, '.').peekable();
         let mut target = &mut values;
         while let Some(name) = parts.next() {
@@ -738,7 +739,7 @@ mod tests {
         for (k, v) in [("mode", "a"), ("chat.tools", "bad"), ("chat.output-lines", "9"), ("chat.tool", "inherit"),
                        ("chat.event.claude:question", "text"), ("canvas.event.asked", "diff"), ("chat.event.claude:", "text"),
                        ("canvas.event.command", "execute"), ("chat.event", "inherit"),
-                       ("canvas.nonexistent", "true"), ("sidebar-width", "1"), ("width", "39"), ("accent", "#1")] {
+                       ("canvas.nonexistent", "true"), ("toolbar", "bottom"), ("home-buttons", "[]"), ("sidebar-width", "1"), ("width", "39"), ("accent", "#1")] {
             assert!(set(&before, &["sidebar", "right", k, v]).is_err(), "{k}");
         }
         assert_eq!(before.sidebar, Side::Left);

@@ -689,6 +689,13 @@ use ratatui::{Frame, layout::Rect, style::{Color, Style}, text::{Line, Span}};
 use view::{HOME_META, HOME_TEXT, actions, branch, cut, hit, home_key, put, sidebar_field};
 
 impl State {
+    /// Agents, each started by the one before it, as if just read.
+    #[cfg(test)]
+    pub(super) fn nested(&mut self, ids: &[&str]) {
+        self.panes = ids.iter().enumerate().map(|(i, id)| mux::Pane { id: (*id).into(), agent: "codex".into(), name: format!("深い-{i}"),
+            parent: i.checked_sub(1).map_or(String::new(), |up| ids[up].into()), state: "working".into(), ..Default::default() }).collect();
+    }
+
     /// A deleted thread leaves every project's list at once, not at the next refresh.
     pub(super) fn forget(&mut self, id: &str) {
         for list in self.history.values_mut() { list.retain(|h| h.id != id); }
@@ -736,6 +743,9 @@ impl Row {
         }
     }
 
+    /// Where it starts in a sidebar this wide: the narrowest still shows some of a deep sub's name.
+    fn name_in(&self, width: usize) -> usize { (self.name_at() as usize).min(width.saturating_sub(8)).max(1) }
+
     /// How far past a thread's columns a sub of one stands. koala's own subs use the thread's.
     fn deeper(&self) -> u16 { grid::SUB * (self.depth as u16).saturating_sub(1) }
 
@@ -743,9 +753,8 @@ impl Row {
         let dim = Style::new().fg(Color::Indexed(245));
         let group = matches!(self.item, Item::Earlier(_) | Item::Other(_));
         let thread = matches!(self.item, Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. });
-        // the narrowest sidebar still shows some of a deep sub's name
-        let name_at = (self.name_at() as usize).min(width.saturating_sub(8));
-        let shift = self.name_at() as usize - name_at;
+        let name_at = self.name_in(width);
+        let shift = (self.name_at() as usize).saturating_sub(name_at);
 
         let mut right = Line::default();
         if let Some(n) = self.count { right.push_span(Span::styled(format!(" {n}"), dim)); }
@@ -753,15 +762,16 @@ impl Row {
         if group { right.push_span(Span::styled(if self.open == Some(true) { " ▾" } else { " ›" }, dim)); }
         if self.item == Item::Search { right.push_span(Span::styled(format!(" {search}"), dim)); }
         // every checkout listed is on this machine: its name has the room first ("this computer" is long)
-        let host = format!(" {}", places::this_host());
-        if matches!(self.item, Item::Checkout(_)) && name_at + Span::raw(&self.label).width() + host.len() < width {
-            right.push_span(Span::styled(host, dim));
+        let host = Span::styled(format!(" {}", places::this_host()), dim);
+        if matches!(self.item, Item::Checkout(_)) && name_at + Span::raw(&self.label).width() + host.width() + 1 < width {
+            right.push_span(host);
         }
         right.push_span(" ");
 
         let mut line = Line::from(Span::styled(if cursor { "›" } else if self.selected { "▌" } else { " " }, home_key().bold()));
         let mut at = |col: u16, span: Span<'static>| {
-            let pad = (col as usize).saturating_sub(shift + line.width());
+            // a mark whose column is past the left edge of a narrow sidebar is left out
+            let Some(pad) = (col as usize).checked_sub(shift + line.width()) else { return };
             line.extend([Span::raw(" ".repeat(pad)), span]);
         };
         let arrow = self.open.map(|open| Span::styled(if open { "▾" } else { "▸" }, dim));
@@ -799,7 +809,7 @@ impl Row {
             else { cut(&self.label, cells) };
         at(self.name_at(), Span::styled(sidebar_field(&title, cells), style));
         line.extend(right.spans);
-        line
+        view::one_row(line.spans, width)
     }
 }
 
@@ -872,7 +882,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         }
         put(frame, x, y, w, line);
         if h == 2 && let Some(place) = &row.subtitle {
-            let name_at = (row.name_at() as usize).min((w as usize).saturating_sub(8));
+            let name_at = row.name_in(w as usize);
             let cells = (w as usize).saturating_sub(name_at + 1);
             // no room for both: the branch, without the machine
             let place = if Span::raw(place).width() > cells { place.rsplit_once(" · ").map_or(place.as_str(), |(name, _)| name) } else { place };
@@ -975,6 +985,21 @@ mod tests {
         assert_eq!(remote_home(&projects, "/home/k/src/wazo"), Some(1));
         assert_eq!(remote_home(&projects, "/home/k/code/mallee.relay-tests"), Some(0));
         assert_eq!(remote_home(&projects, "/home/k/src/notes"), None);
+    }
+
+    #[test]
+    fn a_row_fills_its_width_and_no_more_however_deep_or_wide_its_name() {
+        for label in ["review-50", "修正検索の空の結果を直す", "🐨🐨 keep the koalas awake"] {
+            for item in [Item::Agent("%1".into()), Item::Checkout("/w".into()), Item::Other("/w".into()), Item::Project("/w".into()), Item::Search, Item::Koala] {
+                for (depth, width) in (0..6).flat_map(|d| (8..60).map(move |w| (d, w))) {
+                    let mut row = Row::new(item.clone(), label);
+                    (row.depth, row.sub, row.agent, row.glyph) = (depth, depth > 1, Some("codex".into()), Some(sub::State::Working));
+                    (row.count, row.open, row.selected) = (Some(12), Some(true), true);
+                    let line = row.line(width, true, "⌃K");
+                    assert_eq!(line.width(), width, "{item:?} {depth} deep: {line}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-"""Every view's drawn cells against the one grid (src/grid.rs), in each scene of design/screens.py at three sizes.
+"""Every view's drawn cells against the one grid (src/grid.rs), in each scene of design/screens.py at four sizes.
 
   python3 tests/grid.py target/debug/mallee [scene …]
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = str(Path(sys.argv[1]).resolve())
-SIZES = [(160, 48), (100, 30), (80, 24)]
+SIZES = [(160, 48), (100, 30), (96, 30), (80, 24)]
 SCENES = sys.argv[2:] or ["home", "koala", "conversation", "sidebar", "tabs", "terminals", "right-sidebar", "review"]
 SIDEBAR = 32            # its columns are 0 to 31, the rule after it at 32
 MARGIN = 2              # clear columns at each side of the main area
@@ -50,7 +50,7 @@ class Shot:
     # ---- the left sidebar, `w` columns of it
     def sidebar(self, w: int) -> None:
         self.want(set(self.words(RULE, 0, w)) <= {"─"}, "the sidebar's rule is broken", RULE)
-        seen, koala = set(), True
+        seen, koala, levels = set(), True, set()
         foot = next(y for y in range(self.rows - 1, RULE, -1) if set(self.words(y, 0, w)) == {"─"})
         end = max(y for y in range(foot) if self.words(y, 0, w).strip())    # under the list all is empty
         for y in [*range(RULE + 1, end + 1), *range(foot + 1, self.rows - 1)]:
@@ -65,11 +65,12 @@ class Shot:
                 self.want(not self.words(y - 1, 0, w).strip(), "no blank row over PROJECTS", y)
             elif logo:
                 at = logo[0]; seen.add("logo")
-                deep = {4, 7} if koala else {4, 7, 10}
-                self.want(at in deep and logo == [at, at + 1], f"a logo at {logo}", y)
+                self.want(at in ((4, 7) if koala else (4, 7, 10)) and logo == [at, at + 1], f"a logo at {logo}", y)
+                levels.add(at)
                 self.want(row[at + 2] in STATES, "no state right beside the logo", y)
                 self.want(row[at + 3] == " " and row[at + 4] != " ", "the title not two columns after the state", y)
-                if koala or at > 4: self.want("│" in (row[2], row[5], row[8]) or "▾" in row[:at], "a sub hangs from no rail", y)
+                if koala or at > 4: self.want(row[at - 2] in "│▾▸", "a sub hangs from no rail two columns before its logo", y)
+                else: self.want(row[2] in " ▾▸", "a sub level with the thread it hangs from", y)
             elif re.search(r"\b(Search|Inbox|koala|Notes|Designs|Machines)\b", words) and row[1] != " " and y != 0:
                 seen.add("name"); self.want(row[2] == " " and row[3].isalpha(), "an icon at 1 and its name at 3 wanted", y)
             elif row[1] in "▾▸":
@@ -81,7 +82,9 @@ class Shot:
                 self.want((row[5], row[7], row[8]) == ("│", "⑂", " ") and row[9] != " ", "a checkout not hung as a sub is", y)
             else:   # a selected thread's second row
                 self.want(self.first(y, 1, w) == 8, "a second row not under its title", y)
-        self.want({"name", "projects", "project", "quiet"} <= seen, f"only saw {seen}", 2)
+        agents = set() if self.scene in ("home", "koala", "jobs") else {"logo"}
+        self.want({"name", "projects", "project", "quiet"} | agents <= seen, f"only saw {seen}", 2)
+        if self.scene == "sidebar": self.want(levels == {4, 7, 10}, f"threads and subs of subs at {levels}", 2)
 
     # ---- the main area: its columns are x to w
     def main(self, x: int, w: int, marks: bool = False) -> None:
@@ -112,6 +115,7 @@ class Shot:
         blank = 0
         for y in range(2, self.rows - 1):
             at = self.first(y, x + 1)
+            if at is not None and blank: self.want(at == x + 2, "a block not at the title's column", y)
             blank = 0 if at is not None else blank + 1
             head = re.match(r"(Uncommitted|On this branch|READ NEXT|NEEDS YOU|FILES)", self.words(y, x + 2))
             if head:

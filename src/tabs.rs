@@ -583,7 +583,7 @@ impl App {
         // it runs on when not this one
         if let Some(t) = self.current_sub() {
             let parent = &self.session.tabs[0].name;
-            if self.cols as usize >= parent.len() + t.name.len() + 32 {
+            if self.cols as usize >= Span::raw(parent).width() + Span::raw(&t.name).width() + 32 {
                 labels[0].prefix.push(Span::styled(format!("{parent} ›"), DIM));
             }
             if t.place.starts_with('@') {
@@ -740,7 +740,7 @@ impl App {
         if self.host_socket.is_some() && self.canvas_on() && self.current_sub().is_none() {
             return width.saturating_sub(if self.active_title().is_some() { 42 } else { 18 });
         }
-        let keep = self.current_sub().map_or(20, |t| t.name.len() as u16 + 10);
+        let keep = self.current_sub().map_or(20, |t| Span::raw(&t.name).width() as u16 + 10);
         (width / 2).min(width.saturating_sub(keep))
     }
 

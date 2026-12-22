@@ -1272,7 +1272,7 @@ fn table(rows: &[Vec<String>], width: usize) -> Vec<Line<'static>> {
 pub use crate::model_name;
 
 /// One row of a line, cut with … where it would wrap.
-fn one_row(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
+pub(crate) fn one_row(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
     if width == 0 { return Line::default(); }
     if spans.iter().map(Span::width).sum::<usize>() <= width { return Line::from(spans); }
     let mut out = Vec::new();
@@ -4171,7 +4171,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
                 let mut l = logo(&t.agent);
                 let room = (w as usize).saturating_sub(l.iter().map(Span::width).sum());
                 l.push(Span::styled(middle(&t.name, room), Style::new().fg(color(&t.agent)).bold()));
-                let free = room.saturating_sub(t.name.len());
+                let free = room.saturating_sub(Span::raw(&t.name).width());
                 if free >= 2 {
                     let short = match t.state { "asks" => "?", "working" => "◆", "done" => "✓", "ended" => "×", "" => "main", _ => "◇" };
                     let text = if shown(&state) + 2 <= free { format!("  {state}") } else if shown(short) < free { format!(" {short}") } else { String::new() };
@@ -4584,7 +4584,7 @@ pub(super) fn workspace_popup(app: &App, frame: &mut Frame) {
     let rect = if app.jobs.is_some() && !app.prefix {
         // at the bottom right of the main area, a blank row over the status line; over the sidebar only when the main area is a sliver
         let (mx, mw) = workspace(app, crate::right::main_width(app, area.width));
-        let w = w.min(mw.max(60));
+        let w = w.min(mw.max(56));
         let foot = area.height - 1 - footer_spacing(area.height).1;
         let h = h.min(foot);
         Rect::new((mx + mw).saturating_sub(w), foot - h, w, h)
@@ -4695,9 +4695,11 @@ fn plan_side(app: &App, frame: &mut Frame, plan: &mallee::plan::Plan) {
     doc_side(app, frame, logo(&plan.agent), &format!("{}'s plan", plan.agent), "for review", &app.session.plan_and_text().map(|(_, t)| t).unwrap_or_default(), Some(("[ Start ]", Hit::PlanStart, "click a line to comment on it")));
 }
 
-/// The right panel's edges: its rule from the top, and the tab line's rule carried over it.
-fn panel_edge(frame: &mut Frame, x: u16, w: u16) {
-    for y in 0..frame.area().height { put(frame, x, y, 1, Line::styled("│", branch())); }
+/// The right panel's edges: its rule from the top, dragged from anywhere on it, and the tab line's rule carried over it.
+fn panel_edge(app: &App, frame: &mut Frame, x: u16, w: u16) {
+    let h = frame.area().height;
+    for y in 0..h { put(frame, x, y, 1, Line::styled("│", branch())); }
+    hit(app, x, 0, 1, h, Hit::Edge(crate::Edge::Agents));
     put(frame, x + 1, grid::RULE, w.saturating_sub(1), Line::styled("─".repeat(w.saturating_sub(1) as usize), branch()));
 }
 
@@ -4709,14 +4711,14 @@ fn doc_side(app: &App, frame: &mut Frame, mut head: Vec<Span<'static>>, title: &
     let (x, w) = (x0 + 2, side - 4);
     let bottom = full.height.saturating_sub(1);
     if app.right.is_none() {
-        panel_edge(frame, x0, side);
+        panel_edge(app, frame, x0, side);
     }
-    put(frame, x, 2, w.saturating_sub(2), {
+    put(frame, x, grid::RULE + 1, w.saturating_sub(2), {
         head.extend([Span::styled(cut(title, (w as usize).saturating_sub(6)), Style::new().bold()), Span::styled(format!("  {said}"), dim())]);
         Line::from(head)
     });
-    put(frame, x + w - 1, 2, 1, Line::styled("×", dim()));
-    hit(app, x + w - 1, 2, 1, 1, Hit::PlanClose);
+    put(frame, x + w - 1, grid::RULE + 1, 1, Line::styled("×", dim()));
+    hit(app, x + w - 1, grid::RULE + 1, 1, 1, Hit::PlanClose);
     let mut lines = Vec::new();
     said_lines(Content { chat: false, thread: app.layout.thread(), copy: "" }, text, w as usize, &mut lines);
     // the plan's lines, as said, for a click to comment on one; the one commented on lit
@@ -4774,8 +4776,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
     let x0 = full.width - side;
     let (x, w) = (x0 + 2, (side - 3) as usize);
     let bottom = full.height.saturating_sub(1);
-    panel_edge(frame, x0, side);
-    hit(app, x0, 2, 1, bottom.saturating_sub(1), Hit::Edge(crate::Edge::Agents));
+    panel_edge(app, frame, x0, side);
     let subs = app.session.tabs.get(1..).unwrap_or_default();
     let n = |s: &str| subs.iter().filter(|t| t.state == s).count();
     let mut head = vec![Span::styled("agents", Style::new().bold())];
@@ -4783,7 +4784,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
     if !said.is_empty() {
         head.push(Span::styled(format!("  {}", said.join(" · ")), Style::new().fg(if n("asks") > 0 { Color::Yellow } else { Color::DarkGray })));
     }
-    put(frame, x, 2, w as u16, Line::from(head));
+    put(frame, x, grid::RULE + 1, w as u16, Line::from(head));
     let board = &app.session.board;
     let mut y = 4u16;
     // the board, where there is one, keeps the rows it needs under the agents
@@ -4858,7 +4859,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
             head.extend(with_state(&t.agent, t.state));
             let free = w.saturating_sub(head.iter().map(Span::width).sum());
             head.push(Span::styled(middle(&t.name, free), lit(shown)));
-            let mut spare = free.saturating_sub(t.name.len());
+            let mut spare = free.saturating_sub(Span::raw(&t.name).width());
             if !t.place.is_empty() && spare > 2 {
                 let label = middle(&t.place, spare - 1);
                 spare = spare.saturating_sub(1 + Span::raw(&label).width());
@@ -5008,7 +5009,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         n => format!("{n} things wait on you."),
     };
     let scope = "Opened projects";
-    put(frame, x, 3, w, Line::from(vec![Span::from(head).bold(), Span::styled(format!("   {scope}  ·  {} at work  ·  {} finished", count("working"), count("done")), dim())]));
+    put(frame, x, grid::RULE + 2, w, Line::from(vec![Span::from(head).bold(), Span::styled(format!("   {scope}  ·  {} at work  ·  {} finished", count("working"), count("done")), dim())]));
     let n = if card { composer_rows(app, w, full.height) } else { 0 };
     let margin = if card { footer_spacing(full.height).1 } else { 0 };
     let py = full.height.saturating_sub(2 + n + margin);
@@ -5260,8 +5261,9 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     // a terminal beside the thread, under the one tab line and over the one status line
     if footer > top_y + 4 && let Some(rule) = split_rule(app, full.width) && let Some(tab) = app.split_tab().cloned() {
         let area = Rect::new(rule + 2, top_y, (px + pw).saturating_sub(rule + 2), footer.saturating_sub(top_y + 1));
-        for y in grid::RULE + 1..area.bottom() { put(frame, rule, y, 1, Line::styled("│", branch())); }
-        hit(app, rule.saturating_sub(1), area.y, 2, area.height, Hit::Edge(crate::Edge::Review));
+        let top = grid::RULE + 1;
+        for y in top..area.bottom() { put(frame, rule, y, 1, Line::styled("│", branch())); }
+        hit(app, rule.saturating_sub(1), top, 2, area.bottom() - top, Hit::Edge(crate::Edge::Review));
         app.draw_terminal(frame, area, &tab);
     }
     let (all_x, all_w) = (px, pw);
@@ -5414,7 +5416,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
     let height = py + n + 1 - top;
     wipe(frame, top, py + n + 1);
     // a card with sides stands inside the margins
-    let (x, w) = if asking(app).is_some() || app.review.is_some() { (x + 2, w.saturating_sub(4)) } else { (x, w) };
+    let (x, w) = if asking(app).is_some() || app.review.is_some() { (x + grid::MARGIN, w.saturating_sub(grid::MARGIN * 2)) } else { (x, w) };
     match asking(app) {
         // a question takes the card: its edge amber, who asks in it
         Some(_) => {

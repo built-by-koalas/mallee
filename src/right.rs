@@ -155,6 +155,9 @@ impl Sidebar {
         self.loading = Some(std::thread::spawn(move || load(&root, section)));
     }
 
+    #[cfg(test)]
+    pub(super) fn reading(&self) -> bool { self.loading.is_some() }
+
     fn selected(&self) -> Option<&Row> {
         self.visible.get(self.at).map(|&i| &self.rows[i])
     }
@@ -331,7 +334,7 @@ const SELECTED: Color = Color::Rgb(18, 49, 46);
 const DOCKED: u16 = 100;
 
 pub(super) fn width(cols: u16) -> u16 {
-    if cols <= 80 { cols } else { (cols / 3).max(32) }
+    if cols < DOCKED { cols } else { (cols / 3).max(SIDEBAR) }
 }
 
 pub(super) fn main_width(app: &App, cols: u16) -> u16 {
@@ -344,7 +347,7 @@ pub(super) fn main_width(app: &App, cols: u16) -> u16 {
     }
 }
 
-use crate::grid::MARGIN;
+use crate::grid::{MARGIN, RULE, SIDEBAR};
 
 const REVIEW_TOP: u16 = 3;
 
@@ -622,20 +625,20 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
 
 impl Sidebar {
     fn draw(&self, app: &App, frame: &mut Frame, area: Rect) {
-        let (x, w) = (area.x + 2, area.width.saturating_sub(3));
+        let (x, w) = (area.x + MARGIN, area.width.saturating_sub(MARGIN + 1));
         let h = if self.section == Section::Review { REVIEW_TOP } else { area.height };
         hit(app, area.x, 0, area.width, h, Hit::RightBody);
         if w < 5 || area.height < 5 { return put(frame, area.x, 0, area.width, Line::raw("Esc back")); }
         let right = area.x + area.width;
         let mut col = x;
-        put(frame, x - 1, 1, w + 2, Line::styled("─".repeat((w + 2) as usize), branch()));
+        put(frame, x - 1, RULE, w + 2, Line::styled("─".repeat((w + 2) as usize), branch()));
         for section in SECTIONS {
             if col >= right { break; }
             let label = section.label();
             let len = (label.len() as u16 + 2).min(right - (col - 1));
             let active = self.section == section;
             if active {
-                put(frame, col - 1, 1, len, Line::styled("━".repeat(len as usize), Style::new().fg(accent())));
+                put(frame, col - 1, RULE, len, Line::styled("━".repeat(len as usize), Style::new().fg(accent())));
             }
             put(frame, col, 0, len.min(right - col), Line::styled(label, if active { Style::new().bold() } else { dim() }));
             hit(app, col - 1, 0, len, 2, Hit::RightSection(section));
@@ -649,7 +652,7 @@ impl Sidebar {
         let fallback = self.root.file_name().unwrap_or_default().to_string_lossy();
         let checkout = tree.map_or(fallback.as_ref(), |wt| wt.label.as_deref().unwrap_or(&wt.name));
         let host = tree.map_or(mallee_machines::LOCAL, |wt| wt.machine.as_str());
-        put(frame, x, 2, w, self.section.heading(checkout, host, w as usize));
+        put(frame, x, RULE + 1, w, self.section.heading(checkout, host, w as usize));
         if self.section == Section::Review { return; }
         let bottom = area.height - 1;
         let hint = if w >= 48 && self.docked.get() {
@@ -725,7 +728,7 @@ mod tests {
 
     #[test]
     fn a_sidebar_docks_at_full_size_and_covers_a_small_terminal() {
-        assert_eq!((width(160), width(100), width(81), width(80)), (53, 33, 32, 80));
+        assert_eq!((width(160), width(100), width(99), width(81), width(80)), (53, 33, 99, 81, 80));
     }
 
     #[test]

@@ -14,6 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use crate::grid::{MARGIN, RULE};
 
 /// the review crate's: a review's files, and a file's lines
 pub use mallee_review::{File, Row, folds, pairs};
@@ -2871,7 +2872,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         l.push(Span::styled(if r.busy > 0 { "   ⋯" } else { "" }, Style::new().fg(Color::Yellow)));
         Line::from(l)
     };
-    hits.push((Rect { x: 0, y: 0, width: (r.label.chars().count() + 4) as u16, height: 1 }, Hit::Picker));
+    hits.push((Rect { x: 0, y: 0, width: Span::raw(&r.label).width() as u16 + 4, height: 1 }, Hit::Picker));
     put(frame, 0, 0, reviews, head);
     // how far through: a bar of the files read, then the count, and what is open (yellow while any is)
     let counts = if picture {
@@ -2899,9 +2900,9 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             Some(k) => (k + 1, r.path.len()),
             None => (read, r.files.len().max(1)),
         };
-        let span = inner as usize - 2;
+        let span = inner.saturating_sub(MARGIN) as usize;
         let lit = span * k / of.max(1);
-        put(frame, 2, 1, inner - 2, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(span - lit), Style::new().fg(Color::Indexed(239)))]));
+        put(frame, MARGIN, RULE, span as u16, Line::from(vec![Span::styled("━".repeat(lit), Style::new().fg(Color::Blue)), Span::styled("━".repeat(span - lit), Style::new().fg(Color::Indexed(239)))]));
     }
     // a file's own view has a blank row there
     let under = 1 + u16::from(!picture);
@@ -2914,7 +2915,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     };
     if filtering {
         let cursor = if r.filtering { "▍" } else { "" };
-        put(frame, 2, under, reviews.saturating_sub(2), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
+        put(frame, MARGIN, under, reviews.saturating_sub(MARGIN), Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Yellow)), Span::raw(format!("{}{cursor}", r.filter))]));
     }
     for (i, l) in tour.iter().enumerate() {
         frame.render_widget(Paragraph::new(l.clone()), Rect { x: 0, y: under + i as u16, width: reviews, height: 1 });
@@ -3199,7 +3200,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             ])
         };
         put(frame, tx + 1, 0, tw - 1, head);
-        let list_y = 2; // one blank row under it, whatever the tour beside it takes
+        let list_y = RULE + 1; // one blank row under it, whatever the tour beside it takes
         if r.issues {
             let list = r.issue_list();
             let tb = h.saturating_sub(3) as usize;
