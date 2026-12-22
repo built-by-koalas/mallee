@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Build review artifacts for this Cargo version on main (no v). Leave blank for checks only.'
+        description: 'Build review artifacts for this Cargo version on release-0.3 (no v). Leave blank for checks only.'
         type: string
         required: false
 
@@ -27,7 +27,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF" = refs/heads/release-0.3
           actual=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "mallee").version')
           test "$actual" = "$VERSION"
           test -s "docs/releases/v$actual.md"
