@@ -362,7 +362,8 @@ fn word(path: &str) -> Result<String, String> {
 
 pub(crate) fn cd(path: &str) -> Result<String, String> {
     let word = word(path)?;
-    Ok(format!("cd {word} || exit 2; prefix=$(git rev-parse --show-prefix) && [ -z \"$prefix\" ] && git rev-parse --is-inside-work-tree | grep -qx true || {{ echo 'Choose the root of a Git checkout' >&2; exit 3; }}"))
+    let gone = super::quote(&format!("This project is not in {path} there. Clone it to that folder, or say where it is with `mallee machine map`"));
+    Ok(format!("cd {word} 2>/dev/null || {{ echo {gone} >&2; exit 2; }}; prefix=$(git rev-parse --show-prefix) && [ -z \"$prefix\" ] && git rev-parse --is-inside-work-tree | grep -qx true || {{ echo 'Choose the root of a Git checkout' >&2; exit 3; }}"))
 }
 
 pub fn in_repo(name: &str, path: &str, line: &str) -> Result<String, String> {
@@ -477,9 +478,13 @@ mod tests {
     use super::*;
     #[test]
     fn remote_paths_are_literal_after_expanding_only_home() {
-        assert!(cd("~/Code/Jo's $app").unwrap().starts_with("cd \"$HOME\"/'Code/Jo'\\''s $app' || exit"));
-        assert!(cd("/one two").unwrap().starts_with("cd '/one two' || exit"));
+        assert!(cd("~/Code/Jo's $app").unwrap().starts_with("cd \"$HOME\"/'Code/Jo'\\''s $app' 2>/dev/null || {"));
+        assert!(cd("/one two").unwrap().starts_with("cd '/one two' 2>/dev/null || {"));
         assert!(cd("other").is_err());
+        // a folder that is not there is said in words, not the shell's
+        let gone = std::process::Command::new("sh").args(["-c", &cd("/no such/Jo's shop").unwrap()]).output().unwrap();
+        let said = String::from_utf8_lossy(&gone.stderr);
+        assert!(gone.status.code() == Some(2) && said.starts_with("This project is not in /no such/Jo's shop there. Clone it") && said.lines().count() == 1, "{said}");
         assert_eq!(without_login("https://me:secret@example.com/a@b.git"), "https://example.com/a@b.git");
         assert_eq!(without_login("git@example.com:a/b.git"), "git@example.com:a/b.git");
         assert!(add("local", "somewhere").is_err());

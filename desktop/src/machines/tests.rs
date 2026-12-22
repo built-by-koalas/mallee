@@ -236,6 +236,38 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     settle(cx);
     assert_eq!(there(cx), 2);
 
+    // A worktree that is there already: the form for an agent in it.
+    let form = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, cx| {
+            let new = s.machines.as_ref().unwrap().new.as_ref()?;
+            Some((new.machine.clone(), new.branch.read(cx).text(), new.with.clone()))
+        })
+    };
+    click(cx, "worktree-main");
+    assert_eq!(form(cx), Some(("box".into(), "main".into(), Some("claude".into()))));
+    click(cx, "new-worktree-box");
+    assert_eq!(form(cx), None);
+    // box goes while a form under it is half filled: the form and box's worktrees stay. Back, it is read again by itself.
+    click(cx, "new-worktree-box");
+    cx.simulate_input("half");
+    fs::write(fake.join("box/away"), "").unwrap();
+    view.update(cx, |s, cx| s.read_machines(cx));
+    settle(cx);
+    let offline = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.there.offline.contains_key("box"));
+    assert!(offline(cx) && there(cx) == 2);
+    assert!(cx.debug_bounds("line-Branch").is_some());
+    assert_eq!(form(cx), Some(("box".into(), "half".into(), None)));
+    fs::remove_file(fake.join("box/away")).unwrap();
+    fs::write(seen("dev@box"), format!(r#"{{"seen":{},"lost":null}}"#, mallee::session::now() * 1000)).unwrap();
+    for _ in 0..3 {
+        cx.executor().advance_clock(there::LOOK);
+        cx.run_until_parked();
+    }
+    settle(cx);
+    assert!(!offline(cx));
+    assert_eq!(form(cx).unwrap().1, "half");
+    click(cx, "new-worktree-box");
+
     // Run on it: a worktree made there with an agent in it and its first task.
     click(cx, "new-worktree-box");
     cx.simulate_input("phone login");
@@ -320,9 +352,20 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "worktree-main");
     assert_eq!(layers(cx), [(main.clone(), true)]);
     assert!(cx.debug_bounds("take-out-main").is_none());
+    // A name git refuses stays to be put right.
     click(cx, "New layer");
-    cx.simulate_input("api");
+    cx.simulate_input("api..");
     enter(cx);
+    let naming = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, cx| {
+            let stack = s.machines.as_ref().unwrap().stack.as_ref().unwrap();
+            (stack.name.as_ref().map(|(l, _)| l.read(cx).text()), matches!(stack.said, Some(Err(_))))
+        })
+    };
+    assert_eq!(naming(cx), (Some("api..".into()), true));
+    cx.simulate_keystrokes("backspace backspace");
+    enter(cx);
+    assert_eq!(naming(cx), (None, false));
     assert_eq!(layers(cx), [(main.clone(), false), (api.clone(), true)]);
     assert!(cx.debug_bounds("take-out-main").is_none());
     // A restack that stops for a conflict says so, and not that there is no branch to read the stack of.
@@ -339,8 +382,24 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     git(&["checkout", "-q", "api"]);
     click(cx, "Restack");
     let said = view.read_with(cx, |s, _| s.machines.as_ref().unwrap().stack.as_ref().unwrap().said.clone().unwrap().unwrap_err());
-    assert!(said.contains("conflict"), "{said}");
-    git(&["rebase", "--abort"]);
+    assert!(said.starts_with("Stopped at api, on its way onto main: a conflict in file. ") && !said.contains("Rebasing ("), "{said}");
+    // It stays said, its layer in hand, until it is undone: a second click, as what was resolved is lost.
+    let halfway = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, _| {
+            let stack = s.machines.as_ref().unwrap().stack.as_ref().unwrap();
+            (stack.stopped.clone(), stack.layers.iter().filter(|l| l.current).map(|l| l.branch.clone()).collect::<Vec<_>>())
+        })
+    };
+    for _ in 0..2 {
+        assert_eq!(halfway(cx), (Some(api.clone()), vec![api.clone()]));
+        assert!(cx.debug_bounds("Undo restack").is_some() && cx.debug_bounds("Restack").is_none());
+        click(cx, "worktree-mallee");
+        click(cx, "worktree-mallee");
+    }
+    click(cx, "Undo restack");
+    assert_eq!(halfway(cx).0, Some(api.clone()));
+    click(cx, "Click again to undo · what was resolved is lost");
+    assert_eq!(halfway(cx), (None, vec![api.clone()]));
     git(&["branch", "-qf", "main", "origin/main"]);
     git(&["reset", "-q", "--hard", "origin/main"]);
     // While one stack is worked on, no other is opened over it and nothing of it is copied.
@@ -350,7 +409,7 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     busy(cx, true);
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("mine".into()));
     click(cx, "Copy PR commands");
-    click(cx, "worktree-mallee");
+    click(cx, "worktree-api");
     assert!(view.read_with(cx, |s, _| s.machines.as_ref().unwrap().stack.is_some()));
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("mine"));
     busy(cx, false);
@@ -409,6 +468,14 @@ fn machines_are_listed_added_and_run_on_and_the_worktrees_here_keep_their_stacks
     click(cx, "Remove lab…");
     assert!(cx.debug_bounds("confirm-remove").is_some());
     click_cancel(cx);
+    assert!(cx.debug_bounds("confirm-remove").is_none());
+    // Escape is no as well, and so is folding the row it stands under.
+    click(cx, "Remove lab…");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("confirm-remove").is_none());
+    click(cx, "Remove lab…");
+    click(cx, "lab");
     assert!(cx.debug_bounds("confirm-remove").is_none());
     assert_eq!(known(), ["box", "lab", "mini"]);
     let tmux = |args: &[&str]| assert!(Command::new("tmux").args(args).status().unwrap().success(), "tmux {args:?}");
