@@ -11,7 +11,7 @@ use std::{
 /// An agent's logo as the desktop draws it; the picture and mark come from `mallee::icons`.
 struct Logo {
     image: Option<Arc<RenderImage>>,
-    /// The same picture darkened, for a light-grey logo on the light theme.
+    /// The picture for the light theme, where the logo is too pale for it.
     on_light: Option<Arc<RenderImage>>,
     mark: &'static str,
     ansi: u8,
@@ -53,8 +53,15 @@ static ICONS: LazyLock<HashMap<&str, Logo>> = LazyLock::new(|| {
                 .png
                 .and_then(|png| Image::from_bytes(ImageFormat::Png, png.to_vec()).to_image_data(renderer.clone()).ok());
             // ponytail: the three pale logos by name; measure luminance if more arrive.
-            let pale = matches!(name, "pi" | "grok" | "opencode");
-            let on_light = image.as_deref().filter(|_| pale).and_then(darkened);
+            let on_light = match name {
+                "pi" | "grok" | "opencode" => image.as_deref().and_then(darkened),
+                // mallee's own has colours for light: its cream stems would vanish on white
+                "mallee" => {
+                    let png = include_bytes!("../../src/icons/mallee-light.png").to_vec();
+                    Image::from_bytes(ImageFormat::Png, png).to_image_data(renderer.clone()).ok()
+                }
+                _ => None,
+            };
             (name, Logo { image, on_light, mark: icon.mark, ansi: icon.ansi })
         })
         .collect()
@@ -136,7 +143,9 @@ fn pale_logos_are_darkened_for_the_light_theme() {
         assert_eq!(pale.size(0), dark.size(0));
         assert!(luminance(pale) > 180 && luminance(dark) < 75, "{name}");
     }
-    assert!(ICONS.iter().filter(|(_, l)| l.on_light.is_some()).count() == 3);
+    let mallee = ICONS["mallee"].on_light.as_ref().unwrap();
+    assert!(luminance(mallee) < 120);
+    assert!(ICONS.iter().filter(|(_, l)| l.on_light.is_some()).count() == 4);
 }
 
 #[test]

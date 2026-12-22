@@ -1,19 +1,19 @@
-// node design/phone-mark.mjs (Node 22+). Same four-second, 40-frame loop as the phone design.
+// node design/phone-mark.mjs (Node 22+). A four-second, 40-frame loop of the mark swaying about its foot.
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
-import {makeGrove} from './mallee-mark.mjs';
-import {png} from './png.mjs';
+import {drawMark, light, markSvg, png} from './png.mjs';
 
 const write = (name, bytes) => writeFileSync(new URL('../ios/Mallee/' + name, import.meta.url), bytes);
-const frame = makeGrove(64,64,3.8,3.8);
-const frames = Array.from({length:40}, (_,i) => frame(i * 2*Math.PI/40).slice());
-assert.deepEqual(frames[0], frame(2*Math.PI));
+const size = 128;
+// Two rows: for a dark ground, then for a light one.
+const [frames, onLight] = [markSvg, light(markSvg)].map(svg =>
+  Array.from({length:40}, (_,i) => drawMark(size, {svg, margin:4, lean:.08*Math.sin(i*2*Math.PI/40)})));
 assert.notDeepEqual(frames[0], frames[10]);
-assert(frames.every(f => f.length === 4096 && f.some(Boolean) && f.some(c => !c)));
-write('Grove.png', png(64*frames.length,64, (x,y) => frames[Math.floor(x/64)][y*64+x%64]?.ink));
+assert(frames.every(f => f.some(Boolean) && f.some(c => !c)));
+// The margin leaves room for the widest lean.
+assert(frames.every(f => f.every((c,n) => !c || (n%size && n%size < size-1))));
+write('Grove.png', png(size*frames.length,size*2, (x,y) => (y < size ? frames : onLight)[Math.floor(x/size)][y%size*size+x%size]));
 
-// App icons must be opaque. Give the mark a 96px margin and use whole pixels.
-write('Assets.xcassets/AppIcon.appiconset/Icon.png', png(1024,1024, (x,y) => {
-  if (x < 96 || x >= 928 || y < 96 || y >= 928) return;
-  return frames[0][Math.floor((y-96)/13)*64 + Math.floor((x-96)/13)]?.ink;
-}, [17,36,37]));
+// App icons must be opaque.
+const icon = drawMark(1024, {margin:96});
+write('Assets.xcassets/AppIcon.appiconset/Icon.png', png(1024,1024, (x,y) => icon[y*1024+x], [12,22,19]));

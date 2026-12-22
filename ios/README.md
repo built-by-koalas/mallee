@@ -59,4 +59,4 @@ The Rust test `phone_wire_fixture` checks the wire format consumed by the Swift 
 
 `agents.json` contains abbreviated normalized turns from local `mallee thread show --json` captures, including the earlier koala trial for pi. The fixtures preserve tool names, statuses, turn ordering and question associations. Text, paths, output, timestamps and URLs have been replaced with examples.
 
-Regenerate the 40 transparent grove frames and the opaque app icon with `node design/phone-mark.mjs` (Node 22 or newer). The script renders `design/mallee-mark.mjs` and checks the animation loop.
+Regenerate the 40 transparent grove frames (one row for dark, one for light) and the opaque app icon with `node design/phone-mark.mjs` (Node 22 or newer). The script renders `design/mallee-mark.svg` and checks the frames.
