@@ -171,7 +171,7 @@ fn coming_back_to_a_thread_on_its_preview_gives_the_page_the_keyboard() {
     let mut app = TestAppContext::single();
     let (view, cx) = shell(&mut app, true);
     let threads = vec![thread("%1", vec![thread("%2", vec![])])];
-    let projects = vec![crate::Project { root: "/dev/null/mallee".into(), other_checkouts: vec![], threads }];
+    let projects = vec![crate::Project { root: "/dev/null/mallee".into(), threads }];
     view.update(cx, |s, _| {
         s.data = Some(crate::Catalog { projects, koala: thread("", vec![]), unread: Default::default() });
     });

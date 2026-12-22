@@ -15,7 +15,7 @@ fn catalog(one: State, sub: State, two: State, muted: State) -> Catalog {
         thread("n-3", two, vec![]),
         thread("n-4", muted, vec![thread("n-5", muted, vec![])]),
     ];
-    let projects = vec![Project { root: "/dev/null/mallee".into(), other_checkouts: vec![], threads }];
+    let projects = vec![Project { root: "/dev/null/mallee".into(), threads }];
     Catalog { projects, koala: thread("", State::Idle, vec![]), unread: Default::default() }
 }
 

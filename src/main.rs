@@ -1720,7 +1720,7 @@ impl App {
             }
             Err(e) => {
                 let look = mallee::sub::maybe_sent(&e);
-                self.session.note = format!("{target}: {e} {}", if look { "Look there, then alt ↑ takes it back." } else { "Kept, to send later." });
+                self.session.note = format!("{target}: {e} {}", if look { "Look there: it is not sent again. alt ↑ takes back what waits, the last first." } else { "Kept, to send later." });
                 if let Some(i) = at {
                     self.queued[i].telling = if look { Telling::Look } else { Telling::Waits(Instant::now() + Duration::from_secs(30)) };
                 }
@@ -1768,6 +1768,10 @@ impl App {
         let held = self.dash_held.clone();
         self.session.note.clear();
         self.dash_moved |= matches!(key.code, KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k' | 'g' | 'G'));
+        // what is typed for a row is never for the one shown in its place
+        if self.dash_lost && matches!(key.code, KeyCode::Char('1'..='9' | 'x' | 't')) {
+            return self.session.note = "The agent you were on left the list. Pick one first".into();
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Up | KeyCode::Char('k') => {
                 let at = self.held_at(&rows).unwrap_or(0);
@@ -1828,7 +1832,6 @@ impl App {
                 None => {}
             },
             KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
-                if self.dash_lost { return self.session.note = "The agent you were on left the list. Pick the one to answer first".into(); }
                 let Some(r) = held else { return };
                 let n = c.to_digit(10).unwrap() as u64;
                 if let Some(a) = self.shown_question().filter(|a| n <= a.options.len() as u64).cloned() {
@@ -2317,7 +2320,7 @@ impl App {
                 self.plan_line = self.plan_sent.take();
             }
             let (starts, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), self.session.pane());
-            let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(words, _), _) = &msg { Some(words.clone()) } else { None };
+            let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(words, ..), _) = &msg { Some(words.clone()) } else { None };
             let msg = self.session.take(msg);
             if let Some(words) = refused { self.back_in_queue(&words); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
@@ -4418,30 +4421,14 @@ impl App {
     fn open_new_wt(&mut self) {
         let selected = self.sidebar_checkout();
         let source = selected.as_deref().map(Path::new).unwrap_or_else(|| self.checkout());
-        let repo = match mallee_branches::Repo::open(source) {
-            Ok(repo) => repo,
-            Err(_) => return self.session.note = "Open a Git repository to create a worktree".into(),
-        };
-        let trees = match repo.worktrees() {
-            Ok(trees) => trees,
+        let ctx = match mallee::branch::new_worktree_context(source) {
+            Ok(ctx) => ctx,
             Err(e) => return self.session.note = e,
         };
-        let mut from = vec![repo.base()];
-        if from[0].is_empty() {
-            from[0] = trees.first().and_then(|w| w.branch.clone()).unwrap_or_else(|| "HEAD".into());
-        }
-        let current = trees.iter().find(|w| w.path == source).and_then(|w| w.branch.as_ref());
-        for branch in current.into_iter().chain(trees.iter().filter_map(|w| w.branch.as_ref())) {
-            if !branch.is_empty() && !from.contains(branch) { from.push(branch.clone()); }
-        }
-        let from_i = current.filter(|_| selected.is_some() || self.opened_in.is_some()).and_then(|b| from.iter().position(|item| item == b)).unwrap_or(0);
-        let names = match mallee::branch::Names::load(&repo) {
-            Ok(names) => names,
-            Err(e) => return self.session.note = e,
-        };
+        let from_i = ctx.current_from.filter(|_| selected.is_some() || self.opened_in.is_some()).unwrap_or(0);
         let mut w = NewWt {
-            root: repo.root.to_string_lossy().into_owned(), checkout: source.to_string_lossy().into_owned(),
-            names, from, from_i, ..Default::default()
+            root: ctx.root, checkout: ctx.checkout,
+            names: ctx.names, from: ctx.from, from_i, ..Default::default()
         };
         w.on.push("Local".into());
         w.on.extend(threads::machines().into_iter().map(|(name, _)| name));
@@ -4506,28 +4493,24 @@ impl App {
             w.row = 0;
             return w.error = "Enter a branch name".into();
         }
-        let from = (w.from_i > 0).then(|| w.from[w.from_i].clone());
-        let on = (w.on_i > 0).then(|| w.on[w.on_i].clone());
-        let mut words = vec!["new".into(), w.checkout.clone(), branch];
-        words.extend(from);
-        if on.is_some() && !w.names.prefix.is_empty() {
-            words.push(format!("--prefix={}", w.names.prefix));
-        }
-        if w.with_i > 0 {
-            let task = if w.shell() { &w.command } else { &w.task };
-            words.extend(["--with".into(), w.with[w.with_i].clone(), "--say".into(), task.text.trim().into()]);
-        }
+        let spec = mallee::branch::WorktreeSpec {
+            checkout: w.checkout.clone(),
+            branch,
+            from: (w.from_i > 0).then(|| w.from[w.from_i].clone()),
+            prefix: (!w.names.prefix.is_empty()).then(|| w.names.prefix.clone()),
+            machine: (w.on_i > 0).then(|| w.on[w.on_i].clone()),
+            with: (w.with_i > 0).then(|| w.with[w.with_i].clone()),
+            say: if w.with_i > 0 {
+                let task = if w.shell() { &w.command } else { &w.task };
+                task.text.trim().to_string()
+            } else {
+                String::new()
+            },
+        };
         w.busy = true;
         let tx = self.session.tx.clone();
         thread::spawn(move || {
-            let result = match on {
-                None => alone::run(&words),
-                Some(machine) => {
-                    let more: Vec<&str> = words[3..].iter().map(String::as_str).collect();
-                    alone::ask_new(&words[1], &machine, &words[2], &more)
-                }
-            };
-            let _ = tx.send(Msg::Worktree(result));
+            let _ = tx.send(Msg::Worktree(alone::create_worktree(&spec)));
         });
     }
 
@@ -5038,7 +5021,8 @@ impl App {
     fn take_back(&mut self) {
         if let Some(q) = self.session.queue.pop() {
             self.input.set(q);
-        } else if let Some(q) = self.queued.pop_if(|q| q.telling != Telling::Now) {
+        } else if let Some(i) = self.queued.iter().rposition(|q| q.telling != Telling::Now) {
+            let q = self.queued.remove(i);
             self.input.set(format!("/next {} {}", q.target, q.words));
         } else if let Some(q) = self.queued.last() {
             self.session.note = format!("{} is being told now", q.target);
@@ -5676,6 +5660,7 @@ impl App {
             Some(Hit::NoteNew(i)) => if let Some((_, f)) = self.notes_new.get(i).cloned() { self.open_note(f) },
             Some(Hit::Needs(i)) => {
                 let Some(row) = self.dash_drawn.borrow().get(i).cloned() else { return };
+                self.dash_moved = true;
                 self.hold(Some(&row));
                 self.settle();
                 if self.dash_lost { return; }
@@ -6703,12 +6688,13 @@ fn run() -> Result<(), String> {
             },
             ["add", name, ssh] => println!("{}", machine::add(name, ssh)?),
             ["map", name, path] => println!("{}", machine::map(&repo()?, name, Some(path))?),
+            ["remove", name] => println!("{}", machine::remove(name)?),
             ["unmap", name] => println!("{}", machine::map(&repo()?, name, None)?),
             ["check", name] => {
                 let root = repo()?;
                 println!("{}", machine::check(&root, name, &machine::folder(&root, name)?)?);
             }
-            _ => return Err("mallee machine [list | add NAME SSH | check NAME | map NAME PATH | unmap NAME]".into()),
+            _ => return Err("mallee machine [list | add NAME SSH | check NAME | map NAME PATH | unmap NAME | remove NAME]".into()),
         }
         return Ok(());
     }
@@ -7621,6 +7607,26 @@ mod sizes;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_waits_is_taken_back_past_what_is_being_sent() {
+        use super::{Queued, Telling};
+        let (mut app, _tx) = super::plan_comments::app();
+        let q = |target: &str, telling| Queued { target: target.into(), words: "go on".into(), telling };
+        // one waiting, then /all to two agents
+        app.queued = vec![q("side", Telling::Waits(std::time::Instant::now())), q("side", Telling::Now), q("near", Telling::Now)];
+        app.take_back();
+        assert_eq!((app.input.text.as_str(), app.queued.len()), ("/next side go on", 2));
+        app.input.clear();
+        app.take_back();
+        assert_eq!((app.input.text.as_str(), app.queued.len(), app.session.note.as_str()), ("", 2, "near is being told now"));
+        // one that may have arrived stays, to be looked at, and is taken back in its turn
+        app.told("near".into(), "go on".into(), Err(format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT)));
+        app.queued.push(q("near", Telling::Waits(std::time::Instant::now())));
+        assert!(app.session.note.ends_with("alt ↑ takes back what waits, the last first."), "{}", app.session.note);
+        app.take_back();
+        assert!(app.queued.len() == 2 && app.queued[1].telling == Telling::Look);
+    }
+
     #[test]
     fn a_match_far_in_is_shown_from_a_little_before_it() {
         assert_eq!(super::near("short and sweet", "sweet"), "short and sweet");

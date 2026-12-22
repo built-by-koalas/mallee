@@ -68,12 +68,44 @@ impl NewThread {
         if self.factory.branch.is_none() {
             let line = Line::new("Branch", "", "a name for the new branch", cx);
             cx.subscribe(&line, |v, _, _: &Entered, cx| v.send(cx)).detach();
-            cx.observe(&line, |v, _, cx| v.read_run(cx)).detach();
+            cx.observe(&line, |v, line, cx| {
+                // The worktree to be made is called as the run's, for when Factory is off again.
+                if v.tree.is_some() {
+                    v.tree = Some(line.read(cx).text().to_owned()).filter(|name| !name.is_empty());
+                }
+                v.read_run(cx);
+            })
+            .detach();
             self.factory.branch = Some(line);
         }
         (self.factory.picked, self.factory.shown, self.notice) = (picked, None, None);
+        self.run_takes_tree(cx);
         self.read_run(cx);
         cx.notify();
+    }
+
+    /// A run makes its worktree itself: the branch of one to be made names the run's, and is an agent's again with
+    /// Factory off.
+    pub(super) fn run_takes_tree(&mut self, cx: &mut Context<Self>) {
+        if self.factory.picked.is_some()
+            && let Some(line) = self.factory.branch.clone()
+            && let Some(branch) = self.tree.clone()
+        {
+            line.update(cx, |l, cx| l.set(&branch, cx));
+        }
+    }
+
+    /// The picked workflow has no step that edits.
+    pub(super) fn run_only_reads(&self) -> bool {
+        let mut found = self.factory.listing.iter().flatten().flat_map(|l| &l.workflows);
+        self.factory.picked.as_ref().is_some_and(|p| found.any(|w| which(w) == *p && !w.edits()))
+    }
+
+    /// The branch the person named for the run, not the one its words suggest.
+    pub(super) fn named_branch(&self, cx: &App) -> Option<String> {
+        self.factory.picked.as_ref()?;
+        let name = self.factory.branch.as_ref()?.read(cx).text();
+        (!name.is_empty() && name != self.factory.suggested).then(|| name.to_owned())
     }
 
     fn run_input(&self, cx: &App) -> Input {
@@ -168,6 +200,8 @@ impl NewThread {
                     Ok(run) => {
                         v.sent = None;
                         v.factory = Picker::default();
+                        // Made, by the run.
+                        v.tree.take_if(|_| run.setup.workflow.edits());
                         cx.emit(Event::Started(Box::new(run)));
                     }
                     Err(why) => {
@@ -193,7 +227,7 @@ impl NewThread {
         let t = cx.global::<Theme>();
         let found = self.factory.listing.iter().flatten().flat_map(|l| &l.workflows);
         let title = self.factory.picked.as_ref().map(|p| found.into_iter().find(|w| which(w) == *p).map_or(p.1.clone(), |w| w.title.clone()));
-        self.chip("chip-workflow", Menu::Workflow, cx)
+        self.menu_chip("chip-workflow", Menu::Workflow, cx)
             .when(title.is_some(), |c| c.bg(t.sel).text_color(t.t1))
             .child(icon!("stack", t.t2).size(px(13.)))
             .child(title.unwrap_or_else(|| "Factory off".into()))
@@ -361,6 +395,10 @@ impl NewThread {
     /// Whether Start would take what is shown for what is written.
     pub fn up_to_date(&self, cx: &App) -> bool {
         self.factory.read.is_none() && self.factory.shown.as_ref().is_some_and(|(of, _)| *of == self.run_input(cx))
+    }
+
+    pub fn why_not(&self) -> Option<String> {
+        self.factory.shown.as_ref()?.1.clone().err()
     }
 
     pub fn shown_run(&self) -> Option<Preview> {

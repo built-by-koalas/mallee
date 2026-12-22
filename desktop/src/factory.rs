@@ -37,7 +37,11 @@ pub(crate) fn key(run: &Run) -> ThreadKey {
 
 /// A run's row, not an agent's.
 pub(crate) fn is_run(thread: &Thread) -> bool {
-    thread.head.pane.starts_with(THREAD)
+    is_run_pane(&thread.head.pane)
+}
+
+pub(crate) fn is_run_pane(pane: &str) -> bool {
+    pane.starts_with(THREAD)
 }
 
 fn state(run: &Run) -> State {
@@ -132,6 +136,11 @@ fn place(data: &mut Catalog, runs: &HashMap<String, Vec<Run>>) {
     }
 }
 
+/// Whether the run got its worktree since these were read.
+fn placed_since(had: &[Run], run: &Run) -> bool {
+    run.worktree.is_some() && !had.iter().any(|h| h.id == run.id && h.worktree == run.worktree)
+}
+
 impl Shell {
     /// Every project's runs, read from their files every two seconds for as long as the window is open.
     // ponytail: every run.json is read each time. Whether a run's process died is in no file, so skipping unchanged
@@ -141,6 +150,8 @@ impl Shell {
             loop {
                 let roots = this.read_with(cx, |s, _| (s.factory.taken, s.data.iter().flat_map(|d| &d.projects).map(|p| p.root.clone()).collect::<Vec<_>>()));
                 let Ok((taken, roots)) = roots else { return };
+                // Until the projects are listed there is nothing to read.
+                let next = Duration::from_millis(if roots.is_empty() { 200 } else { 2000 });
                 let read = cx.background_spawn(async move {
                     // One that cannot be read now keeps what was read before.
                     roots.into_iter().filter_map(|root| factory::runs(Path::new(&root)).ok().map(|runs| (root, runs))).collect::<Vec<_>>()
@@ -149,7 +160,7 @@ impl Shell {
                 if this.update(cx, |s, cx| s.took_reading(taken, read, cx)).is_err() {
                     return;
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                cx.background_executor().timer(next).await;
             }
         }));
     }
@@ -162,14 +173,17 @@ impl Shell {
     }
 
     pub(crate) fn took_runs(&mut self, read: Vec<(String, Vec<Run>)>, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let (mut changed, mut placed) = (false, vec![]);
         for (root, mut runs) in read {
-            let had = self.factory.runs.entry(root).or_default();
+            let had = self.factory.runs.entry(root.clone()).or_default();
             for run in &mut runs {
                 // An answer's own result can be later than a read begun before it.
                 if let Some(later) = had.iter().find(|h| h.id == run.id && h.revision > run.revision) {
                     *run = later.clone();
                 }
+            }
+            if runs.iter().any(|run| placed_since(had, run)) {
+                placed.push(root);
             }
             if *had != runs {
                 (*had, changed) = (runs, true);
@@ -178,19 +192,33 @@ impl Shell {
         if changed {
             self.runs_changed(cx);
         }
+        placed.iter().for_each(|root| self.reread_worktrees(root, false, cx));
+        // The last run of the app may have been left on one of these.
+        if self.resume.on {
+            self.show_listed(cx);
+        }
+    }
+
+    pub(crate) fn runs_read(&self, root: &str) -> bool {
+        self.factory.runs.contains_key(root)
     }
 
     /// One run as an answer, Carry on or Stop left it, or one just started.
     pub(crate) fn took_run(&mut self, run: Run, cx: &mut Context<Self>) {
         self.factory.taken += 1;
         let root = self.factory.runs.iter().find(|(_, runs)| runs.iter().any(|r| r.id == run.id)).map(|(root, _)| root.clone());
-        let runs = self.factory.runs.entry(root.unwrap_or_else(|| run.root.clone())).or_default();
+        let root = root.unwrap_or_else(|| run.root.clone());
+        let runs = self.factory.runs.entry(root.clone()).or_default();
+        let placed = placed_since(runs, &run);
         match runs.iter_mut().find(|r| r.id == run.id) {
             Some(had) if had.revision > run.revision => return,
             Some(had) => *had = run,
             None => runs.insert(0, run),
         }
         self.runs_changed(cx);
+        if placed {
+            self.reread_worktrees(&root, false, cx);
+        }
     }
 
     fn runs_changed(&mut self, cx: &mut Context<Self>) {
@@ -203,6 +231,7 @@ impl Shell {
                 page.update(cx, |v, cx| v.set_run(run, cx));
             }
         }
+        self.place_agents(cx);
         self.sync_inbox(cx);
         if let Some(run) = self.run() {
             // Read while it is looked at.
@@ -287,7 +316,10 @@ impl Shell {
     pub(crate) fn open_factory(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(project) = self.data.as_ref().and_then(|d| d.projects.get(i)) else { return };
         let (root, name, agents) = (project.root.clone(), project.name().to_owned(), self.agents.clone());
-        let page = cx.new(|cx| setup::Setup::new(&root, &name, agents, cx));
+        if agents.is_none() {
+            self.read_agents(cx);
+        }
+        let page = cx.new(|cx| setup::Setup::new(&root, &name, agents.unwrap_or_default(), cx));
         cx.subscribe(&page, move |shell, _, setup::Event::Try(id), cx| {
             // The project's place may have moved in a reading since.
             let Some(i) = shell.data.as_ref().and_then(|d| d.projects.iter().position(|p| p.root == root)) else { return };
@@ -300,14 +332,14 @@ impl Shell {
         .detach();
         self.leave_new_thread(cx);
         self.leave_designs(cx);
-        (self.in_notes, self.page) = (false, Some(crate::relay::Page::Factory(page)));
+        (self.in_notes, self.machines, self.page) = (false, None, Some(crate::relay::Page::Factory(page)));
         // As behind the relay's page.
         self.offer_new_thread(cx);
         cx.notify();
     }
 
     pub(crate) fn run_started(&mut self, page: &Entity<NewThread>, event: &new_thread::factory::Event, cx: &mut Context<Self>) {
-        let shown = self.new_thread.as_ref() == Some(page) && self.page.is_none() && !self.in_notes && !self.in_designs;
+        let shown = self.new_thread.as_ref() == Some(page) && self.page.is_none() && self.machines.is_none() && !self.in_notes && !self.in_designs;
         match event {
             new_thread::factory::Event::SetUp => self.open_factory(self.project, cx),
             new_thread::factory::Event::Started(run) => {
@@ -315,6 +347,10 @@ impl Shell {
                 // What was written while it started stays there.
                 self.kept_new.retain(|kept| kept != page || !page.read(cx).blank());
                 if shown {
+                    // One that edits gets a worktree of its own: a list narrowed to another would not show it.
+                    if !run.worktree.as_ref().is_some_and(|at| self.in_filter(at)) {
+                        self.show_worktree(None, cx);
+                    }
                     self.select(key(run), cx);
                 }
             }
@@ -364,4 +400,4 @@ fn attempt_state(state: AttemptState, run: &RunState) -> State {
 #[cfg(all(debug_assertions, feature = "proof"))]
 mod proof;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

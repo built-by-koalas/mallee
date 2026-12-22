@@ -2,6 +2,7 @@
 pub(crate) mod attach;
 pub(crate) mod delivery;
 pub(crate) mod input;
+mod quotes;
 pub(crate) mod stage;
 
 use crate::{Theme, Thread, ThreadView};
@@ -52,6 +53,10 @@ pub(crate) struct Compose {
     /// The plan line the draft comments on, as last kept; and whether it is from before a restart, not yet found.
     pub(crate) line: Option<((u64, String), usize, String)>,
     pub(crate) line_restored: bool,
+    /// The team posts quoted here, never written down.
+    quotes: Vec<quotes::Quote>,
+    /// The words of messages a quote was left out of: none goes by itself.
+    short: Vec<String>,
 }
 
 /// A message on its way, until its turn shows in the thread.
@@ -134,17 +139,22 @@ impl Compose {
             kept: Default::default(),
             line: None,
             line_restored: false,
+            quotes: vec![],
+            short: vec![],
         }
         .restored()
     }
 
     /// With what was unsent when the app last had this conversation open. The queue waits for a turn, or the person.
     fn restored(mut self) -> Self {
-        let conv = &self.head.conv;
-        if conv.id.is_empty() || !keeps_words() {
+        let key = self.key();
+        if key.is_empty() || !keeps_words() {
             return self;
         }
-        let was = Unsent::read(conv.agent, &conv.id);
+        let conv = &self.head.conv;
+        // Kept before it had a transcript, or by an app that knew it by its id alone.
+        Unsent::adopt(conv.agent, &[&format!("{}\0{}", conv.id, conv.cwd), &conv.id], &key);
+        let was = Unsent::read(conv.agent, &key);
         self.draft.buf.set(was.text.clone());
         self.draft.buf.attached.clone_from(&was.attached);
         self.line.clone_from(&was.line);
@@ -155,34 +165,51 @@ impl Compose {
         }
         let sent = |(words, at): &(String, i64)| Sent { words: words.clone().into(), at: *at, unread: false, restored: true };
         self.pending = was.pending.iter().map(sent).collect();
-        self.kept = (conv.id.clone(), was);
+        self.short.clone_from(&was.short);
+        if was.quoted {
+            self.notice = Some((quotes::NOT_KEPT.into(), Task::ready(())));
+        }
+        self.kept = (key, was);
         self
+    }
+
+    /// What its unsent words are kept by. Taken up in a second worktree a conversation keeps its id and has another
+    /// transcript, or none yet: those are two threads, each with an agent of its own.
+    pub(super) fn key(&self) -> String {
+        let conv = &self.head.conv;
+        match conv.file.to_string_lossy() {
+            _ if conv.id.is_empty() => String::new(),
+            file if file.is_empty() => format!("{}\0{}", conv.id, conv.cwd),
+            file => format!("{}\0{file}", conv.id),
+        }
     }
 
     /// Writes down what is unsent, where that changed: often, for the app may be ended at any time.
     pub(crate) fn keep(&mut self) -> Result<(), String> {
-        let conv = &self.head.conv;
-        if conv.id.is_empty() || !keeps_words() {
+        let (key, agent) = (self.key(), self.head.conv.agent);
+        if key.is_empty() || !keeps_words() {
             return Ok(());
         }
         // A comment at the plan's own approval has a field of its own.
         let comment = if self.on_plan { self.words.buf.text.trim() } else { "" };
         let text = [comment, &self.draft.buf.text].into_iter().filter(|words| !words.is_empty()).collect::<Vec<_>>().join("\n");
-        let now = Unsent {
-            line: self.line.clone().filter(|_| !text.is_empty() || !self.draft.buf.attached.is_empty()),
+        let mut now = self.unquoted(Unsent {
+            line: self.line.clone(),
             text,
             attached: self.draft.buf.attached.clone(),
             queue: self.queue.clone(),
             pending: self.pending.iter().map(|sent| (sent.words.to_string(), sent.at)).collect(),
-        };
-        if self.kept.0 == conv.id && self.kept.1 == now || self.kept.0.is_empty() && now == Unsent::default() {
+            ..Default::default()
+        });
+        now.line.take_if(|_| now.text.is_empty() && now.attached.is_empty());
+        if self.kept.0 == key && self.kept.1 == now || self.kept.0.is_empty() && now == Unsent::default() {
             return Ok(());
         }
-        let was = std::mem::replace(&mut self.kept, (conv.id.clone(), now)).0;
-        let written = self.kept.1.write(conv.agent, &conv.id);
+        let was = std::mem::replace(&mut self.kept, (key.clone(), now)).0;
+        let written = self.kept.1.write(agent, &key);
         // The agent went on in another conversation, and the words with it.
-        if written.is_ok() && !was.is_empty() && was != conv.id {
-            Unsent::default().write(conv.agent, &was).ok();
+        if written.is_ok() && !was.is_empty() && was != key {
+            Unsent::default().write(agent, &was).ok();
         }
         written.map_err(|e| format!("Your unsent words can't be kept for a restart: {e}"))
     }
@@ -237,17 +264,9 @@ impl Compose {
         let new = self.pending.iter_mut().filter(|sent| {
             !sent.unread && (ended || sent.restored && (none || rests && sent.at <= late))
         });
-        new.map(|sent| sent.unread = true).count() > 0
-    }
-
-    /// Puts quoted words before the draft, which stays unsent. Never where a question or a permission is answered.
-    pub(crate) fn quote(&mut self, words: &str) -> Result<(), String> {
-        if self.replaced || self.sending || self.asking() || self.state == State::Waiting || self.draft.marked.is_some() {
-            return Err("Your agent is asking you something or is busy with a message. Answer it first, then quote the post again.".into());
-        }
-        self.draft.prepend(&format!("{}\n\n", words.trim_end()));
-        self.focus_on_open = true;
-        Ok(())
+        let new = new.map(|sent| sent.unread = true).count() > 0;
+        self.sweep();
+        new
     }
 
     pub(crate) fn unfinished(&self) -> bool {
@@ -332,12 +351,14 @@ impl Compose {
         }
         // A thread opened again is read from its start: the same words said earlier are another message.
         let here = self.pane.as_ref().is_none_or(|p| p.machine.is_empty());
+        let short = &self.short;
+        let same = |turn: &str, sent: &str| turn.trim() == sent.trim() || short.iter().any(|w| w == sent) && quotes::around(turn, sent);
         let new = |t: &mallee::readers::Turn, sent: &Sent| match since(&t.at, sent.at) {
             Some(since) if here || sent.restored => since,
             _ => !sent.restored,
         };
         for t in turns.filter(|t| t.kind == "asked") {
-            if let Some(i) = self.pending.iter().position(|sent| t.text.trim() == sent.words.trim() && new(t, sent)) {
+            if let Some(i) = self.pending.iter().position(|sent| same(&t.text, &sent.words) && new(t, sent)) {
                 self.pending.remove(i);
             }
         }
@@ -430,7 +451,9 @@ impl ThreadView {
             Hold::Until(at) => cx.background_executor().now() < at,
             Hold::Turn => true,
         };
-        let busy = !matches!(c.state, State::Idle | State::Done) || stopped || held || c.sending || c.replaced;
+        // One short of its quote is the person's to send, and those after it wait their turn.
+        let short = c.queue.first().is_some_and(|words| c.short.contains(words));
+        let busy = !matches!(c.state, State::Idle | State::Done) || stopped || held || short || c.sending || c.replaced;
         let asking = c.asking();
         if let Some(next) = mallee::session::next_queued(&mut c.queue, busy, asking) {
             self.dispatch(Action::Say(next), None, cx);
@@ -447,6 +470,9 @@ impl ThreadView {
             return;
         }
         let (words, comment) = self.take_draft();
+        // The same words as a message long gone are not short of its quote.
+        let c = &mut self.compose;
+        c.short.retain(|w| c.queue.contains(w) || c.pending.iter().any(|sent| *w == *sent.words));
         self.compose.queue.push(comment.map_or(words, |(plan, reply)| plan.words(&reply)));
         self.update_tail(true, cx);
     }
@@ -488,6 +514,7 @@ impl ThreadView {
     fn send_now(&mut self, i: usize, cx: &mut Context<Self>) {
         if i < self.compose.queue.len() && self.takes_message(cx) {
             let words = self.compose.queue.remove(i);
+            self.compose.short.retain(|w| *w != words);
             self.dispatch(Action::Say(words), None, cx);
         }
     }
@@ -802,6 +829,8 @@ impl ThreadView {
                             }
                             c.keep_words(raw);
                         }
+                        // A quote it came back with may be gone by now.
+                        let why = this.compose.sweep().map_or(why.clone(), |gone| format!("{why} {gone}"));
                         this.notice(why, cx);
                     }
                 }
@@ -886,7 +915,9 @@ impl ThreadView {
 
     /// A message queued for the end of the turn, with its ×, and why it waits where nothing will let it go.
     fn queued(&self, i: usize, words: &str, t: &Theme, cx: &Context<Self>) -> Div {
-        let held = self.compose.held();
+        let short = self.compose.queue.iter().take(i + 1).position(|w| self.compose.short.contains(w));
+        let short = short.map(|at| if at == i { "Waits: its quoted post is gone" } else { "Waits for the one before it" }.to_owned());
+        let held = short.or_else(|| self.compose.held());
         let send = held.is_some().then_some(("Send now", Self::send_now as OnRow));
         let drop = ("Remove from the queue", Self::unqueue as OnRow);
         self.unsent(["queued", "queued-send", "unqueue"], i, words, held.unwrap_or_else(|| "Queued".into()), send, drop, t, cx)

@@ -129,6 +129,9 @@ fn millis<S: serde::Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_u128(d.as_millis())
 }
 
+/// What a command on another machine needs first: over ssh its PATH leaves out where tools are installed.
+pub const PATH: &str = r#"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#;
+
 /// Prints the system, `@@tool <name> <path>` for each tool, lingering on Linux, and after
 /// `@@ran` what the script $1 printed.
 const EXAMINE: &str = r#"script=$1; shift
@@ -142,7 +145,8 @@ exit 0"#;
 /// what `script` (sh) prints there, in the same round trip.
 pub fn examine(machine: &Machine, tools: &[&str], script: Option<&str>, within: Option<Duration>) -> Examined {
     let started = Instant::now();
-    let mut argv = vec!["sh", "-c", EXAMINE, "sh", script.unwrap_or("")];
+    let line = format!("{PATH}; {EXAMINE}");
+    let mut argv = vec!["sh", "-c", &line, "sh", script.unwrap_or("")];
     argv.extend(tools);
     let out = run(&machine.at(), &argv, within);
     let took = started.elapsed();

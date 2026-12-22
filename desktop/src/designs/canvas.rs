@@ -321,7 +321,8 @@ impl DesignsView {
             let shot = self.shots.get(&f.name);
             let element = shot
                 .filter(|_| !thread[0].detached)
-                .and_then(|s| s.elements.iter().find(|e| e.mark.as_deref() == Some(thread[0].mark.as_str())));
+                .and_then(|s| s.elements.iter().find(|e| e.mark.as_deref() == Some(thread[0].mark.as_str())))
+                .or_else(|| self.sent.as_ref().filter(|(id, _)| *id == thread[0].id).and_then(|(_, spot)| self.element(spot)));
             let mut pin = match element.map(|e| self.placed(f, e.at)) {
                 Some([ex, ey, ew, _]) if self.kind() != Kind::Canvas => [ex + ew, ey],
                 Some([_, ey, ..]) => [x + w + 14., ey + 12.],

@@ -439,6 +439,8 @@ impl ThreadView {
             let mut fresh = Self::new(thread.head.conv.clone(), cx);
             (fresh.plan.closed, fresh.plan.picked, fresh.plan.starting) = (closed, picked, starting);
             std::mem::swap(&mut fresh.compose, &mut self.compose);
+            // The new one's own composer knows no quote: it must not write over what this one kept.
+            self.compose.head.conv.id.clear();
             *self = fresh;
             self.compose.refocus();
         }

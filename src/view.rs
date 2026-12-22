@@ -4715,7 +4715,7 @@ fn asked_words(t: &crate::types::Turn) -> Option<&str> {
 fn request_title(text: &str) -> Option<&str> {
     let text = mallee::plan::title(text);
     let line = text.trim_start().trim_start_matches("/goal ").trim().lines().next()?;
-    (!line.starts_with(['[', '/'])).then_some(line)
+    (!line.starts_with(['[', '/'])).then(|| mallee::compose::title(line))
 }
 
 /// The subs' sidebar's columns, its rule included.

@@ -75,7 +75,6 @@ fn the_inbox_lists_who_waits_newest_first_then_unread_ones_and_opens_their_threa
     let read_key = read.key();
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![],
         threads: vec![
             thread("Start the phone app", "codex", State::Waiting, 360, Some(gone("%1"))),
             done,
@@ -155,7 +154,6 @@ fn an_open_line_shows_all_it_asks_and_only_the_picked_line_takes_a_digit() {
     let waits = |name: &str, id: &str, ago| thread(name, "codex", State::Waiting, ago, Some(gone(id)));
     let project = Project {
         root: "/dev/null/mallee".into(),
-        other_checkouts: vec![],
         threads: vec![
             waits("Permission", "%1", 10),
             waits("Write-in", "%2", 20),
@@ -326,7 +324,7 @@ fn the_inbox_answers_a_private_agent_and_its_sub_only_while_the_question_stands(
     };
     let mut top = thread("Pick the suite", "claude", State::Waiting, 300, Some(parent.clone()));
     top.subs.push(thread("tests", "claude", State::Waiting, 60, Some(child.clone())));
-    let project = Project { root: repo.to_string_lossy().into_owned(), other_checkouts: vec![], threads: vec![top] };
+    let project = Project { root: repo.to_string_lossy().into_owned(), threads: vec![top] };
     let mut app = TestAppContext::single();
     let (view, cx) = shell(Catalog { projects: vec![project], koala: thread("koala", "claude", State::Idle, 0, None), unread: HashMap::new() }, &mut app);
     click(cx, "sidebar-inbox");
@@ -400,7 +398,7 @@ fn the_mark_beside_inbox_is_on_only_and_always_when_a_line_waits() {
     top.subs.push(thread("relay-tests", "codex", State::Waiting, 60, pane()));
     let done = thread("Match comments to plans", "claude", State::Done, 720, None);
     let unread = HashMap::from([(done.key(), vec![])]);
-    let project = Project { root: "/dev/null/mallee".into(), other_checkouts: vec![], threads: vec![top, done] };
+    let project = Project { root: "/dev/null/mallee".into(), threads: vec![top, done] };
     let mut app = TestAppContext::single();
     let (view, cx) = shell(Catalog { projects: vec![project], koala: thread("koala", "claude", State::Idle, 0, None), unread }, &mut app);
     let marked = |cx: &mut VisualTestContext| {
@@ -424,10 +422,22 @@ fn the_mark_beside_inbox_is_on_only_and_always_when_a_line_waits() {
     assert!(marked(cx), "hidden");
     view.update(cx, |s, _| s.marks.archived = ids());
     assert!(marked(cx), "archived");
+    // Nor is it out of sight with the sidebar: its button in the title bar has it then.
+    let toggle = |cx: &mut VisualTestContext| cx.debug_bounds("state-toggle").is_some();
+    assert!(!toggle(cx));
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(toggle(cx));
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(!toggle(cx));
     // One the list cannot show waits without a line, and a line that only finished waits for nothing.
     let sub = |s: &mut Shell, change: &dyn Fn(&mut Thread)| change(&mut s.data.as_mut().unwrap().projects[0].threads[0].subs[0]);
     view.update(cx, |s, _| sub(s, &|t| t.pane = None));
     assert!(!marked(cx), "no line");
     view.update(cx, |s, _| sub(s, &|t| (t.pane, t.state) = (pane().map(Arc::new), State::Done)));
     assert!(!marked(cx), "answered");
+    view.update(cx, |s, cx| s.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-toggle").is_some() && !toggle(cx));
 }

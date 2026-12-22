@@ -50,7 +50,7 @@ fn hears(app: &mut App, text: &str) {
 
 /// The first of the queue was sent, and its machine is offline.
 fn refused(app: &mut App, words: &str) {
-    takes(app, Msg::Unsent(0, app.session.sends, mallee::session::Held::Queued(words.into(), words.into()), "mini is offline.".into()));
+    takes(app, Msg::Unsent(0, app.session.sends, mallee::session::Held::Queued(words.into(), words.into(), false), "mini is offline.".into()));
 }
 
 fn wait(app: &mut App, words: &[&str]) {

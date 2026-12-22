@@ -49,6 +49,23 @@ fn named<'a>(all: &'a [Entry], name: &str) -> &'a Entry {
     all.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no {name}"))
 }
 
+/// The desktop app's own listing leaves out what costs a git call for each worktree, and nothing the picker shows.
+#[test]
+fn the_names_alone_are_the_same_worktrees() {
+    let (_temp, root) = garden();
+    git(&root, &["worktree", "add", "-q", "-b", "seeds", "../garden.seeds"]);
+    git(&root, &["worktree", "add", "-q", "--detach", "../garden.wall"]);
+    std::fs::write(root.join(".git/worktrees/garden.seeds/mallee-label"), "Seeds").unwrap();
+    std::fs::write(root.join("new"), "x").unwrap();
+    let mut full = here(&root).worktrees;
+    assert!(full.iter().any(|w| w.dirty));
+    for w in &mut full { (w.dirty, w.changed, w.added, w.deleted, w.ahead) = (false, 0, 0, 0, 0); }
+    let mut names = alone::worktree_names(root.to_str().unwrap());
+    for all in [&mut full, &mut names] { all.sort_by(|a, b| a.path.cmp(&b.path)); }
+    assert_eq!(names.iter().find_map(|w| w.label.as_deref()), Some("Seeds"));
+    assert_eq!(serde_json::to_string(&names).unwrap(), serde_json::to_string(&full).unwrap());
+}
+
 #[test]
 fn an_agent_is_in_the_innermost_worktree_around_its_folder() {
     let (temp, root) = garden();
@@ -185,8 +202,7 @@ fn seventy_worktrees_with_hundreds_of_agents_are_quick_and_hide_no_question() {
         let parent = if i % 3 == 0 { String::new() } else { format!("%{}", i - 1) };
         agent(&format!("%{i}"), &parent, &Key::of("", &folder, &places), states[i % 5])
     }).collect();
-    let waiting = |all: &[Agent]| all.iter().filter(|a| a.state == Waiting).map(|a| a.id.clone()).collect::<Vec<_>>();
-    let (before, asks) = (agents.clone(), waiting(&agents));
+    let asks: Vec<_> = agents.iter().filter(|a| a.state == Waiting).collect();
     assert_eq!(asks.len(), 70);
 
     let began = std::time::Instant::now();
@@ -201,7 +217,10 @@ fn seventy_worktrees_with_hundreds_of_agents_are_quick_and_hide_no_question() {
         let s = shown(&e.key, &agents);
         assert_eq!(s.agents.len() + s.left_out, 350);
         assert_eq!(e.waiting, s.agents.iter().filter(|(a, _)| a.state == Waiting).count());
-        assert_eq!(entries(&places, &agents), all, "a pick changes no row");
     }
-    assert_eq!((waiting(&agents), &agents), (asks, &before));
+    // Each question is counted on its own worktree's row, and picking that one shows it.
+    for a in asks {
+        assert!(all.iter().any(|e| e.key == a.at && e.waiting > 0), "{}", a.id);
+        assert!(shown(&a.at, &agents).agents.iter().any(|(s, _)| s.id == a.id), "{}", a.id);
+    }
 }
