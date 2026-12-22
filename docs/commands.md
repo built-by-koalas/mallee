@@ -82,6 +82,13 @@ When `state.plan` is true the open thread gave a plan that waits for you. A ques
 - Send `{"id":9,"method":"plan-start","params":{"thread":"…","version":"…"}}` to start it. At the agent’s own approval this chooses the option that still asks before each edit. At rest the conversation is taken up first.
 - Both are for the `version` you were given. If the plan changed since, the answer is `"code":"changed"` and nothing is sent: read it again. The turn and `pending` that follow hold only what you said, without what mallee tells the agent with it. A change of the file alone sends no event.
 
+When `state.review` is true the open thread has changes to read, its own edits or a review kept of its checkout:
+
+- Send `{"id":10,"method":"review","params":{"thread":"…"}}` for the checkout’s changes: `added`, `removed`, `files` and `stops`, in reading order. The stops are the review’s path, else one drafted from it. Without a review each changed file is a stop. Each has a `title`, `why`, `file`, counts, `rows` (`kind` is `same`, `add`, `del` or `skip`, `old` and `new` are line numbers) and `findings`. A `skip` row stands for lines not sent, its `text` says which. `cut` means more rows were left out than that: a stop holds 400 at most, all of them 3,000, and a file over 4 MB none.
+- A finding has an `id`, who it is `by`, that `agent` when known, `severity`, `text`, `line` and `state`: `open`, `addressed` or `resolved`.
+- Send `{"id":11,"method":"fix","params":{"thread":"…","findings":["…"],"text":"…"}}` to have the thread’s agent fix open issues and suggestions. `text` is optional and is added to the task. It is sent as `say` is, `steer` included. If one of them was settled since, the answer is `"code":"changed"` and nothing is sent.
+- For a thread whose agent runs on another machine from a pane here, both answer `"code":"unsupported"`: open it on that machine.
+
 To start a thread:
 
 - Send `{"id":5,"method":"places"}` for where one can start: `machines`, each with its `state`, `projects` (an opaque `id`, a `name` and its `worktrees`, the main checkout’s name empty) and `agents`. A machine that is away or slow holds the answer up for 4 seconds at most.

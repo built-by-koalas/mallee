@@ -793,12 +793,52 @@ def plan_part(home, repo, phone):
     print("PASS  a plan is read, commented on and started once, at rest as well; one that changed gets nothing; claude's own approval gets the careful yes")
 
 
+def review_part(home, repo, phone):
+    """The changes of a thread's checkout, with and without a review kept there, and findings sent to its agent."""
+    pane = agent(home, repo, "Tidy the shed")
+    thread = "claude:chat-home-" + pane[1:]
+    phone.home(lambda h: any(t["thread"] == thread and t["live"] for t in h["threads"]))
+    assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+    phone.state(lambda r: r.get("thread") == thread and r["target"])
+    said = lambda: (home / f"chat-home-{pane[1:]}.input").read_text().splitlines()
+    (repo / "shed.txt").write_text("rake\nspade\n")
+    review = phone.ask("review", thread=thread)["result"]
+    shed = next(s for s in review["stops"] if s["file"] == "shed.txt")
+    assert [(r["kind"], r["new"], r["text"]) for r in shed["rows"]] == [("add", 1, "rake"), ("add", 2, "spade")] and not shed["findings"], shed
+    fix = lambda *ids, **more: phone.ask("fix", thread=thread, findings=list(ids), **more)
+    assert fix("t1")["code"] == "changed", "no review is kept there"
+    def reviewer(*args):
+        out = subprocess.run([binary, "review", *args], cwd=repo, env=dict(tui_terminal.environment(home), MALLEE_REVIEW_AUTHOR="codex", MALLEE_REVIEW_AGENT="1"), capture_output=True, text=True)
+        assert out.returncode == 0, out
+    reviewer("open")
+    reviewer("add", "-f", "shed.txt", "-l", "2", "--type", "issue", "--severity", "major", "Two spades are needed.")
+    reviewer("add", "-f", "shed.txt", "-l", "1", "--type", "note", "A good rake.")
+    review = phone.ask("review", thread=thread)["result"]
+    found = {f["text"]: f for s in review["stops"] if s["file"] == "shed.txt" for f in s["findings"]}
+    issue, note = found["Two spades are needed."], found["A good rake."]
+    assert {k: issue[k] for k in ("by", "agent", "severity", "line", "state")} == dict(by="codex", agent="codex", severity="Major", line=2, state="open"), issue
+    assert "error" in fix() and "error" in fix(note["id"]) and fix(issue["id"], "t99")["code"] == "changed"
+    assert phone.ask("fix", thread="claude:nobody", findings=[issue["id"]])["code"] == "gone"
+    time.sleep(.5)
+    assert said() == ["Tidy the shed"], said()
+    # this made-up agent reads lines: more than one is refused, whole
+    assert "line-mode" in fix(issue["id"], text="Mind the rake.")["error"]
+    assert "through" in fix(issue["id"]).get("result", {}), phone.events[-1]
+    wait_for(lambda: len(said()) == 2, "the finding did not arrive")
+    assert said()[1].startswith("Fix the findings of the review") and f"{issue['id']} (shed.txt:2)" in said()[1], said()
+    phone.state(lambda r: r.get("thread") == thread and r["review"] and not r["busy"])
+    reviewer("address", issue["id"], "-m", "Bought one")
+    assert fix(issue["id"])["code"] == "changed", "claimed since"
+    print("PASS  a checkout's changes are read with their findings; only an open one is sent to its agent, once")
+
+
 def exercise(root):
     home, repo, box = prepare(root)
     phone, panes = home_part(home, repo, box)
     start_part(home, repo, box, phone)
     thread_part(home, repo, box, phone, panes)
     plan_part(home, repo, phone)
+    review_part(home, repo, phone)
     hookless_part(home, repo, phone, panes["lead"])
     paste_part(home, repo, phone)
     phone.close()

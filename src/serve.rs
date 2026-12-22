@@ -46,6 +46,7 @@ pub(crate) enum Refusal {
     Occupied,
     Changed,
     PlanChanged,
+    ReviewChanged,
     Unsupported(String),
     Message(String),
 }
@@ -61,6 +62,7 @@ impl Refusal {
             Self::Occupied => json!({"id": id, "code": "occupied", "error": "This chat is open on another connection. Retry after it disconnects."}),
             Self::Changed => json!({"id": id, "code": "changed", "error": "The question changed or closed. Nothing was sent."}),
             Self::PlanChanged => json!({"id": id, "code": "changed", "error": crate::plan::CHANGED}),
+            Self::ReviewChanged => json!({"id": id, "code": "changed", "error": "The review changed. Look at it again first. Nothing was sent."}),
             Self::Unsupported(error) => json!({"id": id, "code": "unsupported", "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
@@ -749,6 +751,10 @@ mod tests {
             let t = Turn { n, kind: "asked".into(), text, at: "2026-11-30T10:31:00Z".into(), ..Default::default() };
             say(&mut out, &TurnEvent { turn: &told(&s, &t), before: None }).unwrap();
         }
+        // its changes with their findings, a fix sent, and one for a finding settled since
+        say(&mut out, &Answer { id: json!(15), result: crate::phone_review::sample() }).unwrap();
+        say(&mut out, &Answer { id: json!(16), result: json!({"through": 5}) }).unwrap();
+        say(&mut out, &Refusal::ReviewChanged.reply(json!(17))).unwrap();
         let fixture = "ios/MalleeTests/home.jsonl";
         if std::env::var("UPDATE_PHONE_FIXTURE").as_deref() == Ok("1") {
             std::fs::write(fixture, &out).unwrap();

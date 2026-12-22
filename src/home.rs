@@ -83,6 +83,8 @@ pub enum News {
     Resumed(String, Option<Arc<mux::Pane>>, Result<(), String>),
     /// a phone's `start`, by its request: the thread, and why its words were not said
     Began(Value, Result<String, String>, Option<String>),
+    /// the changes a phone asked for, by its request
+    Reviewed(Value, Result<Value, String>),
 }
 
 pub enum Word {
@@ -183,7 +185,7 @@ impl Home {
                 (self.sources, self.threads, self.read) = (*sources, threads, true);
                 self.reads += 1;
             }
-            News::Resumed(..) | News::Began(..) => {}
+            News::Resumed(..) | News::Began(..) | News::Reviewed(..) => {}
             News::There(name, word) => {
                 let link = self.links.iter_mut().find(|l| l.name == name)?;
                 match word {
