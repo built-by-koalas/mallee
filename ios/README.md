@@ -10,7 +10,7 @@ See what your agents are doing on every machine, answer them, start new work, an
 4. Tap **I pasted it**, then enter the host, username, port and project folder. A path such as `~/src/shop` sets the default checkout for new koalas. Leaving it blank uses the SSH account’s starting directory. On a simulator, `127.0.0.1` can reach the Mac’s SSH server if it’s enabled.
 5. Compare the displayed SHA256 fingerprint with the machine’s own before tapping **Trust and connect**. The app shows the command to run there. A changed host key blocks the connection. Find out why before using **Forget connection** to pair again.
 
-The key and the machine can be changed later in the menu on Home: **Copy SSH public key**, **Change machine**, **Forget connection**.
+The menu on Home has **Copy SSH public key**, **Change machine** and **Forget connection**.
 
 ### Access to your machine
 
@@ -36,7 +36,7 @@ A **thread** shows its steps as they happen, its helpers and the files it change
 
 **New thread** takes a machine, project, worktree, agent, model and effort, or leaves the choice to koala. If the connection drops while it starts, sending the same request again does not start a second one.
 
-**Plan** shows a plan that waits for you. Comment on a step, or start it: the agent still asks before each edit. **Review** walks you through a thread’s changes in reading order, with the findings kept for its checkout, and can ask the agent to fix them.
+**Plan** shows a plan that waits for you. Comment on a step, or start it. Claude then still asks before each edit. What Codex asks is up to its own settings. **Review** walks you through a thread’s changes in reading order, with the findings kept for its checkout, and can ask the agent to fix them.
 
 An agent that a thread runs on another machine keeps its conversation there. The phone then says where to open it.
 
@@ -52,9 +52,9 @@ A host whose `connect` does not list threads shows its koalas only, as described
 
 With such a host the phone opens the active desktop koala on connection. **Back to koalas** shows the machine’s running orchestrator sessions, what they’re doing and which need an answer. With no active desktop, the phone can resume the exact saved conversation or show the list. Switching on the desktop while the phone is connected leaves the phone’s selection alone. The list uses each conversation’s title, then its first real request, then **koala**. Titles can change or repeat.
 
-Use **New koala** or the model chip to choose an installed agent, model and effort. Mallee supplies the choices for Claude, Codex, agy, OpenCode, pi and Grok. **Start** creates a separate session immediately. Choosing Default lets the agent use its own settings.
+Use **New koala** to choose an installed agent, model and effort. Mallee supplies the choices for Claude, Codex, agy, OpenCode, pi and Grok. **Start** creates a separate session immediately. Choosing Default lets the agent use its own settings.
 
-Tap a suggestion to edit it, or type `/` for shortcuts. Tap the step count to expand it. **Send** talks to the selected koala. **Stop** interrupts its current turn. The desktop keeps watching and the two Mallee clients serialize input. Update both Mallee binaries to get this protection. Leave a direct Terminal view and clear any draft there before sending from the phone.
+Tap a suggestion to edit it. Tap a line such as “Ran 2 commands” to see its steps. **Send** talks to the selected koala. **Stop** interrupts its current turn. The desktop keeps watching and the two Mallee clients serialize input. Update both Mallee binaries to get this protection. Leave a direct Terminal view and clear any draft there before sending from the phone.
 
 A permission hook or tmux’s `pane_output_generation` identifies each appearance. A redraw can invalidate a choice. If the phone cannot verify the active question or the terminal buffers a line before submitting it, finish the question on the desktop.
 
