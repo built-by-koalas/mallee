@@ -221,7 +221,7 @@ fn button(label: &str, inner: usize) -> Line<'static> {
 fn opens_label(name: &str) -> String { format!(" Open {name} to answer ") }
 
 /// A Send button's line of the thread, its gutter before it, as one that opens the sub's thread.
-pub fn opens(line: &Line, name: &str) -> Line<'static> {
+pub fn opens(line: &Line<'static>, name: &str) -> Line<'static> {
     let inner = line.width().saturating_sub(view::GUTTER + 4);
     let mut opens = framed(button(&opens_label(name), inner), inner);
     opens.spans.insert(0, line.spans.first().cloned().unwrap_or_default());
