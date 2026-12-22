@@ -18,6 +18,12 @@ pub(crate) struct Attach {
     picked: usize,
 }
 
+impl Attach {
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+    }
+}
+
 #[cfg(test)]
 impl Attach {
     /// What can be attached, as if read.
@@ -101,24 +107,39 @@ pub(crate) trait Attaching: Field {
             .collect()
     }
 
-    /// Keys while the picker is open: ↑↓ move, ⏎ or ⇥ take (nothing yet while it reads), esc closes it.
+    /// Keys while the picker is open: ↑↓ move, ⏎ takes, whatever is held with it but ⇧ (a new line), esc closes it.
     /// True when the key was its.
     fn attach_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        if !self.attach().open || e.keystroke.modifiers.modified() {
+        let (key, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
+        if !self.attach().open || m.modified() && (key != "enter" || m.shift) {
             return false;
         }
         let n = self.attach_rows().len();
         let a = self.attach_mut();
-        match e.keystroke.key.as_str() {
+        match key {
             "up" if n > 0 => a.picked = (a.picked + n - 1) % n,
             "down" if n > 0 => a.picked = (a.picked + 1) % n,
-            "enter" | "tab" if n > 0 => {
-                let i = a.picked;
-                self.take_attachment(i, cx);
-            }
-            "enter" | "tab" if a.all.is_none() => {}
+            "enter" => return self.attach_take(cx),
             "escape" => a.open = false,
             _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// ⏎ or ⇥ in the open picker takes its row: nothing yet while it reads, and it closes where nothing matches.
+    /// False when it is closed.
+    fn attach_take(&mut self, cx: &mut Context<Self>) -> bool {
+        let n = self.attach_rows().len();
+        let a = self.attach_mut();
+        if !a.open {
+            return false;
+        }
+        let i = a.picked;
+        if n > 0 {
+            self.take_attachment(i, cx);
+        } else if a.all.is_some() {
+            a.open = false;
         }
         cx.notify();
         true

@@ -308,7 +308,8 @@ impl Shell {
             new_thread::factory::Event::SetUp => self.open_factory(self.project, cx),
             new_thread::factory::Event::Started(run) => {
                 self.took_run((**run).clone(), cx);
-                self.kept_new.retain(|kept| kept != page);
+                // What was written while it started stays there.
+                self.kept_new.retain(|kept| kept != page || !page.read(cx).blank());
                 if shown {
                     self.select(key(run), cx);
                 }

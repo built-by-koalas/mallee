@@ -93,7 +93,8 @@ impl NewThread {
 
     /// Reads the workflows here, and what the picked one would do. Nothing is started, run or written.
     pub(super) fn read_run(&mut self, cx: &mut Context<Self>) {
-        if self.koala || self.factory.picked.is_none() && self.menu != Some(Menu::Workflow) {
+        // What starts was read for the words sent, not for those written since.
+        if self.starting.is_some() || self.koala || self.factory.picked.is_none() && self.menu != Some(Menu::Workflow) {
             return;
         }
         if let Some(line) = self.factory.branch.clone() {
@@ -152,6 +153,8 @@ impl NewThread {
         }
         let dir = PathBuf::from(&self.cwd);
         let task = cx.background_spawn(async move { factory::start(&dir, &shown) });
+        self.sent = Some(std::mem::take(&mut self.draft).buf.clone());
+        self.attach.close();
         (self.notice, self.menu) = (None, None);
         self.starting = Some(cx.spawn(async move |this, cx| {
             let started = task.await;
@@ -159,11 +162,12 @@ impl NewThread {
                 v.starting = None;
                 match started {
                     Ok(run) => {
-                        v.draft = Default::default();
+                        v.sent = None;
                         v.factory = Picker::default();
                         cx.emit(Event::Started(Box::new(run)));
                     }
                     Err(why) => {
+                        v.take_back();
                         v.notice = Some(why);
                         v.factory.shown = None;
                         v.read_run(cx);
@@ -300,7 +304,12 @@ impl NewThread {
             body = body.child(div().flex().items_center().gap(px(6.)).pt(px(12.)).child(div().flex_1().text_color(t.t2).child(ask)).child(pick("provided-yes", "Yes", true)).child(pick("provided-no", "No", false)));
         }
         if p.workflow.edits() {
-            body = body.child(div().pt(px(12.)).max_w(px(360.)).children(self.factory.branch.clone()));
+            let branch = div().pt(px(12.)).max_w(px(360.)).children(self.factory.branch.clone());
+            // Its field has keys of its own: an open menu lets go of them.
+            body = body.child(branch.on_mouse_down(gpui::MouseButton::Left, cx.listener(|v, _, _, cx| {
+                v.menu = None;
+                cx.notify();
+            })));
         }
         let returns = match p.workflow.limits.automatic_returns {
             0 => "every return asks you first".into(),
