@@ -1025,6 +1025,38 @@ fn a_worktree_with_a_space_in_its_name_is_found_again() {
 }
 
 #[test]
+fn alt_enter_runs_mallees_own_commands_while_working() {
+    alone("killed::alt_enter_runs_mallees_own_commands_while_working", || {
+        let mut app = beside("t1");
+        app.dash = false;
+        app.session.busy = true;
+        assert!(app.session.working());
+        // taken back, then ⌥⏎: goes back to /next for `side`, never into this thread's queue
+        app.say_next("side", "one".into());
+        takes_it_back(&mut app);
+        assert!(app.next_taken.is_some());
+        key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
+        assert!(app.session.queue.is_empty());
+        assert!(app.next_taken.is_none());
+        assert_eq!(for_side(&app), [("one", true)]);
+        // /all goes through submit too
+        app.input.set("/all two");
+        key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
+        assert!(app.session.queue.is_empty());
+        assert_eq!(app.queued.len(), 2);
+        // the agent's own command still queues
+        app.input.set("/compact");
+        key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
+        assert_eq!(app.session.queue.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), ["/compact"]);
+        // other mallee commands run instead of queueing
+        app.input.set("/places");
+        key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
+        assert_eq!(app.session.queue.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), ["/compact"]);
+        assert_eq!(app.overlay, Overlay::Places);
+    });
+}
+
+#[test]
 fn next_picks_a_worktree_with_a_space_in_its_name() {
     alone("killed::next_picks_a_worktree_with_a_space_in_its_name", || {
         let mut app = beside("t1");

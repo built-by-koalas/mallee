@@ -6466,7 +6466,14 @@ impl App {
             KeyCode::Enter if alt => {
                 let text = std::mem::take(&mut self.input).sent().trim().to_string();
                 if !text.is_empty() {
-                    if self.session.working() {
+                    // Mallee's own commands never queue for this thread's agent.
+                    let mut words = text.split_whitespace();
+                    let own = match (words.next(), words.next()) {
+                        (Some("/subs"), None) => true,
+                        (Some(cmd), _) => matches!(cmd, "/places" | "/go" | "/dash" | "/remove" | "/all" | "/next" | "/auto"),
+                        _ => false,
+                    };
+                    if self.session.working() && !own {
                         let reply = if text.starts_with('/') { None } else { self.plan_commented(&text) };
                         let plan = self.session.plan();
                         let mut q = drafts::Queued::from(reply.zip(plan).map_or(text, |(r, p)| p.words(&r)));
