@@ -175,7 +175,7 @@ done
         back()
         print(f"PASS  {cols} × {rows} aligned actions, focused borderless Canvas, arrow navigation and pointer targets")
 
-    t.click("+ New tab")
+    t.click("+ ▾")
     menu = t.expect("Terminal")
     assert "New thread with" in menu and "claude" in menu, menu
     t.click("+ New tab")
