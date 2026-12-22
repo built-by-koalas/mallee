@@ -253,3 +253,25 @@ fn an_image_added_to_words_put_back_stays_with_them() {
         }
     });
 }
+
+#[test]
+fn comments_kept_by_two_windows_are_both_offered() {
+    alone("killed::comments_kept_by_two_windows_are_both_offered", || {
+        let root = std::env::current_dir().unwrap();
+        let scope = App::path_of(&root, "terminal-reviews", "worktree");
+        let mut kept = [None, None];
+        for (file, words) in kept.iter_mut().zip(["why corn", "why peas"]) {
+            let images = vec!["a.rs:1".into(), words.to_string()];
+            drafts::checkpoint(file, &scope, &compose::Composer { images, ..Default::default() }).unwrap();
+        }
+        drop(kept);
+        let mut app = open("c1", PANE);
+        app.review = Some(review::Review::kept(root, "worktree"));
+        app.keep_comment();
+        let held = app.review.as_ref().unwrap().held_comment.clone();
+        assert!(held.contains("why corn") && held.contains("why peas"), "{held}");
+        app.keep_comment();
+        drop(app);
+        assert_eq!(drafts::available(&scope).unwrap().len(), 1);
+    });
+}

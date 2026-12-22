@@ -184,8 +184,8 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("R ", Style::new().bold()), Span::styled("first pass   ", dim()), Span::styled("tab ", Style::new().bold()), Span::styled("the files   ", dim()), Span::styled("esc", Style::new().bold())]),
     };
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
-    if !r.note.is_empty() {
-        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.note), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
+    if !r.foot().is_empty() {
+        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.foot()), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
     }
 }
 
@@ -223,8 +223,8 @@ fn draw_checklist(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     }
     let hint = Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("an item   ", Style::new().fg(Color::DarkGray)), Span::styled("↵ ", Style::new().bold()), Span::styled("where it says so   ", Style::new().fg(Color::DarkGray)), Span::styled("esc", Style::new().bold())]);
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
-    if !r.note.is_empty() {
-        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.note), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
+    if !r.foot().is_empty() {
+        frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.foot()), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
     }
 }
 
@@ -995,7 +995,9 @@ pub struct Review {
     pub side: Side,
     /// words being written: a finding on the line in hand, or a reply to the finding in hand
     pub writing: Option<String>,
+    /// a comment put aside, and the place it was on: `c` on a line goes on with it
     pub held_comment: String,
+    held_at: String,
     picking: Option<(Choices, usize)>,
     /// the finding being filed is for the agent: its note says how it is handed over
     pub for_agent: bool,
@@ -1085,7 +1087,7 @@ impl Review {
         let (done_tx, done) = channel();
         let (r, d) = (root.clone(), done_tx.clone());
         std::thread::spawn(move || work(r, rx, d));
-        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
+        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false }
     }
 
     fn ask(&mut self, job: Job) {
@@ -1310,6 +1312,8 @@ impl Review {
                                 (self.path, self.stop) = (vec![], None);
                                 self.picking = None;
                             }
+                            // one put aside is the other review's, kept under it
+                            if v.slug != self.slug && !self.slug.is_empty() { self.held_comment.clear(); }
                             self.slug = v.slug.clone();
                             self.note.clear();
                             self.file = 0;
@@ -1724,17 +1728,32 @@ impl Review {
 
     /// The words being written here, and where; then those held for you to go on with.
     pub fn unsent(&self) -> Vec<String> {
-        let place = || Some(format!("{}:{}", self.files.get(self.file)?.path, self.passage_lines()?.0));
         let mut unsent: Vec<String> = [self.writing.clone().unwrap_or_default(), self.held_comment.clone()].into_iter().filter(|w| !w.trim().is_empty()).collect();
-        if !unsent.is_empty() { unsent.insert(0, place().unwrap_or_default()); }
+        if !unsent.is_empty() { unsent.insert(0, if self.writing.is_some() { self.place() } else { self.held_at.clone() }); }
         unsent
+    }
+
+    fn place(&self) -> String {
+        self.files.get(self.file).zip(self.passage_lines()).map_or(String::new(), |(f, (line, _))| format!("{}:{line}", f.path))
+    }
+
+    /// The words put aside, with any there already.
+    fn hold(&mut self, words: &str) {
+        self.held_at = self.place();
+        self.held_comment = [self.held_comment.trim(), words.trim()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("\n\n");
+    }
+
+    /// What the foot says: what was done, else that a comment is put aside.
+    fn foot(&self) -> String {
+        if !self.note.is_empty() || self.held_comment.is_empty() || self.writing.is_some() { return self.note.clone(); }
+        format!("Unsent comment{} · select the line and press c to go on", if self.held_at.is_empty() { String::new() } else { format!(" on {}", self.held_at) })
     }
 
     /// Words kept from before, offered: `c` goes on with them, on the line you pick.
     pub fn offer(&mut self, kept: &[String]) {
         let Some((place, words)) = kept.split_first() else { return };
         self.held_comment = words.join("\n\n");
-        self.note = format!("Unsent comment{} · select the line and press c to go on", if place.is_empty() { String::new() } else { format!(" on {place}") });
+        self.held_at = place.clone();
     }
 
     /// The lines in hand (or chosen with v), first and last, as numbered in the file.
@@ -1942,7 +1961,7 @@ impl Review {
                 }))
             });
             if !current {
-                self.held_comment = words.into();
+                self.hold(words);
                 self.anchor = None;
                 self.note = "File changed · select the line and press c to resume your comment".into();
                 return self.load_target();
@@ -2128,7 +2147,8 @@ impl Review {
         if let Some(w) = self.writing.as_mut() {
             match key.code {
                 KeyCode::Esc => {
-                    self.writing = None;
+                    let words = self.writing.take().unwrap_or_default();
+                    if matches!(self.mode, Mode::Comment | Mode::Ask) && !words.trim().is_empty() { self.hold(&words); }
                     self.mode = Mode::Comment;
                 }
                 // in the composer: ⌃T the type, ⌃G the severity, ⌃S (or enter) sends
@@ -2415,7 +2435,7 @@ impl Review {
             (Side::Diff, _, KeyCode::Char('c')) if let Some(id) = self.finding_here().filter(|_| !self.chips) => {
                 self.opened = Some(id.clone());
                 self.mode = Mode::Reply(id);
-                self.writing = Some(std::mem::take(&mut self.held_comment));
+                self.writing = Some(String::new());
             }
             (Side::Diff, _, KeyCode::Char('c') | KeyCode::Enter) => self.writing = Some(std::mem::take(&mut self.held_comment)),
             (Side::Diff, _, KeyCode::Char('e')) => {
@@ -3341,7 +3361,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         }
     }
     // the foot: what was done
-    put(frame, 1, h.saturating_sub(1), reviews.saturating_sub(2), Line::styled(r.note.clone(), dim()));
+    put(frame, 1, h.saturating_sub(1), reviews.saturating_sub(2), Line::styled(r.foot(), dim()));
     // the walk's map: the change in its parts, each stop with why it is one
     if let Some(at) = r.map {
         let pw = (w * 3 / 4).max(40).min(w);
@@ -3542,6 +3562,31 @@ mod tests {
         assert_eq!(r.writing.as_deref(), Some("Check normalization"));
         r.findings.push(Finding { id: "t2".into(), file: "a.rs".into(), state: "detached".into(), ..Default::default() });
         assert!(r.show_finding("t2").unwrap_err().contains("outdated"));
+    }
+
+    #[test]
+    fn a_comment_put_aside_is_offered_until_it_is_gone_on_with_and_is_never_a_reply() {
+        let mut r = Review::new(PathBuf::new(), "worktree");
+        r.files = vec![File { path: "a.rs".into(), threads: 1, ..Default::default() }];
+        r.rows = [1, 2].map(|n| Row { new: Some(n), text: "x".into(), kind: "add".into(), ..Default::default() }).into();
+        r.side = Side::Diff;
+        r.key(KeyCode::Char('c').into());
+        for c in "why".chars() { r.key(KeyCode::Char(c).into()); }
+        r.key(KeyCode::Esc.into());
+        assert!(r.writing.is_none() && r.foot().contains("Unsent comment on a.rs:1"), "{}", r.foot());
+        r.key(KeyCode::Char('j').into());
+        assert_eq!(r.unsent(), ["a.rs:1", "why"]);
+        assert!(r.foot().contains("Unsent comment on a.rs:1"), "{}", r.foot());
+        r.findings = vec![Finding { id: "t1".into(), file: "a.rs".into(), line: 2, state: "open".into(), ..Default::default() }];
+        r.rows[1].threads = vec!["t1".into()];
+        r.chips = false;
+        r.at = r.items().iter().position(|i| *i == Item::Finding("t1".into())).unwrap();
+        r.key(KeyCode::Char('c').into());
+        assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Reply("t1".into()), Some("")));
+        r.key(KeyCode::Esc.into());
+        r.at = 0;
+        r.key(KeyCode::Char('c').into());
+        assert_eq!(r.writing.as_deref(), Some("why"));
     }
 
     #[test]

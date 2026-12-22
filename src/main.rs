@@ -3394,11 +3394,20 @@ impl App {
             self.comment_kept = (scope.clone(), vec![]);
             // never over what is written there now
             if let (Some(r), Some(scope)) = (&mut self.review, &scope) && r.unsent().is_empty()
-                && let Some((file, words)) = drafts::available(scope).ok().and_then(|p| drafts::read(scope, p.first()?).ok())
             {
-                r.offer(&words.images);
+                // of every window closed here, the newest first
+                let mut files = drafts::available(scope).unwrap_or_default().iter().filter_map(|p| drafts::read(scope, p).ok()).collect::<Vec<_>>().into_iter();
+                let Some((file, mut words)) = files.next() else { return };
                 self.comment_draft = Some(file);
-                self.comment_kept.1 = words.images;
+                let others: Vec<_> = files.map(|(file, more)| { words.images.extend(more.images.into_iter().skip(1)); file }).collect();
+                if !others.is_empty() {
+                    match drafts::checkpoint(&mut self.comment_draft, scope, &words) {
+                        Ok(()) => for file in others { let _ = file.delivered(); },
+                        Err(e) => self.session.note = format!("Comment not saved: {e}"),
+                    }
+                }
+                r.offer(&words.images);
+                self.comment_kept.1 = r.unsent();
                 return self.session.dirty = true;
             }
         }
