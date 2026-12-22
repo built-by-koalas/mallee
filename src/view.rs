@@ -393,7 +393,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         q.whole.set(false);
         q.read.set((w, 0));
         q.offset.set(0);
-    } else if q.read.get().0 != w && !q.whole.get() {
+    } else if !q.whole.get() && (q.read.get().0 != w || q.shown.borrow().as_ref().is_some_and(|(_, was, _)| was.text != a.text)) {
+        // (its agent's window can wrap the same words anew: as many rows are not the same rows)
         q.read.set((w, 0));
         q.offset.set(0);
     }

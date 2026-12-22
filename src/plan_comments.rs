@@ -894,6 +894,32 @@ fn a_no_to_a_long_command_goes_at_once_and_another_command_is_read_anew() {
     });
 }
 
+#[test]
+fn the_same_command_wrapped_anew_is_read_from_its_start() {
+    alone("the_same_command_wrapped_anew_is_read_from_its_start", || {
+        let (mut app, _tx) = app();
+        let words: Vec<String> = (1..=120).map(|n| format!("part-{n:03}")).collect();
+        let wrapped = |n: usize| Asks { text: words.chunks(n).map(|l| l.join(" ")).collect::<Vec<_>>().join("\n"), ..long_approval() };
+        let (narrow, wide) = (wrapped(3), wrapped(7));
+        assert!((narrow.text.lines().count(), wide.text.lines().count()) == (40, 18) && mallee::asks::same_content(&narrow, &wide));
+        app.session.state.asks = Some(narrow.clone());
+        app.question.given = true;
+        screen(&mut app);
+        // 30 of its 40 rows read, and back at its top
+        app.question.read.set((app.question.read.get().0, 30));
+        app.session.state.asks = Some(wide);
+        assert!(!screen(&mut app).iter().any(|r| r.contains("part-120")));
+        assert!(!app.question.whole.get() && app.question.read.get().1 < 18, "{:?}", app.question.read.get());
+        types(&mut app, "1\n");
+        assert!(!app.question.sending);
+        // read whole, it stays so however it is wrapped
+        app.question.whole.set(true);
+        app.session.state.asks = Some(narrow);
+        screen(&mut app);
+        assert!(app.question.whole.get());
+    });
+}
+
 /// An approval of these lines, as claude's box has them.
 pub(super) fn runs(command: &str) -> Asks {
     let text = format!("Bash command\n{command}\nDo you want to proceed?");
