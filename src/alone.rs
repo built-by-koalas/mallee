@@ -603,8 +603,8 @@ fn follow(root: &str, name: &str, woken: std::sync::mpsc::Receiver<()>, tell: im
 /// Many projects' worktrees and agents on every other machine, over one connection to each: sshd takes ten
 /// sessions on one, so not one for each project. The projects are read there in turn, by the `mallee worktrees`
 /// of any version. `say` hears a project's root and one machine as it stands there, when that changes, until it
-/// returns false. Each `roots` is the projects from then on: all of them are said again as they stand, a connection
-/// that ended or gives no sign soon is opened again, and machines added since are followed.
+/// returns false. Each `roots` is the projects from then on: all of them are said again once the machine gives a
+/// sign, a connection that ended or gives none soon is opened again, and machines added since are followed.
 // ponytail: a whole `mallee worktrees` for each project each turn; a `mallee connect` that takes many folders and
 // reads git only now and then, once the machines' own mallees have it.
 pub fn follow_projects(roots: std::sync::mpsc::Receiver<Vec<String>>, say: impl Fn(&str, places::Machine) -> bool + Send + Sync + 'static) {
@@ -664,11 +664,12 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
         *before = now;
         same || say(root, before)
     };
-    let mut said = 0;
+    // the projects asked for again and not said since: old words are not said as if they held, only once it speaks
+    let (mut said, mut owed) = (0, std::collections::HashSet::new());
     loop {
         let (count, all) = roots.lock().unwrap().clone();
         seen.retain(|root, _| all.contains(root));
-        if std::mem::replace(&mut said, count) != count && !seen.iter().all(|(root, m)| say(root, m)) { return; }
+        if std::mem::replace(&mut said, count) != count { owed.extend(seen.keys().cloned()); }
         let (mut asked, mut folders, mut new) = (Vec::new(), Vec::new(), Vec::new());
         for root in &all {
             let guard = hosts::project_guard(root);
@@ -691,7 +692,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                 Err(why) => {
                     let before = seen.get_mut(root).expect("just put there");
                     let now = places::Machine { answers: None, detail: why, ..before.clone() };
-                    if !tell(root, before, now) { return; }
+                    if !tell(root, before, now) || owed.remove(root) && !say(root, before) { return; }
                 }
             }
         }
@@ -726,7 +727,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                     if let Some(now) = now {
                         if now != all { again = true; break; }
                         said = count;
-                        if !seen.iter().all(|(root, m)| say(root, m)) { let _ = child.kill(); let _ = child.wait(); return; }
+                        owed.extend(seen.keys().cloned());
                         sign = Some(Instant::now());
                     }
                     let line = match line {
@@ -742,7 +743,9 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
                     };
-                    (heard, sign) = (Instant::now(), None);
+                    heard = Instant::now();
+                    // the connection stood all along, so what was said on it holds; on a new one each project waits its turn
+                    let stood = sign.take().is_some();
                     if !known() { let _ = child.kill(); let _ = child.wait(); return; }
                     hosts::answered(&m.ssh);
                     wait = Duration::from_secs(5);
@@ -750,8 +753,9 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
                         let before = seen.get_mut(root).expect("asked");
                         let mut now = before.clone();
                         said_in_turn(&mut now, said);
-                        if !tell(root, before, now) { let _ = child.kill(); let _ = child.wait(); return; }
+                        if !tell(root, before, now) || owed.remove(root) && !say(root, before) { let _ = child.kill(); let _ = child.wait(); return; }
                     }
+                    if stood && !owed.drain().all(|root| seen.get(&root).is_none_or(|m| say(&root, m))) { let _ = child.kill(); let _ = child.wait(); return; }
                     let began = !new.is_empty() && checked.elapsed() > Duration::from_secs(60) && {
                         checked = Instant::now();
                         new.iter().any(|r| hosts::project_guard(r).is_ok())
@@ -771,6 +775,7 @@ fn in_turn(m: &hosts::Machine, roots: &std::sync::Mutex<(u64, Vec<String>)>, wok
             // said again though it was away before: when it was last seen is said with it
             if !tell(root, before, now) || !say(root, before) { return; }
         }
+        owed.clear();
         // (the connection it was on ended: the machine asked whether it is still there, not told by that)
         if code == Some(255) { let _ = hosts::ask_now(&m.name, &m.ssh); }
         let _ = woken.try_recv();
