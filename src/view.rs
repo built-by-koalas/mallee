@@ -295,14 +295,18 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
 /// The rows of a question that `room` shows, where they begin, how many they are of its text's and how far they go.
 /// A text too long goes by over the choices, which stay, and says that it is cut; where they leave it no two rows,
 /// all goes by. What was shown of the text is kept: a yes waits for all of it.
-fn question_rows(q: &crate::Question, mut rows: Vec<(Line<'static>, Option<Hit>)>, room: usize, w: u16, pick: u64, says: impl Fn(usize, usize) -> Line<'static>) -> (Vec<(Line<'static>, Option<Hit>)>, usize, usize, usize) {
+fn question_rows(q: &crate::Question, asked: &str, mut rows: Vec<(Line<'static>, Option<Hit>)>, room: usize, w: u16, pick: u64, says: impl Fn(usize, usize) -> Line<'static>) -> (Vec<(Line<'static>, Option<Hit>)>, usize, usize, usize) {
     // its text's rows, before the blank one over the choices
     let text = rows.iter().position(|(_, h)| h.is_some()).unwrap_or(rows.len()).saturating_sub(1);
     let win = room.saturating_sub(rows.len() - text);
     let pinned = rows.len() > room && win >= 2;
     let (win, max) = if pinned { (win, text - win) } else { (room, rows.len().saturating_sub(room)) };
-    // laid out anew, its rows are others
-    if q.read.get().0 != w && !q.whole.get() {
+    // another text is read from its start, one laid out anew as well where it wasn't read whole. (The agent wraps its own
+    // text anew as its window changes, where the card keeps its width)
+    let other = *q.of.borrow() != asked;
+    if other || q.read.get().0 != w && !q.whole.get() {
+        if other { q.of.replace(asked.into()); }
+        q.whole.set(false);
         q.read.set((w, 0));
         q.offset.set(0);
     }
@@ -368,7 +372,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     let room = bottom.saturating_sub(y + 1) as usize - editing;
     let rows = question_body(q, a, app.session.own_key(), w, app.layout.questions.notes, room);
     let pick = q.pick.map_or(a.selected.max(1), |i| i as u64 + 1);
-    let (rows, skip, win, max) = question_rows(q, rows, room, w, pick, |left, text| {
+    let (rows, skip, win, max) = question_rows(q, &a.text, rows, room, w, pick, |left, text| {
         let key = |k, what: &str| app.keys.questions.hint(&app.keys, k, what);
         use ratatui::crossterm::event::KeyCode;
         if left > 0 { Line::styled(cut(&key(KeyCode::PageDown, &format!("shows {left} more line{}", if left == 1 { "" } else { "s" })), w as usize), Style::new().fg(Color::Yellow)) }
@@ -6573,7 +6577,7 @@ mod tests {
         // a card with room for some of it over its choices, and one with room for the choices alone
         for room in [12, 4] {
             let q = crate::Question::default();
-            let draw = |w| super::question_rows(&q, super::question_body(&q, &a, None, w, crate::tui::Notes::All, room), room, w, 1, |left, _| Line::raw(format!("{left} left"))).0;
+            let draw = |w| super::question_rows(&q, &a.text, super::question_body(&q, &a, None, w, crate::tui::Notes::All, room), room, w, 1, |left, _| Line::raw(format!("{left} left"))).0;
             let words = |rows: &[(Line, Option<Hit>)]| rows.iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>();
             // not drawn yet, no yes is taken; a no always, and words of your own
             let yes = |n| q.unread(&a, &Reply::Choices(vec![n])) && q.unread(&a, &Reply::Note(n, "go".into()));
@@ -6600,11 +6604,36 @@ mod tests {
         }
         // one that fits is read as it is drawn
         let (q, short) = (crate::Question::default(), crate::types::Asks { text: "Run ls?".into(), ..a.clone() });
-        super::question_rows(&q, super::question_body(&q, &short, None, 60, crate::tui::Notes::All, 12), 12, 60, 1, |_, _| Line::default());
+        super::question_rows(&q, &short.text, super::question_body(&q, &short, None, 60, crate::tui::Notes::All, 12), 12, 60, 1, |_, _| Line::default());
         assert!(!q.unread(&short, &Reply::Choices(vec![1])));
         let no = |o| crate::says_no(o);
         assert!(no("No") && no("No, quit") && no("no (esc)") && no("Reject") && no("Cancel"));
+        assert!(!no("No-verify push") && !no("No_sandbox") && !no("no.verify") && !no("Cancel-protection off"));
         assert!(!no("No sandbox") && !no("Don't ask again") && !no("Not now, always") && !no("Allow once") && !no("Nothing") && !no(""));
+    }
+
+    #[test]
+    fn a_text_that_changed_is_read_anew_at_the_same_width() {
+        use crate::asks::Reply;
+        let text = |rows: usize| (1..=rows).map(|n| format!("  part {n:02}")).collect::<Vec<_>>().join("\n");
+        let ask = |text: String| crate::types::Asks { text, options: vec!["Yes".into(), "No".into()], ..Default::default() };
+        let q = crate::Question::default();
+        let draw = |a: &crate::types::Asks| { super::question_rows(&q, &a.text, super::question_body(&q, a, None, 60, crate::tui::Notes::All, 13), 13, 60, 1, |_, _| Line::default()); };
+        let yes = Reply::Choices(vec![1]);
+        // some of 40 rows read, more than the 18 it has once the agent's window is wider
+        let (long, wide) = (ask(text(40)), ask(text(18)));
+        draw(&long);
+        for _ in 0..3 { q.scroll(9); draw(&long); }
+        assert!(q.read.get().1 >= 18 && q.unread(&long, &yes));
+        draw(&wide);
+        assert!(q.read.get().1 < 18 && q.unread(&wide, &yes));
+        for _ in 0..3 { q.scroll(9); draw(&wide); }
+        assert!(!q.unread(&wide, &yes));
+        // read whole, that is so of no other text: not before it is drawn, nor as its first rows are
+        let other = ask(text(30));
+        assert!(q.unread(&other, &yes));
+        draw(&other);
+        assert!(q.unread(&other, &yes) && !q.unread(&other, &Reply::Choices(vec![2])));
     }
 
     #[test]

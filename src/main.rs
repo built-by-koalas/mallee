@@ -673,6 +673,8 @@ struct Question {
     /// how far its text was shown, row after row from the first, at that width; and that all of it was, once
     read: std::cell::Cell<(u16, usize)>,
     whole: std::cell::Cell<bool>,
+    /// the text that was shown
+    of: std::cell::RefCell<String>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     sending: bool,
@@ -700,7 +702,7 @@ impl Question {
     /// where it was left off then. Whether it asks leave for something isn't asked: what isn't sure is taken as if.
     fn unread(&self, a: &types::Asks, answer: &asks::Reply) -> bool {
         let ns = match answer { asks::Reply::Choices(ns) => ns.as_slice(), asks::Reply::Note(n, _) => std::slice::from_ref(n), asks::Reply::Words(_) => &[] };
-        if self.whole.get() || ns.iter().all(|&n| (n as usize).checked_sub(1).and_then(|i| a.options.get(i)).is_some_and(|o| says_no(o))) { return false; }
+        if self.whole.get() && *self.of.borrow() == a.text || ns.iter().all(|&n| (n as usize).checked_sub(1).and_then(|i| a.options.get(i)).is_some_and(|o| says_no(o))) { return false; }
         self.follow.set(false);
         self.offset.set(self.offset.get().min(self.read.get().1));
         true
@@ -724,8 +726,9 @@ impl Question {
 fn says_no(option: &str) -> bool {
     let option = option.trim().to_lowercase();
     let (word, rest) = option.split_at(option.find(|c: char| !c.is_alphanumeric()).unwrap_or(option.len()));
-    match word {
-        "no" => !rest.trim_start().starts_with(char::is_alphanumeric),
+    // the word itself, not the start of a longer one ("No-verify push")
+    rest.chars().next().is_none_or(|c| matches!(c, ' ' | ',' | '(' | '[')) && match word {
+        "no" => matches!(rest.trim_start().chars().next(), None | Some(',' | '(' | '[')),
         "reject" | "deny" | "decline" | "cancel" | "abort" => true,
         _ => false,
     }

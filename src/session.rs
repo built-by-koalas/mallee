@@ -3216,6 +3216,12 @@ mod tests {
     }
 
     #[test]
+    fn a_question_from_another_machine_is_known_by_its_prompt() {
+        let ask = |prompt: &str| InboxPreview { question: Some("Run ls?".into()), prompt: Some(prompt.into()), ..Default::default() }.detail(false).asks.unwrap();
+        assert!(asks::same(&ask("p1"), &ask("p1")) && !asks::same(&ask("p1"), &ask("p2")));
+    }
+
+    #[test]
     fn an_agent_is_up_once_its_prompt_shows() {
         assert!(!takes_words("claude", "Claude Code v2\n\nloading…"));
         assert!(takes_words("claude", "❯ \n  ? for shortcuts"));
