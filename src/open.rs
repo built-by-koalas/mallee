@@ -132,7 +132,7 @@ impl Opened {
         asks["kind"] = json!(if question { "question" } else { "permission" });
         asks["no_plan"] = json!(match &stream {
             Some(p) => p.as_ref().is_some_and(|p| p.tool != "ExitPlanMode"),
-            None => !approval && no_plan_open(s.live.values().map(|t| &**t), question),
+            None => !approval && no_plan_open(&s.agent, s.live.values().map(|t| &**t), question),
         });
         if question { return; }
         // `reply` would refuse a yes, so none is offered (claude's cut box is told by its transcript)
@@ -184,11 +184,23 @@ fn plan_asked(s: &Session) -> Option<String> {
 }
 
 /// Whether the transcript says that what is asked approves no plan, however its box words it: no plan was given for approval
-/// and has no answer yet, and a question is one that the agent asked with its tool for questions.
-fn no_plan_open<'a>(turns: impl DoubleEndedIterator<Item = &'a crate::types::Turn> + Clone, question: bool) -> bool {
-    let waits = |t: &crate::types::Turn| t.name == "ExitPlanMode" && matches!(t.status.as_str(), "" | "running");
-    !turns.clone().any(waits)
-        && (!question || turns.rev().find(|t| matches!(t.kind.as_str(), "asked" | "tool" | "did" | "sub" | "question" | "answer")).is_some_and(|t| t.kind == "question"))
+/// and has no answer yet, and a question is one that the agent asked with its tool for questions, the last thing it did.
+/// pi has no such tool, so a question of its is never known to be none.
+fn no_plan_open<'a>(agent: &str, turns: impl DoubleEndedIterator<Item = &'a crate::types::Turn> + Clone, question: bool) -> bool {
+    // a call left without an end before the person's last words (its agent was ended there) waits for nobody
+    let since = turns.rev().take_while(|t| t.kind != "asked");
+    let open = |t: &crate::types::Turn| matches!(t.status.as_str(), "" | "running");
+    if since.clone().any(|t| t.name == "ExitPlanMode" && open(t)) { return false; }
+    if !question { return true; }
+    // the others' plans have no end of their own: codex's words, grok's CreatePlan, agy's file it wants feedback on
+    if since.clone().any(|t| t.name == "CreatePlan" || t.plan.is_some() && t.name != "ExitPlanMode") { return false; }
+    let mut steps = since.filter(|t| matches!(t.kind.as_str(), "said" | "tool" | "did" | "sub" | "question" | "answer"));
+    // codex works on while this one stands: only its words say that it is past it
+    let beside = |t: &crate::types::Turn| agent == "codex" && t.name == "request_user_input_async";
+    if steps.clone().find(|t| beside(t) || matches!(t.kind.as_str(), "said" | "question" | "answer")).is_some_and(beside) { return true; }
+    steps.next().is_some_and(|t| t.kind == "question" // claude's AskUserQuestion, opencode's question
+        || t.kind == "tool" && open(t) && t.output.is_empty()
+            && matches!((agent, t.name.as_str()), ("codex", "request_user_input") | ("agy", "ask_question") | ("grok", "AskQuestion")))
 }
 
 /// Whether an answer to that approval is to the plan as it is now. A phone's that names none is not held to it.
@@ -1062,17 +1074,62 @@ mod tests {
 
     #[test]
     fn a_question_is_known_to_approve_no_plan_by_its_tool_alone() {
-        let turn = |kind: &str, name: &str, status: &str| types::Turn { kind: kind.into(), name: name.into(), status: status.into(), ..Default::default() };
-        let is = |turns: &[types::Turn], question| no_plan_open(turns.iter(), question);
-        let (asked, asks) = (turn("asked", "", ""), turn("question", "", ""));
-        assert!(is(&[asked.clone(), asks.clone()], true));
-        // its call isn't in the transcript yet, it is another one's, or it was answered
-        for turns in [vec![], vec![asked.clone()], vec![asks.clone(), asked.clone()], vec![asks.clone(), turn("tool", "bash", "")], vec![asks.clone(), turn("answer", "", "")]] {
-            assert!(!is(&turns, true), "{turns:?}");
-            assert!(is(&turns, false));
+        use crate::readers;
+        let (dir, n) = (tempfile::tempdir().unwrap(), std::cell::Cell::new(0));
+        // the transcript as each agent writes it, through its own reader (which keeps what it read of a file: each its own)
+        let is = |agent: &'static str, lines: &[&Value], question| {
+            n.set(n.get() + 1);
+            let file = dir.path().join(format!("agent-transcripts/one/{}.jsonl", n.get()));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            let c = readers::Conversation { agent, id: "one".into(), file, ..Default::default() };
+            let turns = match agent { "claude" => readers::claude::read(&c), "codex" => readers::codex::read(&c), "agy" => readers::agy::read(&c), _ => readers::grok::read(&c) };
+            assert!(!turns.is_empty());
+            no_plan_open(agent, turns.iter(), question)
+        };
+        let questions = json!([{"question": "Which fruit?", "options": [{"label": "Apple", "description": "Crisp."}, {"label": "Pear", "description": "Soft."}]}]);
+
+        let claude = |id: &str, name: &str, input: Value| json!({"type": "assistant", "timestamp": "t", "message": {"id": id, "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}});
+        let words = json!({"type": "user", "timestamp": "t", "message": {"content": "Plant the bed"}});
+        let said = json!({"type": "assistant", "timestamp": "t", "message": {"id": "m9", "content": [{"type": "text", "text": "Then I go on."}]}});
+        let (ask, plan) = (claude("q1", "AskUserQuestion", json!({"questions": questions})), claude("p1", "ExitPlanMode", json!({"plan": "# Beds"})));
+        assert!(is("claude", &[&words, &ask], true));
+        // its call isn't in the transcript yet, it is another one's, or the agent is past it
+        let answered = json!({"type": "user", "timestamp": "t", "toolUseResult": {"questions": questions, "answers": {"Which fruit?": "Pear"}}, "message": {"content": [{"type": "tool_result", "tool_use_id": "q1", "content": "Pear"}]}});
+        for lines in [vec![&words], vec![&ask, &words], vec![&words, &ask, &answered], vec![&words, &ask, &said], vec![&words, &ask, &claude("b1", "Bash", json!({"command": "ls"}))]] {
+            assert!(!is("claude", &lines, true), "{lines:?}");
+            assert!(is("claude", &lines, false), "{lines:?}");
         }
-        for question in [true, false] { assert!(!is(&[turn("tool", "ExitPlanMode", ""), asks.clone()], question)); }
-        assert!(is(&[turn("tool", "ExitPlanMode", "ok"), asks], true));
+        for question in [true, false] { assert!(!is("claude", &[&words, &plan, &ask], question)); }
+        // one left open by an agent that was ended there
+        assert!(is("claude", &[&words, &plan, &words, &ask], true) && is("claude", &[&words, &plan, &words], false));
+
+        let codex = |payload: Value| json!({"type": "response_item", "timestamp": "2026-12-22T21:12:00.000Z", "payload": payload});
+        let call = |id: &str, name: &str, args: Value| codex(json!({"type": "function_call", "name": name, "call_id": id, "arguments": args.to_string()}));
+        let gave = |id: &str, output: &str| codex(json!({"type": "function_call_output", "call_id": id, "output": output}));
+        let says = |role: &str, text: &str| codex(json!({"type": "message", "role": role, "content": [{"text": text}]}));
+        let words = says("user", "Plant the bed");
+        let ask = call("c1", "request_user_input", json!({"questions": questions}));
+        let plan = says("assistant", "<proposed_plan>\n# Beds\n</proposed_plan>");
+        assert!(is("codex", &[&words, &ask], true));
+        assert!(!is("codex", &[&words, &ask, &gave("c1", "{\"answers\":{}}")], true));
+        assert!(!is("codex", &[&words, &plan], true) && !is("codex", &[&words, &plan, &ask], true) && is("codex", &[&words, &plan, &words, &ask], true));
+        // the one it works on beside: its call ends at once
+        let beside = [&words, &call("c2", "request_user_input_async", json!({"questions": [{"title": "Which fruit?", "options": ["Apple", "Pear"]}]})), &gave("c2", "{\"accepted\":true}"),
+            &call("c3", "shell", json!({"command": ["ls"]}))];
+        assert!(is("codex", &beside, true));
+        for next in [&says("assistant", "Then I go on."), &plan, &words] { assert!(!is("codex", &[&beside[..], &[next]].concat(), true), "{next}"); }
+
+        let agy = |step: u64, calls: Value| json!({"step_index": step, "type": "PLANNER_RESPONSE", "source": "MODEL", "created_at": "2026-12-22T21:12:00.000Z", "tool_calls": calls});
+        let ask = agy(1, json!([{"name": "ask_question", "args": {"questions": questions}}]));
+        assert!(is("agy", &[&ask], true));
+        assert!(!is("agy", &[&ask, &json!({"step_index": 2, "type": "GENERIC", "source": "MODEL", "content": "Created At: x\nPear"})], true));
+        assert!(!is("agy", &[&agy(1, json!([{"name": "run_command", "args": {"CommandLine": "ls"}}]))], true));
+
+        let grok = |name: &str, input: Value| json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "id": name, "name": name, "input": input}]}});
+        let ask = grok("AskQuestion", json!({"questions": questions}));
+        assert!(is("grok", &[&ask], true));
+        assert!(!is("grok", &[&grok("CreatePlan", json!({"plan": "# Beds"}))], true) && !is("grok", &[&grok("CreatePlan", json!({"plan": "# Beds"})), &ask], true));
     }
 
     #[test]
