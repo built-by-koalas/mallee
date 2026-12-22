@@ -396,6 +396,17 @@ pub(crate) fn say_missing(agents: &mut Value, machine: &str) {
     }
 }
 
+/// Whether an agent's own command does all it does without a screen only its terminal shows: a list to pick from, a page
+/// to read, something copied there.
+fn without_a_screen(agent: &str, command: &str) -> bool {
+    match command {
+        "compact" | "clear" | "new" | "init" | "undo" | "redo" | "reload" => true,
+        // codex's review asks first what to review
+        "context" | "review" => agent == "claude",
+        _ => false,
+    }
+}
+
 /// Every agent a thread in `folder` can go on with, each with its commands and what to type for one: its own, then the
 /// skills it finds there. agy's and grok's can't be listed: they have no `commands`.
 pub(crate) fn composer(agents: &[agents::AgentInfo], machine: &str, folder: &std::path::Path) -> Value {
@@ -405,7 +416,7 @@ pub(crate) fn composer(agents: &[agents::AgentInfo], machine: &str, folder: &std
         let own = slash::builtins(&info.name);
         if own.is_empty() || !info.installed { continue; }
         let command = |name: &str, about: &str, text: String| json!({"name": name, "about": koala::short(about), "text": text});
-        let mut all: Vec<Value> = own.iter().map(|(name, about)| command(name, about, format!("/{name}"))).collect();
+        let mut all: Vec<Value> = own.iter().filter(|(name, _)| without_a_screen(&info.name, name)).map(|(name, about)| command(name, about, format!("/{name}"))).collect();
         all.extend(slash::skills(&info.name, folder).iter().filter(|s| !own.iter().any(|(name, _)| *name == s.name))
             .map(|s| command(&s.name, &s.about, slash::call_skill(&info.name, &s.name, ""))));
         a["commands"] = json!(all);
@@ -747,6 +758,8 @@ mod tests {
         assert_eq!(of(0, "tidy-beds"), Some(json!({"name": "tidy-beds", "about": "Tidies up", "text": "/tidy-beds"})));
         assert_eq!(of(1, "water-beds").unwrap()["text"], "Use the water-beds skill.");
         assert!(of(1, "tidy-beds").is_none(), "claude's alone");
+        for name in ["mcp", "permissions", "memory", "agents", "rewind", "status"] { assert!(of(0, name).is_none(), "{name} opens a screen"); }
+        for name in ["approvals", "review", "diff", "mention"] { assert!(of(1, name).is_none(), "{name} opens a screen"); }
         for i in [2, 3, 4] { assert!(told["agents"][i].get("commands").is_none(), "{}", told["agents"][i]); }
         assert_eq!(told["agents"][4]["missing"], "Not installed on MacBook");
         assert!(told["agents"][0].get("missing").is_none());

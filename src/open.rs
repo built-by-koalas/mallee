@@ -22,8 +22,8 @@ pub(crate) struct Opened {
     asked: String,
     t: Thread,
     helpers: Vec<Row>,
-    /// the background commands that run in its checkout
-    jobs: Vec<Job>,
+    /// the background commands that run in its checkout. None: not known
+    jobs: Option<Vec<Job>>,
     /// what was said to it at rest, while its agent starts
     starting: Option<String>,
     /// whether a review is kept of its checkout, and when that was looked for
@@ -78,11 +78,14 @@ impl Opened {
         state["cwd"] = json!(tilde(folder));
         state["helpers"] = json!(self.helpers);
         // (its program alone: a job's arguments are kept nowhere, they can hold a secret)
-        let jobs = self.jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started}));
-        if !self.jobs.is_empty() { state["jobs"] = jobs.collect(); }
-        // only where the agent says how much it can hold: codex. Its input counts what was cached, and what it wrote there
+        if let Some(jobs) = &self.jobs {
+            state["jobs"] = jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started})).collect();
+        }
+        // only where the agent says how much it can hold: codex. Its input counts what was cached, and what it wrote there.
+        // Once compacted, and when its window is full, it says 0 of each: not known until its next reply
         if let Some(u) = s.live.values().rev().find_map(|t| t.usage.as_ref()).filter(|u| u.window > 0) {
-            state["context"] = json!({"held": u.input + u.cache_read + u.out, "most": u.window});
+            let held = u.input + u.cache_read + u.out;
+            if held > 0 { state["context"] = json!({"held": held, "most": u.window}); }
         }
         // run on another machine from a pane here: its conversation is kept there
         if self.elsewhere().is_some() { state["transcript"] = json!(false); }
@@ -328,8 +331,9 @@ impl Home {
                 return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}. Open the thread there."))));
             }
             let (folder, host, tx, id) = (o.folder().to_owned(), self.host.clone(), s.tx.clone(), id.clone());
-            // a list of models can take its agent some seconds
-            self.phone.work.go(move || {
+            // a list of models can take its agent some seconds, or hang: not `work`, which a phone that left would wait for,
+            // the thread still held
+            std::thread::spawn(move || {
                 let told = crate::serve::composer(&crate::agents::all(), &host, Path::new(&folder));
                 let _ = tx.send(Msg::Home(News::Reviewed(id, Ok(told))));
             });
@@ -452,7 +456,7 @@ impl Home {
     #[cfg(test)]
     pub(crate) fn sample_open(&self, s: &mut Session) {
         let t = self.threads[0].clone();
-        s.opened = Some(Box::new(Opened { asked: "pane:7:%2".into(), helpers: self.helpers(&t.row.thread), jobs: vec![], t, starting: None, review: Default::default() }));
+        s.opened = Some(Box::new(Opened { asked: "pane:7:%2".into(), helpers: self.helpers(&t.row.thread), jobs: None, t, starting: None, review: Default::default() }));
     }
 
     /// A codex helper's approval, of a command longer than a screen.
@@ -501,9 +505,9 @@ impl Home {
     }
 
     /// Those of its checkout, when that is on this machine.
-    fn jobs_of(&self, t: &Thread) -> Vec<Job> {
-        if t.pane.as_ref().is_some_and(|p| !p.machine.is_empty()) { return vec![]; }
-        self.jobs.iter().filter(|j| j.run.wt == t.head.cwd).cloned().collect()
+    fn jobs_of(&self, t: &Thread) -> Option<Vec<Job>> {
+        if t.pane.as_ref().is_some_and(|p| !p.machine.is_empty()) { return None; }
+        Some(self.jobs.as_ref()?.iter().filter(|j| j.run.wt == t.head.cwd).cloned().collect())
     }
 
     /// The open thread as the list now has it: named, with other helpers, taken up on the desktop.
@@ -849,25 +853,41 @@ mod tests {
         let job = |name: &str, wt: &str| Job { session: String::new(), pane: "%9".into(), status: crate::job::Status::Running,
             run: crate::job::Run { id: "1".into(), name: name.into(), wt: wt.into(), cwd: wt.into(), owner: "claude %1".into(), thread: None, program: "cargo".into(), head: String::new(), branch: None, started: 1796032000 } };
         let here = dir.path().to_str().unwrap();
-        home.jobs = vec![job("phone-tests", here), job("others", "/src/elsewhere")];
+        home.jobs = Some(vec![job("phone-tests", here), job("others", "/src/elsewhere")]);
         ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
         let state = crate::serve::state(&s);
         assert_eq!(state["jobs"], json!([{"name": "phone-tests", "program": "cargo", "status": "running", "started": 1796032000}]));
         assert!(state.get("context").is_none());
-        // over: told, and no field where none runs
-        (home.jobs, s.dirty) = (vec![], false);
+        // over: none runs. Not to be read: no field, which is not the same
+        (home.jobs, s.dirty) = (Some(vec![]), false);
         home.refresh(&mut s);
-        assert!(s.dirty && crate::serve::state(&s).get("jobs").is_none());
+        assert!(s.dirty && crate::serve::state(&s)["jobs"] == json!([]));
+        home.jobs = None;
+        home.refresh(&mut s);
+        assert!(crate::serve::state(&s).get("jobs").is_none());
         // a job here is none of a thread that works on another machine, in a folder of the same name
-        home.jobs = vec![job("phone-tests", here)];
+        home.jobs = Some(vec![job("phone-tests", here)]);
         let mut away = at_rest("a", dir.path());
         away.pane = Some(mux::Pane { machine: "box".into(), ..Default::default() });
-        assert!(home.jobs_of(&away).is_empty());
+        assert!(home.jobs_of(&away).is_none());
 
         let said = |n, window| Box::new(types::Turn { n, kind: "said".into(), usage: Some(Box::new(types::Usage { input: 700, cache_read: 95_000, cache_write: 200, out: 300, window, ..Default::default() })), ..Default::default() });
         s.live.insert(1, said(1, 258_000));
         s.live.insert(2, Box::new(types::Turn { n: 2, kind: "asked".into(), ..Default::default() }));
         assert_eq!(crate::serve::state(&s)["context"], json!({"held": 96_000, "most": 258_000}));
+        // compacted, codex says 0 of each and only the sum anew; with a full window, the sum is the window
+        let file = dir.path().join("codex.jsonl");
+        for total in [33_859, 258_000] {
+            let zero = json!({"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": total});
+            let lines = [json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"text": "Done."}]}}),
+                json!({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": zero, "model_context_window": 258_000}}})];
+            std::fs::write(&file, lines.map(|l| format!("{l}\n")).concat()).unwrap();
+            let conv = crate::readers::Conversation { agent: "codex", id: "c".into(), file: file.clone(), ..Default::default() };
+            let turn = crate::readers::Follower::new(conv).changes().pop().unwrap();
+            assert_eq!(turn.usage.as_ref().map(|u| u.window), Some(258_000));
+            s.live.insert(3, Box::new(turn));
+            assert!(crate::serve::state(&s).get("context").is_none(), "{total}: not 0");
+        }
         // one that doesn't say how much it can hold is not guessed at
         s.live.insert(3, said(3, 0));
         assert!(crate::serve::state(&s).get("context").is_none());
@@ -982,7 +1002,7 @@ mod tests {
             (s.agent, s.state.asks) = (agent.into(), Some(a.clone()));
             let mut asks = asks::describe(a, agent);
             let before = asks.clone();
-            Opened { asked: "claude:a".into(), t: at_rest("a", &dir), helpers: vec![], jobs: vec![], starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", &dir), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert!(asks::unchanged(&asks, &before) && asks::unchanged(&before, &asks), "echoed with or without it");
             asks.get("plan").cloned()
         };
@@ -1052,7 +1072,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.jsonl");
         std::fs::write(&file, "{\"cwd\":\"/srv/shop\"}\n{\"cwd\":\"/srv/shop/packages/api\"}\n{\"type\":\"summary\"}\n").unwrap();
-        let mut o = Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: vec![], starting: None, review: Default::default() };
+        let mut o = Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, review: Default::default() };
         (o.t.head.cwd, o.t.head.conv.cwd, o.t.head.conv.agent, o.t.head.conv.file) = ("/srv/shop".into(), "/srv/shop".into(), "claude", file);
         assert_eq!(o.works_in(), "/srv/shop/packages/api");
         // of another agent, the folder it began in, not its checkout
@@ -1069,7 +1089,7 @@ mod tests {
         s.state.asks = Some(types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], prompt: Some("r1".into()), numbered: true, ..Default::default() });
         let told = |s: &Session| {
             let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude");
-            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: vec![], starting: None, review: Default::default() }.tell_leave(s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(s, &mut asks, "/srv/shop");
             asks
         };
         let lost = told(&s);
@@ -1092,7 +1112,7 @@ mod tests {
         for a in boxes {
             let mut asks = asks::describe(&a, "claude");
             s.state.asks = Some(a);
-            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: vec![], starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert_eq!((asks["kind"].as_str(), asks.get("once")), (Some("permission"), None), "{asks}");
         }
     }
@@ -1169,7 +1189,7 @@ mod tests {
         home.threads = vec![at_rest("a", dir.path())];
         let looked = |ago, kept| std::cell::Cell::new(Some((Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), kept)));
         for (ago, kept, told) in [(11, true, true), (11, false, false), (1, true, false)] {
-            s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: home.threads[0].clone(), helpers: vec![], jobs: vec![], starting: None, review: looked(ago, kept) }));
+            s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: home.threads[0].clone(), helpers: vec![], jobs: None, starting: None, review: looked(ago, kept) }));
             s.dirty = false;
             home.refresh(&mut s);
             assert_eq!(s.dirty, told, "{ago} {kept}");
