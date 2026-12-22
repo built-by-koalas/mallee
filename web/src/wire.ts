@@ -130,6 +130,9 @@ export interface Question {
   deny?: number;
   /** the agent's approval of the plan it gave */
   plan?: boolean;
+  /** which plan that is: a choice may be offered only beside the text `plan` gives with this same `version`. Missing: not
+   *  known, and it can only be answered in its own terminal */
+  plan_version?: string;
 }
 
 export interface ChangedFile { path: string; added?: number; removed?: number }
@@ -307,6 +310,8 @@ export interface Calls {
   visible: { params: { visible: boolean }; result: true };
   /** 5. Ends mallee in the browser, in every window. The agents go on */
   stop: { params: Record<string, never>; result: true };
+  /** 4. The plan the open thread's agent gave last, whole */
+  plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
   /** 4. The question as it came, every field: one left out is a difference, and nothing is sent. Choices from 1 (several only where `multi`), or words of one's own where `custom` */

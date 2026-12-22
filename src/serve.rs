@@ -623,7 +623,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             let opened = s.opened.is_some();
             let a = s.state.asks.clone().ok_or_else(|| if opened { Refusal::Changed } else { "The agent is no longer asking".into() })?;
             let shown = state(s)["asks"].take();
-            if opened && p["question"].is_object() && !crate::asks::unchanged(&p["question"], &shown) { return Err(Refusal::Changed); }
+            if opened && p["question"].is_object() && !(crate::asks::unchanged(&p["question"], &shown) && crate::open::plan_as_read(s, &p["question"], &shown)) { return Err(Refusal::Changed); }
             let (expected, reply) = read_answer(a, &shown, p)?;
             if opened {
                 let request = p["question"]["request"].as_str().ok_or("This question can only be answered on its own screen.")?;
