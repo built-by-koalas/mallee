@@ -534,13 +534,8 @@ pub(crate) fn reply_locked(pane: &str, agent: &str, expected: &Asks, reply: &Rep
                     std::thread::sleep(Duration::from_millis(100));
                     if current().is_err() || hooked && permission(pane) != hook { return Ok(()); }
                 }
-                // the mark came to the choice, and the same request stands 2 s later: its number only moved there. (A next box
-                // begins on its first)
-                if hooked && a.selected != n && n != 1 && current()?.selected == n {
-                    asks_it()?;
-                    return prompt.keys(keys, false);
-                }
-                return Err("claude still asks this, or asks it again. Look before you answer.".into());
+                // no Enter, wherever its mark stands: a box that goes later still would leave it to the next question
+                return Err("claude still asks this, or asks it again. Look before you answer. Finish this in Terminal.".into());
             }
             prompt.keys(keys, redraw)
         });
