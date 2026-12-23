@@ -4,7 +4,9 @@ would close the shell does nothing, and a fork leaves both.
 Scripted agents, a private tmux: python3 tests/own_shell_terminal.py <mallee> --browser=chromium [--side=6] [part of a scene's name ...]"""
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import signal
 import subprocess
 import time
 
@@ -23,10 +25,13 @@ WORDS = "Paint the gate, quick"
 STARTS = changed(SWITCHED, ("import json, os, re, select, subprocess, sys, textwrap, time, tty\n", """import json, os, re, select, subprocess, sys, textwrap, time, tty
 import pathlib, signal
 if os.isatty(0):
+    pathlib.Path(os.environ["HOME"], "itself").write_text(str(os.getpid()))
     pathlib.Path(os.environ["HOME"], "its").write_text(str(subprocess.Popen(["sleep", "986"]).pid))
     if pathlib.Path(os.environ["HOME"], "deaf").exists():
         for one in (signal.SIGTERM, signal.SIGHUP): signal.signal(one, signal.SIG_IGN)
 """))
+LONG = "Paint the fence"   # (works till it is told to end)
+OWN = ("own terminal", "own shell", "shell of your own")
 SESSIONS = ("mallee-own", "work")   # (only the first is told apart by its name)
 
 
@@ -36,8 +41,10 @@ def runs(pid: str) -> bool: return Path(f"/proc/{pid}").exists()
 class Shell:
     """The person's: a sleep in the background, then the agent in front, which the hook's own command tells mallee of."""
 
-    def __init__(self, m: Mallee, session: str, agent: str, words: str):
+    def __init__(self, m: Mallee, session: str, agent: str, words: str, script: bool = False):
+        """`script`: the agent is begun by one of the person's, which has more to do after it."""
         self.m, self.agent = m, agent
+        mux(m.home, "new-session", "-d", "-s", "yard", "cat")   # (another of the person's: with its last pane tmux itself would end)
         self.pane = str(mux(m.home, "new-session", "-d", "-x", "140", "-y", "45", "-s", session, "-c", str(m.repo), "-P", "-F", "#{pane_id}",
                             "env", "HISTFILE=/dev/null", "bash", "--norc"))
         self.shell = str(mux(m.home, "display", "-pt", self.pane, "#{pane_pid}"))
@@ -46,23 +53,34 @@ class Shell:
         typed_there(m, self.pane, f"sleep 987 & echo $! > {beside}")
         until("the sleep never began", lambda: beside.exists() and beside.read_text().strip())
         self.beside = beside.read_text().strip()
-        typed_there(m, self.pane, f"(exec -a {agent} python3 {m.home}/bin/{agent})")
+        begin = f"(exec -a {agent} python3 {m.home}/bin/{agent})"
+        if script: (m.home / "work.sh").write_text(f"{begin}\necho on > {m.home}/went_on\nsleep 984\n")
+        typed_there(m, self.pane, f"bash {m.home}/work.sh" if script else begin)
         until("the agent never began", lambda: (m.home / "launched").exists() and any(row[0] == self.pane for row in launched(m)))
         self.conv = next(row[1] for row in launched(m) if row[0] == self.pane)
         self.its = (m.home / "its").read_text()
-        self.pid = subprocess.run(["ps", "-o", "tpgid=", "-p", self.shell], text=True, stdout=subprocess.PIPE, check=True).stdout.strip()
-        assert self.pid not in (self.shell, self.beside) and runs(self.pid), f"which one is the agent? {self.pid}"
+        self.pid = (m.home / "itself").read_text()
+        group = subprocess.run(["ps", "-o", "tpgid=", "-p", self.shell], text=True, stdout=subprocess.PIPE, check=True).stdout.strip()
+        assert (self.pid == group) != script and runs(self.pid), f"the agent is {self.pid}, in front is {group}"
         subprocess.run([tui_terminal.BIN, "adopt", agent], cwd=m.repo, env={**m.env, "TMUX_PANE": self.pane}, check=True)
         assert label(m, self.pane, "agent") == agent and not label(m, self.pane, "started"), "mallee didn't take it in as one begun by hand"
+        assert label(m, self.pane, "adopted") == f"group:{group}", label(m, self.pane, "adopted")
         if words:
             typed_there(m, self.pane, words)
-            rests(m, agent, self.pane)
+            if "quick" in words: rests(m, agent, self.pane)
             mux(m.home, "set-option", "-p", "-t", self.pane, "@mallee_session", self.conv)   # (as its hook says it)
 
     def stays(self, when: str) -> None:
         there = self.pane in panes(self.m) and str(mux(self.m.home, "display", "-pt", self.pane, "#{pane_pid}")) == self.shell
         assert there and runs(self.shell) and runs(self.beside), \
             f"{when}: pane {'there' if there else 'GONE'}, shell {'runs' if runs(self.shell) else 'GONE'}, the sleep beside it {'runs' if runs(self.beside) else 'GONE'}"
+
+    def let_go(self) -> None:
+        """It counts as an agent's no more: by its label, or in the list of threads."""
+        try: return until("", lambda: not label(self.m, self.pane, "agent"), 10)
+        except AssertionError: pass
+        with tab(self.m) as w: at = [row.get("at") or "" for row in w.told("home")["threads"]]
+        assert not any(one.endswith("#" + self.pane) for one in at), f"the bare shell is still listed as {self.agent}: {at}"
 
     def answers(self) -> None:
         """It takes a command again, as the person's own."""
@@ -91,9 +109,7 @@ def ends(m: Mallee, s: Shell, way: str) -> None:
         time.sleep(1)   # (tmux 3.4 loses a press that comes at once)
         t.click("Stop")
         return
-    t = opened(m, WORDS)
-    t.expect("Done with it.")
-    time.sleep(2)
+    t = shown(m)
     if way == "slash": return sends(t, "/stop")
     t.keys("C-x")
     t.expect(f"Stop {s.agent}?")
@@ -115,39 +131,105 @@ def ended(browser: Browser, m: Mallee, how: str) -> None:
     time.sleep(2)   # (what goes with it goes in that time)
     s.stays("after its end")
     s.answers()
+    s.let_go()
     # (one that mallee opened closes with its pane, as ever; `mallee stop` ends every one of the folder)
     assert (mallees in panes(m)) == (way != "command"), f"mallee's own agent {mallees}: {panes(m)}"
     if way == "thread": until("its thread isn't in the archive", lambda: s.conv in "".join(f.read_text() for f in m.home.rglob("mallee/archived")), 10)
 
 
+def shown(m: Mallee) -> Terminal:
+    """The terminal, with its thread in front, at rest."""
+    t = opened(m, WORDS)
+    t.expect("Done with it.")
+    time.sleep(2)
+    return t
+
+
+def twice(t: Terminal) -> None:
+    t.keys("C-x")
+    t.expect("Stop claude?")
+    time.sleep(1)
+    t.keys("C-x")
+
+
 def hard(browser: Browser, m: Mallee, how: str) -> None:
-    """One that doesn't end when told to ("deaf"), or of which mallee has another process noted ("other"): ended alone all the same, or said
-    that it was not stopped. Its shell is never closed for it."""
+    """One that doesn't end when told to ("deaf"), or of which mallee has another process noted ("other"): said, and nothing is closed or
+    killed; killed, it would leave the person's terminal without echo."""
     why, session = how.split("_", 1)
     m.agent("Count the pears")
     switching(m, "claude")
     if why == "deaf": (m.home / "deaf").touch()
     s = Shell(m, session, "claude", WORDS)
     if why == "other": mux(m.home, "set-option", "-p", "-t", s.pane, "@mallee_adopted", f"group:{s.beside}")
-    t = opened(m, WORDS)
-    t.expect("Done with it.")
-    time.sleep(2)
-    t.keys("C-x")
-    t.expect("Stop claude?")
-    time.sleep(1)
-    t.keys("C-x")
-    time.sleep(10)
+    t = shown(m)
+    twice(t)
+    time.sleep(8)
     print(f"      the agent {'runs' if runs(s.pid) else 'ended'}; the window:\n{whole(t)}", flush=True)
     s.stays("after its Stop")
-    if runs(s.pid): assert "Not stopped" in whole(t) or "still runs" in whole(t), "it runs, and mallee doesn't say so"
-    else: s.answers()
+    assert runs(s.pid), "it was killed"
+    assert any(one in whole(t) for one in ("Not stopped", "still runs", *OWN)), "it runs, and mallee doesn't say so"
+    assert label(m, s.pane, "agent") == "claude", "it runs, and mallee let it go"
+
+
+def script(browser: Browser, m: Mallee, session: str) -> None:
+    """Begun by a script of the person's, which is of the same group: the agent ends, and the script goes on with what comes after it."""
+    m.agent("Count the pears")
+    switching(m, "claude")
+    s = Shell(m, session, "claude", WORDS, script=True)
+    twice(shown(m))
+    until("the agent runs on", lambda: not runs(s.pid), 15)
+    until("the script ended with it", lambda: (m.home / "went_on").exists(), 5)
+    time.sleep(2)
+    s.stays("after its end")
+    front = subprocess.run(["ps", "-o", "tpgid=", "-p", s.shell], text=True, stdout=subprocess.PIPE, check=True).stdout.strip()
+    assert front != s.shell, "the script ended too"
+    s.let_go()
+
+
+def left(browser: Browser, m: Mallee, session: str) -> None:
+    """The agent ended by itself and nobody said so, as codex; the person runs something else there. `mallee stop` leaves that alone."""
+    m.agent("Count the pears")
+    switching(m, "claude")
+    s = Shell(m, session, "claude", WORDS)
+    os.kill(int(s.pid), signal.SIGKILL)
+    until("it runs on", lambda: not runs(s.pid), 5)
+    assert label(m, s.pane, "agent") == "claude", "its label is gone already: this shows nothing"
+    front = m.home / "front"
+    typed_there(m, s.pane, f"bash -c 'echo $$ > {front}; exec sleep 985'")
+    until("the other program never began", lambda: front.exists() and front.read_text().strip())
+    ends(m, s, "command")
+    time.sleep(4)
+    s.stays("after mallee stop")
+    assert runs(front.read_text().strip()), "what the person runs there was ended"
+    s.let_go()
+
+
+def waiting(browser: Browser, m: Mallee, session: str) -> None:
+    """A message waits while its agent is ended: it never reaches the person's shell, where Enter would run it."""
+    m.agent("Count the pears")
+    switching(m, "claude")
+    s = Shell(m, session, "claude", LONG)
+    t = opened(m, LONG)
+    time.sleep(3)
+    t.keys("-l", f"touch {m.home}/ran")
+    time.sleep(1)
+    t.keys("M-Enter")
+    t.expect("waits")
+    twice(t)
+    until("the agent runs on", lambda: not runs(s.pid), 15)
+    time.sleep(8)
+    s.stays("after its end")
+    print("      the shell shows:\n" + screen(m, s.pane), flush=True)
+    assert not (m.home / "ran").exists() and "touch " not in screen(m, s.pane), "the message that waited went into the person's shell"
+    s.answers()
+    s.let_go()
 
 
 def refused(s: Shell, said: list[str]) -> None:
     print("      says:", said, flush=True)
     s.stays("afterwards")
     assert runs(s.pid) and len(launched(s.m)) == 1, f"another one was started, or it ended: {launched(s.m)}"
-    assert any("own terminal" in one or "own shell" in one for one in said), f"not said why: {said}"
+    assert any(word in one for one in said for word in OWN), f"not said why: {said}"
 
 
 def switched(browser: Browser, m: Mallee, how: str) -> None:
@@ -166,9 +248,7 @@ def switched(browser: Browser, m: Mallee, how: str) -> None:
             said = w.ask("switch", {"thread": f"{agent}:{s.conv}", "target": state["target"], "from": has, "to": chosen(agent, shops(agent)[0])})
             time.sleep(8)
         return refused(s, [said.get("error", str(said))])
-    t = opened(m, WORDS)
-    t.expect("Done with it.")
-    time.sleep(2)
+    t = shown(m)
     sends(t, "/harness codex" if way == "harness" else f"/model {shops(agent)[0]}")
     said = feet(t, 5)
     if way == "harness" and "codex" in boxed(t) + " ".join(said) and not any("own" in one for one in said):
@@ -182,9 +262,7 @@ def typed_in(browser: Browser, m: Mallee, session: str) -> None:
     m.agent("Count the pears")
     switching(m, "claude")
     s = Shell(m, session, "claude", WORDS)
-    t = opened(m, WORDS)
-    t.expect("Done with it.")
-    time.sleep(2)
+    t = shown(m)
     sends(t, "/model haiku")
     until("it was never typed", lambda: typed(m) == ["/model haiku"], 15)
     time.sleep(3)
@@ -197,9 +275,7 @@ def forked(browser: Browser, m: Mallee, session: str) -> None:
     switching(m, "claude")
     switching(m, "codex")
     s = Shell(m, session, "claude", WORDS)
-    t = opened(m, WORDS)
-    t.expect("Done with it.")
-    time.sleep(2)
+    t = shown(m)
     picks(t, "/fork codex")
     taken_over(m, t, "codex", "Mow the lawn, quick", stays=s.pane)
     s.stays("after a fork")
@@ -210,4 +286,5 @@ if __name__ == "__main__":
     ends_cleanly()
     main(once(each(ended, *(f"{way}_{session}" for way in ("slash", "command", "keys", "thread", "row") for session in SESSIONS))
               | each(switched, *(f"{way}_{session}" for way in ("model", "harness", "browser") for session in SESSIONS))
-              | each(hard, *(f"{why}_{session}" for why in ("deaf", "other") for session in SESSIONS)) | each(typed_in, *SESSIONS) | each(forked, *SESSIONS)))
+              | each(hard, *(f"{why}_{session}" for why in ("deaf", "other") for session in SESSIONS))
+              | each(script, *SESSIONS) | each(left, *SESSIONS) | each(waiting, *SESSIONS) | each(typed_in, *SESSIONS) | each(forked, *SESSIONS)))
