@@ -1,4 +1,4 @@
-//! "Ask all": agy and opencode tell the limits of their plan only to a program of their own, which then asks its maker
+//! "Ask all": agy, grok and opencode tell the limits of their plan only to a program of their own, which then asks its maker
 //! with the person's sign-in. So this runs when the person presses the key for it, and never by itself.
 
 use super::asked::{Failed, keep_asked};
@@ -14,8 +14,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 /// Those that are asked.
-// ponytail: not grok, until it is known what `grok usage` prints: its maker would be asked for what nobody can read
-pub const ASKED: [&str; 2] = ["agy", "opencode"];
+pub const ASKED: [&str; 3] = ["agy", "grok", "opencode"];
 const WITHIN: Duration = Duration::from_secs(30);
 /// More than any of them prints: the rest isn't read.
 const MOST: u64 = 4 << 20;
@@ -65,6 +64,9 @@ fn ask(agent: &str, program: &Path, dir: &Path, within: Duration) -> Told {
         // (one before 1.1.11 would send these words to its model, as a message)
         "agy" => (run(&["--version"]).and_then(|v| if new_enough(&v) { run(&["usage", "--json"]) } else { Err(Failed::TooOld) })
             .and_then(|text| printed(agent, &text).ok_or(Failed::Unreadable)), None),
+        // (before 2 `grok usage` was another command, and what it prints is known of this one on)
+        "grok" => (run(&["--version"]).and_then(|v| if grok_enough(&v) { run(&["usage"]) } else { Err(Failed::TooOld) })
+            .and_then(|text| printed(agent, &text).ok_or(Failed::Unreadable)), None),
         "opencode" => {
             // (the first may start its server, which the second then finds)
             let json = |text: &String| serde_json::from_str::<Value>(text).unwrap_or_default();
@@ -83,6 +85,12 @@ fn new_enough(says: &str) -> bool {
     let of = |word: &str| <[u32; 3]>::try_from(word.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?).ok();
     let numbers: Vec<&str> = says.split_whitespace().filter(|w| w.contains(|c: char| c.is_ascii_digit())).collect();
     matches!(numbers[..], [one] if of(one).is_some_and(|v| v >= [1, 5, 22]))
+}
+
+/// "grok 2.0.25 (…, public 1.0.116) [unified]": the word after its name, 2.0.25 or later.
+fn grok_enough(says: &str) -> bool {
+    let version = says.strip_prefix("grok ").and_then(|says| says.split_whitespace().next()).unwrap_or("");
+    version.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>().is_some_and(|v| v.len() == 3 && v[..] >= [2, 0, 25][..])
 }
 
 /// What a program prints, given nothing to read and no terminal: whole, and only if it ends well by `until`; else it is ended,
@@ -183,6 +191,18 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!((calls.lines().count(), limits == Err(Failed::TooOld)), if asks { (2, false) } else { (1, true) }, "{says}: {calls}");
             assert!(calls.starts_with("--version|"), "{calls}");
+        }
+    }
+
+    #[test]
+    fn a_grok_whose_usage_is_another_command_is_not_asked() {
+        for (says, asks) in [("grok 1.0.116", false), ("", false), ("2.0.25", false), ("grok 2.0.24 (public 2.0.26)", false), ("grok 2.0.25-beta", false), ("grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]", true), ("grok 2.1.0", true)] {
+            let (dir, program) = stand_in("grok", &format!("[ $1 = --version ] && echo '{says}' || echo 'Weekly limit: 7%'"));
+            let (limits, _) = ask("grok", &program, &dir, WITHIN);
+            let calls = std::fs::read_to_string(dir.join("grok.calls")).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(limits.map(|l| l[0].used_percent), if asks { Ok(Some(7.0)) } else { Err(Failed::TooOld) }, "{says}");
+            assert_eq!(calls.lines().map(|l| l.split('|').next().unwrap()).collect::<Vec<_>>(), if asks { vec!["--version", "usage"] } else { vec!["--version"] }, "{says}");
         }
     }
 

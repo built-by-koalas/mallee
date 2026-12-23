@@ -15,8 +15,8 @@ type Window = (String, Option<f64>, Option<i64>, bool, Vec<String>);
 pub enum Failed { NotInstalled, TooOld, NoAnswer, Unreadable }
 
 impl Failed {
-    fn says(self) -> &'static str {
-        match self { Failed::NotInstalled => "not installed here", Failed::TooOld => "needs agy 1.5.22", Failed::NoAnswer => "didn't answer", Failed::Unreadable => "its answer couldn't be read" }
+    fn says(self, agent: &str) -> &'static str {
+        match self { Failed::NotInstalled => "not installed here", Failed::TooOld if agent == "grok" => "needs grok 2.0.25", Failed::TooOld => "needs agy 1.5.22", Failed::NoAnswer => "didn't answer", Failed::Unreadable => "its answer couldn't be read" }
     }
 }
 
@@ -71,7 +71,7 @@ fn show(dir: &Path, agent: &str, now: i64, offset: &impl Fn(i64) -> i64) -> Opti
     let a = read(dir, agent).unwrap_or_default();
     // (one that isn't here and never was has nothing to show)
     let asked = a.at.is_some() || a.failed.is_some_and(|f| f.1 != Failed::NotInstalled);
-    let failed = a.failed.map(|(at, why)| format!("asked {}: {}", clock(at, now, offset), why.says()));
+    let failed = a.failed.map(|(at, why)| format!("asked {}: {}", clock(at, now, offset), why.says(agent)));
     let Some(at) = a.at else { return Some(Shown { why: Some(if asked { "not known yet" } else { "not asked yet" }.into()), failed, asked, limits: vec![] }) };
     // (one that names no end, or no limit at all, holds for a day)
     let still = |end: Option<i64>| now < end.unwrap_or(at + DAY);
