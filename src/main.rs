@@ -1034,6 +1034,8 @@ struct App {
     reviews_seen: Option<(PathBuf, std::collections::HashMap<String, std::time::SystemTime>)>,
     /// The commit each review was last opened at: a put-away one opened again (its head moved) shows again.
     review_heads: std::collections::HashMap<String, String>,
+    /// when an agent last wrote in each, as its file says
+    review_agents: std::collections::HashMap<String, String>,
     reviews_looked: Instant,
     refreshed_at: Instant,
     /// the next look only learns the times (after mallee's own changes, when the review closes)
@@ -1246,6 +1248,7 @@ impl App {
             stack_out: None,
             reviews_seen: None,
             review_heads: Default::default(),
+            review_agents: Default::default(),
             reviews_looked: Instant::now(),
             refreshed_at: Instant::now(),
             reviews_rebase: false,
@@ -4643,13 +4646,17 @@ impl App {
         // reviews are shared by the repository's worktrees: one opened in another worktree is not this one's,
         // nor is a pull request's description kept beside them
         let mut theirs = std::collections::HashSet::new();
+        // (what you did in another tab opens nothing here)
+        let mut by_agent = std::collections::HashSet::new();
         for (slug, _) in &changed {
             let v = std::fs::read_to_string(dir.join(format!("{slug}.json"))).ok().and_then(|f| serde_json::from_str::<serde_json::Value>(&f).ok()).unwrap_or_default();
             if !ours(&v, &self.session.root) {
                 theirs.insert((*slug).clone());
             }
+            let at = v["agent_at"].as_str().unwrap_or_default();
+            if self.review_agents.insert((*slug).clone(), at.into()).unwrap_or_default() != at { by_agent.insert((*slug).clone()); }
             let head = v["head"].as_str().map(String::from).unwrap_or_default();
-            if let Some(was) = self.review_heads.insert((*slug).clone(), head.clone()) && was != head && !head.is_empty() {
+            if let Some(was) = self.review_heads.insert((*slug).clone(), head.clone()) && was != head && !head.is_empty() && by_agent.contains(*slug) {
                 reopened.push((*slug).clone());
             }
         }
@@ -4658,15 +4665,16 @@ impl App {
         }
         changed.retain(|(k, _)| !theirs.contains(*k));
         changed.sort_by_key(|(_, t)| std::cmp::Reverse(**t));
-        let Some((newest, _)) = changed.first() else { return };
+        if changed.is_empty() { return; }
+        let newest = changed.iter().map(|(k, _)| *k).find(|k| by_agent.contains(*k));
         let closing = matches!(self.review_slide, Some((_, false)));
         match self.review.as_mut() {
             Some(r) if !closing && changed.iter().any(|(k, _)| **k == r.slug) => r.load(),
             // another review opened while the agent has the keys: that one, then
-            Some(r) if !closing && self.on_agent && !r.named => {
+            Some(r) if !closing && self.on_agent && !r.named => if let Some(newest) = newest {
                 *r = review::Review::kept(self.session.root.clone(), newest);
                 r.agent = self.session.agent.clone();
-            }
+            },
             // put away, then opened again on a newer commit: asked for again, so it shows
             None if self.parked.as_ref().is_some_and(|p| reopened.contains(&p.slug)) => {
                 if let Some(mut p) = self.parked.take() {
@@ -4682,12 +4690,14 @@ impl App {
                 }
                 self.session.note = format!("Review changed · {}", self.keys.hint("ctrl-r", "open review"));
             }
-            None => {
+            None => if let Some(newest) = newest {
                 let r = review::Review::kept(self.session.root.clone(), newest);
                 self.session.note = format!("{} opened a review · {}", self.session.agent, self.keys.hint("ctrl-alt-l", "go to review"));
                 self.parked = None;
                 self.show_review(r, false);
-            }
+            } else {
+                self.session.note = format!("Review changed · {}", self.keys.hint("ctrl-r", "open review"));
+            },
             _ => {}
         }
         self.session.dirty = true;

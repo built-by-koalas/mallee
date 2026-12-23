@@ -981,6 +981,25 @@ fn words_typed_while_a_worktree_is_made_are_the_first_of_its_thread() {
 }
 
 #[test]
+fn a_review_you_wrote_in_another_tab_does_not_open_as_the_agents() {
+    alone("a_review_you_wrote_in_another_tab_does_not_open_as_the_agents", || {
+        assert!(std::process::Command::new("git").args(["init", "-q"]).status().unwrap().success());
+        let (mut app, _tx) = app();
+        let looks = |app: &mut App| { app.reviews_looked = Instant::now().checked_sub(Duration::from_secs(2)).unwrap(); app.watch_reviews(); };
+        let reviews = std::env::current_dir().unwrap().join(".git/mallee-review/reviews");
+        std::fs::create_dir_all(&reviews).unwrap();
+        let writes = |slug: &str, more: &str| std::fs::write(reviews.join(format!("{slug}.json")), format!(r#"{{"version":1,"slug":"{slug}","target":{{"kind":"range"}}{more}}}"#)).unwrap();
+        looks(&mut app);
+        writes("yours", "");
+        looks(&mut app);
+        assert!(app.review.is_none() && app.session.note.starts_with("Review changed"), "{}", app.session.note);
+        writes("agents", r#","agent_at":"2026-12-22T10:00:00Z""#);
+        looks(&mut app);
+        assert!(app.review.as_ref().is_some_and(|r| r.slug == "agents") && app.session.note.contains("opened a review"), "{}", app.session.note);
+    });
+}
+
+#[test]
 fn a_mallee_with_something_on_its_way_does_not_end() {
     alone("a_mallee_with_something_on_its_way_does_not_end", || {
         let ends = |with: fn(&mut App)| { let (mut app, _tx) = app(); with(&mut app); app.can_end() };
