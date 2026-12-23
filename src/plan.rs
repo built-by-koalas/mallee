@@ -69,7 +69,9 @@ impl Plan {
         let unseen = || format!("This plan can't be approved from here: {} may be asking about another version. Answer it in the terminal.", self.agent);
         let now = self.read().ok_or_else(unseen)?;
         if now != shown { return Err(CHANGED.into()); }
-        if self.asked.as_ref().is_some_and(|a| a.trim() != now.trim()) { return Err(unseen()); }
+        // (line by line: line breaks of another kind, or spaces before them, are no other plan)
+        let same = |a: &str| a.trim().lines().map(str::trim_end).eq(now.trim().lines().map(str::trim_end));
+        if self.asked.as_ref().is_some_and(|a| !same(a)) { return Err(unseen()); }
         Ok(())
     }
 

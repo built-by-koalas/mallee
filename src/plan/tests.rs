@@ -295,6 +295,12 @@ fn only_a_plan_that_was_seen_and_is_what_claude_asks_about_may_be_started() {
     let found = |t: &Turn| waiting("claude", &log, [t].into_iter()).unwrap();
     let plan = found(&call);
     assert_eq!(plan.may_start(&plan.text()), Ok(()), "alike but for the empty line at its end");
+    let lines = gives(1, "ExitPlanMode", &file, "# Beds\n\n1. Dig");
+    write(&path, "# Beds  \r\n\r\n1. Dig\r\n", T);
+    assert_eq!(found(&lines).may_start(&found(&lines).text()), Ok(()), "other line breaks, and spaces before them");
+    write(&path, "# Beds\n1. Dig\n", T);
+    assert!(found(&lines).may_start(&found(&lines).text()).is_err(), "a line less is another plan");
+    write(&path, "# Beds\n", T);
     // written to after claude asked: the file is what is shown, and its box can stand on the words before
     write(&path, "# Beds and the table\n", T + 1);
     assert_eq!(plan.may_start("# Beds\n"), Err(CHANGED.into()));

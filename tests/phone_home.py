@@ -992,18 +992,17 @@ def plan_part(home, repo, phone):
     # at claude's own approval Start is the option that lets no edit through by itself, pressed once
     pane, thread, kept = planner("plan with its box")
     phone.state(lambda r: r.get("thread") == thread and r.get("asks"))
-    # its file written to since claude asked, or one that can't be read (a link in its place): seen, and no yes from here
+    # its file written to since claude asked: seen, and no yes from here
     file = home / ".claude/plans" / (kept.name + ".md")
     asked = file.read_text()
+    file.write_text(asked + "\n## 3. Close it\n")
+    no = phone.ask("plan-start", thread=thread, version=here()["version"])
+    assert "another version" in no.get("error", ""), no
+    # a link in its place is no plan file: what is shown are the words claude asks about
     aside = file.with_suffix(".aside")
-    for unseen in ("changed", "a link"):
-        if unseen == "changed": file.write_text(asked + "\n## 3. Close it\n")
-        else:
-            file.rename(aside)
-            file.symlink_to(aside)
-        shown = phone.ask("plan", thread=thread)
-        no = phone.ask("plan-start", thread=thread, version=shown.get("result", {}).get("version", ""))
-        assert "error" in no and (unseen != "changed" or "another version" in no["error"]), (unseen, no)
+    file.rename(aside)
+    file.symlink_to(aside)
+    assert here()["markdown"].strip() == asked.strip(), here()
     file.unlink()
     aside.unlink()
     file.write_text(asked)
