@@ -527,6 +527,9 @@ fn without_chrome_it_is_said_once_and_the_rest_works() {
     view.update(cx, |v, _| v.in_browser = |_, slug| Err(format!("no browser for {slug}")));
     click(cx, "designs-in-browser");
     assert_eq!((view.read_with(cx, |v, _| v.notice.clone()).as_deref(), cx.opened_url()), (Some("no browser for phone"), None));
+    view.update(cx, |v, _| v.in_browser = |_, _| Ok(()));
+    click(cx, "designs-in-browser");
+    assert_eq!(view.read_with(cx, |v, _| v.notice.clone()), None, "it opened this time");
     // Installed since: seen on the next look.
     view.update(cx, |v, _| (v.draw, v.can_draw) = (drawn, || true));
     look(cx);

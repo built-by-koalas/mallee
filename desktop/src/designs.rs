@@ -886,6 +886,8 @@ impl DesignsView {
     /// The canvas in the browser, which needs no Chrome of ours to draw it.
     fn in_browser(&mut self, cx: &mut Context<Self>) {
         let Some(slug) = self.design().map(|d| d.slug.clone()) else { return };
+        self.notice = None;
+        cx.notify();
         let (root, open) = (self.place.1.clone(), self.in_browser);
         let opened = cx.background_spawn(async move { open(&root, &slug) });
         cx.spawn(async move |this, cx| {
