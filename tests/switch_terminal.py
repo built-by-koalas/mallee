@@ -673,12 +673,12 @@ def helper_handed(browser: Browser, m: Mallee, agent: str, to: str) -> None:
     listed = json.loads(subprocess.run([tui_terminal.BIN, "sub", "list", "--all", "--json"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout)
     assert [(row["name"], row["agent"], row["task"]) for row in listed] == [("gate", to, "Paint the gate")], f"listed: {listed}"
     t.expect(f"gate {to}")
-    assert words in whole(t), f"the person's own words don't stand in the thread:\n{whole(t)}"
+    assert words in whole(t) and "Message gate" in whole(t), f"the person's own words don't stand in the thread, or in the box still:\n{whole(t)}"
     t.keys("C-Left")   # (and still when it is opened again)
     t.expect("Count the pears", absent=words)
     t.keys("C-Right")
     t.expect(words)
-    assert words not in screen(m, lead), f"the lead was told it:\n{screen(m, lead)}"
+    assert words not in str(m.words(lead)) + screen(m, lead), f"the lead was told it: {m.words(lead)}\n{screen(m, lead)}"
 
 
 def hand_refused(browser: Browser, m: Mallee) -> None:
