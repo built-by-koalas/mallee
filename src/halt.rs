@@ -731,7 +731,7 @@ mod tests {
                 if n > 0 { says.insert(name, n); }
             }
         }
-        // a start from the screen, and a model typed; `mallee sub start`
-        assert_eq!(says, BTreeMap::from([("session.rs".into(), 2), ("sub.rs".into(), 1)]));
+        // a start from the screen, and a model typed; `mallee sub start`; a lift, in the terminal or on the page
+        assert_eq!(says, BTreeMap::from([("session.rs".into(), 2), ("stop_all.rs".into(), 1), ("sub.rs".into(), 1), ("web.rs".into(), 1)]));
     }
 }
