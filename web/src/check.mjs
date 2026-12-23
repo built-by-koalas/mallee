@@ -915,6 +915,15 @@ const rules = {
     await stop(p).waitFor({ state: "detached" });
     await p.close();
   },
+  async "Esc twice stops the agent as it is now, not as it was when its work began"() {
+    const p = await open("/t/till?sample=retargets");
+    await stop(p).waitFor();
+    await p.waitForTimeout(1500);
+    await box(p).press("Escape");
+    await box(p).press("Escape");
+    await stop(p).waitFor({ state: "detached" });
+    await p.close();
+  },
   async "a slash lists commands, and picking one only fills the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("/re");

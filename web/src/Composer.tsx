@@ -108,6 +108,10 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   // pressed. An Esc that closed something isn't one of the two, nor one from the list or a dialog.
   const stops = up && works && !state?.stopping && !box.stops && !!state?.target;
   const escaped = useRef(-Infinity);
+  // (the newest, as the button has it: the listener stays from the draw where the work began, and `desk.stop` reads its
+  // target and what is on its way)
+  const newest = useRef(open);
+  newest.current = open;
   useEffect(() => {
     if (!stops) return;
     escaped.current = -Infinity;
@@ -117,7 +121,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
       const now = performance.now();
       const twice = here && !e.defaultPrevented && !document.querySelector("dialog[open]") && now - escaped.current < 1000;
       escaped.current = !here || e.defaultPrevented ? -Infinity : twice ? -Infinity : now;
-      if (twice) void desk.stop(open);
+      if (twice) void desk.stop(newest.current);
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
