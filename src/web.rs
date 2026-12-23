@@ -701,7 +701,12 @@ impl Server {
                     Ok(Some(unsure)) if !crate::config_file("phone-starts").join(key).exists() => return unsure,
                     Ok(_) => {}
                 }
-                params["text"] = match self.words.typed("new", key, text) { Ok(typed) => json!(typed), Err(no) => return no };
+                params["text"] = match self.words.typed("new", key, text) {
+                    Ok(typed) => json!(typed),
+                    // its words are the new thread's by now: it is only told which one that is, and nothing is typed again
+                    Err(_) if crate::start::began(&crate::config_file("phone-starts"), key) => json!(text),
+                    Err(no) => return no,
+                };
                 params["key"] = json!(key);
                 let mut told = stream.ask_for(method, params, None, true, rest(None));
                 // it says `maybe` where one can have begun

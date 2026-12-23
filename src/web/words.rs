@@ -190,7 +190,9 @@ impl Words {
     /// These words, which left the box under this key, as the agent gets them.
     pub fn typed(&self, thread: &str, key: &str, text: &str) -> Result<String, Value> {
         let k = read(&self.file(&self.now(thread))).map_err(|e| super::refused(&format!("Your words could not be read, so nothing was sent: {e}"), "unsaved"))?;
-        Ok(self.added.typed(text, k.sent.iter().find(|s| s.key == key).map_or(&[], |s| &s.files)))
+        // (never without its files, unsaid)
+        let Some(s) = k.sent.iter().find(|s| s.key == key) else { return changed("These words are no longer kept here. Nothing was sent.") };
+        Ok(self.added.typed(text, &s.files))
     }
 
     /// The first words of a fork, which are kept with the new thread and not here, as its agent gets them. And what goes with them.
@@ -830,6 +832,7 @@ mod tests {
         assert_eq!(page.words.typed("claude:c3", "start-one", "Plan the shop").unwrap().lines().count(), 3);
         page.words.moved("claude:c3", "claude:c4").unwrap();
         assert_eq!(page.words.typed("claude:c4", "start-one", "Plan the shop").unwrap().lines().count(), 3);
+        assert_eq!(page.words.typed("new", "start-one", "Plan the shop").unwrap_err()["code"], "changed", "never without its file, unsaid");
 
         // long ago: what a box, or words that are still kept, name stays; and all of it where some words can't be read
         let old = |file: &Added| std::fs::File::open(page.words.added.dir.join(format!("{}.pdf", file.id))).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(90 * 86_400)).unwrap();
