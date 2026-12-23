@@ -378,7 +378,10 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
             if !v.is_empty() { mux::tag(new, k, v); }
         }
         mux::tag(new, "since", &now().to_string());
-        mux::tag(new, "sent", &now().to_string());
+        // (started again it was told nothing: what the old one had reported is not news once more)
+        if conv.is_some() {
+            for key in ["sent", "reported"] { let had = tag(old, key); if !had.is_empty() { mux::tag(new, key, &had); } }
+        } else { mux::tag(new, "sent", &now().to_string()); }
         // (for `both_listed`)
         mux::tag(old, "parent_was", &p.parent);
         // Only one pane should answer to the name, even while the two overlap.
@@ -2562,8 +2565,9 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             let w = watches.entry(p.id.clone()).or_default();
             // Delayed command hints must follow this pane even if its name is reused.
             let id = id_of(&p.id);
+            // (one of two after a switch that was cut off was told nothing: its last words are the old one's)
             if let Some((key, words)) = w.step(&root, p, &id)
-                && tag(&p.id, "reported") != key
+                && tag(&p.id, "reported") != key && tag(&p.id, crate::switching::MADE_FOR).is_empty()
             {
                 on(p.id.clone(), key, format!("[{id}] {words}"));
             }

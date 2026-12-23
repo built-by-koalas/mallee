@@ -2937,6 +2937,22 @@ while True:
         });
     }
 
+    /// A helper started again on its conversation doesn't report once more what the one before it had reported.
+    #[test]
+    fn a_helper_started_again_reports_nothing_twice() {
+        apart("a_helper_started_again_reports_nothing_twice", || {
+            let here = std::env::var("HOME").unwrap();
+            let screen = "Done.\n  ┃\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀";
+            let [lead, old, new] = ["lead", "old", "new"].map(|n| shown(n, "opencode", screen));
+            for (k, v) in [("parent", lead.as_str()), ("name", "tests"), ("session", "x1"), ("sent", "100"), ("reported", "100:replied:t7")] { tag(&old, k, v); }
+            for (k, v) in [("parent", SWITCHING), ("name", "tests")] { tag(&new, k, v); }
+            let done = crate::sub::replace(&here, &old, &new, "two", Some("x1"), 0);
+            let has = ["parent", "sent", "reported"].map(|k| tagged(&new, k));
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((done, has), (Ok(()), [lead, "100".into(), "100:replied:t7".into()]));
+        });
+    }
+
     /// Nothing is marked from a screen that can't be read.
     #[test]
     fn an_unread_screen_marks_no_model() {
