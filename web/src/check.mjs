@@ -939,6 +939,20 @@ const rules = {
     await stop(p).waitFor({ state: "detached" });
     await p.close();
   },
+  async "an @ lists files, and taking one only writes its name into the box"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("read @READ");
+    await p.getByRole("group", { name: "Files to name" }).getByRole("button", { name: "README.md" }).click();
+    await p.waitForFunction(() => document.querySelector("textarea").value === "read @README.md ");
+    await p.close();
+  },
+  async "a new thread can work in a copy that is there already"() {
+    const p = await open("/new?sample=shop");
+    await p.getByLabel("Where it works").selectOption({ label: "In the copy “till”" });
+    assert.equal(await p.getByLabel("Where it works").inputValue(), "copy:till");
+    await p.getByText("Changes show up in till right away.").waitFor();
+    await p.close();
+  },
   async "a slash lists commands, and picking one only fills the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("/re");

@@ -600,6 +600,8 @@ class Host {
     const kept = this.kept.get(id) ?? new Keeps();
     this.kept.set(id, kept);
     switch (ask.method) {
+      case "names":
+        return { names: ["src/till.ts", "src/till.test.ts", "README.md"].filter((p) => p.includes(ask.params.typed)).map((path) => ({ path, text: `@${path} ` })) };
       case "commands":
         return { agent: "claude", commands: [{ name: "/compact", about: "Make the conversation shorter", kind: "own", text: "/compact " }, { name: "/review", about: "Read the changes", kind: "skill", text: "/review " }, { name: "/config", about: "Settings", kind: "own" }] };
       case "places":
