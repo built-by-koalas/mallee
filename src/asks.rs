@@ -237,6 +237,7 @@ fn redraws(pane: &str) -> Option<Appearance> {
     }
 }
 
+/// Said once a key has gone (`Prompt::changed`): before that, `sub::CHANGED` says that nothing did.
 const CHANGED: &str = "The question or agent changed. Check Terminal before answering.";
 pub const ANSWERED: &str = "Finish it in its own terminal if this stays: the agent hasn't taken your answer yet.";
 
@@ -394,6 +395,8 @@ struct Prompt<'a> {
     told: std::cell::Cell<bool>,
     /// a key went that can answer it: kept on the pane, for whoever answers next
     answers: std::cell::Cell<bool>,
+    /// any key went, also one that only moves the mark
+    went: std::cell::Cell<bool>,
     /// what `tried` will say of an edit taller than its window: its transcripts are read before the last look, never after
     tall: Option<String>,
 }
@@ -403,8 +406,11 @@ impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
         let stamp = appearance(pane, agent, expected).filter(|s| &standing_id(pane, agent, expected, s).0 == id).ok_or(crate::sub::CHANGED)?;
-        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: Default::default(), tall: leave::tall_edit(agent, expected).then(|| answered_at(pane, agent, expected)) })
+        Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: Default::default(), went: Default::default(), tall: leave::tall_edit(agent, expected).then(|| answered_at(pane, agent, expected)) })
     }
+
+    /// Why it isn't answered, or not to its end: whoever chose is told that nothing was sent wherever that is known.
+    fn changed(&self) -> &'static str { if self.went.get() { CHANGED } else { crate::sub::CHANGED } }
 
     /// From here on nobody else answers it. Kept before the key goes, were this ended in between.
     fn goes(&self) {
@@ -420,12 +426,13 @@ impl<'a> Prompt<'a> {
         self.check(redraw)?;
         self.goes();
         self.used();
+        self.went.set(true);
         crate::mux::keys(self.pane, keys)
     }
 
     fn check(&self, redraw: bool) -> Result<(), String> {
         let mut stamp = self.stamp.borrow_mut();
-        *stamp = appearance(self.pane, &self.agent, &self.asks).filter(|s| stamp.accepts(s, redraw)).ok_or(CHANGED)?;
+        *stamp = appearance(self.pane, &self.agent, &self.asks).filter(|s| stamp.accepts(s, redraw)).ok_or_else(|| self.changed())?;
         Ok(())
     }
 
@@ -446,12 +453,14 @@ impl<'a> Prompt<'a> {
         self.used();
         // (sent on from its ticks, a set of questions shows the next)
         if keys == ["Right"] { moves_on(self.pane, &self.asks); }
+        self.went.set(true);
         crate::mux::keys(self.pane, keys)
     }
 
     fn paste(&self, text: &str, redraw: bool) -> Result<(), String> {
         self.check(redraw)?;
         self.used();
+        self.went.set(true);
         crate::mux::under().paste(self.pane, text)
     }
 }
@@ -542,7 +551,7 @@ pub fn no(agent: &str, a: &Asks) -> Option<u64> {
 /// came in its place, Escape is a no to that one too.
 fn refuse(prompt: &Prompt<'_>, expected: &Asks) -> Result<(), String> {
     let (pane, agent) = (prompt.pane, prompt.agent.as_str());
-    let screen = look(pane, agent, expected).ok_or(CHANGED)?.0;
+    let screen = look(pane, agent, expected).ok_or_else(|| prompt.changed())?.0;
     // its box says what Escape does there; opencode's doesn't, and it is its Reject (mallee_driver::asks::answer)
     let says = agent == "opencode" || screen.lines().rev().filter(|l| !l.trim().is_empty()).take(6).any(|l| { let l = l.to_lowercase(); l.contains("esc to ") || l.contains("(esc)") });
     if !says || codex::noting(&screen) || crate::tmux::line_input(pane)? { return Err("Say no in Terminal. Nothing was answered.".into()); }
@@ -611,8 +620,8 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
     // answered, it goes on: a message that waits elsewhere is not for this turn
     crate::acts::mark(pane, crate::acts::Act::Steered);
     let current = || parse(pane, agent, &crate::mux::capture(pane))
-        .filter(|a| same_content(a, expected)).ok_or(CHANGED);
-    let mut a = look(pane, agent, expected).ok_or(CHANGED)?.1;
+        .filter(|a| same_content(a, expected)).ok_or_else(|| prompt.changed());
+    let mut a = look(pane, agent, expected).ok_or_else(|| prompt.changed())?.1;
     if agent == "codex" && takes_note(expected) { return codex::reply(&prompt, expected, reply); }
     let (ns, custom) = match reply {
         Reply::Note(..) => return Err("This question does not take notes".into()),
@@ -657,7 +666,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
         if auto_notice(&a) {
             // Claude can ignore Enter while mounting the notice: it has to stand a while. Never retry into the approval.
             std::thread::sleep(Duration::from_secs(1));
-            look(pane, agent, expected).ok_or(CHANGED)?;
+            look(pane, agent, expected).ok_or_else(|| prompt.changed())?;
             prompt.answer(&[&a.keys[n as usize - 1]], false)?;
             for _ in 0..10 {
                 std::thread::sleep(Duration::from_millis(80));
@@ -983,6 +992,19 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     agent.typed("111112");
     the_look_after_an_answer_keeps_nobody_waiting(dir, asked);
     a_box_drawn_again_after_a_blank_screen_still_asks(dir, asked);
+    a_question_gone_before_any_key_says_that_nothing_was_sent(dir, asked);
+}
+
+/// Another stands there as the answer comes, and what names it is still the first one's: its words are looked for, and not found.
+#[cfg(test)]
+fn a_question_gone_before_any_key_says_that_nothing_was_sent(dir: &std::path::Path, asked: &str) {
+    let agent = Late::new(dir, "codex", json!({"asked": [asked], "next": [asked.replace("colour", "style")]}));
+    agent.put("reads", "");
+    agent.hook("one");
+    let first = agent.asks();
+    agent.put("mode", "next");
+    assert_eq!(agent.answer(&first, 1), Err(crate::sub::CHANGED.to_string()));
+    agent.typed("");
 }
 
 /// The number goes, and a second later its box is gone for a moment, and drawn again: that is no answer taken.
