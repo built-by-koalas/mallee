@@ -2777,6 +2777,8 @@ while True:
             late.take(told);
             let late = (by_channel, late.switch.is_none(), late.pane(), late.note.clone());
             tag(&new[0], "follower", &std::process::id().to_string());
+            // (up by now, it says its conversation as the one before it did)
+            tag(&new[0], "session", "ses_1");
             // a thread at rest is woken on the model chosen with the words, but an agent that runs isn't told them for that
             let chosen = |id: &str| {
                 let mut s = shows("");
@@ -2840,6 +2842,8 @@ while True:
             (kept_by.model, kept_by.effort) = ("two".into(), "high".into());
             kept_by.queue.push("later".to_string().into());
             kept_by.watch(false);
+            // (mallee wrote on it which conversation it has when it was opened or first seen)
+            tag(&left, "conv", "ses_1");
             keep(&left, "c1", [&left, &half]).unwrap();
             let mut ended = false;
             for _ in 0..100 {
