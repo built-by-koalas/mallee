@@ -202,7 +202,8 @@ pub(crate) fn claude_offers_tab(screen: &str) -> bool {
 pub(crate) fn claude_normal(screen: &str) -> bool {
     let lines: Vec<&str> = screen.lines().collect();
     let Some(region) = editor("claude", &lines) else { return false };
-    let under: Vec<&str> = lines.iter().skip(region.end + 1).map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let under: Vec<&str> = lines.iter().skip(region.end + 1).map(|l| l.trim())
+        .filter(|l| !matches!(*l, "" | "-- INSERT --" | "-- NORMAL --")).collect();
     // (a row "❯ garden main" alone can be the person's; with others it can be a list)
     let choice = |l: &str| {
         let words = l.trim_start_matches(['❯', '›', '>']).trim_start();
