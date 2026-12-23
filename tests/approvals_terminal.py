@@ -295,10 +295,7 @@ def card(root: Path) -> None:
         t.expect("Stop claude?")
         t.keys("Escape")
         t.expect(f"echo back {name}", absent="Stop claude?")
-        for _ in range(2):
-            t.keys("Enter")
-            t.expect("Choose an answer first")
-        assert agent.got() == sent, (agent.got(), sent)
+        for _ in range(2): t.refused("Enter", "Choose an answer first", lambda: agent.got() == sent)
         time.sleep(STANDS)
         t.keys("1")
         sent += b"1"
