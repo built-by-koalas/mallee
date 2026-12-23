@@ -500,7 +500,8 @@ class Host {
     const kept = back === undefined || thread === undefined ? undefined : this.kept.get(thread);
     if (kept) {
       const text = kept.queue.find((w) => w.id === back)?.text ?? "";
-      if (text !== "Quick") await new Promise((done) => setTimeout(done, 2500));
+      if (text === "Off") return { error: "Not connected. Nothing was sent.", code: "stream" };
+      await new Promise((done) => setTimeout(done, 2500));
       if (text === "Lost") return { error: "The connection was lost on the way.", code: "maybe" };
       // (another window sent it)
       if (text === "Gone") kept.queue = kept.queue.filter((w) => w.id !== back);

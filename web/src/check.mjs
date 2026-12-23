@@ -389,6 +389,26 @@ const rules = {
       await p.close();
     }
   },
+  async "pressed while the line is lost, its row says that it was not taken back, and it can be pressed again"() {
+    for (const width of [1440, 390]) {
+      const p = await open("/t/window?sample=takesBack");
+      await p.setViewportSize({ width, height: 860 });
+      await box(p).fill("Go");
+      await box(p).press("Enter");
+      await stop(p).waitFor();
+      await box(p).fill("Off");
+      await box(p).press("Alt+Enter");
+      const row = p.locator(".queue li", { hasText: "Off" });
+      const cross = row.getByRole("button", { name: /Take it back/ });
+      await cross.click();
+      const says = "Not taken back: not connected. It may still be sent.";
+      await row.getByText(says).waitFor();
+      assert.ok(await p.getByRole("status").filter({ hasText: says }).count() > 0, "read aloud");
+      assert.equal(await p.getByText(/Nothing was sent|Taking it back/).count(), 0);
+      assert.ok(await cross.isEnabled());
+      await p.close();
+    }
+  },
   async "words that weren't typed, or perhaps were, say so and can come back"() {
     let p = await open("/t/window?sample=deaf");
     await box(p).fill("Hello");

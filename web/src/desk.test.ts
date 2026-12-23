@@ -2054,3 +2054,64 @@ for (const again of [false, true]) for (const [how, told] of [["arrived", undefi
   assert.deepEqual([box.takes, box.error], [[], undefined]);
   assert.deepEqual([box.text, box.queue.map((w) => w.text)], how === "arrived" ? ["Own\n\nLater", []] : ["Own", how === "never arrived" ? ["Later"] : []]);
 });
+
+for (const how of ["stream", "never"] as const) test(`taken back while the line is lost (${how === "stream" ? "never left" : "lost on the way"}), the line is back and it goes by itself: what is said is true all the way`, async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  mallee.queue = [{ id: "q1", text: "Later" }];
+  const desk = window();
+  const says = (): (string | undefined)[] => [desk.box("a").told, desk.box("a").error];
+  await desk.load("a");
+  line["draft"] = line["kept"] = line["say"] = how;
+  void desk.takeBack("a", "q1");
+  await pass(100);
+  // (its row says which of the two it is)
+  assert.deepEqual([...says(), desk.box("a").takes.map((w) => w.off)], [undefined, undefined, [how === "stream" ? true : undefined]]);
+  line["draft"] = line["kept"] = undefined;
+  await desk.load("a");
+  await pass(100);
+  assert.deepEqual([...says(), desk.box("a").queue.length], [STAYS, undefined, 1]);
+  // its agent is busy again as it would go: it waits on, and that is said again
+  line["say"] = undefined;
+  mallee.said = { error: "It works.", code: "busy" };
+  desk.look(open({ target, busy: true }), false);
+  desk.look(open({ target }), false);
+  await pass(100);
+  assert.deepEqual([...says(), desk.box("a").queue.length], [STAYS, undefined, 1]);
+  const answer = later();
+  mallee.said = answer.answer;
+  await pass(6000);
+  desk.look(open({ target, busy: true }), false);
+  desk.look(open({ target }), false);
+  await pass(100);
+  assert.deepEqual([...says(), desk.box("a").queue.length], [undefined, undefined, 0], "on its way");
+  answer.give({ result: { through: 3 } });
+  await pass(100);
+  assert.deepEqual([...says(), desk.box("a").queue.length], ["It wasn’t taken back, and was sent.", undefined, 0]);
+});
+
+test("told that one still waits, and another window sends it, or it is taken back at a second press: that is told no more", async (t) => {
+  for (const then of ["sent elsewhere", "sent elsewhere, and tried from here", "pressed again"]) {
+    const { mallee, pass, line, window } = await windows(t);
+    mallee.queue = [{ id: "q1", text: "Later" }];
+    const desk = window();
+    await desk.load("a");
+    line["draft"] = "never";
+    void desk.takeBack("a", "q1");
+    await pass(100);
+    line["draft"] = undefined;
+    await desk.load("a");
+    assert.equal(desk.box("a").told, STAYS);
+    if (then === "sent elsewhere") {
+      mallee.queue = [];
+      await desk.load("a");
+    } else if (then === "pressed again") void desk.takeBack("a", "q1");
+    else {
+      mallee.queue = [];
+      mallee.said = { error: "This message doesn't wait any more, or not as the first. Nothing was sent.", code: "changed" };
+      void desk.next(open({ target }));
+    }
+    await pass(100);
+    assert.deepEqual([desk.box("a").told, desk.box("a").text, desk.box("a").error], then === "pressed again" ? [undefined, "Later", undefined] : [MAYBE, "", undefined]);
+    t.mock.timers.reset();
+  }
+});
