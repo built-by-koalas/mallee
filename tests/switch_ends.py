@@ -565,6 +565,7 @@ def helper_found(browser: Browser, m: Mallee, how: str) -> None:
     y, x = next((y, line.index(row) + 3) for y, line in enumerate(whole(t).splitlines(), 1) if row in line and y > 3)
     t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in f"\033[<2;{x};{y}M\033[<2;{x};{y}m".encode()))
     t.expect("Delete\u2026")
+    time.sleep(1)   # (as a person: with tmux 3.4 a press 0.14 s after the other button never reached mallee, one after 1 s did)
     t.click("Stop")
     until("its Stop never closed it", lambda: new not in panes(m), 15)
     until("its row is still there", lambda: row not in whole(t), 15)
