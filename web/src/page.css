@@ -186,13 +186,13 @@ th { font-weight: 600; }
 /* One look for what is done beside the way forward. */
 .b, .plain { display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 30px; padding: 0 12px; border-radius: 7px; background: var(--sel); font-weight: 500; white-space: nowrap; }
 .b:not(.sq, .pri), .plain { color: var(--t1); }
+.b.risk { color: var(--fail); }
 .b.pri { background: var(--pri); color: var(--on-pri); font-weight: 600; }
 .b.pri .icon { stroke: currentColor; }
 .b:disabled, .plain:disabled { color: var(--t3); cursor: default; }
 .b.pri:disabled { background: var(--sel); color: var(--t3); }
 .b:not(:disabled):hover, .plain:not(:disabled):hover { filter: brightness(1.08); }
-.plain { margin: 0 4px; border: 1px solid var(--line2); background: none; }
-.plain:not(:disabled):hover { background: var(--hov); }
+.plain { margin: 0 4px; }
 .b.sq { width: 30px; padding: 0; }
 .b.sq .icon { stroke-width: 2.3; }
 .stop i { width: 10px; height: 10px; border-radius: 2.5px; background: currentColor; }
