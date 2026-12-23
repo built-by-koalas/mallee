@@ -113,8 +113,17 @@ pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result
 }
 
 fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
-    if empty_box(agent, screen, true) == Some(true) { Ok(()) } else { Err("Finish or clear the draft in Terminal before sending.".into()) }
+    match empty_box(agent, screen, true) {
+        Some(true) => Ok(()),
+        None if !clipped(agent, screen) => Err(unread_box(agent)),
+        _ => Err("Finish or clear the draft in Terminal before sending.".into()),
+    }
 }
+
+/// A draft in claude's or codex's box whose upper edge has scrolled away.
+fn clipped(agent: &str, screen: &str) -> bool { matches!(agent, "claude" | "codex") && draft(screen).is_some() }
+
+fn unread_box(agent: &str) -> String { format!("{agent}'s message box can't be read, so nothing was typed. Look in Terminal · ⌃\\") }
 
 /// Whether nothing stands in the agent's message box. None where that box can't be read for sure: that is never "empty".
 /// `menus`: nor where a row under it begins as a menu's choice does.
@@ -149,13 +158,12 @@ pub(crate) fn box_screen(pane: &str, agent: &str) -> Result<String, String> {
 /// typed and not sent they would stand in the person's way.
 pub(crate) fn check_box(agent: &str, screen: &str, coloured: bool) -> Result<(), String> {
     if !crate::mux::AGENTS.contains(&agent) { return Ok(()); }
-    let hints = matches!(agent, "claude" | "codex");
     // (the person's own status line under claude's box can begin with such a sign; a question there was looked for before)
     match empty_box(agent, screen, agent != "claude") {
         Some(true) => Ok(()),
         // (without its colours claude's hint has only its words)
         Some(false) if agent == "claude" && !coloured && boxed(agent, screen).is_some_and(|(typed, _)| typed.starts_with("Try \"")) => Ok(()),
-        None if !(hints && draft(screen).is_some()) => Err(format!("{agent}'s message box can't be read, so nothing was typed. Look in Terminal · ⌃\\")),
+        None if !clipped(agent, screen) => Err(unread_box(agent)),
         _ => Err(RETURNED.into()),
     }
 }
@@ -683,6 +691,7 @@ mod tests {
             for typed in ["", "And the f"] {
                 let said = check_box(agent, &format!("Done.\n┏━━ {agent} ━━┓\n  {typed}\n┗━━ ready ━━┛\n"), true);
                 assert!(said.as_ref().is_err_and(|why| why.contains("Look in Terminal")), "{agent}: {said:?}");
+                assert_eq!(check_phone_prompt(agent, &format!("Done.\\n┏━━ {agent} ━━┓\\n  {typed}\\n┗━━ ready ━━┛\\n")), said, "from the page");
             }
         }
     }
