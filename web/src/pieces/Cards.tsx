@@ -144,7 +144,7 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
     <div class="mc-card" role="group" aria-label={`Changes in ${props.file}`}>
       <header class="mc-head">
         <FileIcon />
-        <span class="mc-title">{props.file}</span>
+        <span class="mc-title" title={props.file}>{props.file}</span>
         {!hasPatch && <span class="mc-muted">additions only</span>}
         <span class="mc-counts">
           <span class="mc-addt">+{added}</span>{" "}
@@ -221,7 +221,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
     <div class="mc-card" role="group" aria-label={`Command ${title}`}>
       <header class="mc-head">
         <TermIcon />
-        <span class="mc-title">{title}</span>
+        <span class="mc-title" title={title}>{title}</span>
         {status !== undefined && (
           <span class={status.failed ? "mc-fail" : "mc-muted"}>{status.text}</span>
         )}

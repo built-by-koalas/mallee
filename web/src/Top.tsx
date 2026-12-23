@@ -6,7 +6,7 @@ import type { Route } from "./route.ts";
 
 /** The line at the head of every page: its one `h1`, and in a narrow window the way back. */
 export function Top(props: { title: string; /** what stands around the title */ named?: (h1: VNode) => VNode; back?: Route; pic?: ComponentChildren; who?: ComponentChildren; children?: ComponentChildren }) {
-  const h1 = <h1 tabIndex={-1}>{props.title}</h1>;
+  const h1 = <h1 tabIndex={-1} title={props.title}>{props.title}</h1>;
   return (
     <header class="top">
       <button type="button" class="tic show" aria-label="Show the list" title="Show the list" onClick={turnList}><Icon of="sidebar" /></button>
