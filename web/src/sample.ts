@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -116,7 +116,7 @@ function reviewOf(thread: string | undefined): Changes {
           file: "src/till.ts",
           added: 2,
           removed: 1,
-          cut: false,
+          cut: true,
           rows: [
             { kind: "same", old: 11, new: 11, text: "export function total(rows: Row[]): Cents {" },
             { kind: "del", old: 12, text: "\treturn rows.reduce((sum, r) => sum + round(r.price * r.count), 0);" },
@@ -163,7 +163,7 @@ function reviewOf(thread: string | undefined): Changes {
           added: 0,
           removed: 0,
           cut: false,
-          rows: [],
+          rows: [{ kind: "skip", text: "binary: not shown" }],
         },
       ],
     };
@@ -190,15 +190,16 @@ function reviewOf(thread: string | undefined): Changes {
   };
 }
 
-/** Long enough to be scrolled; `more`: its agent changed two more files, which come above the others. */
+/** Long enough to be scrolled; `more`: its agent changed two more files, which come above the others, wrote on in the first,
+ *  and put one back. */
 function growing(more: boolean): Changes {
   const till = reviewOf("till");
   const file = (name: string, lines: number): Changes["stops"][number] => ({
     title: name, why: "", file: `src/${name}`, added: lines, removed: 0, cut: false,
     rows: Array.from({ length: lines }, (_, i) => ({ kind: "add" as const, new: i + 1, text: `export const shelf${i + 1} = ${i + 1};` })),
   });
-  const stops = [...(more ? [file("basket.ts", 40), file("crate.ts", 24)] : []), file("shelf.ts", 30), ...till.stops, file("window.ts", 60)];
-  return { ...till, files: more ? 7 : 5, stops };
+  const stops = [...(more ? [file("basket.ts", 40), file("crate.ts", 24)] : []), file("shelf.ts", more ? 50 : 30), ...till.stops.filter((s) => !more || s.title !== "receipt.png"), file("window.ts", 60)];
+  return { ...till, files: more ? 6 : 5, stops };
 }
 
 function long(): Turn[] {
@@ -234,6 +235,8 @@ class Host {
   private planned = false;
   /** `changes`: its agent changed two more files */
   private more = false;
+  /** `changesFail`: each other time the changes are read it fails */
+  private reviews = 0;
   private readonly kind: Kind;
   private readonly hears: Hears;
 
@@ -477,8 +480,11 @@ class Host {
       this.after(this.kind === "slow" ? 2500 : 60, () => this.tell(thread));
     }
     if (method === "review") {
-      if (this.kind === "changes" && !this.more) this.after(4000, () => ((this.more = true), this.state()));
-      return { result: this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
+      this.reviews++;
+      const fails = this.kind === "changesFail";
+      if (fails && this.reviews % 2 === 1) return { error: "Git didn’t answer." };
+      if ((fails || this.kind === "changes") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
+      return { result: fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
     await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));
     const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);

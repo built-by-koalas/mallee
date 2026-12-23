@@ -11,6 +11,10 @@ export interface FileEntry {
   title: string;
   why: string;
   rows: readonly DiffRow[];
+  /** some of its lines, or all, aren't in `rows` */
+  cut: boolean;
+  /** it was here as the page was opened, and has no changes any more */
+  gone?: true;
 }
 
 export interface FileListItem {
@@ -20,6 +24,8 @@ export interface FileListItem {
   dir: string;
   added: number;
   removed: number;
+  /** in place of the counts, where there are none */
+  told: string;
 }
 
 export function fileParts(path: string): { base: string; dir: string } {
@@ -53,9 +59,36 @@ export function fileEntries(changes: Changes): FileEntry[] {
       title: stop.title,
       why: stop.why,
       rows: stop.rows,
+      cut: stop.cut,
     });
   }
   return entries;
+}
+
+/** What is read anew while the page is open: each stays where it stands, a new one comes below, and a file that is gone
+ *  leaves its row. The next time the page is opened all are in their usual places. */
+export function inPlace(was: readonly FileEntry[], now: readonly FileEntry[]): FileEntry[] {
+  const left = new Map(now.map((e) => [e.id, e]));
+  const files = new Set(now.map((e) => e.path));
+  const known = new Set<string>();
+  const stay = was.flatMap((e): FileEntry[] => {
+    const its = left.get(e.id);
+    left.delete(e.id);
+    if (its) return [its];
+    // (a file in several parts leaves one row; one that only has fewer parts is still there)
+    if (files.has(e.path) || known.has(e.path)) return [];
+    known.add(e.path);
+    return [{ ...e, added: 0, removed: 0, title: "", why: "", rows: [], cut: false, gone: true }];
+  });
+  return [...stay, ...left.values()];
+}
+
+/** What stands in place of "+0": the server doesn't tell whether a file is new. */
+export function toldOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows" | "gone">[]): string {
+  if (parts.some((e) => e.added + e.removed > 0)) return "";
+  if (parts.every((e) => e.gone)) return "no longer changed";
+  // (a review can stop at lines that are as they were)
+  return parts.every((e) => e.rows.length > 0 && e.rows.every((r) => r.kind === "same" || r.old !== undefined)) ? "unchanged" : "changed";
 }
 
 /** Groups multiple stops on the same file into one sidebar entry pointing to the first stop. */
@@ -75,6 +108,7 @@ export function fileList(entries: readonly FileEntry[]): FileListItem[] {
         dir: entry.dir,
         added: entry.added,
         removed: entry.removed,
+        told: toldOf(entries.filter((e) => e.path === entry.path)),
       };
       byPath.set(entry.path, item);
       list.push(item);

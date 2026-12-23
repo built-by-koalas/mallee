@@ -12,8 +12,10 @@ import {
   diffRowSign,
   fileEntries,
   fileList,
+  inPlace,
   scrollDelta,
   showNote,
+  toldOf,
   type FileEntry,
 } from "./changes.ts";
 import "./changes.css";
@@ -29,6 +31,7 @@ export interface ChangesProps {
 }
 
 const FILES_PAGE = 40;
+const NONE: readonly FileEntry[] = [];
 
 interface ScrollAnchor {
   id: string;
@@ -43,7 +46,8 @@ function CloseIcon(): JSX.Element {
   );
 }
 
-function Counts(props: { added: number; removed: number }): JSX.Element {
+function Counts(props: { added: number; removed: number; told?: string }): JSX.Element {
+  if (props.added + props.removed === 0) return <span class="ch-told">{props.told}</span>;
   return (
     <span class="ch-counts">
       <span class="ch-addt">+{props.added}</span>
@@ -68,7 +72,7 @@ const FileCard = memo(function FileCard(props: { entry: FileEntry }): JSX.Elemen
       <header class="ch-card-head">
         <FileIcon />
         <h2 class="ch-card-title" tabIndex={-1}>{entry.path}</h2>
-        <Counts added={entry.added} removed={entry.removed} />
+        <Counts added={entry.added} removed={entry.removed} told={toldOf([entry])} />
       </header>
       {hasNote && (
         <p class="ch-card-why">
@@ -77,7 +81,7 @@ const FileCard = memo(function FileCard(props: { entry: FileEntry }): JSX.Elemen
         </p>
       )}
       {entry.rows.length === 0 ? (
-        <p class="ch-card-empty">Its lines aren’t shown here.</p>
+        <p class="ch-card-empty">{entry.gone ? "It is as it was before the changes." : entry.cut ? "Its lines aren’t shown here." : "No lines of it changed."}</p>
       ) : (
         <div
           class="ch-scroll"
@@ -105,13 +109,14 @@ const FileCard = memo(function FileCard(props: { entry: FileEntry }): JSX.Elemen
           </div>
         </div>
       )}
+      {entry.cut && entry.rows.length > 0 && <p class="ch-card-cut">Not all of its lines are shown.</p>}
     </div>
   );
 });
 
 /** What a thread changed, read only. Refreshes one request at a time when `mark` changes, keeping the reader's place. */
 export const Changes = memo(function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Element {
-  const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; error?: string }>({ thread });
+  const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; entries?: readonly FileEntry[]; error?: string }>({ thread });
   const [limit, setLimit] = useState(FILES_PAGE);
   const inFlight = useRef(false);
   const dirty = useRef(false);
@@ -156,16 +161,17 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
     void ask("review", { thread }).then((told) => {
       if (gen.current !== currentGen) return;
       inFlight.current = false;
+      // (that it failed stands above the lines, and goes again)
+      if (hasChangesRef.current) captureAnchor();
       if ("error" in told) {
         setView((prev) => ({
           thread,
-          ...(prev.thread === thread && prev.changes !== undefined && { changes: prev.changes }),
+          ...(prev.thread === thread && prev.changes !== undefined && { changes: prev.changes, entries: prev.entries ?? [] }),
           error: told.error,
         }));
       } else {
-        if (hasChangesRef.current) captureAnchor();
         hasChangesRef.current = true;
-        setView({ thread, changes: told.result });
+        setView((prev) => ({ thread, changes: told.result, entries: inPlace(prev.thread === thread ? (prev.entries ?? []) : [], fileEntries(told.result)) }));
       }
       if (dirty.current && upRef.current) load();
     });
@@ -191,7 +197,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
     load();
   }, [load, up, mark]);
 
-  const current = view.thread === thread ? view : { thread };
+  const current: typeof view = view.thread === thread ? view : { thread };
   const changes = current.changes;
 
   useLayoutEffect(() => {
@@ -204,9 +210,9 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
     const top = scroller.getBoundingClientRect().top;
     const delta = scrollDelta(el.getBoundingClientRect().top, top, saved.offset);
     if (delta !== 0) scroller.scrollTop += delta;
-  }, [changes]);
+  }, [view]);
 
-  const entries = useMemo(() => (changes === undefined ? [] : fileEntries(changes)), [changes]);
+  const entries = current.entries ?? NONE;
   const files = useMemo(() => fileList(entries), [entries]);
 
   const jumpTo = (id: string): void => {
@@ -297,7 +303,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
                     <span class="ch-file-base">{file.base}</span>
                     {file.dir !== "" && <span class="ch-file-dir">{file.dir}</span>}
                   </span>
-                  <Counts added={file.added} removed={file.removed} />
+                  <Counts added={file.added} removed={file.removed} told={file.told} />
                 </button>
               </li>
             ))}

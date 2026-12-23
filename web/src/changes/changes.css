@@ -114,6 +114,20 @@
   color: var(--t3);
 }
 
+.ch-card-cut {
+  margin: 0;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--t3);
+}
+
+.ch-told {
+  flex: none;
+  color: var(--t3);
+}
+
 .ch-card-empty {
   margin: 0;
   padding: 10px 12px;
@@ -267,6 +281,11 @@
 
   .ch-close-word {
     display: none;
+  }
+
+  .ch-empty-act .plain {
+    display: inline-flex;
+    align-items: center;
   }
 
   .ch-wide {

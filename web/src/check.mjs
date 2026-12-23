@@ -60,17 +60,64 @@ async function working() {
 }
 
 const rules = {
-  async "two more changed files come above the one being read, and it stays where it is"() {
+  async "while the changes are open no row of the files moves: a new one comes below, one that is gone stays, and opened again all are in their places"() {
+    for (const width of [1200, 390]) {
+      const p = await browser.newPage({ viewport: { width, height: 700 } });
+      await p.goto(`${AT}/t/till/changes?sample=changes`);
+      await p.locator(".ch-file-btn").first().waitFor();
+      const rows = () => p.locator(".ch-file-btn").evaluateAll((all) => all.map((e) => [e.querySelector(".ch-file-base").textContent, e.offsetTop, e.offsetHeight]));
+      const before = await rows();
+      assert.deepEqual(before.map(([name]) => name), ["shelf.ts", "till.ts", "till.test.ts", "receipt.png", "window.ts"]);
+      const png = p.locator(".ch-file-btn", { hasText: "receipt.png" });
+      assert.match(await png.innerText(), /changed$/);
+      await p.waitForFunction(() => document.querySelectorAll(".ch-file-btn").length === 7);
+      const after = await rows();
+      assert.deepEqual(after.slice(0, 5), before);
+      assert.deepEqual(after.slice(5).map(([name]) => name), ["basket.ts", "crate.ts"]);
+      assert.match(await png.innerText(), /no longer changed$/);
+      assert.ok(!/\+0/.test(await p.locator(".main").innerText()));
+      await p.locator(".ch-close").click();
+      await p.locator(".nums").click();
+      await p.locator(".ch-file-btn").first().waitFor();
+      assert.deepEqual((await rows()).map(([name]) => name), ["basket.ts", "crate.ts", "shelf.ts", "till.ts", "till.test.ts", "window.ts"]);
+      await p.close();
+    }
+  },
+  async "changes that can't be read say so and are asked for again, and what is there stays"() {
+    const p = await browser.newPage({ viewport: { width: 390, height: 700 } });
+    await p.goto(`${AT}/t/till/changes?sample=changesFail`);
+    await p.getByText("The changes can’t be read right now").waitFor();
+    assert.ok((await p.locator(".main").innerText()).includes("Git didn’t answer."));
+    assert.equal(await p.getByText(/No changes/).count(), 0);
+    const again = p.getByRole("button", { name: "Try again" });
+    assert.ok((await again.boundingBox()).height >= 44);
+    await again.click();
+    await p.locator(".ch-card").first().waitFor();
+    const at = () => p.evaluate(() => document.getElementById("ch-file-src_2f_till_2e_ts").getBoundingClientRect().top);
+    await p.locator(".ch-split").evaluate((e) => e.scrollTo(0, 850));
+    await p.waitForTimeout(200);
+    const before = await at();
+    await p.getByText("Could not refresh changes.").waitFor({ state: "attached" });
+    await p.waitForTimeout(100);
+    assert.ok(Math.abs((await at()) - before) <= 1, `failed again: from ${before} to ${await at()}`);
+    assert.equal(await p.locator(".ch-card").count(), 6);
+    await again.evaluate((e) => e.click());
+    await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 8);
+    assert.equal(await p.getByText("Could not refresh changes.").count(), 0);
+    await p.goto(`${AT}/t/shed/changes?sample=shop`);
+    assert.ok((await p.locator(".ch-empty-act a").boundingBox()).height >= 44);
+  },
+  async "the file being read stays where it is as the one above it grows and others come"() {
     for (const width of [1200, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changes`);
       await p.locator(".ch-card").first().waitFor();
       const at = () => p.evaluate(() => document.getElementById("ch-file-src_2f_till_2e_ts").getBoundingClientRect().top);
       await p.mouse.move(width / 2, 500);
-      for (let i = 0; i < 40 && (await at()) > 250; i++) { await p.mouse.wheel(0, 100); await p.waitForTimeout(20); }
+      for (let i = 0; i < 60 && (await at()) > 45; i++) { await p.mouse.wheel(0, 100); await p.waitForTimeout(20); }
       await p.waitForTimeout(200);
       const before = await at();
-      assert.ok(before <= 250 && (await p.locator(".ch-card").count()) === 6, `${width}: ${before}`);
+      assert.ok(before <= 45 && (await p.locator(".ch-card").count()) === 6, `${width}: ${before}`);
       await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 8);
       await p.waitForTimeout(200);
       assert.ok(Math.abs((await at()) - before) <= 1, `${width}: from ${before} to ${await at()}`);
