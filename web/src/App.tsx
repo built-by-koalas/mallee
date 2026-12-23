@@ -18,6 +18,7 @@ import { resolveOs, terminalSteps } from "./start/logic.ts";
 import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
+import type { Switcher } from "./switch/Panel.tsx";
 import type { Row, ThreadId } from "./wire.ts";
 import { endedEarly, find, type Open, type World, unasked } from "./world.ts";
 
@@ -38,6 +39,8 @@ export interface Does {
   retry(): void;
   ask: Link["ask"];
   desk: Desk;
+  /** Missing where agent and model can't be switched from here. */
+  switcher?: (open: Open, row: Row | undefined) => Switcher | undefined;
   start(params: Params): void;
   /** Opens the thread again. `take`: also where another window has it. */
   open(thread: ThreadId, take: boolean): void;
@@ -128,7 +131,7 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
       </Top>
       {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
-      {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} box={does.desk.box(open.thread)} desk={does.desk} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
+      {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} box={does.desk.box(open.thread)} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
     </>
   );
 }
