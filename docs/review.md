@@ -50,7 +50,7 @@ Drag the line between the conversation and the review, or between files and diff
 
 ### The files
 
-Changed files stand in their folders, each with its added and removed lines. Folders that hold only one folder are joined in one row. The right sidebar's **Changes** shows the same tree, once for what is not committed and once for what is.
+Changed files stand in their folders, each with its added and removed lines. Folders that hold only one folder are joined in one row. Where the review has a reading path, each file's stops stand under it, each with why it is one; a click goes there. The right sidebar's **Changes** shows the same tree, once for what is not committed and once for what is.
 
 | Key | Does |
 | --- | --- |

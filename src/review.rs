@@ -3016,7 +3016,10 @@ impl Review {
         let at = ratatui::layout::Position { x, y };
         let hit = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(at)).map(|(_, h)| h.clone());
         match hit {
-            Some(Hit::Stop(k)) => self.go(k),
+            Some(Hit::Stop(k)) => {
+                self.go(k);
+                self.tree_over = false;
+            }
             Some(Hit::Part(pi)) => self.go_part(pi),
             Some(Hit::Home(k)) => {
                 self.home_at = k;
@@ -4225,9 +4228,33 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             0
         };
         let tb = h.saturating_sub(list_y + foot_rows + hint_rows) as usize;
-        let ttop = held.saturating_sub(tb / 2).min(rows.len().saturating_sub(tb));
-        for (k, e) in rows.iter().enumerate().skip(ttop).take(tb) {
-            let y = list_y + (k - ttop) as u16;
+        // under each file, its stops on the reading path with their why
+        let mut list: Vec<(usize, Option<usize>)> = Vec::new();
+        for (k, e) in rows.iter().enumerate() {
+            list.push((k, None));
+            if e.file.is_some() && !r.browse {
+                list.extend(r.path.iter().enumerate().filter(|(_, s)| s.file == e.path).map(|(i, _)| (k, Some(i))));
+            }
+        }
+        // the stop's row is kept in sight only while the keys are elsewhere: in the list it is the file under them
+        let held_line = list.iter().position(|&(k, s)| k == held && s.is_some() && s == r.stop && r.side != Side::Files)
+            .unwrap_or_else(|| list.iter().position(|&(k, _)| k == held).unwrap_or(0));
+        let ttop = held_line.saturating_sub(tb / 2).min(list.len().saturating_sub(tb));
+        for (n, &(k, stop)) in list.iter().enumerate().skip(ttop).take(tb) {
+            let e = &rows[k];
+            let y = list_y + (n - ttop) as u16;
+            if let Some((i, st)) = stop.and_then(|i| Some((i, r.path.get(i)?))) {
+                let on = r.stop == Some(i);
+                let pad = 2 + if inner < 40 { 1 } else { 2 } * e.depth;
+                let why = if st.why.trim().is_empty() { format!("line {}", st.line) } else { st.why.replace('\n', " ") };
+                let why = cut(&why, inner.saturating_sub(pad + 2));
+                put(frame, tx + 1, y, tw.saturating_sub(1), Line::from(vec![
+                    Span::styled(format!("{:pad$}{}", "", if on { "› " } else { "  " }), Style::new().fg(Color::Yellow)),
+                    Span::styled(why, if on { Style::new().bold() } else { dim() }),
+                ]));
+                hits.push((Rect { x: tx, y, width: tw, height: 1 }, Hit::Stop(i)));
+                continue;
+            }
             let f = e.file.and_then(|i| r.files.get(i));
             let kind = f.map_or(filetree::Kind::Modified, |f| filetree::Kind::from_letter(&f.status));
             let selected = k == held;
@@ -4274,7 +4301,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     Span::styled("/", Style::new().fg(Color::Cyan).bold()), Span::styled(" filter", dim()),
                 ])
             };
-            let below = rows.len().saturating_sub(ttop + tb);
+            let below = list.len().saturating_sub(ttop + tb);
             let more = if below > 0 { Line::styled(format!("{below} more ↓"), dim()) } else { Line::default() };
             let mw = more.width() as u16;
             let show_more = mw > 0 && hint.width() as u16 + 2 + mw <= tw.saturating_sub(1);
@@ -4877,6 +4904,39 @@ mod tests {
         r.at = 2;
         r.refold();
         assert_eq!((r.items()[0].clone(), r.at), (Item::Fold(0, 7), 0));
+    }
+
+    #[test]
+    fn the_side_list_says_each_stops_why_under_its_file_and_a_click_goes_there() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = vec![File { path: "src/a.rs".into(), ..Default::default() }, File { path: "src/b.rs".into(), ..Default::default() }];
+        let st = |file: &str, why: &str| Stop { file: file.into(), line: 1, why: why.into(), ..Default::default() };
+        r.path = vec![st("src/a.rs", "the till opens"), st("src/b.rs", "and it closes"), st("src/a.rs", "counted twice")];
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        term.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let tx = r.rule.get();
+        let side: Vec<String> = (0..30).map(|y| (tx..120).map(|x| buf[(x, y)].symbol()).collect()).collect();
+        let at = |s: &str| side.iter().position(|l| l.contains(s)).unwrap_or_else(|| panic!("no {s:?} in {side:#?}"));
+        assert!(at("a.rs") < at("the till opens") && at("the till opens") < at("counted twice"));
+        assert!(at("counted twice") < at("b.rs") && at("b.rs") < at("and it closes"));
+        r.tree_over = true;
+        r.click(tx + 8, at("counted twice") as u16);
+        assert_eq!((r.stop, r.tree_over), (Some(2), false));
+    }
+
+    #[test]
+    fn the_file_under_the_keys_stays_in_sight_at_a_late_stop() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = vec![File { path: "till.rs".into(), ..Default::default() }];
+        r.path = (1..=40).map(|i| Stop { file: "till.rs".into(), line: i, why: format!("why {i}"), ..Default::default() }).collect();
+        (r.stop, r.side) = (Some(38), Side::Files);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        term.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let tx = r.rule.get();
+        let side: Vec<String> = (0..30).map(|y| (tx..120).map(|x| buf[(x, y)].symbol()).collect()).collect();
+        assert!(side.iter().any(|l| l.contains('▌') && l.contains("till.rs")), "{side:#?}");
     }
 
     #[test]
