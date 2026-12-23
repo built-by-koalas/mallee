@@ -785,8 +785,19 @@ pub fn check_slash_model_in(
 }
 
 /// Refuses words sent as a `/model <name>` command (with any whitespace, including `\n`) if
-/// [`check_slash_model_in`] refuses that model. Never runs an external agent command.
+/// [`check_slash_model_in`] refuses that model. Only words starting with `/model <name>` read
+/// `models.toml` or the cached model list; all other messages return `Ok(())` at once.
 pub fn check_slash_model(agent: &str, text: &str) -> Result<(), String> {
+    let trimmed = text.trim_start();
+    let Some(rest) = trimmed.strip_prefix("/model") else {
+        return Ok(());
+    };
+    if rest.is_empty() || !rest.chars().next().is_some_and(char::is_whitespace) {
+        return Ok(());
+    }
+    if rest.split_whitespace().next().is_none() {
+        return Ok(());
+    }
     let rules = load()?;
     let list = known_models_for(agent);
     check_slash_model_in(&rules, agent, text, &list)
@@ -1132,6 +1143,30 @@ mod tests {
         let bad = dir.path().join("models.toml");
         std::fs::write(&bad, "bad = [").unwrap();
         assert!(load_from(&bad).is_err());
+    }
+
+    #[test]
+    fn check_slash_model_skips_rules_for_ordinary_words() {
+        if std::env::var_os("MALLEE_SLASH_BROKEN_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "bad = [\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "models::tests::check_slash_model_skips_rules_for_ordinary_words", "--nocapture"])
+                .env("MALLEE_SLASH_BROKEN_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        assert!(check_slash_model("claude", "go on").is_ok());
+        assert!(check_slash_model("claude", "/models").is_ok());
+        assert!(check_slash_model("claude", "/model").is_ok());
+        assert!(matches!(check_slash_model("claude", "/model sonnet"), Err(e) if e.contains("models.toml")));
     }
 
     #[test]

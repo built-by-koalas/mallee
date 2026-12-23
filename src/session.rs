@@ -2833,8 +2833,14 @@ impl Session {
         let to = agent.unwrap_or(&was_agent).to_string();
         // the same agent keeps its model and effort unless others are named
         let same = to == was_agent;
+        let model_named = model.is_some();
         let model = model.map(String::from).unwrap_or_else(|| if same { was_model.clone() } else { String::new() });
-        let effort = effort.map(String::from).unwrap_or_else(|| if same { was_effort.clone() } else { String::new() });
+        let effort = match effort {
+            Some(e) => e.to_string(),
+            None if to == "agy" && model_named => agents::split_agy_effort(&model).map(|(_, e)| e.to_string()).unwrap_or_default(),
+            None if same => was_effort.clone(),
+            None => String::new(),
+        };
         let last = self.last_model_for(&to);
         let current = same.then_some(was_model.as_str());
         let model = match crate::models::may_start_session(&self.agents, &to, &model, &effort, current, last.as_deref()) {
@@ -2900,6 +2906,7 @@ impl Session {
         self.cleared_from = None;
         if !head.model.is_empty() {
             self.model = head.model.clone();
+            self.effort = switch_effort_now(&self.agent, &self.model, None, &self.effort);
         }
         let (agent, model) = (self.agent.clone(), self.model.clone());
         self.used(&agent, &model);
@@ -3296,20 +3303,7 @@ impl Session {
         argv
     }
 
-    /// Effective effort after `switch_model`: for `agy`, when no effort was named, keep the id's own
-/// ending rather than carrying an older effort beside it.
-pub(crate) fn switch_effort_now(agent: &str, model: &str, effort: Option<&str>, current_effort: &str) -> String {
-    if agent == "agy" {
-        effort
-            .map(String::from)
-            .or_else(|| agents::split_agy_effort(model).map(|(_, e)| e.to_string()))
-            .unwrap_or_else(|| current_effort.to_string())
-    } else {
-        effort.map_or_else(|| current_effort.to_string(), String::from)
-    }
-}
-
-/// The ribbon's models of an agent: first "" (none named: the agent's own
+    /// The ribbon's models of an agent: first "" (none named: the agent's own
     /// default, as its settings say), then those it lists.
     /// On the ribbon, what is typed narrows them, the closest first.
     /// The agents column's rows: each agent, the one shown with its subagents under it.
@@ -3912,6 +3906,19 @@ pub(crate) fn switch_effort_now(agent: &str, model: &str, effort: Option<&str>, 
             replaces: (!h.fork && !self.home()).then(|| (self.pane(), String::new())),
             conv: None,
         }, agents::argv(&self.agent, &self.model, &self.effort, &[]), None);
+    }
+}
+
+/// Effective effort after picking or switching a model: for `agy`, when no effort was named,
+/// keep the id's own ending rather than carrying an older effort beside it.
+pub fn switch_effort_now(agent: &str, model: &str, effort: Option<&str>, current_effort: &str) -> String {
+    if agent == "agy" {
+        effort
+            .map(String::from)
+            .or_else(|| agents::split_agy_effort(model).map(|(_, e)| e.to_string()))
+            .unwrap_or_else(|| current_effort.to_string())
+    } else {
+        effort.map_or_else(|| current_effort.to_string(), String::from)
     }
 }
 
@@ -5237,5 +5244,55 @@ impl Session {
             None,
         );
         assert!(s.starting.is_some() && !s.note.contains("has no model"), "{}", s.note);
+    }
+
+    #[test]
+    fn found_and_fork_use_agy_model_ending_instead_of_old_effort() {
+        if std::env::var_os("MALLEE_AGY_EFFORT_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::found_and_fork_use_agy_model_ending_instead_of_old_effort", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_AGY_EFFORT_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env("PATH", "")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let agy_info = vec![agents::AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            efforts: vec!["low".into(), "high".into()],
+            models: vec![
+                agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
+                agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        }];
+        // Case 2: found sets effort from the agy model's ending.
+        let (tx, _rx) = mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
+        s.agents = agy_info.clone();
+        s.effort = "low".into();
+        s.found(ConversationHead { id: "shop-agy".into(), agent: "agy".into(), model: "gemini-4-carbon-high".into(), ..Default::default() });
+        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-high", "high"));
+        // Case 3: fork with a model named and no effort does not carry the old effort.
+        let (tx, _rx) = mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
+        s.agents = agy_info;
+        s.model = "gemini-4-carbon-high".into();
+        s.effort = "high".into();
+        s.fork(Some("agy"), Some("gemini-4-carbon-low"), None, None);
+        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-low", "low"), "{}", s.note);
     }
 }

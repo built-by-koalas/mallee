@@ -2278,6 +2278,7 @@ impl App {
             self.session.skills = slash::skills(&agent, &self.session.root);
             self.session.agent = agent;
             self.session.model = model.unwrap_or_default();
+            self.session.effort = mallee::session::switch_effort_now(&self.session.agent, &self.session.model, None, &self.session.effort);
             remember(&self.session.agent, &self.session.model);
             let (a, m) = (self.session.agent.clone(), self.session.model.clone());
             self.session.used(&a, &m);
@@ -9291,15 +9292,27 @@ mod models_door_tests {
         let root = std::env::current_dir().unwrap();
         let (tx, _rx) = mpsc::channel();
         let mut session = mallee::Session::new(root.clone(), "claude".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
-        session.agents = vec![mallee::agents::AgentInfo {
-            name: "claude".into(),
-            installed: true,
-            models: vec![
-                mallee::agents::Model { id: "sonnet".into(), label: "Sonnet".into(), ..Default::default() },
-                mallee::agents::Model { id: "fable".into(), label: "Fable".into(), ..Default::default() },
-            ],
-            ..Default::default()
-        }];
+        session.agents = vec![
+            mallee::agents::AgentInfo {
+                name: "claude".into(),
+                installed: true,
+                models: vec![
+                    mallee::agents::Model { id: "sonnet".into(), label: "Sonnet".into(), ..Default::default() },
+                    mallee::agents::Model { id: "fable".into(), label: "Fable".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            },
+            mallee::agents::AgentInfo {
+                name: "agy".into(),
+                installed: true,
+                efforts: vec!["low".into(), "high".into()],
+                models: vec![
+                    mallee::agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
+                    mallee::agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            },
+        ];
         session.model = "sonnet".into();
         let (refresh_machines, _) = mpsc::sync_channel(1);
         let (refresh_projects, _) = mpsc::channel();
@@ -9310,6 +9323,16 @@ mod models_door_tests {
         assert!(app.session.note.contains("never"), "{}", app.session.note);
         assert_eq!(app.session.model, "sonnet");
         assert!(mallee::session::last_chosen().is_none_or(|(_, m)| m != "fable"));
+        // Must 3 case 1: picking agy gemini-4-carbon-low on home replaces old effort "max" with "low".
+        app.session.effort = "max".into();
+        app.ribbon = (1, 1);
+        app.take_ribbon();
+        assert_eq!(
+            (app.session.agent.as_str(), app.session.model.as_str(), app.session.effort.as_str()),
+            ("agy", "gemini-4-carbon-low", "low"),
+            "{}",
+            app.session.note
+        );
         // return_draft restores unsent words into the composer box.
         let scope = root.join("drafts/shop-conv");
         let mut sent = compose::Composer::default();
