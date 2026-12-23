@@ -1163,6 +1163,8 @@ pub struct Review {
     pub writing: Option<String>,
     /// a comment put aside, and the place it was on: `c` on a line goes on with it
     held_comment: String,
+    /// the number whose quick words stand in the comment, till anything is typed after it
+    quick: Option<char>,
     held_at: String,
     /// replies and judgements put aside, each for its own finding or gate
     aside: Vec<(Mode, String)>,
@@ -1270,7 +1272,7 @@ impl Review {
         let (done_tx, done) = channel();
         let (r, d) = (root.clone(), done_tx.clone());
         std::thread::spawn(move || work(r, rx, d));
-        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_room: std::cell::Cell::new(true), tree_hidden: false, tree_over: false, tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false, named: false, path_by_agent: false, parts_room: std::cell::Cell::new(false), parts_hidden: false }
+        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), quick: None, held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_room: std::cell::Cell::new(true), tree_hidden: false, tree_over: false, tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false, named: false, path_by_agent: false, parts_room: std::cell::Cell::new(false), parts_hidden: false }
     }
 
     fn ask(&mut self, job: Job) {
@@ -1806,6 +1808,7 @@ impl Review {
     /// Text pasted into the words being written (on one line, as the composer is); false if none are.
     pub fn paste(&mut self, text: &str) -> bool {
         let Some(w) = self.writing.as_mut() else { return false };
+        if let Some(c) = self.quick.take() { *w = c.into(); }
         // as written, lines and all: the composer takes many
         w.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
         true
@@ -2112,6 +2115,7 @@ impl Review {
             self.aside = aside;
             for (_, words) in gone { self.put_aside(Mode::Comment, &words); }
         }
+        self.quick = None;
         self.writing = Some(match &mode {
             Mode::Comment => std::mem::take(&mut self.held_comment),
             _ => self.aside.iter().position(|(m, _)| *m == mode).map_or(String::new(), |i| self.aside.remove(i).1),
@@ -2584,10 +2588,16 @@ impl Review {
                 KeyCode::Char('g') if ctrl && self.mode == Mode::Comment => self.severity = (self.severity + 1) % SEVERITIES.len(),
                 // tab: who it is for (the agent, you alone, everyone on GitHub)
                 KeyCode::Tab if self.mode == Mode::Comment => self.to = (self.to + 1) % 3,
-                // 1 to 5 on an empty comment: its quick words
-                KeyCode::Char(c @ '1'..='5') if w.is_empty() && self.mode == Mode::Comment => *w = QUICK[c as usize - '1' as usize].to_string(),
+                // 1 to 5 on an empty comment: its quick words, unless more is typed: then it was the first of yours
+                KeyCode::Char(c @ '1'..='5') if w.is_empty() && self.mode == Mode::Comment && (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+                    *w = QUICK[c as usize - '1' as usize].to_string();
+                    self.quick = Some(c);
+                }
                 // shift or alt with enter: a new line in the words
-                KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => w.push('\n'),
+                KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
+                    if let Some(c) = self.quick.take() { *w = c.into(); }
+                    w.push('\n');
+                }
                 // ⌃E: a finding becomes a change asked of the agent, and back
                 KeyCode::Char('e') if ctrl => self.mode = if self.mode == Mode::Ask { Mode::Comment } else { Mode::Ask },
                 // enter or ⌃S sends
@@ -2638,12 +2648,16 @@ impl Review {
                     if let Some((mode, words)) = self.said.take() && self.writing.is_none() { self.put_aside(mode, &words); }
                 }
                 KeyCode::Backspace => {
+                    self.quick = None;
                     w.pop();
                 }
                 // as in the message box
-                KeyCode::Char('u') if ctrl => w.clear(),
-                KeyCode::Char('w') if ctrl => w.truncate(w.trim_end().char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())),
-                KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => w.push(c),
+                KeyCode::Char('u') if ctrl => { self.quick = None; w.clear(); }
+                KeyCode::Char('w') if ctrl => { self.quick = None; w.truncate(w.trim_end().char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())); }
+                KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+                    if let Some(first) = self.quick.take() { *w = first.into(); }
+                    w.push(c);
+                }
                 _ => {}
             }
             return Out::Stay;
@@ -4657,6 +4671,29 @@ mod tests {
                 assert!(r.side == Side::Diff && !r.issues, "the list put away gives the diff its keys");
             }
         }
+    }
+
+    #[test]
+    fn a_number_begins_a_comment_and_alone_is_its_quick_words() {
+        let mut r = Review::new(PathBuf::new(), "worktree");
+        r.files = vec![File { path: "a.rs".into(), ..Default::default() }];
+        r.rows = vec![Row { new: Some(1), text: "x".into(), kind: "add".into(), ..Default::default() }].into();
+        r.side = Side::Diff;
+        let types = |r: &mut Review, words: &str| for c in words.chars() { r.key(KeyCode::Char(c).into()); };
+        types(&mut r, "c3 times is wrong here");
+        assert_eq!(r.writing.as_deref(), Some("3 times is wrong here"));
+        r.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        types(&mut r, "2");
+        assert!(r.paste("0 rows"));
+        assert_eq!(r.writing.as_deref(), Some("20 rows"));
+        r.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        // alone: its quick words, also once it is said who it is for, and kept they are words as any
+        types(&mut r, "3");
+        r.key(KeyCode::Tab.into());
+        assert_eq!(r.writing.as_deref(), Some(QUICK[2]));
+        r.key(KeyCode::Esc.into());
+        types(&mut r, "c too");
+        assert_eq!(r.writing, Some(format!("{} too", QUICK[2])));
     }
 
     #[test]
