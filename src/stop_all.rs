@@ -298,7 +298,7 @@ mod tests {
     /// Nothing ends at one key: the second question stands on Back, and what it says names what is lost.
     #[test]
     fn closing_all_is_asked_again_and_enter_alone_goes_back() {
-        let mut m = menu(Met { place: EVERYWHERE.into(), agents: vec![("%1".into(), 1), ("%2".into(), 2)], works: 1, tasks: 1, ..Default::default() });
+        let mut m = menu(Met { place: EVERYWHERE.into(), agents: vec![("%1".into(), 1, String::new()), ("%2".into(), 2, String::new())], works: 1, tasks: 1, ..Default::default() });
         let press = |m: &mut Menu, code| m.key(KeyEvent::from(code));
         assert_eq!(press(&mut m, KeyCode::Enter), Some(Some(Act::Work)));
         assert!(m.says().iter().any(|s| s == "1 agent works here."), "{:?}", m.says());
