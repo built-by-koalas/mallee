@@ -133,6 +133,7 @@ pub(crate) fn let_go(pane: &str, since: u128) {
     let all = all();
     if all.is_empty() { return; }
     mux::tag(pane, "let_go", &since.to_string());
+    mux::untag(pane, "broken_off");
     if all.iter().all(|h| u128::from(h.at) < since) { unmark(pane, &all); }
 }
 
@@ -201,7 +202,12 @@ pub fn lift(place: &str) -> Result<(), String> {
     let mut lifted = change(|all| all.retain(|h| h.place != place))?;
     lifted.retain(|h| h.place == place);
     // (killed before this, an agent stays stopped as by its own Stop: a person's words end that)
-    if !lifted.is_empty() { for p in mux::all_panes() { unmark(&p.id, &lifted); } }
+    if !lifted.is_empty() {
+        for p in mux::all_panes() {
+            unmark(&p.id, &lifted);
+            if of(&p.id).is_none() { mux::untag(&p.id, "broken_off"); }
+        }
+    }
     // (those that another stop is over still)
     for h in all() { mark(&h, &[]); }
     Ok(())
@@ -225,7 +231,129 @@ pub struct Stood {
     pub pane: String,
     pub name: String,
     pub agent: String,
+    /// its thread as the browser names it, "" where that isn't known
+    #[serde(default)]
+    pub thread: String,
     pub how: How,
+}
+
+impl Stood {
+    fn of(p: &mux::Pane, how: How) -> Self {
+        let thread = if p.conversation().is_empty() { String::new() } else { format!("{}:{}", p.agent, p.conversation()) };
+        Self { pane: p.id.clone(), name: p.actor().into(), agent: p.agent.clone(), thread, how }
+    }
+}
+
+/// What a stop of this place would meet now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Met {
+    pub place: String,
+    /// every agent there, by its pane and process
+    pub agents: Vec<(String, u32)>,
+    /// at work, those of a factory run aside
+    pub works: usize,
+    /// agents of factory runs at work on a step, and of how many runs
+    pub steps: usize,
+    pub runs: usize,
+    pub asks: Vec<Stood>,
+    /// tasks kept for helpers
+    pub tasks: usize,
+    /// broken off by the stop that is over them, and not written to since
+    pub broken_off: usize,
+    /// servers and tests: they go on
+    pub jobs: Vec<String>,
+    /// since when it is stopped
+    pub stopped: Option<u64>,
+}
+
+impl Met {
+    /// These very agents: who closes them has seen no others.
+    pub fn stamp(&self) -> String {
+        let mut all: Vec<String> = self.agents.iter().map(|(id, pid)| format!("{id}.{pid}")).collect();
+        all.sort();
+        all.join(" ")
+    }
+}
+
+/// One for everything on this computer, then one for each project with an agent, or with a stop over it. Looks only.
+pub fn look() -> Result<Vec<Met>, String> {
+    let panes: Vec<_> = mux::try_all_panes()?.into_iter().filter(|p| !p.agent.is_empty()).collect();
+    let seen: Vec<(Option<String>, Option<How>)> = std::thread::scope(|s| {
+        let looks: Vec<_> = panes.iter().map(|p| s.spawn(move || (place(&folder(&p.id)), how(p)))).collect();
+        looks.into_iter().map(|l| l.join().unwrap_or_default()).collect()
+    });
+    let (halts, jobs) = (all(), crate::jobs::list().unwrap_or_default());
+    let mut places: Vec<String> = seen.iter().filter_map(|(place, _)| place.clone()).chain(halts.iter().map(|h| h.place.clone())).filter(|p| p != EVERYWHERE).collect();
+    places.sort();
+    places.dedup();
+    places.insert(0, EVERYWHERE.into());
+    Ok(places.into_iter().map(|at| {
+        // (one whose project nobody knows is stopped with each: `members`)
+        let there = |of: &Option<String>| at == EVERYWHERE || of.as_ref().is_none_or(|of| *of == at);
+        let mut met = Met { stopped: halts.iter().find(|h| h.place == at).map(|h| h.at), ..Default::default() };
+        let mut runs = std::collections::BTreeSet::new();
+        for (p, (_, how)) in panes.iter().zip(&seen).filter(|(_, (of, _))| there(of)) {
+            met.agents.push((p.id.clone(), p.pid));
+            match how {
+                Some(How::Works(_)) => met.works += 1,
+                Some(How::Step) => { met.steps += 1; runs.insert(p.factory.clone()); }
+                Some(How::Asks) => met.asks.push(Stood::of(p, How::Asks)),
+                Some(How::Rests) | None => {}
+            }
+            met.tasks += usize::from(!mux::tagged(&p.id, "pending").is_empty());
+            met.broken_off += usize::from(broken_off(&p.id));
+        }
+        met.runs = runs.len();
+        met.jobs = jobs.iter().filter(|j| j.status.live() && there(&place(&j.run.wt))).map(|j| j.run.name.clone()).collect();
+        met.place = at;
+        met
+    }).collect())
+}
+
+fn broken_off(pane: &str) -> bool { !mux::tagged(pane, "broken_off").is_empty() && of(pane).is_some() }
+
+pub const CHANGED: &str = "Other agents work here by now. Nothing was closed.";
+
+/// Ends every agent there, helpers before who started them, if they are still those of this `stamp`. The stop is written down
+/// first, so that nobody starts another meanwhile, and stays. How many ended, and who runs on.
+pub fn close_all(place: &str, stamp: &str) -> Result<(usize, Vec<Stood>), String> {
+    let same = || Ok::<_, String>(look()?.iter().find(|m| m.place == place).is_some_and(|m| m.stamp() == stamp));
+    if !same()? { return Err(CHANGED.into()); }
+    let before = all().into_iter().any(|h| h.place == place);
+    let halt = begin(place)?;
+    let ends = || {
+        if !same()? { return Err(CHANGED.into()); }
+        Ok::<_, String>(members(&halt, mux::try_all_panes()?))
+    };
+    let mut panes = match ends() {
+        Ok(panes) => panes,
+        Err(e) => { if !before { lift(place)?; } return Err(e); }
+    };
+    let listed = panes.clone();
+    panes.sort_by_key(|p| sub::under(&listed, &p.id).len());
+    let (mut closed, mut left) = (0, Vec::<Stood>::new());
+    for p in &panes {
+        // (its helper runs on, and would have nobody)
+        let done = if sub::under(&listed, &p.id).iter().any(|h| left.iter().any(|l| l.pane == h.id)) { Err("A helper of its still runs.".into()) }
+            else { sub::may_end(p).and_then(|()| { mux::person_ends(p); sub::end_agent(p) }) };
+        match done { Ok(()) => closed += 1, Err(why) => left.push(Stood::of(p, How::Works(why))) }
+    }
+    Ok((closed, left))
+}
+
+/// Lifts the stop, and tells those that it broke off to go on, by the word of the person who pressed it now. How many were
+/// told, and why another wasn't.
+pub fn lift_and_go_on(place: &str) -> Result<(usize, Vec<String>), String> {
+    let halt = all().into_iter().find(|h| h.place == place).ok_or("Nothing is stopped here.")?;
+    let theirs: Vec<_> = members(&halt, mux::try_all_panes()?).into_iter().filter(|p| broken_off(&p.id)).collect();
+    lift(place)?;
+    let who = Who::now();
+    let told: Vec<Result<(), String>> = std::thread::scope(|s| {
+        let tells: Vec<_> = theirs.iter().map(|p| s.spawn(move || sub::tell_by(p, "Go on", who).map_err(|e| format!("{}: {e}", p.actor())))).collect();
+        tells.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("One of them couldn't be told.".into()))).collect()
+    });
+    let missed: Vec<String> = told.into_iter().filter_map(Result::err).collect();
+    Ok((theirs.len() - missed.len(), missed))
 }
 
 /// How long agents are told to stop, one that starts meanwhile too. Who works on after that is named.
@@ -259,24 +387,32 @@ pub fn stop_work(halt: &Halt) -> Result<Vec<Stood>, String> {
         for (p, how) in panes.iter().zip(looks) {
             let Some(how) = how else { continue };
             if matches!(how, How::Works(_)) { worked = Instant::now(); }
-            stood.insert(p.id.clone(), Stood { pane: p.id.clone(), name: p.actor().into(), agent: p.agent.clone(), how });
+            stood.insert(p.id.clone(), Stood::of(p, how));
         }
         if over || worked.elapsed() >= QUIET { return Ok(stood.into_values().collect()); }
         std::thread::sleep(Duration::from_millis(300));
     }
 }
 
-/// How it stands now, None at rest. At work it is told to stop, if keys may still go (`press`), and looked at again.
-fn stands(p: &mux::Pane, press: bool) -> Option<How> {
+/// How it stands now, None at rest.
+fn how(p: &mux::Pane) -> Option<How> {
     // (its hook can say that it works while its screen shows a question)
     let state = match sub::state(p) { sub::State::Working => sub::observe(p).0, state => state };
     if state == sub::State::Waiting { return Some(How::Asks); }
     let works = state == sub::State::Working || acts::works(p);
     if !p.factory.is_empty() { return works.then_some(How::Step); }
-    // (a person wrote to it since: it goes on)
-    if !(works || acts::just_sent(&p.id)) || of(&p.id).is_none() { return None; }
+    if !(works || acts::just_sent(&p.id)) { return None; }
     // agy's menu at its limit
     if p.stream.is_empty() && mux::may_key(&p.id, &p.agent).is_err() { return Some(How::Asks); }
+    Some(How::Works(String::new()))
+}
+
+/// The same after a stop: at work it is told to, if keys may still go (`press`), and looked at again.
+fn stands(p: &mux::Pane, press: bool) -> Option<How> {
+    let how = how(p);
+    if !matches!(how, Some(How::Works(_))) { return how; }
+    // (a person wrote to it since: it goes on)
+    if of(&p.id).is_none() { return None; }
     if let Err(why) = mux::reach(&p.id) { return Some(How::Works(why)); }
     let refused = if press { tell_to_stop(p).err() } else { None };
     // (refused for what passes, or for a turn that has ended: the next look says)
@@ -495,9 +631,11 @@ fn tell_to_stop(p: &mux::Pane) -> Result<(), String> {
     let panes = mux::try_all_panes()?;
     let live = p.current(&panes)?;
     if sub::observe(live).0 == sub::State::Waiting || of(&live.id).is_none() { return Ok(()); }
-    if !live.stream.is_empty() { return sub::interrupt(live); }
+    let stopped = || mux::tag(&live.id, "broken_off", "1");
+    if !live.stream.is_empty() { return sub::interrupt(live).map(|()| stopped()); }
     if mux::capture(&live.id).trim().is_empty() { return Err(UNREAD.into()); }
     acts::stop(&live.id, &live.agent)?;
+    stopped();
     drop(input);
     if live.agent == "claude" { let live = live.clone(); std::thread::spawn(move || acts::rests_after_stop(&live)); }
     Ok(())

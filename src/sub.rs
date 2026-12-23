@@ -706,7 +706,7 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 /// Says words to a sub as its next turn, and when.
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> { tell_by(p, words, Who::Itself) }
 
-fn tell_by(p: &mux::Pane, words: &str, who: Who) -> Result<(), String> {
+pub(crate) fn tell_by(p: &mux::Pane, words: &str, who: Who) -> Result<(), String> {
     let may = |p: &mux::Pane| {
         if matches!(who, Who::Itself) { crate::halt::may_begin(&p.id)?; }
         crate::acts::may_ask(p)

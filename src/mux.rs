@@ -2053,6 +2053,66 @@ mod tests {
         });
     }
 
+    /// What the question before a stop says, "Go on" after it only for those it broke off, and all closed but only as they were seen.
+    #[test]
+    fn a_stop_counts_whom_it_meets_and_lifted_tells_only_those_it_broke_off() {
+        apart("a_stop_counts_whom_it_meets_and_lifted_tells_only_those_it_broke_off", || {
+            use crate::halt::EVERYWHERE;
+            let rule = "─".repeat(40);
+            let working = format!("⏺ Sleeping\r\n✻ Coalescing… (3s)\r\n{rule}\r\n❯ \r\n{rule}\r\n  esc to interrupt\r\n");
+            let rests = format!("⏺ Done.\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏸ manual mode on\r\n");
+            const NAMES: [&str; 4] = ["works", "rests", "asks", "run"];
+            let all = NAMES.map(|name| { let p = resting(name, ""); tag(&p.id, "name", name); p });
+            let [works, helper, asks, run] = &all;
+            let draw = |p: &Pane, state: &str, screen: &str| {
+                let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+                std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}")).unwrap();
+                tag(&p.id, "state", state);
+            };
+            draw(works, "busy", &working);
+            draw(asks, "asks", "Which test suite?\r\n❯ 1. Unit\r\n  2. Integration\r\nEnter to select · ↑/↓ to navigate · Esc to cancel\r\n");
+            tag(&run.id, "factory", "r1");
+            draw(run, "busy", &working);
+            tag(&helper.id, "pending", "Paint the gate");
+            tag(&helper.id, "parent", &works.id);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let met = || crate::halt::look().unwrap().into_iter().find(|m| m.place == EVERYWHERE).unwrap();
+            let before = met();
+            let halt = crate::halt::begin(EVERYWHERE).unwrap();
+            std::thread::scope(|s| {
+                s.spawn(|| for _ in 0..1000 {
+                    if !typed("works").is_empty() { return draw(works, "done", &rests); }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                });
+                crate::halt::stop_work(&halt).unwrap();
+            });
+            let (stopped, keys) = (met(), typed("works").len());
+            untag(&helper.id, "pending");
+            let told = {
+                let tty = tmux::run(&["display-message", "-p", "-t", &works.id, "#{pane_tty}"]).unwrap();
+                std::thread::spawn(move || for (wanted, shows) in [("Go on", "Go on"), ("\r", "     ")] {
+                    for _ in 0..1000 { if typed("works").contains(wanted) { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+                    std::fs::write(tty.trim(), format!("\x1b[3;3H{shows}")).unwrap();
+                });
+                crate::halt::lift_and_go_on(EVERYWHERE)
+            };
+            let others = ["rests", "asks", "run"].map(|name| typed(name).len());
+            // all closed: not where others are there by now, and then nothing is stopped either
+            let seen = met().stamp();
+            let late = resting("late", "");
+            let refused = (crate::halt::close_all(EVERYWHERE, &seen), crate::halt::all().len(), there(&late.id));
+            let closed = crate::halt::close_all(EVERYWHERE, &met().stamp());
+            let none = all_panes().into_iter().filter(|p| !p.agent.is_empty()).count();
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((before.agents.len(), before.works, before.steps, before.runs, before.tasks, before.broken_off, before.stopped), (4, 1, 1, 1, 1, 0, None), "{before:?}");
+            assert_eq!(before.asks.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["asks"]);
+            assert_eq!((stopped.works, stopped.broken_off, stopped.stopped, keys), (0, 1, Some(halt.at), 1), "{stopped:?}");
+            assert_eq!((told, others), (Ok((1, vec![])), [0; 3]));
+            assert_eq!(refused, (Err(crate::halt::CHANGED.into()), 0, true));
+            assert_eq!((closed, none), (Ok((5, vec![])), 0));
+        });
+    }
+
     /// The stop looks for ten seconds who works. What a person allows in that time is theirs: no key breaks it off.
     #[test]
     fn an_agent_answered_while_all_are_being_stopped_goes_on() {
