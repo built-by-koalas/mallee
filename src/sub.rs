@@ -2268,12 +2268,17 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
         let cur = shown();
         let main = match tag(&cur, "parent") {
             // (a sub that ended took its label along: it is no main agent of its own subs for that)
-            p if p.is_empty() => if !cur.is_empty() && mux::alive(&cur) { cur } else { String::new() },
+            p if p.is_empty() => if !cur.is_empty() && mux::alive(&cur) { cur.clone() } else { String::new() },
             p => p,
         };
         // every session's: a sub started in another repository (the koala agent's are) is this one's too
         let mut tasks = crate::board::read(&board);
         let panes = if main.is_empty() && tasks.is_empty() { vec![] } else { mux::all_panes() };
+        // the sub in front ended since it was asked whose it is: the others alone would be told, and no way back from it
+        if !main.is_empty() && main != cur && !panes.iter().any(|p| p.id == cur) {
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        }
         let here = crate::tmux::session(&root);
         let subs: Vec<&mux::Pane> = panes.iter().filter(|p| !main.is_empty() && p.parent == main).collect();
         watches.retain(|id, _| subs.iter().any(|p| p.id == *id));

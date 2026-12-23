@@ -280,6 +280,7 @@ fn back_from_a_sub_that_ended_is_the_main_agent() {
 }
 
 /// A sub that ended with a sub of its own, before its end is heard: the watcher tells of no tabs, not of it as the main agent.
+/// Gone between its two questions, whose sub it is and which panes there are, it tells nothing that round.
 #[cfg(test)]
 #[test]
 fn an_ended_sub_is_not_the_main_agent_of_its_own_subs() {
@@ -297,10 +298,16 @@ fn an_ended_sub_is_not_the_main_agent_of_its_own_subs() {
         std::thread::spawn(move || mallee::sub::watch(root, move || shown.clone(), |_, _, _| {}, move |tabs, _| { let _ = tx.send(tabs); }));
         let next = || rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().into_iter().map(|t| (t.pane, t.children.len())).collect::<Vec<_>>();
         let lives = next();
+        // its label still says whose it is, and it is not among the panes
+        tmux(&["set-option", "-pu", "-t", &sub, "@mallee_agent"]);
+        std::thread::sleep(std::time::Duration::from_secs(7));
+        // (what was told before that is there too)
+        let between: Vec<Vec<_>> = rx.try_iter().map(|tabs| tabs.into_iter().map(|t| (t.pane, t.children.len())).collect()).collect();
         tmux(&["kill-pane", "-t", &sub]);
         // (one may have been told of as it ended)
         let ended = [(); 2].map(|()| next());
         tmux(&["kill-server"]);
+        assert!(between.iter().all(|told| *told == lives), "{between:?}");
         assert_eq!(lives, [(main, 0), (sub, 1)], "its own sub is known");
         assert!(ended[1].is_empty(), "{ended:?}");
     });
