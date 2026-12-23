@@ -1813,8 +1813,8 @@ esac
             let half = switch(&resting("half", "half a thought"));
             switch(&resting("rests", ""));
             let _ = tmux::run(&["kill-server"]);
-            assert!(matches!(&busy, Msg::NotSwitched(_, _, NotSwitched::Busy(e)) if e.contains("at work")));
-            assert!(matches!(&half, Msg::NotSwitched(_, _, NotSwitched::Draft(_))));
+            assert!(matches!(&busy, Msg::NotSwitched(_, _, _, NotSwitched::Busy(e)) if e.contains("at work")));
+            assert!(matches!(&half, Msg::NotSwitched(_, _, _, NotSwitched::Draft(_))));
             assert_eq!((typed("works"), typed("half")), (String::new(), String::new()));
             assert!(typed("rests").contains("/model opus"), "{}", typed("rests"));
         });

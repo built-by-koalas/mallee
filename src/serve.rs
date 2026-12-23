@@ -63,6 +63,8 @@ pub(crate) enum Refusal {
     AnotherTurn(String),
     /// Nothing was typed: it was gone on from there already, or something newer was said to it.
     WentOn,
+    /// A switch of the model that wasn't made, nothing changed: its code, and why.
+    NotSwitched(&'static str, String),
     /// Anything else. Words that were being sent can stand in the agent's box.
     Message(String),
 }
@@ -72,12 +74,25 @@ fn not_switched(why: crate::session::NotSwitched) -> Refusal {
     use crate::session::NotSwitched::*;
     let said = why.to_string();
     match why {
-        Busy(_) | Asks(_) => Refusal::Busy(said),
+        Busy(_) => Refusal::Busy(said),
+        Asks(_) => Refusal::NotSwitched("asks", said),
         Draft(_) => Refusal::Draft(said),
         OwnScreen(_) => Refusal::OwnScreen(said),
         Unsupported(_) => Refusal::Unsupported(said),
         Maybe(_) => Refusal::Maybe(said),
-        Gone(_) | Failed(_) => Refusal::Message(said),
+        Gone(_) => Refusal::NotSwitched("gone", said),
+        Failed(_) => Refusal::NotSwitched("failed", said),
+    }
+}
+
+#[test]
+fn a_switch_that_was_refused_has_a_code() {
+    use crate::session::NotSwitched::*;
+    // (a page takes an error without one for something that may have gone)
+    for (why, code) in [(Busy("x".into()), "busy"), (Asks("x".into()), "asks"), (Draft("x".into()), "draft"), (OwnScreen("x".into()), "own_screen"),
+        (Unsupported("x".into()), "unsupported"), (Gone("x".into()), "gone"), (Maybe("x".into()), "maybe"), (Failed("x".into()), "failed")] {
+        let reply = not_switched(why).reply(Value::Null);
+        assert_eq!((reply["code"].as_str(), reply["error"].as_str()), (Some(code), Some("x")));
     }
 }
 
@@ -107,6 +122,7 @@ impl Refusal {
             Self::Maybe(error) => json!({"id": id, "code": "maybe", "error": error}),
             Self::AnotherTurn(error) => json!({"id": id, "code": "another_turn", "error": error}),
             Self::WentOn => json!({"id": id, "code": "went_on", "error": WENT_ON}),
+            Self::NotSwitched(code, error) => json!({"id": id, "code": code, "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
     }

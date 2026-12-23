@@ -103,8 +103,8 @@ pub enum Msg {
     Identified(u64, String),
     /// the agent under this epoch was told to go on with this model, and this effort if one was named
     Switched(u64, String, Option<String>),
-    /// it was to be told this model, and wasn't, or perhaps
-    NotSwitched(u64, String, NotSwitched),
+    /// this agent was to be told this model, and wasn't, or perhaps
+    NotSwitched(u64, String, String, NotSwitched),
     /// the conversation followed is on another model now (grok switched to one in its usage)
     Model(u64, String),
     /// every agent mallee knows, with its models and efforts
@@ -2639,10 +2639,12 @@ impl Session {
             }
             Msg::Agents(agents) => self.agents = agents,
             Msg::Suggested(from, facts) => self.suggested = Some((from, Some(facts))),
-            Msg::NotSwitched(e, model, why) if e == epoch => {
+            Msg::NotSwitched(e, _, model, why) if e == epoch => {
                 self.model_next.take_if(|(_, next)| *next == model);
                 self.note = why.to_string();
             }
+            // (another thread was opened meanwhile: said here, or nobody hears it)
+            Msg::NotSwitched(_, agent, model, why) => self.note = format!("{agent} to {model}, in the thread before: {why}"),
             Msg::Failed(e) => self.note = e,
             Msg::InterruptFailed(at, sent, why) => {
                 if at == epoch && self.stopping == Some(sent) {
@@ -2731,7 +2733,7 @@ impl Session {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
             }
-            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::NotSwitched(..) | Msg::Ended(..) => {}
+            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::Ended(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
             // said even when the question has gone since: nothing else tells that a plan's Start did not go
             Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
@@ -3421,7 +3423,7 @@ impl Session {
             thread::spawn(move || {
                 let _ = tx.send(match type_switch(&t, &model, effort.as_deref().unwrap_or("")) {
                     Ok(()) => Msg::Switched(t.epoch, model, effort),
-                    Err(why) => Msg::NotSwitched(t.epoch, model, why),
+                    Err(why) => Msg::NotSwitched(t.epoch, t.agent.clone(), model, why),
                 });
             });
             Switch::Typing
@@ -4587,10 +4589,13 @@ mod tests {
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), ("Switching claude to opus · high", "sonnet", "low"));
         // it could not be typed: the old name stays, the reason stands there
         let came = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
-        let Msg::NotSwitched(_, _, why) = &came else { panic!("not told that it failed") };
+        let Msg::NotSwitched(_, _, _, why) = &came else { panic!("not told that it failed") };
         let why = why.to_string();
         s.take(came);
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), (why.as_str(), "sonnet", "low"));
+        // refused in the thread before: said, with whose it was, and nothing changes here
+        s.take(Msg::NotSwitched(7, "pi".into(), "opus".into(), NotSwitched::Busy("Not switched: it works.".into())));
+        assert_eq!((s.note.as_str(), s.model.as_str()), ("pi to opus, in the thread before: Not switched: it works.", "sonnet"));
         // told to another thread's agent: not this one's
         s.take(Msg::Switched(1, "opus".into(), None));
         assert_eq!(s.model, "sonnet");
