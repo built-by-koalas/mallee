@@ -1350,8 +1350,17 @@ def too_early(root):
     def stands():
         shot = [r for r in rows() if "▌" in r]
         return "none" if not shot else "next" if any("bed comes next" in r for r in shot) else "first, sending" if any("Sending" in r for r in shot) else "first"
+    def look(track):
+        """One screen: the card, the choice marked on it, and whether the early 2 was told."""
+        screen = g.t.expect("")
+        shot = [r[33:] for r in screen.splitlines() if "▌" in r[33:]]
+        card = "none" if not shot else "next" if any("bed comes next" in r for r in shot) else "first, sending" if any("Sending" in r for r in shot) else "first"
+        choice = next((r.split("❯", 1)[1].split()[0] for r in shot if "❯" in r), "-")
+        now = f"{card} [{choice}]" + (" TOO SOON" if "came too soon" in screen else "")
+        if not track or track[-1] != now: track.append(now)
+        return card
     # (down: an arrow behind the 2, swallowed as no card can take it, and the Enter only at the next card: a choice nobody made)
-    for i, (wait, down) in enumerate([(w, False) for w in (0, .05, .1, .2, .4, .8)] + [(0, True), (.1, True)]):
+    for i, (wait, down) in enumerate([(w, False) for w in (0, .05, .1, .2, .4, .8)] + [(0, True), (.1, True), (1.5, True)]):
         until(lambda: "Message claude" in g.t.expect(""), "the message box")
         time.sleep(1.5)
         g.say(f"ask twice other {i}")
@@ -1362,27 +1371,37 @@ def too_early(root):
         time.sleep(.3)
         g.t.keys("Enter")
         time.sleep(wait)
-        stood = stands()
+        track = []
+        stood = look(track)
         g.t.keys("2")
+        track.append("2")
+        early = look(track) != "next"
         if down:
             g.t.keys("Down")
-            swallowed = stands() != "next"
-            until(lambda: card("bed comes next"), "the next question's card")
-        time.sleep(.3)
-        then, told = stands(), "came too soon" in g.t.expect("")
+            track.append("Down")
+            swallowed = look(track) != "next"
+            until(lambda: look(track) == "next", "the next question's card")
+        end = time.monotonic() + .3
+        while time.monotonic() < end: then = look(track)
+        told = any("TOO SOON" in t for t in track)
         g.t.keys("Enter")
         time.sleep(2)
         went = keys.read_bytes()[before:]
         assert went in (b"1", b"12"), went
         assert not down or not swallowed or went == b"1", f"2, Down, and Enter at the next card sent an answer nobody chose: {went}"
+        assert down or not early or went == b"1", f"a 2 pressed before the next question stood was kept, and answered it: {went}"
+        # (a kept 2 behind a swallowed Down would stand on 2 as well: only the words tell them apart)
+        assert went == b"1" or stood == "next" or not down or told, f"the 2 was kept, or dropped without a word, and 2 was sent: {track}"
         assert went == b"1" or then == "next", f"the next question took an answer sent while the card was: {then}"
         told = told or "came too soon" in g.t.expect("")
+        # (all three at the next card: 2, Down to "Type something.", and Enter opens that)
+        opened = down and not swallowed and "Send answer" in g.t.expect("")
         if went == b"1": g.agent("send-keys", "-t", "%0", "2")
         until(lambda: answers(g)[-2:] == ["Chosen 1", "Chosen 2"], lambda: f"both answers: {answers(g)}")
         until(lambda: not card(""), "no card")
         time.sleep(1)
         left = "Message claude" not in g.t.expect("")
-        seen.append(f"{wait} s{(', 2 then Down (' + ('swallowed' if swallowed else 'at the next card') + ')') if down else ''}, card at the 2: {stood}, at the Enter: {then}: " + ("answered the next" if went == b"12" else "LEFT IN THE MESSAGE BOX" if left else "not taken, and said so" if told else "NOT TAKEN AND NOT SAID"))
+        seen.append(f"{wait} s{(', 2 then Down (' + ('swallowed' if swallowed else 'at the next card') + ')') if down else ''}, card at the 2: {stood}, at the Enter: {then}: " + (f"answered the next, keys {went!r}" if went == b"12" else "LEFT IN THE MESSAGE BOX" if left else "not taken, and said so" if told else "its own answer's field opened, nothing sent" if opened else "NOT TAKEN AND NOT SAID") + f" ({' > '.join(track)})")
         if left:
             lying = True
             for _ in range(3): g.t.keys("BSpace")
@@ -1769,9 +1788,8 @@ def agy_late(g, first, mode="own"):
         said.append(["terminal", next((k for k in ("taken your answer", "Finish it in its own", "Another input", "still asks", "Choose again", "Sending") if k in g.t.expect("")), "")])
     sides = (browser, terminal) if first == "browser" else (terminal, browser)
     # both at once, then in turns till its box goes, also after agy's own run has ended (4 s)
-    pressing, began = [threading.Thread(target=side) for side in sides], time.monotonic()
-    for each in pressing: each.start(); time.sleep(.15)
-    for each in pressing: each.join()
+    began = time.monotonic()
+    at_once(*sides, apart=.15)
     until(got, lambda: f"any key at all, told {said}")
     # (the last press well before 10 s: one in the moment that the next box comes could be meant for that)
     while time.monotonic() < began + 7:
