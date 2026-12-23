@@ -127,11 +127,8 @@ impl App {
         }
         let tx = self.session.tx.clone();
         std::thread::spawn(move || {
-            let there = mux::all_panes().into_iter().find(|p| p.id == side.pane && mux::pid(&p.id) == Some(side.pid));
-            let stopped = there.ok_or("That agent isn't there any more.".to_string()).and_then(|p| {
-                mallee::acts::hold(&p.id);
-                sub::interrupt(&p)
-            });
+            let there = mux::all_panes().into_iter().find(|p| p.id == side.pane && p.pid == side.pid);
+            let stopped = there.ok_or("That agent isn't there any more.".to_string()).and_then(|p| sub::stop_turn(&p));
             if let Err(e) = stopped { let _ = tx.send(mallee::Msg::Failed(e)); }
         });
         true

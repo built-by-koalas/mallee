@@ -153,7 +153,7 @@ pub fn why_held(pane: &str) -> Option<String> {
         Hold::Stopped => HELD.into(),
         Hold::Limit(words) => format!("At its limit: {WAITS} {words}"),
         Hold::Failed => format!("Its last turn failed: {WAITS}"),
-        Hold::Switch(s) => format!("The switch to {} didn't happen{}: {WAITS}", s.model, s.why.map(|w| format!(", {}", w.said())).unwrap_or_default()),
+        Hold::Switch(s) => format!("The switch to {} didn't happen{}: {WAITS}", if s.agent.is_empty() { &s.model } else { &s.agent }, s.why.map(|w| format!(", {}", w.said())).unwrap_or_default()),
     })
 }
 

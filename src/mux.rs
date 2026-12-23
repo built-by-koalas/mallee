@@ -1984,7 +1984,7 @@ esac
             let pane = there.id.as_str();
             let now = pid(pane).unwrap();
             let put = |at, pid, why| {
-                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), was: Default::default(), at, why, put_away: false, both: false };
+                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), was: Default::default(), at, why, put_away: false, browser: false, agent: String::new() };
                 switching::write(pane, Some(&s)).unwrap();
                 (switching::read(pane) == Ok(Some(s))).to_string()
             };
@@ -2009,7 +2009,7 @@ esac
             // at its limit as well: a report would be lost there
             let limited = shown("limited", "claude", &format!("⏺ You've hit your limit · resets 4:59pm\n\n{0}\n❯ \n{0}\n  ? for shortcuts", "─".repeat(40)));
             tag(&limited, "state", "failed");
-            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), was: Default::default(), at: At::Failed, why: None, put_away: false, both: false };
+            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), was: Default::default(), at: At::Failed, why: None, put_away: false, browser: false, agent: String::new() };
             switching::write(&limited, Some(&s)).unwrap();
             let report = crate::acts::why_no_report(&limited).unwrap_or_default();
             // chosen for the agent that ran there before
@@ -2067,7 +2067,7 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             let chosen = |id: String, model: &str, effort: &str, was: (&str, &str)| Switch {
-                id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false, both: false,
+                id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
             };
             let mut refused = 0;
             for n in 0..5 {
@@ -2084,7 +2084,7 @@ while True:
             // the effort alone; a switch at work waits, one from before it is given up for it; and one with words in the box isn't begun
             switching::choose(&pane, chosen("e".into(), "opus", "low", ("opus", "high"))).unwrap().unwrap().run();
             // from the browser both are typed, though it thinks that this one runs already
-            switching::choose(&pane, Switch { both: true, ..chosen("b".into(), "opus", "low", ("opus", "low")) }).unwrap().unwrap().run();
+            switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("opus", "low")) }).unwrap().unwrap().run();
             tag(&pane, "state", "busy");
             let waits = ["w1", "w2"].map(|id| switching::choose(&pane, chosen(id.into(), "haiku", "", ("opus", "low"))).unwrap().is_none());
             let other = switching::take_back(&pane, "w1").is_err();
@@ -2134,7 +2134,7 @@ while True:
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "opencode", id: id.into(), cwd: folder.into(), ..Default::default() });
             let put = |pane: &str, id: &str, at| switching::write(pane, Some(&Switch {
-                id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false, both: false,
+                id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false, browser: false, agent: String::new(),
             })).unwrap();
             let is = |pane: &str| switching::read(pane).unwrap().map(|s| (s.at, s.why));
             let shows = |pane: &str| {
@@ -2502,6 +2502,116 @@ while True:
         });
     }
 
+    /// From the browser: the new agent has the old one's place and is told once, or the old one is there as it was.
+    #[test]
+    fn a_hand_over_from_the_browser_tells_the_new_agent_once_or_leaves_the_old_one() {
+        use crate::session::NotSwitched;
+        use crate::switching::{self, At, HandedOver, Over};
+        apart("a_hand_over_from_the_browser_tells_the_new_agent_once_or_leaves_the_old_one", || {
+            let here = std::env::var("HOME").unwrap();
+            let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+            let bin = std::path::Path::new(&here).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            // claude's box: a paste stands in it till Enter, and each message is written down as one line
+            std::fs::write(dir.join("new.py"), r#"
+import os, signal, tty
+tty.setraw(0)
+got, box, paste = b"", b"", False
+def draw():
+    rule = "─" * 40
+    text = box.decode(errors="ignore").replace("\n", "\r\n  ")
+    os.write(1, ("\x1b[2J\x1b[H⏺ Done.\r\n%s\r\n❯ %s\r\n%s\r\n  ⏸ manual mode on" % (rule, text, rule)).encode())
+draw()
+if os.path.exists("dies"): signal.alarm(2)
+while True:
+    more = os.read(0, 65536)
+    if not more: break
+    got += more
+    while got:
+        if got.startswith(b"\x1b[200~"): paste, got = True, got[6:]; continue
+        if got.startswith(b"\x1b[201~"): paste, got = False, got[6:]; continue
+        if got.startswith(b"\x1b") and len(got) < 6: break
+        c, got = got[:1], got[1:]
+        if c in b"\r\n" and paste: box += b"\n"
+        elif c == b"\r":
+            with open("told", "ab") as f: f.write(box.replace(b"\n", b" ") + b"\n")
+            box = b""
+        else: box += c
+    draw()
+"#).unwrap();
+            // (no recap is written here)
+            let program = bin.join("claude");
+            std::fs::write(&program, "#!/bin/sh\ncase \"$1\" in -p) [ -f \"$MALLEE_NO/slow\" ] && sleep 3; exit 1;; esac\necho \"$*\" >> \"$MALLEE_NO/argv\"\ncd \"$MALLEE_NO\"; [ -f dies ] && tmux set-option -p -t \"$TMUX_PANE\" remain-on-exit on; exec python3 new.py\n").unwrap();
+            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let file = dir.join("x1.jsonl");
+            std::fs::write(&file, format!("{}\n", serde_json::json!({"type": "user", "uuid": "u1", "sessionId": "x1", "cwd": here, "timestamp": "2026-12-23T08:00:00.000Z",
+                "message": {"role": "user", "content": "Fix the cart"}}))).unwrap();
+            let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "claude", id: id.into(), cwd: folder.into(),
+                file: std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap()).join("x1.jsonl"), ..Default::default() });
+            let old = resting("old", "").id;
+            tag(&old, "conv", "x1");
+            let over = Over { pane: old.clone(), pid: pid(&old).unwrap(), conv: "x1".into(), folder: here.clone(), project: String::new(), from: "claude".into(),
+                was: ("one".into(), String::new()), agent: "claude".into(), model: "two".into(), effort: String::new() };
+            let read_all = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+            // at work it is refused, and nothing waits for that
+            tag(&old, "state", "busy");
+            let busy = (matches!(switching::hand_over_with("h1", &over, "Go on", find), Err(NotSwitched::Busy(_))), switching::read(&old).unwrap().is_none());
+            tag(&old, "state", "done");
+            // begun, and it can't be
+            let lost = (matches!(switching::hand_over_with("h2", &over, "Go on", |_, _, _| None), Err(NotSwitched::Gone(_))), switching::read(&old).unwrap().map(|s| (s.at, s.id)));
+            let untouched = (alive(&old), read_all("argv"), read_all("told"));
+            // up, and it ends while the recap is written
+            for name in ["slow", "dies"] { std::fs::write(dir.join(name), "").unwrap(); }
+            let ended = switching::hand_over_with("h5", &over, "Go on", find);
+            let ended = (matches!(&ended, Err(NotSwitched::Failed(why)) if why == "claude ended as it started. Nothing was sent."), alive(&old), read_all("argv").lines().count(), read_all("told"), by_label(switching::MADE_FOR).unwrap().iter().any(|(p, _)| alive(p)));
+            for name in ["dies", "argv"] { std::fs::remove_file(dir.join(name)).unwrap(); }
+            // stopped while the recap is written: it has the place, and the words come back whole
+            let other = resting("other", "").id;
+            tag(&other, "conv", "x1");
+            let stopped = std::thread::scope(|t| {
+                let goes = t.spawn(|| switching::hand_over_with("h6", &Over { pane: other.clone(), pid: pid(&other).unwrap(), ..over.clone() }, "Go on", find));
+                for _ in 0..200 { if !read_all("argv").is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+                crate::acts::hold(&other);
+                goes.join().unwrap()
+            });
+            let stopped = (matches!(&stopped, Ok(HandedOver { unsaid: Some((words, _, true)), .. }) if words.contains("/handoffs/") && words.ends_with("Go on")), read_all("told"));
+            for name in ["slow", "argv"] { std::fs::remove_file(dir.join(name)).unwrap(); }
+            // mallee ended in the middle, then the old agent does: the new one has the place, and what waits is held
+            let (left, half) = (shown("left", "agy", AGY), resting("half", "").id);
+            tag(&left, "conv", "x1");
+            switching::write(&left, Some(&switching::Switch { id: "h7".into(), pid: pid(&left).unwrap(), conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(),
+                at: At::Going, why: None, put_away: false, browser: true, agent: "claude".into() })).unwrap();
+            tag(&half, switching::MADE_FOR, "h7");
+            let untold = switching::choice(&left).unwrap().map(|(_, sides)| sides.map(|s| s.untold));
+            tmux::run(&["set-option", "-p", "-t", &left, "remain-on-exit", "on"]).unwrap();
+            let _ = std::process::Command::new("kill").args(["-9", &pid(&left).unwrap().to_string()]).status();
+            for _ in 0..100 { if !alive(&left) { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+            switching::carry_with(&left, find).unwrap();
+            let cut = (untold, crate::acts::held(&half), tagged(&half, "handed"), tagged(&half, "model"), tagged(&half, "conv"));
+            untag(&half, "handed");
+            for p in by_label("handed").unwrap() { untag(&p.0, "handed"); }
+            let said = switching::hand_over_with("h3", &over, "Go on with the search", find);
+            for _ in 0..100 { if !read_all("told").is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+            let new = by_label("handed").unwrap();
+            let (argv, told) = (read_all("argv"), read_all("told"));
+            let labels = new.first().map(|(p, by)| (by.clone(), tagged(p, "model"), tagged(p, switching::MADE_FOR), tagged(p, "follower"), alive(p)));
+            let again = matches!(switching::hand_over_with("h4", &over, "Go on", find), Err(NotSwitched::Gone(_)));
+            let closed = !alive(&old);
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(busy, (true, true));
+            assert_eq!(lost, (true, Some((At::Failed, "h2".to_string()))));
+            assert_eq!(untouched, (true, String::new(), String::new()));
+            assert_eq!(ended, (true, true, 1, String::new(), false), "it ended meanwhile");
+            assert_eq!(stopped, (true, String::new()));
+            assert_eq!(cut, (Some([false, true]), true, "browser".to_string(), "two".to_string(), String::new()));
+            assert!(matches!(&said, Ok(HandedOver { thread, unsaid: None }) if thread.starts_with("pane:")), "{said:?}");
+            assert_eq!((argv.lines().count(), told.lines().count()), (1, 1), "{argv} {told}");
+            assert!(argv.contains("--model two") && told.contains("/handoffs/") && told.trim_end().ends_with("Go on with the search"), "{argv} {told}");
+            assert_eq!(labels, Some(("browser".into(), "two".into(), String::new(), String::new(), true)));
+            assert!(closed && again);
+        });
+    }
+
     /// The browser hands a thread over that a terminal has in hand: that one goes along, and never wakes the old agent beside it.
     #[test]
     fn a_terminal_goes_along_with_a_hand_over_made_elsewhere() {
@@ -2527,11 +2637,12 @@ while True:
             crate::sub::replace(&here, &old, &new, "", None, 0).unwrap();
             let after = [crate::switching::follows(&old, "x1"), crate::switching::follows(&old, "x2")];
             let mut ended = false;
+            window.live_from = Some(crate::session::now());
             for _ in 0..100 {
                 if window.pane() == new { break; }
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, Msg::Ended(..)); window.take(msg); }
             }
-            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len());
+            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len(), window.live_from, window.note.contains("codex is no longer picked"));
             let shown: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
             // another one has it in hand: said as it is, and the next message starts nobody
             tag(&new, "follower", &std::os::unix::process::parent_id().to_string());
@@ -2541,10 +2652,23 @@ while True:
             late.take(told);
             late.say("And the search");
             let refused = matches!(late.rx.try_recv(), Ok(Msg::SendFailed(_, why)) if why.contains("Nothing was sent"));
-            let late = (refused, late.home(), late.starting.is_none());
+            let mut late = (refused, late.home(), late.starting.is_none());
+            // one started again on the same conversation is no such case: it is found as ever, whoever has it
+            let said = tagged(&new, "replaced");
+            untag(&new, "replaced");
+            let one = shown("one", "agy", AGY);
+            for (k, v) in [("conv", "x1"), ("replaced", said.as_str()), ("follower", tagged(&new, "follower").as_str())] { tag(&one, k, v); }
+            let mut again = shows();
+            again.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
+            again.goes_on_in(one);
+            let told = again.rx.try_recv().unwrap();
+            again.take(told);
+            again.say("And the search");
+            late.0 &= matches!(again.rx.try_recv(), Ok(Msg::SendFailed(_, why)) if why.contains("already has a chat open"));
+            late.2 &= again.starting.is_none();
             let _ = tmux::run(&["kill-server"]);
             assert_eq!((before, after), (None, [Some(new), None]));
-            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1));
+            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, true), "and nothing of the new conversation is hidden as old");
             let turn = |kind: &str, from: &str, to: &str| (kind.to_string(), from.to_string(), to.to_string());
             assert_eq!(shown, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
             assert_eq!(late, (true, true, true));

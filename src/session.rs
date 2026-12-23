@@ -1919,9 +1919,12 @@ impl Session {
     pub fn say(&mut self, text: &str) {
         // (another agent picked since it ended: these words are for that one, below)
         if self.disconnected() && self.starting.is_none() && self.hand_next.is_none() {
-            // (another agent has its place: this one isn't woken beside it by a message meant for that)
-            if let (Some(old), Some(c)) = (&self.ended, &self.conv) && crate::switching::follows(old, &c.id).is_some() {
-                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, format!("{ELSEWHERE} Nothing was sent.")));
+            // (handed over: this one isn't woken beside the other by a message meant for that. One started again is on this same
+            // conversation, and is found and joined below)
+            if let (Some(old), Some(c)) = (&self.ended, &self.conv)
+                && let Some(new) = crate::switching::follows(old, &c.id).filter(|new| crate::switching::handed(new, &c.id)) {
+                let why = format!("{} took this over, in another window of mallee. Open its thread to go on. Nothing was sent.", mux::tagged(&new, "agent"));
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, why));
                 return;
             }
             // its conversation taken up again, these words said to it once it runs
@@ -2071,6 +2074,12 @@ impl Session {
         // (sent after any Stop there was)
         self.hand_began = None;
         self.send_held(text, None);
+    }
+
+    /// The first words of a hand-over typed now, for one who waits for that. A Stop pressed since they were sent holds them.
+    pub(crate) fn says_first(&mut self) {
+        self.first_after = None;
+        if let Some(text) = self.first.take() { self.send_held(&text, None); }
     }
 
     /// The next message, as one that can still be called off.
@@ -3401,7 +3410,7 @@ impl Session {
     }
 
     /// What the agent a conversation comes from may do, for the one that goes on with it.
-    fn may(&self, from: &str) -> &'static str {
+    pub(crate) fn may(&self, from: &str) -> &'static str {
         let (shown, started) = self.mode_of(from);
         agents::may(from, &shown, &started)
     }
@@ -3490,14 +3499,17 @@ impl Session {
     fn goes_over_to(&mut self, new: String) {
         let from = self.runs().to_string();
         // (one picked here to take over had this conversation from the agent that is gone)
-        if self.hand_next.take().is_some() && self.before.last().is_some_and(|t| t.kind == "switch") { self.edit_before().pop(); }
+        let picked = self.hand_next.take().map(|_| self.agent.clone());
+        if picked.is_some() && self.before.last().is_some_and(|t| t.kind == "switch") { self.edit_before().pop(); }
         self.agent = mux::tagged(&new, "agent");
         (self.model, self.effort) = (mux::tagged(&new, "model"), mux::tagged(&new, "effort"));
         self.band(from.clone(), "context handed over");
-        self.live_from = Some(now() - 2);
+        // (all of its conversation is new, and began before this was heard)
+        self.live_from = None;
         self.skills = slash::skills(&self.agent, &self.root);
         self.retarget(new);
         self.note = format!("{} took over from {from}, in another window of mallee", self.agent);
+        if let Some(picked) = picked.filter(|p| *p != self.agent) { self.note += &format!(" · {picked} is no longer picked"); }
     }
 
     /// Follows this pane's agent, claimed before (`mux::claim`: of two terminals one has it), or on a phone beside who has it.
@@ -3631,7 +3643,7 @@ impl Session {
             pid: 0, conv: t.conversation.clone(), model: model.into(),
             // (the one it has goes along: an agent that is started again would lose it)
             effort: effort.unwrap_or(&self.effort).into(),
-            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, both: false,
+            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
         };
         thread::spawn(move || match crate::switching::choose(&t.pane, switch) {
             Ok(None) => {}
@@ -4168,7 +4180,8 @@ impl Session {
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
         self.hand_began = Some(crate::acts::now());
-        let goes = || crate::switching::may_type(&self.pane(), None).and_then(|()| sub::closable_now(&self.pane(), None).map_err(|e| e.to_string()));
+        // (one the browser hands over: its own switch stands there, and it was looked at under that)
+        let goes = || if !self.made_for.is_empty() { Ok(()) } else { crate::switching::may_type(&self.pane(), None).and_then(|()| sub::closable_now(&self.pane(), None).map_err(|e| e.to_string())) };
         if !h.fork && !self.home() && let Err(e) = goes() {
             // still to be handed over, as below
             self.hand_next = Some(h);

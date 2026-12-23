@@ -171,7 +171,7 @@ impl Opened {
 
 /// The one that resumes this conversation, in whatever process: a second one is told so, and sends nothing.
 // ponytail: an empty file stays for each conversation ever resumed; its lock ends with whoever holds it
-fn held(dir: &Path, conversation: &str) -> Result<std::fs::File, String> {
+pub(crate) fn held(dir: &Path, conversation: &str) -> Result<std::fs::File, String> {
     use sha2::{Digest, Sha256};
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(failed)?;
@@ -405,12 +405,21 @@ impl Home {
                 let machine = far.machine.clone();
                 return self.pass(&machine, method, json!({}), id).err().map(Err);
             }
+            // (Stop works on both of two agents: the other one than the window is at isn't the open thread's)
+            "interrupt" if self.web && self.other_of_two(s, p).is_some() => return self.of_a_switch(s, method, p, id).err().map(Err),
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
             "switch" => self.may_switch(s, p),
             "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
+    }
+
+    /// Of two agents a cut off switch left, the one this names, where it is not the one that is open: its pane and process.
+    fn other_of_two(&self, s: &Session, p: &Value) -> Option<(String, u32)> {
+        let of = &p["target"];
+        let side = s.cut.as_ref()?.1.iter().find(|side| of["pane"] == *side.pane && of["pid"] == side.pid && side.pane != s.pane())?;
+        Some((side.pane.clone(), side.pid))
     }
 
     /// A waiting or failed switch put away, or one of two agents kept after one that was cut off. For the browser of this
@@ -429,6 +438,9 @@ impl Home {
             if p["sides"] != json!(two.each_ref().map(|(pane, pid)| json!({"pane": pane, "pid": pid}))) { return Err(changed()); }
             let (stays, at) = (two.iter().find(|(pane, _)| p["pane"] == **pane).ok_or_else(changed)?.0.clone(), at.clone());
             Box::new(move || switching::keep(&stays, &at, two.each_ref().map(|(pane, pid)| (pane.as_str(), *pid))))
+        } else if method == "interrupt" {
+            let (pane, pid) = self.other_of_two(s, p).ok_or(Refusal::Gone)?;
+            Box::new(move || crate::sub::stop_turn(mux::all_panes().iter().find(|p| p.id == pane && p.pid == pid).ok_or("The agent has ended")?))
         } else {
             let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
             if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
@@ -438,6 +450,7 @@ impl Home {
         self.phone.work.go(move || {
             let told = match work() {
                 Ok(()) => json!({"id": id, "result": true}),
+                Err(e) if e == crate::acts::ANOTHER_TURN => Refusal::AnotherTurn(e).reply(id),
                 Err(e) => Refusal::NotSwitched(switching::code(&e), e).reply(id),
             };
             let _ = tx.send(Msg::Home(News::Answered(told)));
@@ -477,17 +490,45 @@ impl Home {
         if !self.web { return no("Its model can't be chosen from here. Nothing was sent."); }
         if self.phone.far.is_some() { return no("That is on another machine. Use Mallee in a terminal for it. Nothing was sent."); }
         s.opened.as_ref().filter(|o| o.is(p["thread"].as_str().unwrap_or(""))).ok_or(Refusal::Gone)?;
-        // (it runs by now, or did as this was chosen: that one is switched, not started)
-        if !s.home() || !p["target"].is_null() { return Err(Refusal::Gone); }
+        let over = p["with"]["agent"] != p["from"]["agent"];
+        // (it runs by now, or did as this was chosen: that one is switched, not started. Another one takes over from either)
+        if !p["target"].is_null() {
+            let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
+            if !over || s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
+        } else if !s.home() { return Err(Refusal::Gone); }
         if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) {
             // (not `changed`: to a page that means that mallee never had these words)
             return Err(Refusal::NotSwitched("gone", "This thread shows another model by now. Look again, then send this. Nothing was sent.".into()));
         }
-        if p["with"]["agent"] != p["from"]["agent"] { return no("Another agent can't take over from the browser yet. Nothing was sent."); }
         let (_, model, effort) = crate::serve::choice(&s.agents, &p["with"]).map_err(|e| match e { Refusal::Message(why) => Refusal::NotSwitched("not_offered", why), e => e })?;
-        if model.is_empty() { return Err(Refusal::NotSwitched("not_offered", "Choose a model.".into())); }
+        if model.is_empty() && !over { return Err(Refusal::NotSwitched("not_offered", "Choose a model.".into())); }
         if !crate::switching::plain(&model) || !crate::switching::plain(&effort) { return no("That is no model's name. Nothing was sent."); }
         Ok(Some((model, effort)))
+    }
+
+    /// What the server needs to hand the open thread over to another agent: it does that itself, for this process ends with its
+    /// window. `chosen` has looked at the rest.
+    fn over(&self, s: &Session, p: &Value, (model, effort): (String, String)) -> Result<crate::switching::Over, Refusal> {
+        let no = |why: &str| Err(Refusal::Unsupported(why.into()));
+        let o = s.opened.as_ref().ok_or(Refusal::Gone)?;
+        let to = p["with"]["agent"].as_str().unwrap_or("");
+        if o.t.row.parent.is_some() { return no("A helper's agent is its lead's choice. Nothing was sent."); }
+        if o.starting.is_some() { return Err(Refusal::Busy("Its agent is starting. Nothing was sent.".into())); }
+        if s.cut.is_some() { return Err(Refusal::NotSwitched("cut", crate::switching::CUT.into())); }
+        let head = head(&o.t);
+        let (pane, pid, conv) = if s.home() { (String::new(), 0, head.id.clone()) } else {
+            let target = koala::Target::selected(s).ok_or(Refusal::Gone)?;
+            (target.pane, target.pid, target.conv)
+        };
+        if conv.is_empty() { return no("Nothing was said there yet: begin a new thread with that agent. Nothing was sent."); }
+        if to == "pi" && !s.may(&s.agent).is_empty() && p["never_asks"] != true {
+            return Err(Refusal::NotSwitched("never_asks", "pi never asks before it does something. Nothing was sent.".into()));
+        }
+        if s.state.background > 0 && p["ends_programs"] != true {
+            return Err(Refusal::NotSwitched("gone", "Programs it left running would end with it. Look again, then send this. Nothing was sent.".into()));
+        }
+        let project = s.koala_project.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(crate::switching::Over { pane, pid, conv, folder: if head.conv.cwd.is_empty() { head.cwd } else { head.conv.cwd }, project, from: s.agent.clone(), was: (s.model.clone(), s.effort.clone()), agent: to.into(), model, effort })
     }
 
     /// Something for the open thread: for no other one, wherever it is.
@@ -497,6 +538,9 @@ impl Home {
             Ok(chosen) => chosen,
             Err(no) => return Some(Err(no)),
         };
+        if method == "say" && let Some(chosen) = chosen.as_ref().filter(|_| p["with"]["agent"] != p["from"]["agent"]) {
+            return Some(crate::start::words(p).and_then(|_| self.over(s, p, chosen.clone())).map(|over| json!({"over": over})));
+        }
         let thread = p["thread"].as_str().unwrap_or("");
         if let Some(far) = &self.phone.far {
             if far.thread != thread && far.asked != thread { return Some(Err(Refusal::Gone)); }
@@ -1126,7 +1170,7 @@ mod tests {
         (home.watched, home.read, home.reads) = (true, true, 1);
         home.threads = vec![at_rest("a", dir.path())];
         ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
-        let side = |pane: &str, pid| crate::switching::Side { pane: pane.into(), pid, agent: "claude".into(), model: "opus".into(), effort: String::new(), works: false, acted: None };
+        let side = |pane: &str, pid| crate::switching::Side { pane: pane.into(), pid, agent: "claude".into(), model: "opus".into(), effort: String::new(), works: false, acted: None, untold: false };
         s.cut = Some(("s1".into(), [side("%1", 7), side("%2", 8)]));
         let notes = |home: &mut Home, s: &mut Session| home.tick(s).0.iter().filter(|l| l["event"] == "note").count();
         assert_eq!((notes(&mut home, &mut s), notes(&mut home, &mut s)), (1, 0), "a phone hears where to choose, once");
@@ -1144,7 +1188,7 @@ mod tests {
         // its agent ended in the middle of a switch: what is said next wakes it, and isn't refused as to one being switched
         // (there is nothing to wake here, which is said instead)
         s.cut = None;
-        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "opus".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Going, why: None, put_away: false, both: false });
+        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "opus".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Going, why: None, put_away: false, browser: false, agent: String::new() });
         s.opened.as_mut().unwrap().t.head.conv.file = Default::default();
         let says = json!({"thread": "claude:a", "text": "Go on"});
         let error = |home: &mut Home, s: &mut Session| ask(home, s, 3, "say", says.clone())[0]["error"].clone();
@@ -1152,6 +1196,14 @@ mod tests {
         let epoch = s.target().epoch;
         s.take(Msg::Ended(epoch, String::new()));
         assert_eq!(error(&mut home, &mut s), "There is no conversation to resume.");
+        // Stop on either of them, and on no third
+        s.cut = Some(("s1".into(), [side("%1", 7), side("%2", 8)]));
+        let stop = |pane: &str, pid: u32| json!({"thread": "claude:a", "target": {"pane": pane, "pid": pid, "agent": "claude", "conv": "a"}});
+        let other = |home: &Home, s: &Session, p: &Value| home.other_of_two(s, p).map(|(pane, _)| pane);
+        assert_eq!([stop("%2", 8), stop("%2", 9), stop("%3", 8)].map(|p| other(&home, &s, &p)), [Some("%2".into()), None, None]);
+        let was = std::mem::replace(&mut s.target.lock().unwrap().pane, "%2".into());
+        assert_eq!([stop("%2", 8), stop("%1", 7)].map(|p| other(&home, &s, &p)), [None, Some("%1".into())], "the open one goes the usual way");
+        s.target.lock().unwrap().pane = was;
     }
 
     /// Only what stands in the list, for the agent and the model the window was shown. (No name goes from here to a command line)
@@ -1174,7 +1226,7 @@ mod tests {
         assert_eq!(code(&home, &s, &good), "unsupported", "a phone");
         home.web = true;
         assert_eq!(code(&home, &s, &good), json!({"pane": "%1", "pid": 7, "conv": "a", "model": "two", "effort": "high", "was": ["one", "high"], "waits": null}));
-        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Waits, why: None, put_away: false, both: true });
+        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Waits, why: None, put_away: false, browser: true, agent: String::new() });
         assert_eq!(code(&home, &s, &but("to", choice("opencode", "one", "high")))["waits"], "s1", "back to what runs: the one it was shown is put away");
         s.switch = None;
         for (p, why) in [
@@ -1206,12 +1258,22 @@ mod tests {
         let but = |key: &str, v: Value| { let mut p = good.clone(); p[key] = v; p };
         assert_eq!(ask(&mut home, &mut s, 2, "say", good.clone())[0]["code"], "unsupported", "a phone's is refused, not said without it");
         home.web = true;
-        for (p, why) in [(but("with", choice("claude", "three")), "not_offered"), (but("with", choice("claude", "")), "not_offered"), (but("with", choice("claude", "--auto")), "unsupported"), (but("with", choice("codex", "two")), "unsupported"), (but("from", choice("claude", "two")), "gone"),
+        for (p, why) in [(but("with", choice("claude", "three")), "not_offered"), (but("with", choice("claude", "")), "not_offered"), (but("with", choice("claude", "--auto")), "unsupported"), (but("with", choice("codex", "two")), "not_offered"), (but("from", choice("claude", "two")), "gone"),
             (but("from", Value::Null), "gone"), (but("thread", json!("claude:b")), "gone"), (but("target", json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "a"})), "gone")] {
             assert_eq!(ask(&mut home, &mut s, 3, "say", p.clone())[0]["code"], why, "{p}");
         }
         assert_eq!(home.chosen(&s, &good), Ok(Some(("two".into(), String::new()))));
         assert_eq!(home.chosen(&s, &json!({"thread": "claude:a", "text": "Go on"})), Ok(None));
+        // another agent: this process starts none, it says what is to be handed over
+        for name in ["codex", "pi"] { let there = crate::agents::AgentInfo { name: name.into(), ..s.agents[0].clone() }; s.agents.push(there); }
+        let over = ask(&mut home, &mut s, 4, "say", but("with", choice("codex", "two")))[0]["result"]["over"].clone();
+        assert_eq!((&over["pane"], &over["conv"], &over["from"], &over["agent"], &over["model"], &over["was"]), (&json!(""), &json!("a"), &json!("claude"), &json!("codex"), &json!("two"), &json!(["one", ""])));
+        let mut pi = but("with", choice("pi", "two"));
+        assert_eq!(ask(&mut home, &mut s, 5, "say", pi.clone())[0]["code"], "never_asks");
+        pi["never_asks"] = json!(true);
+        assert_eq!(ask(&mut home, &mut s, 6, "say", pi)[0]["result"]["over"]["agent"], "pi");
+        s.state.background = 1;
+        assert_eq!(ask(&mut home, &mut s, 7, "say", but("with", choice("codex", "two")))[0]["code"], "gone", "a program would end with it");
         assert!(home.phone.resuming.is_empty(), "none was started");
     }
 
