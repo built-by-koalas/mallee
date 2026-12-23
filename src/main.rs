@@ -7103,8 +7103,12 @@ impl App {
             KeyCode::Enter if menu.is_empty() && key.modifiers.contains(KeyModifiers::SHIFT) && !alt => self.input.insert("\n"),
             KeyCode::Enter if self.canvas_on() && menu.is_empty() && !alt => self.submit(),
             KeyCode::Char('p') if ctrl => {
-                self.input.set("/");
-                self.edited();
+                if self.input.text.is_empty() && self.input.images.is_empty() {
+                    self.input.set("/");
+                    self.edited();
+                } else {
+                    self.session.note = "Send or clear your message first".into();
+                }
             }
             KeyCode::F(2) => self.session.next_model(),
             KeyCode::Char('\\' | '4') if ctrl => self.offered_screen(),
@@ -9080,6 +9084,41 @@ mod tests {
         // together beats spread out, a short stretch beats a long one
         assert!(fuzzy("sol", "gpt-5.6-sol").unwrap() < fuzzy("sol", "gpt-5.6-s-o-l").unwrap());
         assert!(fuzzy("gaf", "gpt-6-astra-fast").unwrap() < fuzzy("gaf", "gpt-6-astra-healthcare-flex").unwrap());
+    }
+
+    #[test]
+    fn ctrl_p_refuses_while_the_box_has_a_message() {
+        crate::plan_comments::alone("tests::ctrl_p_refuses_while_the_box_has_a_message", || {
+            use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+            let (mut app, _tx) = crate::plan_comments::app();
+            let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+
+            // words in the box: nothing opened, nothing touched, note explains why
+            app.input.set("keep this message");
+            app.key(ctrl_p);
+            assert_eq!(app.input.text, "keep this message");
+            assert!(app.picker_draft.is_none());
+            assert!(app.menu().is_empty());
+            assert_eq!(app.session.note, "Send or clear your message first");
+
+            // an image alone also counts as a message in the box
+            app.session.note.clear();
+            app.input.clear();
+            app.input.images.push("/tmp/a.png".into());
+            app.key(ctrl_p);
+            assert!(app.input.text.is_empty());
+            assert_eq!(app.input.images, vec!["/tmp/a.png"]);
+            assert!(app.picker_draft.is_none());
+            assert_eq!(app.session.note, "Send or clear your message first");
+
+            // empty box: opens / as before
+            app.input.images.clear();
+            app.session.note.clear();
+            app.key(ctrl_p);
+            assert_eq!(app.input.text, "/");
+            assert!(!app.menu().is_empty());
+            assert!(app.picker_draft.is_none());
+        });
     }
 
     #[test]
