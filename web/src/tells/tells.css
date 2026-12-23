@@ -1,0 +1,20 @@
+/* Over the bell that opens it. */
+.tl { bottom: 44px; left: 12px; width: min(372px, calc(100vw - 24px)); inset-block-start: auto; }
+.tl::backdrop { background: none; }
+.tl > div { padding: 14px 16px; }
+.tl header { display: flex; justify-content: space-between; gap: 12px; }
+.tl h2 { font-weight: 600; }
+.tl p { padding: 4px 0; color: var(--t2); }
+.tl label { display: flex; align-items: center; justify-content: space-between; min-height: 32px; cursor: pointer; }
+.tl input { appearance: none; position: relative; flex: none; width: 30px; height: 18px; margin: 0; border-radius: 9px; background: var(--line2); cursor: inherit; }
+.tl input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; }
+.tl input:checked { background: var(--pri); }
+.tl input:checked::after { left: 14px; }
+.tl input:focus-visible { outline-offset: 2px; }
+.tl .tl-more { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--t3); font-size: 13px; }
+/* (without colours of the page's own the switch would say nothing) */
+@media (forced-colors: active) { .tl input { appearance: auto; } .tl input::after { content: none; } }
+@media (max-width: 720px) {
+  .tl { bottom: 0; left: 0; width: 100vw; padding-bottom: env(safe-area-inset-bottom); border-width: 1px 0 0; border-radius: 14px 14px 0 0; }
+  .tl label, .tl header .link { min-height: 44px; }
+}

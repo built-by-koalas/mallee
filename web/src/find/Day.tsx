@@ -5,6 +5,7 @@ import { Icon, Logo } from "../Marks.tsx";
 import type { Route } from "../route.ts";
 import { resolveOs } from "../start/logic.ts";
 import { local } from "../store.ts";
+import { Tell } from "../tells/Tell.tsx";
 import type { Row, ThreadId } from "../wire.ts";
 import type { FindAsk, Mark } from "./calls.ts";
 import { Delete } from "./Delete.tsx";
@@ -21,6 +22,7 @@ interface Keeping {
   renames: { thread: ThreadId; where: Where } | undefined;
   find: () => void;
   keys: () => void;
+  tell: () => void;
   menu: (row: Row, at: Element) => void;
   rename: (row: Row, name: string) => Promise<string | undefined>;
   renamed: () => void;
@@ -35,7 +37,7 @@ const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
 
 /** Finding a thread, the menu of each, and the keys, around the whole page. */
 export function Day({ ask, rows, host, open, switches, up, go, children }: { ask: FindAsk; rows: readonly Row[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
-  const [over, setOver] = useState<"find" | "keys" | { row: Row; at: Element; deletes?: true }>();
+  const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; deletes?: true }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();
   const [note, setNote] = useState<{ says: string; undo?: () => void }>();
   const [letters, setLetters] = useState(() => local.get(LETTERS) !== "off");
@@ -98,6 +100,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     mac: mac === "mac", host, renames,
     find: () => setOver("find"),
     keys: () => setOver("keys"),
+    tell: () => setOver("tell"),
     menu: (row, at) => setOver({ row, at }),
     rename: async (row, name) => {
       const told = await ask("rename", { thread: row.thread, name }, crypto.randomUUID());
@@ -109,6 +112,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     <Here.Provider value={keeping}>
       {children}
       {over === "find" && <Find rows={rows ?? []} others={rows?.some((r) => r.machine !== host) ?? false} open={open} ask={ask} up={up} onClose={close} />}
+      {over === "tell" && <Tell onClose={close} />}
       {over === "keys" && <Keys mac={mac === "mac"} switches={switches} letters={letters} onLetters={(on) => { local.set(LETTERS, on ? "" : "off"); setLetters(on); }} onClose={close} />}
       {typeof over === "object" && over.deletes && (
         <Delete
@@ -143,6 +147,12 @@ export function FindRow() {
 export function KeysButton() {
   const here = useContext(Here);
   return here ? <button type="button" class="tic day-keys" aria-label="Keys" title="Keys" aria-haspopup="dialog" onClick={here.keys}><Icon of="keys" /></button> : null;
+}
+
+/** Beside it. */
+export function TellButton() {
+  const here = useContext(Here);
+  return here ? <button type="button" class="tic" aria-label="Tell me" title="Tell me when an agent asks" aria-haspopup="dialog" onClick={here.tell}><Icon of="bell" /></button> : null;
 }
 
 /** "…" on a thread's row, and in a narrow window at the head of its page. Nothing where nothing can be done with it. */

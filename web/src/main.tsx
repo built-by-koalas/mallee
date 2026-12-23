@@ -11,6 +11,7 @@ import { apply, ask, close, endedEarly, find, refuse, type World } from "./world
 import { dresses } from "./looks.ts";
 import { drawn } from "./motion.ts";
 import { local, session } from "./store.ts";
+import { tells } from "./tells/browser.ts";
 import "./theme.css";
 import "./page.css";
 
@@ -64,6 +65,7 @@ class Page implements Does {
   private listed: "waits" | "soon" | "now" = "waits";
   private readonly came = nothing();
   private readonly laid = new Laid();
+  private readonly tells = tells(() => this.world.open?.thread, (thread) => this.go({ at: "thread", thread }));
   private drawing = false;
   private went = false;
   private looked = "";
@@ -191,6 +193,7 @@ class Page implements Does {
     const was = this.world.open?.thread;
     const had = was !== undefined && find(this.world.threads, was) !== undefined;
     this.world = apply(this.world, line);
+    if (line.event === "home") this.tells.hears(this.world.threads ?? []);
     if (this.listed === "waits" && this.world.threads) {
       this.listed = "soon";
       setTimeout(() => {
