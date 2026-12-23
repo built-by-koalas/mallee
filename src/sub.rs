@@ -1422,7 +1422,7 @@ fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
 /// still stand in its box.
 fn idle(p: &mux::Pane) -> bool {
     let (sent, reported) = (tag(&p.id, "sent"), tag(&p.id, "reported"));
-    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
+    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting | Phase::Limit(_)) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
 }
 
 /// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
@@ -1559,6 +1559,8 @@ enum Phase {
     Resting,
     Asks(Asks, Option<String>),
     Ended(String),
+    /// its turn was refused, its limit reached: its own words
+    Limit(String),
 }
 
 fn said_phase(p: &Phase) -> String {
@@ -1568,6 +1570,7 @@ fn said_phase(p: &Phase) -> String {
         Phase::Resting => "at rest".into(),
         Phase::Asks(a, _) => format!("asks: {}", a.text),
         Phase::Ended(why) => format!("ended: {why}"),
+        Phase::Limit(why) => format!("limit reached: {why}"),
     }
 }
 
@@ -1672,6 +1675,7 @@ fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> S
     if d.asks.is_some() || d.sign_in || background_question(p, screen) { return State::Waiting; }
     let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     match State::hook(hook) {
+        State::Working | State::Idle if p.agent == "codex" && crate::session::at_limit("codex", screen).is_some() => State::Failed,
         State::Idle if d.working || spinner => State::Working,
         State::Waiting | State::Working if crate::session::stopped_short(&p.agent, screen) => State::Idle,
         State::Waiting if crate::session::asks_but_works(&p.agent, screen) => State::Working,
@@ -1904,7 +1908,9 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
         return (Phase::Asks(a, None), screen);
     }
     let d = crate::detail_of(&p.agent, &screen);
-    let working = screen_state(p, &tag(&p.id, "state"), &screen, &d) == State::Working;
+    let state = screen_state(p, &tag(&p.id, "state"), &screen, &d);
+    if state == State::Failed && let Some(why) = crate::session::at_limit(&p.agent, &screen) { return (Phase::Limit(why), screen); }
+    let working = state == State::Working;
     (if working { Phase::Working(d.doing) } else { Phase::Resting }, screen)
 }
 
@@ -2151,6 +2157,14 @@ impl Watch {
             Phase::Ended(why) => {
                 self.state = "ended";
                 Some(("ended".into(), format!("{name} {agent} ended: {why}")))
+            }
+            // (told something this moment, the screen can still show the turn before's)
+            Phase::Limit(_) if self.moved.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) => None,
+            Phase::Limit(why) => {
+                // on its pane, as claude's hook says it: every queue asks there. (without hooks nothing would take it off again)
+                if tag(&p.id, "state") == "busy" { mux::tag(&p.id, "state", "failed"); }
+                (self.state, self.said) = ("ended", why.clone());
+                Some((format!("{sent}:limit"), format!("{name} {agent} ended: limit reached: {why}")))
             }
         }
     }

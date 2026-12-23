@@ -656,6 +656,23 @@ pub(crate) fn stopped_short(agent: &str, screen: &str) -> bool {
         && !asks::may_ask(agent, screen)
 }
 
+/// What an agent says last, above its prompt, where that is that its limit is reached: its own words, with the time it goes
+/// on where it says one. No hook of codex's says so ("busy" stays); claude's says that the turn failed, not why.
+pub(crate) fn at_limit(agent: &str, screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let (prompt, starts, own): (_, &[char], &[char]) = match agent {
+        "codex" => (lines.iter().rposition(|l| l.starts_with('›'))?, &['■', '•', '›'], &['■']),
+        "claude" => (lines.iter().rposition(|l| l.starts_with('❯'))?, &['⏺', '●', '⎿', '❯'], &['⏺', '●', '⎿']),
+        _ => return None,
+    };
+    let from = lines[..prompt].iter().rposition(|l| l.starts_with(starts)).filter(|&i| lines[i].starts_with(own))?;
+    let words = lines[from..prompt].iter().take_while(|l| !l.is_empty() && !l.starts_with('─')).copied().collect::<Vec<_>>().join(" ");
+    let words = words.trim_start_matches(own).trim();
+    let low = words.to_lowercase();
+    (low.contains("limit") && (low.contains("hit your") || low.contains("limit reached") || low.contains("reached your")) && !asks::may_ask(agent, screen))
+        .then(|| sentences(words, 320))
+}
+
 /// Whether an agent whose hooks said last that it asks works on: no hook says that what it asked was allowed, and the
 /// next word comes when the command ends. Its screen shows it at work, with nothing on it that may be a question.
 /// Not agy: what says it works stands under its questions too.
@@ -721,6 +738,11 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         // (a question under the banner: it asks, whatever was stopped before)
         let interrupted = interrupted && !asks::may_ask(&t.agent, &seen);
         let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
+        // refused at its limit: said on its pane, as claude's hook does. Looked at twice, for a message just sent isn't drawn yet
+        if t.agent == "codex" && at_limit("codex", &seen).is_some() && mux::tagged(&t.pane, "state") == "busy" {
+            thread::sleep(Duration::from_millis(500));
+            if at_limit("codex", &mux::capture(&t.pane)).is_some() { mux::tag(&t.pane, "state", "failed"); }
+        }
         // after a screen with no question, or another, and before the look that finds one standing: who answered the one that is
         // gone is told with it, and nobody who answers from here on
         if asked || t.opened.as_ref().is_some_and(|p| !p.stream.is_empty()) || asks::may_ask(&t.agent, &seen) { moved_on = mux::tagged(&t.pane, "moved_on"); }
@@ -3977,6 +3999,19 @@ mod tests {
         assert!(!claude_interrupted(&asked_again), "an interruption before the last turn: not this one's");
         let working = format!("⏺ Sleeping\n  ⎿  $ sleep 45 (11s)\n✻ Coalescing… (19s)\n{rule}\n❯ \n{rule}\n  esc to interrupt\n");
         assert!(!claude_interrupted(&working));
+    }
+
+    #[test]
+    fn a_limit_is_told_in_the_agents_own_words() {
+        let rule = "─".repeat(40);
+        let codex = |above: &str| at_limit("codex", &format!("› Trim the API\n\n{above}\n\n{rule}\n› Ask Codex to do anything\n{rule}\n  GPT-6.3-Astra · ~/shop"));
+        let said = "■ You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at\n  Dec 26th, 2026 4:59 PM.";
+        assert_eq!(codex(said).as_deref(), Some("You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 4:59 PM."));
+        // told more since, at work again, only said by it, or another trouble
+        for other in [&format!("{said}\n\n› Go on"), &format!("{said}\n\n• Working (3s • esc to interrupt)"), "• You've hit your usage limit, it says.", "■ Conversation interrupted"] { assert_eq!(codex(other), None, "{other}"); }
+        let claude = |above: &str| at_limit("claude", &format!("❯ Trim the API\n\n{above}\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on"));
+        for mark in ["⏺ ", "  ⎿  "] { assert_eq!(claude(&format!("{mark}You've hit your limit · resets 4:59pm\n\n✻ Worked for 3s")).as_deref(), Some("You've hit your limit · resets 4:59pm")); }
+        assert_eq!(claude("⏺ Done."), None);
     }
 
     #[test]
