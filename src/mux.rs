@@ -2215,6 +2215,8 @@ while True:
             let was_pid = u64::from(pid(&old).unwrap());
             let mut window = shows(&old);
             window.queue.push("later".to_string().into());
+            // (it waited before this window opened: nobody knows where it was chosen)
+            window.take(crate::session::Msg::Switch(window.target().epoch, switching::read(&old).unwrap(), None));
             // claude is picked there to take over, and nothing is said yet
             window.hand("claude", Some("sonnet"), None);
             window.watch(false);
@@ -2398,7 +2400,7 @@ while True:
             assert!(at_work && others);
             assert_eq!(heard, [true, true]);
             assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
-            assert_eq!(window, (true, false, 1, "opencode was switched to two in another window of mallee".into()));
+            assert_eq!(window, (true, false, 1, "opencode is on two".into()));
             assert_eq!(queued, [true, true, false, false, false]);
             assert_eq!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
             assert_eq!(runs_there, (true, "Its agent runs by now. Look at its model, then send this again.".to_string()));

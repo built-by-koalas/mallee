@@ -1667,8 +1667,11 @@ pub struct Session {
     pub(crate) wakes_on: Option<(String, String)>,
     /// the switch that waits, goes on or failed there, by whichever mallee it was chosen
     pub switch: Option<crate::switching::Switch>,
-    /// the id of the last one chosen here to wait
+    /// the id of the last one chosen here to wait, or perhaps here: it stood there at the first look, as after mallee was
+    /// closed and opened again
     switch_chosen: String,
+    /// the thread (its epoch) that was looked at for one
+    switch_looked: Option<u64>,
     /// after a switch that was cut off: its id and the two agents, for a person to choose (`switching::keep`)
     pub cut: Option<(String, [crate::switching::Side; 2])>,
     /// another agent has the place of this thread's since then, and isn't free to be followed yet
@@ -2554,6 +2557,7 @@ impl Session {
             wakes_on: None,
             switch: None,
             switch_chosen: String::new(),
+            switch_looked: None,
             cut: None,
             replaced: None,
             refused_limit: None,
@@ -2751,6 +2755,7 @@ impl Session {
                 self.used(&agent, &model);
             }
             Msg::Switch(e, switch, cut) if e == epoch => {
+                if self.switch_looked.replace(e) != Some(e) && let Some(s) = switch.as_ref().filter(|s| !s.browser) { self.switch_chosen.clone_from(&s.id); }
                 if let Some(s) = switch.as_ref().filter(|s| s.agent.is_empty() && s.at == crate::switching::At::Waits && s.why.is_none() && self.switch.as_ref().is_none_or(|was| was.id != s.id)) {
                     self.note = format!("{} switches to {} when it is done", self.runs(), model_name(&s.model));
                 }
@@ -5033,6 +5038,13 @@ mod tests {
             s.take(Msg::SwitchedBy(0, done(id, browser)));
             assert_eq!((s.note.as_str(), s.model.as_str()), (says, "opus"));
         }
+        // one that waited there as the thread was opened can have been chosen here before; one that came later wasn't
+        for (id, says) in [("s3", "claude is on opus · high"), ("s4", "claude was switched to opus · high in another window of mallee")] {
+            s.take(Msg::Switch(0, Some(crate::switching::Switch { at: crate::switching::At::Waits, ..done(id, false) }), None));
+            s.take(Msg::SwitchedBy(0, done(id, false)));
+            assert_eq!(s.note, says);
+        }
+        s.note = "claude is on opus · high".into();
         // another thread's agent
         s.take(Msg::SwitchedBy(1, done("s1", true)));
         assert_eq!(s.note, "claude is on opus · high");
