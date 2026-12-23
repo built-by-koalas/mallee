@@ -144,6 +144,9 @@
 .in-done { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 0; border-top: 1px solid var(--line); color: var(--t2); }
 .in-done b { color: var(--t1); font-weight: 500; }
 .in-said { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.in-all { flex: none; }
+.in-all kbd { margin-left: 8px; }
+.in-unmarked { margin-bottom: 14px; color: var(--wait); }
 .in-way { display: flex; align-items: center; gap: 4px; padding-right: 8px; }
 .in-way .in-link { flex: 1; min-width: 0; }
 @media (max-width: 720px) {

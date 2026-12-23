@@ -77,6 +77,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     e.preventDefault();
     const row = rows?.find((r) => r.thread === open);
     if (goes === "find" || goes === "keys") setOver(goes);
+    else if (goes === "read") document.querySelector<HTMLElement>("[data-all-read]")?.click(); // (the inbox has it, while there is something)
     else if (goes === "inbox") go({ at: "inbox" });
     else if (goes === "waits") {
       const next = nextWaits(rows ?? [], open);

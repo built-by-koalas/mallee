@@ -14,6 +14,7 @@ import { drawable } from "../question.ts";
 import type { Route } from "../route.ts";
 import type { Row, ThreadId } from "../wire.ts";
 import { find, type Open } from "../world.ts";
+import { lettersOn } from "../letters.ts";
 import { groupInbox, inboxAgo, inboxHeadline, inboxMeta, nextHere, opensHere } from "./inbox.ts";
 import "./inbox.css";
 
@@ -161,14 +162,42 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, 
     return () => clearTimeout(timer);
   }, [done]);
 
+  // One after the other, and none that did something more since the press: that nobody saw.
+  const latest = useRef(threads);
+  latest.current = threads;
+  const reads = useRef(false);
+  const [unmarked, setUnmarked] = useState("");
+  const unread = groups?.unread ?? [];
+  const readAll = async (): Promise<void> => {
+    if (reads.current) return;
+    reads.current = true;
+    setUnmarked("");
+    for (const r of unread) {
+      if (find(latest.current, r.thread)?.active !== r.active) continue;
+      const told = await ask("read", { thread: r.thread });
+      if ("error" in told) { setUnmarked(told.error); break; }
+    }
+    reads.current = false;
+  };
+  // The button is gone, and the keyboard with it.
+  const some = unread.length > 0;
+  const had = useRef(some);
+  useLayoutEffect(() => {
+    if (had.current && !some && document.activeElement === document.body) document.querySelector<HTMLElement>(".main h1")?.focus();
+    had.current = some;
+  }, [some]);
+
   const waitingCount = waiting.length;
   const empty = groups !== undefined && !done && !stays && waitingCount + groups.failed.length + groups.unread.length === 0;
 
   return (
     <>
-      <Top title="Inbox" who={waitingCount > 0 ? `${waitingCount} waiting` : undefined} />
+      <Top title="Inbox" who={waitingCount > 0 ? `${waitingCount} waiting` : undefined}>
+        {some && <button type="button" class="plain in-all" data-all-read disabled={!up} onClick={() => void readAll()}>Mark all read{lettersOn() && <kbd class="wide" aria-hidden="true">o</kbd>}</button>}
+      </Top>
       <div class="scroll" tabIndex={0} role="region" aria-label="Inbox">
         <div class="in-col">
+          {unmarked !== "" && <p class="in-unmarked" role="alert">{unmarked}</p>}
           {groups === undefined && <Rows count={5} label="The inbox is loading" />}
           {empty && (
             <div class="in-empty">

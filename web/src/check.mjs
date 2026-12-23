@@ -1535,6 +1535,36 @@ const rules = {
     assert.equal(await p.getByText(/^Done: Go on/).count(), 1);
     await p.close();
   },
+  async "Mark all read takes the rows that are done, by its button and by its key, and no other"() {
+    for (const key of [false, true]) {
+      const p = await open("/inbox?sample=shop");
+      const done = p.locator(".in-section", { hasText: "Done, not looked at yet" });
+      await done.locator(".in-item").first().waitFor();
+      if (key) await p.keyboard.press("o");
+      else await p.getByRole("button", { name: "Mark all read" }).click();
+      await done.waitFor({ state: "detached" });
+      assert.equal(await p.getByRole("button", { name: "Mark all read" }).count(), 0);
+      await p.locator(".in-item", { hasText: "Reprint the labels" }).waitFor();
+      await p.locator(".in-item", { hasText: "Which bed comes first?" }).waitFor();
+      await p.close();
+    }
+  },
+  async "looks: all of the inbox, light and dark, wide and 390, nothing cut off and buttons a finger can hit"() {
+    for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 }, colorScheme });
+      p.setDefaultTimeout(6000);
+      await p.goto(`${AT}/inbox?sample=shop`);
+      await p.getByRole("button", { name: /^Go on/ }).waitFor();
+      const off = await p.locator(".main").evaluate((all) => [...all.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return !e.closest(".icon, .hidden, .logo, .koala, .cut") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
+      }).map((e) => e.className || e.tagName));
+      assert.deepEqual(off, [], `${width} ${colorScheme}`);
+      if (width === 390) for (const b of await p.locator(".main button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+      if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/inboxall-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
+      await p.close();
+    }
+  },
   async "a mode that isn't the chosen one is said, and a refusal stands there in the server's own words"() {
     const p = await open("/t/paths?sample=modes");
     await p.locator("[data-mode]").click();
