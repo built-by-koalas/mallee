@@ -689,9 +689,10 @@ mod tests {
         // edges that nobody here knows, empty or not
         for agent in crate::mux::AGENTS {
             for typed in ["", "And the f"] {
-                let said = check_box(agent, &format!("Done.\n┏━━ {agent} ━━┓\n  {typed}\n┗━━ ready ━━┛\n"), true);
+                let screen = format!("Done.\n┏━━ {agent} ━━┓\n  {typed}\n┗━━ ready ━━┛\n");
+                let said = check_box(agent, &screen, true);
                 assert!(said.as_ref().is_err_and(|why| why.contains("Look in Terminal")), "{agent}: {said:?}");
-                assert_eq!(check_phone_prompt(agent, &format!("Done.\\n┏━━ {agent} ━━┓\\n  {typed}\\n┗━━ ready ━━┛\\n")), said, "from the page");
+                assert_eq!(check_phone_prompt(agent, &screen), said, "from the page");
             }
         }
     }
