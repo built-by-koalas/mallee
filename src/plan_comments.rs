@@ -1792,6 +1792,20 @@ fn vim_normal_mode_keeps_ctrl_chords_shift_enter_and_alt_enter() {
         assert_eq!(app.session.queue.len(), 1);
         assert_eq!(app.session.queue[0].words, "queued words");
 
+        // Ctrl+J leaves normal mode and inserts a new line; Alt+Enter on /help leaves normal mode too
+        app.session.busy = false;
+        app.input.set("first");
+        app.key(KeyCode::Esc.into());
+        assert!(app.vim);
+        app.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+        assert!(!app.vim && app.input.text == "firs\nt");
+        app.input.set("/help");
+        app.key(KeyCode::Esc.into());
+        assert!(app.vim);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        assert!(!app.vim && app.help.is_some());
+        app.help = None;
+
         // Vim's own Ctrl+R redo still works in normal mode
         app.session.busy = false;
         app.input.set("hello");

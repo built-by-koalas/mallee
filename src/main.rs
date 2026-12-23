@@ -7156,10 +7156,19 @@ impl App {
             KeyCode::Char('\\' | '4') if ctrl => self.offered_screen(),
             KeyCode::Char('o') if ctrl => { self.unfold_tools = !self.unfold_tools; self.session.dirty = true; }
             KeyCode::Char('t') if ctrl => { self.unfold_thought = !self.unfold_thought; self.session.dirty = true; }
-            KeyCode::Char('j') if ctrl => self.input.insert("\n"),
+            KeyCode::Char('j') if ctrl => {
+                self.vim = false;
+                self.vim_ed.reset();
+                self.input.insert("\n");
+                self.edited();
+            }
             KeyCode::Char('v') if ctrl => self.paste_image(),
             KeyCode::Up if alt => self.take_back(),
-            KeyCode::Enter if alt && self.own_command() => self.submit(),
+            KeyCode::Enter if alt && self.own_command() => {
+                self.vim = false;
+                self.vim_ed.reset();
+                self.submit();
+            }
             KeyCode::Enter if alt => {
                 self.vim = false;
                 self.vim_ed.reset();
