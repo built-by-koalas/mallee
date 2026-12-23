@@ -1,0 +1,147 @@
+//! Two agents on one conversation, after a switch that was cut off: a person chooses here which one stays. It stands over the
+//! message line, whose words stay as they are. Only the one an arrow or a click chose is kept, by its pane and process: Enter
+//! is never for what came to stand there meanwhile.
+use std::sync::mpsc;
+
+use mallee::switching::{self, Side};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+
+use crate::{App, Hit, Overlay, STOOD, mux, sub, view};
+
+/// The switch, and pane and process of the two.
+type Two = (String, [(String, u32); 2]);
+
+#[derive(Default)]
+pub(super) struct Cut {
+    pick: Option<(Two, usize)>,
+    /// the choice is being carried out
+    keeps: Option<mpsc::Receiver<Result<(), String>>>,
+    said: Option<String>,
+}
+
+pub(super) const ROWS: u16 = 4;
+
+fn two((id, sides): &(String, [Side; 2])) -> Two { (id.clone(), sides.each_ref().map(|s| (s.pane.clone(), s.pid))) }
+
+fn active(s: &Side) -> String {
+    match s.acted.map(|at| view::ago_secs((at / 1000) as i64)).as_deref() {
+        _ if s.works => "at work".into(),
+        None => "not known when last active".into(),
+        Some("now") => "active just now".into(),
+        Some("yesterday") => "last active yesterday".into(),
+        Some(ago) => format!("last active {ago} ago"),
+    }
+}
+
+impl App {
+    /// The two, where they are shown: a question of the one in hand comes first.
+    pub(super) fn cut(&self) -> Option<&(String, [Side; 2])> {
+        self.session.cut.as_ref().filter(|_| self.overlay == Overlay::None && self.session.state.asks.is_none())
+    }
+
+    fn cut_pick(&self) -> Option<usize> {
+        let now = two(self.cut()?);
+        self.cut.pick.as_ref().filter(|(of, _)| *of == now).map(|(_, i)| *i)
+    }
+
+    pub(super) fn cut_choose(&mut self, i: usize) {
+        self.cut.said = None;
+        self.cut.pick = self.cut().map(|c| (two(c), i));
+    }
+
+    pub(super) fn cut_keep(&mut self) {
+        if self.cut.keeps.is_some() { return; }
+        if self.stood_still() {
+            (self.cut.pick, self.cut.said) = (None, Some(STOOD.into()));
+            return;
+        }
+        let Some((i, (id, sides))) = self.cut_pick().zip(self.cut().map(two)) else {
+            return self.cut.said = Some("Choose with ↑ or ↓ which one stays.".into());
+        };
+        let (tx, rx) = mpsc::channel();
+        (self.cut.keeps, self.cut.said) = (Some(rx), None);
+        std::thread::spawn(move || {
+            let [(a, pa), (b, pb)] = &sides;
+            let _ = tx.send(switching::keep(&sides[i].0, &id, [(a.as_str(), *pa), (b.as_str(), *pb)]));
+        });
+    }
+
+    /// What the last choice came to.
+    pub(super) fn cut_tick(&mut self) {
+        let Some(rx) = &self.cut.keeps else { return };
+        let came = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("It isn't known whether that was done. Look, then choose again.".into()),
+            Ok(came) => came,
+        };
+        self.cut = Cut::default();
+        match came {
+            Ok(()) => {
+                self.session.cut = None;
+                self.session.note = "The other agent is closed. Nothing was sent.".into();
+            }
+            // (the two can be gone from here by now, and their rows with them)
+            Err(why) if self.session.cut.is_none() => self.session.note = why,
+            Err(why) => self.cut.said = Some(why),
+        }
+        self.session.dirty = true;
+    }
+
+    /// Whether the key was the choice's. All others are the message line's, and so is a command's Enter.
+    pub(super) fn cut_key(&mut self, key: KeyEvent) -> bool {
+        let card = self.sub_card.as_ref().is_some_and(|on| *on != (String::new(), 1));
+        if !key.modifiers.is_empty() || card || self.input.text.starts_with('/') || self.cut().is_none() { return false; }
+        match key.code {
+            _ if self.cut.keeps.is_some() => return matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter),
+            KeyCode::Up => self.cut_choose(0),
+            KeyCode::Down => self.cut_choose(self.cut_pick().map_or(0, |_| 1)),
+            KeyCode::Enter => self.cut_keep(),
+            KeyCode::Esc => return self.cut_stop(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Stops the one chosen, whichever of the two is in hand.
+    fn cut_stop(&mut self) -> bool {
+        let Some(side) = self.cut_pick().and_then(|i| Some(self.cut()?.1[i].clone())).filter(|s| s.works) else { return false };
+        if side.pane == self.session.pane() {
+            self.session.interrupt();
+            return true;
+        }
+        let tx = self.session.tx.clone();
+        std::thread::spawn(move || {
+            if mux::pid(&side.pane) != Some(side.pid) { return; }
+            mallee::acts::hold(&side.pane);
+            let there = mux::all_panes().into_iter().find(|p| p.id == side.pane);
+            if let Some(Err(e)) = there.map(|p| sub::interrupt(&p)) { let _ = tx.send(mallee::Msg::Failed(e)); }
+        });
+        true
+    }
+
+    pub(super) fn cut_lines(&self) -> Vec<(Line<'static>, Option<Hit>)> {
+        let Some((_, sides)) = self.cut() else { return Vec::new() };
+        let (pick, amber) = (self.cut_pick(), Style::new().fg(Color::Yellow));
+        let names = sides.each_ref().map(|s| [s.agent.clone(), mallee::session::model_name(&s.model), s.effort.clone()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · "));
+        let wide = names.iter().map(|n| Span::raw(n.as_str()).width()).max().unwrap_or(0);
+        let mut out = vec![(Line::from(Span::styled("Two agents have this conversation. Which one stays?", amber.bold())), None)];
+        for (i, (side, name)) in sides.iter().zip(names).enumerate() {
+            let on = pick == Some(i);
+            let gap = " ".repeat(wide - Span::raw(name.as_str()).width() + 2);
+            let role = if i == 0 { "was here first" } else { "was to take over" };
+            let stop = if on && side.works { " · Esc stops it" } else { "" };
+            let style = if on { view::HOME_TEXT.bold() } else { view::HOME_TEXT };
+            let row = vec![Span::styled(if on { "❯ " } else { "  " }, view::home_key()), Span::styled(name, style), Span::styled(format!("{gap}{role} · {}{stop}", active(side)), view::grey())];
+            out.push((Line::from(row), Some(Hit::Stays(Some(i)))));
+        }
+        out.push(match (&self.cut.keeps, &self.cut.said, pick) {
+            (Some(_), ..) => (Line::from(Span::styled("  Closing the other one…", view::grey())), None),
+            (_, Some(why), _) => (Line::from(Span::styled(format!("  {why}"), amber)), None),
+            (.., Some(_)) => (Line::from(vec![Span::styled("  Enter keeps it", view::home_key()), Span::styled(" and closes the other. It may not know what was said to that one.", view::grey())]), Some(Hit::Stays(None))),
+            (.., None) => (Line::from(vec![Span::styled("  ↑↓ choose", view::home_key()), Span::styled(" · the one that stays may not know what was said to the other", view::grey())]), None),
+        });
+        out
+    }
+}

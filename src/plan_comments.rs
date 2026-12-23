@@ -1884,6 +1884,47 @@ fn news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked() {
     });
 }
 
+/// Two agents have the conversation: both are named, only the one an arrow chose is kept, and never another that came to
+/// stand in its row. The words in the box stay, whatever comes of it.
+#[test]
+fn of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay() {
+    alone("of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay", || {
+        use mallee::switching::Side;
+        let (mut app, tx) = app();
+        let side = |pane: &str, pid, model: &str, works| Side { pane: pane.into(), pid, agent: "claude".into(), model: model.into(), effort: String::new(), works, acted: None };
+        let cut = |pid| Msg::Switch(0, None, Some(("s1".into(), [side("no such pane", 7, "opus", true), side("nor this", pid, "sonnet", false)])));
+        app.input.set("go on");
+        hear(&mut app, &tx, cut(8));
+        let shown = screen(&mut app).join("\n");
+        for word in ["Two agents have this conversation", "opus", "at work", "sonnet", "not known when last active", "go on"] { assert!(shown.contains(word), "{word}\n{shown}"); }
+        let enter = KeyEvent::from(KeyCode::Enter);
+        // Enter alone sends nothing and chooses nothing
+        app.key(enter);
+        assert!(app.session.pending.is_none() && screen(&mut app).join("\n").contains("Choose with ↑ or ↓"));
+        for _ in 0..2 { app.key(KeyCode::Down.into()); }
+        assert!(screen(&mut app).join("\n").contains("Enter keeps it"));
+        // another process has that row now
+        hear(&mut app, &tx, cut(9));
+        app.key(enter);
+        assert!(screen(&mut app).join("\n").contains("Choose with ↑ or ↓"));
+        // refused (there are no such agents): said there, and both rows stay
+        app.key(KeyCode::Up.into());
+        app.key(enter);
+        assert!(screen(&mut app).join("\n").contains("Closing the other one"));
+        for _ in 0..250 {
+            app.drain();
+            if !screen(&mut app).join("\n").contains("Closing the other one") { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let after = screen(&mut app).join("\n");
+        assert!(!after.contains("Closing the other one") && after.contains("Two agents have this conversation"), "{after}");
+        assert_eq!((app.input.text.as_str(), app.session.pending.is_none()), ("go on", true));
+        // the choice over, the keys are the message's again
+        hear(&mut app, &tx, Msg::Switch(0, None, None));
+        assert!(!screen(&mut app).join("\n").contains("Two agents have this conversation"));
+    });
+}
+
 /// grok's turns have no time. The same words sent again: the old turn, read again as the thread is taken up, is not them.
 #[test]
 fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {
