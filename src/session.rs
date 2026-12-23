@@ -1039,7 +1039,7 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
 }
 
 /// The conversation of `t`'s pane looked for: one found told, or its model when that changed.
-fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
+pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("find");
     let found = find(t, root);
     if found.is_none() && let Some((pid, _)) = &t.observing && t.address().is_empty() {
@@ -1049,15 +1049,14 @@ fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("found");
     match found {
         Some(c) if c.id != t.conversation => {
+            // (what an observer finds is its agent's own word, never a guess: `find`)
+            if t.terminal.is_none() { mux::tag(&t.pane, "conv", &c.id); }
             if ((t.terminal.is_some() || t.observing.is_some()) && !t.conversation.is_empty())
                 || t.observing.as_ref().is_some_and(|(_, id)| !id.is_empty() && *id != c.id) {
                 let _ = tx.send(Msg::Ended(t.epoch, "The conversation changed. Open the new one from its terminal.".into()));
                 return;
             }
             *model = c.model.clone();
-            if t.terminal.is_none() && t.observing.is_none() {
-                mux::tag(&t.pane, "conv", &c.id);
-            }
             let _ = tx.send(Msg::Found(t.epoch, head(c, &[])));
         }
         Some(c) if !c.model.is_empty() && c.model != *model => {
@@ -1741,7 +1740,7 @@ impl Session {
                 Err(why) => return self.note = why,
             }
         }
-        if !runs && let Err(e) = mux::unopened(&h.agent, &h.conv.id, &h.conv.cwd, |p| self.is_warm(p)) { return self.note = e; }
+        if !runs && let Err(e) = mux::unopened(&h.conv, |p| self.is_warm(p)) { return self.note = e; }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
@@ -3297,7 +3296,7 @@ impl Session {
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
                 // (its own one is closed for the new one)
                 let own = self.pane();
-                let turn = match mux::resuming(&self.agent, &conv.id, &conv.cwd, |p| p.id == own || self.is_warm(p)) {
+                let turn = match mux::resuming(&conv, |p| p.id == own || self.is_warm(p)) {
                     Ok(turn) => turn,
                     Err(e) => return self.note = e,
                 };

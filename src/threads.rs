@@ -5,7 +5,7 @@
 use crate::readers::{self, Conversation};
 use crate::types::Turn;
 use mallee_threads::thread::search_limited;
-pub use mallee_threads::thread::{all, find, id_of, of, read_ahead, search, session, word_at};
+pub use mallee_threads::thread::{all, find, id_of, of, read_ahead, search, session, word_at, written_since};
 
 pub const HELP: &str = "\
 mallee thread list [--agent a] [--json]        this repository's threads, every agent's, newest first
@@ -111,7 +111,7 @@ fn resume(args: &[String]) -> Result<(), String> {
     };
     let c = readers::copied(c, &to)?;
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
-    let turn = crate::mux::resuming(c.agent, &c.id, &to, |_| false)?;
+    let turn = crate::mux::resuming(&c, |_| false)?;
     let pane = crate::mux::open(&to, &to, c.agent, &argv)?;
     crate::mux::starts_up(&pane);
     crate::mux::tag(&pane, "conv", &c.id);

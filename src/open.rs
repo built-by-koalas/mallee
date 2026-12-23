@@ -468,7 +468,7 @@ impl Home {
         // held until its agent says it has the conversation: a phone that lost this connection asks on another
         let held = held(&crate::config_file("phone-resumes"), &format!("{}:{}", head.agent, head.id)).map_err(Refusal::Busy)?;
         // taken up since, on the desktop or by an earlier say: shown as it is now, and nothing sent
-        if let Some(pane) = mux::all_panes().into_iter().find(|p| p.agent == head.agent && p.conversation() == head.id && p.alive != Some(false)) {
+        if let Some(pane) = mux::all_panes().into_iter().find(|p| p.agent == head.agent && p.alive != Some(false) && koala::Target::of(p).conv == head.id) {
             let t = o.t.clone();
             if let Ok(lease) = lease(&pane) { attach(s, lease, pane, &t); }
             return Err(Refusal::Gone);
@@ -478,7 +478,7 @@ impl Home {
             && mux::all_panes().iter().any(|p| p.id == old.id && p.pid == old.pid && p.alive != Some(false) && p.conversation().is_empty()) {
             return Err("Its agent may still have this conversation open. Nothing was sent. Say it on its machine.".into());
         }
-        mux::can_resume(&head.agent, &head.conv.id, &head.conv.cwd, &mux::try_all_panes()?)?;
+        mux::can_resume(&head.conv, &mux::try_all_panes()?)?;
         if !Path::new(&head.cwd).is_dir() { return Err("Its folder is gone, so it can't be resumed.".into()); }
         let key = o.t.row.thread.clone();
         o.starting = Some(words.clone());

@@ -757,7 +757,7 @@ fn a_conversation_is_resumed_once_by_four_at_once() {
         tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "own", "-c", &here, "sleep 60"]);
         for agent in ["opencode", "claude"] {
             let resumes = || {
-                let _turn = mallee::mux::resuming(agent, "old", &here, |_| false)?;
+                let _turn = mallee::mux::resuming(&mallee::readers::Conversation { agent, id: "old".into(), cwd: here.clone(), ..Default::default() }, |_| false)?;
                 // slow to open: the others look meanwhile
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 let pane = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "-c", &here, "sleep 60"]);
@@ -903,7 +903,7 @@ fn the_turn_to_start_an_agent_is_not_waited_for_for_ever() {
     alone("the_turn_to_start_an_agent_is_not_waited_for_for_ever", || {
         let held = mallee::files::turn(&mallee::session::config_file("locks/start")).unwrap();
         let began = std::time::Instant::now();
-        let why = mallee::mux::resuming("claude", "old", "/x", |_| false).unwrap_err();
+        let why = mallee::mux::resuming(&mallee::readers::Conversation { agent: "claude", id: "old".into(), cwd: "/x".into(), ..Default::default() }, |_| false).unwrap_err();
         assert_eq!(why, "Another Mallee is starting an agent · try again");
         assert!((3..10).contains(&began.elapsed().as_secs()), "{:?}", began.elapsed());
         drop(held);
