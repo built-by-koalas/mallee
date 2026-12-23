@@ -608,20 +608,25 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
         let rest = said.trim_start_matches(|c: char| c.is_ascii_digit());
         rest.len() < said.len() && rest.starts_with(['.', ')'])
     };
-    let mut prompt = false;
-    for line in screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(14) {
+    // Stopped while words steered into the turn waited for it, it says so as it says a reply. So only all of it counts, from its
+    // first column to the prompt. Not "Model interrupted to submit steer instructions.": there it goes on by itself.
+    // ponytail: a reply that is one of these and nothing else reads as a stop: what waits stays
+    let notice = |said: &str| ["Interrupted.", "Interrupted. Send a follow-up to continue."].contains(&said);
+    let (mut prompt, mut under) = (false, String::new());
+    for (whole, line) in screen.lines().rev().map(|l| (l, l.trim())).filter(|(_, l)| !l.is_empty()).take(14) {
         if line.starts_with('›') {
             if prompt || (choice(line) && mallee_driver::asks::beside_box("codex", screen).is_some()) { break; }
             prompt = true;
-        // (the second and third where words steered into the turn were still waiting for it. Not "• Model interrupted to submit
-        // steer instructions.": there it goes on by itself)
-        // ponytail: a reply that is just "Interrupted." reads as a stop: what waits stays
-        } else if prompt && (line.starts_with("■ Conversation interrupted") || line == "• Interrupted." || line.starts_with("• Interrupted. Send a")) {
+        } else if line.starts_with("■ Conversation interrupted") && prompt {
+            return (false, true);
+        } else if prompt && whole.strip_prefix("• ").is_some_and(|said| notice(format!("{} {under}", said.trim()).trim())) {
             return (false, true);
         } else if line.starts_with('•') && line.contains("esc to interrupt") {
             return (true, false);
         } else if prompt && line.starts_with(['•', '■']) {
             break;
+        } else if prompt && !line.chars().all(|c| c == '─') {
+            under = format!("{line} {under}");
         }
     }
     (false, false)
@@ -4197,7 +4202,13 @@ mod tests {
             s.see(WindowState::default());
             assert!(s.stopped.is_some() && !s.busy && !s.rested, "{line}");
         }
-        assert_eq!(codex_status("› run\n• Model interrupted to submit steer instructions.\n\n›"), (false, false), "it goes on by itself");
+        assert_eq!(codex_status("› run\n────\n• Interrupted.\n────\n› next prompt\n"), (false, true));
+        // it goes on by itself; a reply, a file or a command's output that only holds the words
+        for other in ["• Model interrupted to submit steer instructions.", "• Interrupted. Send a mail to the shop?", "• Interrupted.\n\n  The shop closed at noon.",
+            "• Interrupted. Send a follow-up to continue.\n  That is what it says.", "• It said:\n  • Interrupted.", "• Ran cat notes\n  └ • Interrupted.",
+            "• Ran cat notes\n  • Interrupted. Send a follow-up to continue.", "• The turn was Interrupted.", "› Interrupted.\n• Fine."] {
+            assert_eq!(codex_status(&format!("› run\n{other}\n\n› next prompt\n")), (false, false), "{other}");
+        }
         // a question mallee doesn't know, one choice of it left on the screen: nobody's prompt, whatever stands above
         let above = "■ Conversation interrupted - tell the model what to do differently.\n";
         assert_eq!(codex_status(&format!("{above}\n  Something new?\n\n› 1. Go ahead\n")), (false, false));
