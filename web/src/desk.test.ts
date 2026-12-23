@@ -297,6 +297,28 @@ test("A2: only where mallee surely sent nothing is it said so", async (t) => {
   }
 });
 
+test("words refused and pressed again say since when, so that mallee doesn't type those the terminal sent meanwhile", async (t) => {
+  const { desk, mallee, pass } = await setup(t, { said: { error: "pi is working.", code: "busy" } });
+  desk.type("a", "one");
+  desk.send(open({ target }));
+  await pass(1000);
+  const since = desk.box("a").sent[0]?.refused;
+  assert.ok(since !== undefined && mallee.of("say")[0]?.["again"] === undefined);
+  const again = async (): Promise<void> => {
+    desk.again(open({ target }), desk.box("a").sent[0]?.key ?? "");
+    await pass(1000);
+  };
+  // refused once more: still since the first time
+  await again();
+  mallee.said = { result: { through: 0 } };
+  await again();
+  assert.deepEqual(mallee.of("say").slice(1).map((s) => s["again"]), [since, since]);
+  assert.deepEqual(desk.box("a").sent.map((s) => [s.text, s.at]), [["one", "sent"]]);
+  // it went once, from the terminal: its turn takes it away
+  desk.look(open({ target }, [[4, "one"]]));
+  assert.equal(desk.box("a").sent.length, 0);
+});
+
 test("A3: one taken back is saved in the box as it leaves the queue", async (t) => {
   const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }, { id: "q2", text: "second" }] });
   await desk.takeBack("a", "q1");

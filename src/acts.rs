@@ -48,6 +48,31 @@ pub(crate) fn mark(pane: &str, act: Act) {
     mux::tag(pane, "acted", &format!("{} {} {act}", now(), std::process::id()));
 }
 
+fn known(words: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    words.split_whitespace().for_each(|w| w.hash(&mut h));
+    format!("{:016x}", h.finish())
+}
+
+/// These words went to the agent from the terminal. It can hold them back until its turn is over, and no turn has them till
+/// then: so they are noted on its pane, by a number and not as they read. The last five.
+pub(crate) fn went(pane: &str, words: &str) {
+    let Some(pid) = mux::pid(pane) else { return };
+    let (new, before) = (format!("{} {pid} {}", now(), known(words)), mux::tagged(pane, "went"));
+    let all: Vec<_> = std::iter::once(new.as_str()).chain(before.split(',').filter(|w| !w.is_empty())).take(5).collect();
+    mux::tag(pane, "went", &all.join(","));
+}
+
+/// Whether they went to the agent that is there now, at `since` (ms) or later.
+pub(crate) fn went_since(pane: &str, words: &str, since: u64) -> bool {
+    let (all, pid, words) = (mux::tagged(pane, "went"), mux::pid(pane).map(|p| p.to_string()), known(words));
+    all.split(',').any(|w| match w.split(' ').collect::<Vec<_>>()[..] {
+        [at, by, said] => at.parse().is_ok_and(|at: u64| at >= since) && Some(by) == pid.as_deref() && said == words,
+        _ => false,
+    })
+}
+
 fn last(pane: &str) -> Option<Mark> { Mark::read(&mux::tagged(pane, "acted")) }
 
 /// A person pressed Stop, whatever comes of it: nothing goes by itself to this agent until one sends something. Written
@@ -379,6 +404,11 @@ pub(crate) fn a_turn_that_ended_is_unread_once(pane: &str) {
         assert_eq!(mux::tagged(pane, "turn"), sign, "{parent}");
     }
     mux::untag(pane, "parent");
+    // the same words are known again, those before the last too, and only from then on
+    let since = u64::try_from(now()).unwrap();
+    for words in ["Paint the  gate", "And the fence"] { went(pane, words); }
+    assert!(went_since(pane, "Paint the gate\n", since) && went_since(pane, "And the fence", since));
+    assert!(!went_since(pane, "And the shed", since) && !went_since(pane, "And the fence", since + 60_000));
     // no hooks: by its screen, for who looks at that
     use sub::State::{Idle, Waiting, Working};
     mux::untag(pane, "state");
