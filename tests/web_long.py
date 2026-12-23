@@ -636,11 +636,31 @@ def writes_in(m: Mallee, w: Window | None, where: str, name: str, words: str) ->
     t.click(name)
     web_beside.until(lambda: name in right_of(t) or "mallee: " in says_in(t), lambda: t.tmux("capture-pane", "-pt", t.target))
     time.sleep(2)
-    if "mallee: " in says_in(t): return t   # (refused as it is opened: there is no box to write in)
+    if "mallee: " in says_in(t):
+        (m.home / "never typed").touch()
+        return t   # (refused as it is opened: there is no box to write in)
     t.paste(words)
     t.expect(words)
     t.keys("Enter")
     return t
+
+
+def says_on_phone(m: Mallee, name: str, words: str) -> str:
+    """The thread opened by its name over the phone's door, and a message said there: what the phone hears."""
+    phone_home.binary = BIN
+    phone = phone_home.Phone(m.home)
+    try:
+        assert phone.ask("watch")["result"] is True
+        thread = phone_home.row(phone.home(lambda h: phone_home.row(h, name)), name)["thread"]
+        assert phone.ask("open", thread=thread).get("result") is True
+        time.sleep(2)
+        phone.ask("places")   # (what was told meanwhile is read with its answer: the state is the newest)
+        at = next(r for r in reversed(phone.events) if r.get("event") == "state")
+        print(f"      the phone has {name!r} at {at['target']}", flush=True)
+        heard = phone.ask("say", thread=thread, text=words, **(dict(target=at["target"]) if at["target"] else {}))
+        time.sleep(7)
+        return json.dumps({key: value for key, value in heard.items() if key != "id"})
+    finally: phone.close()
 
 
 def begins_in_terminal(m: Mallee, agent: str, words: str) -> None:
@@ -722,7 +742,7 @@ def begun_there(browser: Browser, m: Mallee, agent: str, where: str, begun: str 
             assert got(m, agent) == {first: ["Paint the gate"]}, got(m, agent)
             refused(shows())
             there = (shows() + (w.box.input_value() if t is None else "")).count(words)
-            assert there == 1 or t is not None and there == 0, f"the words are back {there} times: {shows()[-330:]}"
+            assert there == (0 if (m.home / "never typed").exists() else 1), f"the words are back {there} times: {shows()[-330:]}"
             unnamed(w).click()
             w.wait(1)
             w.box.fill(words)
@@ -763,14 +783,16 @@ def after_clear(browser: Browser, m: Mallee, agent: str, where: str) -> None:
             mux(m.home, "send-keys", "-t", pane, words, "Enter")
             w.wait(1)
         w.wait(4)
-        t = writes_in(m, w, where, "Pick the plums", "And the figs")
+        t = None if where == "phone" else writes_in(m, w, where, "Pick the plums", "And the figs")
+        heard = says_on_phone(m, "Pick the plums", "And the figs") if where == "phone" else ""
         w.wait(6)
-        heard = says_in(t) if t else " ".join(w.page.get_by_role("main").inner_text().split())
+        heard = heard or (says_in(t) if t else " ".join(w.page.get_by_role("main").inner_text().split()))
         print(f"      starts {of_agent(m, agent)}, told {got(m, agent)}\n      HEARD {heard[-420:]!r}", flush=True)
         assert len(of_agent(m, agent)) == 1, f"a second {agent} was started on the conversation after /clear: {of_agent(m, agent)}"
         assert got(m, agent)[pane] == ["Paint the gate", "/clear", "Pick the plums", "And the figs"], (got(m, agent), heard[-300:])
         if t: t.tmux("kill-session", "-t", t.target)
-        writes_in(m, w, where, "Paint the gate", "And the fence")
+        if where == "phone": says_on_phone(m, "Paint the gate", "And the fence")
+        else: writes_in(m, w, where, "Paint the gate", "And the fence")
         w.wait(8)
         starts = of_agent(m, agent)
         print(f"      then starts {starts}, told {got(m, agent)}", flush=True)
@@ -908,7 +930,7 @@ def everyday(browser: Browser, m: Mallee, agent: str, hooks: bool, since: bool, 
         refused(heard)
         assert all(len(told[pane]) == 1 for pane in three), told
         # (the phone keeps them itself: it heard an error)
-        assert where == "phone" or heard.count(words) == 1 or where == "terminal" and heard.count(words) == 0, f"the words are back {heard.count(words)} times: {heard[-300:]}"
+        assert where == "phone" or heard.count(words) == (0 if (m.home / "never typed").exists() else 1), f"the words are back {heard.count(words)} times: {heard[-300:]}"
         return
     assert len(new) == 1 and new[0][1] == ended, f"REFUSED: it did not go on: {new}, {heard[-300:]}"
     assert told[new[0][0]] == [words], told
@@ -979,10 +1001,11 @@ def begun_on_the_phone(browser: Browser, m: Mallee, agent: str, rests: bool = Fa
     finally: phone.close()
 
 
-def for_each(play: Callable[[Browser, Mallee, str, str], None], agents: tuple[str, ...] = ("claude", "codex", "pi", "agy", "grok", "opencode")) -> dict[str, Callable[[Browser], None]]:
+def for_each(play: Callable[[Browser, Mallee, str, str], None], agents: tuple[str, ...] = ("claude", "codex", "pi", "agy", "grok", "opencode"),
+             places: tuple[str, ...] = ("browser", "terminal")) -> dict[str, Callable[[Browser], None]]:
     """One scene for each agent, from the browser and from the terminal: begun_there_agy_browser and so on."""
     def one(agent: str, where: str) -> Callable[[Browser], None]: return with_mallee(lambda browser, m: play(browser, m, agent, where))
-    return {f"{play.__name__}_{agent}_{where}": one(agent, where) for agent in agents for where in ("browser", "terminal")}
+    return {f"{play.__name__}_{agent}_{where}": one(agent, where) for agent in agents for where in places}
 
 
 # codex, pi or opencode, by the name it is started with, with mallee's REAL hooks as `mallee hooks on` wrote them: codex runs the
@@ -1497,4 +1520,4 @@ if __name__ == "__main__":
                 | for_each(begun_there_hooked, ("claude", "codex", "pi")) | for_each(begun_in_terminal)
                 | {f"begun_on_the_phone_{'rests_' if rests else ''}{agent}": with_mallee(lambda browser, m, agent=agent, rests=rests: begun_on_the_phone(browser, m, agent, rests))
                    for rests in (False, True) for agent in ("claude", "codex", "pi", "agy", "grok", "opencode")}
-                | for_each(resumed_beside) | for_each(resumed_beside_silent) | for_each(after_clear, ("claude", "agy", "grok", "opencode")) | everydays()))
+                | for_each(resumed_beside) | for_each(resumed_beside_silent) | for_each(after_clear, ("claude", "agy", "grok", "opencode"), ("browser", "terminal", "phone")) | everydays()))
