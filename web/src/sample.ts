@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "takesBack", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -389,7 +389,7 @@ class Host {
     });
     if (this.kind === "writes") return this.write(add, be, n + 1), { through };
     this.after(3000, () => {
-      if (this.stopped || mine !== this.takes) return;
+      if (this.stopped || mine !== this.takes || this.kind === "takesBack") return;
       add(turn(n + 1, "said", `Done: ${text}`));
       be({ state: "idle", doing: "" });
     });
@@ -494,6 +494,15 @@ class Host {
       if (fails && this.reviews % 2 === 1) return { error: "Git didn’t answer." };
       if ((fails || many || this.kind === "changes") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
+    }
+    const back = this.kind === "takesBack" && method === "draft" && "unqueue" in params ? params.unqueue?.[0] : undefined;
+    const kept = back === undefined || thread === undefined ? undefined : this.kept.get(thread);
+    if (kept) {
+      const text = kept.queue.find((w) => w.id === back)?.text ?? "";
+      if (text !== "Quick") await new Promise((done) => setTimeout(done, 2500));
+      if (text === "Lost") return { error: "The connection was lost on the way.", code: "maybe" };
+      // (another window sent it)
+      if (text === "Gone") kept.queue = kept.queue.filter((w) => w.id !== back);
     }
     await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));
     const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);

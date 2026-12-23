@@ -186,9 +186,11 @@ th { font-weight: 600; }
 .b.sq .icon { stroke-width: 2.3; }
 .stop i { width: 10px; height: 10px; border-radius: 2.5px; background: currentColor; }
 .tic { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; }
-.tic:hover { background: var(--hov); }
+.tic:hover:enabled { background: var(--hov); }
+.tic:disabled { opacity: .4; }
 .dock { flex: none; width: 100%; max-width: 760px; margin: 0 auto; padding: 0 20px 14px; }
-.dock > .note { margin: 0 0 8px 14px; }
+.dock > .note, .note.told { margin: 0 0 8px 14px; }
+.note.told { display: flex; align-items: center; justify-content: space-between; padding-right: 4px; }
 .box { padding: 10px 10px 8px 14px; border: 1px solid var(--line2); border-radius: 10px; background: var(--bg); }
 .box:focus-within { border-color: var(--tint); }
 .box textarea { display: block; width: 100%; max-height: 230px; padding: 0; border: 0; outline: 0; resize: none; background: none; color: inherit; font: 16px/23px var(--sans); }
