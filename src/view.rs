@@ -3278,7 +3278,10 @@ fn panel_at(app: &App, base: u16, w: u16, height: u16) -> PanelAt {
 /// is found. The person's own words stay under it. Gives the row it begins on.
 fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     let PanelAt { top, inner, words } = panel_at(app, base, w, frame.area().height);
-    let (x, w) = (x + 1, w.saturating_sub(2));
+    // the frame stands in line with the text round it, as the person's words under it do. A narrow window has no columns to give for
+    // it: there it stands on the window's edges, and what is in it has the text's own
+    let (text, wide) = (x, w);
+    let (x, w) = if w < 60 { (x, w) } else { (x + 2, w - 4) };
     // (and the keys reach no more than what stands there)
     app.panel_shows.set(if inner < 5 || w < 12 { PanelShows::Nothing } else if inner < 8 { PanelShows::Choice } else { PanelShows::All });
     if app.panel_shows.get() == PanelShows::Nothing {
@@ -3303,10 +3306,10 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     frame.render_widget(Block::default().style(HOME_TEXT.bg(YOURS)), ground);
     hit(app, left, under, outer.width, base + 1 - under, Hit::Back);
     let you = Span::styled(format!("{:<1$}", "❯", GUTTER), home_key().bold());
-    if words.is_empty() { put(frame, x, under, w, Line::from(vec![you, Span::styled(format!("Message {}…", app.agent_name()), HOME_META)])); }
+    if words.is_empty() { put(frame, text, under, wide, Line::from(vec![you, Span::styled(format!("Message {}…", app.agent_name()), HOME_META)])); }
     else {
-        put(frame, x, under, w, Line::from(you));
-        for (k, row) in words.into_iter().enumerate() { put(frame, x + GUTTER as u16, under + k as u16, w.saturating_sub(GUTTER as u16), Line::from(row)); }
+        put(frame, text, under, wide, Line::from(you));
+        for (k, row) in words.into_iter().enumerate() { put(frame, text + GUTTER as u16, under + k as u16, wide.saturating_sub(GUTTER as u16), Line::from(row)); }
     }
 
     let first = top + 1;
