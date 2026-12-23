@@ -397,6 +397,7 @@ fn read(project: PathBuf, host: String, marks: bool, front: Arc<Mutex<String>>, 
                 continue;
             };
             sources.look();
+            sources.name_begun(&conversations);
             let front = front.lock().unwrap().clone();
             let Sources { panes, states, .. } = &mut sources;
             crate::acts::turns(panes, &front, |p| states.get(&p.id).copied());

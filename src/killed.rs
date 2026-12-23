@@ -820,6 +820,23 @@ fn a_thread_that_is_refused_leaves_what_was_written_in_the_field() {
     });
 }
 
+/// The list read before one window took the thread up: it is joined there, not refused as open.
+#[test]
+fn a_thread_taken_up_since_the_list_was_read_is_joined() {
+    alone("killed::a_thread_taken_up_since_the_list_was_read_is_joined", || {
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "a", "-c", &here, "sleep 60"]);
+        for (label, says) in [("@mallee_agent", "claude"), ("@mallee_session", "c9")] { tmux(&["set-option", "-p", "-t", &pane, label, says]); }
+        let mut app = open("c1", PANE);
+        let conv = Conversation { agent: "claude", id: "c9".into(), cwd: here, ..Default::default() };
+        app.session.heads = vec![head(conv, &[])];
+        app.take_up("c9", false);
+        tmux(&["kill-session", "-t", "a"]);
+        assert_eq!((app.session.target().pane, app.session.starting.is_some()), (pane, false), "{}", app.session.note);
+    });
+}
+
 /// The dashboard over two worktrees: another agent at work in `side`, in this conversation.
 fn beside(thread: &str) -> App {
     let mut app = open("c1", PANE);

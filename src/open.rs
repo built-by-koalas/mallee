@@ -470,6 +470,8 @@ impl Home {
         // taken up since, on the desktop or by an earlier say: shown as it is now, and nothing sent
         if let Some(pane) = mux::all_panes().into_iter().find(|p| p.agent == head.agent && p.alive != Some(false) && koala::Target::of(p).conv == head.id) {
             let t = o.t.clone();
+            // (only its process said so: labelled, the next reading lists it there)
+            if pane.conversation() != head.id && pane.terminal.is_none() { mux::tag(&pane.id, "conv", &head.id); }
             if let Ok(lease) = lease(&pane) { attach(s, lease, pane, &t); }
             return Err(Refusal::Gone);
         }
