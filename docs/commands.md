@@ -18,6 +18,7 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee version` | Which mallee is running, and any others on your PATH |
 | `mallee update [--check]` | Look for, or install, a new release |
 | `mallee hooks [status \| on \| off] [--dry-run]` | Mallee's hooks in your agents' settings |
+| `mallee usage [--days <n>] [--by agent,project,model,day,thread] [--ask] [--json]` | Your plans' limits, and the tokens your agents used here in the last 30 days, or in `--days` (1 to 31), with what they would cost at the makers' public API prices. That is no bill. `--ask` first asks agy, grok and opencode for their limits, which uses your sign-in there |
 | `mallee status-line [on \| off]` | Whether mallee reads claude's limits from its status line, before one is reached. Before you say, only where you have a status line of your own, which shows as it did. A line you change while claude runs shows after its next start |
 
 ## Worktrees and stacks

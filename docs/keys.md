@@ -84,6 +84,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **$** | Shell |
 | **/** | Agent commands |
 | **Y** | Turn stats |
+| **%** | Usage |
 | **:** | Commands |
 | **?** | This list |
 
