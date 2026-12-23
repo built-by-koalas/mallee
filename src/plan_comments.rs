@@ -1097,8 +1097,8 @@ fn what_is_refused_at_work_is_said_while_it_works_and_not_after() {
         let (mut app, _tx) = app();
         app.session.busy = true;
         app.session.fork(None, None, None, None);
-        let rows = screen(&mut app);
-        assert!(rows.iter().any(|r| r.contains("codex is at work: esc stops it, then fork")), "{rows:#?}");
+        let (rows, stops) = (screen(&mut app), app.keys.hint("esc", "stop"));
+        assert!(rows.iter().any(|r| r.contains("codex is at work: esc stops it, then fork") && r.contains(&stops)), "{rows:#?}");
         app.session.busy = false;
         app.session_settles();
         assert_eq!(app.session.note, "");
