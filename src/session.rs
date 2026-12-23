@@ -2710,7 +2710,7 @@ impl Session {
                 self.used(&agent, &model);
             }
             Msg::Switch(e, switch, cut) if e == epoch => {
-                if let Some(s) = switch.as_ref().filter(|s| s.at == crate::switching::At::Waits && self.switch.as_ref().is_none_or(|was| was.id != s.id)) {
+                if let Some(s) = switch.as_ref().filter(|s| s.at == crate::switching::At::Waits && s.why.is_none() && self.switch.as_ref().is_none_or(|was| was.id != s.id)) {
                     self.note = format!("{} switches to {} when it is done", self.runs(), model_name(&s.model));
                 }
                 (self.switch, self.cut) = (switch, cut);
@@ -3437,7 +3437,8 @@ impl Session {
             return;
         }
         let conv = self.conv.clone();
-        let done = crate::switching::read(&new).ok().flatten().filter(|s| s.at == crate::switching::At::Done);
+        // (the old one, where a person kept that, is on what it was on)
+        let on = crate::switching::read(&new).ok().flatten().map(|s| if s.at == crate::switching::At::Done { (s.model, s.effort) } else { s.was });
         // another agent may be picked to take over: the one followed there is still the one that runs
         let runs = self.runs().to_string();
         let picked = std::mem::replace(&mut self.agent, runs);
@@ -3445,7 +3446,11 @@ impl Session {
         self.agent = picked;
         if let Some(c) = conv { self.found(head(c, &[])); }
         self.note.clear();
-        if let Some(s) = done { self.is_on(s.model, Some(s.effort).filter(|e| !e.is_empty())); }
+        match on {
+            Some((model, _)) if model.is_empty() => self.runs_on().0.clear(),
+            Some((model, effort)) => self.is_on(model, Some(effort).filter(|e| !e.is_empty())),
+            None => {}
+        }
     }
 
     /// Follows this pane's agent, claimed before (`mux::claim`: of two terminals one has it), or on a phone beside who has it.

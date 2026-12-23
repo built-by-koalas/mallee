@@ -2149,6 +2149,10 @@ while True:
             tag(&old, "stream", "/tmp/none");
             let streamed = switching::choose(&old, switching::read(&{ put(&old, "s0", At::Waits); old.clone() }).unwrap().unwrap()).err();
             untag(&old, "stream");
+            // nor one on another machine, which can't be started again from here: said as it is chosen
+            tag(&old, "machine", "box");
+            let far = switching::choose(&old, switching::read(&old).unwrap().unwrap()).err();
+            untag(&old, "machine");
             put(&old, "s1", At::Waits);
             // in the middle of its turn, then with a question: it waits on, and says for what
             tag(&old, "state", "busy");
@@ -2245,7 +2249,20 @@ while True:
             let at_work = keep(&left, "c1", [&left, &half]).is_err() && keep(&left, "c0", [&left, &half]).is_err() && alive(&half);
             tag(&half, "state", "done");
             let others = keep(&left, "c1", [&left, &old]).is_err() && alive(&half);
+            // a terminal has the new one in hand as the old one is kept
+            let mut window = shows(&half);
+            window.model = "two".into();
+            window.queue.push("later".to_string().into());
+            window.watch(false);
             keep(&left, "c1", [&left, &half]).unwrap();
+            let mut ended = false;
+            for _ in 0..100 {
+                if window.pane() == left { break; }
+                if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); window.take(msg); }
+            }
+            // (nobody knows here what the old one runs on: not the new one's name)
+            let goes_back = (window.pane() == left, ended, window.model.clone(), window.queue.len());
+            window.target.lock().unwrap().pane.clear();
             let kept_old = (alive(&left), alive(&half), is(&left), switching::choice(&left).unwrap().is_none(), refuses(&left));
             // the new one, a helper whose lead and own helper go with it, left right before the old one was closed
             let (left, half) = cut(2);
@@ -2318,6 +2335,8 @@ while True:
             assert_eq!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
             assert_eq!(ends, 1, "nothing was started for any of it");
             assert_eq!(free, 50);
+            assert_eq!(goes_back, (true, false, String::new(), 1));
+            assert!(matches!(far, Some(crate::session::NotSwitched::Unsupported(_))), "{far:?}");
             assert!(matches!(streamed, Some(crate::session::NotSwitched::Unsupported(_))), "{streamed:?}");
             assert_eq!(typed, Some((At::Failed, Some(Why::Maybe))));
         });
