@@ -1970,3 +1970,205 @@ test("the first take-back is answered late and the one after it never: what is t
   }
   assert.deepEqual(red, []);
 });
+
+const WENT = "It was already sent, so it couldn’t be taken back.";
+const STAYS = "It wasn’t taken back, and still waits to be sent.";
+const MAYBE = "It doesn’t wait any more, and may have been sent. Look above before you send it again.";
+
+for (const [how, own, told] of [
+  ["waits", "", undefined], ["waits", "Own", undefined], ["waits", "Later", undefined],
+  ["went", "", WENT], ["went", "Own", WENT], ["went", "Later", WENT],
+  ["may be there", "Own", undefined], ["taken out elsewhere", "Own", undefined],
+] as const) test(`taken back (${how}, ${own || "nothing"} in the box): until mallee answers it isn't sure, then it says what became of it`, async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  mallee.draft = own;
+  mallee.queue = [{ id: "q1", text: "Later" }];
+  await desk.load("a");
+  mallee.keeps.kept();
+  if (how === "went") mallee.queue = [];
+  if (how === "may be there") mallee.queue = [{ id: "q1", text: "Later", held: "Perhaps typed.", maybe: true }];
+  if (how === "taken out elsewhere") mallee.keeps.save({ thread: "a", text: "", unqueue: ["q1"], over: [own] });
+  const ask = mallee.ask;
+  const line = later();
+  mallee.told["draft"] = line.answer;
+  const params = (): Calls["draft"]["params"] => mallee.of("draft").at(-1) as unknown as Calls["draft"]["params"];
+  void desk.takeBack("a", "q1");
+  await pass(20);
+  assert.equal(mallee.ask, ask);
+  assert.deepEqual([desk.box("a").takes.map((w) => w.id), desk.box("a").queue.map((w) => w.id), desk.box("a").told], [["q1"], ["q1"], undefined]);
+  void desk.takeBack("a", "q1");
+  await pass(20);
+  assert.equal(mallee.of("draft").length, 1, "pressed twice");
+  // (nor does it go from here meanwhile)
+  void desk.next(open({ target }));
+  await pass(20);
+  assert.equal(mallee.of("say").length, 0);
+  delete mallee.told["draft"];
+  const did = mallee.keeps.save(params());
+  line.give(did === true || !("error" in did) ? { result: did } : did);
+  await pass(100);
+  const box = desk.box("a");
+  assert.deepEqual([box.takes, box.told, box.error], [[], told, undefined]);
+  assert.deepEqual(box.queue.map((w) => w.text), how === "may be there" ? ["Later"] : []);
+  assert.equal(box.text, [own, how === "waits" ? "Later" : ""].filter(Boolean).join("\n\n"));
+  if (how === "taken out elsewhere") assert.deepEqual(box.sent.map((s) => s.text), ["Later"], "it says itself that it may have arrived");
+  // it stays while somebody types on, until it was seen
+  desk.type("a", "On");
+  await pass(1000);
+  assert.equal(desk.box("a").told, told);
+  desk.seen("a");
+  assert.equal(desk.box("a").told, undefined);
+});
+
+for (const again of [false, true]) for (const [how, told] of [["arrived", undefined], ["never arrived", STAYS], ["went before", MAYBE], ["went, and mallee said so unheard", MAYBE], ["refused", MAYBE]] as const) test(`taken back as the line breaks (${how}${again ? ", the page loaded again" : ""}): unsure until mallee is read, then what it knows`, async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  mallee.draft = "Own";
+  mallee.queue = [{ id: "q1", text: "Later" }];
+  let desk = window();
+  await desk.load("a");
+  desk.look(open({ target, busy: true }), false);
+  mallee.keeps.kept();
+  if (how !== "arrived" && how !== "never arrived") mallee.queue = [];
+  line["draft"] = how === "arrived" || how === "went, and mallee said so unheard" ? "lost" : "never";
+  line["kept"] = "never";
+  if (how === "refused") {
+    line["draft"] = undefined;
+    mallee.told["draft"] = Promise.resolve({ error: "Something was written after this.", code: "changed" });
+  }
+  void desk.takeBack("a", "q1");
+  await pass(100);
+  assert.deepEqual([desk.box("a").takes.map((w) => w.id), desk.box("a").told], [["q1"], undefined], "nobody knows yet");
+  // its agent comes to rest: what waits goes by itself, but not this one, whose refusal would say "Nothing was sent"
+  desk.look(open({ target, busy: true }), false);
+  desk.look(open({ target }), false);
+  await pass(100);
+  assert.deepEqual([mallee.of("say").length, desk.box("a").error], [0, undefined]);
+  delete mallee.told["draft"];
+  line["draft"] = line["kept"] = undefined;
+  if (again) desk = await anew();
+  else await desk.load("a");
+  await pass(100);
+  const box = desk.box("a");
+  // (loaded again, the page asks for it once more, and is told)
+  assert.ok(box.told === told || (told === MAYBE && box.told === WENT), `${box.told}`);
+  assert.deepEqual([box.takes, box.error], [[], undefined]);
+  assert.deepEqual([box.text, box.queue.map((w) => w.text)], how === "arrived" ? ["Own\n\nLater", []] : ["Own", how === "never arrived" ? ["Later"] : []]);
+});
+
+for (const how of ["stream", "never"] as const) test(`taken back while the line is lost (${how === "stream" ? "never left" : "lost on the way"}), the line is back and it goes by itself: what is said is true all the way`, async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  mallee.queue = [{ id: "q1", text: "Later" }];
+  const desk = window();
+  const says = (): (string | undefined)[] => [desk.box("a").told, desk.box("a").error];
+  await desk.load("a");
+  line["draft"] = line["kept"] = line["say"] = how;
+  void desk.takeBack("a", "q1");
+  await pass(100);
+  // (its row says which of the two it is)
+  assert.deepEqual([...says(), desk.box("a").takes.map((w) => w.off)], [undefined, undefined, [how === "stream" ? true : undefined]]);
+  line["draft"] = line["kept"] = undefined;
+  await desk.load("a");
+  await pass(100);
+  assert.deepEqual([...says(), desk.box("a").queue.length], [STAYS, undefined, 1]);
+  // its agent is busy again as it would go: it waits on, and that is said again
+  line["say"] = undefined;
+  mallee.said = { error: "It works.", code: "busy" };
+  desk.look(open({ target, busy: true }), false);
+  desk.look(open({ target }), false);
+  await pass(100);
+  assert.deepEqual([...says(), desk.box("a").queue.length], [STAYS, undefined, 1]);
+  const answer = later();
+  mallee.said = answer.answer;
+  await pass(6000);
+  desk.look(open({ target, busy: true }), false);
+  desk.look(open({ target }), false);
+  await pass(100);
+  assert.deepEqual([...says(), desk.box("a").queue.length], [undefined, undefined, 0], "on its way");
+  answer.give({ result: { through: 3 } });
+  await pass(100);
+  assert.deepEqual([...says(), desk.box("a").queue.length], ["It wasn’t taken back, and was sent.", undefined, 0]);
+});
+
+test("told that one still waits, and another window sends it, or it is taken back at a second press: that is told no more", async (t) => {
+  for (const then of ["sent elsewhere", "sent elsewhere, and tried from here", "pressed again"]) {
+    const { mallee, pass, line, window } = await windows(t);
+    mallee.queue = [{ id: "q1", text: "Later" }];
+    const desk = window();
+    await desk.load("a");
+    line["draft"] = "never";
+    void desk.takeBack("a", "q1");
+    await pass(100);
+    line["draft"] = undefined;
+    await desk.load("a");
+    assert.equal(desk.box("a").told, STAYS);
+    if (then === "sent elsewhere") {
+      mallee.queue = [];
+      await desk.load("a");
+    } else if (then === "pressed again") void desk.takeBack("a", "q1");
+    else {
+      mallee.queue = [];
+      mallee.said = { error: "This message doesn't wait any more, or not as the first. Nothing was sent.", code: "changed" };
+      void desk.next(open({ target }));
+    }
+    await pass(100);
+    assert.deepEqual([desk.box("a").told, desk.box("a").text, desk.box("a").error], then === "pressed again" ? [undefined, "Later", undefined] : [MAYBE, "", undefined]);
+    t.mock.timers.reset();
+  }
+});
+
+test("a take-back arrives and its answer doesn't, and the one asked beside it finds no line: it isn't said that it was not taken back", async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  mallee.queue = [{ id: "q1", text: "Later" }];
+  const desk = window();
+  await desk.load("a");
+  mallee.told["draft"] = new Promise(() => {});
+  void desk.takeBack("a", "q1");
+  await pass(20);
+  delete mallee.told["draft"];
+  mallee.keeps.save({ thread: "a", text: "Later", over: [""], unqueue: ["q1"], n: 1 });
+  line["draft"] = line["kept"] = "stream";
+  await pass(1200);
+  assert.deepEqual(desk.box("a").takes, [{ id: "q1", text: "Later" }]);
+  line["draft"] = line["kept"] = undefined;
+  await desk.load("a");
+  await pass(100);
+  const box = desk.box("a");
+  assert.deepEqual([box.text, box.queue, box.takes, box.told], ["Later", [], [], undefined]);
+});
+
+test("a second is pressed while the take-back of the first hangs: its row says so at once, and it isn't judged before it was asked for", async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  mallee.queue = [{ id: "q1", text: "First" }, { id: "q2", text: "Second" }];
+  const desk = window();
+  await desk.load("a");
+  line["draft"] = "hangs";
+  void desk.takeBack("a", "q1");
+  await pass(20);
+  void desk.takeBack("a", "q2");
+  assert.deepEqual(desk.box("a").takes.map((w) => w.id), ["q1", "q2"]);
+  await pass(1200);
+  assert.deepEqual([desk.box("a").takes.map((w) => w.id), desk.box("a").told], [["q1", "q2"], undefined]);
+  // (loaded again before it was asked for: it still waits, and that is said)
+  const box = (await anew()).box("a");
+  assert.deepEqual([box.takes, [box.text, ...box.queue.map((w) => w.text)].filter(Boolean).join()], [[], "First,Second"]);
+  assert.equal(box.told, box.queue.length > 0 ? STAYS : undefined);
+});
+
+test("taken back while it is still on its way into the queue: said at once, and it comes back once it is there", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  await desk.load("a");
+  const there = later();
+  mallee.told["queue"] = there.answer;
+  desk.type("a", "Later");
+  void desk.wait(open({ target, busy: true }));
+  await pass(20);
+  const id = desk.box("a").queue[0]?.id ?? "";
+  void desk.takeBack("a", id);
+  await pass(20);
+  assert.deepEqual([desk.box("a").takes.map((w) => w.id), desk.box("a").told], [[id], undefined]);
+  mallee.keeps.wait({ thread: "a", target, text: "Later", draft: "" }, id);
+  there.give({ result: { id } });
+  await pass(100);
+  const box = desk.box("a");
+  assert.deepEqual([box.text, box.queue, box.takes, box.told], ["Later", [], [], undefined]);
+});

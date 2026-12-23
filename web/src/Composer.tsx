@@ -45,6 +45,9 @@ function Fresh({ onPress, since, ...of }: { onPress: () => void; /** when they l
   return <button {...of} onClick={() => performance.now() - since > 500 && onPress()} />;
 }
 
+const TAKING = "Taking it back. It may still be sent until Mallee answers.";
+const OFF = "Not taken back: not connected. It may still be sent.";
+
 export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; desk: Desk; up: boolean; name: string }) {
   const { state, thread } = open;
   const works = state?.busy === true;
@@ -89,6 +92,8 @@ export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; 
     : "Enter sends, Shift+Enter starts a new line";
   const mode = state && modeOf(state.agent, state.mode);
   const next = box.queue[0];
+  const takes = (id: string): boolean => box.takes.some((t) => t.id === id && !t.off);
+  const off = (id: string): boolean => box.takes.some((t) => t.id === id && t.off);
   return (
     <div
       class="dock"
@@ -100,15 +105,20 @@ export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; 
       }}
     >
       {box.error !== undefined && <p class="note bad" role="alert">{box.error}</p>}
+      <div role="status">
+        {box.takes.some((t) => !t.off) && <span class="hidden"><span class="late">{TAKING}</span></span>}
+        {box.takes.some((t) => t.off) && <span class="hidden">{OFF}</span>}
+        {box.told !== undefined && <p class="note told">{box.told} <button class="tic" aria-label="Close this" title="Close this" onClick={() => desk.seen(thread)}><Icon of="close" /></button></p>}
+      </div>
       {box.queue.length > 0 && (
         <ul class="queue" aria-label="Waiting to be sent">
           {box.queue.map((w) => (
             <li key={w.id}>
               <Icon of="stack" />
               <span class="cut" title={w.text}>{w.text}</span>
-              <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? (box.holds ?? (state?.interrupted ? "Stopped: it waits until you send something" : "Waits for you")) : "Waits for the one before")}</span>
-              {w === next && w.held === undefined && !works && <button class="b" disabled={!may || !state?.target} onClick={() => void desk.next(open)}>Send now</button>}
-              <button class="tic" aria-label="Take it back into the message box" title="Take it back" onClick={() => void desk.takeBack(thread, w.id)}><Icon of="close" /></button>
+              {takes(w.id) ? <span class="why late">{w.held === undefined ? TAKING : `Taking it back. ${w.held}`}</span> : off(w.id) && w.held === undefined ? <span class="why">{OFF}</span> : <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? (box.holds ?? (state?.interrupted ? "Stopped: it waits until you send something" : "Waits for you")) : "Waits for the one before")}</span>}
+              {w === next && w.held === undefined && !works && !takes(w.id) && <button class="b" disabled={!may || !state?.target} onClick={() => void desk.next(open)}>Send now</button>}
+              <button class="tic" aria-label="Take it back into the message box" title="Take it back" disabled={takes(w.id)} onClick={() => void desk.takeBack(thread, w.id)}><Icon of="close" /></button>
             </li>
           ))}
         </ul>

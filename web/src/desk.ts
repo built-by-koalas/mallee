@@ -43,6 +43,20 @@ export interface Box {
   goes?: readonly string[] | undefined;
   /** Why something here could not be done. */
   error?: string | undefined;
+  /** Those the person takes back, until mallee has said what became of each: they may still go. */
+  takes: readonly Take[];
+  /** What became of one of them, where it isn't in the box: until the person has seen it. */
+  told?: string | undefined;
+}
+
+/** `out`: mallee answered, and its words aren't in the draft. `off`: not connected, so mallee was never asked.
+ *  `due`: pressed, and something before it is still on its way. */
+interface Take {
+  id: string;
+  text: string;
+  out?: true;
+  off?: true;
+  due?: true;
 }
 
 /** `back`: words in it that came out of the queue with it, and aren't in the box yet. */
@@ -69,6 +83,8 @@ interface Kept extends Box {
   worked: boolean;
   /** Waiting ones on their way back into the box: mallee moves them, and only then they are there. */
   taking: readonly string[];
+  /** Those that weren't taken back and wait on: said as long as it is so. */
+  stays: readonly Take[];
   /** Keys mallee needn't keep any more: a turn has the words, or they are in the draft again. Told with the next one. */
   done: readonly string[];
   /** What mallee has can be another than this knows: nothing is saved or sent until it is read. */
@@ -99,6 +115,8 @@ interface Typed {
   text: string;
   over: readonly Asked[];
   done: readonly string[];
+  /** Those that were to be taken back, and it isn't known what became of them. */
+  takes?: readonly Take[];
 }
 
 interface Remembered {
@@ -110,7 +128,7 @@ interface Remembered {
 export const NEW = "new";
 export type Start = Calls["start"]["params"];
 export type Begin = { at: "idle" | "starting" } | { at: "failed" | "maybe"; error: string };
-const EMPTY: Kept = { text: "", sent: [], queue: [], worked: false, taking: [], done: [], asked: [], stale: false };
+const EMPTY: Kept = { text: "", sent: [], queue: [], worked: false, taking: [], takes: [], stays: [], done: [], asked: [], stale: false };
 const UNREAD = "Mallee can’t read what is kept for this thread now. Nothing was sent.";
 /** After a key, until the draft is saved, also while somebody types on: no more than this goes with a page that is left. */
 const PAUSE = 500;
@@ -179,6 +197,17 @@ const SURE: Record<Code, boolean> = {
 const UNKEPT: readonly Code[] = ["changed", "unsaved", "stream"];
 /** An error without a code can be half typed. */
 const nothingSent = (code: Code | undefined): boolean => code !== undefined && SURE[code];
+
+const WENT = "It was already sent, so it couldn’t be taken back.";
+const STAYS = "It wasn’t taken back, and still waits to be sent.";
+const SENT = "It wasn’t taken back, and was sent.";
+const MAYBE = "It doesn’t wait any more, and may have been sent. Look above before you send it again.";
+
+/** How often these words stand there, each time in one piece, also right after one another. */
+const times = (text: string, words: string): number => {
+  const [all, one] = [text, words].map((t) => `\n\n${t.replaceAll("\n\n", "\n\n\n\n")}\n\n`);
+  return one === undefined || words === "" ? 0 : (all ?? "").split(one).length - 1;
+};
 
 /** Whether a turn holds these words: as they are, or as whole lines, for an agent can put two messages into one turn. */
 function holds(turn: string, text: string): boolean {
@@ -258,8 +287,10 @@ export class Desk {
   }
 
   box(thread: ThreadId): Box {
-    const { taking, done, asked, stale, lost, ...box } = this.kept(thread);
-    return box;
+    const { taking, done, asked, stale, lost, stays, told, ...box } = this.kept(thread);
+    const waits = stays.some((t) => box.queue.some((w) => w.id === t.id && w.held === undefined));
+    const says = [told, waits && STAYS].filter(Boolean).join(" ");
+    return { ...box, ...(says !== "" && { told: says }) };
   }
 
   /** The words here that mallee isn't known to have, for a window that has lost its thread: another one can't show them.
@@ -362,6 +393,8 @@ export class Desk {
     const box = this.kept(thread);
     const typed = before === undefined ? this.prior[thread] : undefined;
     const { draft, queue, never = [] } = told.result;
+    const takes = [...(typed?.takes ?? []).filter((t) => !box.takes.some((b) => b.id === t.id)).map(({ due, ...t }) => t), ...box.takes];
+    if (takes.length > box.takes.length) this.set(thread, { takes });
     // (a "Go on" that was refused in another window is nobody's words)
     const idle = told.result.sent.filter((s) => s.failed !== undefined && s.from !== undefined && !box.sent.some((b) => b.key === s.key)).map((s) => s.key);
     const sent = told.result.sent.filter((s) => !typed?.done.includes(s.key) && !idle.includes(s.key));
@@ -406,9 +439,36 @@ export class Desk {
     } else if (thread === NEW && start && this.begin.at === "maybe" && its.text !== start.params.text && !its.sent.some((s) => s.key === start.key)) {
       this.set(NEW, { sent: [...its.sent, { key: start.key, text: start.params.text, at: "maybe", through: 0 }] });
     }
+    this.tells(thread, told.result);
     this.save(thread, 0);
     // The turns may be here already, and an agent at rest says nothing more.
     this.looksAgain(thread);
+  }
+
+  /** What became of those that were to be taken back, by what mallee keeps. That it went is said only where mallee took the
+   *  take-back and had nothing to give back: one that somebody else took out stands in `sent`, and says itself that it is doubtful. */
+  private tells(thread: ThreadId, { draft, queue, sent }: Calls["kept"]["result"]): void {
+    const { takes, taking, stays, text } = this.kept(thread);
+    const known = [...takes.filter((t) => !t.due && !taking.includes(t.id)), ...stays];
+    if (known.length === 0) return;
+    const says = known.flatMap(({ id, text: words, out }) => {
+      if (queue.some((w) => w.id === id) || sent.some((s) => s.key === id)) return [];
+      if (out) return [WENT];
+      return has(draft, words) || has(text, words) ? [] : [MAYBE];
+    });
+    this.set(thread, { takes: takes.filter((t) => !known.includes(t)), stays: known.filter((t) => queue.some((w) => w.id === t.id)), ...(says.length > 0 && { told: [...new Set(says)].join(" ") }) });
+  }
+
+  /** The answer to a take-back. `own`: what was in the box beside them. */
+  private answers(thread: ThreadId, ids: readonly string[], own: string, told: true | { draft: string }): void {
+    const { takes } = this.kept(thread);
+    if (takes.length === 0) return;
+    this.set(thread, { takes: takes.flatMap((t) => (!ids.includes(t.id) ? [t] : told === true ? [] : [times(told.draft, t.text) > times(own, t.text) ? t : { ...t, out: true as const }])) });
+  }
+
+  /** What was told of a take-back was seen. */
+  seen(thread: ThreadId): void {
+    this.set(thread, { told: undefined, stays: [] });
   }
 
   /** Whether another window wrote there, and something is new here too. */
@@ -457,6 +517,7 @@ export class Desk {
     }
     const now = told.result === true ? said : told.result.draft;
     const at = this.at(thread);
+    this.answers(at, [...back.keys()], own, told.result);
     const its = this.kept(at);
     const mine = words(noted, its.text);
     const { [at]: _, ...prior } = this.prior;
@@ -676,6 +737,7 @@ export class Desk {
           const rest = ids.flatMap((id, i) => (out.includes(id) ? [] : [{ id, words: back[i] ?? "" }]));
           return { text, ...(rest.length > 0 && { back: rest.map((r) => r.words), ids: rest.map((r) => r.id) }) };
         };
+        this.answers(thread, out, own, true);
         this.set(thread, { taking: its.taking.filter((id) => !out.includes(id)), text: words(its.text, ...now.map((w) => w.text)), queue: its.queue.filter((w) => !now.includes(w)), asked: its.asked.map(less) });
         // The later one may never be answered: what is typed from here on doesn't wait for it, and mallee refuses it after a newer one.
         this.saving.delete(this.at(thread));
@@ -688,7 +750,10 @@ export class Desk {
         if (nothingSent(told.code)) this.set(at, { asked: this.kept(at).asked.filter((a) => a !== asked) });
         if (taking.length > 0) {
           // It still waits, or went, or it was done and only the answer was lost: mallee knows.
-          this.set(at, { taking: [], error: told.error });
+          // (the words of this error can be untrue of it: its row says that nobody knows yet, and `tells` what is read now)
+          // (this one never left, but one before it can have: then nobody knows)
+          const before = this.kept(at).asked.flatMap((a) => a.ids ?? []);
+          this.set(at, { taking: [], ...(told.code === "stream" && { takes: this.kept(at).takes.map((t) => (taking.includes(t.id) && !before.includes(t.id) ? { ...t, off: true as const } : t)) }) });
           return void this.reads(at);
         }
         if (told.code === "maybe") return this.save(at, BUSY);
@@ -698,6 +763,7 @@ export class Desk {
       }
       for (const { key } of left) this.doubtful.delete(key);
       this.forget(left.map((l) => l.key));
+      this.answers(this.at(thread), taking, own, told.result);
       const now = this.boxes.get(this.at(thread));
       // (the answer to the one before can have put them into the box already)
       const back = goes.filter((w) => now?.taking.includes(w.id)).map((w) => w.text);
@@ -769,9 +835,9 @@ export class Desk {
   private typing(thread: ThreadId, box: Kept): void {
     const { [thread]: was, ...others } = this.typed;
     // (before it is known what mallee has, it stands behind what a window before this one noted)
-    const { text, over, done }: Typed = box.saved !== undefined ? { text: "", over: [{ text: box.saved }], done: [] } : (this.prior[thread] ?? { text: "", over: [], done: [] });
-    const now: Typed = { text: words(text, this.unsent(box)), over: [...over, ...box.asked], done: [...done, ...box.done] };
-    const saved = now.done.length === 0 && (box.saved === undefined ? now.text === "" && over.length === 0 : now.text === box.saved && box.asked.length === 0);
+    const { text, over, done, takes = [] }: Typed = box.saved !== undefined ? { text: "", over: [{ text: box.saved }], done: [] } : (this.prior[thread] ?? { text: "", over: [], done: [] });
+    const now: Typed = { text: words(text, this.unsent(box)), over: [...over, ...box.asked], done: [...done, ...box.done], ...(takes.length + box.takes.length > 0 && { takes: [...takes, ...box.takes] }) };
+    const saved = now.done.length === 0 && now.takes === undefined && (box.saved === undefined ? now.text === "" && over.length === 0 : now.text === box.saved && box.asked.length === 0);
     if (saved && !was) return;
     this.typed = saved ? others : { ...others, [thread]: now };
     this.remember();
@@ -781,7 +847,7 @@ export class Desk {
   send(open: Open): boolean {
     const { text } = this.kept(open.thread);
     if (!mayWrite(open) || text.trim() === "") return false;
-    this.set(open.thread, { text: "", error: undefined });
+    this.set(open.thread, { text: "", error: undefined, told: undefined, stays: [] });
     void this.say(open, text);
     return true;
   }
@@ -1027,10 +1093,16 @@ export class Desk {
   takeBack(thread: ThreadId, id: string): Promise<void> {
     // (as the list says now: it can be told as doubtful before its turn comes)
     if (this.kept(thread).queue.some((w) => w.id === id && w.maybe)) this.anyway.add(id);
+    const { queue, takes, stays } = this.kept(thread);
+    const one = queue.find((w) => w.id === id);
+    if (!one || takes.some((t) => t.id === id && !t.off)) return Promise.resolve();
+    this.set(thread, { takes: [...takes.filter((t) => t.id !== id), { id, text: one.text, due: true }], stays: stays.filter((t) => t.id !== id), told: undefined });
     // (it can still be on its way there)
     return this.inLine(thread, async () => {
       const box = this.kept(thread);
-      if (!box.queue.some((w) => w.id === id) || box.taking.includes(id)) return;
+      this.set(thread, { takes: box.takes.map(({ due, ...t }) => (due && t.id !== id ? { ...t, due } : t)) });
+      // (it doesn't wait any more: what is kept says why)
+      if (!box.queue.some((w) => w.id === id)) return this.reads(this.at(thread));
       this.set(thread, { taking: [...box.taking, id] });
       this.due(thread);
       this.save(thread, PAUSE);
@@ -1044,22 +1116,26 @@ export class Desk {
     const target = rests(open, pressed);
     const box = this.kept(thread);
     const [first] = box.queue;
-    if (!target || !first || first.held !== undefined || box.taking.includes(first.id) || this.soon.has(first.id) || this.out.has(first.id) || box.sent.some((s) => s.at === "waits" || s.at === "sending" || (s.at === "sent" && !s.late))) return;
+    if (!target || !first || first.held !== undefined || box.takes.some((t) => t.id === first.id) || this.soon.has(first.id) || this.out.has(first.id) || box.sent.some((s) => s.at === "waits" || s.at === "sending" || (s.at === "sent" && !s.late))) return;
     const sent: Sent = { key: crypto.randomUUID(), text: first.text, at: "sending", through: lastOf(open), ...(!pressed && { alone: true as const }) };
-    this.set(thread, { worked: false, queue: box.queue.slice(1), sent: [...box.sent, sent], ...this.goes(thread, sent.key) });
+    // (said of it that it wasn't taken back and waits: no more so from here on)
+    const stayed = box.stays.filter((t) => t.id === first.id);
+    this.set(thread, { worked: false, queue: box.queue.slice(1), stays: box.stays.filter((t) => t.id !== first.id), sent: [...box.sent, sent], ...this.goes(thread, sent.key) });
     this.out.add(sent.key);
     const told = await this.ask("say", { thread: this.at(thread), target, queued: first.id, ...(pressed && { pressed: true as const }) }, sent.key);
     if ("result" in told) {
       this.settle(thread, sent, told);
-      this.set(thread, { holds: undefined });
+      this.set(thread, { holds: undefined, ...(stayed.length > 0 && { told: SENT }) });
       return this.read(thread); // (loaded while it was on its way, the list has it still)
     }
     this.out.delete(sent.key);
     // It is still mallee's: held there with its reason, or waiting as before.
     const later = told.code === "busy" ? BUSY : told.code === "unsure" ? UNSURE : undefined;
     const holds = told.code === "held" ? "Stopped: it waits until you send something" : told.code === "unsure" ? told.error : undefined;
+    // (another window can have sent it: then "Nothing was sent" would be untrue)
+    const elsewhere = stayed.length > 0 && told.code === "changed";
     const now = this.kept(thread);
-    this.set(thread, { sent: now.sent.filter((s) => s.key !== sent.key), queue: [{ ...first, ...(!nothingSent(told.code) && { held: told.error, maybe: true as const }) }, ...now.queue.filter((w) => w.id !== first.id)], holds, ...(nothingSent(told.code) && { goes: now.goes?.filter((k) => k !== sent.key) }), ...(later !== undefined && { worked: true }), ...(later === undefined && holds === undefined && { error: told.error }) });
+    this.set(thread, { stays: [...stayed, ...now.stays], sent: now.sent.filter((s) => s.key !== sent.key), queue: [{ ...first, ...(!nothingSent(told.code) && { held: told.error, maybe: true as const }) }, ...now.queue.filter((w) => w.id !== first.id)], holds, ...(nothingSent(told.code) && { goes: now.goes?.filter((k) => k !== sent.key) }), ...(later !== undefined && { worked: true }), ...(later === undefined && holds === undefined && !elsewhere && { error: told.error }) });
     this.save(thread, 0); // (none was saved while it was on its way)
     if (later !== undefined) {
       this.pausing.add(this.at(thread));
@@ -1069,7 +1145,7 @@ export class Desk {
       }, later);
       return;
     }
-    return this.read(thread);
+    return elsewhere ? this.reads(this.at(thread)) : this.read(thread);
   }
 
   private async read(thread: ThreadId): Promise<void> {
