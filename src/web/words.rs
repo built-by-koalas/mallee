@@ -116,7 +116,7 @@ impl To {
 const AN_EARLIER_START: &str = "This was written before Mallee was started again. Look before you send it.";
 const ANOTHER_AGENT: &str = "This was written for an agent that has ended since. Look before you send it.";
 const MAY_BE_THERE: &str = "This may have been sent already. Look before you send it again.";
-const GIVEN_BACK: &str = "These words were given back already. Nothing was sent.";
+const GIVEN_BACK: &str = "Nothing was sent this time. Look in the conversation and the message box first.";
 
 /// Asked with the name the thread has now, and nobody writes until it is answered.
 type May<'a> = &'a dyn Fn(&str) -> Result<(), Value>;
