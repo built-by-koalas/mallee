@@ -506,8 +506,9 @@ impl Home {
         let (model, effort) = wanted(s, to)?;
         if !crate::switching::plain(&model) || !crate::switching::plain(&effort) { return no("That is no model's name. Nothing was started."); }
         // one of its own that no list has: `mallee thread fork` takes that by itself, and by its name it wouldn't
-        let listed = s.agents.iter().any(|a| a.name == agent && a.models.iter().any(|m| m.id == model));
-        let model = if agent == s.agent && model == s.model && !listed { String::new() } else { model };
+        // (a list that isn't read yet says nothing: just after a switch the conversation can still name the model before)
+        let unlisted = s.agents.iter().any(|a| a.name == agent && !a.models.is_empty() && a.models.iter().all(|m| m.id != model));
+        let model = if agent == s.agent && model == s.model && unlisted { String::new() } else { model };
         // never more allowed than the thread it comes from
         let may = s.may(&s.agent);
         if agent == "pi" && !may.is_empty() && p["never_asks"] != true {
@@ -1314,7 +1315,10 @@ mod tests {
         s.model = "of old".into();
         let own = fork(&home, &s, &{ let mut p = forks_but("from", choice("opencode", "of old", "high")); p["to"] = Value::Null; p });
         assert_eq!([&own["agent"], &own["model"]], ["opencode", ""], "its own, that is listed no more");
-        s.model = "one".into();
+        let listed = std::mem::take(&mut s.agents[0].models);
+        let own = fork(&home, &s, &{ let mut p = forks_but("from", choice("opencode", "of old", "high")); p["to"] = Value::Null; p });
+        assert_eq!(own["model"], "of old", "no list yet: it goes by its name");
+        (s.model, s.agents[0].models) = ("one".into(), listed);
         s.agents.push(crate::agents::AgentInfo { name: "pi".into(), ..s.agents[0].clone() });
         let mut pi = forks_but("to", choice("pi", "two", "high"));
         assert_eq!(fork(&home, &s, &pi), "never_asks");
