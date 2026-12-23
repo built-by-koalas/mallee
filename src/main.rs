@@ -3681,10 +3681,11 @@ impl App {
         self.question.error = self.session.question_tab(i).err();
     }
 
-    /// The message box keeps the keys it had as a question came, until the card is given them.
+    /// The message box keeps the keys it had as a question came, until the card is given them. So it does where another agent
+    /// takes over from one at its limit: a message that begins with a number is no choice in that one's menu.
     fn box_has_keys(&self) -> bool {
         let q = &self.question;
-        self.session.state.asks.is_some() && !q.given && !q.sending && q.words.is_none() && (q.typing || !self.input.text.is_empty())
+        self.session.state.asks.is_some() && !q.given && !q.sending && q.words.is_none() && (q.typing || !self.input.text.is_empty() || self.session.leaves_limit())
     }
 
     /// Whether the question answered is the one on the screen; else nothing is sent, and its card says so.
