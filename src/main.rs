@@ -1752,7 +1752,7 @@ impl App {
                 self.was_working.insert(key.clone());
                 if self.finished.contains(key) { begun.push(key.clone()); }
             } else if self.was_working.remove(key) && now.asks.is_none() && !now.sign_in
-                && (remote || self.sidebar.panes.iter().any(|p| p.id == now.pane && (p.state.is_empty() || p.helper()))) {
+                && !self.helper(key, now) && (remote || self.sidebar.panes.iter().any(|p| p.id == now.pane && p.state.is_empty())) {
                 // (one of yours here, whose hooks say what it does, has it on its pane: `acts::turns`)
                 over.push(key.clone());
             }
@@ -1805,6 +1805,13 @@ impl App {
     /// What finished unread on other machines, as it is on disk: for the browser and the next mallee here too.
     fn change_unread(&mut self, change: impl FnOnce(&mut std::collections::HashSet<String>)) {
         self.finished = alone::change_unread(&config_file("unread"), &self.checkout().to_string_lossy(), change);
+    }
+
+    /// Whether another agent started it, here or on its machine: what it did its lead has read.
+    fn helper(&self, key: &str, now: &Detail) -> bool {
+        self.sidebar.panes.iter().any(|p| p.id == now.pane && p.helper())
+            || self.world.iter().flat_map(|w| &w.standing.machines).any(|m| m.worktrees.iter()
+                .any(|w| w.windows.iter().any(|x| x.parent.as_deref().is_some_and(|p| p != "-") && inbox_key(&m.name, &w.path, &x.pane) == key)))
     }
 
     /// Whether an agent here is done and nobody looked at it since.
