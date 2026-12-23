@@ -802,6 +802,13 @@ pub fn capture(pane: &str) -> String {
     under().capture(pane)
 }
 
+/// What an ended terminal's program said last, "" for nothing. tmux writes under it that the pane is dead, and moves the screen up
+/// a row for that: the only line of a program that ended at once stands above what is shown.
+pub(crate) fn last_said(pane: &str) -> String {
+    let said = if under() == Mux::Tmux { tmux::run(&["capture-pane", "-p", "-J", "-S", "-1", "-t", pane]).unwrap_or_default() } else { capture(pane) };
+    said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string()
+}
+
 /// Presses keys, by tmux's names: Enter, Escape, C-c, Down.
 pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
     under().keys(pane, keys)
@@ -2925,6 +2932,8 @@ while True:
             let ends = |name: &str, does: &str| {
                 let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, "sleep 60"]).unwrap().trim().to_string();
                 tmux::run(&["set-option", "-p", "-t", &pane, "remain-on-exit", "on"]).unwrap();
+                // (only one that mallee started is closed)
+                tag(&pane, "started", "1");
                 tmux::run(&["respawn-pane", "-k", "-t", &pane, does]).unwrap();
                 for _ in 0..250 { if !alive(&pane) { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
                 (crate::session::check_started(&pane, "codex"), there(&pane))

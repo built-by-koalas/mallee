@@ -2007,6 +2007,8 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
             ..Default::default()
         };
         app.session.agents = vec![agent("codex", &[("sol", "Fast.")]), agent("claude", &[("fable", ""), ("sonnet", "Everyday shop work."), ("opus", "Hard work.")]), agent("agy", &[("neon-low", ""), ("neon-high", "")])];
+        // (an agent that takes no effort has no row for it)
+        app.session.agents[0].efforts = vec!["low".into(), "high".into()];
         app.session.model = "sol".into();
         app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
         assert!(screen(&mut app).join("\n").contains("Fast."));

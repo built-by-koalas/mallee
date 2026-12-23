@@ -1816,7 +1816,7 @@ mod tests {
         // Must 6: never silently skip sub::start checks if tmux is missing.
         assert!(crate::mux::missing().is_ok(), "tmux must be on PATH for sub::start door tests");
         // Must 8: comparison whose second member is refused starts none.
-        let cmp_err = crate::sub::start(&cwd_str, &["claude,codex:gpt-6-luna".into(), "shop compare".into()], None);
+        let cmp_err = crate::sub::start(&cwd_str, &["claude:sonnet,codex:gpt-6-luna".into(), "shop compare".into()], None);
         assert!(matches!(cmp_err, Err(ref e) if e.contains("never")), "{cmp_err:?}");
         // Must 4: comparison forwards --effort and --from into the pre-check.
         let cmp_eff_err = crate::sub::start(
