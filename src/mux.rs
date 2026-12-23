@@ -2087,6 +2087,14 @@ while True:
             let waits = ["w1", "w2"].map(|id| switching::choose(&pane, chosen(id.into(), "haiku", "", ("opus", "low"))).unwrap().is_none());
             let other = switching::take_back(&pane, "w1").is_err();
             let back = switching::take_back(&pane, "w2").is_ok() && switching::read(&pane) == Ok(None);
+            // so does one chosen in the terminal
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = crate::session::Target { pane: pane.clone(), agent: "claude".into(), conversation: "t1".into(), ..Default::default() };
+            let mut window = crate::session::Session::new(dir.clone(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+            (window.model, window.effort, window.busy) = ("opus".into(), "low".into(), true);
+            window.switch_model("haiku", None);
+            let from_terminal = (0..100).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); switching::read(&pane).unwrap() })
+                .map(|s| { let _ = switching::take_back(&pane, &s.id); (s.at, s.model, s.effort, s.was) });
             tag(&pane, "state", "done");
             tmux::run(&["send-keys", "-t", &pane, "-l", "half a thought"]).unwrap();
             for _ in 0..100 {
@@ -2103,6 +2111,7 @@ while True:
             assert_eq!(lines.lines().collect::<Vec<_>>(), said);
             assert_eq!((refused, last), (5, Some(("s4".into(), At::Done))));
             assert_eq!((waits, other, back), ([true; 2], true, true));
+            assert_eq!(from_terminal, Some((At::Waits, "haiku".into(), "low".into(), ("opus".into(), "low".into()))));
             assert!(matches!(draft, Some(crate::session::NotSwitched::Draft(_))), "{draft:?}");
             assert_eq!(kept, Ok(None));
         });
@@ -2184,6 +2193,8 @@ while True:
             // another mallee keeps it in hand: heard as an end is, so that words on their way are settled, and said as it is
             tag(&new[0], "follower", &std::os::unix::process::parent_id().to_string());
             let mut late = shows(&old);
+            // (also after a Stop at rest, when an end says nothing)
+            late.stopped = Some(std::time::Instant::now());
             late.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
             late.goes_on_in(new[0].clone());
             let told = late.rx.try_recv().unwrap();
@@ -2210,6 +2221,14 @@ while True:
             let both = (alive(&left), alive(&half), is(&left).map(|s| s.0));
             let held = [&left, &half].map(|p| (say(p, "opencode", "more") == Err(switching::CUT.into()), switching::choose(p, switching::read(&left).unwrap().unwrap()).is_err(), crate::acts::may_report(&all_panes().into_iter().find(|q| q.id == **p).unwrap()).is_err()));
             let (id, sides) = switching::choice(&half).unwrap().unwrap();
+            // a terminal hears of it whichever of the two it has in hand
+            let heard = [&left, &half].map(|p| {
+                let window = shows(p);
+                window.watch(false);
+                let heard = (0..50).any(|_| matches!(window.rx.recv_timeout(std::time::Duration::from_millis(200)), Ok(crate::session::Msg::Switch(_, _, Some((of, _)))) if of == id));
+                window.target.lock().unwrap().pane.clear();
+                heard
+            });
             let sides = (id, sides.map(|s| (s.pane, s.model, s.works, s.acted.is_some_and(|at| crate::acts::now().abs_diff(at.into()) < 60_000))));
             // Stop finds each of them
             let stops = [&left, &half].map(|p| { tag(p, "state", "busy"); let said = crate::acts::stop(p, "opencode"); tag(p, "state", "done"); untag(p, "held"); said });
@@ -2286,6 +2305,7 @@ while True:
             assert_eq!((sides.0.as_str(), sides.1.map(|s| (s.1, s.2, s.3))), ("c1", [(String::new(), false, true), ("two".into(), false, true)]));
             assert_eq!(stops, [Ok(()), Ok(())]);
             assert!(at_work && others);
+            assert_eq!(heard, [true, true]);
             assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
             assert_eq!(window, (true, false, 1));
             assert_eq!(names, ["opencode", "claude", "sonnet", "two"]);

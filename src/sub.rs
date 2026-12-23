@@ -825,7 +825,7 @@ export default (pi) => {{ for (const event of ["session_start", "session_switch"
 }
 
 /// An id for a session of claude's, and what another agent's is noted by: a random uuid.
-fn session_id() -> Result<String, String> {
+pub(crate) fn session_id() -> Result<String, String> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(|e| e.to_string())?;
     (b[6], b[8]) = (b[6] & 0x0f | 0x40, b[8] & 0x3f | 0x80);

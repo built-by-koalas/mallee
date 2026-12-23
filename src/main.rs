@@ -8491,6 +8491,7 @@ fn run() -> Result<(), String> {
         None => {}
     }
     watch_details(app.watch.clone(), app.session.tx.clone());
+    mallee::switching::watch();
     hosted::listen(app.host_socket.clone());
     if let Some(socket) = &app.host_socket {
         hosted::sweep(socket);
