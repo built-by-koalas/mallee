@@ -71,7 +71,7 @@ pub fn goes_on(pane: &str) { if !pane.is_empty() { mux::untag(pane, "held"); } }
 pub fn passes(why: &str) -> bool { why.contains(BUSY) || why.contains(JUST) }
 
 /// At work by its hook or by its screen. `p` as it was listed just now.
-fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
+pub(crate) fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
 
 fn draws_work(p: &mux::Pane) -> bool {
     let screen = mux::capture(&p.id);

@@ -316,6 +316,18 @@ def two_starts(root):
     print("PASS  two tasks at once don't both go to one idle codex")
 
 
+def interrupted_at_rest(root):
+    """A codex at rest isn't said to have stopped, and no key goes to it."""
+    home, sub = codex_there(root, "plain")
+    sub("start", "codex", "--name", "trim", "Trim the API")
+    assert "replied" in sub("wait", "trim", "--timeout", "20").stdout
+    time.sleep(3)
+    said = sub("interrupt", "trim")
+    assert said.returncode != 0 and "trim is not working" in said.stderr and "stopped" not in said.stdout, said
+    assert "escape" not in (home / "told").read_text(), (home / "told").read_text()
+    print("PASS  an agent at rest isn't said to have stopped")
+
+
 def pictures(root):
     """A task naming pictures that are there is claude's argument, whole; with none there it is typed. Once, either way."""
     home, repo, _, agent = prepare(root)
@@ -801,5 +813,5 @@ def run_exercise():
 
 if __name__ == "__main__":
     ends_cleanly()
-    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, asked_before_enter, at_its_limit, two_starts, pictures, late_prompt, gone_folder)), run_exercise]):
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, asked_before_enter, at_its_limit, two_starts, interrupted_at_rest, pictures, late_prompt, gone_folder)), run_exercise]):
         sys.exit(1)
