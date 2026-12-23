@@ -17,15 +17,16 @@ pub(crate) fn identity(pane: &str, agent: &str, pid: u32) -> String {
     said(pane, agent, pid).unwrap_or_else(|| mux::last_conv(pane, agent))
 }
 
-/// Whether the agent pinned there is at work, where nothing but its screen says whose conversation it has (pi, codex and
-/// opencode without mallee's hooks): until its reply stands there `matches` can't tell, and the agent isn't gone for that.
-pub(crate) fn works_unsaid(t: &session::Target) -> bool {
-    let Some((pid, _)) = &t.observing else { return false };
-    if t.terminal.is_some() || t.address().is_empty() || mux::last_conv(&t.pane, &t.agent) != t.address() || said(&t.pane, &t.agent, *pid).is_some() { return false; }
+/// The agent pinned there still runs, and nothing but its screen says whose conversation it has (pi, codex and opencode
+/// without mallee's hooks): `matches` can't tell while no reply stands under the last message, for it works, or was stopped
+/// before it said anything. It isn't gone for that. Whether it works; None: it is not so.
+pub(crate) fn there_unsaid(t: &session::Target) -> Option<bool> {
+    let (pid, _) = t.observing.as_ref()?;
+    if t.terminal.is_some() || t.address().is_empty() || mux::last_conv(&t.pane, &t.agent) != t.address() || said(&t.pane, &t.agent, *pid).is_some() { return None; }
     let parent = t.opened.as_ref().map_or("", |p| p.parent.as_str());
-    let Some(p) = mux::all_panes().into_iter().find(|p| p.id == t.pane && p.pid == *pid && p.agent == t.agent) else { return false };
-    p.managed && p.parent == parent && p.stream.is_empty()
-        && (crate::sub::state(&p) == crate::sub::State::Working || t.agent == "pi" && pi_works(&crate::tmux::screen(&t.pane, "pi")))
+    let p = mux::all_panes().into_iter().find(|p| p.id == t.pane && p.pid == *pid && p.agent == t.agent)?;
+    (p.managed && p.parent == parent && p.stream.is_empty() && mux::alive(&p.id))
+        .then(|| crate::sub::state(&p) == crate::sub::State::Working || t.agent == "pi" && pi_works(&crate::tmux::screen(&t.pane, "pi")))
 }
 
 /// pi's spinner over its box: "⠹ Working ~s".
