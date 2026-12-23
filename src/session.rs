@@ -1571,6 +1571,9 @@ pub struct Session {
     rest_unread: bool,
     /// a turn from elsewhere is in the transcript, and it was not seen at work: one can be shorter than a look at it
     unseen_turn: bool,
+    /// What a person sent last, typed for sure, went while its agent's screen still said that it was stopped, and no look since
+    /// was without that: the second of that Stop, and whether a reply to it was read.
+    old_banner: Option<(i64, bool)>,
     /// the last message went to claude while it worked
     steered: bool,
     /// the last turn ended (not stopped): when, and how long it took
@@ -2083,9 +2086,22 @@ impl Session {
         crate::acts::mark(&target.pane, act);
         if !waited { crate::acts::goes_on(&target.pane); }
         if helper { mux::tag(&target.pane, "sent", &now().to_string()); }
-        self.record_send(words, None, false);
+        self.typed(words, waited);
         Ok(())
     }
+
+    /// Typed, and Enter pressed. (The agent may still not have taken it: a \ at its end, an open list of files.)
+    // ponytail: the terminal counts what it sends before it is typed, and it can still fail: a Stop taken from the old banner
+    // stands there until the agent is seen at work. Told by Msg::Delivered if that is ever in the way
+    fn typed(&mut self, words: &str, waited: bool) {
+        let before = self.stopped_at();
+        self.record_send(words, None, false);
+        // (a command has no words to know its turn by)
+        self.old_banner = before.filter(|_| !waited && self.state.interrupted && !self.sent_words.is_empty()).map(|at| (at, false));
+    }
+
+    /// The second it was stopped in, or the one after.
+    fn stopped_at(&self) -> Option<i64> { self.stopped.map(|s| now() - s.elapsed().as_secs() as i64) }
 
     /// A client needs delivery errors before it dismisses a question.
     pub fn reply(&mut self, a: &types::Asks, reply: &asks::Reply, request: Option<&str>) -> Result<(), String> {
@@ -2230,6 +2246,7 @@ impl Session {
         self.steered = self.agent == "claude" && self.busy && answer.is_none() && !owned;
         self.stopping = None;
         self.stopped = None;
+        self.old_banner = None;
         self.failed = None;
         self.worked = false;
         self.recap = None;
@@ -2299,6 +2316,7 @@ impl Session {
             hook_read: false,
             rest_unread: false,
             unseen_turn: false,
+            old_banner: None,
             steered: false,
             done: None,
             model_chosen: 0,
@@ -2408,7 +2426,7 @@ impl Session {
                 }
                 // Gone on from elsewhere since it was stopped: one said before that can be read late, whoever sent it.
                 // (its time is in seconds: one of the Stop's own second is taken for one before)
-                let stopped = self.stopped.map(|s| now() - s.elapsed().as_secs() as i64);
+                let stopped = self.stopped_at();
                 let elsewhere = turns.iter().any(|t| t.n > last && t.kind == "asked"
                     && stopped.is_none_or(|stopped| types::seconds(&t.at).is_none_or(|at| at > stopped)));
                 if !self.state.interrupted && elsewhere && self.stopped.is_some_and(|s| s.elapsed() > Duration::from_secs(2)) {
@@ -2423,6 +2441,15 @@ impl Session {
                 let just_sent = !self.sent_words.is_empty() && self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
                 let (words, after) = (self.sent_words.trim().to_string(), self.sent_after);
                 let to_it = |t: &Turn| t.n > after && t.text.trim().ends_with(&words);
+                if let Some((stop, answered)) = &mut self.old_banner {
+                    // (the same words said before that Stop can be read late, their reply with them)
+                    let its = |t: &Turn| (to_it(t) && types::seconds(&t.at).is_some_and(|at| at > *stop)).then_some(t.n);
+                    let mut asked = self.live.values().rev().find(|t| t.kind == "asked").and_then(|t| its(t));
+                    for t in &turns {
+                        if t.kind == "asked" { asked = its(t); }
+                        *answered |= t.kind == "said" && asked.is_some_and(|n| t.n > n);
+                    }
+                }
                 let mut replies = !just_sent || turns.first().and_then(|f| self.live.range(..f.n).rev().find(|(_, t)| t.kind == "asked")).is_some_and(|(_, t)| to_it(t));
                 // a whole transcript come (to an empty thread, or over its end read first): its map built at once,
                 // its nodes full. Put in one by one they were left half empty (11 MB of a long thread's)
@@ -2581,6 +2608,7 @@ impl Session {
                 self.title.clear();
                 self.stopping = None;
                 self.stopped = Some(Instant::now());
+                self.old_banner = None;
                 self.dirty = true;
             }
             Msg::Tabs(tabs, board) => (self.tabs, self.board) = (tabs, board),
@@ -2647,6 +2675,12 @@ impl Session {
             self.dirty = true;
         }
         self.state = state;
+        // Answered before this look, it was taken for stopped again by the banner of the Stop before it: as just sent, so that
+        // it is told at work, however short its turn was. Without a reply that Stop may be a new one, and stays.
+        if !self.state.interrupted && self.old_banner.take().is_some_and(|(_, answered)| answered) && self.stopped.take().is_some() {
+            self.note.clear();
+            self.goes_on();
+        }
         // stopped, and gone on from elsewhere: what waits may go. (At work after all, it is refused as it is to be typed)
         if self.unseen_turn && self.hook_read && !self.state.interrupted && self.state.asks.is_none() {
             self.unseen_turn = false;
@@ -3021,7 +3055,7 @@ impl Session {
     }
 
     fn confirm_stop(&mut self) {
-        self.stopping = None;
+        if self.stopping.take().is_some() { self.old_banner = None; } // pressed here: no old one
         self.stopped = Some(Instant::now());
         self.unseen_turn = false; // read before this Stop: no going on after it
         // why the last message did not go says more
@@ -3145,7 +3179,7 @@ impl Session {
         self.stopped = None;
         self.hook.clear();
         self.title.clear();
-        (self.hook_read, self.rest_unread, self.unseen_turn) = (false, false, false);
+        (self.hook_read, self.rest_unread, self.unseen_turn, self.old_banner) = (false, false, false, None);
     }
 
 
@@ -4636,6 +4670,80 @@ mod tests {
         s.see(WindowState { interrupted: true, ..Default::default() });
         s.see(WindowState::default());
         assert!(s.stopped.is_some() && !s.rested);
+    }
+
+    #[test]
+    fn only_a_reply_read_takes_a_stop_by_the_old_banner_away() {
+        let turn = |n, kind: &str, text: &str, ago| Turn { n, kind: kind.into(), text: text.into(), at: types::rfc3339(now() - ago), ..Default::default() };
+        let banner = || WindowState { interrupted: true, ..Default::default() };
+        let without = WindowState::default;
+        let over = || Some(Instant::now() - SENT_GRACE);
+        let stopped = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+            s.take(Msg::Pane(0, "done".into(), String::new()));
+            s.take(Msg::Turns(0, vec![turn(1, "asked", "Count the till", 60)]));
+            s.see(banner());
+            assert!(s.stopped.is_some());
+            s.stopped = Some(Instant::now() - Duration::from_secs(9));
+            s
+        };
+        let sent = || {
+            let mut s = stopped();
+            s.typed("Sweep the shop", false);
+            s
+        };
+        let (asked, said) = (|| turn(2, "asked", "Sweep the shop", 0), || turn(3, "said", "Swept.", 0));
+        // answered before the next look at the screen, its reply read with it or after it
+        for apart in [false, true] {
+            let mut s = sent();
+            if apart { s.take(Msg::Turns(0, vec![asked()])); }
+            s.take(Msg::Turns(0, if apart { vec![said()] } else { vec![asked(), said()] }));
+            s.see(banner());
+            assert!(s.stopped.is_some(), "the old one is all that was seen");
+            s.see(without());
+            assert!(s.stopped.is_none() && s.busy && s.note.is_empty(), "apart: {apart}");
+            s.sent = over();
+            s.see(without());
+            assert!(s.stopped.is_none() && !s.busy && s.rested, "apart: {apart}");
+        }
+        // its agent shows nothing for longer than SENT_GRACE, then its work
+        let mut s = sent();
+        s.sent = over();
+        s.see(banner());
+        s.see(WindowState { working: true, ..Default::default() });
+        assert!(s.stopped.is_none() && !s.rested);
+        // No reply to it: the words can stand in its box still, or Esc came before it was drawn. Then a look without the banner,
+        // as of a menu opened there.
+        let earlier = vec![turn(2, "asked", "Sweep the shop", 20), turn(3, "said", "I begin at the door.", 19)];
+        for (why, read) in [("not read", vec![]), ("no reply", vec![asked()]), ("the same words, before the Stop", earlier), ("a reply to another", vec![said()])] {
+            let mut s = sent();
+            if !read.is_empty() { s.take(Msg::Turns(0, read)); }
+            s.sent = over();
+            s.see(banner());
+            s.see(without());
+            s.see(without());
+            assert!(s.stopped.is_some() && !s.rested, "{why}");
+        }
+        // Esc in its own terminal, after a look without the old one; Stop pressed here, while the old one stands
+        for pressed in [false, true] {
+            let mut s = sent();
+            s.take(Msg::Turns(0, vec![asked(), said()]));
+            if pressed { s.stopping = Some(Instant::now()); } else { s.see(without()); }
+            s.sent = over();
+            s.see(banner());
+            s.see(without());
+            assert!(s.stopped.is_some() && !s.rested, "pressed: {pressed}");
+        }
+        // sent from the terminal, where it can still fail; by itself; a command
+        let mut s = stopped();
+        s.record_send("Sweep the shop", None, false);
+        assert!(s.old_banner.is_none());
+        for (words, waited) in [("Sweep the shop", true), ("/model", false)] {
+            let mut s = stopped();
+            s.typed(words, waited);
+            assert!(s.old_banner.is_none(), "{words}");
+        }
     }
 
     #[test]
