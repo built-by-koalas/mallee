@@ -35,7 +35,7 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 - **Read its changes.** Press **Changes** at the top of a thread for all changed files in its folder, with their added and removed lines. It is there once the agent has edited files. In the folder itself it lists only what isn't committed yet. If you opened a [review](review.md) in that folder, it is there too, and shows what that review covers. Very long changes are cut short, and the page says so. To take them over from its own copy, ask its agent to commit, then merge its branch with git.
 - **Stop an agent** with the square button beside the message box. What it changed so far is kept.
 - **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
-- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. The browser tab's title shows a ◆ when someone waits.
+- **See who waits for you.** The **Inbox** lists agents that ask something or ended early. The browser tab's title shows a ◆ when someone waits.
 - **Switch between light and dark** at the foot of the list.
 
 If you have no agent or no project yet, the page leads you through it.
@@ -74,6 +74,7 @@ These are in the terminal app:
 - Changing the model, effort or mode of a thread that has begun
 - Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send these to the agent: it says so, and you keep your words. A skill of your own with the same name can't be called from the browser either. The agent's own commands, such as `/compact`, you can type; there is no menu for them.
 - Naming a file with **@** from a menu
+- Seeing who is done. In the browser, only the ● beside a thread goes away when its agent has finished.
 - Answering in the Inbox. In the browser it takes you to the thread, and you answer there.
 - Worktrees and stacks
 - Memory
