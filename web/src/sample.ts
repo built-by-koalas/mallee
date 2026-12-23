@@ -26,7 +26,8 @@ function shop(): Row[] {
     row("seeds", "Seed packets by season", { state: "asks", asks: "Which bed comes first?", active: now() - 9 * min, live: true, agent: "codex", worktree: "seeds" }),
     row("watering", "Water the beds before noon, not after it, whatever the forecast says", { state: "unread", active: now() - 40 * min, agent: "agy" }),
     row("labels", "Reprint the labels", { state: "failed", active: now() - 2 * hour, agent: "grok" }),
-    row("window", "Dress the window", { active: now() - 26 * hour, agent: "opencode" }),
+    // (yesterday, whatever hour it is now)
+    row("window", "Dress the window", { active: new Date().setHours(0, 0, 0, 0) / 1000 - hour, agent: "opencode" }),
     row("shed", "Tidy the shed", { active: now() - 90 * hour, agent: "pi" }),
     row("paths", "Rake the paths", { project: "garden", active: now() - 3 * hour }),
   ];
