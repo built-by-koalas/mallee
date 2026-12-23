@@ -48,7 +48,7 @@ Sometimes it waits for you:
 
 - **The agent finished while no window had the thread open, or it ended early.** Press **Send now** beside the message.
 - **You pressed Stop.** The message waits until you press **Send now** or send something else; then it follows.
-- **You used `/model`.** The message may need **Send now** too.
+- **You used `/model` in the terminal.** The message may need **Send now** too.
 - **Mallee in the browser was stopped and opened again, or the agent was started anew.** The message says so. Take it back with the **×**, look at it, and send it again.
 
 What you write and don't send is kept, also when you close the window.
@@ -68,6 +68,16 @@ To get there, open a terminal and run `mallee`. Choose the thread in the list, t
 
 These are in the terminal app:
 
+- Searching your threads, and opening older ones the list doesn't show
+- Renaming, pinning and archiving threads
+- Changing the model, effort or mode of a thread that has begun
+- Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send them to the agent: it says so, and you keep your words. The agent's own commands, such as `/compact`, you can type; there is no menu for them.
+- Naming a file with **@** from a menu
+- Answering in the Inbox. In the browser it takes you to the thread, and you answer there.
+- Worktrees and stacks
+- Memory
+- Forking a thread, or going on with another agent
+- Notifications. In the browser only the tab's title shows that someone waits.
 - Commenting on a thread's changes. In the browser you can read them.
 - Pictures and attachments
 - Shells, jobs and dev servers
