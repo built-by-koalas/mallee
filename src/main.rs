@@ -3130,7 +3130,7 @@ impl App {
             return self.session.note = "What you took back is still here: send it with /next or /all, or clear it first".into();
         }
         if self.queue_waits_for_you() {
-            let other = self.session.queue.first().filter(|q| self.for_another(q)).map(|q| q.to.clone());
+            let other = self.session.queue.first().filter(|q| Self::for_another(q, &self.session.agent)).map(|q| q.to.clone());
             if !self.unqueue(0) { return; }
             // (in the box again, to be read before it goes)
             if let Some(to) = other { return self.session.note = format!("Written for {to} · {}", self.keys.hint("enter", &format!("sends it to {} all the same", self.session.agent))); }
@@ -4720,8 +4720,8 @@ impl App {
     }
 
     /// A command that waits belongs to the agent it was written for: after a hand-over /clear would throw away what was
-    /// handed over.
-    pub fn for_another(&self, q: &drafts::Queued) -> bool { !q.to.is_empty() && q.to != self.session.agent }
+    /// handed over. By itself it goes to the agent that runs, by Enter to the one picked.
+    pub fn for_another(q: &drafts::Queued, agent: &str) -> bool { !q.to.is_empty() && q.to != agent }
 
     fn session_settles(&mut self) {
         self.session.settle();
@@ -4741,8 +4741,11 @@ impl App {
         // stopped, here or in the browser: it goes once you go on (then a turn ends again)
         if let Some(why) = mallee::acts::why_held(&t.pane) { return self.session.note = why; }
         // (what stands behind it was written to come after it, and waits too)
-        if self.for_another(&q) {
-            return self.session.note = format!("{} was written for {} and is not sent to {} · {}", q.words, q.to, t.agent, self.keys.hint("enter", "takes it back"));
+        let runs = self.session.runs();
+        if Self::for_another(&q, runs) {
+            // (another one picked, Enter hands over to that)
+            let does = if Self::for_another(&q, &self.session.agent) { "takes it back".into() } else { format!("sends it to {}", q.to) };
+            return self.session.note = format!("{} was written for {} and is not sent to {runs} · {}", q.words, q.to, self.keys.hint("enter", &does));
         }
         if t.agent == "opencode" && (t.conversation.is_empty() || mux::tagged(&t.pane, "session") != t.conversation) {
             return self.session.note = format!("opencode does not say which conversation it is in · {}", self.keys.hint("enter", "sends what waits"));

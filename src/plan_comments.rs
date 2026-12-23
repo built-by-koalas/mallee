@@ -1924,9 +1924,18 @@ fn a_command_that_waits_does_not_go_to_the_agent_that_took_over() {
         app.submit();
         assert_eq!((app.input.text.as_str(), app.session.queue.len()), ("/clear", 1));
         assert!(app.session.pending.is_none() && app.session.note.starts_with("Written for claude"), "{}", app.session.note);
-        // the agent it was written for has it as ever
+        // the agent it was written for has it as ever, and a message goes to any
+        assert!(!App::for_another(&clear, "claude") && !App::for_another(&"go on".to_string().into(), "codex"));
+        // the one it was written for is picked, but another still runs: by itself it would go to that
+        app.input.clear();
         app.session.agent = "claude".into();
-        assert!(!app.for_another(&clear) && !app.for_another(&"go on".to_string().into()));
+        app.session.hand("codex", None, None);
+        assert_eq!((app.session.runs(), app.session.agent.as_str()), ("claude", "codex"), "{}", app.session.note);
+        app.session.queue = vec![drafts::Queued { to: "codex".into(), ..clear }];
+        app.session.rested = true;
+        app.send_queued();
+        assert!(app.session.queue.len() == 1 && app.outgoing.is_none());
+        assert!(app.session.note.starts_with("/clear was written for codex and is not sent to claude") && app.session.note.ends_with("sends it to codex"), "{}", app.session.note);
     });
 }
 
