@@ -26,8 +26,9 @@ Run `mallee web`, or press **Ctrl+Z** then **K** in a thread. `mallee web stop` 
 
 ## What you will notice in the terminal
 
-- **Continue on no longer overwrites a Claude thread.** If the thread went on over there since you last carried it, its new turns could be erased. Now mallee refuses and says "The thread went on over there". `mallee thread resume` with `--in` does the same.
+- **A number pressed too early no longer leads to a Yes.** If you pressed a number just before the agent's next question could take it, the Enter after it could send the marked choice. Now you have to choose first.
 - **A question takes one answer.** If you answer the same question twice, for example in the terminal and on your phone, only the first answer is sent. The second no longer reaches the agent's next question.
+- **Continue on no longer overwrites a Claude thread.** If the thread went on over there since you last carried it, its new turns could be erased. Now mallee refuses and says "The thread went on over there". `mallee thread resume` with `--in` does the same.
 - **Waiting messages stay when an agent reaches its limit.** They used to go out one after another, and each was refused. Now they wait until you send something. **Alt+↑** takes them back into the message box.
 - **Shift+Enter no longer sends half a message.** With the `@` or `/` menu open, and in the Inbox, it now starts a new line too.
 - **Your words stay.** They are in the message box again after a quick look at a sub, and they no longer get lost when you open a list such as **Ctrl+K** just as a thread opens. **Ctrl+P** no longer empties the box. What you type while a worktree is being made stands in the new thread's box.
@@ -38,7 +39,7 @@ Run `mallee web`, or press **Ctrl+Z** then **K** in a thread. `mallee web stop` 
 
 ## Also fixed
 
-- **Answers.** If you pressed a number just before the agent's next question could take it, the Enter after it could send the marked choice, even a Yes. Now you have to choose first. A number and **Enter** send that choice, not words you had begun before. The number that opens the field for your own words no longer stands in front of them.
+- **Answers.** A number and **Enter** send that choice, not words you had begun before. The number that opens the field for your own words no longer stands in front of them.
 - **Reviews.** A comment can begin with a number. A reply stays a reply when you press **Ctrl+E**. The arrow keys work in the file filter. A finding on a line with wide letters, such as Chinese, stays in sight.
 - **Keys.** Vim's normal mode leaves **Ctrl+X** and **Shift+Enter** alone. **Ctrl+C** after **Ctrl+Z** changes nothing. Searching while you read no longer opens a folded step.
 - **Helpers.** A helper that asks something just as it gets its task is given the task once you have answered. Two helpers started at once no longer give their tasks to the same agent. A codex at its limit is no longer shown as at work.
