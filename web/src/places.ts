@@ -70,11 +70,11 @@ export function repeats(told: Places, host: string | undefined, name: string | u
   return its !== undefined && (name === undefined || called(projects, name) === its);
 }
 
-/** Two agents in the same files: said where the thread before is at work in the very place that is chosen. */
+/** Two agents in the same files: said where the thread before is in the middle of its turn, working or asking, in the very place that is chosen. */
 export function bothIn(beside: Beside | undefined, { project, where }: Pick<Chosen, "project" | "where">, rows: readonly Row[]): string | undefined {
   const row = beside && rows.find((r) => r.thread === beside.thread || r.was === beside.thread);
-  if (row?.state !== "working" || project?.name !== beside?.project || where !== beside?.worktree) return undefined;
-  return `${row.agent} is working in ${where || project?.name} too. Both would change the same files.`;
+  if ((row?.state !== "working" && row?.state !== "asks") || project?.name !== beside?.project || where !== beside?.worktree) return undefined;
+  return `${row.agent} isn’t done in ${where || project?.name} yet. Both would change the same files.`;
 }
 
 export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>): Chosen {
