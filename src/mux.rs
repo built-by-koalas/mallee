@@ -1481,9 +1481,10 @@ mod tests {
                 draw(&working("WORDS"), "❯ WORDS");
                 sent.join().unwrap()
             });
+            let grew = typed("gate").len() > before;
             let _ = tmux::run(&["kill-server"]);
             assert!(began.ends_with(" began"), "{began}");
-            assert!(into.is_err(), "{into:?}");
+            assert!(grew && into.as_ref().is_err_and(|e| e.contains("didn't press Enter")), "{grew} {into:?}");
             assert!(dead, "the stand-in's screen says that it works");
             assert!(draft.is_err() && question.is_err() && waits.is_err(), "{draft:?} {question:?} {waits:?}");
             assert_eq!(nothing, "");
