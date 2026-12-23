@@ -351,7 +351,10 @@ def one_answer(g):
 def next_alike(g, w, asked, n):
     """Answers the next question in the very same box. mallee may hold it, for it can't tell it from the one before: then
     it says so, and the agent's own terminal answers. Which it was is told, never hidden."""
-    told = w.answer(asked, n)
+    # (as the page does: with the question as it stands at the press. It may be shown twice, "custom" only the second time)
+    shown = w.state.get("asks") or {}
+    assert shown.get("request") == asked["request"], f"another question stands there now: {shown}, not {asked}"
+    told = w.answer(shown, n)
     if told == {"result": True}: return "the next one alike: free"
     assert told.get("code") == "answered" and told.get("error"), told
     g.agent("send-keys", "-t", "%0", str(n))

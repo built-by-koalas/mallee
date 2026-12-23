@@ -1122,7 +1122,9 @@ const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal
 fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
     !(screen.trim().is_empty() || p.is_some_and(|p| p.state == "asks" && !crate::session::stopped_short(agent, screen) || crate::sub::background_question(p, screen))
         || crate::asks::on_screen(agent, screen).is_some() || crate::live::sign_in(screen)
-        || (agent == "codex" && crate::session::codex_locked(screen)))
+        || (agent == "codex" && crate::session::codex_locked(screen))
+        // (agy's menu at its limit stands under its box: Enter there buys)
+        || mallee_threads::usage::menu_stands(agent, screen))
 }
 
 /// What the agent asked leave for last, and whether its hooks still say it asks.
@@ -1299,6 +1301,12 @@ mod tests {
         let no = format!("❯ make it\n  Did not run 1 call\n  ⎿  $ touch made-by-test\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on\n");
         assert!(takes_words(Some(&asks), "claude", &no));
         assert!(!takes_words(Some(&asks), "claude", &no.replace("Interrupted · What should Claude do instead?", "done")));
+        // agy at its limit: the menu comes as words are pasted, and its box above it can't be read then
+        let limit = format!("  Quota limit reached, it said.\n{rule}\n>\n{rule}\n");
+        let menu = "Quota limit reached  (Google AI Pro)\n\n> Upgrade your plan\n  Not now\n\nKeyboard: ↑/↓ Navigate  enter Select  esc Close\n\n  auto · Gemini 4 Neon · high\n";
+        // (its day long past, or a month ago: the menu stands there still)
+        for day in ["Jan 2 at 6:40 AM", "Jun 30 at 6:40 AM", "Nov 23 at 6:40 AM"] { assert!(!takes_words(None, "agy", &format!("{limit}{}", menu.replace("  Not now", &format!("  Not now\n  Wait until quota resets {day}")))), "{day}"); }
+        assert!(!takes_words(None, "agy", &format!("{limit}{menu}")) && takes_words(None, "agy", &format!("{limit}? for shortcuts        auto · Gemini 4 Neon · high\n")));
     }
 
     /// Words said to a claude that was refused something, by a stand-in in a tmux of its own: what came of them, and
