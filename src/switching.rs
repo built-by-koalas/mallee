@@ -206,16 +206,94 @@ const CHOSEN: &str = "chosen";
 
 /// `alone`: only the effort was typed, for an agent thought to be on this model.
 pub(crate) fn chosen(pane: &str, agent: &str, conv: &str, model: &str, effort: &str, alone: bool) {
-    let at = crate::session::now();
-    // (agy's is in its model's name, and opencode takes none: named beside it, it would be refused at the next start)
-    let effort = if matches!(agent, "agy" | "opencode") { "" } else { effort };
-    let new = Chosen { agent: agent.into(), conv: conv.into(), model: model.into(), effort: effort.into(), at, effort_at: at };
+    let new = chosen_now(agent, conv, model, effort);
     // (kept where the agent runs, and one on another machine has its conversation there)
-    if conv.is_empty() || !mux::tagged(pane, "ssh").is_empty() { return; }
+    if !mux::tagged(pane, "ssh").is_empty() { return; }
+    // (what it was begun on waits for its conversation still: this is chosen later)
+    if (conv.is_empty() || alone) && let Some((_, note)) = noted(pane) { note_on(pane, &later(note, &new, alone)); }
+    if conv.is_empty() { return; }
     let new = if alone { effort_alone(new, last_chosen(agent, conv)) } else { Some(new) };
     keep_chosen(conv, new.filter(|c| !c.model.is_empty()).and_then(|c| serde_json::to_string(&c).ok()));
     // (0.4.8's, which would speak again once this one is gone)
     mux::untag(pane, CHOSEN);
+}
+
+fn chosen_now(agent: &str, conv: &str, model: &str, effort: &str) -> Chosen {
+    let at = crate::session::now();
+    // (agy's is in its model's name, and opencode takes none: named beside it, it would be refused at the next start)
+    let effort = if matches!(agent, "agy" | "opencode") { "" } else { effort };
+    Chosen { agent: agent.into(), conv: conv.into(), model: model.into(), effort: effort.into(), at, effort_at: at }
+}
+
+/// What a new thread was begun on, on its agent's pane till its conversation is known: then `begun` keeps it with that. `pid`: the
+/// agent it was chosen for, `up` as it came up. Its `conv` is "".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Note { pid: u32, up: i64, chosen: Chosen }
+
+const BEGUN_ON: &str = "begun_on";
+
+/// A new thread's agent is up, on the model and effort the person chose for it.
+pub(crate) fn begins(pane: &str, agent: &str, model: &str, effort: &str) {
+    let Some(pid) = mux::pid(pane) else { return };
+    let chosen = chosen_now(agent, "", model, effort);
+    note_on(pane, &Note { pid, up: chosen.at, chosen });
+}
+
+fn note_on(pane: &str, note: &Note) { if let Ok(said) = serde_json::to_string(note) { mux::tag(pane, BEGUN_ON, &said); } }
+
+/// The note on this pane, as it is written and as it is read.
+fn noted(pane: &str) -> Option<(String, Note)> {
+    let said = mux::tagged(pane, BEGUN_ON);
+    serde_json::from_str(&said).ok().map(|note| (said, note))
+}
+
+/// The note after another choice. `alone`: of the effort only, for the model it is thought to be on.
+fn later(had: Note, new: &Chosen, alone: bool) -> Note {
+    let new = Chosen { conv: String::new(), ..new.clone() };
+    let chosen = if !alone { new } else if sub::same_model(&new.agent, &had.chosen.model, &new.model) {
+        Chosen { effort: new.effort, effort_at: new.effort_at, ..had.chosen }
+    } else { had.chosen };
+    Note { chosen, ..had }
+}
+
+/// Each new thread whose conversation is known and written by now keeps what it was begun on, and its pane's note goes. Reads that
+/// transcript, once for each note, and again only while it has no turns: off the screen's thread.
+pub(crate) fn begun(panes: &[mux::Pane], conversations: &[readers::Conversation]) {
+    // the conversations that had no turns yet as they were read, and when they were written to last: read again once that changed
+    type Bare = std::collections::HashMap<(String, u32), (String, i64)>;
+    static BARE: std::sync::Mutex<Option<Bare>> = std::sync::Mutex::new(None);
+    let Ok(notes) = mux::by_label(BEGUN_ON) else { return };
+    for (pane, said) in notes {
+        let Some(p) = panes.iter().find(|p| p.id == pane) else { continue };
+        let note = serde_json::from_str::<Note>(&said).ok().filter(|n| n.pid == p.pid && n.chosen.agent == p.agent);
+        // (another agent in that pane, or nothing that can be read)
+        let Some(note) = note else { mux::untag(&pane, BEGUN_ON); continue };
+        let Some(c) = conversations.iter().find(|c| c.agent == p.agent && c.id == p.conversation()) else { continue };
+        let (key, seen) = ((pane.clone(), p.pid), (c.id.clone(), c.active));
+        if BARE.lock().unwrap().get_or_insert_default().get(&key) == Some(&seen) { continue; }
+        let turns = readers::read(c);
+        // (listed before its first message is in, or it can't be read: neither says whose the note is, so it waits)
+        if turns.is_empty() { BARE.lock().unwrap().get_or_insert_default().insert(key, seen); continue; }
+        if began_since(note.up, &turns) {
+            let chosen = Chosen { conv: c.id.clone(), ..note.chosen };
+            let kept = crate::kept::settle_value(CHOSEN, &c.id, |had| {
+                // (looked at again: another mallee can have been here, or something else was chosen, since the note was read)
+                if mux::tagged(&pane, BEGUN_ON) != said { return None; }
+                let newer = had.and_then(|had| serde_json::from_str::<Chosen>(had).ok()).is_some_and(|had| had.at.max(had.effort_at) >= chosen.at.max(chosen.effort_at));
+                if newer { None } else { serde_json::to_string(&chosen).ok() }
+            });
+            if let Err(e) = kept { crate::session::log(format!("the model it was begun on isn't kept: {e}")); continue; }
+        }
+        // ponytail: a choice that comes between these two calls is lost with the note; under the list's lock if that shows
+        if mux::tagged(&pane, BEGUN_ON) == said { mux::untag(&pane, BEGUN_ON); }
+    }
+}
+
+/// Whether this conversation began after the agent was `up`: no reply in it is older, or says no time. (/resume typed into the agent's own
+/// window opens an older one in the same pane.)
+fn began_since(up: i64, turns: &[readers::Turn]) -> bool {
+    let reply = |t: &&readers::Turn| matches!(t.kind.as_str(), "said" | "tool" | "thought");
+    turns.iter().filter(reply).all(|t| crate::types::seconds(&t.at).is_some_and(|at| at >= up))
 }
 
 fn keep_chosen(conv: &str, said: Option<String>) {
@@ -954,6 +1032,26 @@ mod tests {
         // no reply says a model, or not when
         assert_eq!(holds(&opus("high"), &[typed(99, "/model opus")]), None);
         assert_eq!(holds(&opus("high"), &[readers::Turn { at: String::new(), ..reply(120, "claude-opus-5-6") }]), None);
+    }
+
+    #[test]
+    fn a_note_goes_to_no_older_conversation() {
+        let turn = |kind: &str, at: &str| readers::Turn { kind: kind.into(), at: at.into(), ..Default::default() };
+        let (old, new) = ("1970-01-01T00:01:39Z", "1970-01-01T00:01:40Z");
+        let begins = |turns: &[readers::Turn]| began_since(100, turns);
+        assert!(begins(&[turn("asked", new)]) && begins(&[turn("asked", new), turn("said", new), turn("tool", new)]));
+        // an older reply, and one without a time
+        for turns in [vec![turn("said", old), turn("said", new)], vec![turn("said", new), turn("tool", "")]] { assert!(!begins(&turns), "{turns:?}"); }
+    }
+
+    #[test]
+    fn a_later_choice_changes_the_note() {
+        let note = || Note { pid: 7, up: 100, chosen: Chosen { conv: String::new(), ..opus("high") } };
+        let new = |model: &str| Chosen { model: model.into(), at: 130, effort_at: 130, ..opus("low") };
+        assert_eq!(later(note(), &new("sonnet"), false), Note { pid: 7, up: 100, chosen: Chosen { conv: String::new(), ..new("sonnet") } });
+        // the effort alone: the model stays, from its own time. For another model it says nothing of this one
+        assert_eq!(later(note(), &new("opus"), true).chosen, Chosen { conv: String::new(), effort_at: 130, ..opus("low") });
+        assert_eq!(later(note(), &new("sonnet"), true), note());
     }
 
     #[test]

@@ -352,6 +352,12 @@ fn wanted(s: &Session, to: &Value) -> Result<(String, String), Refusal> {
     }.map_err(crate::serve::not_offered)
 }
 
+/// What an ended agent is started on: the page names the model it shows as well, where only the effort was chosen.
+fn wakes_on(shown: &str, (model, effort): (String, String)) -> (String, String, bool) {
+    let alone = model == shown && !effort.is_empty();
+    (model, effort, alone)
+}
+
 struct Waiting { id: Value, thread: String, until: Instant, reads: u64 }
 
 /// So long at least a thread that isn't in the list is looked for: as a phone connects, its first readings follow each
@@ -861,6 +867,7 @@ impl Home {
         self.phone.resuming.insert(key.clone(), words.clone());
         s.dirty = true;
         let (tx, project) = (s.tx.clone(), s.koala_project.clone());
+        let chosen = chosen.map(|to| wakes_on(&s.model, to));
         self.phone.work.go(move || {
             let _held = held;
             let _ = crate::hooks::ensure();
@@ -1547,6 +1554,10 @@ mod tests {
             assert_eq!(ask(&mut home, &mut s, 3, "say", p.clone())[0]["code"], why, "{p}");
         }
         assert_eq!(home.chosen(&s, &good), Ok(Some(("two".into(), String::new()))));
+        // (the last: whether only the effort was chosen, which chooses no model)
+        for (model, effort, alone) in [("one", "high", true), ("two", "high", false), ("two", "", false), ("one", "", false)] {
+            assert_eq!(wakes_on("one", (model.into(), effort.into())), (model.into(), effort.into(), alone));
+        }
         assert_eq!(home.chosen(&s, &json!({"thread": "claude:a", "text": "Go on"})), Ok(None));
         // another agent: this process starts none, it says what is to be handed over
         for name in ["codex", "pi"] { let there = crate::agents::AgentInfo { name: name.into(), ..s.agents[0].clone() }; s.agents.push(there); }
