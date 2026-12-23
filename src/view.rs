@@ -3310,6 +3310,9 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     let (x, w) = if w < 58 { (x, w) } else { (x + 2, w - 4) };
     // (and the keys reach no more than what stands there)
     app.panel_shows.set(if inner < 5 || w < 12 { PanelShows::Nothing } else if inner < 8 { PanelShows::Choice } else { PanelShows::All });
+    // (what stands round it is only looked at: a click there closes the panel. A helper's Yes could be pressed under a box that
+    // hides what it asks)
+    app.hits.borrow_mut().retain(|(r, _)| !Rect::new(text, grid::RULE + 1, wide, under.saturating_sub(grid::RULE + 1)).intersects(*r));
     if app.panel_shows.get() == PanelShows::Nothing {
         clear_menu(app, frame, x, base.saturating_sub(1), w, base + 1);
         put(frame, text, base, wide, Line::styled(PANEL_LOW, Style::new().fg(Color::Yellow)));
@@ -3319,9 +3322,6 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     clear_menu(app, frame, x, under, w, base + 1);
     let left = x.saturating_sub(2);
     let ground = Rect::new(left, under, w + 4, base + 2 - under).intersection(frame.area());
-    // (what stands round it is only looked at: a click there closes the panel. A helper's Yes could be pressed under a box that
-    // hides what it asks)
-    app.hits.borrow_mut().retain(|(r, _)| !Rect::new(text, grid::RULE + 1, wide, under.saturating_sub(grid::RULE + 1)).intersects(*r));
     let (x, w) = if floats { (x + (w - PANEL_WIDE) / 2, PANEL_WIDE) } else { (x, w) };
     clear_menu(app, frame, x, top, w, top + inner + 1);
     let left = x.saturating_sub(2);
@@ -7159,6 +7159,24 @@ pub(crate) mod tests {
         assert_eq!(rows("a東京", 2), ["a", "東", "京"]);
         // marks that are drawn count
         assert_eq!(rows("ab**cd`ef", 4), ["ab**", "cd`e", "f"]);
+    }
+
+    /// A narrow window has no room for the panel, but what stands over its line is only looked at all the same.
+    #[test]
+    fn nothing_behind_the_panel_takes_a_click_in_a_narrow_window_either() {
+        crate::plan_comments::alone("view::tests::nothing_behind_the_panel_takes_a_click_in_a_narrow_window_either", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.open_ribbon();
+            for (w, room) in [(11, false), (60, true)] {
+                app.hits.borrow_mut().clear();
+                for y in 0..30 { super::hit(&app, 0, y, w, 1, Hit::Answer(0)); }
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, 30)).unwrap();
+                t.draw(|f| { super::panel(&app, f, 0, 28, w); }).unwrap();
+                assert_eq!(app.panel_shows.get() != super::PanelShows::Nothing, room, "{w}");
+                let left: Vec<_> = app.hits.borrow().iter().filter(|(_, h)| *h == Hit::Answer(0)).map(|(r, _)| r.y).collect();
+                assert!(left.iter().all(|y| *y <= super::grid::RULE || *y > 28), "{w}: {left:?}");
+            }
+        });
     }
 
     #[test]
