@@ -387,12 +387,16 @@ fn light_reads_in_every_cell_drawn_and_dark_is_as_it_was() {
             for cell in &mut drawn.content { if cell.bg == ratatui::style::Color::Reset { cell.set_bg(ratatui::style::Color::Black); } }
             let mut after = drawn.clone();
             super::view::lit(&mut after);
-            assert_eq!(after, drawn, "{name}: dark");
+            let mut plain = drawn.clone();
+            for cell in &mut plain.content { if cell.underline_color == super::view::PICTURE { cell.underline_color = ratatui::style::Color::Reset; } }
+            assert_eq!(after, plain, "{name}: dark");
             super::view::use_theme(crate::tui::Theme::Light);
+            // (from the frame as drawn: the marks are still on it)
+            after = drawn.clone();
             super::view::lit(&mut after);
             super::view::use_theme(crate::tui::Theme::Dark);
             for (at, cell) in after.content.iter().enumerate() {
-                if cell.symbol().trim().is_empty() || cell.symbol().starts_with(['▀', '▄', '█', '\u{10EEEE}']) { continue; }
+                if cell.symbol().trim().is_empty() || cell.symbol().starts_with('\u{10EEEE}') || drawn.content[at].underline_color == super::view::PICTURE { continue; }
                 let [fg, bg] = [cell.fg, cell.bg].map(|c| super::view::channels(c).unwrap());
                 assert!(super::view::contrast(fg, bg) >= 4.5, "{name} {},{} {:?}: {:?} on {:?}", at % 120, at / 120, cell.symbol(), cell.fg, cell.bg);
             }

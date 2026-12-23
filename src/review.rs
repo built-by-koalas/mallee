@@ -955,7 +955,7 @@ pub fn image_lines(img: &image::RgbaImage, w: usize) -> Vec<Line<'static>> {
                 let bits = cell.iter().enumerate().filter(|(_, c)| on(c)).fold(0u8, |b, (i, _)| b | 1 << i);
                 let fore: Vec<[u8; 3]> = cell.iter().filter(|c| on(c)).flatten().copied().collect();
                 let back: Vec<[u8; 3]> = cell.iter().filter(|c| !on(c)).flatten().copied().collect();
-                let mut st = Style::new();
+                let mut st = Style::new().underline_color(crate::view::PICTURE);
                 if let Some(c) = mean(&fore) {
                     st = st.fg(c);
                 }

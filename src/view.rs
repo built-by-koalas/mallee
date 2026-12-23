@@ -1005,12 +1005,16 @@ fn lit_ink(mut c: [u8; 3], ground: [u8; 3]) -> [u8; 3] {
     c
 }
 
+/// What marks a picture's cells for `lit`: an underline colour (nothing is underlined), taken off again there.
+pub const PICTURE: Color = Color::Rgb(1, 2, 3);
+
 /// `theme light`: what was drawn for a dark terminal, made for a light one, once over the finished frame.
 pub fn lit(buf: &mut ratatui::buffer::Buffer) {
-    if !LIGHT.get() { return; }
+    let light = LIGHT.get();
     for cell in &mut buf.content {
-        // a picture drawn in half blocks is left as it is
-        if cell.symbol().starts_with(['▀', '▄', '█']) && matches!(cell.fg, Color::Rgb(..)) { continue; }
+        // a picture is left as it is, in both themes without its mark
+        if cell.underline_color == PICTURE { cell.underline_color = Color::Reset; continue; }
+        if !light { continue; }
         let ground = channels(cell.bg).map(lit_ground);
         if let Some([r, g, b]) = ground { cell.set_bg(Color::Rgb(r, g, b)); }
         // (a kitty placeholder's colour is the picture's number)
@@ -6247,7 +6251,7 @@ struct LogoCell {
 
 impl LogoCell {
     fn style(self) -> Style {
-        let mut style = Style::new();
+        let mut style = Style::new().underline_color(PICTURE);
         if let Some(fg) = self.fg { style = style.fg(fg); }
         if let Some(bg) = self.bg { style = style.bg(bg); }
         style
@@ -6802,8 +6806,24 @@ pub(crate) mod tests {
         // words still stand out over the meta beside them
         let on_white = |s: super::Style| contrast(channels(drawn(s.fg.unwrap(), Color::Reset, "a").0).unwrap(), [255; 3]);
         assert!(on_white(HOME_TEXT) > on_white(HOME_META));
-        let picture = (Color::Rgb(250, 240, 230), Color::Rgb(10, 20, 30));
-        assert_eq!(drawn(picture.0, picture.1, "▀"), picture);
+        // a picture with a dark flat part and an edge: no cell changed, in either theme, and the mark taken off
+        let img = image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if x < 5 { [10, 20, 30, 255] } else { [250, 240, 230, 255] }));
+        let lines = crate::review::image_lines(&img, 80);
+        let area = Rect::new(0, 0, 10, lines.len() as u16);
+        for theme in [crate::tui::Theme::Dark, crate::tui::Theme::Light] {
+            super::use_theme(theme);
+            let mut buf = Buffer::empty(area);
+            for (y, line) in lines.iter().enumerate() { buf.set_line(0, y as u16, line, area.width); }
+            let before = buf.clone();
+            super::lit(&mut buf);
+            for y in 0..area.height {
+                // (after the margin of six that image_lines puts before it)
+                for x in 6..10 {
+                    let (a, b) = (&buf[(x, y)], &before[(x, y)]);
+                    assert_eq!((a.symbol(), a.fg, a.bg, a.underline_color), (b.symbol(), b.fg, b.bg, Color::Reset), "{theme:?} {x},{y}");
+                }
+            }
+        }
         assert_eq!(drawn(Color::Indexed(7), Color::Reset, "\u{10EEEE}").0, Color::Indexed(7));
         super::use_theme(crate::tui::Theme::Dark);
     }
