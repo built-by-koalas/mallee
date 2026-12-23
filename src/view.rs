@@ -2995,6 +2995,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
     // a note's first part is said whole, before the jobs and the picker
     let least = if left.len() == 1 && left[0].content == app.session.note.as_str() {
         Span::raw(parts(&app.session.note, 0)).width() as u16
+    } else if left.len() == 1 && left[0].content.starts_with("Delivery unconfirmed") && !app.input.text.trim().is_empty() {
+        width(&left) // what Enter does with the words typed since is at its end
     } else { width(&left).min(30) };
     let idle = left.is_empty() && right.is_empty();
     if app.session.state.asks.is_none() && app.nav.is_none() && app.overlay == Overlay::None && menu.is_empty() && !app.vim {
