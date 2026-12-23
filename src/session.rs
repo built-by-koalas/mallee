@@ -1707,6 +1707,8 @@ fn agrees_to_switch(pane: &str) {
     for _ in 0..20 {
         thread::sleep(Duration::from_millis(100));
         if asks::on_screen("claude", &mux::capture(pane)).is_some_and(|a| asks_to_switch(&a)) {
+            // (a stop holds this key as it does every other that nobody pressed just now)
+            if crate::halt::may(pane, crate::halt::Who::Itself).is_err() { return; }
             if let Err(e) = mux::keys(pane, &["1"]) { log(format!("switch: {e}")); }
             // (gone from the screen, or whoever looks next takes it for one that asks)
             thread::sleep(Duration::from_millis(500));
