@@ -703,6 +703,7 @@ const ON_ITS_WAY: &str = "The answer before is still on its way.";
 /// Enter in a thread come to with its question up already.
 const CHOOSE_ONE: &str = "Nothing was sent. Choose an answer first.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
+const SWITCH_AFTER: &str = "Answer the question first, then switch the agent or model.";
 const EARLY: &str = "That number came too soon and was not taken. Choose again.";
 pub(crate) const LOOK_AGAIN: &str = "It may have arrived. Look, then choose it again.";
 
@@ -7469,7 +7470,13 @@ impl App {
                     }
                     return;
                 }
-                KeyCode::Char('u' | 'a' | 'e' | 'k' | 'j' | 'p') => return,
+                // (at its limit another agent can take over: that is chosen in the panel)
+                KeyCode::Char('p') if self.session.asks_of_limit() => {}
+                KeyCode::Char('p') => {
+                    if !self.question.sending { self.question.error = Some(SWITCH_AFTER.into()); }
+                    return self.session.dirty = true;
+                }
+                KeyCode::Char('u' | 'a' | 'e' | 'k' | 'j') => return,
                 KeyCode::Char('v') => return self.question.error = Some("Paste text here. Attach images in the next message.".into()),
                 _ => {}
             }

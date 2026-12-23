@@ -1887,6 +1887,23 @@ fn news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked() {
     });
 }
 
+/// While the card of a question has the keys, ⌃P says why no panel opens, for every agent, till the next key.
+#[test]
+fn the_panel_says_that_the_question_comes_first() {
+    alone("the_panel_says_that_the_question_comes_first", || {
+        for agent in ["claude", "codex", "pi", "opencode", "agy", "grok"] {
+            let (mut app, _tx) = app();
+            app.session.agent = agent.into();
+            drawn(&mut app, approval());
+            app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+            assert!(app.overlay == crate::Overlay::None);
+            assert!(screen(&mut app).join("\n").contains("Answer the question first"), "{agent}: {:?}", app.question.error);
+            app.key(KeyCode::Down.into());
+            assert!(app.question.error.is_none(), "{agent}");
+        }
+    });
+}
+
 /// ⌃K opens the panel, and typing there finds models and commands alike. The row in hand is the same one however the list
 /// changes under it; once it is gone Enter does nothing.
 #[test]
