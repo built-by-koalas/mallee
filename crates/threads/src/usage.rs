@@ -85,21 +85,27 @@ fn known(agent: &str, since: i64, age: i64) -> Vec<Limit> {
     // (locked while reading, so that those who ask at once wait for one reading)
     let mut read = READ.lock().unwrap();
     let now = now();
-    let fresh = |at: i64| (0..age).contains(&(now - at)) && at > since;
-    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && fresh(*at)) { return l.clone(); }
+    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && fresh(*at, now, since, age)) { return l.clone(); }
     if folder(agent).is_none() { return vec![]; }
     let homes = homes(agent);
     // (what another mallee found: a command is a new one each time)
     let file = count::kept().join(format!("limits-{agent}.json"));
-    let (at, found) = kept_limits(&file, agent, &homes).filter(|k| fresh(k.0)).unwrap_or_else(|| {
-        let found = limits_in(agent, &homes, now);
-        // can't be kept: looked for again the next time
-        let _ = keep_limits(&file, now, &found, &homes);
-        (now, found)
-    });
+    let (at, found) = kept_or_looked(&file, agent, &homes, now, since, age);
     read.retain(|(a, ..)| a != agent);
     read.push((agent.to_string(), at, found.clone()));
     found
+}
+
+/// Whether a look at `at` still does: `age` seconds old at most, and after `since`.
+fn fresh(at: i64, now: i64, since: i64, age: i64) -> bool { (0..age).contains(&(now - at)) && at > since }
+
+fn kept_or_looked(file: &Path, agent: &str, homes: &[(String, PathBuf)], now: i64, since: i64, age: i64) -> (i64, Vec<Limit>) {
+    kept_limits(file, agent, homes).filter(|k| fresh(k.0, now, since, age)).unwrap_or_else(|| {
+        let found = limits_in(agent, homes, now);
+        // can't be kept: looked for again the next time
+        let _ = keep_limits(file, now, &found, homes);
+        (now, found)
+    })
 }
 
 /// A limit as it is kept for the next mallee: its account hashed, its window, percent, end, whether reached, models, and when
@@ -126,6 +132,25 @@ fn kept_limits(file: &Path, agent: &str, homes: &[(String, PathBuf)]) -> Option<
     }).collect();
     Some((at, limits))
 }
+
+/// The plan of one account, by the name its agent gives it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Plan {
+    /// "" the agent's usual one
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account: String,
+    pub name: String,
+}
+
+/// The plans an agent names in its files: codex alone does. Read when asked, never kept.
+fn plans(agent: &str) -> Vec<Plan> {
+    if agent != "codex" { return vec![]; }
+    homes(agent).into_iter().filter_map(|(account, home)| Some(Plan { account, name: plan_in(&files(&home.join("sessions"), now()))? })).collect()
+}
+
+/// By the newest of these files that names one.
+// ponytail: the twenty newest are looked into, for an older one may name a plan that is no more
+fn plan_in(files: &[(PathBuf, i64)]) -> Option<String> { files.iter().take(20).find_map(|f| read("codex", &f.0).plan.clone()) }
 
 fn from(agent: &str) -> &'static str { if agent == "codex" { "codex's session files" } else { "claude's session files" } }
 
@@ -256,6 +281,8 @@ struct Seen {
     ended: Option<i64>,
     /// the model that replied last
     model: String,
+    /// the plan's own name, as told last: "plus"
+    plan: Option<String>,
 }
 
 impl Seen {
@@ -321,6 +348,7 @@ fn codex_entry(e: &Value, at: i64, seen: &mut Seen) {
         let r = &p["rate_limits"];
         // another plan's or one model's says nothing of codex's own; after a refusal one with no windows comes ("premium")
         if r["limit_id"].as_str().is_some_and(|id| id != "codex") { return; }
+        if let Some(plan) = r["plan_type"].as_str() { seen.plan = Some(plan.into()); }
         for w in [&r["primary"], &r["secondary"]] {
             let Some(used) = w["used_percent"].as_f64() else { continue };
             seen.windows.push((at, Window { minutes: w["window_minutes"].as_i64().unwrap_or(0), used: Some(used), resets_at: w["resets_at"].as_i64() }));
@@ -506,6 +534,18 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_is_named_by_the_newest_file_that_names_one() {
+        let dir = std::env::temp_dir().join(format!("mallee-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let told = |id: &str, plan: Value| json!({"timestamp": t(NOW - 9), "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": id, "plan_type": plan}}}).to_string() + "\n";
+        // the newest names none, and another limit's plan isn't codex's own
+        let files: Vec<_> = [told("codex", Value::Null) + &told("premium", json!("other")), told("codex", json!("plus")) + &told("codex", json!("pro")), told("codex", json!("free"))]
+            .into_iter().enumerate().map(|(i, text)| { let p = dir.join(format!("{i}.jsonl")); std::fs::write(&p, text).unwrap(); (p, NOW - i as i64) }).collect();
+        assert_eq!((plan_in(&files).as_deref(), plan_in(&files[..1])), (Some("pro"), None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_reached_limit_of_codex_stands_until_its_time_or_a_later_reply() {
         let [empty, no] = refused(NOW - 500);
         let file = [counted(NOW - 501, 100.0, RESET), empty, no];
@@ -627,6 +667,25 @@ mod tests {
         let last = Refusal { at: now - 49, window: Window { minutes: 0, used: None, resets_at: None }, models: vec![] };
         assert_eq!(still(&last, all.iter().filter(|l| l.account == "work").cloned()), Refused::Until(all[1].clone()));
         assert_eq!(still(&last, later.into_iter()), Refused::Over);
+    }
+
+    #[test]
+    fn a_look_from_before_a_refusal_is_not_used_after_it() {
+        let dir = std::env::temp_dir().join(format!("mallee-look-{}", std::process::id()));
+        let (file, homes, now) = (dir.join("limits-codex.json"), [(String::new(), dir.join("usual"))], now());
+        std::fs::create_dir_all(homes[0].1.join("sessions")).unwrap();
+        // looked a minute ago: nothing was reached. Then a thread was refused
+        keep_limits(&file, now - 60, &[], &homes).unwrap();
+        let said: String = [counted(now - 50, 100.0, now + 9000), refused(now - 49)[1].clone()].iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(homes[0].1.join("sessions/rollout-c1.jsonl"), said).unwrap();
+        let look = |since| kept_or_looked(&file, "codex", &homes, now, since, 300);
+        let before = look(0);
+        let after = look(now - 49);
+        let again = look(now - 49);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(before, (now - 60, vec![]), "whoever knows of no refusal takes the kept look");
+        assert!(after.0 == now && after.1.iter().any(|l| l.reached), "{after:?}");
+        assert_eq!(again, after, "and that one is kept in its place");
     }
 
     #[test]

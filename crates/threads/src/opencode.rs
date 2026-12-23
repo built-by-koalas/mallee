@@ -66,8 +66,39 @@ pub(crate) fn counted() -> Vec<Counted> {
     sessions().into_iter().filter(Session::at_rest).map(|s| Counted { active: s.active(), created: s.times[0] / 1000, id: s.id, cwd: s.cwd, parent: s.parent }).collect()
 }
 
-/// What was said in one, for the count. None: opencode didn't give it.
-pub(crate) fn given(id: &str) -> Option<Vec<Turn>> { export(&sessions().into_iter().find(|s| s.id == id)?) }
+/// What each request in one used, for the count, and when (seconds since 1970). None: opencode didn't give it.
+pub(crate) fn given(id: &str) -> Option<Vec<(i64, Usage)>> { Some(requests(&messages(&sessions().into_iter().find(|s| s.id == id)?)?)) }
+
+/// Its replies, also one that failed or said nothing, and each time it summed up what was said. What it takes to name a
+/// session stands with no message, only in the session's sum, without a day or a model: that isn't counted.
+fn requests(messages: &[Value]) -> Vec<(i64, Usage)> {
+    messages.iter().filter(|m| matches!(m["type"].as_str(), Some("assistant" | "compaction"))).filter_map(|m| {
+        let (at, u, t) = (m["time"]["created"].as_i64()?, used(m)?, &m["tokens"]);
+        // a fork has the messages of the one before it under new ids, all else as it was
+        let same = format!("{at} {} {} {} {} {} {}", u.model, u.input, t["output"], t["reasoning"], u.cache_read, u.cache_write);
+        Some((at.div_euclid(1000), Usage { message: same, ..u }))
+    }).collect()
+}
+
+/// The tokens and the cost told with a message. opencode tells apart what it wrote and what it thought; both are its output.
+fn used(m: &Value) -> Option<Usage> {
+    let (tokens, model) = (m["tokens"].as_object()?, &m["model"]);
+    let n = |v: Option<&Value>| v.and_then(Value::as_u64).unwrap_or(0);
+    let cache = |k: &str| n(tokens.get("cache").and_then(|c| c.get(k)));
+    Some(Usage {
+        message: m["id"].as_str().unwrap_or("").into(),
+        model: match (model["providerID"].as_str(), model["id"].as_str()) {
+            (Some(p), Some(id)) => format!("{p}/{id}"),
+            _ => String::new(),
+        },
+        input: n(tokens.get("input")),
+        out: n(tokens.get("output")) + n(tokens.get("reasoning")),
+        cache_read: cache("read"),
+        cache_write: cache("write"),
+        cost: m["cost"].as_f64().unwrap_or(0.0),
+        ..Default::default()
+    })
+}
 
 /// The folder opencode keeps its data in.
 fn data() -> PathBuf {
@@ -263,12 +294,14 @@ fn turns_of(s: &Session) -> Vec<Turn> {
     turns
 }
 
-fn export(s: &Session) -> Option<Vec<Turn>> {
-    let whole: Value = serde_json::from_str(&ask(&["session", "export", &s.id])?).ok()?;
+fn export(s: &Session) -> Option<Vec<Turn>> { messages(s).map(|m| turns(&m)) }
+
+fn messages(s: &Session) -> Option<Vec<Value>> {
+    let mut whole: Value = serde_json::from_str(&ask(&["session", "export", &s.id])?).ok()?;
     if whole["info"]["id"].as_str() != Some(s.id.as_str()) {
         return None;
     }
-    Some(turns(whole["messages"].as_array().map_or(&[][..], Vec::as_slice)))
+    match whole["messages"].take() { Value::Array(all) => Some(all), _ => None }
 }
 
 /// A conversation's messages as turns: what you typed, and of the agent's,
@@ -303,23 +336,8 @@ fn turns(messages: &[Value]) -> Vec<Turn> {
                         _ => {}
                     }
                 }
-                let tokens = &m["tokens"];
-                if ctx.turns.len() > before && tokens.is_object() {
-                    let n = |v: &Value| v.as_u64().unwrap_or(0);
-                    let model = &m["model"];
-                    ctx.turns.last_mut().unwrap().usage = Some(Box::new(Usage {
-                        message: m["id"].as_str().unwrap_or("").into(),
-                        model: match (model["providerID"].as_str(), model["id"].as_str()) {
-                            (Some(p), Some(id)) => format!("{p}/{id}"),
-                            _ => String::new(),
-                        },
-                        input: n(&tokens["input"]),
-                        out: n(&tokens["output"]),
-                        cache_read: n(&tokens["cache"]["read"]),
-                        cache_write: n(&tokens["cache"]["write"]),
-                        cost: m["cost"].as_f64().unwrap_or(0.0),
-                        ..Default::default()
-                    }));
+                if ctx.turns.len() > before && let Some(u) = used(m) {
+                    ctx.turns.last_mut().unwrap().usage = Some(Box::new(u));
                 }
             }
             _ => {}
@@ -557,6 +575,22 @@ mod tests {
         let u = t[10].usage.as_ref().unwrap();
         assert_eq!((u.model.as_str(), u.cache_read, u.cost), ("opencode-go/kimi-k3.1-pro", 100, 0.5));
         assert_eq!(escape("a b/c"), "a%20b%2Fc");
+    }
+
+    #[test]
+    fn each_request_counts_with_what_it_thought_and_a_fork_brings_none_twice() {
+        let said = |id: &str, kind: &str, model: Value, output: u64| json!({"id": id, "type": kind, "time": {"created": 1_796_000_000_042_i64}, "model": model, "cost": 0,
+            "tokens": {"input": 3, "output": output, "reasoning": 40, "cache": {"read": 100, "write": 5}}, "content": []});
+        let sol = json!({"providerID": "opencode-go", "id": "sol"});
+        // (one that failed says nothing, but was asked; one at work has no tokens yet)
+        let session = |fork: &str| requests(&[json!({"type": "user", "time": {"created": 1}, "text": "fix it"}), said(&format!("{fork}1"), "assistant", sol.clone(), 9),
+            said(&format!("{fork}2"), "compaction", Value::Null, 7), json!({"type": "compaction", "time": {"created": 2}, "status": "running"}), json!({"type": "assistant", "time": {"created": 3}})]);
+        let first = session("a");
+        assert_eq!(first.iter().map(|(at, u)| (*at, u.model.as_str(), u.input, u.cache_read, u.cache_write, u.out)).collect::<Vec<_>>(),
+            [(1_796_000_000, "opencode-go/sol", 3, 100, 5, 49), (1_796_000_000, "", 3, 100, 5, 47)]);
+        let ids = |s: &[(i64, Usage)]| s.iter().map(|(_, u)| u.message.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&first), ids(&session("b")));
+        assert_ne!(first[0].1.message, first[1].1.message);
     }
 
     #[test]
