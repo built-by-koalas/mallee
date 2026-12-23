@@ -193,7 +193,7 @@ class Page implements Does {
     const was = this.world.open?.thread;
     const had = was !== undefined && find(this.world.threads, was) !== undefined;
     this.world = apply(this.world, line);
-    if (line.event === "home") this.tells.hears(this.world.threads ?? []);
+    if (line.event === "home") this.tells.hears(this.world.threads ?? [], this.world.host);
     if (this.listed === "waits" && this.world.threads) {
       this.listed = "soon";
       setTimeout(() => {

@@ -10,6 +10,7 @@ const SAYS: Record<News, string> = { asks: "When an agent asks", failed: "When o
 export function Tell({ onClose }: { onClose: () => void }) {
   const [may, setMay] = useState(leave);
   const [on, setOn] = useState(wants);
+  const [asked, setAsked] = useState(false);
   const turn = (of: News, to: boolean): void => {
     const all = NEWS.filter((n) => (n === of ? to : on?.includes(n)));
     want(all);
@@ -27,7 +28,8 @@ export function Tell({ onClose }: { onClose: () => void }) {
       ) : may === "default" || on === undefined ? (
         <>
           <p>mallee can tell you when an agent asks or ended early, while you’re elsewhere. Your browser asks you first whether it may.</p>
-          <p><button type="button" class="b pri" onClick={() => void turnOn().then((now) => { setMay(now); setOn(wants()); })}>Turn on</button></p>
+          <p><button type="button" class="b pri" onClick={() => void turnOn().then((now) => { setMay(now); setOn(wants()); setAsked(true); })}>Turn on</button></p>
+          <p role="status">{asked ? "Your browser hasn’t said yes. Press Turn on and it asks again." : ""}</p>
         </>
       ) : (
         <>

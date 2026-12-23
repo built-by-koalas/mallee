@@ -31,24 +31,34 @@ function show(title: string, body: string, tag: string, onPress?: () => void): (
 export async function turnOn(): Promise<NotificationPermission> {
   const may = await Notification.requestPermission();
   if (may === "granted") {
-    want(["asks", "failed"]);
+    // (a browser can forget its leave, and what was chosen is still kept)
+    if (!wants()?.length) want(["asks", "failed"]);
     show("mallee tells you like this", "When an agent asks, or ended early", "mallee");
   }
   return may;
 }
 
+/** Between the windows of this browser: `asks` whether somebody looks at a thread, and `looks` where somebody does. */
+type Word = { asks: ThreadId } | { looks: ThreadId };
+
 export function tells(open: () => ThreadId | undefined, go: (thread: ThreadId) => void): Tells {
-  const windows = "BroadcastChannel" in window ? new BroadcastChannel("mallee-seen") : undefined;
+  const windows = "BroadcastChannel" in window ? new BroadcastChannel("mallee-tells") : undefined;
+  const say = (word: Word): void => windows?.postMessage(word);
+  const looks = (thread: ThreadId): boolean => !document.hidden && document.hasFocus() && open() === thread;
   const its = new Tells({
     wants: () => (leave() === "granted" ? (wants() ?? []) : []),
-    looks: (thread) => !document.hidden && document.hasFocus() && open() === thread,
-    seen: (thread) => windows?.postMessage(thread),
+    looks,
+    asks: (thread) => say({ asks: thread }),
     show: (row, of) => {
       const { title, body } = wordsOf(row, of);
       return show(title, body, `mallee ${row.thread}`, () => go(row.thread));
     },
     later: (then) => void setTimeout(then, 300),
   });
-  if (windows) windows.onmessage = ({ data }: MessageEvent<unknown>) => { if (typeof data === "string") its.quiet(data); };
+  // (only this page's own windows are heard here)
+  if (windows) windows.onmessage = ({ data }: MessageEvent<Word>) => {
+    if ("looks" in data) its.quiet(data.looks);
+    else if (looks(data.asks)) say({ looks: data.asks });
+  };
   return its;
 }

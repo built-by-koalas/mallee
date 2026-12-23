@@ -29,8 +29,6 @@ interface Keeping {
 }
 const Here = createContext<Keeping | undefined>(undefined);
 
-/** One-letter keys, kept for this browser. */
-
 const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
   [...document.querySelectorAll<HTMLElement>("[data-menu]")].find((el) => el.dataset["menu"] === thread && el.checkVisibility());
 

@@ -32,44 +32,53 @@ export interface Outside {
   wants: () => readonly News[];
   /** somebody looks at this thread in this window now */
   looks: (thread: ThreadId) => boolean;
-  /** says to the other windows that somebody looks at it here */
-  seen: (thread: ThreadId) => void;
+  /** asks the other windows whether somebody looks at it there: one that says so has it `quiet` here */
+  asks: (thread: ThreadId) => void;
   /** shows it, and gives back what takes it away */
   show: (row: Row, of: News) => () => void;
   later: (then: () => void) => void;
 }
 
+/** What is shown, or about to be. */
+interface Out { thread: ThreadId; state: RowState; close: () => void }
+
 export class Tells {
-  private was: Map<ThreadId, RowState> | undefined;
-  /** What is shown, or about to be. */
-  private readonly out = new Map<ThreadId, { state: RowState; close: () => void }>();
+  private was: Map<ThreadId, Row> | undefined;
+  private readonly out = new Map<ThreadId, Out>();
   private readonly outside: Outside;
 
   constructor(outside: Outside) {
     this.outside = outside;
   }
 
-  /** Each list as it comes. The first one is no news: it stands on the page. */
-  hears(rows: readonly Row[]): void {
-    const { was, outside } = this;
-    this.was = new Map(rows.map((r) => [r.thread, r.state]));
+  /** Each list as it comes. The first one is no news, it stands on the page; nor are the first threads of another machine,
+   *  which come later than this computer's (`host`). */
+  hears(rows: readonly Row[], host: string | undefined): void {
+    const { was, out, outside } = this;
+    this.was = new Map(rows.map((r) => [r.thread, r]));
+    // An agent that asks can get its conversation's name meanwhile: it still asks.
+    for (const { thread, was: before } of rows) {
+      const its = before === undefined ? undefined : out.get(before);
+      if (before === undefined || !its) continue;
+      out.delete(before);
+      its.thread = thread;
+      out.set(thread, its);
+    }
     // One that was answered or looked at since, here or elsewhere, calls for nobody any more.
-    for (const [thread, { state }] of this.out) if (this.was.get(thread) !== state) this.quiet(thread);
+    for (const [thread, { state }] of out) if (this.was.get(thread)?.state !== state) this.quiet(thread);
     if (!was) return;
+    const known = new Set([host, ...[...was.values()].map((r) => r.machine)]);
     for (const row of rows) {
       const { thread, state } = row;
-      const of = news(was.get(thread) ?? (row.was === undefined ? undefined : was.get(row.was)), row);
-      if (of === undefined) continue;
-      if (outside.looks(thread)) {
-        outside.seen(thread);
-        continue;
-      }
-      if (!outside.wants().includes(of)) continue;
-      const its = { state, close: () => {} };
-      this.out.set(thread, its);
-      // Another window has a moment to say that somebody looks at it there.
+      if (!known.has(row.machine)) continue;
+      const of = news((was.get(thread) ?? (row.was === undefined ? undefined : was.get(row.was)))?.state, row);
+      if (of === undefined || !outside.wants().includes(of) || outside.looks(thread)) continue;
+      const its: Out = { thread, state, close: () => {} };
+      out.set(thread, its);
+      // Each window hears of it by a clock of its own, up to two seconds apart: so they are asked, and have a moment to answer.
+      outside.asks(thread);
       outside.later(() => {
-        if (this.out.get(thread) === its && !outside.looks(thread)) its.close = outside.show(row, of);
+        if (out.get(its.thread) === its && !outside.looks(its.thread)) its.close = outside.show(row, of);
       });
     }
   }
