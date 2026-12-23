@@ -3112,8 +3112,7 @@ fn put(frame: &mut Frame, x: u16, y: u16, w: u16, line: Line) {
 }
 
 fn cut(t: &str, w: usize) -> String {
-    let n = t.chars().count();
-    if n <= w { t.to_string() } else { t.chars().take(w.saturating_sub(1)).chain(std::iter::once('…')).collect() }
+    crate::view::cut(t, w)
 }
 
 const TREE_SELECTED: Color = Color::Rgb(18, 49, 46);
@@ -3801,7 +3800,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     let more = if on.len() > 1 { format!(" +{}", on.len() - 1) } else { String::new() };
                     (format!("◉ {}{}{more}", if f.outdated.is_some() { "outdated · " } else { "" }, cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
                 });
-                let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| b.0.chars().count() + 2));
+                let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| Span::raw(b.0.as_str()).width() + 2));
                 let (mut line, bg) = if r.split { (split_line(&r.rows, *i, &pairs, dw, room, &lang_of(&r.shown_path)), None) } else { code_line(row, room, &lang_of(&r.shown_path), wash) };
                 if let Some((b, c)) = bubble {
                     line.spans.push(Span::raw(" ".repeat(room.saturating_sub(line.width()) + 2)));
@@ -5360,5 +5359,43 @@ mod tests {
         r.key(KeyEvent::from(KeyCode::Char('W')));
         r.key(KeyEvent::from(KeyCode::Char('p')));
         assert_eq!(r.writing.as_deref(), Some("Wp"));
+    }
+
+    #[test]
+    fn wide_letters_keep_the_finding_bubble_in_sight() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.label = "Wide".into();
+        r.side = Side::Diff;
+        r.tree_hidden = true;
+        r.chips = true;
+        r.shown_path = "a.rs".into();
+        r.files = vec![File { path: "a.rs".into(), status: "M".into(), added: 2, ..Default::default() }];
+        r.rows = vec![
+            Row { kind: "add".into(), new: Some(1), text: "漢".repeat(40), threads: vec!["t1".into()], ..Default::default() },
+            Row { kind: "add".into(), new: Some(2), text: "字".repeat(40), threads: vec!["t2".into()], ..Default::default() },
+        ];
+        r.findings = vec![
+            Finding { id: "t1".into(), file: "a.rs".into(), line: 1, state: "open".into(), kind: "bug".into(), first: "check this".into(), ..Default::default() },
+            Finding { id: "t2".into(), file: "a.rs".into(), line: 2, state: "open".into(), kind: "bug".into(), first: "問題あり".into(), ..Default::default() },
+        ];
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let row_text = |y: u16| -> String {
+            let mut out = String::new();
+            let mut x = 0u16;
+            while x < 80 {
+                let sym = term.backend().buffer()[(x, y)].symbol();
+                out.push_str(sym);
+                x += Span::raw(sym).width().max(1) as u16;
+            }
+            out
+        };
+        let all: Vec<String> = (0..24).map(row_text).collect();
+        let line1 = all.iter().find(|s| s.contains('漢')).expect("line 1 drawn");
+        assert!(line1.contains('…'), "expected ellipsis on wide line 1: {line1:?}");
+        assert!(line1.contains("◉ check this"), "expected finding bubble on line 1: {line1:?}");
+        let line2 = all.iter().find(|s| s.contains('字')).expect("line 2 drawn");
+        assert!(line2.contains('…'), "expected ellipsis on wide line 2: {line2:?}");
+        assert!(line2.contains("◉ 問題あり"), "expected wide finding bubble on line 2: {line2:?}");
     }
 }
