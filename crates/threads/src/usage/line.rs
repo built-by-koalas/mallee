@@ -61,14 +61,19 @@ fn forget(dir: &Path, now: i64) {
     }
 }
 
-/// How many tokens this conversation of claude's can hold, as claude told; None: it didn't. Looked for every two seconds at
-/// most: a window asks each time it draws.
-pub fn holds(conversation: &str) -> Option<u64> {
+/// How many tokens this conversation can hold: as claude told its line, or as opencode told of this model when it was last asked
+/// ("Ask all"); None: not known. Looked for every two seconds at most: a window asks each time it draws.
+pub fn holds(agent: &str, conversation: &str, model: &str) -> Option<u64> {
     static LAST: Mutex<Option<(String, Instant, Option<u64>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap();
-    if let Some((of, at, holds)) = &*last && of == conversation && at.elapsed().as_secs() < 2 { return *holds; }
-    let holds = read(&file(&dir(), conversation)).map(|t| t.holds).filter(|n| *n > 0);
-    *last = Some((conversation.into(), Instant::now(), holds));
+    let asked = format!("{agent} {conversation} {model}");
+    if let Some((of, at, holds)) = &*last && *of == asked && at.elapsed().as_secs() < 2 { return *holds; }
+    let holds = match agent {
+        "claude" => read(&file(&dir(), conversation)).map(|t| t.holds).filter(|n| *n > 0),
+        "opencode" => super::size_asked(agent, model).map(|s| s.0),
+        _ => None,
+    };
+    *last = Some((asked, Instant::now(), holds));
     holds
 }
 

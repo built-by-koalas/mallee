@@ -3818,10 +3818,10 @@ impl Session {
         argv
     }
 
-    /// How many tokens the agent can hold, as it says itself with this reply or, claude, to its status line.
+    /// How many tokens the agent can hold, as it says itself: with this reply, claude to its status line, opencode when asked.
     pub fn holds(&self, reply: &types::Usage) -> Option<u64> {
         if reply.window > 0 { return Some(reply.window); }
-        self.conv.as_ref().filter(|c| c.agent == "claude").and_then(|c| readers::usage::holds(&c.id))
+        self.conv.as_ref().and_then(|c| readers::usage::holds(c.agent, &c.id, &reply.model))
     }
 
     pub fn start_argv(&self) -> Vec<String> {
