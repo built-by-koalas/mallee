@@ -613,7 +613,10 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
         if line.starts_with('›') {
             if prompt || (choice(line) && mallee_driver::asks::beside_box("codex", screen).is_some()) { break; }
             prompt = true;
-        } else if line.starts_with("■ Conversation interrupted") && prompt {
+        // (the second and third where words steered into the turn were still waiting for it. Not "• Model interrupted to submit
+        // steer instructions.": there it goes on by itself)
+        // ponytail: a reply that is just "Interrupted." reads as a stop: what waits stays
+        } else if prompt && (line.starts_with("■ Conversation interrupted") || line == "• Interrupted." || line.starts_with("• Interrupted. Send a")) {
             return (false, true);
         } else if line.starts_with('•') && line.contains("esc to interrupt") {
             return (true, false);
@@ -4178,6 +4181,23 @@ mod tests {
         assert_eq!(codex_status(&format!("{banner}• New reply\n›")), (false, false));
         assert_eq!(codex_status(&format!("{banner}• Working (7m 11s • esc to interrupt)\n───\n›")), (true, false));
         assert_eq!(codex_status("› ■ Conversation interrupted\n›"), (false, false));
+        // stopped while words steered into the turn waited for it; the second is wrapped
+        for line in ["• Interrupted.", "• Interrupted. Send a follow-up to\n  continue.", "• Interrupted. Send a follow-up to continue."] {
+            let stopped = format!("› run\n• Ran 4 commands\n{line}\n\n› next prompt\n");
+            assert_eq!(codex_status(&stopped), (false, true), "{line}");
+            assert_eq!(codex_status(&format!("{stopped}• New reply\n›")), (false, false), "{line}");
+            assert_eq!(codex_status(&format!("{stopped}• Working (2s • esc to interrupt)\n›")), (true, false), "{line}");
+            // seen as a stop, however long after the steer: what waits doesn't go, its line gone too
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new("/x".into(), "codex".into(), Arc::default(), tx, rx);
+            s.take(Msg::Pane(0, "busy".into(), String::new()));
+            s.record_send("water them too", None, false);
+            s.sent = Some(Instant::now() - STALLED);
+            s.see(WindowState { interrupted: codex_status(&stopped).1, ..Default::default() });
+            s.see(WindowState::default());
+            assert!(s.stopped.is_some() && !s.busy && !s.rested, "{line}");
+        }
+        assert_eq!(codex_status("› run\n• Model interrupted to submit steer instructions.\n\n›"), (false, false), "it goes on by itself");
         // a question mallee doesn't know, one choice of it left on the screen: nobody's prompt, whatever stands above
         let above = "■ Conversation interrupted - tell the model what to do differently.\n";
         assert_eq!(codex_status(&format!("{above}\n  Something new?\n\n› 1. Go ahead\n")), (false, false));
