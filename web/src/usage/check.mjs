@@ -156,6 +156,18 @@ const rules = {
       assert.ok(used.y - limit.y - limit.height >= 24, `${look.viewport.width}: ${used.y - limit.y - limit.height} px apart`);
     }
   },
+  async "at 390 a finger has 44 to press a button above and below, and in the table all of its row"() {
+    const p = await open("usage", { viewport: { width: 390, height: 844 } });
+    await p.locator(".us-table").waitFor();
+    const low = (of, far) => p.locator(of).evaluateAll((all, far) => all.flatMap((b) => {
+      b.scrollIntoView({ block: "center" });
+      const r = b.getBoundingClientRect(), [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+      return [-far, 0, far].filter((d) => document.elementFromPoint(x, y + d)?.closest("button") !== b).map((d) => `${b.textContent} ${d}`);
+    }), far);
+    assert.equal(await p.locator(".us-seg button").count(), 8);
+    assert.deepEqual(await low(".us-seg button, .us-lnk", 21), []);
+    assert.deepEqual(await low(".us-row-btn", 18), []);
+  },
   async "the sum is at API rates and no bill, the table adds up, and what has no price or isn't counted says so"() {
     const p = await open();
     await sum(p, "$217.44");
