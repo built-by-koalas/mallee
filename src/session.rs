@@ -1044,7 +1044,9 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         } else if !t.pane.is_empty() {
             // (tmux not answering is no news)
             if let Ok(now) = crate::switching::read(&t.pane) {
-                let cut = if now.as_ref().is_some_and(|s| s.at == At::Going) { crate::switching::choice(&t.pane).unwrap_or_default() } else { None };
+                // (on the new one stands no switch, only which one it was started for)
+                let half = now.as_ref().map_or_else(|| !mux::tagged(&t.pane, crate::switching::MADE_FOR).is_empty(), |s| s.at == At::Going);
+                let cut = if half { crate::switching::choice(&t.pane).unwrap_or_default() } else { None };
                 // typed there by another mallee: the name that is shown is its model's from here on
                 let done = now.as_ref().filter(|s| s.at == At::Done && switch.as_ref().is_some_and(|(e, was, _)| *e == t.epoch && was.as_ref().is_none_or(|w| (&w.id, w.at) != (&s.id, At::Done))));
                 if let Some(s) = done { let _ = tx.send(Msg::Switched(t.epoch, s.model.clone(), Some(s.effort.clone()).filter(|e| !e.is_empty()))); }
@@ -2699,6 +2701,9 @@ impl Session {
                 self.used(&agent, &model);
             }
             Msg::Switch(e, switch, cut) if e == epoch => {
+                if let Some(s) = switch.as_ref().filter(|s| s.at == crate::switching::At::Waits && self.switch.as_ref().is_none_or(|was| was.id != s.id)) {
+                    self.note = format!("{} switches to {} when it is done", self.runs(), model_name(&s.model));
+                }
                 (self.switch, self.cut) = (switch, cut);
                 self.dirty = true;
             }
@@ -2783,10 +2788,10 @@ impl Session {
                     self.state = WindowState::default();
                 }
                 // it is not at work: it is gone; what it last said is why
-                if self.stopped.is_none() || self.busy {
+                if last == ELSEWHERE { self.note = last; } else if self.stopped.is_none() || self.busy {
                     let not = if self.switch.take().is_some_and(|s| s.at == crate::switching::At::Waits) { "Not switched: " } else { "" };
                     self.note = format!("{not}{} ended · your next message goes on", self.agent);
-                    if last == ELSEWHERE { self.note = last; } else if !last.is_empty() { self.note += &format!(" · {last}"); }
+                    if !last.is_empty() { self.note += &format!(" · {last}"); }
                 }
                 self.replaced = None;
                 // A prompt waiting for trust or sign-in belonged only to the old pane.
@@ -3536,7 +3541,26 @@ impl Session {
 
     /// `try_switch`, a refusal said in the note.
     pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
+        if self.working() && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, effort); }
         if let Err(why) = self.try_switch(model, effort) { self.refuse(why.to_string()); }
+    }
+
+    /// Chosen while the agent is at work: it waits on its pane, and is carried out as it rests by whoever sees that first.
+    fn switch_waits(&mut self, model: &str, effort: Option<&str>) {
+        let (t, tx) = (self.target(), self.tx.clone());
+        let switch = crate::switching::Switch {
+            id: match sub::session_id() { Ok(id) => id, Err(e) => return self.refuse(e) },
+            pid: 0, conv: t.conversation.clone(), model: model.into(),
+            // (the one it has goes along: an agent that is started again would lose it)
+            effort: effort.unwrap_or(&self.effort).into(),
+            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false,
+        };
+        thread::spawn(move || match crate::switching::choose(&t.pane, switch) {
+            Ok(None) => {}
+            // (it came to rest meanwhile)
+            Ok(Some(job)) => job.run(),
+            Err(why) => { let _ = tx.send(Msg::NotSwitched(t.epoch, t.agent, String::new(), why)); }
+        });
     }
 
     /// Switches the agent in hand to another model: typed into it where it
