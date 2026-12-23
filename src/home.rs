@@ -293,7 +293,10 @@ impl Home {
         let mut before: HashMap<&str, &Value> = rows_of(&was).collect();
         let new: Vec<&Value> = rows_of(&self.last).filter(|(id, row)| before.remove(id) != Some(row)).map(|(_, row)| row).collect();
         let gone: Vec<&str> = before.into_keys().collect();
-        Some(json!({"event": "home", "changes": true, "host": self.host, "machines": self.last["machines"], "threads": new, "gone": gone}))
+        let mut told = json!({"event": "home", "changes": true, "host": self.host, "machines": self.last["machines"], "threads": new, "gone": gone});
+        // (whole each time: missing, nothing is stopped)
+        if let Some(stopped) = self.last.get("stopped") { told["stopped"] = stopped.clone(); }
+        Some(told)
     }
 
     fn list(&self) -> Value {
@@ -307,7 +310,13 @@ impl Home {
         let mut machines = vec![machine(&self.host, Reach::Ok, "", left_out)];
         if away > 0 { machines[0]["away"] = json!(away); }
         machines.extend(self.links.iter().map(|l| machine(&l.name, l.state, &l.said, l.more)));
-        json!({"event": "home", "host": self.host, "machines": machines, "threads": self.beside(mine)})
+        let mut list = json!({"event": "home", "host": self.host, "machines": machines, "threads": self.beside(mine)});
+        let stopped: Vec<Value> = crate::halt::all().into_iter().map(|h| {
+            if h.place == crate::halt::EVERYWHERE { json!({"place": crate::web::EVERYWHERE, "at": h.at}) }
+            else { json!({"place": h.place, "name": crate::halt::named(&h.place), "at": h.at}) }
+        }).collect();
+        if !stopped.is_empty() { list["stopped"] = stopped.into(); }
+        list
     }
 
     /// This machine's rows with the others' after them.

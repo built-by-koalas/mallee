@@ -48,7 +48,9 @@ const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = false;
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
-const OFF: &[&str] = &[];
+const OFF: &[&str] = &["stop_look", "stop_work", "stop_close", "lift"];
+/// Everything on this computer, as the page names it: a place that is missing or empty must not mean it.
+pub(crate) const EVERYWHERE: &str = "everywhere";
 /// A line at least this often, by which the page knows that it is still connected.
 const STILL: Duration = Duration::from_secs(5);
 /// How often it is looked whether an agent was installed, signed in or out.
@@ -88,6 +90,7 @@ struct Server {
     acts: RwLock<()>,
     windows: RwLock<()>,
     searches: Mutex<()>,
+    looks: Mutex<()>,
 }
 
 struct Code { code: String, until: Instant, thread: Option<String> }
@@ -389,7 +392,8 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer, Switch, Fork, TakeBack, Keep,
-    Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment }
+    Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
+    StopLook, StopWork, StopClose, Lift }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
@@ -408,13 +412,14 @@ impl Call {
     fn does(self) -> Does {
         match self {
             Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Usage
-            | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds => Does::Reads,
+            | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook => Does::Reads,
             Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
             Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::Answer
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
             | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete
-            | Call::Mode | Call::PlanStart | Call::PlanComment => Does::Acts,
+            | Call::Mode | Call::PlanStart | Call::PlanComment
+            | Call::StopWork | Call::StopClose | Call::Lift => Does::Acts,
         }
     }
 }
@@ -566,7 +571,7 @@ impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let folders = Folders { home: home.canonicalize().unwrap_or(home), projects: crate::config_file("projects"), known: Mutex::default() };
-        Self { key, adds: ADDS, off: OFF, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default() }
+        Self { key, adds: ADDS, off: OFF, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default(), looks: Mutex::default() }
     }
 
     /// What a mallee of this person's asks, over the socket only they can reach.
@@ -752,6 +757,84 @@ impl Server {
         told
     }
 
+    /// "Stop all agents" from the page: `halt` does it all. The page names a place it was given, and nothing else.
+    // ponytail: the other machines aren't looked at for the question; they are stopped and lifted with the press
+    fn stops(&self, method: &str, p: &Value, who: crate::halt::Who) -> Result<Value, Value> {
+        use crate::halt;
+        let failed = |e: String| refused(&e, if e == halt::CHANGED || e == halt::ANOTHER { "changed" } else { "failed" });
+        let word = |place: &str| if place == halt::EVERYWHERE { EVERYWHERE.to_owned() } else { place.to_owned() };
+        // one look at a time
+        let _turn = (method == "stop_look").then(|| self.looks.lock().unwrap_or_else(|e| e.into_inner()));
+        let met = halt::look().map_err(failed)?;
+        let waiting = |m: &halt::Met| {
+            let left: Vec<(usize, bool, String)> = m.agents.iter().filter(|a| !a.2.is_empty()).map(|a| self.words.left(&self.words.now(&a.2))).collect();
+            (left.iter().map(|l| l.0).sum::<usize>(), left.iter().filter(|l| l.1).count(), left.into_iter().map(|l| l.2).collect::<String>())
+        };
+        let stamp = |m: &halt::Met| format!("{}\n{}", m.stamp(), waiting(m).2);
+        let stood = |s: &halt::Stood| {
+            let (how, why) = match &s.how {
+                halt::How::Rests => ("rests", ""),
+                halt::How::Asks => ("asks", ""),
+                halt::How::Step => ("step", ""),
+                halt::How::Works(why) => ("works", why.as_str()),
+            };
+            let mut told = json!({"name": s.name, "agent": s.agent, "how": how});
+            if !s.thread.is_empty() { told["thread"] = s.thread.clone().into(); }
+            if !why.is_empty() { told["why"] = why.into(); }
+            told
+        };
+        if method == "stop_look" {
+            let projects: Vec<Value> = met.iter().map(|m| {
+                let asks: Vec<Value> = m.asks.iter().map(stood).collect();
+                let name = if m.place == halt::EVERYWHERE { "everything on this computer".into() } else { halt::named(&m.place) };
+                let mut told = json!({"place": word(&m.place), "name": name, "agents": m.agents.len(), "works": m.works, "asks": asks,
+                    "messages": waiting(m).0, "boxes": waiting(m).1, "tasks": m.tasks, "runs": m.runs, "steps": m.steps, "stamp": stamp(m)});
+                if let Some(at) = m.stopped { told["stopped"] = m.broken_off.into(); told["at"] = at.into(); }
+                told
+            }).collect();
+            return Ok(json!({"projects": projects}));
+        }
+        // missing, empty or not known: nothing is done
+        let m = p["place"].as_str().and_then(|w| met.iter().find(|m| word(&m.place) == w))
+            .ok_or_else(|| refused("That place isn't known any more. Nothing was done.", "changed"))?;
+        let root = halt::root_dir(&m.place);
+        let undone = |no: &halt::Undone, name: &str| match no {
+            halt::Undone::Not(why) => json!({"name": name, "why": why}),
+            halt::Undone::Unsure(why) => json!({"name": name, "why": why, "unsure": true}),
+        };
+        match method {
+            "stop_work" => {
+                let halted = halt::begin(&m.place).map_err(failed)?;
+                let (stopped, there) = std::thread::scope(|s| {
+                    let there = s.spawn(|| halt::stop_elsewhere(root.as_deref()));
+                    (halt::stop_work(&halted), there.join().unwrap_or_else(|_| Err("They didn't answer.".into())))
+                });
+                // (the stop is written: who works can't be said)
+                let stopped = stopped.map_err(|_| maybe())?;
+                let machines: Vec<Value> = there.unwrap_or_default().iter().map(|(name, did)| match did {
+                    Err(no) => undone(no, name),
+                    Ok(Err(why)) => json!({"name": name, "why": why, "unsure": true}),
+                    Ok(Ok(theirs)) => json!({"name": name, "stood": theirs.iter().map(stood).collect::<Vec<_>>()}),
+                }).collect();
+                Ok(json!({"stood": stopped.iter().map(stood).collect::<Vec<_>>(), "machines": machines}))
+            }
+            "stop_close" => {
+                if p["stamp"].as_str() != Some(stamp(m).as_str()) { return Err(failed(halt::CHANGED.into())); }
+                let (closed, left) = halt::close_all(&m.place, &m.stamp()).map_err(failed)?;
+                Ok(json!({"closed": closed, "left": left.iter().map(stood).collect::<Vec<_>>()}))
+            }
+            _ => {
+                let at = p["at"].as_u64().filter(|at| m.stopped == Some(*at)).ok_or_else(|| failed(halt::ANOTHER.into()))?;
+                let told = if p["go_on"] == true { halt::lift_and_go_on(&m.place, at, who) } else { halt::lift_shown(&m.place, at).map(|()| (0, vec![])) };
+                let (told, mut missed) = told.map(|(n, missed)| (n, missed.into_iter().map(|why| json!({"name": "", "why": why})).collect::<Vec<_>>())).map_err(failed)?;
+                for (name, did) in halt::lift_elsewhere(root.as_deref()).unwrap_or_default() {
+                    if let Err(no) = did { missed.push(undone(&no, &name)); }
+                }
+                Ok(json!({"told": told, "machines": missed}))
+            }
+        }
+    }
+
     fn act(&self, ask: &Ask, key: &str) -> Value {
         let (method, p) = (ask.method.as_str(), &ask.params);
         let thread = p["thread"].as_str().unwrap_or("");
@@ -770,6 +853,11 @@ impl Server {
         }
         if let Some(told) = self.folders.asked(method, p) {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
+        }
+        if matches!(method, "stop_look" | "stop_work" | "stop_close" | "lift") {
+            // (the time of the press: before any lock or look)
+            let who = crate::halt::Who::now();
+            return match self.stops(method, p, who) { Ok(told) => json!({"result": told}), Err(no) => no };
         }
         if method == "usage" {
             return match ask_usage(p) {
