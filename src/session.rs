@@ -820,7 +820,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: mux::mode_now(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
             // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
             draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
@@ -1293,7 +1293,7 @@ impl Session {
     pub fn plan_question(&self) -> Option<Option<&str>> {
         self.state.asks.as_ref().filter(|a| crate::plan::claudes(self.runs(), a))?;
         let call = self.live.values().rev().take_while(|t| t.kind != "asked").find(|t| t.name == "ExitPlanMode");
-        Some(call.filter(|t| matches!(t.status.as_str(), "" | "running")).and_then(|t| t.plan.as_deref()))
+        Some(call.filter(|t| matches!(t.status.as_str(), "" | "running")).and_then(|t| t.plan.as_deref()).filter(|p| !p.trim().is_empty()))
     }
 
     fn plan_now(&self) -> Option<crate::plan::Plan> {
@@ -1722,6 +1722,21 @@ fn press_mode(t: &Target) -> Option<Option<String>> {
         // (a key that failed may have gone)
         said => Some(said.unwrap_or(None)),
     }
+}
+
+/// The mode a person chose in the browser, for an agent at rest that is still in the one they saw: gives the mode it says it is in
+/// after. A refusal other than `maybe` comes before any key. At work it isn't done, for on the way it can be in a mode that asks nothing.
+pub(crate) fn change_mode(t: &Target, from: &str, to: &str) -> Result<String, crate::serve::Refusal> {
+    use crate::serve::{Refusal, not_switched};
+    let _input = mux::queued_input(&t.pane).map_err(|e| not_switched(NotSwitched::Failed(e)))?;
+    sub::takes_switch(&t.pane, Some(&t.conversation)).map_err(not_switched)?;
+    let was = mux::mode_there(&t.pane, &t.agent);
+    if was.as_deref() != Some(from) { return Err(Refusal::NotSwitched("changed", format!("{} is in another mode by now. Nothing was changed.", t.agent))); }
+    let (now, pressed) = steps_mode(to, was, live::modes(&t.agent).len(), || press_mode(t));
+    if !pressed && from != to { return Err(not_switched(NotSwitched::Asks(format!("{} asks something. Answer that first. Nothing was changed.", t.agent)))); }
+    // (nobody chose this one: nothing that waits goes there by itself, until a person sends something)
+    if pressed && now.as_deref().is_none_or(|now| now != from && now != to && live::free(now)) { crate::acts::hold(&t.pane); }
+    now.ok_or_else(|| Refusal::Maybe(format!("Nobody knows which mode {} is in now. Look in its own terminal.", t.agent)))
 }
 
 /// An agent being started, and what to do once it is ready.
@@ -2206,16 +2221,30 @@ impl Session {
         Ok(())
     }
 
-    /// The plan last given here, started or not, its markdown, and what names this version of it to a phone.
+    /// The plan last given here, started or not, its markdown (while claude asks about it the words of its call, never its file's), and what names this version of it to a phone.
     pub(crate) fn phone_plan(&self) -> Option<(crate::plan::Plan, String, String)> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let file = self.conv.as_ref().map(|c| c.file.as_path()).unwrap_or(Path::new(""));
         let mut plan = self.no_box(crate::plan::find(&self.agent, file, self.live.values().map(Box::as_ref))?);
         plan.started |= self.plan_starting.as_ref() == Some(&plan.key());
-        let text = plan.text();
         let mut hash = DefaultHasher::new();
-        (plan.key(), &text).hash(&mut hash);
+        let text = match self.plan_question().flatten().filter(|_| self.runs() == self.agent) {
+            // (its file may be written to while it asks: that is no other question)
+            Some(words) => words.to_owned(),
+            None => { plan.key().hash(&mut hash); plan.text() }
+        };
+        text.hash(&mut hash);
         Some((plan, text, format!("{:016x}", hash.finish())))
+    }
+
+    /// Whether a yes that comes from a phone or a page is to the plan its agent asks about. `named`: with the version it was shown, held
+    /// to what is asked now already (`open::plan_as_read`). Without the words of claude's call no plan here is known to be that one.
+    pub(crate) fn may_approve(&self, named: bool) -> Result<(), String> {
+        match self.plan_question() {
+            Some(None) => Err(crate::plan::unseen(self.runs())),
+            Some(Some(_)) if named => Ok(()),
+            _ => self.phone_plan().map_or(Ok(()), |(plan, text, _)| plan.may_start(&text)),
+        }
     }
 
     /// A phone's reply about that plan, to the agent that runs: through its own approval, else as a phone's words.

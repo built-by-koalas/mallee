@@ -5,6 +5,7 @@ import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
 import { Icon, Logo } from "./Marks.tsx";
 import { modeOf } from "./modes.ts";
+import { ModeButton, ModeMenu, useModes } from "./Modes.tsx";
 import { Chosen, Panel, type Switcher } from "./switch/Panel.tsx";
 import { useSwitcher, type Around } from "./switch/switcher.ts";
 import { useStands } from "./switch/stands.ts";
@@ -139,6 +140,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     : works ? "Enter sends now, Option or Alt+Enter when it is done"
     : "Enter sends, Shift+Enter starts a new line";
   const mode = state && modeOf(state.agent, state.mode);
+  const moding = useModes(open, ask, up);
   const next = box.queue[0];
   const takes = (id: string): boolean => box.takes.some((t) => t.id === id && !t.off);
   const off = (id: string): boolean => box.takes.some((t) => t.id === id && t.off);
@@ -153,6 +155,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
       }}
     >
       {box.error !== undefined && <p class="note bad" role="alert">{box.error}</p>}
+      {moding?.note !== undefined && <p class="note bad" role="alert">{moding.note}</p>}
       <div role="status">
         {box.takes.some((t) => !t.off) && <span class="hidden"><span class="late">{TAKING}</span></span>}
         {box.takes.some((t) => t.off) && <span class="hidden">{OFF}</span>}
@@ -176,12 +179,14 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
       {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={back} />}
       <div class="box">
         {switcher && switches && <Panel {...closing({ ...switcher, ...(above && { above }), ...(back && { onBack: back }) }, () => setSwitches(false))} />}
+        {moding?.shown && other === undefined && <ModeMenu {...moding} />}
         <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && alt ? wait() : send())} />
         <div class="under">
           {switcher
             ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> <span class="cut">{[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}</span><Icon of="updown" /></button>
             : state && <Runs agent={state.agent} model={state.model} />}
-          {mode && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
+          {moding && other === undefined && <ModeButton {...moding} />}
+          {mode && !moding && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
           {works && typed && other === undefined && <button class="b" disabled={!up || !state.target || two !== undefined} onClick={wait}>Send when done</button>}
           {works && typed && other === undefined && <button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button>}

@@ -85,12 +85,12 @@ test("keys: letters do nothing while somebody writes, and finding works everywhe
   assert.deepEqual([heard(key("k", { meta: true, writes: true }), false, true, true), heard(key("k", { ctrl: true, writes: true }), false, false, true)], ["find", "find"]);
   // (there it takes away the rest of the line)
   assert.equal(heard(key("k", { ctrl: true, writes: true }), false, true, true), undefined);
-  assert.deepEqual([".", "?", "g"].map((k) => heard(key(k), false, true, true)), ["menu", "keys", "g"]);
+  assert.deepEqual([".", "?", "g", "o"].map((k) => heard(key(k), false, true, true)), ["menu", "keys", "g", "read"]);
   assert.deepEqual(["i", "u", "r", "n", "x"].map((k) => heard(key(k), true, true, true)), ["inbox", "usage", "changes", "waits", undefined]);
   for (const k of ["i", "u"]) assert.equal(heard(key(k), false, true, true), undefined);
-  for (const k of [".", "?", "g", "i"]) for (const more of [{ writes: true }, { no: true }, { ctrl: true }, { meta: true }, { alt: true }]) assert.equal(heard(key(k, more), true, false, true), undefined);
+  for (const k of [".", "?", "g", "i", "o"]) for (const more of [{ writes: true }, { no: true }, { ctrl: true }, { meta: true }, { alt: true }]) assert.equal(heard(key(k, more), true, false, true), undefined);
   // turned off
-  for (const k of [".", "?", "g", "i"]) assert.equal(heard(key(k), true, true, false), undefined);
+  for (const k of [".", "?", "g", "i", "o"]) assert.equal(heard(key(k), true, true, false), undefined);
   assert.equal(heard(key("k", { meta: true }), false, true, false), "find");
 });
 

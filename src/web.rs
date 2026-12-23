@@ -47,6 +47,8 @@ const WINDOWS: usize = 3;
 const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = false;
+/// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
+const OFF: &[&str] = &[];
 /// A line at least this often, by which the page knows that it is still connected.
 const STILL: Duration = Duration::from_secs(5);
 /// How often it is looked whether an agent was installed, signed in or out.
@@ -66,6 +68,8 @@ struct Server {
     key: String,
     /// `ADDS`
     adds: bool,
+    /// `OFF`
+    off: &'static [&'static str],
     /// 127.0.0.1 and its port, as the page's own requests name it
     host: String,
     streams: Mutex<HashMap<String, Arc<Stream>>>,
@@ -101,8 +105,8 @@ struct Stream {
     host: OnceLock<String>,
     /// the one it has open
     thread: Mutex<Option<String>>,
-    /// what that asks, as the window was told it last
-    asks: Mutex<Value>,
+    /// what a thread asks, as the window was told it last, and which: read as one, for another can be opened between the two
+    asks: Mutex<(Option<String>, Value)>,
     /// the agents' line, as the window was told it last
     agents: Mutex<Value>,
     /// the tab it is of, which keeps its name over a reload
@@ -385,7 +389,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer, Switch, Fork, TakeBack, Keep,
-    Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete }
+    Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
@@ -409,7 +413,8 @@ impl Call {
             | Call::Unadd => Does::Keeps,
             Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::Answer
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
-            | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete => Does::Acts,
+            | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete
+            | Call::Mode | Call::PlanStart | Call::PlanComment => Does::Acts,
         }
     }
 }
@@ -421,6 +426,8 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         t => json!({"pane": t["pane"], "pid": t["pid"], "agent": t["agent"], "conv": t["conv"], "machine": t["machine"]}),
     };
     Some(match method {
+        // (`glance`: shown in the inbox, where a thread isn't read)
+        "open" if p["glance"] == true => json!({"thread": p["thread"], "glance": true}),
         "open" | "read" | "review" | "plan" | "thread_ends" => json!({"thread": p["thread"]}),
         "thread_end" | "thread_delete" => json!({"thread": p["thread"], "stamp": p["stamp"]}),
         "home" | "places" => json!({}),
@@ -453,6 +460,11 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
                 "to": p.get("to").filter(|to| !to.is_null()).map(choice), "never_asks": p["never_asks"] == true})
         }
         "take_back" => json!({"thread": p["thread"], "target": target(), "id": p["id"]}),
+        "plan_start" => json!({"thread": p["thread"], "target": target(), "version": p["version"]}),
+        // (one more than may be sent: too many are refused, not cut)
+        "plan_comment" => json!({"thread": p["thread"], "target": target(), "version": p["version"],
+            "comments": p["comments"].as_array().into_iter().flatten().take(crate::open::COMMENTS + 1).map(|c| json!({"n": c["n"], "line": c["line"], "words": c["words"]})).collect::<Vec<_>>()}),
+        "mode" => json!({"thread": p["thread"], "target": target(), "from": p["from"], "to": p["to"], "never_asks": p["never_asks"] == true}),
         "keep" => json!({"thread": p["thread"], "id": p["id"], "pane": p["pane"],
             "sides": p["sides"].as_array().into_iter().flatten().take(3).map(|s| json!({"pane": s["pane"], "pid": s["pid"]})).collect::<Vec<_>>()}),
         "start" => json!({"machine": p["machine"], "project": p["project"], "worktree": p["worktree"], "branch": p["branch"],
@@ -526,11 +538,12 @@ fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
     Ok(())
 }
 
-/// Plans aren't approved in the browser yet: whatever is one, or isn't known to be none, gets no yes there. By the agent's
-/// tool, never by the words of its choices. A mallee on another machine may be older and not say it.
-// To turn plans on, this lets `plan` with a `plan_version` through, in one step with PLANS in web/src/cards/Question.tsx
+/// A plan gets its yes only by the version the window was shown, which the child compares with file and transcript once more.
+/// Whatever else is one, or isn't known to be none, gets no yes in the browser. By the agent's tool, never by the words of its
+/// choices. A mallee on another machine may be older and not say it.
 fn may_be_a_plan(shown: &Value) -> bool {
-    shown["plan"] == true || shown["no_plan"] == false || shown["kind"] == "question" && shown["no_plan"] != true
+    if shown["plan"] == true { return !shown["plan_version"].is_string(); }
+    shown["no_plan"] == false || shown["kind"] == "question" && shown["no_plan"] != true
 }
 
 fn refused(error: &str, code: &str) -> Value { json!({"error": error, "code": code}) }
@@ -553,7 +566,7 @@ impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let folders = Folders { home: home.canonicalize().unwrap_or(home), projects: crate::config_file("projects"), known: Mutex::default() };
-        Self { key, adds: ADDS, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default() }
+        Self { key, adds: ADDS, off: OFF, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default() }
     }
 
     /// What a mallee of this person's asks, over the socket only they can reach.
@@ -710,7 +723,8 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        let Some(call) = Call::of(&ask.method) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
+        let off = self.off.contains(&&*ask.method);
+        let Some(call) = Call::of(&ask.method).filter(|_| !off) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
         if call.does() != Does::Acts { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
@@ -907,10 +921,13 @@ impl Server {
                 }
             }
             "answer" => {
-                if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
+                if let Err(why) = self.may_answer(&stream, thread, p) { return why; }
                 stream.ask(method, params, None, true)
             }
-            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "rename" | "mark" | "thread_end" | "thread_delete")),
+            // (by the names they have for a phone)
+            "plan_start" => stream.ask("plan-start", params, None, true),
+            "plan_comment" => stream.ask("plan-comment", params, None, true),
+            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "mode" | "rename" | "mark" | "thread_end" | "thread_delete")),
         }
     }
 
@@ -934,6 +951,12 @@ impl Server {
                 json!({"result": {"through": p["seen"].as_u64().unwrap_or(0), "thread": new.thread}})
             }
         }
+    }
+
+    /// An answer goes only to the thread this window has open: in the inbox one opens after the other.
+    fn may_answer(&self, stream: &Stream, thread: &str, p: &Value) -> Result<(), Value> {
+        let (open, shown) = stream.asks.lock().unwrap().clone();
+        answers(if open.is_some_and(|open| self.same(&open, thread)) { &shown } else { &Value::Null }, p)
     }
 
     /// Whether both are names of one thread, now or before. Never asked with `streams` or `ending` held: whoever has the names
@@ -1191,7 +1214,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
                 gave_up = pair;
             }
             *stream.thread.lock().unwrap() = head.thread.clone();
-            *stream.asks.lock().unwrap() = head.asks.unwrap_or_default();
+            *stream.asks.lock().unwrap() = (head.thread.clone(), head.asks.unwrap_or_default());
         }
         let told = match (head.event.as_deref(), head.id) {
             (Some("agents"), _) => {
@@ -1519,6 +1542,11 @@ mod tests {
         let (mine, other, third) = (window("claude:c2", None), window("claude:c1", child.stdin.take()), window("claude:c3", None));
         for (name, s) in [("mine", &mine), ("other", &other), ("third", &third)] { server.streams.lock().unwrap().insert(name.into(), s.clone()); }
         server.words.moved("pane:7:%1", "claude:c1").unwrap();
+        // an answer goes by either name to the one it has open, and to no other
+        let asks = json!({"request": "r1", "kind": "question", "text": "Which mugs?", "no_plan": true});
+        *mine.asks.lock().unwrap() = (Some("claude:c1".into()), asks.clone());
+        let code = |thread: &str| server.may_answer(&mine, thread, &json!({"question": asks, "n": [1]})).err().map(|no| no["code"].clone());
+        assert_eq!([code("claude:c1"), code("pane:7:%1"), code("claude:c3")], [None, None, Some(json!("changed"))]);
         // asked for by the one name while the other window goes by the other, both ways
         for (asked, its) in [("pane:7:%1", "claude:c1"), ("claude:c1", "pane:7:%1"), ("claude:c1", "claude:c1")] {
             *other.thread.lock().unwrap() = Some(its.into());
@@ -1708,7 +1736,7 @@ mod tests {
         let tool = part(&[("no_plan", json!(false))]);
         assert_eq!((code(&tool, &tool, 1).as_deref(), code(&tool, &tool, 2)), (Some("unsupported"), None), "a stream's plan takes a no");
         let plan = part(&[("kind", json!("question")), ("plan", json!(true)), ("plan_version", json!("v1")), ("deny", Value::Null)]);
-        assert_eq!(code(&plan, &plan, 1).as_deref(), Some("unsupported"), "plans are off");
+        assert_eq!(code(&plan, &plan, 1), None, "the version it was shown");
         let (mut other, mut unknown) = (plan.clone(), plan.clone());
         other["plan_version"] = json!("v2");
         assert_eq!(code(&other, &plan, 1).as_deref(), Some("changed"));
@@ -1823,6 +1851,7 @@ mod tests {
         assert_eq!(passed("say", &json!({"again": 5})).unwrap()["again"], 5);
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
+        assert_eq!(passed("open", &json!({"thread": "claude:c1", "glance": true, "more": 1})).unwrap(), json!({"thread": "claude:c1", "glance": true}));
         let to = json!({"agent": "claude", "model": "opus", "effort": "high"});
         assert_eq!(passed("switch", &json!({"to": {"agent": "claude", "model": "opus", "effort": "high", "argv": ["-x"]}, "mode": "auto"})).unwrap(),
             json!({"thread": null, "target": null, "from": {"agent": null, "model": null, "effort": null}, "to": to, "ends_programs": false}));
@@ -1831,6 +1860,7 @@ mod tests {
         assert_eq!(passed("take_back", &json!({"id": "s1", "at": 1})).unwrap(), json!({"thread": null, "target": null, "id": "s1"}));
         assert_eq!(passed("fork", &json!({"text": "Go", "from": to, "mode": "auto", "folder": "/x", "never_asks": 1})).unwrap(),
             json!({"thread": null, "target": null, "text": "Go", "from": to, "to": null, "never_asks": false}));
+        assert_eq!(passed("mode", &json!({"from": "manual", "to": "auto", "never_asks": 1, "argv": 1})).unwrap(), json!({"thread": null, "target": null, "from": "manual", "to": "auto", "never_asks": false}));
         let sides = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
         assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
             json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": sides}));
@@ -1839,23 +1869,36 @@ mod tests {
         assert_eq!(passed("rename", &json!({"thread": "claude:c1", "name": "Till", "pane": "%1"})).unwrap(), json!({"thread": "claude:c1", "name": "Till"}));
         assert_eq!(passed("search", &json!({"words": "kettle", "folders": ["/x"]})).unwrap(), json!({"words": "kettle", "next": null}));
         assert_eq!(passed("older", &json!({"of": "hidden", "next": "5 claude:c1"})).unwrap(), json!({"of": "hidden", "next": "5 claude:c1"}));
-        for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
+        assert_eq!(passed("plan_start", &json!({"version": "v1", "text": "x"})).unwrap(), json!({"thread": null, "target": null, "version": "v1"}));
+        let comment = json!({"line": "2. Water", "words": "Twice", "n": 2});
+        assert_eq!(passed("plan_comment", &json!({"version": "v1", "comments": [{"line": "2. Water", "words": "Twice", "n": 2, "file": "/x"}]})).unwrap(),
+            json!({"thread": null, "target": null, "version": "v1", "comments": [comment]}));
+        for method in ["fix", "plan-start", "plan-comment", "select", "new", "quit", "watch", "inbox-answer", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
     }
 
     #[test]
     fn every_call_that_acts_wants_a_key_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
-        let ask = |name: &str| server.ask(&Ask { stream: "closed".into(), key: None, method: name.into(), params: json!({}) });
         let of = |file: &'static str, begins: &str| file.split_once(begins).unwrap().1.split_once("\n}").unwrap().0;
         let calls = [of(include_str!("../web/src/wire.ts"), "export interface Calls extends FindCalls {"), of(include_str!("../web/src/find/calls.ts"), "export interface FindCalls {")];
         let names = calls.iter().flat_map(|c| c.lines()).filter_map(|l| l.strip_prefix("  ")?.split_once(':')).map(|l| l.0.trim_matches('"')).filter(|n| n.bytes().all(|b| b.is_ascii_lowercase() || b"_-".contains(&b)));
         let all: Vec<(&str, Does)> = names.map(|n| (n, Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does())).collect();
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
-        assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "start", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete"]);
+        assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete"]);
         assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "usage", "older", "search", "thread_ends"]);
         assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
+        // off, a call is refused whatever comes with it; and one the page has can't be off
+        assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));
+        let server = Server { off: &["plan_start"], ..server };
+        let told = server.ask(&Ask { stream: "closed".into(), key: Some("one-press".into()), method: "plan_start".into(), params: json!({"thread": "claude:c1"}) });
+        assert_eq!(told["code"], "unsupported");
+        let open = |params: Value| server.ask(&Ask { stream: "closed".into(), key: None, method: "open".into(), params })["code"].clone();
+        assert_eq!([open(json!({"thread": "claude:c1", "glance": true})), open(json!({"thread": "claude:c1"}))], ["stream", "stream"]);
+        // on, they want a key as the others do
+        let server = Server { off: &[], ..server };
+        let ask = |name: &str| server.ask(&Ask { stream: "closed".into(), key: None, method: name.into(), params: json!({}) });
         for name in acts { assert_eq!(ask(name)["error"], "Send a key of its own with each thing done.", "{name}"); }
         assert_eq!(ask("nobody_thought_of_it")["code"], "unsupported");
     }

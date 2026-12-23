@@ -325,7 +325,7 @@ pub fn models_for(agent: &str) -> Vec<Model> {
 pub const AGENTS: &[&str] = &["claude", "codex", "pi", "opencode", "agy", "grok"];
 
 /// Every agent, with what it can be started with; one that could not be looked for is not
-/// installed (`try_all` says why).
+/// installed.
 pub fn all() -> Vec<AgentInfo> {
     listed(|name| Ok(installed(name)), models_for).unwrap_or_default()
 }
@@ -360,12 +360,6 @@ pub fn known() -> Vec<AgentInfo> {
         _ => models_for(agent),
     })
     .unwrap_or_default()
-}
-
-/// Every agent, with what it can be started with; what went wrong when they could not be looked
-/// for (the prefix before them failing), not each one not installed.
-pub fn try_all() -> Result<Vec<AgentInfo>, String> {
-    listed(found, models_for)
 }
 
 fn listed(found: impl Fn(&str) -> Result<bool, String> + Sync, models: impl Fn(&str) -> Vec<Model> + Sync) -> Result<Vec<AgentInfo>, String> {

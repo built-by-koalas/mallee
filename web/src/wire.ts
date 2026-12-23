@@ -152,8 +152,8 @@ export interface Question {
   /** which plan that is: a choice may be offered only beside the text `plan` gives with this same `version`. Missing: not
    *  known, and it can only be answered in its own terminal */
   plan_version?: string;
-  /** known by the agent's tool to approve no plan. While plans are off, a question without it gets no answer here, and of
-   *  what has it false only `deny` goes: the server refuses the rest as `unsupported`, for its own terminal */
+  /** known by the agent's tool to approve no plan. Where neither this nor `plan` is true, a question gets no answer here, and
+   *  of what has it false only `deny` goes: the server refuses the rest as `unsupported`, for its own terminal */
   no_plan?: boolean;
 }
 
@@ -173,6 +173,9 @@ export interface Side extends Choice {
   acted?: number;
 }
 
+/** `does`: what it is for, in a few words. `free`: it does things there before it asks */
+export interface ModeOf { id: string; does: string; free: boolean }
+
 /** The open thread, besides its turns. Whole each time. */
 export interface OpenState {
   event: "state";
@@ -188,6 +191,10 @@ export interface OpenState {
   model: string;
   effort: string;
   mode: string;
+  /** the modes it can be put into from here. Missing: only in its own terminal */
+  modes?: ModeOf[];
+  /** why none of them can be chosen just now, for as long as it is there */
+  mode_why?: string;
   busy: boolean;
   /** a stop is on its way */
   stopping: boolean;
@@ -219,6 +226,8 @@ export interface OpenState {
   cut?: { id: string; sides: [Side, Side] };
   /** missing at rest: a message then starts its agent again on this conversation */
   target?: Target;
+  /** its agent gave a plan that isn't started: `plan` has it */
+  plan?: boolean;
   helpers?: Row[];
   files?: ChangedFile[];
   /** when this turn began, seconds since 1970 */
@@ -382,8 +391,9 @@ export interface Sent {
 export interface Calls extends FindCalls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
-   *  or loaded again are still on their way there: after a second the page says "Still sending" */
-  open: { params: { thread: ThreadId; take?: true }; result: true };
+   *  or loaded again are still on their way there: after a second the page says "Still sending".
+   *  `glance`: only its question is shown, in the inbox: it isn't read by that, and its agent isn't in sight */
+  open: { params: { thread: ThreadId; take?: true; glance?: true }; result: true };
   /** 1. Follows none */
   home: { params: Record<string, never>; result: true };
   /** 1. Where a thread can start, and with which agents */
@@ -455,6 +465,9 @@ export interface Calls extends FindCalls {
   /** After a switch that was cut off: `pane` is the one that STAYS, the other is closed. `id` and `sides` as in the state's
    *  `cut`, in its order; others by now: `changed`. `failed`: `error` says why, and nothing was closed. Sends nothing */
   keep: { params: { thread: ThreadId; id: string; pane: string; sides: [Pick<Side, "pane" | "pid">, Pick<Side, "pane" | "pid">] }; result: true };
+  /** Its agent at rest goes into another of its `modes`; `from` as the state says it, else `changed`. `never_asks`: the person said
+   *  yes to one that is `free`. Answered with what its screen says after, which can be another than `to` */
+  mode: { params: { thread: ThreadId; target: Target; from: string; to: string; never_asks?: true }; result: { mode: string } };
   /** 3. Its words leave the draft of "new", if they are all of it, and are in `sent` of "new" before it begins; in `sent` of the
    *  new thread instead before this is answered. The same key asks again what came of it, and begins it only where surely none began.
    *  In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
@@ -474,6 +487,12 @@ export interface Calls extends FindCalls {
   stop: { params: Record<string, never>; result: true };
   /** 4. The plan the open thread's agent gave last, whole */
   plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
+  /** Tells its agent, at rest, to begin with that plan, of the `version` that was shown and no other. `asks`: its agent asks about it, and
+   *  is answered instead. `failed`: nothing went. `maybe`: something may have */
+  plan_start: { params: { thread: ThreadId; target: Target; version: string }; result: true };
+  /** 1 to 20 comments on that plan, as one message: all of them or none. `version` as `plan` gave it, else `changed`. `line` is one of
+   *  its lines, whole, and `n` its number where it is one of the `steps`. While its agent asks about the plan, or at rest */
+  plan_comment: { params: { thread: ThreadId; target: Target; version: string; comments: { n?: number; line: string; words: string }[] }; result: true };
   /** What a `/` can go on with. `text` goes into the box and nothing is sent; without it, it needs the agent's own screen.
    *  No `commands`: this agent can't be asked for them. `agent`: the one chosen in the box, else the thread's */
   commands: { params: { thread: ThreadId; agent?: AgentName }; result: { agent: AgentName; commands?: { name: string; about: string; kind: "own" | "skill"; text?: string }[] } };
@@ -498,7 +517,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  switch, fork, take_back, keep, rename, mark, thread_end and thread_delete. */
+ *  switch, fork, take_back, keep, mode, plan_start, plan_comment, rename, mark, thread_end and thread_delete. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =
