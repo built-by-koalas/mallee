@@ -316,10 +316,38 @@ pub(crate) fn closable_now(pane: &str, conv: Option<&str>) -> Result<(), NotSwit
     mux::try_all_panes().map_err(NotSwitched::Failed)?.iter().find(|p| p.id == pane).map_or(Ok(()), |p| closable(p, conv))
 }
 
+/// The old one goes on after all: it has its lead, those it started, and the tasks that went to the new one.
+pub(crate) fn not_replaced(old: &str, new: &str) -> Result<(), String> {
+    both_listed(old, new);
+    let _claim = names::lock()?;
+    let panes = mux::listed(None, Some(new))?;
+    let one = |pane: &str| panes.iter().find(|p| p.id == pane);
+    if let (Some(from), Some(to)) = (one(new), one(old)) {
+        let files: Vec<_> = serde_json::from_str::<Vec<String>>(&tag(old, "boards")).unwrap_or_else(|_| vec![mux::cwd(old)]).iter().map(|r| crate::board::file(r)).collect();
+        // (under the old one's own name)
+        crate::board::handoff(&files, &mux::Pane { name: to.name.clone(), ..from.clone() }, to)?;
+    } else if mux::alive(new) {
+        return Err("The two agents can't be looked at now. Nothing was closed.".into());
+    }
+    for pane in &panes {
+        if !new.is_empty() && pane.parent == new { mux::tag(&pane.id, "parent", old); }
+        if !new.is_empty() && pane.from == id_of(new) { mux::tag(&pane.id, "from", &id_of(old)); }
+    }
+    mux::untag(old, "replaced_by");
+    Ok(())
+}
+
+/// Neither of the two is hidden as one that is about to go, or to come.
+pub(crate) fn both_listed(old: &str, new: &str) {
+    if tag(old, "parent") == mux::SWITCHING { mux::tag(old, "parent", &tag(old, "parent_was")); }
+    if !new.is_empty() && tag(new, "parent") == mux::SWITCHING { mux::tag(new, "parent", &tag(old, "parent")); }
+}
+
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
 /// `conv`: what `new` was started again on. The old one is looked at once more, for it was there to be spoken to while the
-/// new one came up.
-pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>) -> Result<(), String> {
+/// new one came up. A Stop pressed there from `since` on holds for the new one: handed over, that goes on with a person's
+/// message, which an older Stop doesn't hold.
+pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>, since: u128) -> Result<(), String> {
     // (nothing is typed there from here on)
     let _input = mux::input(old)?;
     let assigned = tag(old, "boards");
@@ -329,6 +357,7 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
     let panes = mux::listed(None, Some(new))?;
     let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
     closable(p, conv).map_err(|e| e.to_string())?;
+    crate::switching::passes_on(old, new)?;
     if !p.parent.is_empty() {
         let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
         for key in ["from", "from_name", "forked", "base", "boards"] {
@@ -341,6 +370,8 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
         }
         mux::tag(new, "since", &now().to_string());
         mux::tag(new, "sent", &now().to_string());
+        // (for `both_listed`)
+        mux::tag(old, "parent_was", &p.parent);
         // Only one pane should answer to the name, even while the two overlap.
         mux::tag(old, "parent", mux::SWITCHING);
         if tag(old, "parent") != mux::SWITCHING { return Err(format!("could not detach {}", p.name)); }
@@ -355,8 +386,12 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
         if pane.parent == old { mux::tag(&pane.id, "parent", new); }
         if pane.from == from { mux::tag(&pane.id, "from", &id_of(new)); }
     }
-    // (handed over, it goes on with a person's message)
-    if conv.is_some() { crate::acts::carry_hold(old, new); }
+    // Before the look at the Stop mark: one pressed after that look finds the new one by these (`acts::hold`)
+    mux::tag(new, "replaced", &format!("{old} {} {}", p.pid, crate::koala::Target::of(p).conv));
+    mux::tag(old, "replaced_by", new);
+    crate::acts::carry_hold(old, new, since);
+    // (before the old one goes, or for a moment nobody has the conversation, and another agent could be started on it)
+    if let Some(conv) = conv { mux::tag(new, "conv", conv); }
     mux::close(old);
     Ok(())
 }

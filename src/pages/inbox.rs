@@ -447,6 +447,11 @@ impl Inbox {
             app.session.note = "An answer is still on its way".into();
             return Did::Kept;
         }
+        if app.stood_still() {
+            self.pick = None;
+            app.session.note = crate::STOOD.into();
+            return Did::Kept;
+        }
         let Some((item, q)) = self.still(app) else { return Did::Kept };
         match way(&item, &q) {
             Way::Here => {}

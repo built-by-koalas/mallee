@@ -177,7 +177,7 @@ impl App {
             return self.session.note = format!("Not queued: {e}");
         }
         // written after a Stop, it is how you go on
-        if let Some(pane) = pane { mallee::acts::goes_on(&pane); }
+        if let Some(pane) = pane { mallee::acts::goes_on(&pane, mallee::acts::now()); }
         self.session.note = format!("{target} is told once it stops working");
         self.queued.push(q);
         if !known { self.hold_back(self.queued.len() - 1, SILENT); }
