@@ -79,7 +79,7 @@ function Now({ open, koala, now, live }: { open: Open; koala: boolean; now: numb
       <p class="now">
         {koala ? <Koala thinks={true} /> : <Logo agent={s.agent} />}
         <span>{s.stopping ? "Stopping" : s.starting ? "Starting" : "Working"}</span>
-        {parts.length > 0 && <span class="doing">· {parts.join(" · ")}</span>}
+        {parts.length > 0 && <span class="doing" title={parts.join(" · ")}>· {parts.join(" · ")}</span>}
       </p>
       <p class={stuck ? "now wait" : "hidden"} role="status">{stuck ?? ""}</p>
     </>
@@ -382,7 +382,7 @@ function Fold({ says, children }: { says: ReturnType<typeof summary>; children: 
   return (
     <div class="steps">
       <button aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span class="says">{says.parts.map((p, i) => (p.name ? <b key={i}>{p.text}</b> : p.text))}</span>
+        <span class="says" title={says.parts.map((p) => p.text).join("")}>{says.parts.map((p, i) => (p.name ? <b key={i}>{p.text}</b> : p.text))}</span>
         {says.failed > 0 && <span class="failed">· {says.failed} failed</span>}
         <span class="arrow" aria-hidden="true">{open ? "⌄" : "›"}</span>
       </button>
