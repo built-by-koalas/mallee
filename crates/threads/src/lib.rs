@@ -247,20 +247,81 @@ pub fn resume(c: &Conversation) -> Vec<String> {
 /// where this machine's agent keeps the conversations of `to` (its usual account), the folder rewritten: the
 /// agent resumes it here. Claude and Pi use project folders. Codex uses a dated rollout.
 pub fn placed(agent: &str, file: &str, from: &str, to: &str, text: &str) -> Result<PathBuf, String> {
-    let home = homes(agent).into_iter().next().map(|(_, h)| h).ok_or(format!("{agent} keeps no folder here"))?;
+    let Some((all, name)) = kept_in(agent, file, to)? else { return codex::place(&home_of(agent)?, file, from, to, text) };
+    let path = all.join(name).join(file);
+    put(&path, &text.replace(&format!("\"{from}\""), &format!("\"{to}\"")))?;
+    Ok(path)
+}
+
+/// Whether `placed` would write over nothing: asked before anything else of the thread is moved. `to` is None while its
+/// folder isn't made yet: then no copy of it here, wherever it is, may have gone on.
+pub fn placeable(agent: &str, file: &str, from: &str, to: Option<&str>, text: &str) -> Result<(), String> {
+    let Some((all, name)) = kept_in(agent, file, to.unwrap_or_default())? else { return codex::placeable(&home_of(agent)?, file, from, to, text) };
+    match to {
+        Some(_) => lacks_nothing(&all.join(name).join(file), text),
+        None => entries(&all).iter().try_for_each(|dir| lacks_nothing(&dir.join(file), text)),
+    }
+}
+
+fn home_of(agent: &str) -> Result<PathBuf, String> {
+    homes(agent).into_iter().next().map(|(_, h)| h).ok_or(format!("{agent} keeps no folder here"))
+}
+
+/// The folder an agent keeps its folders of conversations in, and its name for that of `to`. None for codex, which has
+/// them by date.
+fn kept_in(agent: &str, file: &str, to: &str) -> Result<Option<(PathBuf, String)>, String> {
+    let home = home_of(agent)?;
     let there = match agent {
-        "codex" => return codex::place(&home, file, from, to, text),
-        "claude" => home.join("projects").join(claude::name_of(to)),
-        "pi" => home.join("sessions").join(pi::name_of(to)),
+        "codex" => return Ok(None),
+        "claude" => (home.join("projects"), claude::name_of(to)),
+        "pi" => (home.join("sessions"), pi::name_of(to)),
         _ => return Err(format!("{agent}'s conversations are not kept by folder: it cannot be moved")),
     };
     if file.is_empty() || file.contains('/') || file.starts_with('.') {
         return Err(format!("{file}: not a transcript's name"));
     }
-    std::fs::create_dir_all(&there).map_err(|e| format!("{}: {e}", there.display()))?;
-    let path = there.join(file);
-    std::fs::write(&path, text.replace(&format!("\"{from}\""), &format!("\"{to}\""))).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path)
+    Ok(Some(there))
+}
+
+/// In what is said where a conversation isn't written over.
+pub const WENT_ON: &str = "has turns there that this one lacks";
+
+/// Refuses where the conversation at `path` has turns that `text` lacks: written over, they would be gone.
+fn lacks_nothing(path: &Path, text: &str) -> Result<(), String> {
+    let there = match std::fs::read(path) {
+        Ok(there) => there,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let there = String::from_utf8_lossy(&there);
+    let has: std::collections::HashSet<_> = turn_ids(text).collect();
+    // (a line cut off in the middle is none of its own where this one has it whole)
+    if turn_ids(&there).all(|t| has.contains(&t) || text.lines().any(|l| l.starts_with(&t))) { return Ok(()); }
+    Err(format!("The thread went on in {}: it {WENT_ON}. Nothing was overwritten.", path.parent().unwrap_or(path).display()))
+}
+
+/// What tells each turn of a transcript from the others: the id its agent gave it, else its whole line. Only what a person
+/// or the agent said or did: what claude writes by itself, as when it is opened again, is none (its notes and hooks'
+/// words, a reply it made without its model, a command of its own screen).
+fn turn_ids(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines().filter(|l| !l.trim().is_empty()).filter_map(|line| match serde_json::from_str::<Value>(line) {
+        Ok(row) if row["isMeta"] == true || row["promptSource"] == "system" || row["message"]["model"] == "<synthetic>"
+            || row["message"]["content"].as_str().is_some_and(|t| ["<command-name>", "<command-message>", "<local-command-"].iter().any(|own| t.starts_with(own))) => None,
+        Ok(row) if matches!(row["type"].as_str(), Some("user" | "assistant" | "message" | "response_item")) => {
+            Some(row["uuid"].as_str().or(row["id"].as_str()).unwrap_or(line).to_string())
+        }
+        Ok(_) => None,
+        Err(_) => Some(line.to_string()),
+    })
+}
+
+/// Writes a conversation where its agent keeps it, never over turns that this one lacks.
+// ponytail: an agent that writes there between the look and the write loses that; a lock would need the agents to know it
+fn put(path: &Path, text: &str) -> Result<(), String> {
+    lacks_nothing(path, text)?;
+    let failed = |e| format!("{}: {e}", path.display());
+    std::fs::create_dir_all(path.parent().unwrap_or(path)).map_err(failed)?;
+    std::fs::write(path, text).map_err(failed)
 }
 
 pub fn copied(c: &Conversation, to: &str) -> Result<Conversation, String> {
@@ -274,10 +335,8 @@ pub fn copied(c: &Conversation, to: &str) -> Result<Conversation, String> {
     }
     let (Some(dir), Some(file)) = (c.file.parent().and_then(Path::parent), c.file.file_name()) else { return Err(format!("{}: not a file", c.file.display())) };
     let text = std::fs::read_to_string(&c.file).map_err(|e| format!("{}: {e}", c.file.display()))?;
-    let there = dir.join(name);
-    std::fs::create_dir_all(&there).map_err(|e| format!("{}: {e}", there.display()))?;
-    let file = there.join(file);
-    std::fs::write(&file, text.replace(&format!("\"{}\"", c.cwd), &format!("\"{to}\""))).map_err(|e| format!("{}: {e}", file.display()))?;
+    let file = dir.join(name).join(file);
+    put(&file, &text.replace(&format!("\"{}\"", c.cwd), &format!("\"{to}\"")))?;
     Ok(Conversation { cwd: to.to_string(), file, ..c.clone() })
 }
 
@@ -1691,6 +1750,40 @@ mod tests {
         assert_eq!(to.file, home.join(claude::name_of("/w/b")).join("s1.jsonl"));
         assert_eq!(std::fs::read_to_string(&to.file).unwrap(), "{\"cwd\":\"/w/b\",\"text\":\"/w/a/x.rs\"}\n", "only the folder it was had in");
         assert_eq!(copied(&Conversation { agent: "codex", ..c.clone() }, "/w/b").unwrap().file, c.file, "codex resumes by id");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_conversation_that_went_on_is_never_written_over() {
+        let home = std::env::temp_dir().join(format!("mallee-threads-went-on-{}", std::process::id()));
+        let turn = |id: &str, cwd: &str| format!("{{\"type\":\"user\",\"uuid\":\"{id}\",\"cwd\":\"{cwd}\"}}\n");
+        let (a, b) = (home.join(claude::name_of("/w/a")).join("s1.jsonl"), home.join(claude::name_of("/w/b")).join("s1.jsonl"));
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        std::fs::write(&a, turn("1", "/w/a")).unwrap();
+        let c = Conversation { agent: "claude", id: "s1".into(), file: a.clone(), cwd: "/w/a".into(), ..Default::default() };
+        copied(&c, "/w/b").unwrap();
+        // more said here only: it goes there. claude was opened there and nothing said: its own lines are no turns
+        let own = [
+            serde_json::json!({"type": "mode", "mode": "default"}), serde_json::json!({"type": "last-prompt", "leafUuid": "1"}),
+            serde_json::json!({"type": "attachment", "uuid": "o1", "attachment": {"type": "hook_success", "hookEvent": "SessionStart"}}),
+            serde_json::json!({"type": "system", "uuid": "o2", "subtype": "informational", "isMeta": false}),
+            serde_json::json!({"type": "user", "uuid": "o3", "isMeta": true, "message": {"role": "user", "content": "Go on."}}),
+            serde_json::json!({"type": "assistant", "uuid": "o4", "message": {"role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": "No response."}]}}),
+            serde_json::json!({"type": "user", "uuid": "o5", "message": {"role": "user", "content": "<command-name>/status</command-name>"}}),
+            serde_json::json!({"type": "user", "uuid": "o6", "promptSource": "system", "message": {"role": "user", "content": "<task-notification>done</task-notification>"}}),
+        ].map(|line| format!("{line}\n")).concat();
+        std::fs::write(&b, turn("1", "/w/b") + &own).unwrap();
+        std::fs::write(&a, turn("1", "/w/a") + &turn("2", "/w/a")).unwrap();
+        copied(&c, "/w/b").unwrap();
+        let there = turn("1", "/w/b") + &turn("2", "/w/b");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), there);
+        // and there too: neither is lost
+        let there = there + &turn("3", "/w/b");
+        std::fs::write(&b, &there).unwrap();
+        std::fs::write(&a, turn("1", "/w/a") + &turn("2", "/w/a") + &turn("4", "/w/a")).unwrap();
+        let said = copied(&c, "/w/b").err().unwrap_or_default();
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), there);
+        assert!(said.contains("went on in"), "{said}");
         let _ = std::fs::remove_dir_all(home);
     }
 

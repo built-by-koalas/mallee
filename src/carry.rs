@@ -86,6 +86,21 @@ pub fn carry(spots: &[Spot], name: &str, c: &Conversation, from: &str, to: Optio
         Some(_) => run(from, "cat", &[&c.file.to_string_lossy()], None)?,
         None => std::fs::read(&c.file).map_err(|e| format!("{}: {e}", c.file.display()))?,
     };
+    let text = String::from_utf8_lossy(&text);
+    let file = c.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let src = remote::split(from).1;
+    // said more over there since: refused before a commit or a file goes
+    let dst = existing.map(|w| remote::split(&w.path).1);
+    match to {
+        Some(_) => run(&root, "mallee", &["thread", "place", c.agent, &file, src, dst.unwrap_or_default(), "--check"], Some(text.as_bytes())).map(drop),
+        None => mallee_threads::placeable(c.agent, &file, src, dst, &text),
+    }.map_err(|e| {
+        let there = to.unwrap_or(crate::places::this_host());
+        if e.contains(mallee_threads::WENT_ON) { format!("The thread went on over there: it has turns on {there} that this one lacks. Nothing was carried") }
+        // its usage, for a word it doesn't know
+        else if e.contains("mallee thread place <agent>") { format!("Mallee on {there} is older and would write over what was said there: update it. Nothing was carried") }
+        else { e }
+    })?;
     let head = run(from, "git", &["rev-parse", "HEAD"], None)?;
     let head = std::str::from_utf8(&head).map_err(|e| e.to_string())?.trim();
     let carried = format!("refs/mallee/carried/{head}");
@@ -131,9 +146,7 @@ pub fn carry(spots: &[Spot], name: &str, c: &Conversation, from: &str, to: Optio
         run(&there, "tar", &["-xkf", "-"], Some(&untracked))?;
     }
     // the conversation, placed where the agent there keeps it for that worktree
-    let text = String::from_utf8_lossy(&text);
-    let file = c.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    let (src, dst) = (remote::split(from).1, remote::split(&there).1);
+    let dst = remote::split(&there).1;
     let path = match to {
         Some(_) => String::from_utf8_lossy(&run(&there, "mallee", &["thread", "place", c.agent, &file, src, dst], Some(text.as_bytes()))?).trim().to_string(),
         None => mallee_threads::placed(c.agent, &file, src, dst, &text)?.to_string_lossy().into_owned(),

@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 
 use super::{Conversation, Ctx, Turn, Usage, jsonl, mtime, tool_turn};
 
-/// Import a Codex rollout by its original session ID and date. Keep message
+/// The folder a Codex rollout is imported to, by its original session ID and date, and its text for `to`. Keep message
 /// bodies and historical tool output verbatim, even when they mention the old path.
-pub(super) fn place(home: &Path, file: &str, from: &str, to: &str, text: &str) -> Result<PathBuf, String> {
+fn imported(home: &Path, file: &str, from: &str, to: &str, text: &str) -> Result<(PathBuf, String), String> {
     let bad = "Expected a Codex rollout with matching session metadata";
     let name = file.strip_prefix("rollout-").and_then(|s| s.strip_suffix(".jsonl")).ok_or(bad)?;
     let stamp = name.get(..19).ok_or(bad)?;
@@ -39,7 +39,20 @@ pub(super) fn place(home: &Path, file: &str, from: &str, to: &str, text: &str) -
         }
         body.push('\n');
     }
-    let dir = home.join("sessions").join(&stamp[..4]).join(&stamp[5..7]).join(&stamp[8..10]);
+    Ok((home.join("sessions").join(&stamp[..4]).join(&stamp[5..7]).join(&stamp[8..10]), body))
+}
+
+/// Whether `place` would take it, asked before anything else of the thread is moved.
+pub(super) fn placeable(home: &Path, file: &str, from: &str, to: Option<&str>, text: &str) -> Result<(), String> {
+    let (dir, body) = imported(home, file, from, to.unwrap_or(from), text)?;
+    let path = dir.join(file);
+    if !path.exists() || to.is_some() && std::fs::read_to_string(&path).is_ok_and(|existing| existing == body) { return Ok(()); }
+    super::lacks_nothing(&path, text)?;
+    Err("This codex thread is there already, and codex's sessions are never replaced: go on with it there".into())
+}
+
+pub(super) fn place(home: &Path, file: &str, from: &str, to: &str, text: &str) -> Result<PathBuf, String> {
+    let (dir, body) = imported(home, file, from, to, text)?;
     let path = dir.join(file);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Never replace an existing or still-active session on the receiving machine.
@@ -51,7 +64,7 @@ pub(super) fn place(home: &Path, file: &str, from: &str, to: &str, text: &str) -
     let mut f = options.write(true).create_new(true).open(&tmp).map_err(|e| e.to_string())?;
     let result = std::io::Write::write_all(&mut f, body.as_bytes()).and_then(|_| std::fs::hard_link(&tmp, &path));
     let _ = std::fs::remove_file(&tmp);
-    result.map_err(|e| format!("Cannot import Codex session {id}: {e}"))?;
+    result.map_err(|e| format!("Cannot import Codex session {file}: {e}"))?;
     Ok(path)
 }
 
@@ -65,6 +78,8 @@ fn placed_rollout_keeps_history_and_never_overwrites_a_diverged_session() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text.replace("\"cwd\":\"/a\"", "\"cwd\":\"/b\""));
     assert_eq!(path, place(&home, name, "/a", "/b", text).unwrap());
     assert!(place(&home, name, "/a", "/c", text).is_err());
+    // asked first, it is the same answer
+    assert!(placeable(&home, name, "/a", Some("/b"), text).is_ok() && placeable(&home, name, "/a", Some("/c"), text).is_err());
     assert!(place(&home, name, "/wrong", "/b", text).is_err());
     assert!(place(&home, &name.replace("abcd", "../outside"), "/a", "/b", text).is_err());
     std::fs::remove_dir_all(home).unwrap();
