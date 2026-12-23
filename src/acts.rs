@@ -214,27 +214,12 @@ fn said(refused: Option<&usage::Refused>) -> String {
 }
 
 /// Why nothing should be started on this model now ("" the agent as a whole), in the same words: only a limit that is known to be
-/// reached, with its end. Reads the agent's files: off the screen's thread.
-pub fn at_limit(agent: &str, model: &str) -> Option<String> {
-    usage::at_limit(agent, "", model).map(|l| said(Some(&usage::Refused::Until(l))))
-}
-
-/// Limit status for `(agent, model)` (`""` for the agent as a whole): `(words, until_rfc3339, known_end)`.
-/// Known-end limits come from [`at_limit`] (forbidding); unknown-end reached limits come from
-/// `usage::limits` in the same wording (marking without forbidding). Reads the agent's files: off the screen's thread.
-pub fn limit_mark(agent: &str, model: &str) -> Option<(String, Option<String>, bool)> {
-    if let Some(words) = at_limit(agent, model) {
-        let until = usage::at_limit(agent, "", model).and_then(|l| l.resets_at.map(crate::types::rfc3339));
-        return Some((words, until, true));
-    }
-    let model = model.split('[').next().unwrap_or("");
-    let unknown = usage::limits(agent).into_iter().find(|l| {
-        l.reached
-            && l.resets_at.is_none()
-            && l.account.is_empty()
-            && (l.models.is_empty() || (!model.is_empty() && l.models.iter().any(|m| m.contains(model))))
-    })?;
-    Some((said(Some(&usage::Refused::Until(unknown))), None, false))
+/// reached, with its end, in seconds since 1970. `conversation`: of the account that has it, "" the usual one. Reads the
+/// agent's files: off the screen's thread.
+pub fn at_limit(agent: &str, conversation: &str, model: &str) -> Option<(String, i64)> {
+    let l = usage::at_limit(agent, &usage::account_of(agent, conversation), model)?;
+    let ends = l.resets_at?;
+    Some((said(Some(&usage::Refused::Until(l))), ends))
 }
 
 /// How an agent stands whose last turn was refused at its limit, in words: until when, or that it is over.

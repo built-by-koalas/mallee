@@ -944,8 +944,8 @@ struct App {
     /// the models with their words and the person's rules, and what each agent starts on with none named, as the panel opened
     catalog: Vec<models::CatalogAgent>,
     unnamed: Vec<(String, Result<String, String>)>,
-    /// what is at its limit, by agent and model ("" the agent as a whole)
-    at_limit: HashMap<(String, String), String>,
+    /// what is at its limit, by agent and model ("" the agent as a whole), and when that ends
+    at_limit: HashMap<(String, String), (String, i64)>,
     /// an effort picked there that is no part of the model's name
     ribbon_effort: Option<String>,
     mode_pick: usize,
@@ -1574,9 +1574,11 @@ impl App {
         self.unnamed = self.ribbon_agents().into_iter().map(|a| { let on = self.session.unnamed(&a); (a, on) }).collect();
         // (read from the agents' files: not on the screen's thread)
         let models: Vec<_> = self.ribbon_agents().into_iter().flat_map(|a| self.session.models_of(&a).into_iter().map(move |m| (a.clone(), m))).collect();
-        let tx = self.session.tx.clone();
+        // (the agent that runs is on the account that has its conversation)
+        let (tx, runs, conversation) = (self.session.tx.clone(), self.session.runs().to_string(), self.session.target().conversation);
         thread::spawn(move || {
-            let _ = tx.send(Msg::AtLimit(models.into_iter().filter_map(|(a, m)| mallee::acts::at_limit(&a, &m).map(|says| ((a, m), says))).collect()));
+            let limit = |a: &str, m: &str| mallee::acts::at_limit(a, if a == runs { &conversation } else { "" }, m);
+            let _ = tx.send(Msg::AtLimit(models.into_iter().filter_map(|(a, m)| limit(&a, &m).map(|says| ((a, m), says))).collect()));
         });
     }
 
@@ -1595,7 +1597,10 @@ impl App {
         self.ruled_out(agent, model).or_else(|| self.limit_of(agent, model).cloned())
     }
 
-    pub fn limit_of(&self, agent: &str, model: &str) -> Option<&String> { self.at_limit.get(&(agent.to_string(), model.to_string())) }
+    /// (one can end while the panel is open)
+    pub fn limit_of(&self, agent: &str, model: &str) -> Option<&String> {
+        self.at_limit.get(&(agent.to_string(), model.to_string())).filter(|(_, ends)| mallee::session::now() < *ends).map(|(says, _)| says)
+    }
 
     fn ruled_out(&self, agent: &str, model: &str) -> Option<String> {
         if model.is_empty() { return self.starts_on(agent)?.as_ref().err().cloned(); }

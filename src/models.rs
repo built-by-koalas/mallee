@@ -1087,11 +1087,23 @@ pub fn mark_limits_with(
     }
 }
 
-/// Marks agents and models at their plan limit via [`crate::acts::limit_mark`] (built on
-/// `acts::at_limit` and `usage::limits`, no new file reader). Reads agent files: call off the
-/// terminal's screen thread.
+/// Marks agents and models at their plan limit via [`crate::acts::at_limit`] (forbidding known-end
+/// limits) and `usage::limits` (marking unknown-end reached limits without forbidding), with no new
+/// file reader. Reads agent files: call off the terminal's screen thread.
 pub fn mark_limits(entries: &mut [CatalogAgent]) {
-    mark_limits_with(entries, crate::acts::limit_mark);
+    mark_limits_with(entries, |agent, model| {
+        if let Some((words, ends)) = crate::acts::at_limit(agent, "", model) {
+            return Some((words, Some(crate::types::rfc3339(ends)), true));
+        }
+        let base = model.split('[').next().unwrap_or("");
+        let has_unknown = mallee_threads::usage::limits(agent).into_iter().any(|l| {
+            l.reached
+                && l.resets_at.is_none()
+                && l.account.is_empty()
+                && (l.models.is_empty() || (!base.is_empty() && l.models.iter().any(|m| m.contains(base))))
+        });
+        has_unknown.then(|| (format!("{}, end not known", crate::sub::LIMIT), None, false))
+    });
 }
 
 /// Formats a single model's detail text (`about`, `default`, `retires`, `rule`, limit `why`).

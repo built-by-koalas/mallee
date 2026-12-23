@@ -20,7 +20,8 @@ pub(super) fn alone(name: &str, test: impl FnOnce()) {
     let whole = if name.contains("::") { name.to_string() } else { format!("{}::{name}", std::thread::current().name().unwrap().rsplit_once("::").unwrap().0) };
     run.args(["--exact", &whole, "--nocapture"]).current_dir(home.path()).env("MALLEE_PLAN_COMMENTS", "1");
     for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
-    for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
+    // (nor a person's own agents' folders)
+    for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"] { run.env_remove(var); }
     let out = run.output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
@@ -2050,15 +2051,18 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         assert!(app.switch_line().is_some_and(|l| l.is_ok()));
         // at its limit it can't be chosen until then, and an agent whose every model is can't be either; a rule is said first
         let says = "limit reached: goes on 16:59";
-        let limits = |all: &[(&str, &str)]| Msg::AtLimit(all.iter().map(|(a, m)| ((a.to_string(), m.to_string()), says.to_string())).collect());
-        hear(&mut app, &tx, limits(&[("claude", ""), ("claude", "fable"), ("claude", "sonnet")]));
+        let limits = |all: &[(&str, &str)], ends| Msg::AtLimit(all.iter().map(|(a, m)| ((a.to_string(), m.to_string()), (says.to_string(), ends))).collect());
+        hear(&mut app, &tx, limits(&[("claude", ""), ("claude", "fable"), ("claude", "sonnet")], i64::MAX));
         for (model, why) in [("sonnet", "claude · sonnet: limit reached: goes on 16:59"), ("fable", "claude · fable: your rule: never"), ("", "claude: limit reached: goes on 16:59")] {
             app.ribbon_to("claude", model);
             assert_eq!(app.switch_line(), Some(Err(why.into())));
         }
         app.ribbon_to("claude", "opus");
         assert!(app.switch_line().is_some_and(|l| l.is_ok()));
-        hear(&mut app, &tx, limits(&[]));
+        // it ended while the panel was open
+        hear(&mut app, &tx, limits(&[("claude", "sonnet")], mallee::session::now()));
+        app.ribbon_to("claude", "sonnet");
+        assert!(app.switch_line().is_some_and(|l| l.is_ok()));
         // found by typing: grey, after the others, with the reason
         for c in "claude".chars() { app.key(KeyCode::Char(c).into()); }
         let models: Vec<_> = app.panel_found().into_iter().filter_map(|g| if let Go::Model(_, m) = g { Some(m) } else { None }).collect();
@@ -2078,6 +2082,25 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
             app.open_ribbon();
             assert!(app.ribbon_row == row, "{said}");
         }
+    });
+}
+
+/// The thread's own account counts for the agent that runs, the usual one for every other start.
+#[test]
+fn a_limit_is_that_of_the_account_the_thread_is_on() {
+    alone("a_limit_is_that_of_the_account_the_thread_is_on", || {
+        let now = mallee::session::now();
+        let at = mallee::readers::rfc3339(now - 50);
+        let dir = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap()).join("mallee/accounts/codex/work/sessions/2026/12/23");
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = |payload| serde_json::json!({"timestamp": at, "type": "event_msg", "payload": payload}).to_string();
+        std::fs::write(dir.join("rollout-2026-12-23T03-04-05-c9.jsonl"), [
+            entry(serde_json::json!({"type": "token_count", "rate_limits": {"limit_id": "codex", "primary": {"used_percent": 100.0, "window_minutes": 10080, "resets_at": now + 9000}, "secondary": null}})),
+            entry(serde_json::json!({"type": "task_complete", "error": {"codex_error_info": "usage_limit_exceeded"}})),
+        ].join("\n") + "\n").unwrap();
+        let limit = |conversation| mallee::acts::at_limit("codex", conversation, "");
+        assert!(limit("c9").is_some_and(|(says, ends)| says.starts_with("limit reached: goes on ") && ends == now + 9000));
+        assert_eq!((limit(""), limit("c1")), (None, None));
     });
 }
 
