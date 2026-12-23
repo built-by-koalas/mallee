@@ -249,8 +249,16 @@ fn sends(dir: &Path) {
     queue.queue = ["queued words", "after it"].map(|w| w.to_string().into()).into();
     queue.observe_turn(sub::State::Working);
     queue.see(Default::default());
+    // its screen alone, maybe half drawn, sends nothing: what its hooks say on its pane here is read first, as the app does
     sends_queued(&mut queue);
+    assert_eq!(waiting(&queue), ["queued words", "after it"]);
+    let (state, title) = mux::state_and_title(&pane("typed").id).unwrap();
+    queue.take(Msg::Pane(0, state, title));
+    assert!(queue.rested, "at rest by its hooks too");
+    sends_queued(&mut queue);
+    assert_eq!(waiting(&queue), ["after it"], "tried");
     returned(&mut queue);
+    assert!(queue.note.contains("mini is offline."), "{}", queue.note);
     assert_eq!(waiting(&queue), ["queued words", "after it"]);
     let mut first = session(pane("typed").id);
     (first.first, first.first_after) = (Some("first words".into()), Some(Instant::now()));
