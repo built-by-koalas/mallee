@@ -78,6 +78,14 @@ pub fn set_value(list: &str, id: &str, value: Option<&str>) -> Result<Vec<(Strin
     change_values(list, |all| put(all, id, value))
 }
 
+/// One thread's value set, or left as it is: `value` is asked under the list's lock, with what stands there now.
+pub(crate) fn settle_value(list: &str, id: &str, value: impl FnOnce(Option<&str>) -> Option<String>) -> Result<(), String> {
+    change_values(list, |all| {
+        let had = all.iter().find(|(i, _)| i == id).map(|(_, v)| v.as_str());
+        if let Some(v) = value(had) { put(all, id, Some(&v)); }
+    }).map(drop)
+}
+
 /// Every thread of one value (a section) moved to just before the first of another, as sections
 /// are ordered by hand.
 pub fn move_before(list: &str, value: &str, other: &str) -> Result<Vec<(String, String)>, String> {
