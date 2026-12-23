@@ -513,11 +513,19 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
             crate::acts::may_ask(p)?;
+            let was = board::read(&f).into_iter().find(|t| t.n == n);
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
             remember_board(&p.id, root);
             drop(claim);
-            assign(p, &t.what)?;
-            let kept = tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
+            let words = format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what);
+            let kept = assign(p, &t.what).and_then(|()| tell_or_hold(p, &words)).map_err(|e| {
+                if maybe_sent(&e) { return e; }
+                // neither sent nor kept: anybody can have it
+                match names::lock().and_then(|_claim| was.map_or(Ok(()), |was| board::put_back(&f, was, &t))) {
+                    Ok(()) => e,
+                    Err(why) => format!("{e} {why}"),
+                }
+            })?;
             println!("{}", kept.unwrap_or_else(|| format!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name)));
         }
         "take" => {

@@ -1949,6 +1949,37 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_task_of_the_board_that_was_neither_sent_nor_kept_is_free_again() {
+        apart("a_task_of_the_board_that_was_neither_sent_nor_kept_is_free_again", || {
+            let shop = std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join("shop");
+            std::fs::create_dir_all(&shop).unwrap();
+            std::env::set_current_dir(&shop).unwrap();
+            let root = crate::sub::root().unwrap();
+            let space = tmux::session(&root);
+            let [unclear, asks] = ["unclear", "asks"].map(|name| {
+                let p = resting(name, "");
+                for (k, v) in [("name", name), ("space", space.as_str()), ("parent", "-")] { tag(&p.id, k, v); }
+                p
+            });
+            // whether it has the task before this one isn't clear: it gets no other. The second is kept for one that asks
+            for (k, v) in [("pending", "Mend the fence"), ("typed", "1")] { tag(&unclear.id, k, v); }
+            tag(&asks.id, "state", "asks");
+            let board = |words: &[&str]| crate::sub::run(&[&["board"][..], words].concat().iter().map(|w| w.to_string()).collect::<Vec<_>>());
+            let task = || crate::board::read(&crate::board::file(&root)).remove(0);
+            board(&["add", "Paint the gate"]).unwrap();
+            let before = task();
+            let refused = board(&["give", "1", "unclear"]);
+            let free = task();
+            let given = board(&["give", "1", "asks"]);
+            let (taken, kept) = (task(), tagged(&asks.id, "pending"));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(refused.as_ref().is_err_and(|e| e.contains("Not sent and not kept")), "{refused:?}");
+            assert_eq!(free, before);
+            assert!(given.is_ok() && taken.name == "asks" && kept.contains("Paint the gate"), "{given:?} {taken:?} {kept}");
+        });
+    }
+
     /// A start that fails takes the task kept for its helper away (`sub::start`), mostly with the pane.
     #[test]
     fn a_second_task_is_not_lost_with_a_helper_that_does_not_come_up() {
