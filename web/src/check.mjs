@@ -55,6 +55,22 @@ async function working() {
 }
 
 const rules = {
+  async "whoever turns the wheel on at the end moves nothing, and a long question read so is answered by one press"() {
+    const p = await open("/t/till?sample=long");
+    const slid = async () => { await p.mouse.move(700, 400); for (let i = 0; i < 6; i++) { await p.mouse.wheel(0, 500); await p.waitForTimeout(40); } await p.waitForTimeout(300); return p.evaluate(() => [scrollY, document.scrollingElement.scrollHeight - innerHeight]); };
+    assert.deepEqual(await slid(), [0, 0], "a long thread");
+    await p.goto(`${AT}/t/ask-tall?sample=cards`);
+    await p.locator(".q").waitFor();
+    await p.waitForTimeout(900); // (the card takes nothing as it has just appeared)
+    await p.locator(".q-option").first().click();
+    await p.mouse.move(700, 400);
+    for (let i = 0; i < 20; i++) { await p.mouse.wheel(0, i < 8 ? -200 : 200); await p.waitForTimeout(50); }
+    await p.locator("#q-hint", { hasText: "Not sent yet." }).waitFor();
+    assert.deepEqual(await slid(), [0, 0], "a long question");
+    await p.waitForTimeout(900);
+    await p.locator(".q-send button").click();
+    await p.waitForFunction(() => window.answers?.length === 1);
+  },
   async "words are said once, and leave the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("Dress it");
