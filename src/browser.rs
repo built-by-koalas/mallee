@@ -188,19 +188,26 @@ mod tests {
     #[test]
     fn a_window_that_stood_still_answers_nothing_until_it_has_looked_again() {
         alone("browser::tests::a_window_that_stood_still_answers_nothing_until_it_has_looked_again", || {
-            use std::time::{Duration, Instant};
+            use std::time::{Duration, Instant, SystemTime};
             let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap();
+            let goes_on = |app: &mut App, ms| { app.looked = (ago(ms), SystemTime::now()); app.goes_on(); };
             for key in [KeyCode::Enter, KeyCode::Char('1')] {
                 let new = || { let (mut app, tx) = app(); drawn(&mut app, runs("npm test")); app.question.met = false; (app, tx) };
                 // slow, as on a computer at work: the answer goes
                 let (mut slow, _tx) = new();
-                slow.goes_on(ago(3000));
+                goes_on(&mut slow, 500);
                 slow.key(key.into());
                 assert!(slow.question.sending, "{key:?} {:?}", slow.question.error);
+                // the computer slept: its one clock stood, the other didn't
+                let (mut slept, _tx) = new();
+                slept.looked = (Instant::now(), SystemTime::now() - Duration::from_secs(60));
+                slept.goes_on();
+                slept.key(key.into());
+                assert!(!slept.question.sending, "{key:?}");
                 // it stood still: twice pressed as well, and a choice made before is made anew
                 let (mut app, _tx) = new();
                 app.question.pick = Some(0);
-                app.goes_on(ago(5000));
+                goes_on(&mut app, 5000);
                 assert!(app.question.pick.is_none());
                 for _ in 0..2 { app.key(key.into()); }
                 assert!(!app.question.sending && app.question.error.as_deref() == Some(crate::STOOD), "{key:?} {:?}", app.question.error);
@@ -215,11 +222,11 @@ mod tests {
                 let asks = Asks { prompt: Some("one".into()), conv: "c1".into(), text: "Which fruit?".into(), options: vec!["Apple".into(), "Pear".into()],
                     selected: 1, numbered: true, ..Default::default() };
                 for (agent, came) in ["claude", "codex", "grok"].into_iter().flat_map(|a| [(a, false), (a, true)]) {
-                    for (stood, goes) in [(3000, true), (5000, false)] {
+                    for (stood, goes) in [(500, true), (1000, false), (3000, false)] {
                         let (mut app, tx) = new();
                         app.session.agent = agent.into();
                         drawn(&mut app, asks.clone());
-                        app.goes_on(ago(stood));
+                        goes_on(&mut app, stood);
                         if came { hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(asks.clone()), ..Default::default() })); }
                         app.key(key.into());
                         assert_eq!(app.question.sending, goes, "{agent} {came} {stood} {key:?} {:?}", app.question.error);
