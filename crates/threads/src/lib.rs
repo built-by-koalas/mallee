@@ -249,8 +249,13 @@ pub fn resume(c: &Conversation) -> Vec<String> {
 pub fn placed(agent: &str, file: &str, from: &str, to: &str, text: &str) -> Result<PathBuf, String> {
     let Some((all, name)) = kept_in(agent, file, to)? else { return codex::place(&home_of(agent)?, file, from, to, text) };
     let path = all.join(name).join(file);
-    put(&path, &text.replace(&format!("\"{from}\""), &format!("\"{to}\"")))?;
+    put(&path, &moved(text, from, to))?;
     Ok(path)
+}
+
+/// A transcript with its folder rewritten, as JSON writes it: a " or \ in a folder's name is escaped there.
+fn moved(text: &str, from: &str, to: &str) -> String {
+    text.replace(&Value::from(from).to_string(), &Value::from(to).to_string())
 }
 
 /// Whether `placed` would write over nothing: asked before anything else of the thread is moved. `to` is None while its
@@ -334,7 +339,7 @@ pub fn copied(c: &Conversation, to: &str) -> Result<Conversation, String> {
     let (Some(dir), Some(file)) = (c.file.parent().and_then(Path::parent), c.file.file_name()) else { return Err(format!("{}: not a file", c.file.display())) };
     let text = std::fs::read_to_string(&c.file).map_err(|e| format!("{}: {e}", c.file.display()))?;
     let file = dir.join(name).join(file);
-    put(&file, &text.replace(&format!("\"{}\"", c.cwd), &format!("\"{to}\"")))?;
+    put(&file, &moved(&text, &c.cwd, to))?;
     Ok(Conversation { cwd: to.to_string(), file, ..c.clone() })
 }
 
@@ -1803,6 +1808,19 @@ mod tests {
         assert_eq!((was.as_str(), std::fs::read_to_string(&path).unwrap().as_str()), ("{\"n\":1}\n", "{\"n\":2}\n"), "written beside it, not into it");
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "nothing left beside it");
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_folder_with_a_quote_in_its_name_is_rewritten_as_json() {
+        let (from, to) = (r#"/w/the "old" shop"#, r#"/w/a\b "new""#);
+        let home = std::env::temp_dir().join(format!("mallee-threads-quoted-{}", std::process::id()));
+        let file = home.join("from/s1.jsonl");
+        std::fs::create_dir_all(home.join("from")).unwrap();
+        std::fs::write(&file, serde_json::json!({"type": "user", "cwd": from}).to_string()).unwrap();
+        let there = copied(&Conversation { agent: "claude", id: "s1".into(), file, cwd: from.into(), ..Default::default() }, to).unwrap();
+        let line = std::fs::read_to_string(there.file).unwrap();
+        let _ = std::fs::remove_dir_all(home);
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["cwd"], to, "{line}");
     }
 
     #[test]
