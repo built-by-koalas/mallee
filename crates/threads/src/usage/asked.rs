@@ -12,11 +12,11 @@ type Window = (String, Option<f64>, Option<i64>, bool, Vec<String>);
 
 /// Why an asking brought nothing. mallee's own words, never the agent's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Failed { NotInstalled, NoAnswer, Unreadable }
+pub enum Failed { NotInstalled, TooOld, NoAnswer, Unreadable }
 
 impl Failed {
     fn says(self) -> &'static str {
-        match self { Failed::NotInstalled => "not installed here", Failed::NoAnswer => "didn't answer", Failed::Unreadable => "its answer couldn't be read" }
+        match self { Failed::NotInstalled => "not installed here", Failed::TooOld => "needs agy 1.5.22", Failed::NoAnswer => "didn't answer", Failed::Unreadable => "its answer couldn't be read" }
     }
 }
 
@@ -44,8 +44,8 @@ fn keep(dir: &Path, agent: &str, limits: Result<&[Limit], Failed>, sizes: Option
     let mut a = read(dir, agent).unwrap_or_default();
     match limits {
         Ok(limits) => {
-            // (an end that is past already is no end: a clock that is off, or a 0)
-            a.windows = limits.iter().map(|l| (l.name.clone(), l.used_percent, l.resets_at.filter(|at| *at > now), l.reached, l.models.clone())).collect();
+            // (0 is no end. One just past is one: that window is over)
+            a.windows = limits.iter().map(|l| (l.name.clone(), l.used_percent, l.resets_at.filter(|at| *at > 0), l.reached, l.models.clone())).collect();
             (a.at, a.failed) = (Some(now), None);
         }
         Err(why) => a.failed = Some((now, why)),
@@ -59,7 +59,7 @@ fn keep(dir: &Path, agent: &str, limits: Result<&[Limit], Failed>, sizes: Option
 }
 
 /// What the page shows of an agent that is asked: its limits, why there are none, that the last asking failed; and whether it
-/// ever was asked.
+/// has anything to show for having been asked.
 #[derive(Debug, PartialEq)]
 pub(super) struct Shown { pub limits: Vec<Limit>, pub why: Option<String>, pub failed: Option<String>, pub asked: bool }
 
@@ -69,7 +69,8 @@ pub(super) fn shown(agent: &str, offset: &impl Fn(i64) -> i64) -> Option<Shown> 
 fn show(dir: &Path, agent: &str, now: i64, offset: &impl Fn(i64) -> i64) -> Option<Shown> {
     let from = match agent { "agy" => "agy's own answer", "grok" => "grok's own answer", "opencode" => "opencode's own answer", _ => return None };
     let a = read(dir, agent).unwrap_or_default();
-    let asked = a.at.is_some() || a.failed.is_some();
+    // (one that isn't here and never was has nothing to show)
+    let asked = a.at.is_some() || a.failed.is_some_and(|f| f.1 != Failed::NotInstalled);
     let failed = a.failed.map(|(at, why)| format!("asked {}: {}", clock(at, now, offset), why.says()));
     let Some(at) = a.at else { return Some(Shown { why: Some(if asked { "not known yet" } else { "not asked yet" }.into()), failed, asked, limits: vec![] }) };
     // (one that names no end, or no limit at all, holds for a day)
@@ -116,11 +117,17 @@ mod tests {
         assert_eq!((show("grok", NOW + 1).1, show("grok", NOW + DAY).1), (why("doesn't say"), Some(format!("asked {}, out of date · ask again", at(NOW, NOW + DAY)))));
         assert_eq!(show("agy", NOW + DAY).1, Some(format!("asked {}, out of date · ask again", at(NOW, NOW + DAY))));
         assert!(at(NOW, NOW).len() == 5 && at(NOW, NOW + DAY).len() > 5, "{}", at(NOW, NOW + DAY));
-        // an answer ends the failure; one that never came is not "not asked yet"
+        // a window that ended as it was told is over, not without an end
+        keep(&dir, "agy", Ok(&[l("5 hours", Some(100.0), Some(NOW + 79))]), None, NOW + 80).unwrap();
+        assert_eq!(show("agy", NOW + 80), (vec![], Some(format!("asked {}, out of date · ask again", at(NOW + 80, NOW + 80))), None));
+        // an answer ends the failure; one that never came is not "not asked yet", but for a program that isn't here
         keep(&dir, "agy", Ok(&[]), None, NOW + 90).unwrap();
         assert_eq!(show("agy", NOW + 91), (vec![], why("doesn't say"), None));
         keep(&dir, "opencode", Err(Failed::NotInstalled), None, NOW).unwrap();
-        assert_eq!(show("opencode", NOW), (vec![], why("not known yet"), Some(format!("asked {}: not installed here", at(NOW, NOW)))));
+        assert_eq!(show("opencode", NOW), (vec![], why("not asked yet"), Some(format!("asked {}: not installed here", at(NOW, NOW)))));
+        assert!(!super::show(&dir, "opencode", NOW, &utc).unwrap().asked, "no row for one that isn't here");
+        keep(&dir, "opencode", Err(Failed::NoAnswer), None, NOW).unwrap();
+        assert_eq!(show("opencode", NOW).1, why("not known yet"));
 
         // limits and sizes come by two askings, and each fails alone
         let sizes = |all: &[(&str, u64)]| all.iter().map(|(m, n)| (m.to_string(), *n)).collect::<Vec<_>>();
