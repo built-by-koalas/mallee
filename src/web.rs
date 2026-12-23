@@ -45,6 +45,8 @@ X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-
 /// while a start or some words are still on their way.
 const WINDOWS: usize = 3;
 const BODY: usize = 1 << 20;
+/// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
+const ADDS: bool = false;
 /// A line at least this often, by which the page knows that it is still connected.
 const STILL: Duration = Duration::from_secs(5);
 /// How often it is looked whether an agent was installed, signed in or out.
@@ -62,6 +64,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct Server {
     key: String,
+    /// `ADDS`
+    adds: bool,
     /// 127.0.0.1 and its port, as the page's own requests name it
     host: String,
     streams: Mutex<HashMap<String, Arc<Stream>>>,
@@ -470,7 +474,7 @@ impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let folders = Folders { home: home.canonicalize().unwrap_or(home), projects: crate::config_file("projects"), known: Mutex::default() };
-        Self { key, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default() }
+        Self { key, adds: ADDS, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default() }
     }
 
     /// What a mallee of this person's asks, over the socket only they can reach.
@@ -599,6 +603,7 @@ impl Server {
         // (one that is refused before it was read isn't answered with 200: what still comes is then read away, see `send`)
         let no = |status: u16, why: Value| http::reply(socket, status, HEADERS, &why);
         if r.header("origin") != format!("http://{}", self.host) { return no(403, json!({"error": "Another page asked for this."})); }
+        if !self.adds { return no(404, refused("Files can't be added in the browser yet.", "unsupported")); }
         if r.header("content-type") != "application/octet-stream" { return no(415, json!({"error": "Only the bytes of a file."})); }
         if r.len == 0 { return no(400, refused("An empty file can't be added.", "unsupported")); }
         let len = r.len as u64;
@@ -1626,10 +1631,11 @@ mod tests {
     #[test]
     fn a_file_comes_up_only_from_the_page_itself_and_goes_out_nowhere() {
         let dir = tempfile::tempdir().unwrap();
-        let server = server(dir.path());
+        let off = server(dir.path());
+        let server = Server { adds: true, ..server(dir.path()) };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         // what is sent, and how it is answered
-        let sends = |request: String| {
+        let sends = |server: &Server, request: String| {
             let mut page = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (socket, _) = listener.accept().unwrap();
             std::thread::scope(|s| {
@@ -1644,11 +1650,15 @@ mod tests {
         };
         let good = [("Host", "127.0.0.1:7447"), ("Origin", "http://127.0.0.1:7447"), ("X-Mallee-Key", "the key"), ("Content-Type", "application/octet-stream"),
             ("X-Mallee-Thread", "new"), ("X-Mallee-Name", "texts%0A%2F.csv"), ("Content-Length", "9")];
-        let with = |name: &str, value: Option<&str>| {
+        let to = |server: &Server, name: &str, value: Option<&str>| {
             let heads: String = good.iter().filter_map(|(n, v)| Some(format!("{n}: {}\r\n", if *n == name { value? } else { *v }))).collect();
-            sends(format!("POST /api/file HTTP/1.1\r\n{heads}\r\nkettle, 1"))
+            sends(server, format!("POST /api/file HTTP/1.1\r\n{heads}\r\nkettle, 1"))
         };
+        let with = |name: &str, value: Option<&str>| to(&server, name, value);
         let lies = || std::fs::read_dir(dir.path().join("web-files")).map_or(0, |all| all.count());
+        // as it is given out: none is taken, and nothing is left of it
+        let (status, told, _) = to(&off, "", None);
+        assert_eq!((status, &told["code"], lies()), (404, &json!("unsupported"), 0), "{told}");
         for (name, value, status) in [("X-Mallee-Key", Some("no key"), 401), ("X-Mallee-Key", None, 401), ("Origin", Some("http://127.0.0.1:9999"), 403), ("Origin", None, 403), ("Host", Some("evil.example"), 403),
             ("Content-Type", Some("text/plain"), 415), ("Content-Length", None, 400), ("Content-Length", Some("0"), 400), ("Content-Length", Some("20971521"), 413), ("X-Mallee-Thread", Some("claude%3Ac1"), 409),
             // (it ends before all of it came)
@@ -1662,7 +1672,7 @@ mod tests {
         let file = dir.path().join("web-files").join(format!("{id}.csv"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "kettle, 1");
         for path in [format!("/api/file/{id}"), "/api/file".into(), format!("/web-files/{id}.csv"), format!("/{id}.csv")] {
-            assert!(!sends(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:7447\r\nX-Mallee-Key: the key\r\n\r\n")).2.contains("kettle"), "{path}");
+            assert!(!sends(&server, format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:7447\r\nX-Mallee-Key: the key\r\n\r\n")).2.contains("kettle"), "{path}");
         }
         // a command of an agent's own goes without
         for (text, code) in [("/compact", "command"), (" /model opus", "command"), ("/copy-check", "stream")] {
