@@ -615,22 +615,23 @@ pub(crate) struct Over {
 pub(crate) struct HandedOver { pub pane: String, pub thread: String, pub words: String, pub unsaid: Option<(String, String, bool)> }
 
 /// Hands it over with a person's message: the old agent is closed only once the new one says itself that it has it (`taken`).
-/// An error: nobody was told anything, and the old one is there. `id`: the message's key.
-pub(crate) fn hand_over(id: &str, over: &Over, text: &str) -> Result<HandedOver, NotSwitched> { hand_over_with(id, over, text, thread) }
+/// An error: nobody was told anything, and the old one is there. `id`: the message's key. `pressed`: when they sent it (`acts::now`).
+pub(crate) fn hand_over(id: &str, over: &Over, text: &str, pressed: u128) -> Result<HandedOver, NotSwitched> { over_to(id, over, text, None, thread, pressed) }
 
-pub(crate) fn hand_over_with(id: &str, over: &Over, text: &str, find: Find) -> Result<HandedOver, NotSwitched> { over_to(id, over, text, None, find) }
+#[cfg(test)]
+pub(crate) fn hand_over_with(id: &str, over: &Over, text: &str, find: Find) -> Result<HandedOver, NotSwitched> { over_to(id, over, text, None, find, crate::acts::now()) }
 
 /// `hand_over`, chosen in a terminal: with the turns that are shown there, those of agents before the last one too.
-pub(crate) fn hand_on(id: &str, over: &Over, text: &str, hand: crate::session::Hand) -> Result<HandedOver, NotSwitched> { over_to(id, over, text, Some(hand), thread) }
+pub(crate) fn hand_on(id: &str, over: &Over, text: &str, hand: crate::session::Hand, pressed: u128) -> Result<HandedOver, NotSwitched> { over_to(id, over, text, Some(hand), thread, pressed) }
 
-fn over_to(id: &str, over: &Over, text: &str, shown: Option<crate::session::Hand>, find: Find) -> Result<HandedOver, NotSwitched> {
+fn over_to(id: &str, over: &Over, text: &str, shown: Option<crate::session::Hand>, find: Find, pressed: u128) -> Result<HandedOver, NotSwitched> {
     if over.pane.is_empty() {
         let _run = Run::begins().ok_or_else(|| NotSwitched::Failed("Nothing was sent: mallee is being stopped.".into()))?;
         // (a message that wakes the old one takes the same)
         let _held = crate::open::held(&crate::config_file("phone-resumes"), &format!("{}:{}", over.from, over.conv)).map_err(NotSwitched::Busy)?;
         let conv = found(find, over)?;
         mux::try_all_panes().and_then(|panes| mux::can_resume(&conv, &panes)).map_err(NotSwitched::Gone)?;
-        return hands(None, over, Some(conv), None, text);
+        return hands(None, over, Some(conv), None, text, pressed);
     }
     may_type(&over.pane, None).map_err(|e| if e == CUT { NotSwitched::Unsupported(e) } else { NotSwitched::Busy(e) })?;
     let going = || NotSwitched::Busy(GOING.into());
@@ -641,8 +642,8 @@ fn over_to(id: &str, over: &Over, text: &str, shown: Option<crate::session::Hand
         was: over.was.clone(), at: At::Waits, why: None, put_away: false, browser: shown.is_none(), agent: over.agent.clone() };
     let job = held.begin(switch, true)?.ok_or_else(going)?;
     let said = match shown {
-        Some(hand) => hands(Some(&job.switch), over, find(&over.from, &over.folder, &over.conv), Some(hand), text),
-        None => found(find, over).and_then(|conv| hands(Some(&job.switch), over, Some(conv), None, text)),
+        Some(hand) => hands(Some(&job.switch), over, find(&over.from, &over.folder, &over.conv), Some(hand), text, pressed),
+        None => found(find, over).and_then(|conv| hands(Some(&job.switch), over, Some(conv), None, text, pressed)),
     };
     // (one that came up after all, and isn't closed: both stand, and a person chooses. Stopped by a person, nothing failed)
     let failed = Switch { at: At::Failed, why: Some(Why::NotStarted), ..job.switch.clone() };
@@ -659,14 +660,14 @@ fn found(find: Find, over: &Over) -> Result<readers::Conversation, NotSwitched> 
 
 /// By a session of its own that nobody sees. It keeps the new agent claimed till the message is typed: a terminal that goes
 /// along would else send first what waits there, to an agent that knows nothing yet.
-fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversation>, shown: Option<crate::session::Hand>, text: &str) -> Result<HandedOver, NotSwitched> {
+fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversation>, shown: Option<crate::session::Hand>, text: &str, pressed: u128) -> Result<HandedOver, NotSwitched> {
     let failed = NotSwitched::Failed;
     if !std::path::Path::new(&over.folder).is_dir() { return Err(failed("Its folder is gone. Nothing was sent.".into())); }
     let _ = crate::hooks::ensure();
     let (tx, rx) = std::sync::mpsc::channel();
     let target = Target { pane: over.pane.clone(), agent: over.from.clone(), conversation: over.conv.clone(), ..Default::default() };
     let mut s = Session::new(over.folder.clone().into(), over.from.clone(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
-    s.made_for = switch.map_or(String::new(), |s| s.id.clone());
+    (s.made_for, s.pressed) = (switch.map_or(String::new(), |s| s.id.clone()), Some(pressed));
     s.koala_project = Some(over.project.clone()).filter(|p| !p.is_empty()).map(Into::into);
     let hand = match shown {
         Some(hand) => hand,

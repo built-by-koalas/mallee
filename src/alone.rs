@@ -984,6 +984,8 @@ pub fn run(args: &[String]) -> Result<String, String> {
         "inbox-answer" | "inbox-open" | "inbox-tell" => {
             let [id, args @ ..] = more else { return Err(USAGE.into()) };
             let win = w.windows.iter().find(|win| win.pane == *id && !id.is_empty()).ok_or("The agent's terminal changed")?;
+            // (an agent can run these too)
+            let who = if verb == "inbox-open" { crate::halt::Who::Itself } else { crate::halt::asked(id)? };
             match (verb.as_str(), args) {
                 ("inbox-open", []) => {
                     use std::os::unix::process::CommandExt;
@@ -999,10 +1001,13 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     let prompt = asks::pane_prompt(id, &win.agent, &a).ok_or("Cannot verify this question. Answer it in Terminal.")?;
                     if asks::exact_id(&prompt, &a) != *expected { return Err(CHANGED.into()); }
                     asks::reply_locked(input, id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None)?;
+                    who.went(id);
                     Ok(format!("Answered {} in {name}", win.agent))
                 }
                 ("inbox-tell", [agent, words]) if *agent == win.agent => {
-                    mux::say(id, agent, words, crate::halt::Who::now()).map(|_| format!("told {agent} in {name}"))
+                    mux::say(id, agent, words, who)?;
+                    who.went(id);
+                    Ok(format!("told {agent} in {name}"))
                 }
                 // (a mallee before this refuses a word more, and types nothing)
                 ("inbox-tell", [agent, words, conversation]) if *agent == win.agent => {
@@ -1022,13 +1027,17 @@ pub fn run(args: &[String]) -> Result<String, String> {
         "answer" => {
             let n = more.first().and_then(|n| n.parse().ok()).ok_or(USAGE)?;
             let p = pane()?;
-            crate::halt::asked(&p.id)?;
-            crate::asks::answer(&p.id, &p.agent, n).map(|_| format!("answered {n} in {name}"))
+            let who = crate::halt::asked(&p.id)?;
+            crate::asks::answer(&p.id, &p.agent, n)?;
+            who.went(&p.id);
+            Ok(format!("answered {n} in {name}"))
         }
         "tell" => {
             let p = pane()?;
-            crate::halt::asked(&p.id)?;
-            mux::say(&p.id, &p.agent, &more.join(" "), crate::halt::Who::of_command()).map(|_| format!("told {} in {name}", p.agent))
+            let who = crate::halt::asked(&p.id)?;
+            mux::say(&p.id, &p.agent, &more.join(" "), who)?;
+            who.went(&p.id);
+            Ok(format!("told {} in {name}", p.agent))
         }
         "attach" => {
             use std::os::unix::process::CommandExt;

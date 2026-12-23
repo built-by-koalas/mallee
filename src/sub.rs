@@ -85,10 +85,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             println!("{}", kept.unwrap_or_else(|| format!("{} {} was given what {} {} came to; mallee sub wait {} for its reply", b.name, b.agent, a.name, a.agent, b.name)));
             Ok(())
         }
-        "answer" => {
-            if let Some(id) = rest.first() { crate::halt::asked(&sub(id)?.id)?; }
-            answer(rest, None)
-        }
+        "answer" => answer(rest, None),
         "reply" => {
             let params: serde_json::Value = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
             if !params["question"].is_object() { return Err("Missing question".into()); }
@@ -521,8 +518,8 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             remember_board(&p.id, root);
             drop(claim);
             assign(p, &t.what)?;
-            if !crate::halt::by_agent() { crate::halt::let_go(&p.id, crate::acts::now()); }
-            let kept = tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
+            let told = if !crate::halt::by_agent() && crate::halt::of(&p.id).is_some() { tell_unless_stopped } else { tell_or_hold };
+            let kept = told(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
             println!("{}", kept.unwrap_or_else(|| format!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name)));
         }
         "take" => {
@@ -707,17 +704,22 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 }
 
 /// Says words to a sub as its next turn, and when.
-pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
+pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> { tell_by(p, words, Who::Itself) }
+
+fn tell_by(p: &mux::Pane, words: &str, who: Who) -> Result<(), String> {
+    let may = |p: &mux::Pane| {
+        if matches!(who, Who::Itself) { crate::halt::may_begin(&p.id)?; }
+        crate::acts::may_ask(p)
+    };
     crate::models::check_slash_model(&p.agent, words)?;
     p.current(&mux::all_panes())?;
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
-            crate::halt::may_begin(&p.id)?;
-            crate::acts::may_ask(p)?;
-            mux::say_stream(p, words, Who::Itself)?;
+            may(p)?;
+            mux::say_stream(p, words, who)?;
         }
-        _ => mux::say_if(&p.id, &p.agent, Some(p), words, Who::Itself, |p| crate::halt::may_begin(&p.id).and_then(|()| crate::acts::may_ask(p)))?,
+        _ => mux::say_if(&p.id, &p.agent, Some(p), words, who, may)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
@@ -796,8 +798,11 @@ pub fn maybe_sent(e: &str) -> bool {
 }
 
 /// `tell`, and while all agents are stopped what another agent says is kept until that is lifted. A person's own goes.
-fn tell_unless_stopped(p: &mux::Pane, words: &str) -> Result<Option<String>, String> {
-    if crate::halt::asked(&p.id).is_err() { tell_or_hold(p, words) } else { tell(p, words).map(|()| None) }
+pub(crate) fn tell_unless_stopped(p: &mux::Pane, words: &str) -> Result<Option<String>, String> {
+    let Ok(who) = crate::halt::asked(&p.id) else { return tell_or_hold(p, words) };
+    tell_by(p, words, who)?;
+    who.went(&p.id);
+    Ok(None)
 }
 
 /// Told now, or held for when its machine is back. After the task before it, never while that one is being given: that one is
@@ -1365,8 +1370,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !new && !compare && mode != "plan" && let Some((p, _taken)) = free(root, agent, &model)? {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
-        crate::halt::asked(&p.id)?;
-        tell(&p, &task)?;
+        let by = crate::halt::asked(&p.id)?;
+        tell_by(&p, &task, by)?;
+        by.went(&p.id);
         mux::tag(&p.id, "task", &headline(&task));
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
@@ -1760,9 +1766,10 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
     crate::headless::answer(dir, request, a, &words)
 }
 
-fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
+pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
     let (id, words) = rest.split_first().ok_or(HELP)?;
     let p = sub(id)?;
+    crate::halt::asked(&p.id)?;
     let Phase::Asks(a, request) = phase(&p).0 else {
         return Err(format!("{} asks nothing now", p.name));
     };
@@ -1788,6 +1795,7 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
 }
 
 fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply, asked: asks::Asked) -> Result<String, String> {
+    let who = Who::of_command();
     p.current(&mux::all_panes())?;
     if let Some(request) = request {
         if p.stream.is_empty() { return Err("The agent changed streams.".into()); }
@@ -1799,11 +1807,13 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
             asks::refused(&p.id, &mine, &before);
             format!("mallee sub answer {}: {e}", p.name)
         })?;
+        who.went(&p.id);
         mux::tag(&p.id, "sent", &now().to_string());
         return Ok(format!("{} {} answered: {said}; mallee sub wait {}", p.name, p.agent, p.name));
     }
     if !p.stream.is_empty() { return Err("Check the agent’s current request.".into()); }
     asks::reply_for(&p.id, &p.agent, a, &reply, asked)?;
+    who.went(&p.id);
     // a task held back while it asked goes in now, once it is ready for it
     let pending = tag(&p.id, "pending");
     if !pending.is_empty() {

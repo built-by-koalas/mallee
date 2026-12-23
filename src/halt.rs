@@ -1,4 +1,4 @@
-//! "Stop all agents": from here on nothing begins by itself in a project, or on this computer, until a person lifts it.
+//! "Stop all agents": from here on mallee starts and sends nothing by itself in a project, or on this computer, until a person lifts it.
 //! One file that every mallee reads each time, so that it holds for those that are open, those opened later, and after a
 //! restart. Written before anything is interrupted. What begins something asks `of` (an agent) or `over` (a folder); the
 //! queues and reports ask by `acts::why_held`.
@@ -42,9 +42,13 @@ impl Who {
         match (halt, self) {
             (None, _) => Ok(()),
             (Some(halt), Self::Person(at)) if at > u128::from(halt.at) => Ok(()),
-            _ => Err(HELD.into()),
+            (_, Self::Person(_)) => Err(acts::STOPPED_FIRST.into()),
+            (_, Self::Itself) => Err(HELD.into()),
         }
     }
+
+    /// What they sent this agent went: it alone goes on. Not before that, or its queue would go though they sent nothing.
+    pub(crate) fn went(self, pane: &str) { if let Self::Person(at) = self { let_go(pane, at); } }
 }
 
 /// Asked right before words are typed to this agent, and once more before their Enter.
@@ -59,7 +63,9 @@ fn now() -> u64 { u64::try_from(acts::now()).unwrap_or(u64::MAX) }
 
 /// What is stopped now. A file that can't be read stops everything: in doubt nothing begins, and lifting that is one press.
 pub fn all() -> Vec<Halt> {
-    let doubt = || vec![Halt { place: EVERYWHERE.into(), at: 0 }];
+    // (as of its last change: an agent let go of in an earlier stop isn't free of this one)
+    let since = || std::fs::metadata(file()).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    let doubt = || vec![Halt { place: EVERYWHERE.into(), at: since().and_then(|t| u64::try_from(t.as_millis()).ok()).unwrap_or(0) }];
     match std::fs::read(file()) {
         Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|_| doubt()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
@@ -67,17 +73,24 @@ pub fn all() -> Vec<Halt> {
     }
 }
 
-/// The project a folder is in: the same for all its worktrees. None for a folder that is gone.
+/// The project a folder is in: the same for all its worktrees. None where nobody can say: a folder that is gone or not known,
+/// or a repository that git doesn't read.
 pub fn place(dir: &str) -> Option<String> {
     // (a folder stays in its project; the screen's thread asks too)
     static KNOWN: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    // (git would answer for the folder mallee runs in)
+    if dir.is_empty() { return None; }
     let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(place) = known().get(dir).filter(|_| Path::new(dir).is_dir()) { return Some(place.clone()); }
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()?;
     let git = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let found = |path: &str| Path::new(path).canonicalize().ok().map(|p| p.to_string_lossy().into_owned());
-    // (no repository yet: it can become one)
-    if !out.status.success() || git.is_empty() { return found(dir); }
+    if !out.status.success() || git.is_empty() {
+        // (its .git leads nowhere, or is another user's)
+        if Path::new(dir).ancestors().any(|d| d.join(".git").symlink_metadata().is_ok()) { return None; }
+        // (no repository yet: it can become one. Each such folder is a place of its own, those in it too)
+        return found(dir);
+    }
     let place = found(&git)?;
     known().insert(dir.to_string(), place.clone());
     Some(place)
@@ -134,7 +147,7 @@ fn members(halt: &Halt, panes: Vec<mux::Pane>) -> Vec<mux::Pane> {
 // ponytail: an agent such a mallee starts later has none
 fn mark(halt: &Halt, before: &[Halt]) {
     for p in members(halt, mux::all_panes()).iter().filter(|p| p.factory.is_empty()) {
-        if !acts::stopped(&p.id) || ours(&p.id, before) { acts::mark_held(&p.id, halt.at.into()); }
+        if of(&p.id).is_some() && (!acts::stopped(&p.id) || ours(&p.id, before)) { acts::mark_held(&p.id, halt.at.into()); }
     }
 }
 
@@ -148,9 +161,11 @@ pub fn by_agent() -> bool {
     std::env::var_os("MALLEE_REVIEW_AGENT").is_some_and(|v| !v.is_empty()) || Some(mux::here()).is_some_and(|p| !p.is_empty() && !mux::tagged(&p, "agent").is_empty())
 }
 
-/// Before an agent's command has another agent begin. A person's own command may, and lets that one go on.
-pub(crate) fn asked(pane: &str) -> Result<(), String> {
-    if by_agent() { may_begin(pane) } else { let_go(pane, acts::now()); Ok(()) }
+/// Before a command has an agent begin something: an agent's is refused, a person's may, and lets that one go on once it `went`.
+pub(crate) fn asked(pane: &str) -> Result<Who, String> {
+    let who = Who::of_command();
+    if matches!(who, Who::Itself) { may_begin(pane)?; }
+    Ok(who)
 }
 
 /// Read, changed and written with nobody between, and never seen half written. What it was before.
@@ -173,7 +188,7 @@ fn change(with: impl FnOnce(&mut Vec<Halt>)) -> Result<Vec<Halt>, String> {
     new.persist(&file).map(|_| before).map_err(|e| wrong(e.error))
 }
 
-/// Nothing begins by itself there from the moment this returns.
+/// mallee begins nothing by itself there from the moment this returns.
 pub fn begin(place: &str) -> Result<Halt, String> {
     let halt = Halt { place: place.into(), at: now() };
     let before = change(|all| { all.retain(|h| h.place != place); all.push(halt.clone()); })?;
@@ -187,6 +202,8 @@ pub fn lift(place: &str) -> Result<(), String> {
     lifted.retain(|h| h.place == place);
     // (killed before this, an agent stays stopped as by its own Stop: a person's words end that)
     if !lifted.is_empty() { for p in mux::all_panes() { unmark(&p.id, &lifted); } }
+    // (those that another stop is over still)
+    for h in all() { mark(&h, &[]); }
     Ok(())
 }
 
@@ -224,7 +241,15 @@ pub fn stop_work(halt: &Halt) -> Result<Vec<Stood>, String> {
     let (mut worked, mut stood) = (began, BTreeMap::<String, Stood>::new());
     loop {
         let over = began.elapsed() >= WITHIN;
-        let panes = members(halt, mux::try_all_panes()?);
+        let panes = match mux::try_all_panes() {
+            Ok(panes) => members(halt, panes),
+            // (with several mallees open one look fails now and then: looked again, a moment longer than the keys go)
+            Err(_) if began.elapsed() < WITHIN + QUIET => { std::thread::sleep(Duration::from_millis(300)); continue; }
+            Err(e) => {
+                let last: Vec<String> = stood.values().map(Stood::said).collect();
+                return Err(format!("Nobody can say how the agents stand now. {e} When they were last seen: {}", if last.is_empty() { "never".into() } else { last.join("; ") }));
+            }
+        };
         // (side by side, for one that starts this second is to be seen at once)
         let looks: Vec<Option<How>> = std::thread::scope(|s| {
             let looks: Vec<_> = panes.iter().map(|p| s.spawn(move || stands(p, !over))).collect();
@@ -243,7 +268,8 @@ pub fn stop_work(halt: &Halt) -> Result<Vec<Stood>, String> {
 
 /// How it stands now, None at rest. At work it is told to stop, if keys may still go (`press`), and looked at again.
 fn stands(p: &mux::Pane, press: bool) -> Option<How> {
-    let state = sub::state(p);
+    // (its hook can say that it works while its screen shows a question)
+    let state = match sub::state(p) { sub::State::Working => sub::observe(p).0, state => state };
     if state == sub::State::Waiting { return Some(How::Asks); }
     let works = state == sub::State::Working || acts::works(p);
     if !p.factory.is_empty() { return works.then_some(How::Step); }
@@ -269,7 +295,7 @@ pub fn named(place: &str) -> String {
 /// Which place a command means: the project it is run in, or everything.
 fn meant(args: &[&str], usage: &str) -> Result<String, String> {
     match args {
-        [] => place(&sub::root()?).ok_or("This folder is gone.".into()),
+        [] => place(&sub::root()?).ok_or("This folder is gone, or git can't read it.".into()),
         ["--everywhere"] => Ok(EVERYWHERE.into()),
         _ => Err(usage.into()),
     }
@@ -292,6 +318,9 @@ pub fn stop_command(args: &[String]) -> Result<(), String> {
 
 /// `mallee lift`, a person's alone.
 pub fn lift_command(args: &[String]) -> Result<(), String> {
+    // (a terminal that doesn't answer is no person)
+    let here = mux::here();
+    if !here.is_empty() { mux::try_tagged(&here, "agent")?; }
     if by_agent() { return Err("Only the person lifts the stop. Nothing was changed.".into()); }
     let place = meant(&args.iter().map(String::as_str).collect::<Vec<_>>(), "mallee lift [--everywhere]")?;
     let all = all();
@@ -324,7 +353,7 @@ fn tell_to_stop(p: &mux::Pane) -> Result<(), String> {
     let input = mux::queued_input(&p.id)?;
     let panes = mux::try_all_panes()?;
     let live = p.current(&panes)?;
-    if sub::state(live) == sub::State::Waiting || of(&live.id).is_none() { return Ok(()); }
+    if sub::observe(live).0 == sub::State::Waiting || of(&live.id).is_none() { return Ok(()); }
     if !live.stream.is_empty() { return sub::interrupt(live); }
     if mux::capture(&live.id).trim().is_empty() { return Err(UNREAD.into()); }
     acts::stop(&live.id, &live.agent)?;
@@ -363,6 +392,11 @@ mod tests {
         let shop = place(&at("shop.hold")).unwrap();
         begin(&shop).unwrap();
         assert_eq!(stopped(), [true, true, true, false, true], "a folder that is gone can have been of it");
+        // nor does anybody know whose these are: no folder at all, and a worktree whose repository is gone
+        std::fs::create_dir_all(home.join("lost/src")).unwrap();
+        std::fs::write(home.join("lost/.git"), "gitdir: /nowhere/.git/worktrees/lost").unwrap();
+        std::fs::create_dir(home.join("notes")).unwrap();
+        assert_eq!([String::new(), at("lost"), at("lost/src"), at("notes")].map(|d| over(&d).is_some()), [true, true, true, false]);
         begin(EVERYWHERE).unwrap();
         assert_eq!(stopped(), [true; 5]);
         lift(&shop).unwrap();
@@ -372,7 +406,28 @@ mod tests {
         // cut off in the middle, or of a later mallee
         std::fs::write(file(), "[{").unwrap();
         assert_eq!(stopped(), [true; 5]);
+        assert!(all()[0].at > 0, "an agent let go of before that isn't free of it");
         lift(EVERYWHERE).unwrap();
         assert_eq!(stopped(), [false; 5]);
+    }
+
+    /// `Who::now` says that a person pressed something this moment. The compiler can't see one that says so of what comes by itself:
+    /// whoever adds a caller looks here, and says whose press it is.
+    #[test]
+    fn who_says_that_a_person_pressed_something_now_is_known() {
+        let mut says = BTreeMap::new();
+        let mut folders = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = folders.pop() {
+            for file in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+                if file.is_dir() { folders.push(file); continue; }
+                let name = file.file_name().unwrap().to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || name == "plan_comments.rs" { continue; }
+                let text = std::fs::read_to_string(&file).unwrap();
+                let n = text.split("\nmod tests {").next().unwrap().matches("Who::now()").count();
+                if n > 0 { says.insert(name, n); }
+            }
+        }
+        // a start from the screen, and a model typed; `mallee sub start`
+        assert_eq!(says, BTreeMap::from([("session.rs".into(), 2), ("sub.rs".into(), 1)]));
     }
 }

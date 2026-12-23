@@ -1381,6 +1381,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut run = std::process::Command::new(std::env::current_exe().unwrap());
         run.args(["--exact", &format!("mux::tests::{name}"), "--nocapture"]);
+        // (run by an agent, it is still a person that these play)
+        run.env_remove("MALLEE_REVIEW_AGENT");
         for var in ["MALLEE_NO", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
         for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
         // (programs a test puts there stand in for the real ones)
@@ -1993,9 +1995,11 @@ mod tests {
             let resting_now = format!("⏺ Done.\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏸ manual mode on\r\n");
             let question = " Bash command\r\n\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n".to_string();
             let menu = format!("{rule}\r\n>\r\n{rule}\r\nQuota limit reached  (Google AI Pro)\r\n\r\n> Upgrade your plan\r\n  Wait until quota resets soon\r\n\r\nKeyboard: ↑/↓ Navigate\r\n");
-            const NAMES: [&str; 8] = ["works", "rests", "asks", "deaf", "late", "own", "run", "menu"];
+            // what agy asks, while the last word of its hooks is that it works
+            let unsaid = "Allow access to this file?\r\n\r\n> 1. Yes, allow access\r\n  2. No, deny access\r\n\r\n  ↑/↓ Navigate\r\nesc to cancel          auto · Gemini Neon · high\r\n";
+            const NAMES: [&str; 9] = ["works", "rests", "asks", "deaf", "late", "own", "run", "menu", "unsaid"];
             let all = NAMES.map(|name| { let p = resting(name, ""); tag(&p.id, "name", name); p });
-            let [works, _, asks, deaf, late, own, run, menu_there] = &all;
+            let [works, _, asks, deaf, late, own, run, menu_there, asks_unsaid] = &all;
             let draw = |p: &Pane, state: &str, screen: &str| {
                 let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
                 std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}")).unwrap();
@@ -2006,6 +2010,15 @@ mod tests {
             tag(&run.id, "factory", "r1");
             tag(&menu_there.id, "agent", "agy");
             draw(menu_there, "busy", &menu);
+            tag(&asks_unsaid.id, "agent", "agy");
+            draw(asks_unsaid, "busy", unsaid);
+            // the next look at the agents fails, once
+            let home = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+            let real = std::process::Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout;
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::write(home.join("bin/tmux"), format!("#!/bin/sh\ncase \" $* \" in *\" list-panes \"*) if rm '{0}/fails' 2>/dev/null; then echo busy >&2; exit 1; fi;; esac\nexec {1} \"$@\"\n",
+                home.display(), String::from_utf8(real).unwrap().trim())).unwrap();
+            std::fs::set_permissions(home.join("bin/tmux"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(300));
             let halt = crate::halt::begin(crate::halt::EVERYWHERE).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2022,17 +2035,20 @@ mod tests {
                         std::thread::sleep(std::time::Duration::from_millis(20));
                     });
                 }
+                std::fs::write(home.join("fails"), "").unwrap();
                 let stood = crate::halt::stop_work(&halt);
                 over.store(true, std::sync::atomic::Ordering::Relaxed);
                 stood
             });
             let how = |name: &str| stood.as_ref().unwrap().iter().find(|s| s.name == name).map(|s| s.how.clone());
             let says = NAMES.map(how);
+            let failed = !home.join("fails").exists();
             let keys = NAMES.map(|name| typed(name).len());
             let _ = tmux::run(&["kill-server"]);
-            assert_eq!(says, [Some(How::Rests), None, Some(How::Asks), Some(How::Works(String::new())), Some(How::Rests), None, Some(How::Step), Some(How::Asks)]);
-            // (works, rests, asks, deaf, late, own, run, menu)
-            assert_eq!((keys[0], keys[4], [keys[1], keys[2], keys[5], keys[6], keys[7]]), (1, 1, [0; 5]), "{keys:?}");
+            assert_eq!(says, [Some(How::Rests), None, Some(How::Asks), Some(How::Works(String::new())), Some(How::Rests), None, Some(How::Step), Some(How::Asks), Some(How::Asks)]);
+            assert!(failed, "a look failed, or this shows nothing of that");
+            // (works, rests, asks, deaf, late, own, run, menu, unsaid)
+            assert_eq!((keys[0], keys[4], [keys[1], keys[2], keys[5], keys[6], keys[7], keys[8]]), (1, 1, [0; 6]), "{keys:?}");
             assert!((1..=4).contains(&keys[3]), "told more than once, and not at every look: {keys:?}");
         });
     }
@@ -2096,12 +2112,32 @@ mod tests {
             // pressed before the stop, and only typed since: an agent can take half a minute to come up
             let late = say_to(&lead, "WORDS", Who::Person(before));
             let started = [Who::Itself, Who::Person(before)].map(|who| open("/", "/", "claude", &["true".into()], who));
+            // the same from the browser and a phone, whose session is made once the agent is up
+            let by_page = [false, true].map(|phone| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *s.target.lock().unwrap() = crate::session::Target {
+                    pane: lead.id.clone(), agent: "claude".into(), conversation: "t1".into(), observing: Some((lead.pid, "t1".into())), ..Default::default()
+                };
+                s.pressed = Some(before);
+                if phone { return s.phone_prompt("WORDS", false, false).map_err(|e| e.reply(serde_json::Value::Null).to_string()); }
+                s.say("WORDS");
+                crate::delivery::finish(&mut s)
+            });
             // what a mallee from before this one goes by, and not on the run's
             let marks = [&lead, &helper, &run].map(|p| !tagged(&p.id, "held").is_empty());
             let nothing = (typed("lead"), typed("helper"));
             // sent before the stop, and typed since: it frees nothing
             crate::acts::goes_on(&lead.id, before);
             let still = crate::acts::held(&lead.id);
+            // a person's words that didn't go free nobody either: it asks something first
+            tag(&helper.id, "state", "asks");
+            let unsent = (crate::sub::tell_unless_stopped(&named(&helper), "WORDS").is_err(), crate::acts::held(&helper.id), typed("helper"));
+            tag(&helper.id, "state", "done");
+            // an agent answers no question, in either way its command takes one
+            unsafe { std::env::set_var("MALLEE_REVIEW_AGENT", "1"); }
+            let answers = [None, Some(serde_json::json!({"question": {}}))].map(|params| crate::sub::answer(&["helper".into()], params.as_ref()));
+            unsafe { std::env::remove_var("MALLEE_REVIEW_AGENT"); }
             // a person writes to one, and only that one goes on
             draws_words(&lead, "lead", 3);
             let own = say_in(&lead.id, "claude", "t1", "WORDS", false);
@@ -2118,8 +2154,12 @@ mod tests {
             assert_eq!(told, Err(crate::halt::REFUSED.into()));
             assert!(matches!(&kept.0, Ok(Some(said)) if said.contains("Don't give it again")) && kept.1 == "WORDS", "{kept:?}");
             assert!(given.is_err() && nothing == Default::default(), "{given:?} {nothing:?}");
-            assert_eq!(late, Err(crate::halt::HELD.into()));
-            assert!(started.iter().all(|s| s.as_ref().is_err_and(|e| e == crate::halt::HELD)), "{started:?}");
+            // (they don't wait anywhere, and whoever sent them hears that)
+            assert_eq!(late, Err(crate::acts::STOPPED_FIRST.into()));
+            assert!(by_page.iter().all(|r| r.as_ref().is_err_and(|e| e.contains(crate::acts::STOPPED_FIRST))), "{by_page:?}");
+            assert_eq!(started, [Err(crate::halt::HELD.into()), Err(crate::acts::STOPPED_FIRST.into())]);
+            assert_eq!(unsent, (true, true, String::new()), "it is held on, and its queue with it");
+            assert_eq!(answers, [Err(crate::halt::REFUSED.into()), Err(crate::halt::REFUSED.into())]);
             assert_eq!((marks, unmarked), ([true, true, false], [true, true]));
             assert!(still && own.is_ok() && again, "{still} {own:?} {again}");
             assert_eq!(free, [false, true, false], "the one written to, and the run's own");
