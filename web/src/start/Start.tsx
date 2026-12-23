@@ -12,6 +12,7 @@ import {
   resolveOs,
   summarizeStart,
   terminalSteps,
+  unsureLine,
 } from "./logic.ts";
 import "./start.css";
 
@@ -92,7 +93,7 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
                 <span class="ws-no ok" aria-hidden="true">✓</span>
                 <div class="ws-grow">
                   <h3>{formatReadyHeading(summary.readyAgents)}</h3>
-                  <p>These are the agents on this computer. They do the work, you say what you want.</p>
+                  <p>Agents do the work, you say what you want. {unsureLine(summary.readyAgents)}</p>
                 </div>
               </li>
             )}
@@ -132,39 +133,40 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
             )}
 
             {summary.kind === "signin" && (
-              <>
-                <li>
-                  <span class="ws-no" aria-hidden="true">1</span>
-                  <div class="ws-grow">
-                    <h3>Sign in to {signInName}</h3>
-                    <p>
-                      {signInName} is on this computer, but not signed in. That happens once, in {signInName}’s own window, not here.
-                    </p>
-                  </div>
-                </li>
-                <li class="ws-subrow">
-                  <ol class="ws-pick">
-                    <li>
-                      <span class="ws-grow">
-                        {term.lead}
-                        <strong>{term.app}</strong>. <small>{term.detail}</small>
-                      </span>
-                    </li>
-                    <li>
-                      <span class="ws-grow">Paste this into it and press Return.</span>
-                      <code>{signInName}</code>
-                      <button type="button" class="ws-b" onClick={() => void copyCommand()}>
-                        {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
-                      </button>
-                    </li>
-                    <li>
-                      <span class="ws-grow">
-                        Sign in as it tells you. <small>Then come back. This page notices by itself.</small>
-                      </span>
-                    </li>
-                  </ol>
-                </li>
-              </>
+              <li>
+                <span class="ws-no" aria-hidden="true">1</span>
+                <div class="ws-grow">
+                  <h3>Sign in to {signInName}</h3>
+                  <p>
+                    {signInName} is on this computer, but not signed in. That happens once, in {signInName}’s own window, not here.
+                  </p>
+                </div>
+              </li>
+            )}
+
+            {summary.signInAgent && (
+              <li class="ws-subrow">
+                <ol class="ws-pick">
+                  <li>
+                    <span class="ws-grow">
+                      {term.lead}
+                      <strong>{term.app}</strong>. <small>{term.detail}</small>
+                    </span>
+                  </li>
+                  <li>
+                    <span class="ws-grow">Paste this into it and press Return.</span>
+                    <code>{signInName}</code>
+                    <button type="button" class="ws-b" onClick={() => void copyCommand()}>
+                      {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
+                    </button>
+                  </li>
+                  <li>
+                    <span class="ws-grow">
+                      {summary.kind === "signin" ? <>Sign in as it tells you. <small>Then come back. This page notices by itself.</small></> : <>If it asks you to sign in, do as it tells you. <small>Then come back.</small></>}
+                    </span>
+                  </li>
+                </ol>
+              </li>
             )}
 
             <li class={isWaiting ? "ws-later" : undefined}>

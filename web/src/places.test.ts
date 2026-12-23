@@ -37,10 +37,17 @@ test("one that is signed in comes before one that isn't, and those that aren't t
   assert.deepEqual([at.agent?.name, at.missing], ["codex", ["pi"]]);
 });
 
-test("one of which it isn't known isn't put behind one that is signed in", () => {
-  const all = told(["shop"]);
-  for (const a of all.machines[0]?.agents ?? []) if (a.name === "codex") a.signed_in = true;
-  assert.equal(places(all, "macbook", "shop", [], {}).agent?.name, "claude");
+test("what was picked or used last comes first, then one surely signed in, one not known, one surely not", () => {
+  const first = (claude: boolean | undefined, codex: boolean | undefined, rows: Row[] = [], picked = {}): string | undefined => {
+    const all = told(["shop"]);
+    for (const a of all.machines[0]?.agents ?? []) {
+      const yes = a.name === "claude" ? claude : a.name === "codex" ? codex : undefined;
+      if (yes !== undefined) a.signed_in = yes;
+    }
+    return places(all, "macbook", "shop", rows, picked).agent?.name;
+  };
+  assert.deepEqual([first(undefined, true), first(undefined, undefined), first(false, undefined), first(false, false)], ["codex", "claude", "codex", "claude"]);
+  assert.deepEqual([first(undefined, true, [row("claude", 1)]), first(false, true, [], { agent: "claude" })], ["claude", "claude"]);
 });
 
 test("A9: an address names a project by its id, as one just added, or by its name", () => {
