@@ -426,8 +426,8 @@ struct Prompt<'a> {
     went: std::cell::Cell<bool>,
     /// what `tried` will say of an edit taller than its window: its transcripts are read before the last look, never after
     tall: Option<String>,
-    /// claude's calls that wait for a result, read before that look as well
-    open: Option<leave::Open>,
+    /// claude's calls that wait for a result, as read first and before the last look (`reads`): reading them can take long
+    open: [std::cell::RefCell<Option<leave::Open>>; 2],
 }
 
 impl<'a> Prompt<'a> {
@@ -436,9 +436,14 @@ impl<'a> Prompt<'a> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
         let stamp = appearance(pane, agent, expected).filter(|s| &standing_id(pane, agent, expected, s).0 == id).ok_or(crate::sub::CHANGED)?;
         if !in_its_conversation(pane, agent, expected, &stamp) { return Err(crate::sub::CHANGED.into()); }
+        let open = leave::open(pane, agent);
         Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: Default::default(), went: Default::default(), tall: leave::tall_edit(agent, expected).then(|| answered_at(pane, agent, expected)),
-            open: leave::open(pane, agent) })
+            open: [open.clone(), open].map(std::cell::RefCell::new) })
     }
+
+    /// The open calls anew, before a look at the question that a key can follow: never between the two, where it can be answered
+    /// in its own terminal and the next one be drawn.
+    fn reads(&self) { if !self.answers.get() { *self.open[1].borrow_mut() = leave::open(self.pane, &self.agent); } }
 
     /// Why it isn't answered, or not to its end: whoever chose is told that nothing was sent wherever that is known.
     fn changed(&self) -> &'static str { if self.went.get() { CHANGED } else { crate::sub::CHANGED } }
@@ -448,7 +453,7 @@ impl<'a> Prompt<'a> {
         match &self.asks.prompt { Some(id) => { answers(self.pane, &self.asks, id); } None => moves_on(self.pane, &self.asks) }
         if !self.answers.replace(true) {
             let at = self.tall.clone().unwrap_or_else(|| answered_at(self.pane, &self.agent, &self.asks));
-            let calls = leave::answered(&self.asks, self.open.clone(), leave::open(self.pane, &self.agent)).map_or(String::new(), |c| format!(" {c}"));
+            let calls = leave::answered(&self.asks, self.open[0].borrow().clone(), self.open[1].borrow().clone()).map_or(String::new(), |c| format!(" {c}"));
             crate::mux::tag(self.pane, "tried", &format!("{at} {}{calls}", own_mark()));
         }
     }
@@ -653,8 +658,10 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
     let prompt = Prompt::new(pane, agent, expected)?;
     // answered, it goes on: a message that waits elsewhere is not for this turn
     crate::acts::mark(pane, crate::acts::Act::Steered);
-    let current = || parse(pane, agent, &crate::mux::capture(pane))
-        .filter(|a| same_content(a, expected)).ok_or_else(|| prompt.changed());
+    let current = || {
+        prompt.reads();
+        parse(pane, agent, &crate::mux::capture(pane)).filter(|a| same_content(a, expected)).ok_or_else(|| prompt.changed())
+    };
     let mut a = look(pane, agent, expected).ok_or_else(|| prompt.changed())?.1;
     if agent == "codex" && takes_note(expected) { return codex::reply(&prompt, expected, reply); }
     let (ns, custom) = match reply {
@@ -679,6 +686,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
                 if current().is_ok_and(|q| q.selected == n) {
                     prompt.paste(text, moved)?;
                     std::thread::sleep(Duration::from_millis(400));
+                    prompt.reads();
                     let live = parse(pane, agent, &crate::mux::capture(pane)).ok_or(CHANGED)?;
                     let typed = written(&a, &live, n, text);
                     if live.selected != n || (!typed && !same_content(&a, &live)) { return Err(CHANGED.into()); }
@@ -700,6 +708,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
         if auto_notice(&a) {
             // Claude can ignore Enter while mounting the notice: it has to stand a while. Never retry into the approval.
             std::thread::sleep(Duration::from_secs(1));
+            prompt.reads();
             look(pane, agent, expected).ok_or_else(|| prompt.changed())?;
             prompt.answer(&[&a.keys[n as usize - 1]], false)?;
             for _ in 0..10 {
@@ -822,6 +831,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
     }
     let mux = crate::mux::under();
     mallee_driver::asks::submit(|| mux.capture(pane), |keys| {
+        prompt.reads();
         let live = parse(pane, agent, &mux.capture(pane)).ok_or(CHANGED)?;
         if !same_content(&live, &a) || live.ticked != a.ticked { return Err(CHANGED.into()); }
         if keys == ["Right"] { prompt.keys(keys, false) } else { prompt.answer(keys, false) }
@@ -1092,6 +1102,19 @@ fn the_same_box_again_is_answered_once_the_call_before_has_its_result(dir: &std:
     presses();
     write("late", "", done("a"));
     assert!(holds());
+    // as the key goes nothing is read any more: a call that began since the last look isn't named
+    begins("looks");
+    write("looks", "", call("a", "Bash", "rm -r out"));
+    let asks = agent.asks();
+    let names = |looks: bool| {
+        crate::mux::untag(&agent.pane, "tried");
+        let prompt = Prompt::new(&agent.pane, "claude", &asks).unwrap();
+        write("looks", "", call(if looks { "c" } else { "b" }, "Bash", "rm -r out"));
+        if looks { prompt.reads(); }
+        prompt.goes();
+        crate::mux::tagged(&agent.pane, "tried").rsplit(' ').next().unwrap_or_default().to_owned()
+    };
+    assert_eq!([names(false), names(true)], ["looks:a", "looks:a,b,c"]);
 }
 
 /// Its thread is written and its pane labelled with it while the question stands there: an answer to it still goes, and one

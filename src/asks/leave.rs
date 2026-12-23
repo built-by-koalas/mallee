@@ -265,11 +265,11 @@ pub(super) fn open(pane: &str, agent: &str) -> Option<Open> {
     crate::readers::claude::open_calls(&session).map(|calls| (session, calls))
 }
 
-/// The calls one of which was answered, for the pane's mark: all that were open before the last look at it or right before
-/// the key, for of two helpers that ask in the same words nobody knows which one's box it was. None that began since: that is
-/// the next question's. Only where one is seen to be what the box asks about: else that one may not be written down yet.
-pub(super) fn answered(a: &Asks, looked: Option<Open>, goes: Option<Open>) -> Option<String> {
-    let ((session, mut calls), (now, more)) = (looked?, goes?);
+/// The calls one of which was answered, for the pane's mark: all that were open as it was first looked at or right
+/// before the last look, for of two helpers that ask in the same words nobody knows which one's box it was. None that began
+/// since: that is the next question's. Only where one is seen to be what the box asks about: else that one may not be written down yet.
+pub(super) fn answered(a: &Asks, first: Option<Open>, last: Option<Open>) -> Option<String> {
+    let ((session, mut calls), (now, more)) = (first?, last?);
     if session != now { return None; }
     calls.extend(more);
     // (a helper's own call is open as long as it works, and asks nothing)
