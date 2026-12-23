@@ -375,10 +375,13 @@ export interface Calls {
    *  `again`: the same words surely didn't go before, and first left the box so long ago (ms; no time, for two clocks differ).
    *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived
    *  `with`: without `target` alone: the same agent is started on this model for these words, and `from` is what the state said
-   *  as it was chosen. Is that another by now, or runs its agent by now: `gone`, and nothing was sent */
+   *  as it was chosen. Is that another by now, or runs its agent by now: `gone`, and nothing was sent.
+   *  Another agent in `with`, with `target` or at rest: that one takes over with these words. Answered once they are typed, up to
+   *  two minutes, with the new `thread` to open; it shows the words as not sent if they weren't. Refused, the old agent is there
+   *  as before. `never_asks`: the person said yes to an agent that never asks. `ends_programs`: they were told that some end */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
-    result: { through: number };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    result: { through: number; thread?: ThreadId };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
    *  is answered. `mine`: keys of say, queue or start (with "new") from a window that is gone and never heard an answer.

@@ -1894,7 +1894,7 @@ fn a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back() {
     alone("a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back", || {
         use mallee::switching::{At, Switch, Why};
         let (mut app, tx) = app();
-        let switch = |at, why, put_away| Msg::Switch(0, Some(Switch { id: "s1".into(), pid: 7, conv: "c1".into(), model: "luna".into(), effort: "high".into(), was: Default::default(), at, why, put_away, both: false }), None);
+        let switch = |at, why, put_away| Msg::Switch(0, Some(Switch { id: "s1".into(), pid: 7, conv: "c1".into(), model: "luna".into(), effort: "high".into(), was: Default::default(), at, why, put_away, browser: false, agent: String::new() }), None);
         let says = |app: &mut App, msg| { hear(app, &tx, msg); screen(app).into_iter().find(|r| r.contains("luna") && r.contains('(')).map(|r| r.trim().to_string()).unwrap_or_default() };
         assert!(says(&mut app, switch(At::Waits, None, false)).contains("switches to luna · high when codex is done  alt ↑ ×"));
         assert!(app.hits.borrow().iter().any(|(_, h)| *h == Hit::SwitchBack));

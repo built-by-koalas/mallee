@@ -340,6 +340,7 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
             let mut say = json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true});
             // (for a thread at rest: the model its agent is started with, and what the window showed as it was chosen)
             for k in ["from", "with"] { if let Some(c) = p.get(k).filter(|c| !c.is_null()) { say[k] = json!({"agent": c["agent"], "model": c["model"], "effort": c["effort"]}); } }
+            for k in ["never_asks", "ends_programs"] { if p[k] == true { say[k] = json!(true); } }
             for k in ["goes_on", "again"] { if let Some(v) = p.get(k) { say[k] = v.clone(); } }
             say
         }
@@ -374,7 +375,6 @@ impl Switches {
     /// Carried out here, whatever becomes of the window. `id` is the key of the press.
     fn goes(self, id: &str) -> Value {
         use crate::switching::{self, At, Switch};
-        let no = |why: crate::session::NotSwitched| { let mut told = crate::serve::not_switched(why).reply(Value::Null); if let Some(t) = told.as_object_mut() { t.remove("id"); } told };
         if crate::mux::pid(&self.pane) != Some(self.pid) { return refused("The agent is gone. Nothing was switched.", "gone"); }
         // what runs already: one that waits is put away by that
         if (&self.model, &self.effort) == (&self.was.0, &self.was.1) {
@@ -385,16 +385,22 @@ impl Switches {
                 (Ok(_), None) => json!({"result": {"at": "now", "id": id}}),
             };
         }
-        let switch = Switch { id: id.into(), pid: self.pid, conv: self.conv, model: self.model, effort: self.effort, was: self.was, at: At::Waits, why: None, put_away: false, both: true };
+        let switch = Switch { id: id.into(), pid: self.pid, conv: self.conv, model: self.model, effort: self.effort, was: self.was, at: At::Waits, why: None, put_away: false, browser: true, agent: String::new() };
         match switching::choose(&self.pane, switch) {
             Ok(None) => json!({"result": {"at": "waits", "id": id}}),
             Ok(Some(job)) => {
                 std::thread::spawn(move || job.run());
                 json!({"result": {"at": "now", "id": id}})
             }
-            Err(why) => no(why),
+            Err(why) => not_switched(why),
         }
     }
+}
+
+fn not_switched(why: crate::session::NotSwitched) -> Value {
+    let mut told = crate::serve::not_switched(why).reply(Value::Null);
+    if let Some(t) = told.as_object_mut() { t.remove("id"); }
+    told
 }
 
 /// All of a question but the agent's own cursor and ticks, which move while it is the same.
@@ -682,6 +688,11 @@ impl Server {
                     Ok(Some(known)) => return known,
                     Ok(None) => {}
                 }
+                if !p["with"].is_null() && p["with"]["agent"] != p["from"]["agent"] {
+                    let told = self.hands_over(thread, p, key, text, &ask.stream, || stream.ask(method, params, None, false));
+                    let _ = self.words.heard(thread, key, &told, false);
+                    return told;
+                }
                 let rests = params["target"].is_null();
                 let told = stream.ask_for(method, params, None, true, rests.then(|| rest(Some(thread))).flatten());
                 // (not written down, nobody knows: never the other way round)
@@ -698,6 +709,27 @@ impl Server {
                 stream.ask(method, params, None, true)
             }
             _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep")),
+        }
+    }
+
+    /// A message that another agent is to go on with. Done here whatever becomes of the window, and answered once it is typed.
+    fn hands_over(&self, thread: &str, p: &Value, key: &str, text: &str, stream: &str, look: impl FnOnce() -> Value) -> Value {
+        // ponytail: they were written for the old one, and would stay behind unseen. They could go along
+        if self.words.waits(&self.words.now(thread)) { return refused("Messages wait here. Send them or take them back first. Nothing was sent.", "busy"); }
+        let found = look();
+        let Ok(over) = serde_json::from_value::<crate::switching::Over>(found["result"]["over"].clone()) else {
+            return if found.get("error").is_some() { found } else { refused("Mallee did not answer. Nothing was sent.", "failed") };
+        };
+        match crate::switching::hand_over(key, &over, text) {
+            Err(why) => not_switched(why),
+            Ok(new) => {
+                // the new agent has the place, and wasn't told: all it was to be told stands in its thread, to be sent again
+                if let Some((words, why, sure)) = &new.unsaid {
+                    let _ = self.words.leaves(&new.thread, &json!({}), key, words, stream, &|_| Ok(()));
+                    if *sure { let _ = self.words.failed(&new.thread, key, why); }
+                }
+                json!({"result": {"through": p["seen"].as_u64().unwrap_or(0), "thread": new.thread}})
+            }
         }
     }
 
@@ -1499,6 +1531,8 @@ mod tests {
         assert_eq!(passed("say", &all).unwrap(), json!({"thread": "claude:c1", "target": target, "text": "Hello", "steer": false}));
         assert_eq!(passed("say", &json!({"goes_on": "t3"})).unwrap()["goes_on"], "t3");
         let with = json!({"agent": "claude", "model": "opus", "effort": ""});
+        let yes = passed("say", &json!({"never_asks": true, "ends_programs": 1})).unwrap();
+        assert_eq!((&yes["never_asks"], yes.get("ends_programs")), (&json!(true), None));
         assert_eq!(passed("say", &json!({"with": {"agent": "claude", "model": "opus", "effort": "", "argv": 1}})).unwrap()["with"], with);
         assert_eq!(passed("say", &json!({"again": 5})).unwrap()["again"], 5);
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));

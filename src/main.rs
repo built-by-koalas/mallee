@@ -4637,6 +4637,9 @@ impl App {
         self.session.rested = false;
         // an opencode is in the conversation its window says, after /new another: not known to be this one, you send it
         let t = self.session.target();
+        if self.session.for_another.contains(&q.id) {
+            return self.session.note = format!("{} was written for the agent before · {}", q.words.lines().next().unwrap_or(""), self.keys.hint("enter", "sends what waits"));
+        }
         // stopped, here or in the browser: it goes once you go on (then a turn ends again)
         if let Some(why) = mallee::acts::why_held(&t.pane) { return self.session.note = why; }
         if t.agent == "opencode" && (t.conversation.is_empty() || mux::tagged(&t.pane, "session") != t.conversation) {

@@ -773,7 +773,7 @@ pub(crate) fn state(s: &Session) -> Value {
     }
     if let Some((id, sides)) = &s.cut { value["cut"] = json!({"id": id, "sides": sides}); }
     else if let Some(w) = s.switch.as_ref().filter(|w| w.at != crate::switching::At::Done && !w.put_away) {
-        value["switch"] = json!({"id": w.id, "to": {"agent": s.runs(), "model": w.model, "effort": w.effort}, "at": w.at, "error": w.why.map(|why| why.said())});
+        value["switch"] = json!({"id": w.id, "to": {"agent": if w.agent.is_empty() { s.runs() } else { &w.agent }, "model": w.model, "effort": w.effort}, "at": w.at, "error": w.why.map(|why| why.said())});
     }
     if let Some(open) = &s.opened {
         open.tell(s, &mut value);

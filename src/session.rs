@@ -1710,6 +1710,9 @@ pub struct Session {
     sent_words: String,
     /// what waits for the agent's turn to end (alt enter)
     pub queue: Vec<crate::drafts::Queued>,
+    /// those of them (by id) that are commands written for an agent that handed over since: only a person sends one
+    // ponytail: known here alone. mallee closed and opened again before that, one goes by itself like the rest
+    pub for_another: std::collections::HashSet<String>,
     /// a turn ended and none has begun since: what waits may go
     pub rested: bool,
     /// the repository's conversations, for ↑
@@ -2074,6 +2077,12 @@ impl Session {
         // (sent after any Stop there was)
         self.hand_began = None;
         self.send_held(text, None);
+    }
+
+    /// The first words of a hand-over typed now, for one who waits for that. A Stop pressed since they were sent holds them.
+    pub(crate) fn says_first(&mut self) {
+        self.first_after = None;
+        if let Some(text) = self.first.take() { self.send_held(&text, None); }
     }
 
     /// The next message, as one that can still be called off.
@@ -2560,6 +2569,7 @@ impl Session {
             sent: None,
             sent_words: String::new(),
             queue: Vec::new(),
+            for_another: Default::default(),
             rested: false,
             said_at_end: Vec::new(),
             said_last: String::new(),
@@ -3404,7 +3414,7 @@ impl Session {
     }
 
     /// What the agent a conversation comes from may do, for the one that goes on with it.
-    fn may(&self, from: &str) -> &'static str {
+    pub(crate) fn may(&self, from: &str) -> &'static str {
         let (shown, started) = self.mode_of(from);
         agents::may(from, &shown, &started)
     }
@@ -3489,12 +3499,18 @@ impl Session {
         }
     }
 
+    /// What waits goes to the agent that takes over, but not its commands: a "/clear" would throw away what was handed over.
+    fn queue_goes_over(&mut self) {
+        self.for_another = self.queue.iter().filter(|q| q.words.starts_with('/')).map(|q| q.id.clone()).collect();
+    }
+
     /// Another mallee handed the conversation in hand to this agent: what is on screen stays above, and its own comes below.
     fn goes_over_to(&mut self, new: String) {
         let from = self.runs().to_string();
         // (one picked here to take over had this conversation from the agent that is gone)
         let picked = self.hand_next.take().map(|_| self.agent.clone());
         if picked.is_some() && self.before.last().is_some_and(|t| t.kind == "switch") { self.edit_before().pop(); }
+        self.queue_goes_over();
         self.agent = mux::tagged(&new, "agent");
         (self.model, self.effort) = (mux::tagged(&new, "model"), mux::tagged(&new, "effort"));
         self.band(from.clone(), "context handed over");
@@ -3637,7 +3653,7 @@ impl Session {
             pid: 0, conv: t.conversation.clone(), model: model.into(),
             // (the one it has goes along: an agent that is started again would lose it)
             effort: effort.unwrap_or(&self.effort).into(),
-            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, both: false,
+            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
         };
         thread::spawn(move || match crate::switching::choose(&t.pane, switch) {
             Ok(None) => {}
@@ -4101,6 +4117,7 @@ impl Session {
             let from = std::mem::replace(&mut self.agent, s.agent.clone());
             self.band(from, note);
         }
+        if s.conv.is_none() && s.replaces.is_some() { self.queue_goes_over(); }
         if s.conv.is_none() && (s.replaces.is_some() || !self.before.is_empty()) {
             self.live_from = Some(now() - 2);
         }
@@ -4174,7 +4191,8 @@ impl Session {
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
         self.hand_began = Some(crate::acts::now());
-        let goes = || crate::switching::may_type(&self.pane(), None).and_then(|()| sub::closable_now(&self.pane(), None).map_err(|e| e.to_string()));
+        // (one the browser hands over: its own switch stands there, and it was looked at under that)
+        let goes = || if !self.made_for.is_empty() { Ok(()) } else { crate::switching::may_type(&self.pane(), None).and_then(|()| sub::closable_now(&self.pane(), None).map_err(|e| e.to_string())) };
         if !h.fork && !self.home() && let Err(e) = goes() {
             // still to be handed over, as below
             self.hand_next = Some(h);
