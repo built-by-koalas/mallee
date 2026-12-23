@@ -322,7 +322,7 @@ fn a_killed_app_does_not_keep_the_next_one_out() {
 
 #[test]
 fn what_could_not_be_read_is_said_once_and_kept() {
-    let dir = folder("unread");
+    let dir = folder("half-a-file");
     let place = dir.join("kept/desktop-place");
     fs::create_dir(dir.join("kept")).unwrap();
     fs::write(&place, "half a fi").unwrap();
