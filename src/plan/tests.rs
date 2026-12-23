@@ -303,7 +303,8 @@ fn only_a_plan_that_was_seen_and_is_what_claude_asks_about_may_be_started() {
     write(&path, "# Beds\n", T);
     // written to after claude asked: the file is what is shown, and its box can stand on the words before
     write(&path, "# Beds and the table\n", T + 1);
-    assert_eq!(plan.may_start("# Beds\n"), Err(CHANGED.into()));
+    assert!(plan.may_start("# Beds\n").unwrap_err().contains("another version"));
+    assert_eq!(Plan { asked: None, ..plan }.may_start("# Beds\n"), Err(CHANGED.into()), "nobody asks: it is only not what was seen");
     let plan = found(&call);
     assert_eq!(plan.text(), "# Beds and the table\n");
     assert!(plan.may_start(&plan.text()).unwrap_err().contains("claude may be asking about another version"));

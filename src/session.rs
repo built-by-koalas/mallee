@@ -1259,11 +1259,11 @@ impl Session {
         self.plan_and_text().map(|(p, _)| p)
     }
 
-    /// That plan with its markdown: a draw asks several times, so read at most four times a second, and after any news.
+    /// That plan with its markdown, while claude asks about it in the words of its call, whatever its file says by now: a draw asks several times, so read at most four times a second, and after any news.
     pub fn plan_and_text(&self) -> Option<PlanText> {
         let mut read = self.plan_read.borrow_mut();
         if read.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_millis(250)) {
-            *read = Some((Instant::now(), self.plan_now().map(|p| { let text = p.text(); (p, text) })));
+            *read = Some((Instant::now(), self.plan_now().map(|p| { let text = p.asked.clone().unwrap_or_else(|| p.text()); (p, text) })));
         }
         read.as_ref().and_then(|(_, p)| p.clone())
     }
@@ -5216,17 +5216,18 @@ mod tests {
         let drawn = s.plan_and_text().unwrap();
         assert_eq!(drawn.1, "# Beds");
         // rewritten between the look and the click, also where its time stays the same
-        for secs in [1_700_000_000, 1_700_000_005] {
-            write("# Beds and the table", secs);
-            assert_eq!(s.start_plan(&drawn), Err(crate::plan::CHANGED.into()));
-        }
-        // drawn anew, it is still not what claude asks about
+        write("# Beds and the table", 1_700_000_000);
+        assert!(s.start_plan(&drawn).unwrap_err().contains("another version"));
+        write("# Beds and the table", 1_700_000_005);
+        assert_eq!(s.start_plan(&drawn), Err(crate::plan::CHANGED.into()));
+        // drawn anew, it is what claude asks about still, and not its file (koala)
         s.plan_read.take();
         let anew = s.plan_and_text().unwrap();
+        assert_eq!(anew.1, "# Beds");
         assert!(s.start_plan(&anew).unwrap_err().contains("another version"));
         assert!(s.plan_starting.is_none() && s.rx.try_recv().is_err(), "nothing on its way");
-        write("# Beds", 1_700_000_000);
-        assert_eq!(s.start_plan(&drawn), Ok(()));
+        write("# Beds\n", 1_700_000_000);
+        assert_eq!(s.start_plan(&drawn), Ok(()), "the file ends in a line break, the call's words don't");
         // claude has ended, its call still open: the plan as it was seen may start, though it is another than it asked about, and
         // one changed since it was seen may not (koala). (Not started here: that would start a claude)
         (target.lock().unwrap().pane, s.plan_starting) = (String::new(), None);

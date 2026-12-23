@@ -1956,6 +1956,11 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 flush(&mut folded, &mut out);
                 let what = if t.name.is_empty() { "Tool" } else { &t.name };
                 out.push(Line::styled(format!("? {what} requested · awaiting approval"), Style::new().fg(Color::Yellow)));
+                // a plan in the words of the call, over the card that asks for its yes: its file can be another by now
+                if let Some(plan) = &t.plan {
+                    out.push(Line::default());
+                    reply_lines(style, plan, width, &mut out);
+                }
                 continue;
             }
         }
