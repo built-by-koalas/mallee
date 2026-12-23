@@ -541,10 +541,6 @@ export interface UsageAgent {
   limits: UsageLimit[];
   /** Ready to show when no limits are listed (e.g. `"not asked yet"`). */
   limits_why?: string;
-  /** What it says of its limits in its own words, ready to show as it is where nobody knows what its percent counts (e.g.
-   *  `"grok says: Weekly limit: 7% · resets December 27, 09:30 · as of 12:04"`): no bar, no "used" or "left". `limits` is
-   *  empty then, and `limits_why` missing */
-  says?: string;
   /** Ready to show when the last asking failed (e.g. `"asked 12:10: didn't answer"`). */
   ask_failed?: string;
 }
