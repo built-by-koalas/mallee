@@ -40,6 +40,9 @@ pub struct WindowState {
     /// pi draws that it is at work: `working` never says so of it, for its hooks are what the lists go by
     #[serde(skip)]
     pub draws_work: bool,
+    /// that it is at its limit and until when, where its screen alone says so: acts::menu_says
+    #[serde(skip)]
+    pub limit: Option<String>,
     /// whose key moved a question of this pane on last: asks::mark
     #[serde(skip)]
     pub moved_on: String,

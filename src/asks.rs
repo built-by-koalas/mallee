@@ -677,6 +677,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
                 prompt.check(true)?;
                 // redraws say nothing of grok's review (steady): see that its keys are off before typing a letter
                 if a.text == mallee_driver::asks::GROK_PLAN && !takes_words(parse(pane, agent, &crate::mux::capture(pane)).as_ref()) { return Err(CHANGED.into()); }
+                crate::mux::may_key(pane, agent)?;
                 prompt.goes();
                 return crate::mux::under().say(pane, agent, text);
             }
