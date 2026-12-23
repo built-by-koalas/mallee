@@ -31,6 +31,7 @@ export interface InboxProps {
   ask: Link["ask"];
   up: boolean;
   go: (to: Route, instead?: boolean) => void;
+  goOn: (thread: ThreadId) => void;
 }
 
 /** So long the row of a question that was answered stays away: its agent goes on in that time, or is seen to ask still. */
@@ -94,6 +95,8 @@ function Section(props: {
   /** one that is drawn in another way */
   draw?: (row: Row) => JSX.Element | undefined;
   host?: string | undefined;
+  /** a button at its end */
+  way?: (row: Row) => JSX.Element;
 }): JSX.Element | undefined {
   if (props.items.length === 0 && !props.first) return undefined;
   return (
@@ -104,14 +107,15 @@ function Section(props: {
         {props.items.map((row) => {
           const here = opensHere(row, props.host);
           return props.draw?.(row) ?? (
-            <li key={row.thread} class="in-item">
+            <li key={row.thread} class={props.way ? "in-item in-way" : "in-item"}>
               <Go class="in-link" to={{ at: here ? "inbox" : "thread", thread: row.thread }}>
                 <Text row={row} all={props.all} headline={inboxHeadline(row)} />
                 <When row={row} nowMs={props.nowMs} />
-                <span class={here ? "in-chev in-down" : "in-chev"} aria-hidden="true">
+                {!props.way && <span class={here ? "in-chev in-down" : "in-chev"} aria-hidden="true">
                   <Icon of="right" />
-                </span>
+                </span>}
               </Go>
+              {props.way?.(row)}
             </li>
           );
         })}
@@ -121,7 +125,7 @@ function Section(props: {
 }
 
 /** Across all projects: what waits, ended early, and finished unread. A question opens here, all else in its thread. */
-export function Inbox({ threads, now, host, thread, open, refused, ask, up, go }: InboxProps): JSX.Element {
+export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, goOn }: InboxProps): JSX.Element {
   const nowMs = now.getTime();
   const groups = threads ? groupInbox(threads) : undefined;
   const [, again] = useReducer((n: number) => n + 1, 0);
@@ -191,7 +195,8 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go }
                   : undefined)}
               />
               <p class="hidden" role="status">{done && !done.late ? `You said ${done.says} to ${done.agent}` : ""}</p>
-              <Section id="inbox-failed" title="Ended early" items={groups.failed} all={threads ?? []} nowMs={nowMs} />
+              <Section id="inbox-failed" title="Ended early" items={groups.failed} all={threads ?? []} nowMs={nowMs}
+                way={(r) => <button type="button" class="b" aria-label={`Go on: ${inboxMeta(r, threads ?? [])}`} disabled={!up} onClick={() => goOn(r.thread)}>Go on</button>} />
               <Section id="inbox-unread" title="Done, not looked at yet" items={groups.unread} all={threads ?? []} nowMs={nowMs} />
             </>
           )}

@@ -1520,6 +1520,21 @@ const rules = {
     assert.equal(heard.length, 3);
     await p.close();
   },
+  async "Go on in the inbox opens the thread and sends it once, and to look at the thread sends nothing"() {
+    const p = await open("/inbox?sample=shop");
+    const row = p.locator(".in-item", { hasText: "Reprint the labels" });
+    await row.getByRole("link").click();
+    await p.waitForURL(/\/t\/labels/);
+    await p.getByRole("button", { name: "Go on from here" }).waitFor();
+    await p.waitForTimeout(400);
+    assert.equal(await p.getByText("Go on from where you stopped.").count(), 0);
+    await p.goBack();
+    await row.getByRole("button", { name: /^Go on/ }).dblclick();
+    await p.waitForURL(/\/t\/labels/);
+    await p.getByText("Done: Go on from where you stopped.").waitFor();
+    assert.equal(await p.getByText(/^Done: Go on/).count(), 1);
+    await p.close();
+  },
   async "a mode that isn't the chosen one is said, and a refusal stands there in the server's own words"() {
     const p = await open("/t/paths?sample=modes");
     await p.locator("[data-mode]").click();

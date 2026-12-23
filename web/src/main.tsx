@@ -57,6 +57,8 @@ class Page implements Does {
   private status: Status = { at: "connecting" };
   private route: Route = route(location.pathname);
   private readonly link: Link;
+  /** "Go on" was pressed for it in the inbox: it goes as the thread is open and what was asked last is known. */
+  private goesOn = false;
   readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT);
   /** ponytail: only the made-up mallee has one, until the server's `switch` is there (P2). Then it is made here. */
   switcher?: NonNullable<Does["switcher"]>;
@@ -107,6 +109,12 @@ class Page implements Does {
     if (href(to) !== location.pathname) history[instead ? "replaceState" : "pushState"](undefined, "", href(to));
     this.left = href(this.route);
     this.show(to);
+  };
+
+  /** From the inbox: its thread opens, where the person sees what becomes of it. */
+  goOn = (thread: ThreadId): void => {
+    this.go({ at: "thread", thread });
+    this.goesOn = this.status.at === "up";
   };
 
   retry = (): void => this.link.retry();
@@ -166,6 +174,7 @@ class Page implements Does {
   }
 
   private show(to: Route): void {
+    this.goesOn = false;
     // Another project only changes the list.
     if (href(to) !== href(this.route) && (to.at !== "list" || this.route.at !== "list")) this.went = true;
     this.route = to;
@@ -198,6 +207,8 @@ class Page implements Does {
 
   private stands(status: Status): void {
     this.status = status;
+    // (it isn't sent long after the press)
+    if (status.at !== "up") this.goesOn = false;
     if (status.at === "up") {
       this.visible();
       this.places();
@@ -237,6 +248,10 @@ class Page implements Does {
     if (open && !this.glance) {
       const row = find(this.world.threads, open.thread);
       this.desk.look(open, endedEarly(open, row));
+      if (this.goesOn && !open.asked && (open.refused || (open.entries && !open.coming && open.state))) {
+        this.goesOn = false;
+        if (endedEarly(open, row)) this.desk.goOn(open);
+      }
     }
     // Its agent named the conversation: the address follows, without a step of its own for Back.
     if (open && (this.route.at === "thread" || this.route.at === "changes" || this.route.at === "inbox") && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {

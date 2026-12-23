@@ -40,6 +40,8 @@ export interface Shown {
 export interface Does {
   /** `instead`: Back doesn't come to the page that is left. */
   go(to: Route, instead?: boolean): void;
+  /** "Go on" for one that ended early, from the inbox. */
+  goOn(thread: ThreadId): void;
   retry(): void;
   ask: Link["ask"];
   desk: Desk;
@@ -84,7 +86,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
         <main class="main" tabIndex={-1}>
           {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
-            : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} />
+            : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
