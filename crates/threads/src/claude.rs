@@ -16,7 +16,7 @@ fn projects() -> Vec<PathBuf> {
 
 /// A call as claude's transcript has it: its tool, and all it was given.
 #[derive(Clone, Debug)]
-pub struct Call { id: String, pub name: String, pub input: Value }
+pub struct Call { pub id: String, pub name: String, pub input: Value }
 
 /// The calls of conversation `session` and of all its helpers that have no result yet. None where not all of them can be
 /// known: a transcript that isn't read whole, a line still being written, or a team, whose others write elsewhere.
@@ -311,7 +311,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
             ctx.cwd = c.to_string();
         }
     let at = e["timestamp"].as_str().unwrap_or("").to_string();
-    if matches!(e["type"].as_str(), Some("user" | "assistant")) { ctx.refused = crate::usage::claude_refused(e).then(|| crate::seconds(&at).unwrap_or(0)); }
+    ctx.refused = crate::usage::claude_ended(e, crate::seconds(&at).unwrap_or(0), ctx.refused);
     match e["type"].as_str() {
         // its name: the one you gave it (/rename) over the one claude gave it
         Some("custom-title") => {

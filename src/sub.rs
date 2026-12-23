@@ -498,6 +498,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let claim = names::lock()?;
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
+            crate::acts::may_ask(p)?;
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
             remember_board(&p.id, root);
             drop(claim);
@@ -685,9 +686,10 @@ pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
+            crate::acts::may_ask(p)?;
             crate::headless::say(std::path::Path::new(s), words)?;
         }
-        _ => mux::say_to(p, words)?,
+        _ => mux::say_if(&p.id, &p.agent, Some(p), words, crate::acts::may_ask)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
@@ -767,6 +769,8 @@ pub fn maybe_sent(e: &str) -> bool {
 
 /// Told now, or held for when its machine is back.
 fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
+    // (not held: nobody looks for the end of its limit)
+    crate::acts::may_ask(p)?;
     tell(p, task).map_err(|e| {
         if maybe_sent(&e) { return e; }
         // its first task stands in its box: joined to that, neither would be known there again
@@ -1189,7 +1193,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let (mut model, mut effort, mut words, mut new, mut branch, mut machine, mut from) = (String::new(), String::new(), Vec::new(), false, String::new(), String::new(), String::new());
     let mut mode = String::new();
     let mut headless = false;
-    let mut explicit = None;
+    let (mut explicit, mut press) = (None, String::new());
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1210,6 +1214,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 new = true;
             }
             "--on" => machine = it.next().cloned().unwrap_or_default(),
+            // the press in the browser that this one is for: by it that one finds it again
+            "--for-press" => press = it.next().cloned().unwrap_or_default(),
             // carries on a thread (mallee thread fork)
             "--from" => {
                 from = it.next().cloned().unwrap_or_default();
@@ -1262,9 +1268,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
-    if !new && !compare && mode != "plan" && let Some((p, _taken)) = subs(&mux::try_all_panes()?, root, false).into_iter().filter(|p| p.agent == *agent && (model.is_empty() || tag(&p.id, "model") == model))
-        // (by one start at a time, held until it is told: another at once would find it idle too)
-        .find_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p)).map(|lock| (p, lock))) {
+    if !new && !compare && mode != "plan" && let Some((p, _taken)) = free(root, agent, &model)? {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
         tell(&p, &task)?;
@@ -1407,7 +1411,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 mux::tag(&pane, k, v);
             }
         }
-        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked)] {
+        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked), ("press", press)] {
             mux::tag(&pane, k, &v);
         }
         if let Some(dir) = &stream {
@@ -1626,6 +1630,13 @@ fn idle(p: &mux::Pane) -> bool {
     !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting | Phase::Limit(_)) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
 }
 
+/// A sub of yours of this agent, and model where one is named, that can take a task: idle, and not at its limit. By one start
+/// at a time, held until it is told: another at once would find it idle too.
+pub(crate) fn free(root: &str, agent: &str, model: &str) -> Result<Option<(mux::Pane, std::fs::File)>, String> {
+    Ok(subs(&mux::try_all_panes()?, root, false).into_iter().filter(|p| p.agent == agent && (model.is_empty() || tag(&p.id, "model") == model))
+        .find_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p) && crate::acts::may_ask(&p).is_ok()).map(|lock| (p, lock))))
+}
+
 /// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
 /// hooks and its screen both have to say so, as either can be first. No key is pressed to find out.
 pub(crate) fn at_rest(p: &mux::Pane) -> bool {
@@ -1772,9 +1783,11 @@ enum Phase {
     Resting,
     Asks(Asks, Option<String>),
     Ended(String),
-    /// its turn was refused, its limit reached: its own words
+    /// its turn was refused, its limit reached: said whole, with its own words or until when
     Limit(String),
 }
+
+pub(crate) const LIMIT: &str = "limit reached";
 
 fn said_phase(p: &Phase) -> String {
     match p {
@@ -1783,7 +1796,7 @@ fn said_phase(p: &Phase) -> String {
         Phase::Resting => "at rest".into(),
         Phase::Asks(a, _) => format!("asks: {}", a.text),
         Phase::Ended(why) => format!("ended: {why}"),
-        Phase::Limit(why) => format!("limit reached: {why}"),
+        Phase::Limit(says) => says.clone(),
     }
 }
 
@@ -1887,13 +1900,14 @@ pub(crate) fn background_question(p: &mux::Pane, screen: &str) -> bool {
 fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> State {
     if d.asks.is_some() || d.sign_in || background_question(p, screen) { return State::Waiting; }
     let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
-    match State::hook(hook) {
+    let state = match State::hook(hook) {
         State::Working | State::Idle if p.agent == "codex" && crate::session::at_limit("codex", screen).is_some() => State::Failed,
         State::Idle if d.working || spinner => State::Working,
         State::Waiting | State::Working if crate::session::stopped_short(&p.agent, screen) => State::Idle,
         State::Waiting if crate::session::asks_but_works(&p.agent, screen) => State::Working,
         state => state,
-    }
+    };
+    if state == State::Working && crate::acts::limited(p).is_some() { State::Failed } else { state }
 }
 
 /// Observe a pane without opening a background question or sending any input.
@@ -2046,6 +2060,7 @@ impl Sub {
         let now = match tab.as_ref().map(|t| (t.state, t)) {
             Some(("working", t)) => Now::Working(t.doing.to_lowercase()),
             Some(("asks", t)) => Now::Asks(t.said.clone()),
+            Some(("ended", t)) if t.limit().is_some() => Now::Failed(t.said.clone()),
             Some(("ended", _)) => told().filter(|n| matches!(n, Now::Failed(_))).unwrap_or(Now::Failed(String::new())),
             Some(("done", t)) if !t.said.trim().is_empty() => Now::Replied(t.said.trim().into()),
             Some(_) => told().unwrap_or(Now::Quiet("at rest")),
@@ -2122,7 +2137,7 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
     }
     let d = crate::detail_of(&p.agent, &screen);
     let state = screen_state(p, &tag(&p.id, "state"), &screen, &d);
-    if state == State::Failed && let Some(why) = crate::session::at_limit(&p.agent, &screen) { return (Phase::Limit(why), screen); }
+    if state == State::Failed && let Some(says) = crate::session::at_limit(&p.agent, &screen).map(|why| format!("{LIMIT}: {why}")).or_else(|| crate::acts::limited(p)) { return (Phase::Limit(says), screen); }
     let working = state == State::Working;
     (if working { Phase::Working(d.doing) } else { Phase::Resting }, screen)
 }
@@ -2274,6 +2289,8 @@ pub struct Watch {
     /// the turn those words are of (its conversation, and where in it), "" off its screen
     turn: String,
     question: Option<Question>,
+    /// its file said at the look before that it is at its limit
+    limited: bool,
     /// a question seen once: told only when the next look still shows it (words being typed into
     /// agy's prompt look like a cursor on options for a moment)
     asked: String,
@@ -2309,6 +2326,8 @@ impl Watch {
         if !matches!(phase, Phase::Asks(..)) {
             self.asked.clear();
         }
+        let now_limited = matches!(phase, Phase::Limit(_)) && crate::acts::limited(p).is_some();
+        let twice = std::mem::replace(&mut self.limited, now_limited) && now_limited;
         match &phase {
             Phase::Working(doing) => {
                 (self.worked, self.resting, self.state, self.doing) = (true, None, "working", doing.clone());
@@ -2371,13 +2390,14 @@ impl Watch {
                 self.state = "ended";
                 Some(("ended".into(), format!("{name} {agent} ended: {why}")))
             }
-            // (told something this moment, the screen can still show the turn before's)
-            Phase::Limit(_) if self.moved.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) => None,
-            Phase::Limit(why) => {
+            // (told something this moment, the screen can still show the turn before's, and so can its file. One that
+            // draws on, as if at work, is never still: two looks then)
+            Phase::Limit(_) if self.moved.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) && !twice => None,
+            Phase::Limit(says) => {
                 // on its pane, as claude's hook says it: every queue asks there. (without hooks nothing would take it off again)
                 if tag(&p.id, "state") == "busy" { mux::tag(&p.id, "state", "failed"); }
-                (self.state, self.said) = ("ended", why.clone());
-                Some((format!("{sent}:limit"), format!("{name} {agent} ended: limit reached: {why}")))
+                (self.state, self.said) = ("ended", says.clone());
+                Some((format!("{sent}:limit"), format!("{name} {agent} ended: {says}")))
             }
         }
     }
@@ -2409,6 +2429,11 @@ pub struct Tab {
     pub thread: String,
 }
 
+impl Tab {
+    /// That it ended at its limit, and until when: in words.
+    pub fn limit(&self) -> Option<&str> { (self.state == "ended" && (self.said.starts_with(LIMIT) || self.said == crate::acts::OVER)).then_some(&self.said) }
+}
+
 /// Follows the subs of the agent mallee shows (its pane from `shown()`; the main agent's, while a sub
 /// of it is shown), hands on what each comes to that nothing has reported yet (`on(sub's pane, key,
 /// words)`), and the tabs: the main agent, then its subs (`tabs(…)`, none while it has no subs).
@@ -2418,12 +2443,18 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
     loop {
         let cur = shown();
         let main = match tag(&cur, "parent") {
-            p if p.is_empty() => cur,
+            // (a sub that ended took its label along: it is no main agent of its own subs for that)
+            p if p.is_empty() => if !cur.is_empty() && mux::alive(&cur) { cur.clone() } else { String::new() },
             p => p,
         };
         // every session's: a sub started in another repository (the koala agent's are) is this one's too
         let mut tasks = crate::board::read(&board);
         let panes = if main.is_empty() && tasks.is_empty() { vec![] } else { mux::all_panes() };
+        // the sub in front ended since it was asked whose it is: the others alone would be told, and no way back from it
+        if !main.is_empty() && main != cur && !panes.iter().any(|p| p.id == cur) {
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        }
         let here = crate::tmux::session(&root);
         let subs: Vec<&mux::Pane> = panes.iter().filter(|p| !main.is_empty() && p.parent == main).collect();
         watches.retain(|id, _| subs.iter().any(|p| p.id == *id));

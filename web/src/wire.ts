@@ -219,6 +219,8 @@ export interface OpenState {
   /** its agent ended before it was done, told in the same line as that it isn't `busy` any more: go by this, not by the
    *  list, which comes later and doesn't have every thread. Missing: not known */
   failed?: boolean;
+  /** Its last turn was refused at its limit: that, and until when, in words, or that it is over. */
+  limit?: { says: string; over: boolean };
   /** its agent ended before it was done, and why, as far as it is known */
   ended?: string;
   /** its folder isn't there any more: nothing can be said to it */
@@ -375,7 +377,8 @@ export interface Calls {
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
    *  One goes from each, whichever window says it, and none once something newer was said: else `went_on`.
    *  `again`: the same words surely didn't go before, and first left the box so long ago (ms; no time, for two clocks differ).
-   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived
+   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived;
+   *  but the page's own repeat of a `say`, under its key, has it too: the key alone says whether that one arrived
    *  `with`: without `target` alone: the same agent is started on this model for these words, and `from` is what the state said
    *  as it was chosen. Is that another by now, or runs its agent by now: `gone`, and nothing was sent.
    *  Another agent in `with`, with `target` or at rest: that one takes over with these words. Answered once they are typed, up to
@@ -416,6 +419,11 @@ export interface Calls {
    *  `model` there says that it is done. What runs already puts one that waits away. `ends_programs`: the page has said that the
    *  programs it left running will end; there are some and it is missing: `changed` */
   switch: { params: { thread: ThreadId; target: Target; from: Choice; to: Choice; ends_programs?: true }; result: { at: "now" | "waits"; id: string } };
+  /** A helper of the thread's agent that goes on with the thread in the same folder, with these words; the thread stays as it is.
+   *  Only at rest (`busy`, `asks`). `from` as the state says it, else `changed`; no `to`: the same. Answered once it runs, up to
+   *  two minutes, with the `thread` to open. The words stay in the box until then: refused, nothing was started and nobody has
+   *  them. `maybe`: look in the list first. `never_asks`: the person said yes to an agent that never asks */
+  fork: { params: { thread: ThreadId; target: Target; text: string; from: Choice; to?: Choice; never_asks?: true }; result: { thread: ThreadId } };
   /** Puts a waiting switch away, or the word of one that failed: `id` as in the state's `switch`. `changed`: another took its
    *  place, or it was done already. `busy`: it is being done */
   take_back: { params: { thread: ThreadId; target: Target; id: string }; result: true };
@@ -451,7 +459,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  switch, take_back and keep. */
+ *  switch, fork, take_back and keep. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =

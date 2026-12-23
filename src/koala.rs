@@ -17,15 +17,16 @@ pub(crate) fn identity(pane: &str, agent: &str, pid: u32) -> String {
     said(pane, agent, pid).unwrap_or_else(|| mux::last_conv(pane, agent))
 }
 
-/// Whether the agent pinned there is at work, where nothing but its screen says whose conversation it has (pi, codex and
-/// opencode without mallee's hooks): until its reply stands there `matches` can't tell, and the agent isn't gone for that.
-pub(crate) fn works_unsaid(t: &session::Target) -> bool {
-    let Some((pid, _)) = &t.observing else { return false };
-    if t.terminal.is_some() || t.address().is_empty() || mux::last_conv(&t.pane, &t.agent) != t.address() || said(&t.pane, &t.agent, *pid).is_some() { return false; }
+/// The agent pinned there still runs, and nothing but its screen says whose conversation it has (pi, codex and opencode
+/// without mallee's hooks): `matches` can't tell while no reply stands under the last message, for it works, or was stopped
+/// before it said anything. It isn't gone for that. Whether it works; None: it is not so.
+pub(crate) fn there_unsaid(t: &session::Target) -> Option<bool> {
+    let (pid, _) = t.observing.as_ref()?;
+    if t.terminal.is_some() || t.address().is_empty() || mux::last_conv(&t.pane, &t.agent) != t.address() || said(&t.pane, &t.agent, *pid).is_some() { return None; }
     let parent = t.opened.as_ref().map_or("", |p| p.parent.as_str());
-    let Some(p) = mux::all_panes().into_iter().find(|p| p.id == t.pane && p.pid == *pid && p.agent == t.agent) else { return false };
-    p.managed && p.parent == parent && p.stream.is_empty()
-        && (crate::sub::state(&p) == crate::sub::State::Working || t.agent == "pi" && pi_works(&crate::tmux::screen(&t.pane, "pi")))
+    let p = mux::all_panes().into_iter().find(|p| p.id == t.pane && p.pid == *pid && p.agent == t.agent)?;
+    (p.managed && p.parent == parent && p.stream.is_empty() && mux::alive(&p.id))
+        .then(|| crate::sub::state(&p) == crate::sub::State::Working || t.agent == "pi" && pi_works(&crate::tmux::screen(&t.pane, "pi")))
 }
 
 /// pi's spinner over its box: "⠹ Working ~s".
@@ -72,27 +73,6 @@ pub(crate) fn matches(t: &session::Target, pid: u32, stop: bool) -> bool {
         Some(Shown::End(end)) => !threads.iter().any(|c| c.id != cached && !other_owns(&panes, t, &c.id) && ends(c, &end)),
         shown => shown.is_some() || stop,
     }
-}
-
-/// Whether an agent that doesn't say its conversation shows another than this one on its screen, by its last message and reply,
-/// as for words that go to it (`matches`). False where that can't be told.
-// ponytail: one taken up by hand this moment (/resume) can still stand under the last one's words: without hooks nobody can tell
-pub(crate) fn shows_another(p: &mux::Pane, c: &readers::Conversation) -> bool {
-    let threads = readers::list(c.agent, std::slice::from_ref(&c.cwd));
-    let Some(this) = threads.iter().find(|t| t.id == c.id) else { return false };
-    let screen = crate::tmux::screen(&p.id, c.agent);
-    let on = |t: &readers::Conversation| shown(c.agent, &screen, &readers::read_end(t, 32 * 1024));
-    // what it shows was said there since it began
-    let pid = p.terminal.as_ref().map_or(p.pid, |sh| sh.group).to_string();
-    if on(this).is_some() { return false; }
-    // a copy of another (pi's /clone and /fork) has that one's exchanges too, and shows them while it works on its own next
-    let own: Vec<_> = readers::read(this).into_iter().filter(|t| t.kind == "asked").map(|t| t.text).collect();
-    let copied = |t: &readers::Conversation| readers::read_end(t, 32 * 1024).iter().rfind(|t| t.kind == "asked").is_none_or(|t| own.contains(&t.text));
-    threads.iter().filter(|t| t.id != c.id && crate::threads::may_have(t, &pid, false)).any(|t| match on(t) {
-        Some(Shown::Exchange) => !copied(t),
-        Some(Shown::End(end)) => !ends(this, &end) && !copied(t),
-        None => false,
-    })
 }
 
 /// What on a screen says whose conversation it is: its last message with the reply, or that message being scrolled

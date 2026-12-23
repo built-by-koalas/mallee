@@ -92,8 +92,8 @@ pub enum Msg {
     /// the name the agent gave the conversation followed under this epoch
     Named(u64, String),
     /// when the last turn of the conversation followed under this epoch was refused at its agent's limit, as its file says;
-    /// None once another begins
-    Refused(u64, Option<i64>),
+    /// None once another begins. And until when, in words
+    Refused(u64, Option<(i64, String)>),
     /// a part of a long transcript before what is read of it (none at first), and where it begins
     Earlier(u64, Vec<Turn>, Option<u64>),
     /// words looked for in the part of a long transcript not read yet: whether they are there (read
@@ -128,6 +128,8 @@ pub enum Msg {
     Said(String, HashMap<String, Vec<Turn>>),
     /// the limits known of an agent, the fullest first, each as it is said
     Limits(String, Vec<String>),
+    /// the models that are at their limit, by agent and id ("" the agent as a whole), each with the words for it
+    AtLimit(HashMap<(String, String), String>),
     /// what was typed in ⌃K, and the threads of every repository here that say it: (what to show, its folder, its id)
     Everywhere(String, Vec<(String, String, String)>),
     /// the notes written by others since you last read them: what is shown, its file
@@ -388,9 +390,11 @@ impl Target {
     /// As `check_input`, for one who follows it beside a terminal: a refusal says that nothing was typed, and why.
     pub(crate) fn check_phone(&self) -> Result<(), crate::serve::Refusal> {
         self.check_unattached()?;
-        self.check_input().map_err(|_| if crate::koala::works_unsaid(self) {
-            crate::serve::Refusal::Busy(format!("{} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or from the terminal.", self.agent))
-        } else { crate::serve::Refusal::Gone })
+        self.check_input().map_err(|_| match crate::koala::there_unsaid(self) {
+            Some(true) => crate::serve::Refusal::Busy(format!("{0} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or in {0}'s own terminal.", self.agent)),
+            Some(false) => crate::serve::Refusal::Unsupported(format!("{0} is there, but Mallee can't tell whether it still shows this conversation. Nothing was sent. Send it in {0}'s own terminal.", self.agent)),
+            None => crate::serve::Refusal::Gone,
+        })
     }
 
     pub(crate) fn check_unattached(&self) -> Result<(), crate::serve::Refusal> {
@@ -1297,6 +1301,7 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     thread::spawn(move || {
+        let (agent, id) = (conv.agent.clone(), conv.id.clone());
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut writes = watch::writes(&conv);
         // a long one followed from its end, what is before it read when read up to (Session::read_earlier);
@@ -1312,15 +1317,12 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
         };
         let mut first = true;
         let (mut named, mut refused) = (String::new(), None);
+        let (mut limit, mut looked) = (None, Instant::now());
         while !stopped.load(Ordering::Relaxed) {
             if first {
                 trace("reading");
             }
             let fresh = follower.changes();
-            if refused != follower.refused() {
-                refused = follower.refused();
-                if tx.send(Msg::Refused(epoch, refused)).is_err() { return; }
-            }
             if follower.title() != named {
                 named = follower.title().to_string();
                 if tx.send(Msg::Named(epoch, named.clone())).is_err() {
@@ -1338,6 +1340,15 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
                 }
                 if let Some((agent, root, from)) = before {
                     let _ = tx.send(Msg::Before(epoch, history(from, &agent, &root, 0)));
+                }
+            }
+            // (after the turns: until when can take a look through the week's files. Asked again, for that time comes)
+            if refused != follower.refused() || refused.is_some() && looked.elapsed() >= Duration::from_secs(60) {
+                (refused, looked) = (follower.refused(), Instant::now());
+                let until = refused.map(|at| (at, crate::acts::until(&agent, &id)));
+                if until != limit {
+                    limit.clone_from(&until);
+                    if tx.send(Msg::Refused(epoch, until)).is_err() { return; }
                 }
             }
             if stopped.load(Ordering::Relaxed) {
@@ -1667,8 +1678,11 @@ pub struct Session {
     pub(crate) wakes_on: Option<(String, String)>,
     /// the switch that waits, goes on or failed there, by whichever mallee it was chosen
     pub switch: Option<crate::switching::Switch>,
-    /// the id of the last one chosen here to wait
+    /// the id of the last one chosen here to wait, or perhaps here: it stood there at the first look, as after mallee was
+    /// closed and opened again
     switch_chosen: String,
+    /// the thread (its epoch) that was looked at for one
+    switch_looked: Option<u64>,
     /// after a switch that was cut off: its id and the two agents, for a person to choose (`switching::keep`)
     pub cut: Option<(String, [crate::switching::Side; 2])>,
     /// another agent has the place of this thread's since then, and isn't free to be followed yet
@@ -1739,6 +1753,8 @@ pub struct Session {
     hook_read: bool,
     /// when its last turn was refused at a limit, by its file, and whether its pane has been read busy since
     refused_limit: Option<(i64, bool)>,
+    /// and until when, in words
+    limit: Option<String>,
     rest_unread: bool,
     /// a turn from elsewhere is in the transcript, and it was not seen at work: one can be shorter than a look at it
     unseen_turn: bool,
@@ -2198,6 +2214,8 @@ impl Session {
         if mux::starting(&target.pane) { return Err(Busy(mux::STILL_STARTING.into())); }
         let helper = target.opened.as_ref().is_some_and(|p| !p.parent.is_empty());
         if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err(Unsupported("These words hold signs that can't be typed.".into())); }
+        // (typed here and not by `say`, which asks the same)
+        crate::models::check_slash_model(&target.agent, words).map_err(Unsupported)?;
         if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             // no screen of its own: its stream takes each message as its next turn
             target.check_phone()?;
@@ -2215,10 +2233,11 @@ impl Session {
         crate::switching::may_type(&target.pane, None).map_err(Busy)?;
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
+        let mut limited = false;
         if waited {
             crate::acts::may_go(&listed).map_err(|e| if e.contains(crate::acts::WAITS) { Held(e) } else { Busy(e) })?;
         } else if !steer {
-            crate::acts::at_rest(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
+            limited = crate::acts::takes_a_persons(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
         }
         // the last permission its hooks told of: another one can come before its box is drawn
         let permission = asks::permission(&target.pane);
@@ -2231,16 +2250,18 @@ impl Session {
                 "claude" => claude_interrupted(screen),
                 _ => false,
             };
+            // (asked again at each look: a turn begun in its own window meanwhile is in its file)
+            let limited = limited && crate::acts::last_refused(&listed);
             let refused = hook == "asks" && stopped_short(&self.agent, screen) && asks::permission(&target.pane) == permission;
-            (hook != "asks" || refused) && (steer || hook != "busy" || interrupted)
+            (hook != "asks" || refused) && (steer || limited || hook != "busy" || interrupted)
                 // the call it stopped at still stands above, as if it did that
-                && !screen.trim().is_empty() && (steer || refused || interrupted || !detail_of(&self.agent, screen).working)
+                && !screen.trim().is_empty() && (steer || limited || refused || interrupted || !detail_of(&self.agent, screen).working)
                 && !asks::may_ask(self.runs(), screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
         // the question just answered can still be what was last read: the screen looked at now says whether it is there
         let asks = self.state.asks.is_some() && !self.answered_just_now(&serde_json::Value::Null);
-        if (self.busy && !steer) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
+        if (self.busy && !steer && !limited) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
             return Err(Busy(CHECK.into()));
         }
         let read = || tmux::screen(&target.pane, &self.agent);
@@ -2554,9 +2575,11 @@ impl Session {
             wakes_on: None,
             switch: None,
             switch_chosen: String::new(),
+            switch_looked: None,
             cut: None,
             replaced: None,
             refused_limit: None,
+            limit: None,
             model_next: None,
             hand_started: None,
             agents: Vec::new(),
@@ -2616,6 +2639,7 @@ impl Session {
     // The JSON stream needs the turns changed in a batch, including edits to older tool calls.
     pub(crate) fn take_with_changes(&mut self, msg: Msg, mut changed: impl FnMut(u64, Option<Turn>)) -> Option<Msg> {
         if matches!(msg, Msg::PlanReplied) { self.plan_replies -= 1; return None; }
+        let msg = match msg { Msg::Tabs(tabs, board) if tabs.is_empty() => Msg::Tabs(self.way_back(), board), msg => msg };
         self.plan_read.take();
         // from the agent as it was before a switch, too: Start can be pressed again
         if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
@@ -2724,7 +2748,7 @@ impl Session {
                 }
             }
             Msg::Named(e, name) if e == epoch => self.named = name,
-            Msg::Refused(e, at) if e == epoch => self.refused_limit = at.map(|at| (at, false)),
+            Msg::Refused(e, at) if e == epoch => (self.refused_limit, self.limit) = at.map(|(at, until)| ((at, false), until)).unzip(),
             Msg::Earlier(e, turns, from) if e == epoch => {
                 trace(&format!("read {} turns before, more: {}", turns.len(), from.is_some()));
                 let below = turns.first().map(|t| t.n).or(self.unread.map(|u| u.1)).unwrap_or(readers::FROM_END + 1);
@@ -2751,6 +2775,7 @@ impl Session {
                 self.used(&agent, &model);
             }
             Msg::Switch(e, switch, cut) if e == epoch => {
+                if self.switch_looked.replace(e) != Some(e) && let Some(s) = switch.as_ref().filter(|s| !s.browser) { self.switch_chosen.clone_from(&s.id); }
                 if let Some(s) = switch.as_ref().filter(|s| s.agent.is_empty() && s.at == crate::switching::At::Waits && s.why.is_none() && self.switch.as_ref().is_none_or(|was| was.id != s.id)) {
                     self.note = format!("{} switches to {} when it is done", self.runs(), model_name(&s.model));
                 }
@@ -2969,6 +2994,11 @@ impl Session {
     /// What the background works on now.
     pub fn target(&self) -> Target {
         self.target.lock().unwrap().clone()
+    }
+    /// What the agent is started on where no model is named: "" leaves it to the agent. Refused: a "never" could be meant.
+    pub fn unnamed(&self, agent: &str) -> Result<String, String> {
+        let last = self.last_model_for(agent);
+        crate::models::may_start_session(&self.agents, agent, "", "", None, last.as_deref()).map(|s| s.model).map_err(|e| e.to_string())
     }
     fn last_model_for(&self, agent: &str) -> Option<String> {
         self.recent
@@ -3321,6 +3351,9 @@ impl Session {
         self.refused_limit = Some((at, self.hook == "busy"));
     }
 
+    /// That it is at its limit and until when, or that this is over, in words, while its last turn has ended so.
+    pub fn at_limit(&self) -> Option<&str> { self.limit.as_deref().filter(|_| self.hook != "busy") }
+
     /// A stop it has not followed for a while, so that it is said and can be tried again.
     pub fn stop_failed(&mut self) -> bool {
         if self.stopping.is_none_or(|when| when.elapsed() < STOP_TIMEOUT) { return false; }
@@ -3490,6 +3523,15 @@ impl Session {
         };
         self.hand_next = Some(h);
         self.dirty = true;
+    }
+
+    /// The tabs where the watcher tells of none: with a sub in front that ended it has no agent to follow, and the main agent's
+    /// stays, to go back to, with that sub's own.
+    fn way_back(&self) -> Vec<sub::Tab> {
+        let front = self.ended.clone().unwrap_or_else(|| self.pane());
+        let Some(ended) = self.tabs.iter().skip(1).find(|t| t.pane == front) else { return Vec::new() };
+        let state = if self.ended.is_some() { "ended" } else { ended.state };
+        vec![self.tabs[0].clone(), sub::Tab { state, ..ended.clone() }]
     }
 
     /// The pane of the thread in hand, though its agent ended there; "" where there is none.
@@ -3872,6 +3914,7 @@ impl Session {
 
     pub fn unfollow(&mut self) {
         self.refused_limit = None;
+        self.limit = None;
         if let Some(stop) = self.follower.take() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -3957,6 +4000,10 @@ impl Session {
             && !self.state.working && self.sent.is_none_or(|t| t.elapsed() >= STALLED)
             && (!self.busy || self.screen_moved.max(self.changed).elapsed() >= STALLED)
     }
+    /// Whether another message may go though that one was never seen to arrive: it is typed, not on its way, and may never
+    /// have a turn (a stop in the agent's own terminal drops what waited there).
+    pub fn waits_in_vain(&self) -> bool { self.unconfirmed() && self.plan_replies == 0 }
+
     /// The key that opens the field for an answer of your own, where what it asks offers one:
     /// its key where it draws one (grok's z), else the number of claude's "Type something.",
     /// opencode's "Type your own answer", agy's "Write-in...", codex's "Other".
@@ -4047,7 +4094,8 @@ impl Session {
         };
         self.busy = match (self.sent, pane_says) {
             (Some(_), _) if just_sent => true,
-            _ if self.agent == "codex" && self.state.working => true,
+            // (refused at its limit, by its file: then its screen says "Working" of a turn that has ended)
+            _ if self.agent == "codex" && self.state.working && self.at_limit().is_none() => true,
             (_, Some(on)) => {
                 if !on {
                     self.sent = None;
@@ -4554,15 +4602,20 @@ mod tests {
         let e = s.target().epoch;
         let read = |s: &mut Session| { s.take(Msg::Pane(e, "busy".into(), String::new())); s.busy };
         // refused before anyone looked: its first look at the file says so, its pane only then that it is busy
-        s.take(Msg::Refused(e + 1, Some(7)));
+        let refused = |at| Some((at, "limit reached: goes on 16:59".to_string()));
+        s.take(Msg::Refused(e + 1, refused(7)));
         assert!(read(&mut s) && read(&mut s), "another conversation's");
-        s.take(Msg::Refused(e, Some(7)));
+        s.take(Msg::Refused(e, refused(7)));
         assert!(read(&mut s), "a turn just begun, its file not written yet");
         s.take(Msg::Refused(e, None));
         assert!(read(&mut s) && read(&mut s));
-        s.take(Msg::Refused(e, Some(9)));
+        s.take(Msg::Refused(e, refused(9)));
+        // its screen goes on saying "Working"
+        s.state.working = true;
         assert!(read(&mut s) && !read(&mut s));
-        assert_eq!(s.hook, "failed");
+        assert_eq!((s.hook.as_str(), s.at_limit()), ("failed", Some("limit reached: goes on 16:59")));
+        s.take(Msg::Refused(e, None));
+        assert!(read(&mut s), "another turn");
     }
 
     #[test]
@@ -5028,6 +5081,13 @@ mod tests {
             s.take(Msg::SwitchedBy(0, done(id, browser)));
             assert_eq!((s.note.as_str(), s.model.as_str()), (says, "opus"));
         }
+        // one that waited there as the thread was opened can have been chosen here before; one that came later wasn't
+        for (id, says) in [("s3", "claude is on opus · high"), ("s4", "claude was switched to opus · high in another window of mallee")] {
+            s.take(Msg::Switch(0, Some(crate::switching::Switch { at: crate::switching::At::Waits, ..done(id, false) }), None));
+            s.take(Msg::SwitchedBy(0, done(id, false)));
+            assert_eq!(s.note, says);
+        }
+        s.note = "claude is on opus · high".into();
         // another thread's agent
         s.take(Msg::SwitchedBy(1, done("s1", true)));
         assert_eq!(s.note, "claude is on opus · high");

@@ -941,6 +941,11 @@ struct App {
     found_held: std::cell::RefCell<Option<Go>>,
     /// the limits known of this agent as the panel opened, the fullest first
     limits: (String, Vec<String>),
+    /// the models with their words and the person's rules, and what each agent starts on with none named, as the panel opened
+    catalog: Vec<models::CatalogAgent>,
+    unnamed: Vec<(String, Result<String, String>)>,
+    /// what is at its limit, by agent and model ("" the agent as a whole)
+    at_limit: HashMap<(String, String), String>,
     /// an effort picked there that is no part of the model's name
     ribbon_effort: Option<String>,
     mode_pick: usize,
@@ -1203,6 +1208,9 @@ impl App {
             found_drawn: Default::default(),
             found_held: Default::default(),
             limits: Default::default(),
+            catalog: vec![],
+            unnamed: vec![],
+            at_limit: HashMap::new(),
             ribbon_effort: None,
             mode_pick: 0,
             question: Question::default(),
@@ -1561,10 +1569,64 @@ impl App {
         if installed.is_empty() { ["claude", "pi", "opencode", "codex", "agy", "grok"].map(String::from).to_vec() } else { installed }
     }
 
-    /// The picker's families of the agent in hand, and which the model in hand is of.
+    fn read_catalog(&mut self) {
+        self.catalog = models::catalog_now(&self.session.agents, &self.session.recent);
+        self.unnamed = self.ribbon_agents().into_iter().map(|a| { let on = self.session.unnamed(&a); (a, on) }).collect();
+        // (read from the agents' files: not on the screen's thread)
+        let models: Vec<_> = self.ribbon_agents().into_iter().flat_map(|a| self.session.models_of(&a).into_iter().map(move |m| (a.clone(), m))).collect();
+        let tx = self.session.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Msg::AtLimit(models.into_iter().filter_map(|(a, m)| mallee::acts::at_limit(&a, &m).map(|says| ((a, m), says))).collect()));
+        });
+    }
+
+    /// The model in the catalog, with its place there. agy's stands there once for all its efforts.
+    // ponytail: looked for from the start each time; a map by name if a list of thousands ever draws slowly
+    fn listed(&self, agent: &str, model: &str) -> Option<(usize, &models::CatalogModel)> {
+        let base = if agent == "agy" { agents::split_agy_effort(model).map(|(base, _)| base) } else { None };
+        self.catalog.iter().find(|a| a.name == agent)?.models.iter().enumerate().find(|(_, m)| m.id == model || Some(m.id.as_str()) == base)
+    }
+
+    fn starts_on(&self, agent: &str) -> Option<&Result<String, String>> { self.unnamed.iter().find(|(a, _)| a == agent).map(|(_, on)| on) }
+
+    /// Why this model can't be chosen; "" is the agent with none named.
+    pub fn model_why(&self, agent: &str, model: &str) -> Option<String> {
+        // (a rule comes before a limit: that one passes)
+        self.ruled_out(agent, model).or_else(|| self.limit_of(agent, model).cloned())
+    }
+
+    pub fn limit_of(&self, agent: &str, model: &str) -> Option<&String> { self.at_limit.get(&(agent.to_string(), model.to_string())) }
+
+    fn ruled_out(&self, agent: &str, model: &str) -> Option<String> {
+        if model.is_empty() { return self.starts_on(agent)?.as_ref().err().cloned(); }
+        let (_, m) = self.listed(agent, model)?;
+        if !m.usable { return Some(m.why.clone()); }
+        // (one effort alone can be ruled out)
+        let effort = if m.id == model { None } else { agents::split_agy_effort(model).map(|(_, e)| e) };
+        effort.filter(|e| m.efforts.as_ref().is_some_and(|es| !es.iter().any(|x| x == e))).map(|e| format!("your rule: never with {e}"))
+    }
+
+    /// The line about a model: why it can't be chosen, else the person's rule for it, else what it is for.
+    pub fn model_says(&self, agent: &str, model: &str) -> String {
+        if let Some(why) = self.model_why(agent, model) { return why; }
+        if model.is_empty() {
+            let starts = agent != self.session.agent || self.session.home();
+            return match self.starts_on(agent) { Some(Ok(on)) if starts && !on.is_empty() => format!("{on}, the one used last"), _ => String::new() };
+        }
+        match self.listed(agent, model) {
+            Some((_, m)) if !m.rule.is_empty() => format!("your rule: {}", m.rule),
+            Some((_, m)) => m.about.clone(),
+            None => String::new(),
+        }
+    }
+
+    /// The picker's families of the agent in hand, in the catalog's order, and which the model in hand is of.
     fn ribbon_families(&self) -> (Vec<(String, Vec<(String, usize)>)>, usize) {
         let agent = self.ribbon_agents().get(self.ribbon.0).cloned().unwrap_or_default();
-        let fams = view::families(&self.session.models_of(&agent));
+        let models = self.session.models_of(&agent);
+        let mut fams = view::families(&models);
+        // ("" names none and comes first)
+        fams.sort_by_key(|(name, es)| if name.is_empty() { 0 } else { es.iter().filter_map(|(_, i)| self.listed(&agent, &models[*i])).map(|(at, _)| at + 1).min().unwrap_or(usize::MAX) });
         let held = fams.iter().position(|(_, es)| es.iter().any(|(_, i)| *i == self.ribbon.1)).unwrap_or(0);
         (fams, held)
     }
@@ -1718,6 +1780,8 @@ impl App {
         let (q, agents) = (&self.input.text, self.ribbon_agents());
         let (mut rows, near): (Vec<Go>, Vec<Go>) = self.ribbon_found().into_iter().map(|(a, m)| Go::Model(agents[a].clone(), m))
             .partition(|g| matches!(g, Go::Model(a, m) if mallee::fits(q, &format!("{a} {m}"))));
+        // (those that can't be chosen after the others)
+        rows.sort_by_key(|g| matches!(g, Go::Model(a, m) if self.model_why(a, m).is_some()));
         let models = rows.len();
         // (those with a key are among the commands)
         let own = self.ribbon_does().into_iter().filter(|(name, key, _)| key.is_empty() && mallee::fits(q, name)).map(|(name, ..)| Go::Does(name));
@@ -2471,10 +2535,13 @@ impl App {
             let said = limits_said(readers::usage::limits(&agent), mallee::session::now(), readers::offset);
             let _ = tx.send(Msg::Limits(agent, said));
         });
+        self.read_catalog();
         let agents = self.ribbon_agents();
         let ai = agents.iter().position(|a| *a == self.session.agent).unwrap_or(0);
         let mi = view::current_model(&self.session.models_of(&agents[ai]), &self.session.model).unwrap_or(0);
-        (self.ribbon, self.ribbon_row, self.ribbon_effort) = ((ai, mi), Row::Model, None);
+        // (at its limit another agent is what is looked for)
+        let limited = self.session.at_limit().is_some_and(|says| says != mallee::acts::OVER) || self.session.asks_of_limit();
+        (self.ribbon, self.ribbon_row, self.ribbon_effort) = ((ai, mi), if limited { Row::Agent } else { Row::Model }, None);
         self.open_filter(Overlay::Ribbon);
     }
 
@@ -2536,6 +2603,12 @@ impl App {
         let effort = self.ribbon_effort.as_ref().filter(|e| self.input.text.is_empty() && (other || !same || **e != s.effort));
         // (the one that runs, chosen again: nothing waits any more)
         if !other && same && effort.is_none() && self.switch_waits() { return Some(Ok(format!("{now} stays as it is, and the switch that waits is taken back."))); }
+        let on = if same && !other { s.model_to_be() } else { &model };
+        let back = s.hand_next.as_ref().is_some_and(|h| h.from == agent);
+        if (other || !same || effort.is_some() && !on.is_empty()) && !back && let Some(why) = self.model_why(&agent, on) {
+            // (what is to be named says of which agent)
+            return Some(Err(match on { "" if self.limit_of(&agent, "") != Some(&why) => why, "" => format!("{agent}: {why}"), on => format!("{agent} · {on}: {why}") }));
+        }
         if s.home() && !(s.disconnected() && other) || !other && same && effort.is_none() { return None; }
         let named = [if same { s.model_to_be() } else { &model }].into_iter().chain(effort.map(|e| e.as_str())).collect::<Vec<_>>().join(" · ");
         // another one was picked already and starts with the next message: until then there is a way back, and nothing else to stop it
@@ -2559,12 +2632,14 @@ impl App {
         if restarts && s.conv.is_none() { return Some(Err(format!("Say something first: {now} takes a model as it starts."))); }
         if turn { return Some(Ok(format!("{now} works to the end of this turn, then goes on with {named}."))); }
         let stay = format!("Thoughts and tool output stay with {}.", s.runs());
+        // (with none named, the one used last where the agent's own choice could be a "never")
+        let on = self.starts_on(&agent).and_then(|on| on.as_ref().ok()).filter(|on| model.is_empty() && !on.is_empty()).map(|on| format!(" on {on}")).unwrap_or_default();
         Some(Ok(if other && agent == "pi" {
             // (all of it in the first sentence, which stands in a narrow window too)
-            if s.pi_was_said() { format!("pi takes over with this message, and never asks first. {stay}") }
-            else { format!("pi never asks first, and may want a second Enter; then it takes over with this message. {stay}") }
+            if s.pi_was_said() { format!("pi takes over{on} with this message, and never asks first. {stay}") }
+            else { format!("pi never asks first, and may want a second Enter; then it takes over{on} with this message. {stay}") }
         } else if other {
-            format!("{agent} takes over with this message. {stay}")
+            format!("{agent} takes over{on} with this message. {stay}")
         } else if restarts {
             format!("Starts {now} again on this conversation, with {named}.")
         } else {
@@ -2891,7 +2966,10 @@ impl App {
             // (the list of agents comes anew while the panel is open: its choice is kept by name, not by its place)
             let picked = (self.overlay == Overlay::Ribbon && matches!(msg, Msg::Agents(_))).then(|| self.ribbon_chosen());
             let msg = self.session.take(msg);
-            if let Some(picked) = picked { self.ribbon_again(picked); }
+            if let Some(picked) = picked {
+                self.read_catalog();
+                self.ribbon_again(picked);
+            }
             if began && self.session.starting.is_none() && self.session.pane() == pane { self.return_draft(); }
             if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
@@ -3035,6 +3113,7 @@ impl App {
                 Msg::Said(..) => {}
                 Msg::Everywhere(q, found) if q == self.input.text.trim().to_lowercase() => self.found = found,
                 Msg::Everywhere(..) => {}
+                Msg::AtLimit(all) => (self.at_limit, self.session.dirty) = (all, true),
                 Msg::Limits(agent, said) => (self.limits, self.session.dirty) = ((agent, said), true),
                 Msg::NotesNew(new) => self.notes_new = new,
                 Msg::Browser(said, address) => self.browser_said(said, address),
@@ -3153,12 +3232,18 @@ impl App {
             return self.question.error = Some("Answer the question before sending another message".into());
         }
         if !command && !self.input.text.trim().is_empty() {
-            if self.outgoing.is_some() && self.session.pending.is_some() {
+            let in_vain = self.session.waits_in_vain();
+            if self.outgoing.is_some() && self.session.pending.is_some() && !in_vain {
                 return self.session.note = "Waiting for delivery · Alt+Enter queues your follow-up".into();
             }
             let scope = self.draft_path();
             if let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input) {
                 return self.session.note = format!("Cannot send · draft not saved: {e}");
+            }
+            // That one is never sent again by itself: it stays on the disk as sent, to recover, until its turn is seen.
+            if in_vain && self.outgoing.take().is_some() {
+                self.session.pending = None;
+                self.session.note = format!("Delivery unconfirmed · {}", self.keys.hint("ctrl-z d", "recover private draft"));
             }
             self.outgoing_new = self.session.target().conversation.is_empty();
             self.outgoing = self.draft.take().map(|mut d| {
@@ -3659,9 +3744,12 @@ impl App {
     pub(crate) fn step_tab(&mut self, by: isize) {
         let n = self.session.tabs.len() as isize;
         if n < 2 { return; }
-        // (a sub that ended is no tab any more: from there it goes back to the main agent, never round to another sub)
-        let Some(at) = self.session.tabs.iter().position(|t| t.pane == self.session.in_hand()) else { return self.to_tab(0) };
-        self.to_tab((at as isize + by).rem_euclid(n) as usize);
+        // (from a sub that ended, heard of or not yet, it goes back to the main agent, never to another sub)
+        let front = self.session.in_hand();
+        match self.session.tabs.iter().position(|t| t.pane == front) {
+            Some(at) if at == 0 || !self.session.disconnected() && mux::alive(&front) => self.to_tab((at as isize + by).rem_euclid(n) as usize),
+            _ => self.to_tab(0),
+        }
     }
 
     /// Whether the question in hand takes no yes from here, and then the choice that is its no, where one can be sent. Its
@@ -9615,7 +9703,7 @@ mod tests {
             let (mut app, tx) = crate::plan_comments::app();
             let agent = |name: &str, models: &[&str], efforts: &[&str]| mallee::agents::AgentInfo {
                 name: name.into(), installed: true, model: String::new(), efforts: efforts.iter().map(|e| e.to_string()).collect(),
-                models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string() }).collect(),
+                models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string(), ..Default::default() }).collect(),
             };
             app.session.agents = vec![agent("codex", &["sol", "luna"], &["low", "high"]), agent("agy", &["neon-low", "neon-high", "carbon"], &["low", "high"])];
             (app.session.model, app.session.effort) = ("sol".into(), "low".into());
@@ -9656,6 +9744,8 @@ mod tests {
             for (list, model, effort) in [(vec![agent("codex", &["astra", "sol", "luna"], &["low", "high"])], "luna", Some("high")), (vec![agent("codex", &["astra", "sol"], &["low", "high"])], "sol", None)] {
                 app.session.agents = was.clone();
                 app.session.conv = None;
+                // (the one used last would stand first)
+                app.session.recent.clear();
                 (app.session.agent, app.session.model, app.session.effort) = ("codex".into(), "sol".into(), "low".into());
                 app.session.target.lock().unwrap().pane.clear();
                 app.input.set("add mul");

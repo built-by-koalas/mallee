@@ -26,12 +26,6 @@ fn base() -> PathBuf {
 /// its first message. Old lock files survive exit, and even a whole exchange can be identical across
 /// two panes, so neither says whose a conversation is.
 pub(crate) fn session(pid: &str) -> Option<String> {
-    let mut ids = open_in(pid)?;
-    if ids.len() == 1 { ids.pop() } else { None }
-}
-
-/// Every conversation an agy process has open, by the same files; None where they can't be read.
-pub(crate) fn open_in(pid: &str) -> Option<Vec<String>> {
     let pid = pid.parse::<u32>().ok()?;
     if pid == 0 { return None; }
     #[cfg(target_os = "macos")]
@@ -39,8 +33,6 @@ pub(crate) fn open_in(pid: &str) -> Option<Vec<String>> {
         use std::os::unix::ffi::OsStrExt;
         let out = std::process::Command::new("/usr/sbin/lsof")
             .args(["-nP", "-a", "-p", &pid.to_string(), "-Fn0"]).output().ok()?;
-        // (its own program at least is open)
-        if out.stdout.is_empty() { return None; }
         out.stdout.split(|b| *b == 0).filter_map(|f| f.strip_prefix(b"n"))
             .map(|name| PathBuf::from(std::ffi::OsStr::from_bytes(name))).collect::<Vec<_>>()
     };
@@ -49,13 +41,13 @@ pub(crate) fn open_in(pid: &str) -> Option<Vec<String>> {
         .filter_map(|e| std::fs::read_link(e.path()).ok());
     // the files are said by their real paths; a home can be a link
     let base = base();
-    Some(held(&base.canonicalize().unwrap_or(base), files))
+    held(&base.canonicalize().unwrap_or(base), files)
 }
 
-/// The conversations these open files are of, one but for a moment: its presence lock, which agy moves to the new one at
+/// The one conversation these open files are of: its presence lock, which agy moves to the new one at
 /// /clear; with no lock (one resumed takes it only once it is spoken to; macOS) the one whose folder
-/// is watched.
-fn held(base: &Path, files: impl IntoIterator<Item = PathBuf>) -> Vec<String> {
+/// is watched. None where they name several.
+fn held(base: &Path, files: impl IntoIterator<Item = PathBuf>) -> Option<String> {
     let (presence, brain) = (base.join("presence"), base.join("brain"));
     let (mut locks, mut watched) = (Vec::new(), Vec::new());
     for p in files {
@@ -67,7 +59,7 @@ fn held(base: &Path, files: impl IntoIterator<Item = PathBuf>) -> Vec<String> {
     let mut ids = if locks.is_empty() { watched } else { locks };
     ids.sort();
     ids.dedup();
-    ids
+    if ids.len() == 1 { ids.pop() } else { None }
 }
 
 /// A conversation's transcript, the full one where there is one.
@@ -474,12 +466,12 @@ mod tests {
     fn an_agys_conversation_is_the_one_its_own_files_name() {
         let base = Path::new("/h/.gemini/antigravity-cli");
         let open = |files: &[&str]| held(base, files.iter().map(|f| base.join(f)));
-        assert_eq!(open(&["history.jsonl", "brain", "presence"]), [""; 0], "nothing said to it yet");
-        assert_eq!(open(&["brain/a", "brain/a/scratch", "presence/a.lock"]), ["a"]);
-        assert_eq!(open(&["brain/a", "brain/b", "presence/b.lock"]), ["b"], "after /clear");
-        assert_eq!(open(&["brain/a", "brain/a/scratch"]), ["a"], "resumed, not spoken to yet");
-        assert_eq!(open(&["brain/a", "brain/b"]), ["a", "b"]);
-        assert_eq!(open(&["presence/a.lock", "presence/b.lock"]), ["a", "b"]);
+        assert_eq!(open(&["history.jsonl", "brain", "presence"]), None, "nothing said to it yet");
+        assert_eq!(open(&["brain/a", "brain/a/scratch", "presence/a.lock"]).as_deref(), Some("a"));
+        assert_eq!(open(&["brain/a", "brain/b", "presence/b.lock"]).as_deref(), Some("b"), "after /clear");
+        assert_eq!(open(&["brain/a", "brain/a/scratch"]).as_deref(), Some("a"), "resumed, not spoken to yet");
+        assert_eq!(open(&["brain/a", "brain/b"]), None);
+        assert_eq!(open(&["presence/a.lock", "presence/b.lock"]), None);
     }
 
     #[test]

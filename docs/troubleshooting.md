@@ -30,7 +30,7 @@
 : **Ctrl+Z** then **D** recovers drafts, even after a crash. It never sends them.
 
 **"Delivery unconfirmed"**
-: Mallee couldn't tell whether your message arrived. Look at the agent's own screen (**Ctrl+Q** then **V**) before sending it again.
+: Mallee couldn't tell whether your message arrived. Look at the agent's own screen (**Ctrl+Q** then **V**) before sending it again. **Enter** sends what you typed since. The earlier message isn't sent again; **Ctrl+Z** then **D** brings it back.
 
 **Another machine shows "Not checked" or an error**
 : Run `mallee machine check <name>`. The SSH host must work without a password prompt, and both ends need the same version of mallee. If the folder is wrong, use `mallee machine map`.

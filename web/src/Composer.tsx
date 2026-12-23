@@ -155,6 +155,7 @@ export function Composer({ open, box, desk, ask, up, name, failed, switcher: mad
         {box.takes.some((t) => t.off) && <span class="hidden">{OFF}</span>}
         {box.told !== undefined && <p class="note told">{box.told} <button class="tic" aria-label="Close this" title="Close this" onClick={() => desk.seen(thread)}><Icon of="close" /></button></p>}
       </div>
+      <div role="status">{state?.limit !== undefined && !works && <p class={state.limit.over ? "note" : "note bad"}>{state.limit.says.charAt(0).toUpperCase() + state.limit.says.slice(1)}</p>}</div>
       {box.queue.length > 0 && (
         <ul class="queue" aria-label="Waiting to be sent">
           {box.queue.map((w) => (

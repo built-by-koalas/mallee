@@ -3,9 +3,10 @@
 //! copy. Its id is the start of the agent's own session id, which a thread keeps for good.
 
 use crate::readers::{self, Conversation};
+use crate::serve::Refusal;
 use crate::types::Turn;
 use mallee_threads::thread::search_limited;
-pub use mallee_threads::thread::{all, find, id_of, may_have, of, read_ahead, search, session, has_open, word_at};
+pub use mallee_threads::thread::{all, find, id_of, may_have, of, read_ahead, search, session, word_at};
 
 pub const HELP: &str = "\
 mallee thread list [--agent a] [--json]        this repository's threads, every agent's, newest first
@@ -63,12 +64,78 @@ pub fn run(rest: &[String]) -> Result<(), String> {
         args.drain(i..(i + 2).min(args.len()));
         v
     });
+    let press = take(&mut args, "--for-press");
     let id = args.first().cloned().ok_or("mallee thread fork <id> [--agent a] [task…]")?;
     let threads = all();
     let c = find(&threads, &id)?;
     let mut start = vec![agent.flatten().unwrap_or_else(|| c.agent.to_string()), "--new".into(), "--from".into(), c.id.clone()];
     start.extend(args.into_iter().skip(1));
+    if let Some(key) = press {
+        // (see `fork_for`. With a space behind them no words are taken for an option)
+        let words: String = serde_json::from_reader(std::io::stdin()).map_err(|e| format!("mallee thread fork: {e}"))?;
+        start.extend(["--for-press".into(), key, format!("{words} ")]);
+    }
     crate::sub::run(&[vec!["start".to_string()], start].concat())
+}
+
+/// What a window of the browser found for a fork of its thread (`open::may_fork`): `lead` is the pane of the thread's agent.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Fork { pub lead: String, pub conv: String, pub folder: String, pub agent: String, pub model: String, pub effort: String, pub mode: String }
+
+pub(crate) fn web_forks() -> std::path::PathBuf { crate::config_file("web-forks") }
+
+/// A helper of the thread's agent that goes on with the thread, as ⌃F gives it one: which thread it is. `key` is the press: with it
+/// again (`forked`) none is started a second time, by another `mallee web` neither. An error but `Maybe`: none runs with the words.
+pub(crate) fn fork_for(key: &str, fork: &Fork, words: &str) -> Result<String, Refusal> {
+    fork_with(&crate::executable().map_err(|e| e.to_string())?, &web_forks(), key, fork, words)
+}
+
+/// The pane of the one that was started for this press.
+fn pressed(key: &str) -> Result<Option<crate::mux::Pane>, String> {
+    Ok(crate::mux::try_all_panes()?.into_iter().find(|p| crate::mux::tagged(&p.id, "press") == key))
+}
+
+/// What came of this press, if it began anything: asked before the thread is looked at again, which can be at work by now.
+pub(crate) fn forked(keys: &std::path::Path, key: &str) -> Option<Result<String, Refusal>> {
+    let not_yet = "Nothing was started.";
+    match crate::start::once(keys, key, || Err(not_yet.into()), |_| Err(not_yet.into())) {
+        Ok(thread) => Some(Ok(thread)),
+        Err(Refusal::Maybe(why)) => Some(pressed(key).ok().flatten().map(|p| crate::home::named(&p)).ok_or(Refusal::Maybe(why))),
+        Err(_) => None,
+    }
+}
+
+/// By a program of its own: that one is in the thread's folder and under its agent, and goes on if this one ends.
+pub(crate) fn fork_with(mallee: &std::path::Path, keys: &std::path::Path, key: &str, fork: &Fork, words: &str) -> Result<String, Refusal> {
+    use std::{io::Write, process::{Command, Stdio}};
+    let maybe = || Refusal::Maybe("It may have been forked. Look for it in the list before you do it again.".into());
+    let folder = || if std::path::Path::new(&fork.folder).is_dir() { Ok(fork.folder.clone()) } else { Err("Its folder is gone. Nothing was started.".into()) };
+    if let Some(known) = forked(keys, key) { return known; }
+    crate::start::once(keys, key, folder, |folder| {
+        let mut run = Command::new(mallee);
+        run.args(["thread", "fork", &fork.conv, "--agent", &fork.agent, "--for-press", key]);
+        for (option, value) in [("--model", &fork.model), ("--effort", &fork.effort), ("--mode", &fork.mode)] {
+            if !value.is_empty() { run.args([option, value]); }
+        }
+        let mut run = run.env("TMUX_PANE", &fork.lead).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|e| format!("mallee: {e}"))?;
+        // not on its command line, which any program can read; and as JSON, for half of it is nothing then
+        if let Some(mut to) = run.stdin.take() { let _ = to.write_all(serde_json::json!(words).to_string().as_bytes()); }
+        let Ok(out) = run.wait_with_output() else { return Err(maybe()) };
+        let killed = out.status.code().is_none();
+        match pressed(key).map_err(|_| maybe())? {
+            // (its words are kept with its pane before it is marked)
+            Some(new) if out.status.success() || killed => Ok(crate::home::named(&new)),
+            // killed between the two: one can be there, with the words, and no mark says so
+            None if killed => Err(maybe()),
+            new => {
+                // it never took the words: a second try would leave this one idle
+                if let Some(new) = new { crate::mux::close(&new.id); }
+                let why = String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("mallee: ").to_owned();
+                Err(if why.is_empty() { "The new agent ended as it started.".into() } else { why.into() })
+            }
+        }
+    })
 }
 
 /// `flag`'s value in `args`, taken out of them with it.

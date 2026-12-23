@@ -139,7 +139,12 @@ const GIVEN_BACK: &str = "Nothing was sent this time. Look in the conversation a
 type May<'a> = &'a dyn Fn(&str) -> Result<(), Value>;
 
 impl Words {
-    pub fn new(dir: PathBuf, run: String) -> Self { Self { dir, run, names: Mutex::default(), counts: Mutex::default(), went: Mutex::default() } }
+    pub fn new(dir: PathBuf, run: String) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        // (made by an earlier mallee, others can look into it. Where this fails so does every write, which says why)
+        let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)));
+        Self { dir, run, names: Mutex::default(), counts: Mutex::default(), went: Mutex::default() }
+    }
 
     /// The page's own words about them; `key` is that of what the person did, `may` whether this window can write there.
     /// None: not a method of these.
@@ -1208,6 +1213,20 @@ mod tests {
         assert_eq!(page.ask("b", "kept", "", json!({"mine": ["send-first", "first-one", "send-late"]})).unwrap()["never"], json!(["send-late"]));
         assert_eq!(page.words.take("claude:c1", "second-one", &target, "send-late").unwrap_err()["code"], "changed");
         assert!(page.kept("queue")[0].get("held").is_none(), "nothing was written");
+    }
+
+    #[test]
+    fn nobody_else_can_look_into_the_folder_with_the_words() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |of: &Path| of.metadata().unwrap().permissions().mode() & 0o777;
+        let page = page(&dir);
+        page.ask("a", "draft", "", json!({"text": "Fix the cart"})).unwrap();
+        assert_eq!((mode(&page.words.dir), mode(&page.words.file("claude:c1"))), (0o700, 0o600));
+        // as an earlier mallee made it: the words in it stay
+        std::fs::set_permissions(&page.words.dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let page = self::page(&dir);
+        assert_eq!((mode(&page.words.dir), page.kept("draft")), (0o700, json!("Fix the cart")));
     }
 
     #[test]

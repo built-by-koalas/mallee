@@ -527,6 +527,17 @@ def recovery(root: Path):
             break
         time.sleep(.05)
     assert (repo / "received").read_text().splitlines() == ["lost receipt", "fresh message"]
+    # with words in the box already: they go by Enter, and the one before never again
+    t.expect("Delivery unconfirmed")
+    t.keys("third message")
+    t.expect("sends what you typed")
+    t.keys("Enter")
+    for _ in range(90):
+        if (repo / "received").read_text().splitlines()[-1] == "third message":
+            break
+        time.sleep(.05)
+    time.sleep(1)
+    assert (repo / "received").read_text().splitlines() == ["lost receipt", "fresh message", "third message"]
     print("PASS  unconfirmed delivery offers recovery without duplicating or resending the first message")
 
 

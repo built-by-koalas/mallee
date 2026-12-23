@@ -1017,6 +1017,24 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
         .collect()
 }
 
+/// The catalog under the person's rules as they are now. A file that can't be read leaves nothing usable, and says why.
+pub fn catalog_now(agents: &[crate::agents::AgentInfo], recent: &[(String, String)]) -> Vec<CatalogAgent> {
+    let why = match load() {
+        Ok(rules) => return catalog(agents, &rules, recent),
+        Err(why) => why,
+    };
+    let mut entries = catalog(agents, &[], recent);
+    for a in &mut entries {
+        a.usable = false;
+        a.why = Some(why.clone());
+        for m in &mut a.models {
+            m.usable = false;
+            m.why = why.clone();
+        }
+    }
+    entries
+}
+
 /// Formats a single model's detail text (`about`, `default`, `retires`, `rule`).
 pub fn model_detail(m: &CatalogModel) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -1390,7 +1408,8 @@ mod tests {
             ..Default::default()
         }];
         s.switch_model("hidden-shop-model", Some("high"));
-        assert_eq!((s.model.as_str(), s.effort.as_str()), ("hidden-shop-model", "high"));
+        // (no agent runs here to be told: that is what it says, and nothing of the list or a rule)
+        assert!(s.note.contains("isn't running"), "{}", s.note);
         // Point D: serve::choice uses the list it holds, not models_for.
         let custom_codex = vec![AgentInfo {
             name: "codex".into(),
