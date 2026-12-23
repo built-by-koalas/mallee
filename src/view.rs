@@ -2600,12 +2600,8 @@ pub fn rows(line: &Line, width: u16) -> u16 {
 // ---- the prompt and the status line ----------------------------------------------
 
 /// The prompt line: the agent's name in its colour, then what you type. A
-/// question takes it; the ribbon takes it while you choose an agent.
+/// question takes it.
 fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
-    if app.overlay == Overlay::Ribbon {
-        ribbon(app, frame, x, y, w);
-        return;
-    }
     if let Some(a) = asking(app) {
         return question(app, frame, x, y, w, n, a);
     }
@@ -3250,32 +3246,128 @@ pub fn families(models: &[String]) -> Vec<(String, Vec<(String, usize)>)> {
     out
 }
 
-/// The switch, above the search field: agent, model and effort each in a row, what Enter does, and what can be done with
-/// the conversation. What runs now is underlined, what is in hand is filled. Typed, everything that is found.
-fn ribbon(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
-    let says = app.switch_line().filter(|_| y >= 5);
-    if app.input.text.is_empty() { choose(app, frame, x, y, w, says.is_some()) } else { find(app, frame, x, y, w, says.is_some()) }
-    if let Some(says) = says {
-        let (says, style, does) = says.map_or_else(|why| (why, Style::new().fg(Color::Yellow), String::new()), |says| (says, HOME_TEXT, app.keys.hint("enter", "switch")));
-        let len = shown(&does) as u16;
-        let room = w.saturating_sub(len + 3);
-        // (its first sentence where both don't fit)
-        let first = says.split_inclusive(". ").next().unwrap_or(&says).trim_end();
-        let words = if shown(&says) <= room as usize { says.clone() } else { first.to_string() };
-        put(frame, x + 2, y - 1, room, Line::styled(words, style));
-        if len > 0 {
-            put_right(frame, x, y - 1, w, Line::styled(does, home_key()));
-            hit(app, x + w - len, y - 1, len, 1, Hit::RibbonRow(crate::Row::Model));
-        }
+/// The panel's place: the row its frame begins on, how many rows it has inside, and the person's own words under it.
+struct PanelAt { top: u16, inner: u16, words: Vec<String> }
+
+/// `base`: the last row of the message box. Every row inside is counted whether it says something now or not: nothing moves
+/// under a press.
+fn panel_at(app: &App, base: u16, w: u16, height: u16) -> PanelAt {
+    let draft = app.picker_draft.as_ref().filter(|d| !d.text.trim().is_empty());
+    let all = draft.map_or_else(Vec::new, |d| d.rows_at(w.saturating_sub(GUTTER as u16 + 2).max(1) as usize).0);
+    let (some, shown) = (all.len(), if height >= 30 { 4 } else { 1 });
+    let mut words: Vec<String> = all.into_iter().take(shown).map(|(_, row)| row).collect();
+    if some > shown && let Some(last) = words.last_mut() { *last = format!("{} …", last.trim_end()); }
+    // (the tab line stays, where there is height for it)
+    let head = if height >= 12 { grid::RULE + 1 } else { 0 };
+    let does = app.ribbon_does().len() as u16;
+    let rows = 8 + does + u16::from(does > 0);
+    let under = (words.len() as u16).max(1);
+    let inner = if app.input.text.is_empty() { rows } else { rows.max(14) }.min((base + 1).saturating_sub(under + head + 2));
+    PanelAt { top: (base + 1).saturating_sub(under + inner + 2), inner, words }
+}
+
+/// The switch in a frame over the message box: the search field, then agent, model and effort each in a row, what Enter does,
+/// and what can be done with the conversation. What runs now is underlined, what is in hand is filled. Typed, everything that
+/// is found. The person's own words stay under it. Gives the row it begins on.
+fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
+    let PanelAt { top, inner, words } = panel_at(app, base, w, frame.area().height);
+    let (x, w) = (x + 1, w.saturating_sub(2));
+    // too low for a frame: the search field alone
+    if inner < 5 || w < 12 {
+        clear_menu(app, frame, x, base.saturating_sub(1), w, base + 1);
+        search_field(app, frame, x, base, w);
+        return base;
     }
+    clear_menu(app, frame, x, top, w, base + 1);
+    let left = x.saturating_sub(2);
+    let outer = Rect::new(left, top, (w + 4).min(frame.area().width.saturating_sub(left)), inner + 2);
+    // (a ground of its own: these inks are made for a dark one)
+    frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(home_key()).style(HOME_TEXT.bg(SOLID_BACKGROUND)), outer);
+    let esc = format!(" {} ", app.keys.shown("esc"));
+    let len = shown(&esc) as u16;
+    if outer.width > len + 6 {
+        put(frame, outer.right() - len - 2, top, len, Line::styled(esc, HOME_META));
+        hit(app, outer.right() - len - 2, top, len, 1, Hit::Back);
+    }
+    let under = outer.bottom();
+    let ground = Rect::new(left, under, outer.width, base + 2 - under).intersection(frame.area());
+    frame.render_widget(Block::default().style(HOME_TEXT.bg(YOURS)), ground);
+    hit(app, left, under, outer.width, base + 1 - under, Hit::Back);
+    let you = Span::styled(format!("{:<1$}", "❯", GUTTER), home_key().bold());
+    if words.is_empty() { put(frame, x, under, w, Line::from(vec![you, Span::styled(format!("Message {}…", app.agent_name()), HOME_META)])); }
+    else {
+        put(frame, x, under, w, Line::from(you));
+        for (k, row) in words.into_iter().enumerate() { put(frame, x + GUTTER as u16, under + k as u16, w.saturating_sub(GUTTER as u16), Line::from(row)); }
+    }
+
+    let first = top + 1;
+    search_field(app, frame, x, first, w);
+    let says = app.switch_line();
+    let last = top + inner;
+    if !app.input.text.is_empty() {
+        let from = first + 1 + u16::from(inner >= 14);
+        find(app, frame, Rect::new(x, from, w, last - from), matches!(says, Some(Err(_))));
+        says_line(app, frame, x, last, w, says);
+        return top;
+    }
+    let does = app.ribbon_does();
+    let about = u16::from(inner >= 6);
+    let room = (does.len() as u16).min(inner.saturating_sub(6 + about));
+    let spare = inner - 5 - about - room - u16::from(room > 0);
+    let at = first + 1 + u16::from(spare > 0);
+    choose(app, frame, x, at, w, about > 0, matches!(says, Some(Err(_))));
+    let at = at + 3 + about + u16::from(spare > 1);
+    says_line(app, frame, x, at, w, says);
+    if room == 0 { return top; }
+    put(frame, left + 1, at + 1, outer.width.saturating_sub(2), Line::styled("─".repeat(outer.width.saturating_sub(2) as usize), Style::new().fg(Color::Indexed(240))));
+    let doing = does.iter().position(|(what, ..)| app.ribbon_row == crate::Row::Does(*what));
+    let skip = doing.unwrap_or(0).saturating_sub(room as usize - 1).min(does.len() - room as usize);
+    for (k, (name, _, why)) in does.iter().enumerate().skip(skip).take(room as usize) {
+        let (on, row) = (doing == Some(k), at + 2 + (k - skip) as u16);
+        let style = match (why, on) { (Some(_), _) => HOME_META, (_, true) => HOME_TEXT.bold(), _ => HOME_TEXT };
+        if on { mark(frame, x, row, w); }
+        put(frame, x, row, w, on_ground(menu_line(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(*name, style)], &app.does_right(name), w, on)));
+        hit(app, x, row, w, 1, Hit::RibbonRow(crate::Row::Does(*name)));
+    }
+    top
+}
+
+/// The row in hand, marked from one edge of the panel's frame to the other.
+fn mark(frame: &mut Frame, x: u16, y: u16, w: u16) {
+    let row = Rect::new(x.saturating_sub(1), y, w + 2, 1).intersection(frame.area());
+    frame.buffer_mut().set_style(row, Style::new().bg(HOME_SELECTED));
+}
+
+/// A menu's line without the menu's ground: the panel has its own.
+fn on_ground(mut line: Line<'static>) -> Line<'static> {
+    line.style.bg = None;
+    line
+}
+
+fn search_field(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     app.input.draw_field(frame, Rect::new(x, y, w, 1));
-    if app.input.text.is_empty() {
-        put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Find a model, a command, a conversation or a file", HOME_META));
-    }
+    if app.input.text.is_empty() { put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Find a model, a command, a conversation or a file", HOME_META)); }
     hit(app, x, y, w, 1, Hit::Search);
 }
 
-fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
+/// What Enter does with the choice in hand, or why it does nothing.
+fn says_line(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: Option<Result<String, String>>) {
+    let Some(says) = says else { return };
+    let (says, style, does) = says.map_or_else(|why| (why, Style::new().fg(Color::Yellow), String::new()), |says| (says, HOME_TEXT, app.keys.hint("enter", "switch")));
+    let len = (shown(&does) as u16).min(w);
+    let room = w.saturating_sub(len + 3);
+    // (its first sentence where both don't fit)
+    let first = says.split_inclusive(". ").next().unwrap_or(&says).trim_end();
+    let words = if shown(&says) <= room as usize { says.clone() } else { first.to_string() };
+    put(frame, x + 2, y, room, Line::styled(words, style));
+    if len > 0 {
+        put_right(frame, x, y, w, Line::styled(does, home_key()));
+        hit(app, x + w - len, y, len, 1, Hit::RibbonRow(crate::Row::Model));
+    }
+}
+
+/// Agent, model and effort, and with `about` what the model in hand is for; `refused`: the line below says why it can't be taken.
+fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, about: bool, refused: bool) {
     let (agents, (ai, _), session) = (app.ribbon_agents(), app.ribbon, &app.session);
     // (one picked to take over with the next message doesn't run yet)
     let own = agents.get(ai) == Some(&session.agent) && session.runs() == session.agent;
@@ -3296,36 +3388,19 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
     let efforts: Vec<_> = app.ribbon_efforts().into_iter().enumerate()
         .map(|(k, (e, i))| { let now = own && i.map_or(app.ribbon_stays() && e == session.effort, |i| Some(i) == runs); (e, now, i.is_some_and(off), Hit::Effort(k)) }).collect();
     if !efforts.is_empty() { rows.push((crate::Row::Effort, "Effort", efforts, app.ribbon_effort_at())); }
-    let does = app.ribbon_does();
     // (one that is gone: Model is in hand again)
-    let doing = does.iter().position(|(what, ..)| app.ribbon_row == crate::Row::Does(*what));
-    let in_hand = if doing.is_none() && matches!(app.ribbon_row, crate::Row::Does(_)) { crate::Row::Model } else { app.ribbon_row };
-    let below = u16::from(says);
-    // the line about the model in hand, where there is room for it
-    let about = app.ribbon_chosen().map(|(a, m)| app.model_says(&a, &m)).filter(|s| !s.is_empty() && y >= rows.len() as u16 + below + 4);
-    let below = below + u16::from(about.is_some());
-    let room = (y.saturating_sub(rows.len() as u16 + below + 2) as usize).min(does.len());
-    let gap = u16::from(room > 0);
-    let top = y.saturating_sub(rows.len() as u16 + below + room as u16 + gap);
-    clear_menu(app, frame, x, top.saturating_sub(1), w, y);
-    let mut at = top;
+    let gone = matches!(app.ribbon_row, crate::Row::Does(what) if !app.ribbon_does().iter().any(|(name, ..)| *name == what));
+    let in_hand = if gone { crate::Row::Model } else { app.ribbon_row };
+    let mut at = y;
     for (row, name, choices, picked) in rows {
         let on = in_hand == row;
+        if on { mark(frame, x, at, w); }
         put(frame, x, at, 10, Line::from(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(name, if on { HOME_TEXT.bold() } else { HOME_META })]));
         choices_row(app, frame, x + 10, at, w.saturating_sub(10), choices, picked, on);
         at += 1;
     }
-    if let Some(about) = about {
-        put(frame, x + 11, at, w.saturating_sub(11), Line::styled(cut(&about, w.saturating_sub(11) as usize), HOME_META));
-        at += 1;
-    }
-    let first = doing.unwrap_or(0).saturating_sub(room.saturating_sub(1)).min(does.len() - room);
-    for (k, (name, _, why)) in does.iter().enumerate().skip(first).take(room) {
-        let (on, row) = (doing == Some(k), at + gap + (k - first) as u16);
-        let style = match (why, on) { (Some(_), _) => HOME_META, (_, true) => HOME_TEXT.bold(), _ => HOME_TEXT };
-        let right = app.does_right(name);
-        put(frame, x, row, w, menu_line(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(*name, style)], &right, w, on));
-        hit(app, x, row, w, 1, Hit::RibbonRow(crate::Row::Does(*name)));
+    if about && let Some((a, m)) = app.ribbon_chosen().filter(|(a, m)| !refused || app.model_why(a, m).is_none()) {
+        put(frame, x + 11, at, w.saturating_sub(11), Line::styled(cut(&app.model_says(&a, &m), w.saturating_sub(11) as usize), HOME_META));
     }
 }
 
@@ -3346,10 +3421,12 @@ fn choices_row(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, choices: Ve
             break;
         }
         let held = picked == Some(k);
-        let mut style = if held { HOME_TEXT.bg(HOME_SELECTED) } else if off { dim() } else { HOME_META };
+        // (one that can't be chosen is grey in hand too)
+        let fill = if off { Color::Indexed(245) } else { LINK };
+        let mut style = if held { Style::new().fg(SOLID_BACKGROUND).bg(fill) } else if off { dim() } else { HOME_META };
         if held && on { style = style.bold(); }
         if now { style = style.underlined(); }
-        let pad = if held { Style::new().bg(HOME_SELECTED) } else { Style::new() };
+        let pad = if held { Style::new().bg(fill) } else { Style::new() };
         put(frame, x + at as u16, y, len as u16, Line::from(vec![Span::styled(" ", pad), Span::styled(middle(&name, len.saturating_sub(2)), style), Span::styled(" ", pad)]));
         hit(app, x + at as u16, y, len as u16, 1, to);
         at += len;
@@ -3357,12 +3434,19 @@ fn choices_row(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, choices: Ve
 }
 
 /// What is typed, found among everything: the row in hand is kept by what it is, however the list changes under it.
-fn find(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
+fn find(app: &App, frame: &mut Frame, area: Rect, refused: bool) {
     let rows = app.panel_found();
     let at = app.found_at(&rows);
     if app.found_held.borrow().is_none() { app.found_held.replace(at.map(|i| rows[i].clone())); }
-    clear_menu(app, frame, x, y.saturating_sub(1), w, y);
-    if let Some(bottom) = y.checked_sub(1 + u16::from(says)).filter(|b| *b > 0) { palette_card(app, frame, x, bottom, w, &rows, at); }
+    let (lines, choices, picked) = palette_lines(app, area.width, &rows, at, refused);
+    let room = area.height as usize;
+    let skip = picked.saturating_sub(room / 2).min(lines.len().saturating_sub(room));
+    for (row, k) in choices.into_iter().filter(|(row, _)| (skip..skip + room).contains(row)) { hit(app, area.x, area.y + (row - skip) as u16, area.width, 1, Hit::Choice(k)); }
+    for (k, line) in lines.into_iter().enumerate().skip(skip).take(room) {
+        let y = area.y + (k - skip) as u16;
+        if at.is_some() && k == picked { mark(frame, area.x, y, area.width); }
+        put(frame, area.x, y, area.width, on_ground(line));
+    }
     app.found_drawn.replace(rows);
 }
 
@@ -3536,8 +3620,27 @@ fn new_wt_card(app: &App, frame: &mut Frame) {
 /// Rows found: the models, the commands, each with its keys at the right, then the conversations
 /// here, newest first; the words typed are lit. Drawn up from the bottom.
 fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16, rows: &[Go], pick: Option<usize>) -> u16 {
+    let (lines, choices, picked_line) = palette_lines(app, w, rows, pick, false);
+    // as many as fit, the picked one kept in sight
+    let room = (bottom as usize).saturating_sub(1).clamp(1, 11);
+    let skip = picked_line.saturating_sub(room / 2).min(lines.len().saturating_sub(room));
+    let shown: Vec<Line> = lines.into_iter().skip(skip).take(room).collect();
+    let top = bottom + 1 - shown.len() as u16;
+    clear_menu(app, frame, x, top.saturating_sub(1), w, bottom + 1);
+    for (row, k) in choices.into_iter().filter(|(row, _)| (skip..skip + shown.len()).contains(row)) {
+        hit(app, x, top + (row - skip) as u16, w, 1, Hit::Choice(k));
+    }
+    for (k, l) in shown.into_iter().enumerate() {
+        put(frame, x, top + k as u16, w, l);
+    }
+    top
+}
+
+/// The rows found as lines under their headings, which line each stands on, and that of the one in hand. `refused`: why that
+/// one can't be taken is said elsewhere.
+fn palette_lines(app: &App, w: u16, rows: &[Go], pick: Option<usize>, refused: bool) -> (Vec<Line<'static>>, Vec<(usize, usize)>, usize) {
     let q = app.input.text.trim().to_string();
-    let mut lines: Vec<Line> = Vec::new();
+    let mut lines: Vec<Line<'static>> = Vec::new();
     let mut picked_line = 0;
     let mut choices = Vec::new();
     let mut under = "";
@@ -3574,7 +3677,8 @@ fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16, rows:
                 l.extend(logo(agent));
                 l.push(Span::styled(sidebar_field(agent, 10), HOME_META));
                 let room = (w as usize).saturating_sub(l.iter().map(Span::width).sum::<usize>() + 12);
-                let (name, why, says) = (middle(model, room), app.model_why(agent, model), app.model_says(agent, model));
+                let (name, why) = (middle(model, room), app.model_why(agent, model));
+                let says = if on && refused { String::new() } else { app.model_says(agent, model) };
                 l.extend(lit_words(&name, &q, if why.is_some() { HOME_META } else { text_style }));
                 l.push(Span::styled(format!("{}{says}", " ".repeat(24usize.saturating_sub(shown(&name)).max(2))), if why.is_some() { Style::new().fg(Color::Yellow) } else { HOME_META }));
                 lines.push(Line::from(l));
@@ -3646,19 +3750,7 @@ fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16, rows:
         }
         choices.push((lines.len() - 1, k));
     }
-    // as many as fit, the picked one kept in sight
-    let room = (bottom as usize).saturating_sub(1).clamp(1, 11);
-    let skip = picked_line.saturating_sub(room / 2).min(lines.len().saturating_sub(room));
-    let shown: Vec<Line> = lines.into_iter().skip(skip).take(room).collect();
-    let top = bottom + 1 - shown.len() as u16;
-    clear_menu(app, frame, x, top.saturating_sub(1), w, bottom + 1);
-    for (row, k) in choices.into_iter().filter(|(row, _)| (skip..skip + shown.len()).contains(row)) {
-        hit(app, x, top + (row - skip) as u16, w, 1, Hit::Choice(k));
-    }
-    for (k, l) in shown.into_iter().enumerate() {
-        put(frame, x, top + k as u16, w, l);
-    }
-    top
+    (lines, choices, picked_line)
 }
 
 /// A workspace of its own. The list scrolls between a fixed checkout line and its actions.
@@ -5687,6 +5779,8 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let py = bottom.saturating_sub(n + u16::from(!editing));
     let top = py.saturating_sub(if editing { gap + chips } else { 1 + chips });
     let mut end = if inline { bottom } else { top };
+    // (the conversation ends over the panel, which is as high as it is)
+    if app.overlay == Overlay::Ribbon { end = panel_at(app, py + n.max(1) - 1, cw, full.height).top; }
     let mut picker = end.saturating_sub(options + u16::from(options > 1));
     let suggestions = inline && (!menu.is_empty() || matches!(app.overlay, Overlay::Split(_)));
     if modes {
@@ -5812,6 +5906,7 @@ fn draw_chips(app: &App, frame: &mut Frame, mut area: Rect, first: u16, until: u
 }
 
 fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u16 {
+    if app.overlay == Overlay::Ribbon { return panel(app, frame, x, py + n.max(1) - 1, w); }
     let top = py.saturating_sub(1 + composer_chips(app));
     let height = py + n + 1 - top;
     wipe(frame, top, py + n + 1);
@@ -5842,11 +5937,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
         }
         // the canvas has no edges: the prompt alone
         None if app.layout.mode == crate::tui::Mode::Canvas => {}
-        None => {
-            card(frame, x, top, w, height);
-            // (the panel stands over the upper rule, whose ends would show beside it)
-            if app.overlay == Overlay::Ribbon { wipe(frame, top, top + 1); }
-        }
+        None => card(frame, x, top, w, height),
     }
     draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0, py);
     // a column of room inside the card on each side, so the icon and Send don't touch its edges

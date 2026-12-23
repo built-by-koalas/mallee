@@ -627,19 +627,6 @@ fn fuzzy(query: &str, text: &str) -> Option<usize> {
     best.map(|span| 1000 + span)
 }
 
-/// An agent's limits as they are said, the one that holds or is nearest to it first: "week 82%, until Wed 01:00".
-fn limits_said(mut limits: Vec<readers::usage::Limit>, now: i64, offset: impl Fn(i64) -> i64) -> Vec<String> {
-    let full = |l: &readers::usage::Limit| if l.reached { f64::INFINITY } else { l.used_percent.unwrap_or(-1.0) };
-    limits.sort_by(|a, b| full(b).total_cmp(&full(a)));
-    limits.iter().map(|l| {
-        // (another account than the usual one is named)
-        let of = if l.account.is_empty() { String::new() } else { format!("{}: ", l.account) };
-        let much = if l.reached { " reached".into() } else { l.used_percent.map_or(String::new(), |p| format!(" {p:.0}%")) };
-        let until = l.resets_at.map_or(String::new(), |at| format!(", until {}", readers::clock(at, now, &offset)));
-        format!("{of}{}{much}{until}", l.name)
-    }).collect()
-}
-
 /// The files under a folder that is not in git, for @: hidden entries and
 /// common generated trees left out, breadth-first so the cap keeps shallow files.
 // ponytail: stops at 20000 files, so mallee opened in ~ does not walk the whole disk
@@ -939,8 +926,6 @@ struct App {
     /// what is found by typing, as drawn, and the row in hand there; None the first
     found_drawn: std::cell::RefCell<Vec<Go>>,
     found_held: std::cell::RefCell<Option<Go>>,
-    /// the limits known of this agent as the panel opened, the fullest first
-    limits: (String, Vec<String>),
     /// the models with their words and the person's rules, and what each agent starts on with none named, as the panel opened
     catalog: Vec<models::CatalogAgent>,
     unnamed: Vec<(String, Result<String, String>)>,
@@ -1207,7 +1192,6 @@ impl App {
             ribbon_row: Row::Model,
             found_drawn: Default::default(),
             found_held: Default::default(),
-            limits: Default::default(),
             catalog: vec![],
             unnamed: vec![],
             at_limit: HashMap::new(),
@@ -1614,7 +1598,7 @@ impl App {
     /// The line about a model: why it can't be chosen, else the person's rule for it, else what it is for.
     pub fn model_says(&self, agent: &str, model: &str) -> String {
         // (what runs already on its default needs no model named)
-        if model.is_empty() && agent == self.session.agent && !self.session.home() { return self.limit_of(agent, "").cloned().unwrap_or_default(); }
+        if model.is_empty() && agent == self.session.agent && (!self.session.home() || matches!(self.starts_on(agent), Some(Err(_)))) { return self.limit_of(agent, "").cloned().unwrap_or_default(); }
         if let Some(why) = self.model_why(agent, model) { return why; }
         if model.is_empty() {
             return match self.starts_on(agent) { Some(Ok(on)) if !on.is_empty() => format!("{on}, the one used last"), _ => String::new() };
@@ -1695,20 +1679,15 @@ impl App {
         rows.push(("New conversation", "", not_now.or(works.then(|| format!("stop {now} first")))));
         rows.push(("Fork to a helper", "ctrl-f", None));
         rows.push(("Review changes", "ctrl-r", None));
-        rows.push(("Usage", "", None));
         rows.push(("Commands and skills", "/", None));
         rows
     }
 
-    /// The limits known of the agent that runs.
-    fn limits_known(&self) -> &[String] { if self.limits.0 == self.session.runs() { &self.limits.1 } else { &[] } }
-
-    /// What stands at the right of one of these rows: why not now, how full the fullest limit is, or its key.
+    /// What stands at the right of one of these rows: why not now, or its key.
     fn does_right(&self, name: &str) -> String {
         match self.ribbon_does().into_iter().find(|(n, ..)| *n == name) {
             Some((.., Some(why))) => why,
-            Some(("Usage", ..)) => self.limits_known().first().cloned().unwrap_or_else(|| "no limit known".into()),
-            Some((_, key, _)) if name == "Fork to a helper" => format!("both work in the same folder  {}", self.keys.shown(key)),
+            Some((_, key, _)) if name == "Fork to a helper" => format!("Both work in the same folder.  {}", self.keys.shown(key)),
             Some((_, key, _)) if !key.is_empty() => self.keys.shown(key),
             _ => String::new(),
         }
@@ -1754,11 +1733,6 @@ impl App {
         let command = match what {
             "Stop" => return self.session.interrupt(),
             "Fork to a helper" => return self.session.fork_thread(),
-            // ponytail: all limits in a line, until there is a page of usage to open
-            "Usage" => {
-                let known = self.limits_known().join(" · ");
-                return self.session.note = format!("{}: {}", self.session.runs(), if known.is_empty() { "no limit known" } else { &known });
-            }
             "Review changes" => {
                 let r = self.unpark(false);
                 return self.show_review(r, true);
@@ -2540,12 +2514,6 @@ impl App {
         self.links = None;
         self.machine_threads = mallee::context::palette();
         self.reach = threads::machines().into_iter().map(|(name, _)| name).collect();
-        // (read from the agent's files: not on the screen's thread)
-        let (agent, tx) = (self.session.runs().to_string(), self.session.tx.clone());
-        thread::spawn(move || {
-            let said = limits_said(readers::usage::limits(&agent), mallee::session::now(), readers::offset);
-            let _ = tx.send(Msg::Limits(agent, said));
-        });
         self.read_catalog();
         let agents = self.ribbon_agents();
         let ai = agents.iter().position(|a| *a == self.session.agent).unwrap_or(0);
@@ -2617,8 +2585,15 @@ impl App {
         let on = if same && !other { s.model_to_be() } else { &model };
         let back = s.hand_next.as_ref().is_some_and(|h| h.from == agent);
         if (other || !same || effort.is_some() && !on.is_empty()) && !back && let Some(why) = self.model_why(&agent, on) {
+            if self.limit_of(&agent, on) == Some(&why) {
+                let who = if on.is_empty() || self.limit_of(&agent, "").is_some() { agent } else { format!("{agent}'s {on}") };
+                let when = why.rsplit("goes on ").next().unwrap_or_default();
+                // ("16:59" today, "Wed 01:00" another day)
+                let at = if when.len() == 5 { "at " } else { "" };
+                return Some(Err(format!("{who} has reached its limit. It goes on {at}{when}.")));
+            }
             // (what is to be named says of which agent)
-            return Some(Err(match on { "" if self.limit_of(&agent, "") != Some(&why) => why, "" => format!("{agent}: {why}"), on => format!("{agent} · {on}: {why}") }));
+            return Some(Err(if on.is_empty() { why } else { format!("{agent} · {on}: {why}") }));
         }
         if s.home() && !(s.disconnected() && other) || !other && same && effort.is_none() { return None; }
         let named = [if same { s.model_to_be() } else { &model }].into_iter().chain(effort.map(|e| e.as_str())).collect::<Vec<_>>().join(" · ");
@@ -3125,7 +3100,6 @@ impl App {
                 Msg::Everywhere(q, found) if q == self.input.text.trim().to_lowercase() => self.found = found,
                 Msg::Everywhere(..) => {}
                 Msg::AtLimit(all) => (self.at_limit, self.session.dirty) = (all, true),
-                Msg::Limits(agent, said) => (self.limits, self.session.dirty) = ((agent, said), true),
                 Msg::NotesNew(new) => self.notes_new = new,
                 Msg::Browser(said, address) => self.browser_said(said, address),
                 Msg::Recap(kind, text) => self.recap_open = text.is_some() && kind == recap::Kind::Whole,
@@ -6237,7 +6211,7 @@ impl App {
         self.close_filter();
         self.pick = 0;
         // (these are beside a page or over it; anything else is of the thread, or takes its place)
-        let beside = matches!(row, Go::Does("Usage") | Go::Do("Toggle sidebar" | "Focus sidebar" | "Focus worktree / show all" | "Show one worktree" | "Jobs and servers"
+        let beside = matches!(row, Go::Do("Toggle sidebar" | "Focus sidebar" | "Focus worktree / show all" | "Show one worktree" | "Jobs and servers"
             | "Keyboard shortcuts" | "Right sidebar · Files, Changes, Review, Notes", _));
         let tab = self.page.is_some() && self.tabs.strip.active != 0;
         if !beside && !self.leave_page() { return; }

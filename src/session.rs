@@ -126,8 +126,6 @@ pub enum Msg {
     LiveJobs(Vec<crate::job::Job>),
     /// what was typed on the timeline, and the turns of each conversation (by id) that say it
     Said(String, HashMap<String, Vec<Turn>>),
-    /// the limits known of an agent, the fullest first, each as it is said
-    Limits(String, Vec<String>),
     /// the models that are at their limit, by agent and id ("" the agent as a whole), each with the words for it and its end
     AtLimit(HashMap<(String, String), (String, i64)>),
     /// what was typed in ⌃K, and the threads of every repository here that say it: (what to show, its folder, its id)

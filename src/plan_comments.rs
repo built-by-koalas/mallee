@@ -1948,30 +1948,6 @@ fn a_command_that_waits_does_not_go_to_the_agent_that_took_over() {
     });
 }
 
-/// The panel's Usage row says the fullest limit of the agent that runs, never one of another.
-#[test]
-fn the_usage_row_says_the_fullest_limit_of_the_agent_that_runs() {
-    let limit = |name: &str, used_percent, resets_at, reached| mallee::readers::usage::Limit {
-        name: name.into(), used_percent, resets_at, reached, models: vec![], account: String::new(), from: "", as_of: 0,
-    };
-    let said = |l| crate::limits_said(l, 0, |_| 0);
-    let (hours, week) = (limit("5 hours", Some(12.4), Some(3600), false), limit("week", Some(82.0), Some(7200), false));
-    assert_eq!(said(vec![hours, week.clone()]), ["week 82%, until 02:00", "5 hours 12%, until 01:00"]);
-    // one that holds stands before all, also where it isn't said how full it is; one that says nothing stands last
-    assert_eq!(said(vec![limit("month", None, None, false), week, limit("5 hours", None, Some(3600), true)]), ["5 hours reached, until 01:00", "week 82%, until 02:00", "month"]);
-    alone("the_usage_row_says_the_fullest_limit_of_the_agent_that_runs", || {
-        let (mut app, tx) = app();
-        app.session.target.lock().unwrap().pane = "no such pane".into();
-        let runs = app.session.runs().to_string();
-        for (agent, shown) in [("another", "no limit known"), (runs.as_str(), "week 82%, until 02:00")] {
-            hear(&mut app, &tx, Msg::Limits(agent.into(), vec!["week 82%, until 02:00".into(), "5 hours 12%".into()]));
-            assert_eq!(app.does_right("Usage"), shown);
-        }
-        app.go(crate::Go::Does("Usage"));
-        assert_eq!(app.session.note, format!("{runs}: week 82%, until 02:00 · 5 hours 12%"));
-    });
-}
-
 /// ⌃K opens the panel, and typing there finds models and commands alike. The row in hand is the same one however the list
 /// changes under it; once it is gone Enter does nothing.
 #[test]
@@ -2034,9 +2010,14 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         app.open_ribbon();
         let rows = screen(&mut app);
         assert!(!rows.iter().any(|r| r.contains("Name a model")), "{rows:#?}");
-        // and the box's upper rule doesn't stick out beside the panel's last row
-        let last = rows.iter().position(|r| r.contains("Commands and skills")).unwrap();
-        assert!(!rows[last].contains('─'), "{}", rows[last]);
+        // one frame around all of it, the search field first, and the person's own words under it
+        app.picker_draft.as_mut().unwrap().set("Also in the search results");
+        app.session.busy = true;
+        let rows = screen(&mut app);
+        let at = |words: &str| rows.iter().position(|r| r.contains(words)).unwrap_or_else(|| panic!("{words}: {rows:#?}"));
+        let order = ["╭", "Find a model", "Agent", "Model", "Effort", "Compact", "New conversation", "Fork to a helper", "Review changes", "Commands and skills", "╰", "Also in the search results"].map(at);
+        assert!(order.is_sorted() && rows[order[0]].contains("Esc") && !rows.iter().any(|r| r.contains("Usage")), "{order:?} {rows:#?}");
+        app.session.busy = false;
         // the command that begins with what is typed stands before one that only has it in a word
         app.input.set("re");
         let names: Vec<_> = app.panel_found().into_iter().filter_map(|g| if let Go::Do(name, _) = g { Some(name) } else { None }).collect();
@@ -2071,9 +2052,12 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         let says = "limit reached: goes on 16:59";
         let limits = |all: &[(&str, &str)], ends| Msg::AtLimit(all.iter().map(|(a, m)| ((a.to_string(), m.to_string()), (says.to_string(), ends))).collect());
         hear(&mut app, &tx, limits(&[("claude", ""), ("claude", "fable"), ("claude", "sonnet")], i64::MAX));
-        for (model, why) in [("sonnet", "claude · sonnet: limit reached: goes on 16:59"), ("fable", "claude · fable: your rule: never"), ("", "claude: limit reached: goes on 16:59")] {
+        for (model, why) in [("sonnet", "claude has reached its limit. It goes on at 16:59."), ("fable", "claude · fable: your rule: never"), ("", "claude has reached its limit. It goes on at 16:59.")] {
             app.ribbon_to("claude", model);
             assert_eq!(app.switch_line(), Some(Err(why.into())));
+            // said once
+            let rows = screen(&mut app).join("\n");
+            assert_eq!((rows.matches(why).count(), rows.contains("limit reached")), (1, false), "{rows}");
         }
         app.ribbon_to("claude", "opus");
         assert!(app.switch_line().is_some_and(|l| l.is_ok()));
