@@ -350,6 +350,7 @@ pub(crate) fn both_listed(old: &str, new: &str) {
 pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>, since: u128) -> Result<(), String> {
     // (nothing is typed there from here on)
     let _input = mux::input(old)?;
+    crate::switching::not_cut(old)?;
     let assigned = tag(old, "boards");
     let roots: Vec<String> = serde_json::from_str(&assigned).unwrap_or_else(|_| vec![root.into()]);
     let boards: Vec<_> = roots.iter().map(|r| crate::board::file(r)).collect();
