@@ -305,7 +305,7 @@ export class Desk {
   /** Forks of which nobody knows whether they began: the same press again asks for the same one. */
   private readonly forked = new Map<ThreadId, { key: string; asked: string }>();
   /** For the page of a new thread, once. */
-  beside: Beside | undefined;
+  startsBeside: Beside | undefined;
   /** What a window before this one noted, until it is compared with what mallee has. */
   private prior: Record<ThreadId, Typed>;
   /** The keys among them that wait for no answer any more: their window is gone, or it was lost. */

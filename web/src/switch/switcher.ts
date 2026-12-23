@@ -47,7 +47,7 @@ export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], 
       else if (act === "fork") void desk.fork(open);
       else if (act === "review") go({ at: "changes", thread });
       else if (act === "fresh") {
-        desk.beside = { ...now.runs, worktree: row.worktree };
+        desk.startsBeside = { ...now.runs, worktree: row.worktree };
         go({ at: "new", project: row.project });
       }
     },

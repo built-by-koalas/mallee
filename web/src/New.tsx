@@ -16,8 +16,8 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const { ask, up, desk, host } = props;
   const [told, setTold] = useState<Places | string>();
   // From another thread: where that one works, and with its agent and model.
-  const [beside] = useState(() => desk.beside);
-  desk.beside = undefined;
+  const [beside] = useState(() => desk.startsBeside);
+  desk.startsBeside = undefined;
   const [chosen, choose] = useState<Partial<Where>>(beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
   const [looks, look] = useState(0);
   useEffect(() => {
