@@ -1825,7 +1825,7 @@ fn backspace_deletes_in_a_question_answer_beside_a_review() {
     alone("backspace_deletes_in_a_question_answer_beside_a_review", || {
         let (mut app, _tx) = app();
         drawn(&mut app, suites("Which suite?"));
-        app.review = Some(crate::review::Review::new(app.session.root.clone(), "worktree"));
+        app.review = Some(crate::review::Review::kept(app.session.root.clone(), "worktree"));
         app.on_agent = true;
         types(&mut app, "abc");
         assert_eq!(field(&app), Some("abc"));
@@ -1852,7 +1852,7 @@ fn a_sidebar_key_for_a_gone_row_never_acts_on_the_open_thread() {
         app.session.heads.retain(|h| h.id != "gone");
 
         app.left_key(KeyCode::Char('a').into());
-        assert!(!app.archived.contains("open"));
+        assert!(!app.archived.iter().any(|a| a == "open"));
         assert_eq!(app.left_at.as_ref(), Some(&open));
 
         // `.` on a vanished row only puts the cursor back, without opening the open thread's menu
@@ -1952,7 +1952,7 @@ fn help_and_status_line_name_the_keys_that_work() {
         let with_right = render_bar(&mut app);
         assert!(with_right.contains("⌃Z X inbox") && !with_right.contains("⌃L inbox"), "{with_right:?}");
         app.close_right();
-        app.review = Some(crate::review::Review::new(app.session.root.clone(), "worktree"));
+        app.review = Some(crate::review::Review::kept(app.session.root.clone(), "worktree"));
         let with_review = render_bar(&mut app);
         assert!(with_review.contains("⌃Z X inbox") && !with_review.contains("⌃L inbox"), "{with_review:?}");
     });
