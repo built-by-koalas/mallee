@@ -1803,7 +1803,13 @@ fn words_for_another_agent_go_past_the_menu_at_a_limit() {
         let other = screen(&mut app);
         app.submit();
         let held = (app.input.text.clone(), app.session.starting.is_none(), app.question.error.take().is_some());
+        // picked in a list, with nothing in the box: the card would have the keys, and a 2 would be its second choice
+        let words = std::mem::take(&mut app.input);
+        app.question.typing = false;
+        let card = app.box_has_keys();
         app.session.state.asks = asks(["Stop and wait for limit to reset", "Upgrade your plan"]);
+        let boxed = app.box_has_keys();
+        app.input = words;
         app.submit();
         let words = app.session.starting.as_ref().map(|s| (s.agent.clone(), s.words.clone(), s.replaces.clone().map(|r| r.0)));
         let note = app.session.note.clone();
@@ -1815,6 +1821,7 @@ fn words_for_another_agent_go_past_the_menu_at_a_limit() {
         let refused = screen(&mut app);
         tmux(&["kill-server"]);
         assert_eq!(held, ("go on".into(), true, true));
+        assert_eq!((card, boxed), (false, true));
         assert_eq!(words, Some(("codex".into(), Some("go on".into()), Some(pane))), "{note}");
         assert_eq!(typed, "");
         for rows in [&other, &starts] {
