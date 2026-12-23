@@ -723,6 +723,10 @@ struct Question {
     /// how far its text was shown, row after row from the first, at that width; and that all of it was, once
     read: std::cell::Cell<(u16, usize)>,
     whole: std::cell::Cell<bool>,
+    /// claude's plan as it was drawn over its question: another is read anew
+    plan: std::cell::RefCell<Option<String>>,
+    /// its plan couldn't be read when last looked at (`App::there`)
+    blind: bool,
     /// blank rows its card has room for: 1 over what sends the answer, 2 between the choices as well
     air: std::cell::Cell<u8>,
     /// its choices are mallee's own (`App::there`), and have no numbers
@@ -2159,7 +2163,7 @@ impl App {
         for t in self.auto.clone() {
             let Some(row) = self.dash_rows().into_iter().find(|r| !r.foreign && r.target == t) else { continue };
             let Some(a) = self.details.get(&row.key).and_then(|d| d.asks.as_ref()) else { continue };
-            if asks::manual_only(a) { continue; }
+            if asks::manual_only(a) || mallee::plan::claudes(&row.agent, a) { continue; }
             let Some(i) = a.options.iter().position(|o| o.to_lowercase().starts_with("yes")) else { continue };
             let (text, n) = (a.text.clone(), i as u64 + 1);
             if self.answered.get(&t).is_some_and(|(q, at)| *q == text && at.elapsed() < Duration::from_secs(10)) {
@@ -2489,7 +2493,7 @@ impl App {
                     "Question confirmation is on. Review each answer in the Inbox.".into()
                 } else {
                     self.auto.push(target.to_string());
-                    format!("{target} is answered yes without you while the dashboard is up: /auto {target} again stops it")
+                    format!("{target} is answered yes without you while the dashboard is up: /auto {target} again stops it.\nPlans from claude still wait for you.")
                 };
                 self.auto_answer();
             }
@@ -3802,11 +3806,17 @@ impl App {
     /// card has two rows then: its own terminal (`pick` 0, the one in hand), and that no.
     pub(crate) fn there(&self) -> Option<Option<u64>> {
         let a = self.session.state.asks.as_ref()?;
-        asks::unread(self.session.runs(), a).then(|| asks::no(self.session.runs(), a).filter(|_| a.prompt.is_some()))
+        (self.session.plan_question() == Some(None) || asks::unread(self.session.runs(), a)).then(|| asks::no(self.session.runs(), a).filter(|_| a.prompt.is_some()))
     }
 
     /// At each step of the loop, and before each key. A choice made before it stood still is made anew; words of yours stay.
     fn goes_on(&mut self) {
+        // claude's plan came: what is pressed now can be meant for the row that led to its terminal
+        let blind = self.session.plan_question() == Some(None);
+        if std::mem::replace(&mut self.question.blind, blind) && !blind && self.session.state.asks.is_some() {
+            (self.question.pick, self.question.ticks, self.question.stale) = (None, None, true);
+            self.question.error = Some(CHOOSE_AGAIN.into());
+        }
         let (at, clock) = std::mem::replace(&mut self.step, clocks());
         // (a clock set back says nothing)
         let still = at.elapsed().max(clock.elapsed().unwrap_or_default());
@@ -3834,6 +3844,11 @@ impl App {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
         if let asks::Reply::Choices(ns) = &answer {
+            // claude's plan as it was drawn last, no other and none that came since
+            if self.question.plan.borrow().as_deref() != self.session.plan_question().flatten() {
+                (self.question.pick, self.question.ticks, self.question.stale) = (None, None, true);
+                return self.question.error = Some(CHOOSE_AGAIN.into());
+            }
             // (told so of this very question, the next key is for it)
             if ns.iter().any(|&n| self.unread(n)) { return self.closed = None; }
             // meant for the one answered elsewhere a moment ago. An Enter held longer sends nothing either: it has to be chosen anew

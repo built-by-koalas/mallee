@@ -431,6 +431,12 @@ pub fn approval(agent: &str, a: &Asks) -> bool {
     prompt(agent, a, &Reply::Start).is_some()
 }
 
+/// Whether it is claude's question about its plan, in the words of an older claude too. The screen has not all of that plan: a yes is
+/// given only where the words of its call are shown (`Session::plan_question`), so not in a list or on a helper's card.
+pub fn claudes(agent: &str, a: &Asks) -> bool {
+    agent == "claude" && a.text.contains("Would you like to proceed?") && a.options.iter().any(|o| o == "Yes, manually approve edits")
+}
+
 /// Says `reply` about `plan` to the agent in `pane`: through the agent's own approval of that plan while
 /// it is open, otherwise as words, by `say`. Err, nothing sent, while it asks anything else, or when the
 /// plan changed since it was shown.
