@@ -1007,6 +1007,8 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         } else if let Some((pid, _)) = &t.observing && t.terminal.is_none()
             // no pid once the program ended (tmux 3.8): its last words are told below
             && (mux::pid(&t.pane).map_or(!mux::there(&t.pane), |now| now != *pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
+            // (its label goes along, or the one it left would still be joined there)
+            if mux::pid(&t.pane) == Some(*pid) { label_watched(&t.pane, &t.agent, *pid); }
             let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
             let said = mux::capture(&t.pane);
@@ -1038,6 +1040,12 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
     }
 }
 
+/// One who only watches a pane labels it with what its agent says, never with what the label said: another may have written
+/// a newer one meanwhile.
+fn label_watched(pane: &str, agent: &str, pid: u32) {
+    if let Some(id) = crate::koala::said(pane, agent, pid) { mux::tag(pane, "conv", &id); }
+}
+
 /// The conversation of `t`'s pane looked for: one found told, or its model when that changed.
 pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("find");
@@ -1049,8 +1057,11 @@ pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>)
     trace("found");
     match found {
         Some(c) if c.id != t.conversation => {
-            // (what an observer finds is its agent's own word, never a guess: `find`)
-            if t.terminal.is_none() { mux::tag(&t.pane, "conv", &c.id); }
+            match &t.observing {
+                _ if t.terminal.is_some() => {}
+                Some((pid, _)) => label_watched(&t.pane, &t.agent, *pid),
+                None => mux::tag(&t.pane, "conv", &c.id),
+            }
             if ((t.terminal.is_some() || t.observing.is_some()) && !t.conversation.is_empty())
                 || t.observing.as_ref().is_some_and(|(_, id)| !id.is_empty() && *id != c.id) {
                 let _ = tx.send(Msg::Ended(t.epoch, "The conversation changed. Open the new one from its terminal.".into()));

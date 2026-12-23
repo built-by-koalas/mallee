@@ -675,8 +675,11 @@ pub fn last_conv(pane: &str, agent: &str) -> String {
 /// Whether an agent can be started again on a conversation, else why not: asked right before it is, with the panes as
 /// they are then. One that has it open, by its terminal's labels or its own process, or may have it, is not joined by a
 /// second: two would write to it. One that says nothing may have it only if it was written to since that agent began, so a
-/// thread at rest from before goes on beside it. An opencode that doesn't say what it shows may always show this one.
-// ponytail: one without mallee's hooks that took it up by hand (/resume) and wrote nothing yet is not seen
+/// thread at rest from before goes on beside it; one that mallee started has no label only if it was started new (codex's
+/// hook is silent until it is spoken to), so only if it was begun since. An opencode that doesn't say what it shows may
+/// always show this one.
+// ponytail: an older one taken up by hand (/resume) in an agent without mallee's hooks is not seen: where mallee started that
+// agent, never; else until something is written there
 pub fn can_resume(c: &Conversation, panes: &[Pane]) -> Result<(), String> {
     let agent = c.agent;
     for p in panes.iter().filter(|p| p.agent == agent && p.alive != Some(false) && p.in_directory(&c.cwd)) {
@@ -694,7 +697,7 @@ pub fn can_resume(c: &Conversation, panes: &[Pane]) -> Result<(), String> {
         }
         let pid = p.terminal.as_ref().map_or(p.pid, |sh| sh.group);
         // (one started ahead of any message has none)
-        if crate::threads::written_since(c, &pid.to_string()) && tagged(&p.id, "ahead").is_empty() {
+        if crate::threads::may_have(c, &pid.to_string(), p.managed) && tagged(&p.id, "ahead").is_empty() {
             return Err(format!("Another {agent} in this folder doesn't say which conversation it shows, and it may be this one. Nothing was sent. Close that {agent}, then send again."));
         }
     }
@@ -1596,7 +1599,15 @@ esac
             let pane = |agent: &str, pid: u32| Pane { id: "%1".into(), pid, agent: agent.into(), session: tmux::session("/shop"), cwd: "/shop".into(), ..Default::default() };
             let now = crate::session::now();
             let can = |agent: &'static str, id: &str, active: i64, panes: &[Pane]| can_resume(&Conversation { agent, id: id.into(), cwd: "/shop".into(), active, ..Default::default() }, panes);
+            // begun long ago, and written to just now
+            let old = home.join("prompt_history.jsonl");
+            std::fs::write(&old, "{\"session_id\":\"x1\",\"timestamp\":\"2020-01-01T00:00:00Z\"}\n").unwrap();
+            let old = Conversation { agent: "grok", id: "x1".into(), cwd: "/shop".into(), file: old, active: now, ..Default::default() };
             let result = std::panic::catch_unwind(|| {
+                let by_mallee = Pane { managed: true, ..pane("grok", silent) };
+                assert!(can_resume(&old, std::slice::from_ref(&by_mallee)).is_ok(), "one started new can't have it");
+                assert!(can("grok", "x2", now, &[by_mallee]).is_err(), "one begun since it may have");
+                assert!(can_resume(&old, &[pane("grok", silent)]).is_err(), "one started by hand may have been given it");
                 let agys = [pane("agy", one), pane("agy", two)];
                 // however long nothing was written, and each only its own
                 assert!(can("agy", "a1", 0, &agys).unwrap_err().contains("has this conversation open"));
@@ -1641,8 +1652,25 @@ esac
                 crate::session::look(&t, "/shop", &mut String::new(), &std::sync::mpsc::channel().0);
                 tagged(pane, "conv")
             });
+            // the first goes on to another by /clear, watched all the while
+            let script = home.join("moves.sh");
+            let lock = |id: &str| agy.join("presence").join(format!("{id}.lock")).display().to_string();
+            std::fs::write(lock("a3"), "").unwrap();
+            std::fs::write(&script, format!("exec 3< '{}'\nuntil [ -e '{}/go' ]; do sleep .05; done\nexec 3< '{}'\nsleep 60\n", lock("a1"), home.display(), lock("a3"))).unwrap();
+            let moves = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "moves", &format!("exec sh '{}'", script.display())]).unwrap().trim().to_string();
+            for (k, v) in [("agent", "agy"), ("conv", "a1")] { tag(&moves, k, v); }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let watched = crate::session::Target { pane: moves.clone(), agent: "agy".into(), observing: Some((pid(&moves).unwrap(), "a1".into())), conversation: "a1".into(), ..Default::default() };
+            let (tx, _rx) = std::sync::mpsc::channel();
+            // (it ends with this process, which runs this test alone)
+            std::thread::spawn(move || crate::session::poll(std::sync::Arc::new(std::sync::Mutex::new(watched)), "/shop".into(), tx));
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let before = tagged(&moves, "conv");
+            std::fs::write(home.join("go"), "").unwrap();
+            let moved = (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); tagged(&moves, "conv") == "a3" });
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(labels, ["a1", "a2"]);
+            assert!(before == "a1" && moved, "{before} {moved}");
         });
     }
 

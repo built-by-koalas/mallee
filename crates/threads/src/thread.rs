@@ -342,10 +342,10 @@ fn started(pid: &str) -> Option<i64> {
     Some(now - ran)
 }
 
-/// Whether a conversation was written to since this process began, so that it may be the one the process has open. Yes where
-/// nobody can say when it began.
-pub fn written_since(c: &Conversation, pid: &str) -> bool {
-    started(pid).is_none_or(|at| c.active.max(crate::mtime(&c.file)) + 2 >= at)
+/// Whether a conversation may be the one this process has open: written to since the process began, or, of one started
+/// `new`, begun since. Yes where nobody can say when the process began.
+pub fn may_have(c: &Conversation, pid: &str, new: bool) -> bool {
+    started(pid).is_none_or(|at| (if new { begun(c) } else { c.active.max(crate::mtime(&c.file)) }) + 2 >= at)
 }
 
 /// ps's elapsed time, [[dd-]hh:]mm:ss, in seconds.
