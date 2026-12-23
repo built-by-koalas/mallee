@@ -214,7 +214,9 @@ def steered(root: Path):
         assert "Interrupted" not in screen.splitlines()[-1], screen
         time.sleep(.1)
     assert "Esc stop" in screen, screen
-    # That one stopped as well: nothing is left to go on with.
+    # That one stopped as well: nothing is left to go on with. A Stop within 3 s of the one before is refused (FRESH in
+    # src/acts.rs); the looks above took 2 s of them.
+    time.sleep(1.5)
     g.t.keys("Escape")
     g.t.expect("Interrupted")
     g.say("paint it green")
