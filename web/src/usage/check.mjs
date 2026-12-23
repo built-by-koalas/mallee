@@ -8,7 +8,7 @@ const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
 const AT = process.env.AT ?? "http://127.0.0.1:5173";
 const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
 const LOOKS = ["light", "dark"].flatMap((colorScheme) => [1280, 390].map((width) => ({ colorScheme, viewport: { width, height: width === 390 ? 844 : 860 } })));
-const STATES = ["usage", "usageNear", "usageReached", "usageAsked", "usageCounting"];
+const STATES = ["usage", "usageNear", "usageReached", "usageAsked", "usageCounting", "usagePlan"];
 
 /** The pages of the rule that is played: closed after it. */
 const mine = new AsyncLocalStorage();
@@ -155,6 +155,19 @@ const rules = {
     for (const one of ["at API rates", "What the same tokens would cost at the makers’ public API prices of 23 Dec. Not a bill.", "Without GLM 6: no price known.", "Cost the agents give themselves: opencode $6.62, pi $2.10", "Not counted: box, its mallee is older."]) assert.ok(words.includes(one), one);
     assert.doesNotMatch(words, /\b(spent|paid|you pay|your bill)\b/i);
     assert.match(await p.locator(".us-age").innerText(), /^Counted at (\d+ \w{3} )?\d\d:\d\d$/);
+  },
+  async "what a plan costs is compared only at 30 days, and only where the person gave its price"() {
+    const p = await open("usagePlan");
+    const line = p.getByText("claude about 1.5× its plan, codex about 2.6×.", { exact: true });
+    await line.waitFor();
+    await button(p, "7 days").click();
+    await sum(p, "$60.40");
+    assert.equal(await line.count(), 0, "a month's price beside 7 days");
+    await button(p, "30 days").click();
+    await line.waitFor();
+    const none = await open();
+    await sum(none, "$217.44");
+    assert.ok(!(await none.locator(".main").innerText()).includes("its plan"), "no price was given");
   },
   async "days and grouping are chosen by a press and seen as chosen, and an agent opens to its threads"() {
     const p = await open();
