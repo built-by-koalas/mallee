@@ -1,11 +1,15 @@
 //! The limits of the agents' plans, from what the agents themselves write on this computer: never a sign-in file, never a
 //! provider. What isn't known is left out, not 0.
 
+mod ask;
 mod asked;
 mod count;
 mod prices;
+mod printed;
+pub use ask::{ASKED, ask_all, asking};
 pub use asked::{Failed, keep_asked, size_asked};
 pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, Used, answer, counting, so_far};
+pub use printed::printed;
 
 use crate::{Value, homes, rfc3339, seconds};
 use serde::{Deserialize, Serialize, Serializer};
