@@ -379,6 +379,7 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
         }
         mux::tag(new, "since", &now().to_string());
         // (started again it was told nothing: what the old one had reported is not news once more)
+        // ponytail: an answer being typed to the lead in this very moment is marked on the old one only, and told once more
         if conv.is_some() {
             for key in ["sent", "reported"] { let had = tag(old, key); if !had.is_empty() { mux::tag(new, key, &had); } }
         } else { mux::tag(new, "sent", &now().to_string()); }
