@@ -6,7 +6,7 @@
 .us-seg button[aria-pressed="true"] { background: var(--sel); color: var(--t1); font-weight: 500; }
 .us-seg button:disabled { color: var(--t3); opacity: 0.6; cursor: default; }
 .us-hdr { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 30px 0 6px; }
-.us-hdr:first-child { margin-top: 0; }
+[aria-labelledby="us-limits"] .us-hdr { margin-top: 0; }
 .us-hdr h2 { font-size: 15px; font-weight: 600; margin: 0; color: var(--t1); }
 .us-age { color: var(--t3); margin-left: auto; font-size: 13px; }
 .us-lnk { margin-left: auto; padding: 4px 8px; border-radius: 6px; border: 0; background: transparent; font: inherit; font-size: 13px; font-weight: 500; color: var(--tint-t); cursor: pointer; }
@@ -18,7 +18,7 @@
 .us-an { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
 .us-an small { font-weight: 400; font-size: 12px; color: var(--t2); }
 .us-w, .us-t { color: var(--t2); font-size: 14px; }
-.us-full b, .us-full .us-t { color: var(--wait); }
+.us-lim.us-full b, .us-full .us-t { color: var(--wait); }
 .us-lim b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--t1); }
 .us-none { grid-column: 2 / -1; color: var(--t3); font-size: 14px; }
 .us-ask-err { grid-column: 2 / -1; color: var(--wait); font-size: 13px; }
@@ -37,7 +37,7 @@
 .us-api .us-wo { color: var(--wait); }
 .us-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin-top: 4px; }
 .us-table th { font-weight: 400; color: var(--t3); text-align: right; padding: 6px 0 6px 14px; white-space: nowrap; font-size: 13px; }
-.us-table td { text-align: right; border-top: 1px solid var(--line); height: 38px; padding: 0 0 0 14px; white-space: nowrap; font-size: 14px; color: var(--t1); }
+.us-table td { text-align: right; border-top: 1px solid var(--line); height: 38px; padding: 0 0 0 14px; vertical-align: middle; white-space: nowrap; font-size: 14px; color: var(--t1); }
 /* a long title wraps: the numbers stay in sight */
 .us-table td:first-child { white-space: normal; overflow-wrap: anywhere; }
 .us-table th:first-child, .us-table td:first-child { text-align: left; padding-left: 0; }
