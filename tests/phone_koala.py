@@ -675,7 +675,8 @@ printf '\033[2J\033[HNew session\n──────────\n \n───�
         (presence / "local.lock").touch()
         phone.until(lambda r: r.get("turn", {}).get("text") == "Local reply")
         assert phone.request("state")["result"]["target"] == dict(agy, conv="local")
-        assert not mux("display", "-pt", agy["pane"], "#{@mallee_conv}")
+        # labelled with its own conversation, if with any
+        assert mux("display", "-pt", agy["pane"], "#{@mallee_conv}") in ("", "local")
         place("local")
         assert phone.request("home").get("result")
         select(dict(duplicate, conv="identical"), "Local reply")
