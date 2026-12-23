@@ -2677,11 +2677,11 @@ while True:
             let t = crate::session::Target { pane: pane.clone(), agent: "claude".into(), ..Default::default() };
             crate::session::mark_switched(&t, "opus", "");
             let blank = tagged(&pane, "model");
-            trun(&["respawn-pane", "-k", "-t", &pane, "echo Done.; exec sleep 60"]).unwrap();
+            tmux::run(&["respawn-pane", "-k", "-t", &pane, "echo Done.; exec sleep 60"]).unwrap();
             for _ in 0..250 { if capture(&pane).contains("Done.") { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
             crate::session::mark_switched(&t, "opus", "");
             let read = tagged(&pane, "model");
-            let _ = trun(&["kill-server"]);
+            let _ = tmux::run(&["kill-server"]);
             assert_eq!((blank.as_str(), read.as_str()), ("", "opus"));
         });
     }
