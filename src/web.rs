@@ -53,6 +53,8 @@ const ANSWER: Duration = Duration::from_secs(30);
 const START: Duration = Duration::from_secs(120);
 /// How long an address is good for.
 const CODE: Duration = Duration::from_secs(5 * 60);
+/// How long a browser has to come to its address before the person is told it. One that isn't open yet takes some seconds.
+const COMES: Duration = Duration::from_secs(20);
 /// A stop waits for all that is on its way.
 const OWN: Duration = Duration::from_secs(START.as_secs() + 60);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -148,6 +150,9 @@ pub enum Opened {
     Browser,
     /// no browser opens here: an address that is good once, for a few minutes
     Address(String),
+    /// one was opened, and hasn't come to this address, which is still good: it can show an error, as a snap does, which
+    /// can't read the file it was given
+    Unused(String),
 }
 
 /// mallee web [<thread>] [--no-open] | mallee web stop. One server for a person, in a program of its own that goes on
@@ -166,7 +171,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         _ => return Err("mallee web [<thread>] [--no-open]  ·  mallee web stop".into()),
     };
     let ssh = ["SSH_CONNECTION", "SSH_TTY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-    match open(thread, flags > 0 || ssh)? {
+    let away = flags > 0 || ssh;
+    if !away { println!("Opening Mallee in the browser…"); }
+    match open(thread, away)? {
+        Opened::Unused(address) => println!("The browser hasn't come to it yet. If it shows nothing or an error, open this in it: {address}\nIt works once, for a few minutes. mallee web stop ends it."),
         Opened::Browser => println!("Mallee is open in the browser. If it shows nothing: mallee web --no-open\nmallee web stop ends it."),
         Opened::Address(address) => println!("Mallee: {address}\nOpen this in a browser on this computer. It works once, for {} minutes. mallee web stop ends it.", CODE.as_secs() / 60),
     }
@@ -177,7 +185,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// `away`: the person sits at another computer, or wants the address alone.
 pub fn open(thread: Option<&str>, away: bool) -> Result<Opened, String> {
     crate::mux::missing()?;
-    let ask = json!({"ask": "open", "thread": thread});
+    let screen = cfg!(target_os = "macos") || ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
+    // (the server makes the browser's file, and takes it away again: this process can be ended before)
+    let ask = json!({"ask": "open", "thread": thread, "file": !away && screen});
     let before = stops()?;
     // (one that hung meanwhile must not begin again what the person ended)
     let overtaken = || if stops()? == before { Ok(()) } else { Err("Mallee in the browser was stopped meanwhile.".to_owned()) };
@@ -205,8 +215,18 @@ pub fn open(thread: Option<&str>, away: bool) -> Result<Opened, String> {
     };
     overtaken()?;
     let address = told["address"].as_str().ok_or_else(|| told["error"].as_str().unwrap_or("Mallee in the browser gave no address."))?;
-    let screen = cfg!(target_os = "macos") || ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-    Ok(if !away && screen && http::open_browser(address).is_ok() { Opened::Browser } else { Opened::Address(address.into()) })
+    let Some(file) = told["file"].as_str().filter(|file| http::browse(file.as_ref()).is_ok()) else { return Ok(Opened::Address(address.into())) };
+    let late = Instant::now() + COMES;
+    while Instant::now() < late {
+        std::thread::sleep(Duration::from_millis(200));
+        let waits = own(&json!({"ask": "waits", "code": address.rsplit('=').next()}), Duration::from_secs(5));
+        overtaken()?;
+        if waits.is_some_and(|w| w["waits"] == false) {
+            let _ = std::fs::remove_file(file);
+            return Ok(Opened::Browser);
+        }
+    }
+    Ok(Opened::Unused(address.into()))
 }
 
 /// Ends mallee in the browser, once what is on its way is done. False: it wasn't running.
@@ -393,9 +413,13 @@ impl Server {
         let say = |v: Value| { let _ = writeln!(&s, "{v}"); };
         match ask["ask"].as_str() {
             Some("open") if !self.stopping.load(SeqCst) => match self.address(ask["thread"].as_str()) {
-                Ok(address) => say(json!({"version": VERSION, "address": address})),
+                Ok(address) => {
+                    let file = (ask["file"] == true).then(|| http::leads_to(&address).ok()).flatten().map(|f| f.to_string_lossy().into_owned());
+                    say(json!({"version": VERSION, "address": address, "file": file}));
+                }
                 Err(e) => say(json!({"version": VERSION, "error": e})),
             },
+            Some("waits") => say(json!({"waits": self.waits(ask["code"].as_str().unwrap_or(""))})),
             Some("stop") => {
                 self.stop();
                 say(json!({"stopped": true}));
@@ -415,6 +439,9 @@ impl Server {
         codes.push(Code { code: code.clone(), until: now + CODE, thread: thread.map(Into::into) });
         Ok(format!("http://{}/#c={code}", self.host))
     }
+
+    /// Whether no browser came with this code yet.
+    fn waits(&self, code: &str) -> bool { self.codes.lock().unwrap().iter().any(|c| http::same(&c.code, code)) }
 
     /// The key, for a code that is good. It is spent before the key is given.
     fn enter(&self, code: &str) -> Option<Value> {
@@ -933,9 +960,11 @@ mod tests {
         let (one, two, late) = (code(Some("claude:c1")), code(None), code(None));
         server.codes.lock().unwrap().iter_mut().find(|c| c.code == late).unwrap().until = Instant::now();
         assert!(server.enter("").is_none() && server.enter(&one[1..]).is_none() && server.enter(&late).is_none());
+        assert!(server.waits(&one) && server.waits(&two) && !server.waits(&late) && !server.waits(""));
         // two at once: the key goes to one of them
         let got = std::thread::scope(|s| { let all = [0; 8].map(|_| s.spawn(|| server.enter(&one))); all.map(|t| t.join().unwrap()) });
         assert_eq!(got.into_iter().flatten().collect::<Vec<_>>(), [json!({"key": "the key", "thread": "claude:c1"})]);
+        assert!(!server.waits(&one) && server.waits(&two));
         assert_eq!(server.enter(&two), Some(json!({"key": "the key"})));
         assert!(server.enter(&two).is_none());
     }

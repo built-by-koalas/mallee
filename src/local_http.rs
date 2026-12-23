@@ -126,36 +126,48 @@ pub(crate) fn private(name: &str) -> std::io::Result<std::path::PathBuf> {
 }
 
 /// Opens `url`, which holds a key, by way of a file only this person can read: everybody on this computer sees a
-/// program's arguments. A browser that can't read it (a snap) shows nothing, so the address is printed as well.
-pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
+/// program's arguments. A browser that can't read it (a snap) shows an error, so the address is told as well.
+pub(crate) fn open_browser(url: &str) -> std::io::Result<()> { browse(&leads_to(url)?) }
+
+/// That file. It is gone after a minute, if this process still runs then, or else as the next one is made.
+pub(crate) fn leads_to(url: &str) -> std::io::Result<std::path::PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;
-    use std::process::{Command, Stdio};
     let dir = private("browser-open")?;
+    // (named by a key, below: nothing else that lies there is ours)
+    let ours = |f: &std::fs::DirEntry| f.file_name().to_str().and_then(|n| n.strip_suffix(".html")).is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()));
     let old = |f: &std::fs::DirEntry| f.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|t| t.as_secs() > 60);
-    for f in std::fs::read_dir(&dir)?.flatten().filter(old) { let _ = std::fs::remove_file(f.path()); }
+    for f in std::fs::read_dir(&dir)?.flatten().filter(|f| ours(f) && old(f)) { let _ = std::fs::remove_file(f.path()); }
     let file = dir.join(format!("{}.html", key().map_err(std::io::Error::other)?));
     let to = url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?
         .write_all(format!("<!doctype html><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"refresh\" content=\"0;url={to}\"><title>Mallee</title>").as_bytes())?;
+    let made = file.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        let _ = std::fs::remove_file(made);
+    });
+    Ok(file)
+}
+
+/// Has the browser open it. In a group of its own: a Ctrl-C meant for this process must not end a browser that began here.
+pub(crate) fn browse(file: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let mut opener = Command::new(opener).arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-        .inspect_err(|_| { let _ = std::fs::remove_file(&file); })?;
+    let mut opener = Command::new(opener).arg(file).process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        .inspect_err(|_| { let _ = std::fs::remove_file(file); })?;
     // one that finds no browser says so at once; one that is still there after this may be the browser itself
     for _ in 0..20 {
         match opener.try_wait()? {
             Some(how) if !how.success() => {
-                let _ = std::fs::remove_file(&file);
+                let _ = std::fs::remove_file(file);
                 return Err(std::io::Error::other(format!("no browser was opened ({how})")));
             }
             Some(_) => break,
             None => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    std::thread::spawn(move || {
-        let _ = opener.wait();
-        std::thread::sleep(Duration::from_secs(60));
-        let _ = std::fs::remove_file(file);
-    });
+    std::thread::spawn(move || opener.wait());
     Ok(())
 }
 

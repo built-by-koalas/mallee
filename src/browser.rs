@@ -26,6 +26,8 @@ fn opened(said: Opened) -> (String, Option<String>) {
     match said {
         Opened::Browser => ("Opened in the browser. /web stop closes it there".into(), None),
         Opened::Address(url) => (String::new(), Some(url)),
+        // (no card: it would come over what the person types by now)
+        Opened::Unused(_) => ("The browser hasn't come to it yet. Shows nothing? /web address".into(), None),
     }
 }
 
@@ -40,10 +42,11 @@ impl App {
 
     /// `address`: shown in any case, for who sits elsewhere and nothing here can tell.
     pub(super) fn open_browser(&mut self, address: bool) {
-        if self.browsing.as_ref().is_some_and(|j| !j.is_finished()) { return self.session.note = "Still opening the browser…".into(); }
+        // (the address is asked for while a browser that shows an error is still waited for)
+        if !address && self.browsing.as_ref().is_some_and(|j| !j.is_finished()) { return self.session.note = "Still opening the browser…".into(); }
         let conv = self.session.conv.as_ref().map(|c| (c.agent, c.id.as_str()));
         match thread(conv, self.thread_pane()) {
-            Ok(id) => self.browsing = Some(self.browser("Opening in the browser…", move || web::open(id.as_deref(), address || away()).map(opened))),
+            Ok(id) => self.browsing = Some(self.browser("Opening in the browser… Shows nothing? /web address", move || web::open(id.as_deref(), address || away()).map(opened))),
             Err(e) => self.session.note = e,
         }
     }

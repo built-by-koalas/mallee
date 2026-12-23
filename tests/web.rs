@@ -287,8 +287,7 @@ fn only_its_own_page_with_the_key_is_answered_and_the_key_is_in_no_ones_argument
     assert_eq!(web.enter(&code).0, 401, "good once");
 
     // the browser was given a file, which only this person can read
-    let out = output(mallee(&web.dir, &["web"]));
-    assert!(out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("http"), "{out:?}");
+    let opens = mallee(&web.dir, &["web"]).stdout(Stdio::piped()).spawn().unwrap();
     let ran = web.dir.join(if cfg!(target_os = "macos") { "ran-open" } else { "ran-xdg-open" });
     let given = (0..100).find_map(|_| {
         std::thread::sleep(Duration::from_millis(50));
@@ -296,9 +295,18 @@ fn only_its_own_page_with_the_key_is_answered_and_the_key_is_in_no_ones_argument
     }).expect("no browser was opened");
     assert!(!given.contains(key.as_str()), "{given}");
     let file = PathBuf::from(given.trim());
-    assert!(std::fs::read_to_string(&file).unwrap().contains(&format!("http://{host}/#c=")));
+    let leads = std::fs::read_to_string(&file).unwrap();
+    let code = leads.split_once(&format!("http://{host}/#c=")).unwrap().1.split('"').next().unwrap();
     let mode = |p: &std::path::Path| p.metadata().unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+    // as it comes there, all is said; one that can't read the file never does, and the person is told the address
+    assert_eq!(web.enter(code).0, 200);
+    let said = |opens: Child| { let out = within("mallee web", move || opens.wait_with_output()).unwrap().unwrap(); (out.status.success(), String::from_utf8(out.stdout).unwrap()) };
+    let (done, told) = said(opens);
+    assert!(done && told.contains("is open in the browser") && !told.contains("http") && !file.exists(), "{told}");
+    let (done, told) = said(mallee(&web.dir, &["web"]).stdout(Stdio::piped()).spawn().unwrap());
+    let code = told.split_once(&format!("http://{host}/#c=")).unwrap_or_else(|| panic!("{told}")).1.lines().next().unwrap();
+    assert!(done && web.enter(code).0 == 200, "{told}");
 }
 
 #[test]
