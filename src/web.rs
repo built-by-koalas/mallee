@@ -783,14 +783,38 @@ fn begin(tab: &str) -> Result<(Child, Arc<Stream>), String> {
     Ok((child, Arc::new(stream)))
 }
 
-/// Whether someone signed in to this agent here. None: not known, as where a Mac's keychain has it.
+/// Whether someone signed in to this agent here. None: not known, as where a Mac's keychain has it, or a key may do as well.
 fn signed_in(agent: &str) -> Option<bool> {
     use crate::accounts::{LoggedIn, builtin, home_of, logged_in};
     let kind = builtin().into_iter().find(|k| k.agent == agent)?;
-    match logged_in(&kind, home_of(&kind, "").as_deref()) {
+    let dir = home_of(&kind, "")?;
+    match logged_in(&kind, Some(&dir)) {
         LoggedIn::Yes => Some(true),
-        LoggedIn::No => Some(false),
-        LoggedIn::Unknown => None,
+        LoggedIn::No if !may_have_a_key(agent, &dir, std::env::vars_os().map(|(name, _)| name)) => Some(false),
+        LoggedIn::No | LoggedIn::Unknown => None,
+    }
+}
+
+/// Where claude is set up for everybody on a computer, on Linux and on a Mac.
+const MANAGED: [&str; 2] = ["/etc/claude-code", "/Library/Application Support/ClaudeCode"];
+
+/// Whether an agent nobody signed in to may work all the same, by a key or a cloud's account. Of claude alone it can be ruled
+/// out: pi takes a key from dozens of variables and from files, and what the others take isn't known here.
+/// Only whether there is one: no key is looked at. `names`: of the variables that are set.
+fn may_have_a_key(agent: &str, dir: &std::path::Path, mut names: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    if agent != "claude" { return true; }
+    // (its model's or address' variable too: whoever set that has a way in)
+    let gives = |name: &str| ["ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_", "CLAUDE_CODE_API_KEY"].iter().any(|start| name.starts_with(start));
+    if names.any(|name| gives(&name.to_string_lossy())) { return true; }
+    // it keeps a key in .claude.json, beside its folder or in it, which it writes as it first runs: not read, so once it ran
+    // nobody knows. Nor what is managed for this computer
+    let there = |file: std::path::PathBuf| !matches!(file.try_exists(), Ok(false));
+    if [dir.join(".claude.json"), dir.with_file_name(".claude.json")].into_iter().chain(MANAGED.map(Into::into)).any(there) { return true; }
+    // (the file mallee keeps its hooks in)
+    match std::fs::read(dir.join("settings.json")) {
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(all) => serde_json::from_slice::<Value>(&all).map_or(true, |all| all.get("apiKeyHelper").is_some()
+            || all["env"].as_object().into_iter().flatten().any(|(name, _)| gives(name))),
     }
 }
 
@@ -1081,13 +1105,13 @@ mod tests {
         let (answer, answers) = mpsc::channel();
         stream.asked.lock().unwrap().insert(4, Asked { answer, opened: None, acts: false, rest: None });
         let (send, told) = mpsc::sync_channel(20);
-        // (of pi it is always known; whether it is so on this computer doesn't matter)
-        let pi = signed_in("pi").unwrap();
-        let agents = json!([{"name": "pi", "installed": true}, {"name": "grok", "installed": true}]);
+        // (what is so on this computer doesn't matter: the "?" can only have gone where it was laid over)
+        let agents = json!([{"name": "claude", "installed": true, "signed_in": "?"}, {"name": "grok", "installed": true, "signed_in": "?"}]);
         let lines = [json!({"host": "here"}), json!({"event": "agents", "agents": agents}),
             json!({"id": 4, "result": {"machines": [{"name": "here", "agents": agents}, {"name": "box", "agents": agents}]}})];
         hear(&stream, lines.map(|l| format!("{l}\n")).concat().as_bytes(), "a", &server.words, send);
-        let mine = json!([{"name": "pi", "installed": true, "signed_in": pi}, {"name": "grok", "installed": true}]);
+        let mut mine = json!([{"name": "claude", "installed": true}, {"name": "grok", "installed": true}]);
+        if let Some(yes) = signed_in("claude") { mine[0]["signed_in"] = json!(yes); }
         let line = told.iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()).find(|l| l["event"] == "agents").unwrap();
         assert_eq!(line["agents"], mine);
         let places = answers.recv().unwrap();
@@ -1095,6 +1119,32 @@ mod tests {
         assert_eq!(places["result"]["machines"][1]["agents"], agents, "of another computer it isn't known");
         drop(stream);
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn nobody_is_called_not_signed_in_where_a_key_may_do() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude");
+        std::fs::create_dir(&dir).unwrap();
+        let may = |agent: &str, names: &[&str]| may_have_a_key(agent, &dir, names.iter().map(Into::into));
+        // (a computer that is managed says nothing either way)
+        if MANAGED.iter().any(|at| std::path::Path::new(at).exists()) { return assert!(may("claude", &[])); }
+        assert!(!may("claude", &["HOME", "PATH", "OPENAI_API_KEY", "CLAUDE_CONFIG_DIR"]), "nothing gives it one");
+        for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"] { assert!(may("claude", &["HOME", name]), "{name}"); }
+        // of these it is never sure
+        for agent in ["pi", "codex", "opencode", "agy", "grok"] { assert!(may(agent, &[]), "{agent}"); }
+        let settings = dir.join("settings.json");
+        for (said, gives) in [(r#"{"hooks": {}, "env": {"EDITOR": "vi"}}"#, false), (r#"{"apiKeyHelper": "key.sh"}"#, true), (r#"{"env": {"ANTHROPIC_API_KEY": "made-up"}}"#, true), ("{", true)] {
+            std::fs::write(&settings, said).unwrap();
+            assert_eq!(may("claude", &[]), gives, "{said}");
+        }
+        std::fs::remove_file(&settings).unwrap();
+        for file in [home.path().join(".claude.json"), dir.join(".claude.json")] {
+            std::fs::write(&file, "{}").unwrap();
+            assert!(may("claude", &[]), "it ran before");
+            std::fs::remove_file(&file).unwrap();
+        }
+        assert!(!may("claude", &[]));
     }
 
     #[test]

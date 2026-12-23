@@ -37,6 +37,12 @@ test("one that is signed in comes before one that isn't, and those that aren't t
   assert.deepEqual([at.agent?.name, at.missing], ["codex", ["pi"]]);
 });
 
+test("one of which it isn't known isn't put behind one that is signed in", () => {
+  const all = told(["shop"]);
+  for (const a of all.machines[0]?.agents ?? []) if (a.name === "codex") a.signed_in = true;
+  assert.equal(places(all, "macbook", "shop", [], {}).agent?.name, "claude");
+});
+
 test("A9: an address names a project by its id, as one just added, or by its name", () => {
   const two = told(["shop", "shop"]);
   for (const [i, p] of (two.machines[0]?.projects ?? []).entries()) p.id = `/home/${i}/shop`;
