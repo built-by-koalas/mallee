@@ -3180,7 +3180,6 @@ while True:
         });
     }
 
-    /// In a shell of the person's the agent ends alone: what runs beside it goes on, and nothing is typed there any more.
     #[test]
     fn one_that_the_person_just_ended_did_not_fail() {
         // (in a home of its own: it writes)
@@ -3198,6 +3197,7 @@ while True:
         });
     }
 
+    /// In a shell of the person's the agent ends alone: what runs beside it goes on, and nothing is typed there any more.
     #[test]
     fn an_agent_of_a_persons_own_shell_ends_alone() {
         apart("an_agent_of_a_persons_own_shell_ends_alone", || {

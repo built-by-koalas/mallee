@@ -12,7 +12,7 @@ from typing import Any
 
 from playwright.sync_api import Browser
 
-from own_shell_terminal import WORDS, Shell, runs
+from own_shell_terminal import LONG, WORDS, Shell, runs
 from phone_home import mux
 from switch_ends import Tab, each, tab
 from switch_terminal import launched, panes, switching
@@ -300,16 +300,18 @@ def ended_at_work(browser: Browser, m: Mallee) -> None:
 
 def in_shell(browser: Browser, m: Mallee, how: str) -> None:
     """Begun by hand in a shell of the person's own: ended from the browser, it ends alone, and the shell takes a command again. One that
-    doesn't end when told to ("deaf") runs on, and that is said with its name."""
-    session, deaf = how.removesuffix("_deaf"), how.endswith("_deaf")
+    doesn't end when told to ("deaf") runs on, and that is said with its name. One at work ("busy") didn't fail by it."""
+    session, deaf, busy = how.split("_")[0], how.endswith("_deaf"), how.endswith("_busy")
     other = m.agent("Count the plums")
     switching(m, "claude")
     if deaf: (m.home / "deaf").touch()
-    s = Shell(m, session, "claude", WORDS)
+    s = Shell(m, session, "claude", LONG if busy else WORDS)
     thread = f"claude:{s.conv}"
     with tab(m) as w:
         w.lists(thread)
-        until("it can't be ended", lambda: (look := asked(w, "thread_ends", thread=thread))["end"] is True and look["agent"]["does"] == "rests", 20)
+        until("it can't be ended", lambda: (look := asked(w, "thread_ends", thread=thread))["end"] is True and look["agent"]["does"] == ("works" if busy else "rests"), 20)
+        w.open(thread)
+        before = len(w.events)
         said = w.ask("thread_end", {"thread": thread, "stamp": asked(w, "thread_ends", thread=thread)["stamp"]})
         if deaf:
             assert "result" not in said and said.get("code") == "maybe" and "claude still runs" in said["error"], said
@@ -322,10 +324,16 @@ def in_shell(browser: Browser, m: Mallee, how: str) -> None:
         s.stays("after its end")
         s.answers()
         until("its thread still has an agent", lambda: "agent" not in asked(w, "thread_ends", thread=thread), 10)
+        w.told("state", lambda e: not e.get("target"), 15)
+        time.sleep(4)   # (two more rounds of the list)
+        w.told("home")
+        for e in w.events[before:]:
+            assert not (e.get("event") == "state" and e.get("failed")), "its state says that it failed"
+            assert not (e.get("event") == "home" and any(r["thread"] == thread and r["state"] == "failed" for r in e["threads"])), "the list says that it failed"
     s.let_go()
     assert other in panes(m)
 
 
 if __name__ == "__main__":
     ends_cleanly()
-    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent, ended, ended_at_work)} | each(in_shell, "mallee-own", "work", "mallee-own_deaf", "work_deaf"))
+    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent, ended, ended_at_work)} | each(in_shell, "mallee-own", "work", "mallee-own_deaf", "work_deaf", "mallee-own_busy", "work_busy"))
