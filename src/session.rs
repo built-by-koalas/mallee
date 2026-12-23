@@ -1625,7 +1625,7 @@ pub struct Session {
     /// whether its pane has said yet what its hooks say; and that it came to rest by its screen alone before that
     hook_read: bool,
     /// when its last turn was refused at a limit, by its file, and whether its pane has been read busy since
-    refused: Option<(i64, bool)>,
+    refused_limit: Option<(i64, bool)>,
     rest_unread: bool,
     /// a turn from elsewhere is in the transcript, and it was not seen at work: one can be shorter than a look at it
     unseen_turn: bool,
@@ -2407,7 +2407,7 @@ impl Session {
             pi_said: false,
             mode_next: String::new(),
             hand_was: None,
-            refused: None,
+            refused_limit: None,
             model_next: None,
             hand_started: None,
             agents: Vec::new(),
@@ -2575,7 +2575,7 @@ impl Session {
                 }
             }
             Msg::Named(e, name) if e == epoch => self.named = name,
-            Msg::Refused(e, at) if e == epoch => self.refused = at.map(|at| (at, false)),
+            Msg::Refused(e, at) if e == epoch => self.refused_limit = at.map(|at| (at, false)),
             Msg::Earlier(e, turns, from) if e == epoch => {
                 trace(&format!("read {} turns before, more: {}", turns.len(), from.is_some()));
                 let below = turns.first().map(|t| t.n).or(self.unread.map(|u| u.1)).unwrap_or(readers::FROM_END + 1);
@@ -3101,12 +3101,12 @@ impl Session {
     // ponytail: a refusal within the second it was sent in counts; one quicker than mallee's mark after its Enter, over the turn
     // of a second, doesn't, and is left to the screen
     fn refused_yet(&mut self) {
-        let Some((at, twice)) = self.refused else { return };
+        let Some((at, twice)) = self.refused_limit else { return };
         if self.hook == "busy" && twice && (self.home() || crate::acts::last_at(&self.pane()).is_none_or(|sent| at >= sent)) {
             if !self.home() { mux::tag(&self.pane(), "state", "failed"); }
             self.hook = "failed".into();
         }
-        self.refused = Some((at, self.hook == "busy"));
+        self.refused_limit = Some((at, self.hook == "busy"));
     }
 
     /// A stop it has not followed for a while, so that it is said and can be tried again.
@@ -3551,7 +3551,7 @@ impl Session {
     }
 
     pub fn unfollow(&mut self) {
-        self.refused = None;
+        self.refused_limit = None;
         if let Some(stop) = self.follower.take() {
             stop.store(true, Ordering::Relaxed);
         }
