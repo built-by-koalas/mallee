@@ -475,10 +475,7 @@ pub fn adopt(agent: &str, root: &str, off: bool) {
     if adopted {
         // A new SessionStart in the same shell supersedes the old adoption,
         // even when the previous agent never emitted SessionEnd.
-        for k in ["adopted", "agent", "space", "state", "session", "conv", "follower"] {
-            untag(&pane, k);
-        }
-        under().unlabel(&pane, "mallee");
+        let_go(&pane);
     }
     if off {
         return;
@@ -488,12 +485,29 @@ pub fn adopt(agent: &str, root: &str, off: bool) {
         return;
     }
     let mux = under();
+    untag(&pane, "ended");
     mux.label(&pane, "mallee", "1");
     let identity = (mux == Mux::Tmux).then(|| pid(&pane).and_then(crate::terminal_link::foreground)).flatten()
         .map_or_else(|| "1".to_string(), |group| format!("group:{group}"));
     for (k, v) in [("adopted", identity.as_str()), ("space", &tmux::session(root)), ("agent", agent)] {
         tag(&pane, k, v);
     }
+}
+
+/// What `adopt` put on a pane, off again.
+fn let_go(pane: &str) {
+    for k in ["adopted", "agent", "space", "state", "session", "conv", "follower"] { untag(pane, k); }
+    under().unlabel(pane, "mallee");
+}
+
+/// Its agent has ended and the person's shell is what is left: no thread's any more, and what waits for the agent isn't
+/// typed there. Until another one is taken in.
+// ponytail: one without hooks, started again in that same shell of a session of the person's, stays out of the list
+pub(crate) fn left(pane: &str) {
+    tag(pane, "ended", "1");
+    let_go(pane);
+    // (a mark of Stop goes by the pane's process, which the next agent there has too)
+    untag(pane, "held");
 }
 
 /// Where codex is in an agent's command, after any `env NAME=value` before it.
@@ -592,7 +606,10 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
             }
             let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
                 if crate::terminal_link::not_a_thread(&p.place) { return None; }
-                Some(tmux::terminal(&p.id)?)
+                let sh = tmux::terminal(&p.id)?;
+                // (another one, begun there since)
+                if !tagged(&p.id, "ended").is_empty() { untag(&p.id, "ended"); }
+                Some(sh)
             } else { None };
             let mut agent = terminal.as_ref().map_or_else(|| l(0), |sh| sh.agent.clone());
             // a window named for an agent runs that agent, labelled or not (mallee opens its windows
@@ -600,6 +617,7 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
             if agent.is_empty() {
                 let base = p.name.rsplit_once('-').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map_or(p.name.as_str(), |(b, _)| b);
                 agent = AGENTS.iter().find(|a| **a == base)?.to_string();
+                if !tagged(&p.id, "ended").is_empty() { return None; }
             }
             let mut pane = Pane {
                 session: space,
@@ -644,6 +662,9 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
 }
 
 impl Pane {
+    /// Started by hand in a shell of the person's: its pane is never closed for it.
+    pub fn own_shell(&self) -> bool { !self.managed && self.alive != Some(false) }
+
     /// When its mark of the model was set: with a switch, else as it started.
     pub(crate) fn marked_at(&self) -> i64 { self.model_at.max(self.since.map_or(0, |at| at as i64)) }
 
@@ -807,12 +828,32 @@ fn stop_by(stop: &[&str], key: impl Fn(&str) -> Result<(), String>, works: impl 
 }
 
 /// The agent's next mode, by shift+tab: the mode its screen says once it has changed. A second press before
-/// a slow screen catches up would go past it.
+/// a slow screen catches up would go past it. `NO_MODE`: no key went.
+// ponytail: a question drawn between this look and the key, some ms, still gets it
 pub(crate) fn next_mode(pane: &str, agent: &str) -> Result<Option<String>, String> {
     let mode = || crate::live::mode(agent, &capture(pane));
-    let was = mode();
+    let was = Some(mode_said(agent, &capture(pane)).ok_or(NO_MODE)?);
     keys(pane, &["BTab"])?;
     Ok(moved(&was, mode, || std::thread::sleep(std::time::Duration::from_millis(100))))
+}
+
+pub(crate) const NO_MODE: &str = "The agent asks something, or its screen shows no mode. No key was pressed.";
+
+/// The mode a screen says, where shift+tab only changes that: on claude's question about an edit, and on its plan, it says yes to
+/// all edits. A question stands in place of the mode, so one that mallee doesn't know gets no key either.
+fn mode_said(agent: &str, screen: &str) -> Option<String> {
+    crate::live::mode(agent, screen).filter(|_| !crate::asks::may_ask(agent, screen))
+}
+
+#[test]
+fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
+    let rule = "─".repeat(80);
+    let rests = |foot: &str| format!("⏺ Done.\n{rule}\n❯ \n{rule}\n  {foot}\n");
+    assert_eq!(mode_said("claude", &rests("⏸ plan mode on (shift+tab to cycle)")).as_deref(), Some("plan"));
+    let asks = format!("{rule}\n Edit file\n\n   till.ts\n\n Do you want to make this edit to till.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No\n\n Esc to cancel\n");
+    for screen in ["", &rests("? for shortcuts"), &asks, " Some new question of claude's\n   Yes, to everything (shift+tab)\n"] {
+        assert_eq!(mode_said("claude", screen), None, "{screen}");
+    }
 }
 
 /// What `now` says once it is something else than `was`; what it says after 3 s if it never is.
@@ -1124,8 +1165,9 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: 
 }
 
 /// Ends the terminal and its program.
+/// Only a pane that mallee opened, by the mark it got then: any other is the person's shell, with all that runs in it.
 pub fn close(pane: &str) {
-    under().close(pane)
+    if try_tagged(pane, "started").is_ok_and(|mark| mark == "1") { under().close(pane); }
 }
 
 /// Whether the terminal's program still runs.
@@ -3122,6 +3164,53 @@ while True:
             assert!(argv.contains("--model sonnet") && told.contains("/handoffs/") && told.trim_end().ends_with("Go on with the search"), "{argv} {told}");
             assert_eq!(labels, Some(("browser".into(), "sonnet".into(), String::new(), String::new(), true)));
             assert!(closed && again);
+        });
+    }
+
+    /// In a shell of the person's the agent ends alone: what runs beside it goes on, and nothing is typed there any more.
+    #[test]
+    fn an_agent_of_a_persons_own_shell_ends_alone() {
+        apart("an_agent_of_a_persons_own_shell_ends_alone", || {
+            let here = std::env::var("HOME").unwrap();
+            let wait = |what: &str, is: &dyn Fn() -> bool| {
+                for _ in 0..250 { if is() { return; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+                panic!("{what}");
+            };
+            let begins = |name: &str, agent: &str| {
+                let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "bash", "--norc", "-i"]).unwrap().trim().to_string();
+                let types = |line: &str| { tmux::run(&["send-keys", "-t", &pane, "-l", line]).unwrap(); tmux::run(&["send-keys", "-t", &pane, "Enter"]).unwrap(); };
+                let shell = pid(&pane).unwrap();
+                types(&format!("sleep 601 & echo $! > {name}.beside"));
+                types(agent);
+                let group = || crate::terminal_link::foreground(shell).filter(|g| *g != shell);
+                let runs = |g: u32| std::process::Command::new("ps").args(["-o", "args=", "-p", &g.to_string()]).output().is_ok_and(|o| o.stdout.starts_with(b"claude "));
+                wait("the agent never began", &|| group().is_some_and(runs));
+                for (k, v) in [("adopted", format!("group:{}", group().unwrap())), ("agent", "claude".into()), ("space", "s".into())] { tag(&pane, k, &v); }
+                pane
+            };
+            let is = |pane: &str| all_panes().into_iter().find(|p| p.id == pane);
+            let lives = |pid: &str| std::process::Command::new("kill").args(["-0", pid]).status().unwrap().success();
+            let work = begins("work", "(exec -a claude sleep 602)");
+            let p = is(&work).unwrap();
+            assert!(p.own_shell() && matches!(crate::sub::closable_now(&work, None), Err(crate::session::NotSwitched::Unsupported(_))));
+            close(&work);
+            assert!(there(&work), "a pane mallee didn't open was closed");
+            crate::sub::end_agent(&p).unwrap();
+            let beside = std::fs::read_to_string(std::path::Path::new(&here).join("work.beside")).unwrap();
+            assert!(there(&work) && pid(&work) == Some(p.pid) && lives(beside.trim()), "the shell or what ran beside the agent is gone");
+            assert!(is(&work).is_none() && tagged(&work, "agent").is_empty() && !alive(&work), "it still counts as an agent's");
+            // one that doesn't end when it is asked to stays as it was, and that is said
+            let hard = begins("hard", "(trap '' TERM; exec -a claude sleep 603)");
+            assert!(crate::sub::end_agent(&is(&hard).unwrap()).unwrap_err().contains("still runs"));
+            assert!(is(&hard).is_some() && alive(&hard));
+            // another one is in front than the one that was taken in: neither ends
+            tag(&hard, "adopted", &format!("group:{}", beside.trim()));
+            assert!(crate::sub::end_agent(&is(&hard).unwrap()).unwrap_err().contains("your own shell"));
+            // what was taken in is gone (codex never says so): only the labels go
+            tag(&hard, "adopted", "group:999999999");
+            tag(&hard, "agent", "codex");
+            crate::sub::end_agent(&is(&hard).unwrap()).unwrap();
+            assert!(there(&hard) && is(&hard).is_none());
         });
     }
 
