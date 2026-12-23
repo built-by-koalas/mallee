@@ -4,6 +4,7 @@ would close the shell does nothing, and a fork leaves both.
 Scripted agents, a private tmux: python3 tests/own_shell_terminal.py <mallee> --browser=chromium [--side=6] [part of a scene's name ...]"""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import signal
@@ -160,7 +161,12 @@ def hard(browser: Browser, m: Mallee, how: str) -> None:
     switching(m, "claude")
     if why == "deaf": (m.home / "deaf").touch()
     s = Shell(m, session, "claude", WORDS)
-    if why == "other": mux(m.home, "set-option", "-p", "-t", s.pane, "@mallee_adopted", f"group:{s.beside}")
+    if why == "other":
+        # (with another group noted mallee asks claude's own file which conversation the process has)
+        file = m.home / f".claude/sessions/{s.pid}.json"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"sessionId": s.conv}))
+        mux(m.home, "set-option", "-p", "-t", s.pane, "@mallee_adopted", f"group:{s.beside}")
     t = shown(m)
     twice(t)
     time.sleep(8)
@@ -251,7 +257,7 @@ def switched(browser: Browser, m: Mallee, how: str) -> None:
     t = shown(m)
     sends(t, "/harness codex" if way == "harness" else f"/model {shops(agent)[0]}")
     said = feet(t, 5)
-    if way == "harness" and "codex" in boxed(t) + " ".join(said) and not any("own" in one for one in said):
+    if way == "harness" and "codex" in boxed(t) + " ".join(said) and not any(word in one for one in said for word in OWN):
         sends(t, "Mow the lawn, quick")   # (picked, it takes over with the next words)
         said += feet(t, 8)
     refused(s, said)
