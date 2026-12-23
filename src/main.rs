@@ -986,6 +986,8 @@ struct App {
     later: Option<Box<dyn FnOnce(&mut App)>>,
     /// the browser is being opened, and the address to open by hand where it can't be (browser.rs)
     browsing: Option<std::thread::JoinHandle<()>>,
+    /// how many of the browser's jobs were begun: only the newest one's words are shown
+    browser_jobs: std::sync::Arc<std::sync::atomic::AtomicU64>,
     address: Option<browser::Address>,
     /// when the question in front went by another's answer
     closed: Option<Instant>,
@@ -1194,6 +1196,7 @@ impl App {
             host_panes: Default::default(),
             later: None,
             browsing: None,
+            browser_jobs: Default::default(),
             address: None,
             closed: None,
             gone: None,
