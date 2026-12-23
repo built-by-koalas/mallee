@@ -1688,7 +1688,7 @@ pub(crate) fn change_mode(t: &Target, from: &str, to: &str) -> Result<String, cr
     use crate::serve::{Refusal, not_switched};
     let _input = mux::queued_input(&t.pane).map_err(|e| not_switched(NotSwitched::Failed(e)))?;
     sub::takes_switch(&t.pane, Some(&t.conversation)).map_err(not_switched)?;
-    let was = mux::mode_now(&t.agent, &mux::capture(&t.pane));
+    let was = mux::mode_there(&t.pane, &t.agent);
     if was.as_deref() != Some(from) { return Err(Refusal::NotSwitched("changed", format!("{} is in another mode by now. Nothing was changed.", t.agent))); }
     let (now, pressed) = steps_mode(to, was, live::modes(&t.agent).len(), || press_mode(t));
     if !pressed && from != to { return Err(not_switched(NotSwitched::Asks(format!("{} asks something. Answer that first. Nothing was changed.", t.agent)))); }
