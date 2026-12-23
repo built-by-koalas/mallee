@@ -20,6 +20,7 @@ mod notes;
 mod people;
 mod settings;
 mod sign_in;
+mod usage;
 mod welcome;
 mod worktrees;
 
@@ -44,6 +45,8 @@ pub enum Kind {
     People,
     /// all worktrees of a project across machines
     Worktrees(String),
+    /// plan limits and token counts at API rates
+    Usage,
 }
 
 impl Kind {
@@ -62,6 +65,7 @@ impl Kind {
             Kind::SignIn => ("⚇", "Mallee Relay · Sign in"),
             Kind::People => ("◇", "Members & groups"),
             Kind::Worktrees(_) => ("⑂", "Worktrees"),
+            Kind::Usage => ("", "Usage"),
         }
     }
 }
@@ -131,6 +135,7 @@ impl App {
             Kind::SignIn => sign_in::open(self),
             Kind::People => people::open(self),
             Kind::Worktrees(project) => worktrees::open(self, project),
+            Kind::Usage => usage::open(self),
         };
         let Some(page) = made else { return false };
         if !self.clear_for_page() { return true; }
