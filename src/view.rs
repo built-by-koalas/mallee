@@ -24,9 +24,11 @@ const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 /// The terminal's blue is 2.2 to 1 on black: this one where blue is words or the spinner.
 const BLUE: Color = Color::Rgb(157, 184, 255);
 /// An agent's colour for its name and what stands with it. Blue, magenta and red as terminals have them are
-/// under 4.5 to 1 on a dark ground, so the same hues lighter; the mark keeps the terminal's own (mark_color).
+/// under 4.5 to 1 on a dark ground, and so is a light window's yellow on the picked row: the same hues lighter.
+/// The mark keeps the terminal's own (mark_color).
 pub fn color(agent: &str) -> Color {
     match mallee::icons::of(agent).ansi {
+        3 => Color::Rgb(230, 210, 110),
         4 => BLUE,
         5 => Color::Rgb(240, 160, 240),
         9 => Color::Rgb(255, 156, 156),
@@ -6636,12 +6638,13 @@ pub(crate) mod tests {
             Color::Rgb(r, g, b) => [r, g, b],
             // the terminal's own, as xterm has them
             Color::Indexed(2) => [0, 205, 0],
-            Color::Indexed(3) => [205, 205, 0],
             Color::Indexed(6) => [0, 205, 205],
             Color::Indexed(15) => [255; 3],
             _ => panic!("Use a measurable foreground, got {color:?}"),
         };
         let ratio = |fg: Color, bg: [u8; 3]| (luminance(rgb(fg)) + 0.05) / (luminance(bg) + 0.05);
+        // claude's name is mallee's own yellow (a light window's is 3.1 to 1 on the picked row); its mark is not
+        assert_eq!((super::color("claude"), super::mark_color("claude")), (Color::Rgb(230, 210, 110), Color::Indexed(3)));
         for agent in crate::mux::AGENTS.iter().chain(&["mallee", "someone"]) {
             let fg = super::color(agent);
             for bg in [[0; 3], rgb(super::SOLID_BACKGROUND)] {
