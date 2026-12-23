@@ -1080,6 +1080,7 @@ struct App {
     plan_scroll: std::cell::Cell<usize>,
     /// the plan's lines as drawn, and the one picked to comment on (with the plan's version)
     plan_lines: std::cell::RefCell<Vec<String>>,
+    memory_drawn: std::cell::RefCell<(PathBuf, Vec<(bool, memory::Fact)>)>,
     plan_line: Option<((u64, String), String)>,
     /// the line a comment on its way is on, picked again when it is not delivered
     plan_sent: Option<((u64, String), String)>,
@@ -1281,6 +1282,7 @@ impl App {
             plan_closed: None,
             plan_scroll: std::cell::Cell::new(0),
             plan_lines: Default::default(),
+            memory_drawn: Default::default(),
             plan_line: None,
             plan_sent: None,
             plan_words: None,
@@ -2907,7 +2909,8 @@ impl App {
                     self.overlay = Overlay::Memory;
                     self.session.suggest_facts();
                 } else {
-                    self.session.keep_fact(&rest.join(" "));
+                    let dir = self.checkout().to_path_buf();
+                    self.session.keep_fact_in(&dir, &rest.join(" "), "");
                 }
                 return;
             }
@@ -5680,7 +5683,7 @@ impl App {
             rows.extend(self.found_notes.iter().map(|(l, f)| Go::Note(l.clone(), f.clone())));
             let shown: Vec<String> = rows.iter().filter_map(|r| if let Go::Thread(id) = r { Some(id.clone()) } else { None }).collect();
             rows.extend(self.found.iter().filter(|(_, _, id)| !shown.iter().any(|s| id.trim_start_matches("ses_").starts_with(s.trim_start_matches("ses_")))).map(|(l, cwd, id)| Go::Found(l.clone(), cwd.clone(), id.clone())));
-            rows.extend(mallee::memory::listed().into_iter().filter(|(_, f)| fits(&f.fact)).map(|(_, f)| Go::Fact(format!("Memory · {}", f.fact), f.from)));
+            rows.extend(mallee::memory::listed_in(self.checkout()).into_iter().filter(|(_, f)| fits(&f.fact)).map(|(_, f)| Go::Fact(format!("Memory · {}", f.fact), f.from)));
             self.file_choices(&mut rows, fits);
         }
         for name in &self.reach {
@@ -6041,12 +6044,13 @@ impl App {
                 self.later = Some(Box::new(move |app: &mut App| app.take_up(&id, mine)));
             }
             (Overlay::Memory, KeyCode::Up) => self.pick = self.pick.saturating_sub(1),
-            (Overlay::Memory, KeyCode::Down) => self.pick = (self.pick + 1).min(memory::listed().len().saturating_sub(1)),
+            (Overlay::Memory, KeyCode::Down) => self.pick = self.pick.saturating_add(1).min(memory::listed_in(self.checkout()).len().saturating_sub(1)),
             (Overlay::Memory, KeyCode::Enter) => {
                 let typed = self.input.text.trim().to_string();
+                let dir = self.checkout().to_path_buf();
                 if typed.is_empty() {
                     // the picked fact's thread: the conversations list, on it (⏎ there takes it up)
-                    let from = memory::listed().get(self.pick).map(|(_, f)| f.from.clone()).unwrap_or_default();
+                    let from = memory::listed_in(&dir).get(self.pick).map(|(_, f)| f.from.clone()).unwrap_or_default();
                     if from.is_empty() {
                         self.session.note = "this fact names no thread".into();
                     } else {
@@ -6056,13 +6060,17 @@ impl App {
                         self.overlay = Overlay::Timeline;
                     }
                 } else {
-                    self.session.keep_fact(&typed);
+                    self.session.keep_fact_in(&dir, &typed, "");
                     self.input.clear();
                 }
             }
             (Overlay::Memory, KeyCode::Delete) => {
-                if let Some((global, f)) = memory::listed().get(self.pick).cloned() {
-                    self.session.note = match memory::rm_listed(global, f.n) {
+                let (dir, drawn) = {
+                    let d = self.memory_drawn.borrow();
+                    (d.0.clone(), d.1.get(self.pick).cloned())
+                };
+                if let Some((global, f)) = drawn {
+                    self.session.note = match memory::rm_fact_in(&dir, global, &f) {
                         Ok(f) => format!("taken out: {}", f.fact),
                         Err(e) => e,
                     };
@@ -6071,9 +6079,10 @@ impl App {
             }
             // ⌃A: the first suggestion kept, with the thread it came from
             (Overlay::Memory, KeyCode::Char('a')) if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                let dir = self.checkout().to_path_buf();
                 if let Some((from, Some(facts))) = self.session.suggested.as_mut().filter(|(_, f)| f.as_ref().is_some_and(|f| !f.is_empty())) {
                     let (from, fact) = (from.clone(), facts.remove(0));
-                    self.session.keep_fact_from(&fact, &from);
+                    self.session.keep_fact_in(&dir, &fact, &from);
                 }
             }
             (Overlay::Memory, KeyCode::Backspace) => self.input.back(),
@@ -7128,8 +7137,12 @@ impl App {
             KeyCode::Enter if menu.is_empty() && key.modifiers.contains(KeyModifiers::SHIFT) && !alt => self.input.insert("\n"),
             KeyCode::Enter if self.canvas_on() && menu.is_empty() && !alt => self.submit(),
             KeyCode::Char('p') if ctrl => {
-                self.input.set("/");
-                self.edited();
+                if self.input.text.is_empty() && self.input.images.is_empty() {
+                    self.input.set("/");
+                    self.edited();
+                } else {
+                    self.session.note = "Send or clear your message first".into();
+                }
             }
             KeyCode::F(2) => self.session.next_model(),
             KeyCode::Char('\\' | '4') if ctrl => self.offered_screen(),
@@ -9107,6 +9120,41 @@ mod tests {
         // together beats spread out, a short stretch beats a long one
         assert!(fuzzy("sol", "gpt-5.6-sol").unwrap() < fuzzy("sol", "gpt-5.6-s-o-l").unwrap());
         assert!(fuzzy("gaf", "gpt-6-astra-fast").unwrap() < fuzzy("gaf", "gpt-6-astra-healthcare-flex").unwrap());
+    }
+
+    #[test]
+    fn ctrl_p_refuses_while_the_box_has_a_message() {
+        crate::plan_comments::alone("tests::ctrl_p_refuses_while_the_box_has_a_message", || {
+            use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+            let (mut app, _tx) = crate::plan_comments::app();
+            let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+
+            // words in the box: nothing opened, nothing touched, note explains why
+            app.input.set("keep this message");
+            app.key(ctrl_p);
+            assert_eq!(app.input.text, "keep this message");
+            assert!(app.picker_draft.is_none());
+            assert!(app.menu().is_empty());
+            assert_eq!(app.session.note, "Send or clear your message first");
+
+            // an image alone also counts as a message in the box
+            app.session.note.clear();
+            app.input.clear();
+            app.input.images.push("/tmp/a.png".into());
+            app.key(ctrl_p);
+            assert!(app.input.text.is_empty());
+            assert_eq!(app.input.images, vec!["/tmp/a.png"]);
+            assert!(app.picker_draft.is_none());
+            assert_eq!(app.session.note, "Send or clear your message first");
+
+            // empty box: opens / as before
+            app.input.images.clear();
+            app.session.note.clear();
+            app.key(ctrl_p);
+            assert_eq!(app.input.text, "/");
+            assert!(!app.menu().is_empty());
+            assert!(app.picker_draft.is_none());
+        });
     }
 
     #[test]

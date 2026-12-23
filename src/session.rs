@@ -2988,13 +2988,9 @@ impl Session {
         self.dirty = true;
     }
 
-    /// Keeps a fact in this repository's memory, and says so.
-    pub fn keep_fact(&mut self, fact: &str) {
-        self.keep_fact_from(fact, "");
-    }
-
-    pub fn keep_fact_from(&mut self, fact: &str, from: &str) {
-        self.note = match memory::repo_file().ok_or("mallee memory: not in a git repository".to_string()).and_then(|f| memory::add(&f, fact.trim(), from)) {
+    /// Keeps a fact in `dir`'s repository memory, and says so.
+    pub fn keep_fact_in(&mut self, dir: &Path, fact: &str, from: &str) {
+        self.note = match memory::repo_file_in(dir).ok_or("mallee memory: not in a git repository".to_string()).and_then(|f| memory::add(&f, fact.trim(), from)) {
             Ok(n) => format!("fact {n} kept: every agent started here from now has it"),
             Err(e) => e,
         };
