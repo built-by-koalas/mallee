@@ -3216,6 +3216,12 @@ while True:
             });
             let cut_short = (cut_short.map(|new| tagged(&new.pane, "state")), read_all("told").lines().count(), read_all("stops"));
             for name in ["late", "argv", "told", "stops"] { let _ = std::fs::remove_file(dir.join(name)); }
+            // a helper: the new one is hidden until it has the old one's name and lead
+            let helper = resting("helper", "").id;
+            for (k, v) in [("session", "x1"), ("name", "tests"), ("parent", other.as_str())] { tag(&helper, k, v); }
+            let helped = switching::hand_over_with("h13", &Over { pane: helper.clone(), pid: pid(&helper).unwrap(), ..over.clone() }, "Go on", find);
+            let helped = (helped.map(|new| (new.unsaid.is_none(), tagged(&new.pane, "name"), tagged(&new.pane, "parent") == other)), alive(&helper), read_all("told").lines().count());
+            for name in ["argv", "told"] { let _ = std::fs::remove_file(dir.join(name)); }
             // mallee ended in the middle, then the old agent does: the new one has the place, and what waits is held
             let (left, half) = (shown("left", "agy", AGY), resting("half", "").id);
             tag(&left, "conv", "x1");
@@ -3261,6 +3267,7 @@ while True:
             assert_eq!(unsure, (true, Some([(true, false), (true, false)]), 1));
             assert_eq!(gone, (true, 1, true, String::new(), true, Some(At::Failed)));
             assert!(matches!(&cut_short, (Ok(state), 1, keys) if state == "done" && keys == "stop\n"), "{cut_short:?}");
+            assert!(matches!(&helped, (Ok((true, name, true)), false, 1) if name == "tests"), "{helped:?}");
             assert_eq!(cut, (Some([false, true]), true, "browser".to_string(), "sonnet".to_string(), String::new()));
             assert!(matches!(&said, Ok(HandedOver { thread, unsaid: None, .. }) if thread.starts_with("pane:")), "{said:?}");
             assert_eq!((argv.lines().count(), told.lines().count()), (1, 1), "{argv} {told}");
