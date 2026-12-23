@@ -2014,7 +2014,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             "asked" if (!app.session.handed.is_empty() && t.text == app.session.handed) || is_handoff(&t.text) => {
                 handed = true;
                 // only what was said with it: the handoff itself is the rule above
-                if let Some((_, said)) = t.text.split_once(crate::handoff::SAID) {
+                if let Some(said) = crate::handoff::said(&t.text) {
                     out.push(Line::default());
                     yours(style, said, width, &mut out);
                 }
@@ -3544,7 +3544,7 @@ fn timeline(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
         let asked = if head.asked.is_empty() {
             "(nothing said yet)"
         } else if is_handoff(&head.asked) {
-            head.asked.split_once(crate::handoff::SAID).map_or("↳ handed over", |(_, s)| s)
+            crate::handoff::said(&head.asked).unwrap_or("↳ handed over")
         } else {
             &head.asked
         };
@@ -5134,7 +5134,7 @@ pub(super) fn conversation_title(app: &App) -> Option<String> {
 /// What a turn asked, in a line, for a title: a handoff's own words (none when it said nothing with it).
 fn asked_words(t: &crate::types::Turn) -> Option<String> {
     if t.kind != "asked" { return None; }
-    let text = if is_handoff(&t.text) { t.text.split_once(crate::handoff::SAID)?.1 } else { &t.text };
+    let text = if is_handoff(&t.text) { crate::handoff::said(&t.text)? } else { &t.text };
     request_title(text)
 }
 
@@ -6763,6 +6763,7 @@ pub(crate) mod tests {
         let asked = |t: &str| crate::types::Turn { kind: "asked".into(), text: t.into(), ..Default::default() };
         let handed = format!("Read /r/.git/mallee/handoffs/pi-1.md: it is our conversation so far.{}Add --csv too", crate::handoff::SAID);
         assert_eq!(super::asked_words(&asked(&handed)).as_deref(), Some("Add --csv too"));
+        assert_eq!(super::asked_words(&asked(&handed.replace('\n', "\r"))).as_deref(), Some("Add --csv too"), "pasted line breaks, kept as they came");
         assert_eq!(super::asked_words(&asked("Read /r/.git/mallee/handoffs/pi-1.md")), None);
         assert_eq!(super::asked_words(&asked("  fix it\nmore")).as_deref(), Some("fix it more"), "as the threads list has it");
         assert_eq!(super::asked_words(&asked("/model opus")), None);

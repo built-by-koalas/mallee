@@ -9454,7 +9454,7 @@ fn has_turn<'a>(draft: &drafts::Draft, input: &compose::Composer, mut turns: imp
 fn says(message: &str, words: &str) -> bool {
     let is = |said: &str| said.trim() == words.trim();
     is(message) || matches!(mallee::plan::said(message), Some(Said::Comment { words, .. } | Said::Asked(words)) if is(words))
-        || message.split_once(handoff::SAID).is_some_and(|(_, words)| is(words))
+        || handoff::said(message).is_some_and(is)
 }
 
 /// Whether a file in the reviews' folder is a review of `root`'s: a review (a pull request's
