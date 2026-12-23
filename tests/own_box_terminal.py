@@ -19,7 +19,8 @@ from switch_terminal import RESTARTED, SWITCHED, TYPED, all_told, changed, feet,
 # dashes, the spinner, "Working", and dashes up to the width of the lower one. codex (0.180.0, chat_composer.rs) fills its box with a colour
 # and draws no edges where it knows the terminal's own ("filled"): a bold sign, and with nothing in it a dim hint. At effort "ultra" the sign
 # is another, with edges and without. A long draft can be scrolled up to an empty row of it, with a dim arrow at that row's edge ("scrolled").
-# "strange": edges that mallee has never seen, as after an update.
+# "strange": edges that mallee has never seen, as after an update. A sent message has codex's "›" at every effort, and an empty row over and
+# under it. (KNOWN in 0.4.7, as in 0.4.6: at "ultra", filled and at work, one of several rows is taken for a question. thread-look's f9039e74.)
 FORMS = {**{agent: (agent, ()) for agent in RESTARTED + TYPED}, "pi_edge": ("pi", ("edge",)), "pi_edge_80": ("pi", ("edge", "narrow")), "pi_hooked": ("pi", ("hooked",)), "pi_edge_hooked": ("pi", ("edge", "hooked")),
          "codex_filled": ("codex", ("filled",)), "codex_filled_hooked": ("codex", ("filled", "hooked")),
          "codex_ultra": ("codex", ("ultra", "hooked")), "codex_ultra_filled": ("codex", ("ultra", "filled", "hooked")),
@@ -27,6 +28,7 @@ FORMS = {**{agent: (agent, ()) for agent in RESTARTED + TYPED}, "pi_edge": ("pi"
          **{f"strange_{agent}": (agent, ("strange",)) for agent in RESTARTED + TYPED}, "strange_codex_hooked": ("codex", ("hooked", "strange")),
          "strange_pi_hooked": ("pi", ("hooked", "strange"))}
 BOXES = changed(SWITCHED,
+    ('[*shown[-14:], "", ', '[*(row for said in shown[-14:] for row in (["", said, ""] if agent == "codex" and said.startswith("›") else [said])), "", '),
     ('rule, shown, box, queue, now, until, n, last = "─" * 100,', 'rule, shown, box, queue, now, until, n, last = "─" * (80 if (home / "narrow").exists() else 100),'),
     ('    works = bool(now)\n', '''    works = bool(now)
     over = works and not (home / "edge").exists()
