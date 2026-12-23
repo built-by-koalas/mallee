@@ -591,6 +591,102 @@ mod tests {
     }
 
     #[test]
+    fn every_door_refuses_never_models() {
+        use crate::agents::{AgentInfo, Model};
+        use crate::session::{Hand, Msg, Session};
+        use std::process::Command;
+        use std::sync::{Arc, Mutex, mpsc};
+        if std::env::var_os("MALLEE_MODELS_DOOR_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(
+                cfg.join("models.toml"),
+                r#"
+                "*:*fable*" = "never"
+                "claude:claude-opus-5-6" = "never"
+                "claude:haiku" = "never: shop test"
+                "#,
+            )
+            .unwrap();
+            let mut run = Command::new(std::env::current_exe().unwrap());
+            run.args(["--exact", "models::tests::every_door_refuses_never_models", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_MODELS_DOOR_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("XDG_DATA_HOME", home.path());
+            for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] {
+                run.env_remove(var);
+            }
+            let out = run.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let root = std::env::current_dir().unwrap();
+        let make = |agent: &str, model: &str| {
+            let (tx, rx) = mpsc::channel();
+            let mut s = Session::new(root.clone(), agent.into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
+            s.model = model.into();
+            (s, rx)
+        };
+        // First start: sets note AND sends Msg::SendFailed (never hangs delivery::start or leaves pending).
+        let (mut s, rx) = make("claude", "fable");
+        s.start(Some("hi"));
+        assert!(s.note.contains("never"), "{}", s.note);
+        assert!(matches!(rx.try_recv(), Ok(Msg::SendFailed(_, why)) if why.contains("never")));
+        // switch_model catches best and full-version rule.
+        let (mut s, _) = make("claude", "sonnet");
+        s.switch_model("best", None);
+        assert!(s.note.contains("never") && s.model == "sonnet", "{}", s.note);
+        s.note.clear();
+        s.switch_model("opus", None);
+        assert!(s.note.contains("never") && s.model == "sonnet", "{}", s.note);
+        // hand from codex to claude fable is refused before touching hand_next.
+        let (mut s, _) = make("codex", "gpt-6-luna");
+        s.hand("claude", Some("fable"), None);
+        assert!(s.note.contains("never") && s.hand_next.is_none(), "{}", s.note);
+        // fork to claude fable is refused before touching hand_next.
+        let (mut s, _) = make("claude", "sonnet");
+        s.fork(Some("claude"), Some("fable"), None, None);
+        assert!(s.note.contains("never") && s.hand_next.is_none(), "{}", s.note);
+        // hand_now refuses BEFORE writing handoff file or starting recap.
+        let (mut s, rx) = make("claude", "fable");
+        let h = Hand {
+            from: "codex".into(),
+            id: "c1".into(),
+            turns: vec![crate::types::Turn { kind: "asked".into(), text: "shop question".into(), ..Default::default() }],
+            was: ("codex".into(), "gpt-6-luna".into(), String::new()),
+            fork: false,
+        };
+        s.hand_now(h, "go on");
+        assert!(s.note.contains("never") && !s.recapping && s.hand_next.is_some(), "{}", s.note);
+        assert!(matches!(rx.try_recv(), Ok(Msg::SendFailed(_, why)) if why.contains("never")));
+        assert!(!root.join(".mallee").exists());
+        // serve::choice refuses never and allows sonnet.
+        let agents = vec![AgentInfo {
+            name: "claude".into(),
+            installed: true,
+            models: vec![
+                Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
+                Model { id: "sonnet".into(), label: "Sonnet".into(), ..Model::default() },
+            ],
+            ..Default::default()
+        }];
+        let refused = crate::serve::choice(&agents, &serde_json::json!({"agent": "claude", "model": "fable", "effort": ""}));
+        assert!(refused.is_err());
+        let ok = crate::serve::choice(&agents, &serde_json::json!({"agent": "claude", "model": "sonnet", "effort": ""}));
+        assert!(ok.is_ok());
+        // /model typed as words is refused for never and best.
+        assert!(check_slash_model("claude", "/model fable").is_err());
+        assert!(check_slash_model("claude", "/model best").is_err());
+        assert!(check_slash_model("claude", "look at /model fable").is_ok());
+        // recap respects haiku never rule without running claude.
+        assert!(crate::recap::write_text(crate::recap::Kind::Whole, "shop text".into()).is_none());
+    }
+
+    #[test]
     fn catalog_orders_limits_and_keeps_json_fields() {
         use crate::agents::{AgentInfo, Model};
         let rules = parse_rules(

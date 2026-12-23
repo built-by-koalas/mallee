@@ -110,7 +110,7 @@ fn resume(args: &[String]) -> Result<(), String> {
         None => return Err(format!("{} was had in {}, which is gone: {USE}", id_of(c), c.cwd)),
     };
     let c = readers::copied(c, &to)?;
-    crate::models::allow(c.agent, &model)?;
+    let model = crate::models::may_start(c.agent, &model, false)?.model;
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
     let turn = crate::mux::resuming(&c, |_| false)?;
     let pane = crate::mux::open(&to, &to, c.agent, &argv)?;
@@ -318,8 +318,9 @@ fn asked(words: &[String], question: &str, found: &[serde_json::Value], model: &
         return Err(format!("no thread says {}", words.join(" ")));
     }
     let ask = format!("{sources}\n---\nThese are past conversations with coding agents that mention \"{}\". From them alone, answer: {question}\nSay which source each part of the answer comes from, as [source n] with its thread id. If they do not say, say so.", words.join(" "));
+    let model = crate::models::may_start("claude", model, false)?.model;
     let out = std::process::Command::new("claude")
-        .args(["-p", "--no-session-persistence", "--tools", "", "--model", model])
+        .args(["-p", "--no-session-persistence", "--tools", "", "--model", &model])
         .current_dir(std::env::temp_dir())
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")

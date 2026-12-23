@@ -99,6 +99,9 @@ impl Home {
         if !self.watched || !self.read { return Err("Ask for the list of threads first.".into()); }
         let machine = p["machine"].as_str().ok_or("Choose a machine.")?;
         if machine != self.host {
+            if let (Some(a), Some(m)) = (p["agent"].as_str(), p["model"].as_str()) && !m.is_empty() {
+                crate::models::may_start(a, m, false)?;
+            }
             let link = self.links.iter().find(|l| l.name == machine).ok_or("Choose a listed machine.")?;
             if link.state == Reach::Old { return Err(Refusal::Unsupported(format!("Mallee on {machine} is older. Update it to start threads there."))); }
             let mut there = p.clone();

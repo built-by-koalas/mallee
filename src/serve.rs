@@ -508,8 +508,8 @@ pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String,
     let effort = p["effort"].as_str().ok_or("Choose an effort.")?;
     if !model.is_empty() && !agent.models.iter().any(|m| m.id == model) { return Err("Choose a listed model.".into()); }
     if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) { return Err("Choose a listed effort.".into()); }
-    crate::models::allow(&name, &model)?;
-    Ok((name.into(), model.into(), effort.into()))
+    let started = crate::models::may_start(&name, &model, false)?;
+    Ok((name.into(), started.model, effort.into()))
 }
 
 fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
@@ -622,8 +622,8 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         "mode" => s.take_mode(text("mode").ok_or("mode: no mode")?),
         "model" if s.koala_project.is_some() && s.home() && s.starting.is_none() && s.conv.is_none() => {
             let model = text("model").ok_or("model: no model")?;
-            crate::models::allow(&s.agent, model)?;
-            s.model = model.into();
+            let started = crate::models::may_start(&s.agent, model, false)?;
+            s.model = started.model;
             if let Some(effort) = text("effort") { s.effort = effort.into(); }
         }
         "model" => s.switch_model(text("model").ok_or("model: no model")?, text("effort")),

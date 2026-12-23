@@ -868,6 +868,7 @@ pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
 
 fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
+    crate::models::check_slash_model(agent, text)?;
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text); }
     let asked = asked(pane);
     // refused, and whether that is only that tmux didn't answer, or its list came without the pane: no word on the agent
@@ -998,6 +999,7 @@ const HC_ASKS: &str = "The agent may still ask for something, and hc presses Ent
 // ponytail: hc pastes and presses Enter in one go (`hc send`; it has no paste alone), so there is no look between the two:
 // a question that comes up just then can still get it, and where the agent may be asking already nothing is sent
 fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> Result<(), String> {
+    crate::models::check_slash_model(agent, text)?;
     let mux = under();
     can_look(mux)?;
     let asked = asked(pane);

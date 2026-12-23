@@ -575,6 +575,7 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 /// Says words to a sub as its next turn, and when.
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
     p.current(&mux::all_panes())?;
+    crate::models::check_slash_model(&p.agent, words)?;
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
@@ -961,20 +962,36 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if names.len() > 1 && rest.iter().any(|a| ["--model", "-m", "--worktree", "-w"].contains(&a.as_str())) {
             return Err("mallee sub start: with several agents, name each one's model as agent:model; --worktree takes one (one branch each would be several worktrees: start them one by one)".into());
         }
-        // Check every member's model and rule before starting any pane in a comparison.
+        // Check every member's model and rule side by side before starting any pane in a comparison.
         if names.len() > 1 {
             let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
             for n in &names {
-                let (a, m) = n.split_once(':').unwrap_or((n, ""));
+                let (a, _) = n.split_once(':').unwrap_or((n, ""));
                 if !mux::AGENTS.contains(&a) { return Err(format!("mallee sub: no agent {a}")); }
-                if m.is_empty() {
-                    if crate::models::agent_has_never(&rules, a) {
-                        return Err(format!("mallee sub start: {a} has a \"never\" rule in models.toml; name a model with {a}:<model> (mallee agents {a})"));
-                    }
-                } else {
-                    let (resolved, _) = crate::agents::resolve_model_checked(a, m).map_err(|e| format!("mallee sub start: {e}"))?;
-                    crate::models::allow_with(&rules, a, &resolved).map_err(|e| format!("mallee sub start: {e}"))?;
-                }
+            }
+            let checks: Vec<Result<(), String>> = std::thread::scope(|sc| {
+                let handles: Vec<_> = names
+                    .iter()
+                    .map(|n| {
+                        let rules = &rules;
+                        sc.spawn(move || {
+                            let (a, m) = n.split_once(':').unwrap_or((n, ""));
+                            if m.is_empty() {
+                                if crate::models::agent_has_never(rules, a) {
+                                    return Err(format!("mallee sub start: {a} has a \"never\" rule in models.toml; name a model with {a}:<model> (mallee agents {a})"));
+                                }
+                                Ok(())
+                            } else {
+                                let list = crate::agents::models_for(a);
+                                crate::models::may_start_in(rules, a, m, &list, false).map(|_| ()).map_err(|e| format!("mallee sub start: {e}"))
+                            }
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("mallee sub start: model check panicked".into()))).collect()
+            });
+            for res in checks {
+                res?;
             }
         }
         // Refuse a conflicting set before starting any member. Hold the claim until
@@ -1088,16 +1105,16 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         }
     } else {
         let named = model.clone();
-        let (resolved, unchecked) = crate::agents::resolve_model_checked(agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
-        model = resolved;
-        crate::models::allow_with(&rules, agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
-        if unchecked {
+        let list = crate::agents::models_for(agent);
+        let started = crate::models::may_start_in(&rules, agent, &model, &list, false).map_err(|e| format!("mallee sub start: {e}"))?;
+        model = started.model;
+        if !started.checked {
             let _ = writeln!(out, "{agent}: {model} (not checked)");
         } else if model != named {
             let _ = writeln!(out, "{agent}: {named} is {model}");
         }
-        if let Some(rule) = crate::models::rule_for(&rules, agent, &model) && !rule.is_never() {
-            let _ = writeln!(out, "{agent} {model}: {}", rule.text);
+        if let Some(rule) = started.rule {
+            let _ = writeln!(out, "{agent} {model}: {rule}");
         }
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task

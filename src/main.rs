@@ -2266,9 +2266,15 @@ impl App {
         self.overlay = Overlay::None;
         let agents = self.ribbon_agents();
         let Some(agent) = agents.get(self.ribbon.0).cloned() else { return };
-        let model = self.session.models_of(&agent).get(self.ribbon.1).cloned().filter(|m| !m.is_empty());
+        let mut model = self.session.models_of(&agent).get(self.ribbon.1).cloned().filter(|m| !m.is_empty());
         // (one that ended here still has its conversation: another agent takes that over)
         if self.session.home() && !(self.session.disconnected() && agent != self.session.agent) {
+            if let Some(m) = model.as_deref() {
+                match models::may_start(&agent, m, false) {
+                    Ok(started) => model = Some(started.model),
+                    Err(e) => return self.session.note = e,
+                }
+            }
             self.session.skills = slash::skills(&agent, &self.session.root);
             self.session.agent = agent;
             self.session.model = model.unwrap_or_default();
