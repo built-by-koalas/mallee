@@ -397,8 +397,6 @@ pub(crate) fn taken(pane: &str) -> bool { crate::mux::try_tagged(pane, "tried").
 /// the pane's lock: the next question can stand there already, and is answered meanwhile.
 fn look_gone(pane: &str, agent: &str, was: &str) {
     if was.is_empty() || was.starts_with('@') { return; }
-    // (claude's own word that the call is over needs no second look: whoever answered can choose in the next one at once)
-    if leave::over(was) { return forget(pane, agent, was); }
     let screen = || crate::mux::capture(pane);
     let there = |screen: &str| shows(pane, agent, was, screen);
     if there(&screen()) { return; }
@@ -1099,10 +1097,6 @@ fn the_same_box_again_is_answered_once_the_call_before_has_its_result(dir: &std:
     let before = holds();
     write("next", "", done("a"));
     assert_eq!((elsewhere, before, holds()), (true, true, false));
-    // nor does whoever answered look for it any longer, though the same box stands there: two looks take a second
-    let began = std::time::Instant::now();
-    look_gone(&agent.pane, "claude", &crate::mux::tagged(&agent.pane, "tried"));
-    assert!(taken(&agent.pane) && began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
     // its own call isn't written down yet: what else is open says nothing of it
     begins("late");
     write("late", "", call("a", "Bash", "ls"));

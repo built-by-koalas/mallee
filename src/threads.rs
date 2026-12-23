@@ -180,7 +180,7 @@ fn mine() -> Vec<Conversation> {
 }
 
 /// mallee thread resume: the thread's agent goes on with it in a new pane, in its folder or worktree
-/// `--in`, with a model and effort; nothing new where a pane has it open already.
+/// `--in`, with a model and effort, else on those the person chose for it last; nothing new where a pane has it open already.
 /// ponytail: on this account only; other accounts (--account) when someone needs one.
 pub(crate) fn resume(args: &[String]) -> Result<(), String> {
     const USE: &str = "mallee thread resume <id> [--in <worktree>] [--model m] [--effort e]";
@@ -204,7 +204,13 @@ pub(crate) fn resume(args: &[String]) -> Result<(), String> {
         None => return Err(format!("{} was had in {}, which is gone: {USE}", id_of(c), c.cwd)),
     };
     let c = readers::copied(c, &to)?;
-    let model = crate::models::may_start_effort(c.agent, &model, &effort, false)?.model;
+    let kept = if model.is_empty() && effort.is_empty() { crate::switching::again_on(&c) } else { None };
+    if let Some((_, Err(why))) = &kept { eprintln!("{why}"); }
+    let on_kept = matches!(&kept, Some((_, Ok(_))));
+    let (model, effort) = match kept {
+        Some((_, Ok(to))) => to,
+        _ => (crate::models::may_start_effort(c.agent, &model, &effort, false)?.model, effort),
+    };
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
     let turn = crate::mux::resuming(&c, |_| false)?;
     let pane = crate::mux::open(&to, &to, c.agent, &argv, crate::halt::Who::of_command())?;
@@ -214,6 +220,7 @@ pub(crate) fn resume(args: &[String]) -> Result<(), String> {
     println!("{:.80} ({} · {}) goes on in {pane}, in {to}", c.asked, c.agent, id_of(&c));
     // a mallee that opens it meanwhile types nothing before it is up
     let up = crate::session::ready(&pane, c.agent);
+    if up.is_err() && on_kept { crate::switching::unchosen(&c.id); }
     crate::mux::untag(&pane, "starting");
     up
 }

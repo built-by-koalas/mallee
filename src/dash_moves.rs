@@ -41,10 +41,11 @@ fn press(app: &mut App, key: char) {
     app.dash_key(KeyCode::Char(key).into());
 }
 
-/// The screen drawn: the agent on the line in hand and the question open under it, "" for none.
+/// The screen a second after it was drawn: the agent on the line in hand and the question open under it, "" for none.
 fn draw(app: &mut App) -> (String, String) {
     let mut t = Terminal::new(TestBackend::new(140, 40)).unwrap();
     t.draw(|f| super::view::draw(app, f)).unwrap();
+    if let Some(shown) = app.dash_shown.borrow_mut().as_mut() { shown.2 -= std::time::Duration::from_secs(1); }
     let screen = t.backend().buffer();
     let line = |y: u16| (0..140).map(|x| screen[(x, y)].symbol()).collect::<String>();
     let word = |y: u16, with: &str| line(y).split_whitespace().find(|w| w.starts_with(with)).unwrap_or_default().to_owned();
@@ -147,6 +148,41 @@ fn only_your_own_answer_moves_you_on() {
             assert_eq!(app.dash_held.as_ref().unwrap().key == row.key, !yours);
             assert_eq!(app.dash_held.as_ref().unwrap().key != row.key, yours);
         }
+    });
+}
+
+#[test]
+fn a_number_pressed_twice_answers_not_the_agent_it_moved_you_to() {
+    alone("a_number_pressed_twice_answers_not_the_agent_it_moved_you_to", || {
+        let one = |app: &mut App| app.dash_key(KeyCode::Char('1').into());
+        let ago = |app: &App, ms| if let Some(shown) = app.dash_shown.borrow_mut().as_mut() { shown.2 -= std::time::Duration::from_millis(ms); };
+        let (mut app, tx) = dashboard();
+        asking(&mut app, &tx, &["side", "near"]);
+        press(&mut app, 'g');
+        press(&mut app, '1');
+        let first = app.dash_held.clone().unwrap();
+        assert_eq!(sent(&app), [first.name.as_str()]);
+        hear(&mut app, &tx, Msg::InboxAnswered(first.key.clone(), Ok("Answered".into())));
+        assert_ne!(picked(&app), first.name, "on to the next one");
+        draw(&mut app);
+        app.dash_shown.borrow_mut().as_mut().unwrap().2 = std::time::Instant::now();
+        // pressed twice, and held down for two seconds
+        for _ in 0..66 {
+            one(&mut app);
+            assert!(sent(&app).is_empty() && app.session.note == super::EARLY, "{}", app.session.note);
+            ago(&app, 30);
+        }
+        // seen for a moment, it is answered
+        ago(&app, 1000);
+        // (nor is one that only marks taken sooner, for Enter to send)
+        app.layout.questions.confirm = true;
+        app.dash_shown.borrow_mut().as_mut().unwrap().2 = std::time::Instant::now();
+        one(&mut app);
+        assert!(app.inbox_pick.is_none() && app.session.note == super::CHOOSE_ONE, "{}", app.session.note);
+        app.layout.questions.confirm = false;
+        ago(&app, 1000);
+        one(&mut app);
+        assert_eq!(sent(&app), [picked(&app).as_str()]);
     });
 }
 

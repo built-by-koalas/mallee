@@ -566,6 +566,8 @@ fn app(dir: &Path) {
     key("C-l");
     shows("1  Basic", 5);
     slow();
+    // (a choice counts once the question has stood there for 0.7 s)
+    std::thread::sleep(Duration::from_secs(1));
     key("1");
     shows("Send “Basic” to claude on mini", 2);
     key("Enter");

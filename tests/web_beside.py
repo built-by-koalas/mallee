@@ -334,6 +334,7 @@ def one_answer(g):
         g.say("ask which suite")
         asked = g.window.asked()
         g.t.expect("Send to claude")  # its card, not the question alone
+        time.sleep(1)  # (sooner no choice counts)
         g.t.keys("1")
         time.sleep(.7)
         before, chosen = g.keys(), len(answers(g))
@@ -370,6 +371,7 @@ def late_answer(g):
     g.say("ask twice")
     first = g.window.asked()
     g.t.expect("Send to claude")  # its card, not the question alone
+    time.sleep(1)
     g.t.keys("1")
     time.sleep(.5)
     before = g.keys()
@@ -390,6 +392,7 @@ def late_answer(g):
     g.say("ask twice again")
     first = g.window.asked()
     g.t.expect("Send to claude")  # its card, not the question alone
+    time.sleep(1)
     g.t.keys("2")
     time.sleep(.5)
     before = g.keys()
@@ -960,6 +963,7 @@ def deaf_both(g, first, *presses, window=None, words="ask deafer twice", apart=.
     g.say(words)
     asked = g.window.asked()
     g.t.expect("Send to claude")
+    time.sleep(1)
     g.t.keys("1")
     time.sleep(.5)
     before = g.keys()
@@ -1035,6 +1039,7 @@ def thrown(g):
     g.say("ask thrower twice")
     asked = g.window.asked()
     g.t.expect("Send to claude")
+    time.sleep(1)
     g.t.keys("1")
     time.sleep(.5)
     before = g.keys()
@@ -1067,6 +1072,7 @@ def two_helpers(g, by_the_card=False):
     g.say("ask helpers")
     first = w.asked()
     g.t.expect("Send to claude")
+    time.sleep(1)
     g.t.keys("1")
     time.sleep(.3)
     before = g.keys()
@@ -1178,6 +1184,7 @@ def twice(g, what, side, n=1):
             why = "HELD" if told.get("code") == "answered" else told.get("error")
         else:
             g.t.expect("asks you ·")
+            time.sleep(1)
             g.t.keys("Down" if no_card else str(n))
             time.sleep(.8)
             # (a number is held at once and says so; the Enter after it can say something else)
@@ -1350,11 +1357,12 @@ def held_told(g):
 
 def next_other(g):
     """Another question right after the first, answered 0 and 0.3 s after it is there, from the same side and the other: it
-    goes at once."""
+    goes at once, in the terminal once its card has stood there for a moment."""
     w, seen, bad = g.window, [], []
     def press(side, n, told):
         if side == "browser": told.append(w.answer(w.state["asks"], n))
         else:
+            time.sleep(.9)
             g.t.keys(str(n))
             time.sleep(.3)
             g.t.keys("Enter")
@@ -1441,6 +1449,7 @@ def inbox_again(root, back=False):
     def box(): return "Enter to select" in g.agent("capture-pane", "-pt", "%0")
     def press():
         g.t.expect("something else…")
+        time.sleep(1)
         g.t.keys("2")
         g.t.expect("Send “Integration”")
         time.sleep(.5)
@@ -1677,6 +1686,7 @@ def inbox_words(root):
         time.sleep(1)
         g.t.keys("C-l")
         g.t.expect("something else…")
+        time.sleep(1)
         g.t.keys("2")
         g.t.expect("Send “Integration”")
         time.sleep(.5)

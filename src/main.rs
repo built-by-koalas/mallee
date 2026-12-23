@@ -695,7 +695,7 @@ const CARD_MOVED: &str = "The card just moved. Nothing was done: click again.";
 /// Why a sub's card did nothing, said in it in place of how it gets the keys.
 const CARD_REFUSED: [&str; 4] = [CLICK_FIRST, CHOOSE, ASKS_ANEW, CARD_MOVED];
 const ON_ITS_WAY: &str = "The answer before is still on its way.";
-/// Enter in a thread come to with its question up already.
+/// Enter where nothing was chosen, or a choice made before the question stood there for a moment.
 const CHOOSE_ONE: &str = "Nothing was sent. Choose an answer first.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
 const SWITCH_AFTER: &str = "Answer the question first, then switch the agent or model.";
@@ -751,8 +751,8 @@ struct Question {
     refused: bool,
     /// so it was because its agent hasn't taken an answer yet (asks::ANSWERED), this one or the one before
     held: bool,
-    /// its thread was come to, and nothing was chosen there yet: the enter that opened it, pressed again, is no yes
-    met: bool,
+    /// since when its choices stand on this screen (`App::too_soon`)
+    up: std::cell::Cell<Option<Instant>>,
     typing: bool,
     sending: bool,
     /// Esc pressed while an answer was on its way: for this question, if it is still up once that lands
@@ -763,6 +763,22 @@ struct Question {
 }
 
 impl Question {
+    /// Nothing was chosen in it here: what its agent has marked or ticked itself is no choice, and Enter alone answers nothing.
+    /// (Words of your own are an answer; a note goes with a choice.)
+    fn unchosen(&self, a: &types::Asks) -> bool {
+        (if a.ticked.is_empty() { self.pick.is_none() } else { self.ticks.is_none() }) && (self.words.is_none() || asks::takes_note(a))
+    }
+
+    /// It hasn't stood here for a moment: a key or a click can be meant for what was here before, an agent's question
+    /// or none. Each such one begins the moment anew, so a key held down never counts.
+    fn too_soon(&mut self) -> bool {
+        if self.up.get().is_some_and(|t| t.elapsed() >= CLOSED) { return false; }
+        self.up.set(Some(Instant::now()));
+        (self.pick, self.ticks) = (None, None);
+        self.error = Some(CHOOSE_ONE.into());
+        true
+    }
+
     fn edited_checks(&self, a: &types::Asks) -> bool {
         self.ticks.as_ref().is_some_and(|checks| *checks != a.ticked)
     }
@@ -992,7 +1008,7 @@ struct App {
     refresh_machines: mpsc::SyncSender<()>,
     pub sending_choice: std::collections::HashSet<String>,
     /// The question last drawn with choices a digit takes, and the row that asks it.
-    pub dash_shown: std::cell::RefCell<Option<(String, types::Asks)>>,
+    pub dash_shown: std::cell::RefCell<Option<(String, types::Asks, Instant)>>,
     /// The row you answered last, till the answer is through: it alone moves you on to the next question.
     inbox_answered: Option<String>,
     /// The row in hand, known by its key (`held_at`).
@@ -1140,8 +1156,6 @@ struct App {
     answer_words: Option<(u64, String)>,
     /// how much was typed in the message box while a question could not take it
     ahead: usize,
-    /// when the thread in hand was last come back to
-    came: Option<Instant>,
     /// a wave, and what it says (hi as mallee opens, the agent that took the work over)
     pub(crate) wave: Option<(Instant, String)>,
     /// a handoff under way: the agent that starts waves once it runs
@@ -1207,7 +1221,6 @@ impl App {
             ribbon_effort: None,
             mode_pick: 0,
             question: Question::default(),
-            came: None,
             recap_open: false,
             shown: Vec::new(),
             depth: DEPTH,
@@ -2074,7 +2087,7 @@ impl App {
     /// The question last drawn with its choices, while it is still the one the row in hand asks.
     fn shown_question(&self) -> Option<&types::Asks> {
         let shown = self.dash_shown.borrow();
-        let (key, was) = shown.as_ref()?;
+        let (key, was, _) = shown.as_ref()?;
         let held = self.dash_held.as_ref().filter(|h| !self.dash_lost && h.key == *key)?;
         self.details.get(&held.key)?.asks.as_ref().filter(|a| asks::same(a, was))
     }
@@ -2185,7 +2198,19 @@ impl App {
         }
     }
 
+    /// The dashboard's choices haven't stood there for a moment, as those of the agent an answer moved you on to: `too_soon`.
+    fn dash_too_soon(&mut self, r: &DashRow) -> bool {
+        let soon = self.dash_shown.borrow_mut().as_mut().is_none_or(|(_, _, since)| {
+            let soon = since.elapsed() < CLOSED;
+            if soon { *since = Instant::now(); }
+            soon
+        });
+        if soon { self.session.note = if self.marks_first(r) { CHOOSE_ONE } else { EARLY }.into(); }
+        soon
+    }
+
     fn send_inbox(&mut self, r: &DashRow, n: u64) {
+        if self.dash_too_soon(r) { return; }
         self.session.note = match self.answer_row(&r.key, n) {
             Ok(()) => {
                 self.inbox_answered = Some(r.key.clone());
@@ -2296,7 +2321,7 @@ impl App {
                         return self.dash_key(KeyCode::Enter.into());
                     }
                     if self.marks_first(&r) {
-                        self.inbox_pick = Some((r.key, a, n));
+                        if !self.dash_too_soon(&r) { self.inbox_pick = Some((r.key, a, n)); }
                     } else { self.send_inbox(&r, n); }
                 } else if self.dash_shown.borrow().is_some() && self.shown_question().is_none() {
                     self.session.note = "The question changed. Review the choices again.".into();
@@ -2799,12 +2824,8 @@ impl App {
             || self.stop.is_some() || self.jobs.is_some() || self.tabs_listed()
     }
 
-    /// Its thread is in front again: the enter that did it, pressed once more, is no answer to what it asks, nor to what
-    /// is read of it just now.
-    fn comes_back(&mut self) {
-        self.came = Some(Instant::now());
-        self.question.met |= self.session.state.asks.is_some();
-    }
+    /// Its thread is in front again: a key for what was there till now is no answer to what it asks.
+    fn comes_back(&mut self) { self.question.up.set(None); }
 
     /// A draft stays with the conversation it was written for, including across subagent tabs.
     fn leave_thread(&mut self) -> bool { self.put_away().is_some() }
@@ -2825,7 +2846,7 @@ impl App {
         // (back here before the next one's conversation was known, its words are put back as after any other)
         self.kept_for = None;
         self.outgoing = None;
-        self.question = Question { met: true, ..Default::default() };
+        self.question = Question::default();
         self.sub_card = None;
         (self.plan_sent, self.plan_words) = (None, None);
         self.session.plan_left();
@@ -2994,6 +3015,8 @@ impl App {
                 else if self.question.error.as_ref() != result.as_ref().err() { self.question.error = Some(CHOOSE_AGAIN.into()); }
             }
             let mine = self.session.target().epoch;
+            // (its key may have gone all the same: one held down is none for it as it is asked again)
+            if let Msg::Answered(e, was, Err(_)) = &msg && *e == mine && asked.as_ref().is_some_and(|q| asks::same(q, was)) { self.question.up.set(None); }
             let answered = matches!(&msg, Msg::Answered(e, ..) if *e == mine).then(|| matches!(msg, Msg::Answered(_, _, Err(_))));
             let failed = matches!(&msg, Msg::SendFailed(e, _) | Msg::Answered(e, _, Err(_)) if *e == mine);
             // it arrived: a later failure is not this comment's
@@ -3028,9 +3051,6 @@ impl App {
                 // what it last said is why
                 if !last.is_empty() { self.session.note += &format!(" · {last}"); }
             }
-            if changing && asked.is_none() && self.session.state.asks.is_some() && self.came.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-                self.question.met = true;
-            }
             // (an answer from here, heard of, comes before the look that finds its own mark)
             if looked { self.answered_elsewhere(asked.as_ref()); }
             if let Some(q) = refused { self.back_in_queue(&q); }
@@ -3046,7 +3066,6 @@ impl App {
                 self.question.pending = old.sending || old.pending;
                 // (an answer that landed takes its question away till the next look at the screen)
                 if old.sent && old.closing.is_some() && self.session.state.asks.is_none() { self.question.closes = asked.clone().map(|a| (a, Instant::now())); }
-                self.question.met = old.met && !old.sent && !old.sending;
                 // (another tab of the same questions is where you went yourself)
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
@@ -3229,6 +3248,7 @@ impl App {
                     }
                     if !result.as_ref().is_err_and(|e| e.contains("question changed")) { self.sub_changed.remove(&key); }
                     self.settle();
+                    self.dash_shown.replace(None);
                     let yours = self.inbox_answered.take_if(|k| *k == key).is_some();
                     if result.is_ok() {
                         if let Some(d) = self.details.get_mut(&key).filter(|d| !d.pane.is_empty()) { d.asks = None; }
@@ -3852,6 +3872,7 @@ impl App {
         if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
+        if self.question.too_soon() { return self.answer_words = None; }
         if let asks::Reply::Choices(ns) = &answer {
             // claude's plan as it was drawn last, no other and none that came since
             if self.question.plan.borrow().as_deref() != self.session.plan_question().flatten() {
@@ -3902,8 +3923,8 @@ impl App {
     }
 
     fn answer(&mut self, n: u64) {
+        if self.question.sending || n == 0 || self.session.state.asks.as_ref().is_none_or(|a| n as usize > a.options.len()) || self.question.too_soon() { return; }
         let Some(a) = self.session.state.asks.as_ref() else { return };
-        if self.question.sending || n == 0 || n as usize > a.options.len() { return; }
         let i = n as usize - 1;
         self.question.pick = Some(i);
         self.question.digits.clear();
@@ -3927,15 +3948,12 @@ impl App {
         if self.question.sending || a.options.is_empty() { return; }
         // (an Enter held, or pressed twice: what it would send again, the agent could take for its next question)
         if self.question.refused && self.question.pick.is_none() { return self.question.error = Some(if self.question.held { asks::ANSWERED } else { LOOK_AGAIN }.into()); }
-        if self.early && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
+        let unchosen = self.question.unchosen(a);
+        if self.early && unchosen {
             return self.question.error = Some(EARLY.into());
         }
-        // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
-        if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
+        if self.question.stale && unchosen {
             return self.question.error = Some(if self.question.stood { STOOD } else { CHOOSE_AGAIN }.into());
-        }
-        if self.question.met && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
-            return self.question.error = Some(CHOOSE_ONE.into());
         }
         if let Some(no) = self.there() {
             return match no.filter(|_| self.question.pick == Some(1)) {
@@ -3943,18 +3961,14 @@ impl App {
                 None => self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered")),
             };
         }
-        // words of yours stand under it in the message box: "no, keep it" is no yes to the agent's own mark
-        // (several questions in one are no approval: a draft from before doesn't hold up the next of them)
-        if a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && self.question.words.is_none() && !self.input.text.trim().is_empty() {
-            return self.question.error = Some(CHOOSE_FIRST.into());
-        }
         // the choice as it was drawn: the agent's own cursor may have moved since
         let drawn = self.question.shown.borrow().as_ref().map(|(_, _, n)| *n);
         let n = self.question.pick.map_or(drawn.unwrap_or(a.selected.max(1)), |i| i as u64 + 1);
-        // refused, the answer before leaves this one to be chosen. (Another tab of the same questions is where you went yourself)
-        if self.question.pending && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none()
-            && (self.question.words.is_none() || asks::takes_note(a)) {
-            if !self.unread(n) { self.question.error = Some(ON_ITS_WAY.into()); }
+        // Enter alone answers nothing, however long it has stood: the agent's own mark can be on a yes
+        if unchosen {
+            let why = if self.question.pending { ON_ITS_WAY }
+                else if self.question.words.is_none() && !self.input.text.trim().is_empty() { CHOOSE_FIRST } else { CHOOSE_ONE };
+            if !self.unread(n) { self.question.error = Some(why.into()); }
             return;
         }
         if let Some(words) = &self.question.words {
@@ -4096,6 +4110,7 @@ impl App {
         if let Some(no) = self.there() {
             let action = self.keys.questions.action(key);
             match action.unwrap_or(KeyCode::Null) {
+                KeyCode::Up | KeyCode::Down if self.question.too_soon() => {}
                 KeyCode::Up => self.question.pick = Some(0),
                 KeyCode::Down if no.is_some() => self.question.pick = Some(1),
                 KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
@@ -4116,6 +4131,8 @@ impl App {
         let mut digits = std::mem::take(&mut self.question.digits);
         self.question.follow.set(true);
         match action.unwrap_or(KeyCode::Null) {
+            // (pressed for the message box as it came, one is no choice: Enter behind it would send that)
+            KeyCode::Up | KeyCode::Down if self.question.too_soon() => {}
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
             KeyCode::Down => self.question.pick = Some((i + 1).min(a.options.len() - 1)),
             KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
@@ -4131,7 +4148,8 @@ impl App {
                 // beginning (type_words)
                 if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
                     // (words begun before stay aside, for when their own choice is taken)
-                    if own && !multi {
+                    if self.question.too_soon() { (self.early, self.question.error) = (true, Some(EARLY.into())); }
+                    else if own && !multi {
                         self.question.pick = Some(n as usize - 1);
                         digits.push(c);
                         self.question.own_digit = self.session.own_key().as_ref() == Some(&digits);
@@ -7696,8 +7714,6 @@ impl App {
             // meant for a sub's card, it would answer the thread's own question
             if self.sub_card.take().is_some_and(|on| on != (String::new(), 1) || key.code == KeyCode::Enter) && !ctrl && (matches!(key.code, KeyCode::Enter | KeyCode::Char('0'..='9')) || self.keys.questions.action(key.code).is_some()) {
                 self.session.dirty = true;
-                // nor does the same key pressed again
-                self.question.met = true;
                 return self.session.note = format!("{} asks as well: the keys are for its question now.", self.session.agent);
             }
             if self.typing_ahead() { return self.type_ahead(key); }
@@ -8764,8 +8780,6 @@ fn run() -> Result<(), String> {
     let mut app = App::new(opened, layout, files, watch, refresh_machines, refresh_projects);
     (app.repo, app.place, app.opened_in, app.koala_first, app.inbox_checking) = (repo, place, opened_in.clone(), koala_first, args.dash);
 
-    // an agent that ran before may ask already
-    app.question.met = args.thread.is_some() || matches!(last, Ok(Some(_))) || !app.session.home();
     if let Some(id) = &args.thread {
         let roots = [app.session.root.to_string_lossy().into_owned()];
         match readers::find(args.agent.as_deref(), &roots, id) {
