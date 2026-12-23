@@ -185,12 +185,13 @@ pub(crate) fn check_box(agent: &str, screen: &str, coloured: bool) -> Result<(),
     }
 }
 
-/// claude's normal mode where it draws no name for it: its box surely empty, and right under that a foot of its own. A mode's
+/// claude's normal mode where it draws no name for it: its box surely empty, and under that a foot of its own, nothing more. A mode's
 /// name cut off is none, nor is a status line of the person's own: what mode it is in can't be told there.
 pub(crate) fn claude_normal(screen: &str) -> bool {
     let lines: Vec<&str> = screen.lines().collect();
     let Some(region) = editor("claude", &lines) else { return false };
-    let foot = lines.iter().skip(region.end + 1).map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("");
+    let mut under = lines.iter().skip(region.end + 1).map(|l| l.trim()).filter(|l| !l.is_empty());
+    let (Some(foot), None) = (under.next(), under.next()) else { return false };
     let vim = ["-- INSERT --", "-- NORMAL --"].iter().find_map(|v| foot.strip_prefix(v));
     let says = vim.unwrap_or(foot).trim_start();
     (vim.is_some() && says.is_empty() || ["? for shortcuts", "esc to interrupt"].iter().any(|own| says.starts_with(own))) && check_box("claude", screen, false).is_ok()
