@@ -154,6 +154,18 @@ export interface Question {
 
 export interface ChangedFile { path: string; added?: number; removed?: number }
 
+/** An agent with a model of its list and one of its efforts, "" for none named */
+export interface Choice { agent: AgentName; model: string; effort: string }
+
+/** One of two agents on the same conversation. `model` and `effort` are "" where they aren't known */
+export interface Side extends Choice {
+  pane: string;
+  pid: number;
+  works: boolean;
+  /** last active, milliseconds since 1970. Missing: not known */
+  acted?: number;
+}
+
 /** The open thread, besides its turns. Whole each time. */
 export interface OpenState {
   event: "state";
@@ -190,6 +202,12 @@ export interface OpenState {
    *  `elsewhere` through mallee but not there (a phone, a command, this page or another). Missing where nobody knows: on the
    *  agent's own screen, taken back, or its agent ended. It can be of a question long gone: go by `request` */
   answered?: { request: string; where: "terminal" | "elsewhere" };
+  /** a switch to another model that isn't done yet, by whichever window or terminal it was chosen. While it is there no waiting
+   *  message goes by itself; `failed` stays until it is put away. Never beside `cut` */
+  switch?: { id: string; to: Choice; at: "waits" | "going" | "failed"; error?: string };
+  /** a switch was cut off in the middle, and two agents have this conversation: the one that was there, then the one that was
+   *  to take over. Neither gets a word until a person chose which one stays */
+  cut?: { id: string; sides: [Side, Side] };
   /** missing at rest: a message then starts its agent again on this conversation */
   target?: Target;
   helpers?: Row[];
@@ -323,6 +341,8 @@ export interface Sent {
   through?: number;
   /** surely not sent, and why. The same key tries it again */
   failed?: string;
+  /** with `failed`: how long ago these words first left a box, in ms */
+  age?: number;
   /** a "Go on", with the `goes_on` it was sent with: nobody wrote these words. Missing too on one that mallee kept before it noted this */
   from?: string;
 }
@@ -349,9 +369,11 @@ export interface Calls {
    *  `over` as in `draft`, with the texts that still had these words in them: another window's words stay in the box.
    *  Its key again: tried again only where `sent` has it as `failed`.
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
-   *  One goes from each, whichever window says it, and none once something newer was said: else `went_on` */
+   *  One goes from each, whichever window says it, and none once something newer was said: else `went_on`.
+   *  `again`: the same words surely didn't go before, and first left the box so long ago (ms; no time, for two clocks differ).
+   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
@@ -380,6 +402,12 @@ export interface Calls {
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. */
   interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
+  /** Puts a waiting switch away, or the word of one that failed: `id` as in the state's `switch`. `changed`: another took its
+   *  place, or it was done already. `busy`: it is being done */
+  take_back: { params: { thread: ThreadId; target: Target; id: string }; result: true };
+  /** After a switch that was cut off: `pane` is the one that STAYS, the other is closed. `id` and `sides` as in the state's
+   *  `cut`, in its order; others by now: `changed`. `failed`: `error` says why, and nothing was closed. Sends nothing */
+  keep: { params: { thread: ThreadId; id: string; pane: string; sides: [Pick<Side, "pane" | "pid">, Pick<Side, "pane" | "pid">] }; result: true };
   /** 3. Its words leave the draft of "new", if they are all of it, and are in `sent` of "new" before it begins; in `sent` of the
    *  new thread instead before this is answered. The same key asks again what came of it, and begins it only where surely none began.
    *  In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
@@ -408,7 +436,8 @@ export type Method = keyof Calls;
 
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
- *  other params is refused. Needed for say, queue, interrupt, start and answer. */
+ *  other params is refused. Needed for say, queue, interrupt, start, answer,
+ *  take_back and keep. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =
@@ -422,6 +451,20 @@ export type Code =
   | "busy"
   /** its own screen is open in the terminal, and has to be closed there first. Nothing was sent. A waiting message is held */
   | "own_screen"
+  /** a question is open: to be answered first. Nothing was sent */
+  | "asks"
+  /** a switch: surely not done, and `error` says why */
+  | "failed"
+  /** two agents have this conversation: a person chooses first which one stays (`cut` in the state). Nothing was sent */
+  | "cut"
+  /** the person's own rules don't allow this model */
+  | "rule"
+  /** its agent is at a limit */
+  | "limit"
+  /** no such model, or none it can go on with */
+  | "not_offered"
+  /** this agent never asks before it does something: that needs a yes of its own */
+  | "never_asks"
   /** words stand in the agent's own box in the terminal: to be sent or cleared there first. Nothing was sent. A waiting
    *  message is held */
   | "draft"

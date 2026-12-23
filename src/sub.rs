@@ -6,6 +6,7 @@
 
 pub(crate) mod names;
 
+use crate::session::NotSwitched;
 use crate::transcript::{self, SubStanding};
 use crate::{asks, mux, readers, tmux, types::Asks};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -255,14 +256,109 @@ fn remember_board(pane: &str, root: &str) {
     }
 }
 
+/// Whether an agent may be closed for another in its place: nothing said to it or written there is lost with it. Not at
+/// work, asking, in another conversation than `conv`, with its own screen open, or with words in its own box, also where
+/// that can't be read.
+pub(crate) fn closable(p: &mux::Pane, conv: Option<&str>) -> Result<(), NotSwitched> {
+    if p.alive == Some(false) { return Ok(()); }
+    if p.terminal.is_some() { return Err(NotSwitched::Unsupported(format!("Not switched: {} was started in your own terminal, which would close with it.", p.agent))); }
+    let screen = mux::capture(&p.id);
+    // (at its limit it asks what to do about that: no turn is lost, and that is when it is left for another)
+    let limit = limit_menu(p, &screen);
+    still(p, conv, &screen, limit)
+}
+
+/// Whether a command that switches its model may be typed into it now: as `closable`, but it stays, in a person's own
+/// terminal too, and no menu may be up.
+pub(crate) fn takes_switch(pane: &str, conv: Option<&str>) -> Result<(), NotSwitched> {
+    let panes = mux::try_all_panes().map_err(NotSwitched::Failed)?;
+    let p = panes.iter().find(|p| p.id == pane && p.alive != Some(false)).ok_or_else(|| NotSwitched::Gone("Not switched: the agent is gone.".into()))?;
+    if !p.stream.is_empty() { return Err(NotSwitched::Unsupported(format!("Not switched: this {} has no screen to type into.", p.agent))); }
+    match still(p, conv, &mux::capture(pane), false) {
+        // (what was sent this moment may stand in its box still, as an effort's model does: no longer than that counts)
+        Err(NotSwitched::Draft(_)) if crate::acts::just_sent(pane) => {
+            std::thread::sleep(Duration::from_millis(50));
+            takes_switch(pane, conv)
+        }
+        said => said,
+    }
+}
+
+/// Nothing goes on there, and nothing is written in its box.
+fn still(p: &mux::Pane, conv: Option<&str>, screen: &str, limit: bool) -> Result<(), NotSwitched> {
+    if !limit && state(p) == State::Waiting { return Err(NotSwitched::Asks(format!("Not switched: {} asks something. Answer that first.", p.agent))); }
+    if limit { crate::acts::no_news(p, false) } else { crate::acts::at_rest(p) }.map_err(|e| NotSwitched::Busy(format!("Not switched: {e}")))?;
+    let has = crate::koala::Target::of(p).conv;
+    if conv.is_some_and(|c| !c.is_empty() && !has.is_empty() && has != c) { return Err(NotSwitched::Gone("Not switched: the agent is in another conversation now.".into())); }
+    if mux::under() == mallee_mux::Mux::Tmux { tmux::check_unattached(&p.id).map_err(|e| NotSwitched::OwnScreen(format!("Not switched: {e}")))?; }
+    if !p.stream.is_empty() || limit { return Ok(()); }
+    tmux::check_phone_input(&p.id, &p.agent, screen).map_err(|_| NotSwitched::Draft(format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent)))
+}
+
+/// claude at its limit asks what to do: its own menu as the question on its screen, right under the words of the limit.
+/// Words on a screen alone never say so, a tool or claude itself can write them: no turn runs, by its hooks and its screen,
+/// and no permission is open.
+// ponytail: known by "limit to reset" in one of its answers. A menu in other words is taken for any question, and refused.
+// Once the agents' own files say that a limit is reached (mallee_threads::usage), those decide.
+fn limit_menu(p: &mux::Pane, screen: &str) -> bool {
+    p.agent == "claude" && matches!(p.state.as_str(), "failed" | "asks") && crate::session::limit_said(&p.agent, screen).is_some()
+        && !crate::acts::draws_work(p) && asks::permission(&p.id).is_none()
+        && asks::on_screen(&p.agent, screen).is_some_and(|a| asks_of_limit(&p.agent, &a))
+}
+
+/// The question is claude's own about its limit, by its answers. Whether it may be closed for that `limit_menu` says.
+pub(crate) fn asks_of_limit(agent: &str, a: &crate::types::Asks) -> bool {
+    agent == "claude" && a.options.iter().any(|o| o.to_lowercase().contains("limit to reset"))
+}
+
+/// `closable` before anything is started, by the panes as they are now. One that is gone has nothing to lose.
+pub(crate) fn closable_now(pane: &str, conv: Option<&str>) -> Result<(), NotSwitched> {
+    mux::try_all_panes().map_err(NotSwitched::Failed)?.iter().find(|p| p.id == pane).map_or(Ok(()), |p| closable(p, conv))
+}
+
+/// The old one goes on after all: it has its lead, those it started, and the tasks that went to the new one.
+pub(crate) fn not_replaced(old: &str, new: &str) -> Result<(), String> {
+    both_listed(old, new);
+    let _claim = names::lock()?;
+    let panes = mux::listed(None, Some(new))?;
+    let one = |pane: &str| panes.iter().find(|p| p.id == pane);
+    if let (Some(from), Some(to)) = (one(new), one(old)) {
+        let files: Vec<_> = serde_json::from_str::<Vec<String>>(&tag(old, "boards")).unwrap_or_else(|_| vec![mux::cwd(old)]).iter().map(|r| crate::board::file(r)).collect();
+        // (under the old one's own name)
+        crate::board::handoff(&files, &mux::Pane { name: to.name.clone(), ..from.clone() }, to)?;
+    } else if mux::alive(new) {
+        return Err("The two agents can't be looked at now. Nothing was closed.".into());
+    }
+    for pane in &panes {
+        if !new.is_empty() && pane.parent == new { mux::tag(&pane.id, "parent", old); }
+        if !new.is_empty() && pane.from == id_of(new) { mux::tag(&pane.id, "from", &id_of(old)); }
+    }
+    mux::untag(old, "replaced_by");
+    Ok(())
+}
+
+/// Neither of the two is hidden as one that is about to go, or to come.
+pub(crate) fn both_listed(old: &str, new: &str) {
+    if tag(old, "parent") == mux::SWITCHING { mux::tag(old, "parent", &tag(old, "parent_was")); }
+    if !new.is_empty() && tag(new, "parent") == mux::SWITCHING { mux::tag(new, "parent", &tag(old, "parent")); }
+}
+
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
-pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(), String> {
+/// `conv`: what `new` was started again on. The old one is looked at once more, for it was there to be spoken to while the
+/// new one came up. A Stop pressed there from `since` on holds for the new one: handed over, that goes on with a person's
+/// message, which an older Stop doesn't hold.
+pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>, since: u128) -> Result<(), String> {
+    // (nothing is typed there from here on)
+    let _input = mux::input(old)?;
+    crate::switching::not_cut(old)?;
     let assigned = tag(old, "boards");
     let roots: Vec<String> = serde_json::from_str(&assigned).unwrap_or_else(|_| vec![root.into()]);
     let boards: Vec<_> = roots.iter().map(|r| crate::board::file(r)).collect();
     let _claim = names::lock()?;
     let panes = mux::listed(None, Some(new))?;
     let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
+    closable(p, conv).map_err(|e| e.to_string())?;
+    crate::switching::passes_on(old, new)?;
     if !p.parent.is_empty() {
         let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
         for key in ["from", "from_name", "forked", "base", "boards"] {
@@ -275,6 +371,8 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(
         }
         mux::tag(new, "since", &now().to_string());
         mux::tag(new, "sent", &now().to_string());
+        // (for `both_listed`)
+        mux::tag(old, "parent_was", &p.parent);
         // Only one pane should answer to the name, even while the two overlap.
         mux::tag(old, "parent", mux::SWITCHING);
         if tag(old, "parent") != mux::SWITCHING { return Err(format!("could not detach {}", p.name)); }
@@ -289,6 +387,12 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(
         if pane.parent == old { mux::tag(&pane.id, "parent", new); }
         if pane.from == from { mux::tag(&pane.id, "from", &id_of(new)); }
     }
+    // Before the look at the Stop mark: one pressed after that look finds the new one by these (`acts::hold`)
+    mux::tag(new, "replaced", &format!("{old} {} {}", p.pid, crate::koala::Target::of(p).conv));
+    mux::tag(old, "replaced_by", new);
+    crate::acts::carry_hold(old, new, since);
+    // (before the old one goes, or for a moment nobody has the conversation, and another agent could be started on it)
+    if let Some(conv) = conv { mux::tag(new, "conv", conv); }
     mux::close(old);
     Ok(())
 }
@@ -721,7 +825,7 @@ export default (pi) => {{ for (const event of ["session_start", "session_switch"
 }
 
 /// An id for a session of claude's, and what another agent's is noted by: a random uuid.
-fn session_id() -> Result<String, String> {
+pub(crate) fn session_id() -> Result<String, String> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(|e| e.to_string())?;
     (b[6], b[8]) = (b[6] & 0x0f | 0x40, b[8] & 0x3f | 0x80);

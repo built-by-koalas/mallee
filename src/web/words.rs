@@ -59,6 +59,9 @@ struct Sent {
     /// why they surely weren't
     #[serde(skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
+    /// when they first left a box, in ms
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<u64>,
     /// "Go on", and the turn it goes on from: nobody wrote these words. Not known of one kept before this was
     #[serde(skip_serializing_if = "Option::is_none")]
     from: Option<String>,
@@ -111,6 +114,13 @@ impl To {
     fn is(&self, now: &Self) -> bool {
         (&self.pane, self.pid, &self.agent) == (&now.pane, now.pid, &now.agent) && (self.conv.is_empty() || self.conv == now.conv)
     }
+
+    /// The same agent on the same conversation, started again for another model.
+    fn goes_on_as(&self, now: &Self) -> bool {
+        self.agent == now.agent && (self.conv.is_empty() || self.conv == now.conv)
+            && now.pane.strip_prefix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            && crate::switching::took_over((&now.pane, now.pid), (&self.pane, self.pid), &self.conv)
+    }
 }
 
 const AN_EARLIER_START: &str = "This was written before Mallee was started again. Look before you send it.";
@@ -155,7 +165,10 @@ impl Words {
                     let sent: Vec<_> = k.sent.iter().map(|s| {
                         let mut told = json!({"key": s.key, "text": s.text, "seen": s.seen});
                         if let Some(through) = s.through { told["through"] = json!(through); }
-                        if let Some(why) = &s.failed { told["failed"] = json!(why); }
+                        if let Some(why) = &s.failed {
+                            told["failed"] = json!(why);
+                            if let Some(age) = s.left.and_then(crate::acts::before_now) { told["age"] = json!(age); }
+                        }
                         if let Some(from) = &s.from { told["from"] = json!(from); }
                         told
                     }).collect();
@@ -251,7 +264,7 @@ impl Words {
             let done = |s: &Sent| has(&p["done"], &s.key);
             let again = k.sent.iter().any(|s| done(s) && (s.unsure() || s.again));
             k.sent.retain(|s| !done(s));
-            k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), from: p["goes_on"].as_str().map(Into::into), again, ..Default::default() });
+            k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), from: p["goes_on"].as_str().map(Into::into), again, left: crate::acts::before_now(p["again"].as_u64().unwrap_or(0)), ..Default::default() });
             if !self.older(stream, now, p) {
                 match p["draft"].as_str() {
                     Some(draft) => k.left_with(text, draft, &p["over"]),
@@ -299,7 +312,7 @@ impl Words {
             let Some(w) = k.queue.first_mut().filter(|w| w.id == id && w.held.is_none()) else {
                 return changed("This message doesn't wait any more, or not as the first. Nothing was sent.");
             };
-            let why = if w.run != self.run { AN_EARLIER_START } else if !To::read(target).is_some_and(|now| w.to.is(&now)) { ANOTHER_AGENT } else { MAY_BE_THERE };
+            let why = if w.run != self.run { AN_EARLIER_START } else if !To::read(target).is_some_and(|now| w.to.is(&now) || w.to.goes_on_as(&now)) { ANOTHER_AGENT } else { MAY_BE_THERE };
             w.held = Some(why.into());
             w.maybe = why == MAY_BE_THERE;
             remember(&mut k.past, key);
@@ -970,6 +983,16 @@ mod tests {
         page.words.moved("pane:7:%2", "claude:c2").unwrap();
         page.thread = "claude:c2";
         assert_eq!(page.kept("sent").as_array().unwrap().iter().map(|s| s.get("failed").is_some()).collect::<Vec<_>>(), [false, false, true]);
+    }
+
+    #[test]
+    fn words_that_were_not_sent_say_how_long_ago_they_first_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        page.ask("a", "say", "press-one", json!({"text": "Fix the cart", "again": 60_000})).unwrap();
+        assert_eq!(page.kept("sent")[0].get("age"), None, "they may have arrived");
+        page.heard("press-one", super::super::lost());
+        assert!(page.again().kept("sent")[0]["age"].as_u64().is_some_and(|age| (60_000..120_000).contains(&age)));
     }
 
     #[test]

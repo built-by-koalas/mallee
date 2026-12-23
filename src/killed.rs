@@ -1434,7 +1434,7 @@ fn words_are_for_the_conversation_there_when_they_were_written() {
         mallee::acts::hold(&pane);
         let waited = ["inbox-tell", &tree.path, &tree.name, &pane, "codex", "WAITED", "t2", "waited"].map(String::from);
         let stopped = super::alone::run(&waited).is_err_and(|e| e.contains(mallee::acts::HELD)) && mallee::acts::held(&pane) && !mux::capture(&pane).contains("WAITED");
-        mallee::acts::goes_on(&pane);
+        mallee::acts::goes_on(&pane, mallee::acts::now());
         // nor before a sub's first task, kept for it still
         let waits = |label: &str| {
             mux::tag(&pane, "pending", label);

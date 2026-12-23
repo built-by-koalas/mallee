@@ -202,6 +202,77 @@ pub fn with_mode(agent: &str, mode: &str, mut argv: Vec<String>) -> Result<Vec<S
     Ok(if (agent, mode) == ("opencode", "ask") { opencode_asking(argv) } else { argv })
 }
 
+/// The command of an agent started again on its conversation, in the mode its screen showed (`live::modes`) and, for
+/// opencode, whose screen doesn't say whether it asks, as it was `started`. One that asks where neither says.
+pub fn in_shown_mode(agent: &str, shown: &str, started: &str, model: &str, mut argv: Vec<String>) -> Vec<String> {
+    if agent == "opencode" {
+        if shown == "plan" { argv = crate::agents::opencode_as(argv, model, "plan"); }
+        if started == "ask" { return opencode_asking(argv); }
+        if started == "auto" { argv.push("--auto".into()); }
+        return argv;
+    }
+    let flags: &[&str] = match (agent, shown) {
+        ("agy", "auto") => &["--mode", "auto"],
+        ("agy", "accept edits") => &["--mode", "accept-edits"],
+        ("grok", "auto-review") => &["--permission-mode", "auto"],
+        ("grok", "always-approve") => &["--always-approve"],
+        // its ask mode can't be started in: plan changes nothing either
+        ("grok", "ask") => &["--permission-mode", "plan"],
+        _ => {
+            argv.extend(mode_flags(agent, if shown == "plan" { "plan" } else { "ask" }).unwrap_or_default());
+            return argv;
+        }
+    };
+    argv.extend(flags.iter().map(|f| f.to_string()));
+    argv
+}
+
+/// What an agent may do, for another that takes its place or starts beside it: ask, plan, edits, auto (a check of its own
+/// before the risky), "" where nothing holds it. By the mode its screen showed, and what it was `started` in where that
+/// says nothing. Not known: ask.
+pub fn may(agent: &str, shown: &str, started: &str) -> &'static str {
+    match (agent, shown) {
+        ("pi", _) | ("grok", "always-approve") => "",
+        ("opencode", "build") if started != "ask" => "",
+        (_, "plan") | ("grok", "ask") => "plan",
+        (_, "auto") | ("grok", "auto-review") => "auto",
+        (_, "accept edits") => "edits",
+        ("codex", "") if started == "auto" => "auto",
+        ("codex", "") if started == "plan" => "plan",
+        _ => "ask",
+    }
+}
+
+/// An agent's command where it may do no more than `may` says. One without that mode asks. pi can't be held: who starts it
+/// so asks the person first. And what it was started in by that, for its pane: another start reads it there.
+pub fn held_to(agent: &str, may: &'static str, model: &str, argv: Vec<String>) -> (Vec<String>, &'static str) {
+    let shown = match (agent, may) {
+        (_, "") | ("pi", _) => return (argv, ""),
+        // it asks in Plan too, for Build is one key away
+        ("opencode", "plan") => return (in_shown_mode(agent, "plan", "ask", model, argv), "ask"),
+        ("grok", "auto") => "auto-review",
+        ("agy", "auto") => "auto",
+        ("agy", "edits") => "accept edits",
+        _ => {
+            let held = if agent == "claude" || (agent, may) == ("codex", "auto") || may == "plan" && matches!(agent, "agy" | "grok") { may } else { "ask" };
+            return (with_mode(agent, held, argv.clone()).unwrap_or(argv), held);
+        }
+    };
+    (in_shown_mode(agent, shown, "", model, argv), may)
+}
+
+/// The same for a helper of that agent, as `mallee sub start --mode` takes it; "" for none said.
+pub fn helper_mode(agent: &str, may: &'static str) -> &'static str {
+    match (agent, may) {
+        // its own default, and no mode of `modes`
+        (_, "") | ("agy", "auto") => "",
+        // (grok's auto there approves all)
+        ("grok", "auto") => "ask",
+        _ if modes(agent).contains(&may) => may,
+        _ => "ask",
+    }
+}
+
 /// What an agent started in a mode asks the person, said to them before it starts.
 pub fn asks(agent: &str, mode: &str) -> String {
     match (agent, mode) {

@@ -233,6 +233,23 @@ test("nothing that waits goes by itself after a stop, a failed turn, a question,
   assert.equal(mallee.of("say").length, 0);
 });
 
+test("what waits lets a switch go first, by a press too; where that failed or two agents are left it goes only by a press, or not at all", async (t) => {
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }] });
+  const to = { agent: "claude", model: "opus", effort: "" };
+  const at = (at: "waits" | "going" | "failed"): Partial<OpenState> => ({ switch: { id: "s1", to, at } });
+  const side = { ...to, pane: "%1", pid: 1, works: false };
+  const states: Partial<OpenState>[] = [at("waits"), at("going"), at("failed"), { cut: { id: "s1", sides: [side, side] } }];
+  for (const state of states) {
+    desk.look(open({ target, busy: true }));
+    desk.look(open({ target, ...state }));
+    await pass(1000);
+    if (state.switch?.at !== "failed") await desk.next(open({ target, ...state }));
+  }
+  assert.deepEqual([mallee.of("say").length, desk.box("a").queue.length], [0, 1]);
+  await desk.next(open({ target, ...at("failed") }));
+  assert.equal(mallee.of("say").length, 1);
+});
+
 test("a draft from before and words written already are both kept, also under a new name", async (t) => {
   const { desk, mallee, pass } = await setup(t);
   mallee.draft = "from yesterday";
@@ -287,7 +304,7 @@ test("A1: the first words of a new thread don't come back into the box once they
 });
 
 test("A2: only where mallee surely sent nothing is it said so", async (t) => {
-  for (const [code, at] of [[undefined, "maybe"], ["maybe", "maybe"], ["busy", "failed"], ["draft", "failed"], ["held", "failed"], ["own_screen", "failed"], ["changed", "failed"], ["stream", "failed"]] as const) {
+  for (const [code, at] of [[undefined, "maybe"], ["maybe", "maybe"], ["busy", "failed"], ["draft", "failed"], ["held", "failed"], ["own_screen", "failed"], ["asks", "failed"], ["failed", "failed"], ["cut", "failed"], ["changed", "failed"], ["stream", "failed"]] as const) {
     const { desk, pass } = await setup(t, { said: { error: "The prompt changed after paste.", ...(code && { code }) } });
     desk.type("a", "one");
     desk.send(open({ target }));
@@ -295,6 +312,63 @@ test("A2: only where mallee surely sent nothing is it said so", async (t) => {
     assert.equal(desk.box("a").sent[0]?.at, at, `${code}`);
     t.mock.timers.reset();
   }
+});
+
+test("words refused and pressed again say how long ago they first left; those that may have arrived don't, and are typed", async (t) => {
+  let clock = 1_000_000;
+  t.mock.method(Date, "now", () => clock);
+  const { desk, mallee, pass } = await setup(t, { said: { error: "pi is working.", code: "busy" } });
+  desk.type("a", "one");
+  desk.send(open({ target }));
+  await pass(1000);
+  const again = async (): Promise<unknown> => {
+    desk.again(open({ target }), desk.box("a").sent[0]?.key ?? "");
+    await pass(1000);
+    return mallee.of("say").at(-1)?.["again"];
+  };
+  assert.equal(mallee.of("say")[0]?.["again"], undefined);
+  clock += 60_000;
+  assert.equal(await again(), 60_000);
+  // refused once more: still since the first time
+  clock += 30_000;
+  mallee.said = { result: { through: 0 } };
+  assert.equal(await again(), 90_000);
+  // the terminal's went, and no turn ever had them: the person looked, and these are to be typed
+  desk.look(open({ target, busy: true }));
+  desk.look(open({ target }));
+  assert.deepEqual(desk.box("a").sent.map((s) => [s.text, s.at]), [["one", "maybe"]]);
+  assert.equal(await again(), undefined);
+  assert.equal(mallee.of("say").length, 4);
+  desk.look(open({ target }, [[4, "one"]]));
+  assert.equal(desk.box("a").sent.length, 0);
+});
+
+for (const [how, since] of [["never reached mallee", 0], ["refused, and the answer lost", 0], ["refused in another window", 60_000]] as const) test(`not sent (${how}) and pressed again: it says how long ago the words first left`, async (t) => {
+  let clock = 1_000_000;
+  t.mock.method(Date, "now", () => clock);
+  const { mallee, pass, line, window } = await windows(t);
+  const failed = "pi is working.";
+  if (since > 0) mallee.keeps.sent = [{ key: "theirs", text: "one", seen: 0, failed, age: since }];
+  const desk = window();
+  await desk.load("a");
+  if (since === 0) {
+    const refusal = later();
+    mallee.said = refusal.answer;
+    line["say"] = how === "never reached mallee" ? "never" : "lost";
+    desk.type("a", "one");
+    desk.send(open({ target }));
+    await pass();
+    for (const s of mallee.keeps.sent) mallee.keeps.told(s.key, { failed });
+    refusal.give({ error: failed, code: "busy" });
+    await pass(1000);
+  }
+  assert.deepEqual(desk.box("a").sent.map((s) => [s.text, s.at]), [["one", "failed"]]);
+  line["say"] = undefined;
+  mallee.said = { result: { through: 0 } };
+  clock += 30_000;
+  desk.again(open({ target }), desk.box("a").sent[0]?.key ?? "");
+  await pass(1000);
+  assert.equal(mallee.of("say").at(-1)?.["again"], since + 30_000);
 });
 
 test("A3: one taken back is saved in the box as it leaves the queue", async (t) => {

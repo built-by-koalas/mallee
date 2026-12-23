@@ -14,7 +14,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | **Ctrl+R** | Review (on a thread) |
 | **Ctrl+W** | Every machine and its worktrees (on a thread) |
 | **Ctrl+N** | Switch Canvas and Chat (on a thread) |
-| **Ctrl+P** | The / menu (on a thread) |
+| **Ctrl+P** | Agent and model (on a thread). What you have written stays |
 | **Ctrl+C** | Clear (**Ctrl+Z** then **D** brings it back), stop, or twice to leave |
 | **PgUp** **PgDn** | Scroll |
 
@@ -35,7 +35,6 @@ On the Inbox, Notes and Worktrees pages, **Ctrl+R**, **Ctrl+W**, **Ctrl+N**, **C
 | **/** | Commands and skills |
 | **@** | Attach a file |
 | **Ctrl+V** | Attach a clipboard image |
-| **F2** | The next model you used |
 
 ## The agent
 

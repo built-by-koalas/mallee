@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::io::{BufWriter, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::types::Turn;
@@ -39,6 +40,13 @@ fn written(agent: &str, t: &Turn) -> String {
     }
 }
 
+/// A file for this person alone, put in place whole: it holds the conversation.
+fn keep(file: &Path, write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut out = BufWriter::with_capacity(BUDGET, tempfile::NamedTempFile::new_in(file.parent().ok_or(std::io::ErrorKind::NotFound)?)?);
+    write(&mut out)?;
+    out.into_inner().map_err(|e| e.into_error())?.persist(file).map_err(|e| e.error).map(drop)
+}
+
 /// Keep the short handoff in memory. On overflow, stream the full copy and count the tail once.
 fn body(from: &str, turns: &[Turn], head: &str, full_file: &Path) -> std::io::Result<String> {
     let said: Vec<_> = turns.iter().filter(|t| t.kind != "thought" && t.kind != "switch").collect();
@@ -48,12 +56,10 @@ fn body(from: &str, turns: &[Turn], head: &str, full_file: &Path) -> std::io::Re
         if text.len() <= BUDGET {
             continue;
         }
-        let mut full = BufWriter::with_capacity(BUDGET, std::fs::File::create(full_file)?);
-        write!(full, "{head}{text}")?;
-        for turn in &said[i + 1..] {
-            full.write_all(written(from, turn).as_bytes())?;
-        }
-        full.flush()?;
+        keep(full_file, |full| {
+            write!(full, "{head}{text}")?;
+            said[i + 1..].iter().try_for_each(|turn| full.write_all(written(from, turn).as_bytes()))
+        })?;
 
         let first = said.iter().position(|t| t.kind == "asked").map_or(0, |i| i + 1);
         text.clear();
@@ -77,7 +83,9 @@ fn body(from: &str, turns: &[Turn], head: &str, full_file: &Path) -> std::io::Re
 /// The handoff of a conversation, written into `dir`: the file, and the
 /// message that tells the other agent to read it.
 pub fn write(dir: &Path, from: &str, id: &str, cwd: &str, turns: &[Turn]) -> Result<(PathBuf, String), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // (made by an earlier mallee, others can read it, and what is in it)
+    std::fs::create_dir_all(dir).and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
     let name = format!("{from}-{}", if id.is_empty() { "new" } else { id });
     let file = dir.join(format!("{name}.md"));
     let full_file = dir.join(format!("{name}-full.md"));
@@ -86,7 +94,7 @@ pub fn write(dir: &Path, from: &str, id: &str, cwd: &str, turns: &[Turn]) -> Res
          What it thought and what its tools gave back are not in it: read the files and run things again for that.\n"
     );
     let body = body(from, turns, &head, &full_file).map_err(|e| format!("{}: {e}", full_file.display()))?;
-    std::fs::write(&file, format!("{head}{body}")).map_err(|e| format!("{}: {e}", file.display()))?;
+    keep(&file, |out| write!(out, "{head}{body}")).map_err(|e| format!("{}: {e}", file.display()))?;
     let told = format!(
         "Read {} first: it is my conversation so far with {from} in this folder, written out by mallee because you cannot load {from}'s own. \
          Go on from it as if it had been with you, and do not do again what it says is done.",
@@ -100,7 +108,7 @@ pub fn add_recap(file: &Path, recap: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let at = text.find("run things again for that.\n").map_or(0, |i| i + "run things again for that.\n".len());
     let (head, rest) = text.split_at(at);
-    std::fs::write(file, format!("{head}\n## Recap\n\n{recap}\n\n## The conversation\n{rest}")).map_err(|e| format!("{}: {e}", file.display()))
+    keep(file, |out| write!(out, "{head}\n## Recap\n\n{recap}\n\n## The conversation\n{rest}")).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// Between the handoff's words and what the person says with them.
@@ -136,6 +144,26 @@ mod tests {
         let (recap, convo, asked) = (text.find("## Recap").unwrap(), text.find("## The conversation").unwrap(), text.find("fix it\n").unwrap());
         assert!(text.find("handed over").unwrap() < recap && recap < convo && convo < asked);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_handoff_is_for_this_person_alone_also_where_an_earlier_one_was_not() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("handoffs");
+        std::fs::create_dir(&dir).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for name in ["claude-c1.md", "claude-c1-full.md"] {
+            std::fs::write(dir.join(name), "before").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let turns = vec![Turn { kind: "tool".into(), text: "x".repeat(BUDGET), ..Default::default() }];
+        let (file, _) = write(&dir, "claude", "c1", "/w", &turns).unwrap();
+        let written = mode(&file);
+        add_recap(&file, "Goal: fix it.").unwrap();
+        assert_eq!((mode(&dir), written, mode(&file), mode(&dir.join("claude-c1-full.md"))), (0o700, 0o600, 0o600, 0o600));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Goal: fix it."));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing is left beside them");
     }
 
     #[test]

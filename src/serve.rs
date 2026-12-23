@@ -63,8 +63,37 @@ pub(crate) enum Refusal {
     AnotherTurn(String),
     /// Nothing was typed: it was gone on from there already, or something newer was said to it.
     WentOn,
+    /// A switch of the model that wasn't made, nothing changed: its code, and why.
+    NotSwitched(&'static str, String),
     /// Anything else. Words that were being sent can stand in the agent's box.
     Message(String),
+}
+
+/// A switch that was refused, as every other call says it.
+fn not_switched(why: crate::session::NotSwitched) -> Refusal {
+    use crate::session::NotSwitched::*;
+    let said = why.to_string();
+    match why {
+        Busy(_) => Refusal::Busy(said),
+        Asks(_) => Refusal::NotSwitched("asks", said),
+        Draft(_) => Refusal::Draft(said),
+        OwnScreen(_) => Refusal::OwnScreen(said),
+        Unsupported(_) => Refusal::Unsupported(said),
+        Maybe(_) => Refusal::Maybe(said),
+        Gone(_) => Refusal::NotSwitched("gone", said),
+        Failed(_) => Refusal::NotSwitched("failed", said),
+    }
+}
+
+#[test]
+fn a_switch_that_was_refused_has_a_code() {
+    use crate::session::NotSwitched::*;
+    // (a page takes an error without one for something that may have gone)
+    for (why, code) in [(Busy("x".into()), "busy"), (Asks("x".into()), "asks"), (Draft("x".into()), "draft"), (OwnScreen("x".into()), "own_screen"),
+        (Unsupported("x".into()), "unsupported"), (Gone("x".into()), "gone"), (Maybe("x".into()), "maybe"), (Failed("x".into()), "failed")] {
+        let reply = not_switched(why).reply(Value::Null);
+        assert_eq!((reply["code"].as_str(), reply["error"].as_str()), (Some(code), Some("x")));
+    }
 }
 
 pub(crate) const WENT_ON: &str = "Someone went on from there already, or wrote something since. Nothing was sent.";
@@ -93,6 +122,7 @@ impl Refusal {
             Self::Maybe(error) => json!({"id": id, "code": "maybe", "error": error}),
             Self::AnotherTurn(error) => json!({"id": id, "code": "another_turn", "error": error}),
             Self::WentOn => json!({"id": id, "code": "went_on", "error": WENT_ON}),
+            Self::NotSwitched(code, error) => json!({"id": id, "code": code, "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
     }
@@ -203,8 +233,9 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         let _ = tx.send(Msg::Request(None));
     });
     let out = Output::new(std::fs::File::from(stdout), &s, Duration::from_secs(45));
-    let home = project.as_ref().filter(|_| sessions).map(|dir| Home::new(dir.clone()));
+    let mut home = project.as_ref().filter(|_| sessions).map(|dir| Home::new(dir.clone()));
     let key = if sessions { only_mallee(args.iter().any(|a| a == "--phone")) } else { None };
+    if let Some(home) = &mut home { home.web = args.iter().any(|a| a == "--web") && ["SSH_CONNECTION", "SSH_ORIGINAL_COMMAND"].iter().all(|k| std::env::var_os(k).is_none()); }
     let hello = project.as_ref().map(|_| if let Some(home) = &home { with_home(sessions_greeting(key), &home.host) }
         else { greeting(machines, crate::alone::projects(&crate::config_file("projects"))) });
     let inbox = project.map(|dir| {
@@ -345,7 +376,11 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
                 let disconnected = e == crate::session::CODEX_LOCKED || (s.home() && matches!(msg, Msg::Started(_)));
                 say(&mut out, &json!({"event": "send_failed", "error": e, "disconnected": disconnected}))?;
             }
-            if let Some(Msg::Recap(kind, Some(text))) = said.take(s, msg) {
+            // up, but not put in the old one's place, which was spoken to meanwhile: the words did not go
+            let (words, pane) = (matches!(msg, Msg::Started(Ok(_))) && s.starting.as_ref().is_some_and(|st| st.words.is_some()), s.pane());
+            let took = said.take(s, msg);
+            if words && s.starting.is_none() && s.pane() == pane { say(&mut out, &json!({"event": "send_failed", "error": s.note, "disconnected": false}))?; }
+            if let Some(Msg::Recap(kind, Some(text))) = took {
                 say(&mut out, &json!({"event": "recap", "kind": format!("{kind:?}").to_lowercase(), "text": text}))?;
             }
         }
@@ -549,6 +584,11 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     if s.phone_lease.is_some() && !matches!(method, "state" | "say" | "answer" | "interrupt") {
         return Err("Open the koala on the desktop to do that.".into());
     }
+    // not sent before and pressed again, and the terminal sent the same words since they first left: they went, and don't go twice
+    // ponytail: words typed in the agent's own screen are seen only once a turn has them
+    if method == "say" && let (Some(age), Some(words)) = (p["again"].as_u64(), text("text")) && crate::acts::went_since(&s.pane(), words, age) {
+        return Ok(json!({"through": 0}));
+    }
     match method {
         "say" | "answer" if s.phone_lease.is_some() => s.target().check_phone()?,
         "say" | "shared_say" | "answer" | "mode" | "model" => s.target().check_input()?,
@@ -623,7 +663,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             s.model = text("model").ok_or("model: no model")?.into();
             if let Some(effort) = text("effort") { s.effort = effort.into(); }
         }
-        "model" => s.switch_model(text("model").ok_or("model: no model")?, text("effort")),
+        "model" => { s.try_switch(text("model").ok_or("model: no model")?, text("effort")).map_err(not_switched)?; }
         "hand" => s.hand(text("agent").ok_or("hand: no agent")?, text("model"), text("effort")),
         // the thread carried on by a new conversation (another agent, or the same), all of it or its first `keep` turns
         "fork" => s.fork(text("agent"), text("model"), text("effort"), p["keep"].as_u64().map(|n| n as usize)),
@@ -729,6 +769,10 @@ pub(crate) fn state(s: &Session) -> Value {
         let target = koala::Target::selected(s);
         if let Some(t) = &target { value["conv"] = json!(t.conv); }
         value["target"] = json!(target);
+    }
+    if let Some((id, sides)) = &s.cut { value["cut"] = json!({"id": id, "sides": sides}); }
+    else if let Some(w) = s.switch.as_ref().filter(|w| w.at != crate::switching::At::Done && !w.put_away) {
+        value["switch"] = json!({"id": w.id, "to": {"agent": s.runs(), "model": w.model, "effort": w.effort}, "at": w.at, "error": w.why.map(|why| why.said())});
     }
     if let Some(open) = &s.opened {
         open.tell(s, &mut value);
@@ -1235,11 +1279,28 @@ mod tests {
         mux::starts_up(&pane);
         let (tx, rx) = mpsc::channel();
         let target = crate::session::Target { pane, agent: "claude".into(), ..Default::default() };
-        let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, mpsc::channel().1);
+        let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target.clone())), tx, mpsc::channel().1);
         let said = ask(&mut s, "say", &json!({"text":"fix it"}));
         // before the call is answered: nothing is left waiting
         let why = rx.try_iter().find_map(|m| match m { Msg::SendFailed(_, why) => Some(why), _ => None });
+        // the terminal sent these: pressed again they are answered as sent, and go nowhere. All others take the usual way, refused here
+        crate::acts::went(&target.pane, "fix it");
+        std::thread::sleep(Duration::from_millis(50));
+        let goes = |text: &str, again: Value| {
+            let (tx, rx) = mpsc::channel();
+            let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target.clone())), tx, mpsc::channel().1);
+            let told = ask(&mut s, "say", &json!({"text": text, "again": again})).ok();
+            (rx.try_iter().any(|m| matches!(m, Msg::SendFailed(..))), told == Some(json!({"through": 0})))
+        };
+        let same = goes("fix it", json!(60_000));
+        // other words; sent before these first left; no age that can be read
+        let others = [("fix that", json!(60_000)), ("fix it", json!(1)), ("fix it", json!(-60_000)), ("fix it", json!("60000")), ("fix it", Value::Null), ("fix it", json!(u64::MAX))].map(|(text, again)| goes(text, again));
+        // told to the agent that was there before
+        let pid = mux::pid(&target.pane).unwrap();
+        mux::tag(&target.pane, "went", &mux::tagged(&target.pane, "went").replace(&format!(" {pid} "), " 1 "));
+        let before = goes("fix it", json!(60_000));
         tmux(&["kill-server"]);
+        assert_eq!((same, others, before), ((false, true), [(true, false); 6], (true, false)));
         assert!(said.is_ok() && s.pending.is_none());
         assert_eq!(why.as_deref(), Some(mux::STILL_STARTING));
     }

@@ -508,7 +508,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         else if !a.tabs.is_empty() && a.options.get(pick as usize - 1).is_some_and(|s| s == "Submit answers") { "Submit answers".into() }
         // (not on which machine, nor a sub's name: those are known a moment later, and the button would grow under a click meant for
         // the one beside it. The card's first row says them)
-        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "⏎ " }, if app.is_koala() { "koala" } else { &app.session.agent }) };
+        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "⏎ " }, if app.is_koala() { "koala" } else { app.session.runs() }) };
     let terminal = if w >= 42 { app.keys.button("Answer in Terminal", "ctrl-\\") } else { "Terminal".into() };
     let mut items = vec![(choose.as_str(), Hit::Submit)];
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
@@ -1622,7 +1622,7 @@ pub(crate) fn agent_mark(who: &str) -> Span<'static> {
 /// `here`: of the agent the thread is with now, not one it was handed over from. `at`: "" for now.
 fn header(app: &App, who: &str, here: bool, at: &str) -> Line<'static> {
     let m = agent_mark(if app.is_koala() && here { "mallee" } else { who });
-    let name = if here { app.agent_name() } else { who };
+    let name = if !here { who } else if who == app.session.agent { app.agent_name() } else { app.running_name() };
     let began = crate::types::seconds(at);
     // its machine, where the turn is known to be this pane's: begun since it runs, or since mallee follows it
     let place = app.thread_pane().filter(|p| here && (at.is_empty() || began.is_some_and(|t| t + 5 >= p.since.map_or(app.followed.1, |s| s as i64))));
@@ -1728,6 +1728,9 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let fresh = |t: &&Turn| app.session.live_from.is_none_or(|from| crate::types::seconds(&t.at).is_none_or(|at| at >= from));
     let mut turns: Vec<&Turn> = app.session.before.iter().chain(app.session.live.values().map(|t| &**t).filter(fresh)).collect();
     let mut who = turns.iter().find(|t| t.kind == "switch").map_or(app.session.agent.clone(), |t| t.from.clone());
+    // (after the last switch it is the one that runs: the other one takes over only with what is said next)
+    let taken = app.session.before.iter().rev().find(|t| t.kind == "switch").filter(|_| app.session.runs() != app.session.agent);
+    let after = |t: &Turn| if taken.is_some_and(|l| std::ptr::eq(l, t)) { app.session.runs().to_string() } else { t.to.clone() };
     let width = (app.reading as usize).saturating_sub(GUTTER);
     // blocks and cards take the page; words stop where a line still reads well
     let prose = width.min(READING as usize);
@@ -1762,7 +1765,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let earlier = unlaid + if unlaid > 0 { app.session.frozen() } else { 0 };
     app.earlier.set(earlier);
     if unlaid > 0 {
-        if let Some(s) = turns[..unlaid].iter().rev().find(|t| t.kind == "switch") { who = s.to.clone(); }
+        if let Some(s) = turns[..unlaid].iter().rev().find(|t| t.kind == "switch") { who = after(s); }
         turns.drain(..unlaid);
         out.push(Line::styled(format!("↑ {earlier} earlier turns · scroll up to read them"), dim()));
         out.push(Line::default());
@@ -1941,7 +1944,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             if head.is_none() && matches!(t.kind.as_str(), "said" | "tool" | "did" | "thought" | "question") {
                 out.push(Line::default());
                 head = Some(out.len());
-                here.set(who == app.session.agent && handed_at.is_none_or(|i| at > i));
+                here.set(who == app.session.runs() && handed_at.is_none_or(|i| at > i));
                 began.clone_from(&t.at);
                 out.push(Line::default());
             }
@@ -2108,7 +2111,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 spans.extend(mid);
                 spans.push(Span::styled(format!(" {}", "─".repeat(width.saturating_sub(w + side))), branch()));
                 out.push(Line::from(spans));
-                who = t.to.clone();
+                who = after(t);
             }
             kind => {
                 if let Some(format) = thread.event_format(&who, kind) {
@@ -2170,7 +2173,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if app.session.state.asks.is_none() && !streaming && ((app.session.working() && (head.is_none() || app.session.pending.is_some())) || (app.session.hand_started.is_some() && head.is_none())) {
         out.push(Line::default());
         // not a mark alone: koala shows its mini thinking mark, other agents keep the spinner
-        out.push(header(app, &app.session.agent, true, ""));
+        out.push(header(app, if app.session.starting.is_some() { &app.session.agent } else { app.session.runs() }, true, ""));
         if app.is_koala() && let Some(size) = LOGO.by_name("mini") {
             for r in 0..size.height {
                 out.push(Line::from(Span::raw(format!("{MINI}{r}"))));
@@ -2755,7 +2758,7 @@ impl Draft {
         }
         let ready = quiet && !app.input.text.trim().is_empty();
         let mode = vim_mode(app).is_some();
-        if let Some(send) = self.send && !card_has_keys(app) && (mode || !inline || ready && app.scroll == 0) {
+        if let Some(send) = self.send && !card_has_keys(app) && app.cut().is_none() && (mode || !inline || ready && app.scroll == 0) {
             let row = area.bottom() - 1;
             let len = Span::raw(&send).width() as u16;
             let style = if mode {
@@ -2883,12 +2886,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         };
         (hints, vec![])
     } else if app.overlay == Overlay::Ribbon {
-        let mut hints = vec![key("enter"), word(" select  "), key("up down"), word(" model")];
-        if app.input.text.is_empty() {
-            let (families, at) = app.ribbon_families();
-            if families.get(at).is_some_and(|(_, es)| es.len() > 1) { hints.extend([word("  "), key("left right"), word(" effort")]); }
-            else if w < 34 { hints.extend([word("  "), key("tab"), word(" agent")]); }
-        }
+        let mut hints = vec![key("enter"), word(" choose  "), key("up down"), word(if app.input.text.is_empty() { " row" } else { " model" })];
+        if app.input.text.is_empty() && !matches!(app.ribbon_row, crate::Row::Does(_)) { hints.extend([word("  "), key("left right"), word(" choice")]); }
         let back = if w >= 48 { vec![key("esc"), word(" back")] } else { vec![key("esc")] };
         (hints, back)
     } else if !menu.is_empty() {
@@ -2901,8 +2900,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         hints.extend([word("   "), key("esc")]);
         (hints, vec![])
     } else if app.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
-        if let Some(error) = &app.question.error {
-            return put(frame, x, y, w, Line::styled(error.clone(), Style::new().fg(Color::Yellow)));
+        if let Some(error) = app.question.error.as_deref().or(app.session.refusal()) {
+            return put(frame, x, y, w, Line::styled(error.to_owned(), Style::new().fg(Color::Yellow)));
         }
         use ratatui::crossterm::event::KeyCode;
         let hint = |k, what| app.keys.questions.hint(&app.keys, k, what);
@@ -2941,7 +2940,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         }
         (vec![word(&help)], vec![])
     } else if app.session.stopping.is_some() {
-        (vec![Span::styled(format!("{} Stopping {}", spin(), app.session.agent), Style::new().fg(Color::Yellow))], vec![])
+        (vec![Span::styled(format!("{} Stopping {}", spin(), app.session.runs()), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.state.sign_in {
         (vec![Span::styled("Sign in from the agent's terminal", Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") || app.session.note == mallee::acts::STILL || app.refused_card() {
@@ -2953,7 +2952,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
     } else if loading(app) && !app.session.note.starts_with("Draft ") {
         // what goes on while it works or starts: here, at the bottom, by the card (the mallee up top keeps its face)
         let (_, says, c) = mood(app);
-        let (says, c) = if app.session.refused_at_work() { (app.session.note.clone(), Color::Yellow) } else { (format!("{}  {says}", spin()), c) };
+        let (says, c) = if app.session.refused_at_work() || app.session.refusal().is_some() { (app.session.note.clone(), Color::Yellow) } else { (format!("{}  {says}", spin()), c) };
         let left = vec![Span::styled(says, Style::new().fg(c))];
         let right = if app.session.working() && !card_has_keys(app) { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
         (left, right)
@@ -3240,130 +3239,129 @@ pub fn families(models: &[String]) -> Vec<(String, Vec<(String, usize)>)> {
     out
 }
 
-/// A single scrollable list above the search field. The model being used and the keyboard
-/// selection are independent, including when searching across agents.
+/// The switch, above the search field: agent, model and effort each in a row, what Enter does, and what can be done with
+/// the conversation. What runs now is underlined, what is in hand is filled. Typed, the models found across all agents.
 fn ribbon(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
-    let agents = app.ribbon_agents();
-    let (ai, mi) = app.ribbon;
-    let Some(agent) = agents.get(ai) else { return };
-    let models = app.session.models_of(agent);
-    let families = families(&models);
-    let query = &app.input.text;
-    let searching = !query.is_empty();
-    let found = if searching { app.ribbon_found() } else { vec![] };
-    let (count, at) = if searching {
-        (found.len(), mi.min(found.len().saturating_sub(1)))
-    } else {
-        let held = families.iter().position(|(_, es)| es.iter().any(|(_, i)| *i == mi)).unwrap_or(0);
-        (families.len(), held)
-    };
-    let to = if searching { found.get(at).map(|(i, _)| &agents[*i]) } else { Some(agent) };
-    let carry = !app.session.home() && to.is_some_and(|a| *a != app.session.agent) && !app.session.target().conversation.is_empty();
-    let recent = app.session.recent_models();
-    let current_models = if *agent == app.session.agent { &models } else { &app.session.models_of(&app.session.agent) };
-    let current = current_model(current_models, &app.session.model).map(|i| &current_models[i]);
-    let heading = u16::from(y >= 8);
-    let tabs = u16::from(y >= 5);
-    let gap = u16::from(y >= 14);
-    let history = !recent.is_empty() && !searching && y >= 12;
-    let note = carry && y >= 7;
-    let fixed = heading + tabs + gap + u16::from(history) + u16::from(note) + 1;
-    let room = y.saturating_sub(fixed + 3).clamp(1, 10) as usize;
-    let visible = count.max(1).min(room);
-    let start = at.saturating_sub(visible / 2).min(count.saturating_sub(visible));
-    let top = y.saturating_sub(fixed + visible as u16);
-    clear_menu(app, frame, x, top.saturating_sub(1), w, y);
-    if heading > 0 {
-        let mut title = if searching { "All models" } else { "Models" }.to_string();
-        if let Some(target) = to.filter(|_| carry) { title += &format!(" · Hand off to {target}"); }
-        let pos = if count == 0 { "0 matches".into() } else { format!("{} of {count}", at + 1) };
-        put(frame, x, top, w.saturating_sub(pos.len() as u16 + 1), Line::styled(title, HOME_TEXT.bold()));
-        put_right(frame, x, top, w, Line::styled(pos, HOME_META));
-    }
-    if tabs > 0 { dock(app, frame, x, top + heading, w); }
-    let first = top + heading + tabs + gap;
-    if searching {
-        if found.is_empty() { put(frame, x, first, w, Line::styled("  No matching models", HOME_META)); }
-        for (k, (a, model)) in found.iter().enumerate().skip(start).take(visible) {
-            let provider = &agents[*a];
-            let on = k == at;
-            let row = first + (k - start) as u16;
-            let mut line = vec![Span::styled(if on { "› " } else { "  " }, home_key().bold())];
-            line.extend(logo(provider));
-            line.push(Span::styled(sidebar_field(provider, 10), HOME_META));
-            let tag = if *provider == app.session.agent && current == Some(model) { "✓ Current" } else { "" };
-            let room = (w as usize).saturating_sub(line.iter().map(Span::width).sum::<usize>() + shown(tag) + 3);
-            line.extend(lit_words(&middle(model, room), query, if on { HOME_TEXT.bold() } else { HOME_TEXT }));
-            put(frame, x, row, w, menu_line(line, tag, w, on));
-            hit(app, x, row, w, 1, Hit::Model(k));
+    let says = app.switch_line().filter(|_| y >= 5);
+    if app.input.text.is_empty() { choose(app, frame, x, y, w, says.is_some()) } else { find_model(app, frame, x, y, w, says.is_some()) }
+    if let Some(says) = says {
+        let (says, style, does) = says.map_or_else(|why| (why, Style::new().fg(Color::Yellow), String::new()), |says| (says, HOME_TEXT, app.keys.hint("enter", "switch")));
+        let len = shown(&does) as u16;
+        let room = w.saturating_sub(len + 3);
+        // (its first sentence where both don't fit)
+        let first = says.split_inclusive(". ").next().unwrap_or(&says).trim_end();
+        let words = if shown(&says) <= room as usize { says.clone() } else { first.to_string() };
+        put(frame, x + 2, y - 1, room, Line::styled(words, style));
+        if len > 0 {
+            put_right(frame, x, y - 1, w, Line::styled(does, home_key()));
+            hit(app, x + w - len, y - 1, len, 1, Hit::RibbonRow(crate::Row::Model));
         }
-    } else {
-        let col = families.iter().map(|(name, _)| shown(name)).max().unwrap_or(0).clamp(14, 40).min(w as usize / 2);
-        for (k, (family, efforts)) in families.iter().enumerate().skip(start).take(visible) {
-            let row = first + (k - start) as u16;
-            let on = k == at;
-            let active = efforts.iter().position(|(_, i)| *agent == app.session.agent && current == models.get(*i));
-            let index = efforts.iter().position(|(_, i)| *i == mi).or(active).unwrap_or(0);
-            let id = efforts[index].1;
-            let tag = match active {
-                Some(j) if j != index => format!("Current · {}", if efforts[j].0.is_empty() { "auto" } else { &efforts[j].0 }),
-                Some(_) => "✓ Current".into(),
-                None => String::new(),
-            };
-            let name = if family.is_empty() { "Agent default" } else { family.as_str() };
-            let has_effort = efforts.iter().any(|(e, _)| !e.is_empty());
-            // Stepping between efforts should leave the arrow targets in the same columns.
-            let tag_w = active.filter(|_| efforts.len() > 1).map_or(shown(&tag), |j| shown("Current · ") + shown(&efforts[j].0).max(4));
-            let available = (w as usize).saturating_sub(tag_w + 5);
-            let name_w = if has_effort { col.min(available.saturating_sub(12)) } else { available };
-            let mut line = vec![
-                Span::styled(if on { "› " } else { "  " }, home_key().bold()),
-                Span::styled(sidebar_field(&middle(name, name_w), name_w), if on { HOME_TEXT.bold() } else { HOME_TEXT }),
-            ];
-            hit(app, x, row, w, 1, Hit::Model(id));
-            if has_effort {
-                let full = efforts.iter().map(|(e, _)| if e.is_empty() { 6 } else { shown(e) + 2 }).sum::<usize>() <= available - name_w;
-                for (j, (effort, i)) in efforts.iter().enumerate() {
-                    if !full && j != index { continue; }
-                    let effort = if effort.is_empty() { "auto" } else { effort.as_str() };
-                    let label = if full { format!(" {effort} ") } else { format!("‹ {effort} ›") };
-                    let at = x + line.iter().map(Span::width).sum::<usize>() as u16;
-                    let len = (shown(&label) as u16).min((x + w).saturating_sub(at));
-                    hit(app, at, row, len, 1, Hit::Model(*i));
-                    if !full && len >= 3 {
-                        hit(app, at, row, 1, 1, Hit::Effort(efforts[j.saturating_sub(1)].1));
-                        hit(app, at + len - 1, row, 1, 1, Hit::Effort(efforts[(j + 1).min(efforts.len() - 1)].1));
-                    }
-                    line.push(Span::styled(label, if *i == mi { HOME_TEXT.bold().underlined() } else { HOME_META }));
-                }
-            }
-            put(frame, x, row, w, menu_line(line, &tag, w, on));
-        }
-    }
-    let mut row = first + visible as u16;
-    if history {
-        let mut line = Line::styled("Recent   ", HOME_META);
-        for (k, (a, m)) in recent.iter().enumerate() {
-            let mut entry = logo(a);
-            entry.push(Span::styled(m.clone(), HOME_TEXT));
-            let at = line.width() as u16;
-            let len = entry.iter().map(Span::width).sum::<usize>() as u16;
-            if at + len > w { break; }
-            hit(app, x + at, row, len, 1, Hit::Recent(k));
-            line.extend(entry);
-            line.push_span(Span::raw("   "));
-        }
-        put(frame, x, row, w, line);
-        row += 1;
-    }
-    if note {
-        put(frame, x, row, w, Line::styled(if w >= 70 { "Handoff includes messages and steps. Thoughts and tool output stay here." } else { "Handoff shares messages and steps only" }, HOME_META));
     }
     app.input.draw_field(frame, Rect::new(x, y, w, 1));
-    if !searching {
-        put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Search models across agents", HOME_META));
+    if app.input.text.is_empty() {
+        put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Find a model", HOME_META));
     }
     hit(app, x, y, w, 1, Hit::Search);
+}
+
+fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
+    let (agents, (ai, _), session) = (app.ribbon_agents(), app.ribbon, &app.session);
+    // (one picked to take over with the next message doesn't run yet)
+    let own = agents.get(ai) == Some(&session.agent) && session.runs() == session.agent;
+    let (families, held) = app.ribbon_families();
+    let runs = current_model(&session.models_of(&session.agent), &session.model).filter(|_| own);
+    let models = families.iter().map(|(name, es)| {
+        // (the family in hand keeps its effort when it is clicked)
+        let at = es.iter().map(|(_, i)| *i).find(|i| *i == app.ribbon.1).unwrap_or(es[0].1);
+        (if name.is_empty() { "default".into() } else { name.clone() }, es.iter().any(|(_, i)| Some(*i) == runs), Hit::Model(at))
+    }).collect();
+    let mut rows = vec![
+        (crate::Row::Agent, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), a == session.runs(), Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
+        (crate::Row::Model, "Model", models, Some(held)),
+    ];
+    let efforts: Vec<_> = app.ribbon_efforts().into_iter().enumerate()
+        .map(|(k, (e, i))| { let now = own && i.map_or(app.ribbon_stays() && e == session.effort, |i| Some(i) == runs); (e, now, Hit::Effort(k)) }).collect();
+    if !efforts.is_empty() { rows.push((crate::Row::Effort, "Effort", efforts, app.ribbon_effort_at())); }
+    let does = app.ribbon_does();
+    // (one that is gone: Model is in hand again)
+    let doing = does.iter().position(|(what, ..)| app.ribbon_row == crate::Row::Does(*what));
+    let in_hand = if doing.is_none() && matches!(app.ribbon_row, crate::Row::Does(_)) { crate::Row::Model } else { app.ribbon_row };
+    let below = u16::from(says);
+    let room = (y.saturating_sub(rows.len() as u16 + below + 2) as usize).min(does.len());
+    let gap = u16::from(room > 0);
+    let top = y.saturating_sub(rows.len() as u16 + below + room as u16 + gap);
+    clear_menu(app, frame, x, top.saturating_sub(1), w, y);
+    let mut at = top;
+    for (row, name, choices, picked) in rows {
+        let on = in_hand == row;
+        put(frame, x, at, 10, Line::from(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(name, if on { HOME_TEXT.bold() } else { HOME_META })]));
+        choices_row(app, frame, x + 10, at, w.saturating_sub(10), choices, picked, on);
+        at += 1;
+    }
+    let first = doing.unwrap_or(0).saturating_sub(room.saturating_sub(1)).min(does.len() - room);
+    for (k, (name, key, why)) in does.iter().enumerate().skip(first).take(room) {
+        let (on, row) = (doing == Some(k), at + gap + (k - first) as u16);
+        let style = match (why, on) { (Some(_), _) => HOME_META, (_, true) => HOME_TEXT.bold(), _ => HOME_TEXT };
+        let right = why.clone().unwrap_or_else(|| if key.is_empty() { String::new() } else { app.keys.shown(key) });
+        put(frame, x, row, w, menu_line(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(*name, style)], &right, w, on));
+        hit(app, x, row, w, 1, Hit::RibbonRow(crate::Row::Does(*name)));
+    }
+}
+
+/// Choices beside each other, from the first that leaves the one in hand in view; what doesn't fit is counted at the end.
+#[allow(clippy::too_many_arguments)]
+fn choices_row(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, choices: Vec<(String, bool, Hit)>, picked: Option<usize>, on: bool) {
+    let more = |n: usize| if n > 0 { format!(" +{n}") } else { String::new() };
+    let wide = |name: &str| (shown(name) + 2).min(w as usize);
+    let last = picked.unwrap_or(0).min(choices.len().saturating_sub(1));
+    let room = (w as usize).saturating_sub(shown(&more(choices.len())));
+    let mut start = 0;
+    while start < last && choices[start..=last].iter().map(|(n, ..)| wide(n)).sum::<usize>() > room { start += 1; }
+    let (all, mut at) = (choices.len(), 0);
+    for (k, (name, now, to)) in choices.into_iter().enumerate().skip(start) {
+        let len = wide(&name).min(room);
+        if at + len > room {
+            put(frame, x + at as u16, y, w - at as u16, Line::styled(more(all - k), HOME_META));
+            break;
+        }
+        let held = picked == Some(k);
+        let mut style = if held { HOME_TEXT.bg(HOME_SELECTED) } else { HOME_META };
+        if held && on { style = style.bold(); }
+        if now { style = style.underlined(); }
+        let pad = if held { Style::new().bg(HOME_SELECTED) } else { Style::new() };
+        put(frame, x + at as u16, y, len as u16, Line::from(vec![Span::styled(" ", pad), Span::styled(middle(&name, len.saturating_sub(2)), style), Span::styled(" ", pad)]));
+        hit(app, x + at as u16, y, len as u16, 1, to);
+        at += len;
+    }
+}
+
+fn find_model(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
+    let (agents, query, found) = (app.ribbon_agents(), &app.input.text, app.ribbon_found());
+    let at = app.ribbon.1.min(found.len().saturating_sub(1));
+    let own = app.session.models_of(&app.session.agent);
+    let current = current_model(&own, &app.session.model).map(|i| &own[i]);
+    let heading = u16::from(y >= 8);
+    let below = u16::from(says);
+    let visible = found.len().max(1).min(y.saturating_sub(heading + below + 3).clamp(1, 10) as usize);
+    let start = at.saturating_sub(visible / 2).min(found.len().saturating_sub(visible));
+    let top = y.saturating_sub(heading + visible as u16 + below);
+    clear_menu(app, frame, x, top.saturating_sub(1), w, y);
+    if heading > 0 {
+        put(frame, x, top, w, Line::styled("Models", HOME_TEXT.bold()));
+        put_right(frame, x, top, w, Line::styled(if found.is_empty() { "0 matches".into() } else { format!("{} of {}", at + 1, found.len()) }, HOME_META));
+    }
+    if found.is_empty() { put(frame, x, top + heading, w, Line::styled("  No matching models", HOME_META)); }
+    for (k, (a, model)) in found.iter().enumerate().skip(start).take(visible) {
+        let (provider, on, row) = (&agents[*a], k == at, top + heading + (k - start) as u16);
+        let mut line = vec![Span::styled(if on { "› " } else { "  " }, home_key().bold())];
+        line.extend(logo(provider));
+        line.push(Span::styled(sidebar_field(provider, 10), HOME_META));
+        let tag = if *provider == app.session.agent && current == Some(model) { "✓ Current" } else { "" };
+        let room = (w as usize).saturating_sub(line.iter().map(Span::width).sum::<usize>() + shown(tag) + 3);
+        line.extend(lit_words(&middle(model, room), query, if on { HOME_TEXT.bold() } else { HOME_TEXT }));
+        put(frame, x, row, w, menu_line(line, tag, w, on));
+        hit(app, x, row, w, 1, Hit::Model(k));
+    }
 }
 
 /// A versioned model may match both its family and an exact effort variant.
@@ -4114,7 +4112,7 @@ fn mood(app: &App) -> (String, String, Color) {
         // left waiting a minute, it bounces
         let waited = app.session.asked_at.map_or(0, |a| a.elapsed().as_secs());
         let face = if waited >= 60 { ["ʕ°ᴥ°ʔ?!", " ʕ°ᴥ°ʔ?"][(ms / 400 % 2) as usize] } else { "ʕ°ᴥ°ʔ?" };
-        return (face.into(), format!("{} asks you", app.agent_name()), Color::Yellow);
+        return (face.into(), format!("{} asks you", app.running_name()), Color::Yellow);
     }
     if app.session.working() {
         let quiet = app.session.changed.max(app.session.screen_moved).elapsed().as_secs().min(secs);
@@ -4122,7 +4120,7 @@ fn mood(app: &App) -> (String, String, Color) {
             return ("ʕ•ᴥ•ʔ".into(), format!("No new output for {} · check Terminal", took(quiet as i64)), Color::Yellow);
         }
         if app.session.pending.is_some() && !app.session.state.working && app.session.hook != "busy" {
-            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.agent_name()), Color::Blue);
+            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.running_name()), Color::Blue);
         }
         if let Some(t) = tool.filter(|t| app.session.pending.is_none() || t.n > app.session.sent_after) {
             return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", running(&t.text).0), Color::Blue);
@@ -4135,7 +4133,7 @@ fn mood(app: &App) -> (String, String, Color) {
             return ("ʕ•ᴗ•ʔ".into(), format!("Writing reply{long}"), Color::Green);
         }
         if let Some(t) = last_tool.filter(|t| matches!(t.status.as_str(), "rejected" | "interrupted" | "error") && app.session.pending.is_none()) {
-            return ("!".into(), format!("Last tool {} · {} active{long}", t.status, app.session.agent), Color::Yellow);
+            return ("!".into(), format!("Last tool {} · {} active{long}", t.status, app.session.runs()), Color::Yellow);
         }
         // the agent's own word for it where its screen says one (Synthesizing…), as it says it
         let what = if live.doing.is_empty() { "Working".to_string() } else { format!("{}…", live.doing) };
@@ -4366,8 +4364,8 @@ fn subs_panel(app: &App, frame: &mut Frame) {
     let mut y = 2u16;
     // no subs of mallee's: the agent shown heads its subagents
     if app.session.tabs.is_empty() {
-        let mut l = logo(&app.session.agent);
-        l.extend([Span::styled(app.agent_name().to_string(), Style::new().fg(color(&app.session.agent)).bold()), Span::styled(if app.session.working() { "   working" } else { "   at rest" }, dim())]);
+        let mut l = logo(app.session.runs());
+        l.extend([Span::styled(app.running_name().to_string(), Style::new().fg(color(app.session.runs())).bold()), Span::styled(if app.session.working() { "   working" } else { "   at rest" }, dim())]);
         put(frame, x, y, w, Line::from(l));
         y += 1;
     }
@@ -4776,7 +4774,7 @@ fn shortcut_rows(keys: &crate::keys::Keys, vim_keys: bool, query: &str, w: u16) 
         }
     };
     group("Compose", &[
-        ("Keyboard shortcuts", "f1"), ("Palette · empty draft", "ctrl-k"), ("Commands", "ctrl-p"),
+        ("Keyboard shortcuts", "f1"), ("Palette · empty draft", "ctrl-k"), ("Agent and model", "ctrl-p"),
         ("Send or steer", "enter"), ("New line", "shift-enter"), ("New line", "ctrl-j"),
         ("Queue message", "alt-enter"), ("Recover queued message", "alt-up"), ("Mention file", "@"),
         ("Stop agent · empty draft", "esc"), ("Clear, stop or quit twice", "ctrl-c"),
@@ -5138,8 +5136,10 @@ fn sidebar(app: &App, frame: &mut Frame) {
     // no subs yet: the agent alone, and how it gets some
     if app.session.tabs.is_empty() {
         let mut row = vec![Span::styled("▌ ", Style::new().fg(accent()).bold())];
-        row.extend(logo(&app.session.agent));
-        row.extend([Span::styled(app.agent_name().to_string(), Style::new().bold()), Span::styled(format!(" {}", model_name(&app.session.model)), dim())]);
+        // (the model is the one of the agent picked)
+        let model = if app.session.runs() == app.session.agent { model_name(&app.session.model).to_string() } else { String::new() };
+        row.extend(logo(app.session.runs()));
+        row.extend([Span::styled(app.running_name().to_string(), Style::new().bold()), Span::styled(format!(" {model}"), dim())]);
         put(frame, x, y, w as u16, Line::from(row));
         put(frame, x, y + 1, w as u16, Line::styled("  no subs: it starts them with mallee sub", dim()));
         y += 3;
@@ -5749,7 +5749,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     }
     app.composer_at.set(if inline { (queue.y, input.bottom()) } else { (top, bottom) });
     if let Some(field) = field {
-        draw_chips(app, frame, queue, first_chip);
+        draw_chips(app, frame, queue, first_chip, input.y);
         field.draw(app, frame, input, first, gap, quiet);
     } else {
         composer(app, frame, cx, py, cw, n);
@@ -5782,14 +5782,17 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
 /// The composer: a card holding the chips (what waits for the turn) and the
 /// line you type on, `n` rows of it from py; its top edge's row.
 fn composer_chips(app: &App) -> u16 {
-    if app.overlay == Overlay::None { app.session.queue.len().min(2) as u16 } else { 0 }
+    if app.overlay == Overlay::None { app.session.queue.len().min(2) as u16 + app.cut().map_or(0, |_| crate::cut::ROWS) + app.switch_shown().map_or(0, |_| 1) } else { 0 }
 }
 
-fn draw_chips(app: &App, frame: &mut Frame, area: Rect, first: u16) {
+/// (never on the message's own rows, which begin at `until`: a low window has no room for all of them)
+fn draw_chips(app: &App, frame: &mut Frame, mut area: Rect, first: u16, until: u16) {
+    area.height = area.height.min(until.saturating_sub(area.y));
     if area.is_empty() { return; }
-    for (y, (i, chip)) in (area.y..area.bottom()).zip(chips(app).into_iter().enumerate().skip(first as usize)) {
-        hit(app, area.x, y, (chip.width() as u16).min(area.width), 1, Hit::Chip(i));
-        put(frame, area.x, y, area.width, chip);
+    let rows = app.cut_lines().into_iter().chain(app.switch_row()).chain(chips(app).into_iter().enumerate().map(|(i, chip)| (chip, Some(Hit::Chip(i)))));
+    for (y, (row, does)) in (area.y..area.bottom()).zip(rows.skip(first as usize)) {
+        if let Some(does) = does { hit(app, area.x, y, (row.width() as u16).min(area.width), 1, does); }
+        put(frame, area.x, y, area.width, one_row(row.spans, area.width as usize));
     }
 }
 
@@ -5805,7 +5808,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
             let amber = Style::new().fg(Color::Yellow);
             frame.render_widget(Block::default().style(Style::new().bg(ASKS)), Rect::new(x, top, w, height).intersection(frame.area()));
             for y in top..top + height { put(frame, x, y, 1, Line::styled("▌", amber)); }
-            let mut head = vec![Span::styled(format!("◆{CLEAR}"), amber), Span::styled(format!("{} asks you", app.agent_name()), amber.bold())];
+            let mut head = vec![Span::styled(format!("◆{CLEAR}"), amber), Span::styled(format!("{} asks you", app.running_name()), amber.bold())];
             let mut more = Vec::new();
             if let Some(parent) = app.parent_name() { more.push(format!("sub of {parent}")); }
             if let Some(p) = app.thread_pane() { more.push(mallee::places::host_label(&p.machine)); }
@@ -5813,7 +5816,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
             if app.box_has_keys() { more.push("↑ to answer".into()); }
             head.push(Span::styled(more.iter().map(|m| format!(" · {m}")).collect::<String>(), grey()));
             put(frame, x + 2, top, w.saturating_sub(4), one_row(head, w.saturating_sub(4) as usize));
-            draw_chips(app, frame, Rect::new(x + 2, top + 1, w.saturating_sub(4), composer_chips(app)), 0);
+            draw_chips(app, frame, Rect::new(x + 2, top + 1, w.saturating_sub(4), composer_chips(app)), 0, py);
             prompt(app, frame, x + 2, py, w.saturating_sub(4), n);
             return top;
         }
@@ -5826,7 +5829,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
         None if app.layout.mode == crate::tui::Mode::Canvas => {}
         None => card(frame, x, top, w, height),
     }
-    draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0);
+    draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0, py);
     // a column of room inside the card on each side, so the icon and Send don't touch its edges
     prompt(app, frame, x + 1, py, w.saturating_sub(2), n);
     top
@@ -6213,7 +6216,7 @@ fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u1
         let py = footer.saturating_sub(gap + n);
         field.draw(app, frame, Rect::new(x, py, w, n), 0, gap, quiet);
         let top = py.saturating_sub(1 + composer_chips(app));
-        draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0);
+        draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0, py);
         top
     } else {
         let n = composer_rows(app, w, frame.area().height);
@@ -6322,9 +6325,8 @@ fn needs_words(app: &App, r: &crate::DashRow) -> String {
 
 fn dock(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     let agents = app.ribbon_agents();
-    let picking = app.overlay == Overlay::Ribbon;
-    let selected = if picking { app.input.text.is_empty().then_some(app.ribbon.0) } else { agents.iter().position(|a| *a == app.session.agent) };
-    let hint = if picking && !app.input.text.is_empty() { "All agents".to_owned() } else if picking { app.keys.hint("tab", "agent") } else { format!("{}{} agent", app.keys.shown("left"), app.keys.shown("right")) };
+    let selected = agents.iter().position(|a| *a == app.session.agent);
+    let hint = format!("{}{} agent", app.keys.shown("left"), app.keys.shown("right"));
     let mut room = w;
     if w >= 34 {
         let len = (shown(&hint) as u16).min(w / 3);
@@ -6350,7 +6352,7 @@ fn dock(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     for (i, tab) in tabs.into_iter().enumerate().skip(start) {
         let len = (tab.width() as u16).min(room);
         if at + len > x + room { break; }
-        hit(app, at, y, len, 1, if picking { Hit::Agent(i) } else { Hit::Dock(i) });
+        hit(app, at, y, len, 1, Hit::Dock(i));
         put(frame, at, y, len, tab);
         at += len;
     }

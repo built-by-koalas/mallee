@@ -72,6 +72,7 @@ pub mod tab;
 pub mod tex;
 pub mod vim;
 pub mod sub;
+pub mod switching;
 pub mod threads;
 pub mod transcript;
 pub mod terminal_link;
