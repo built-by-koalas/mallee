@@ -547,7 +547,7 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
             let since = std::time::Instant::now();
             loop {
                 std::thread::sleep(Duration::from_millis(300));
-                if !crate::detail_of(&p.agent, &mux::capture(&p.id)).working { return Ok(()); }
+                if !crate::acts::draws_work(p) { return Ok(()); }
                 if since.elapsed() >= crate::session::STOP_TIMEOUT { return Err(format!("{} was told to stop and works on: check its screen or try again", p.name)); }
             }
         }

@@ -192,7 +192,9 @@ pub(crate) fn may_ask(p: &mux::Pane) -> Result<(), String> {
 /// For a person's own message from the browser: also to one at its limit whose hooks and screen still say that it works. A
 /// question open there and a message of this moment hold it as ever. And whether it is at its limit.
 pub(crate) fn takes_a_persons(p: &mux::Pane) -> Result<bool, String> {
-    if !last_refused(p) { return at_rest(p).map(|()| false); }
+    // (pi takes a person's words into its turn, and the page doesn't know of one that only its spinner shows)
+    let unsaid = || p.agent == "pi" && !matches!(sub::state(p), sub::State::Working | sub::State::Waiting);
+    if !last_refused(p) { return at_rest(p).or_else(|e| if unsaid() { no_news(p, false) } else { Err(e) }).map(|()| false); }
     if sub::state(p) == sub::State::Waiting { return Err(BUSY.into()); }
     no_news(p, false).map(|()| true)
 }
@@ -270,7 +272,7 @@ pub fn passes(why: &str) -> bool { [BUSY, JUST, switching::FIRST, switching::GOI
 /// At work by its hook or by its screen. `p` as it was listed just now.
 pub(crate) fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
 
-pub(crate) fn draws_work(p: &mux::Pane) -> bool { shows_work(&p.agent, &mux::capture(&p.id)) }
+pub(crate) fn draws_work(p: &mux::Pane) -> bool { shows_work(&p.agent, &crate::tmux::screen(&p.id, &p.agent)) }
 
 fn shows_work(agent: &str, screen: &str) -> bool {
     // (stopped, the call it stopped at still stands above, as if it did that)
