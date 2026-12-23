@@ -250,6 +250,7 @@ th { font-weight: 600; }
   .avatar { display: none; }
   .dock { padding: 0 10px 10px; }
   .b, .tic, .plain, .lost .b { min-height: 44px; }
+  .ideas button { min-height: 44px; }
   .b.sq, .tic { width: 44px; }
   .picks select { height: 44px; }
   .under .hint { display: none; }
