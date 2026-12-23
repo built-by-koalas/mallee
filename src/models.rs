@@ -565,7 +565,7 @@ pub fn may_start_unnamed_person_in(
     let Some(usable) = unnamed_blocked(rules, agent, list) else {
         return Ok(Started { model: String::new(), rule: None, checked: true });
     };
-    if let Some(prev) = last_used.filter(|m| !m.is_empty())
+    if let Some(prev) = last_used.filter(|m| !m.is_empty() && !(agent == "grok" && *m == "default"))
         && let Ok(started) = may_start_in(rules, agent, prev, list, false)
     {
         return Ok(started);
@@ -782,7 +782,7 @@ pub fn may_start_session(
         }
     };
     let eff_model = agy_with_effort(agent, model, effort);
-    if !model.is_empty() && current_model == Some(model) && eff_model == model {
+    if !model.is_empty() && !(agent == "grok" && model == "default") && current_model == Some(model) && eff_model == model {
         return check_own_in(&rules, agent, model, effort, list);
     }
     may_start_person_in(&rules, agent, &eff_model, effort, list, last_used)
@@ -794,7 +794,7 @@ pub fn may_switch(agent: &str, model: &str, effort: &str, own: Option<&str>) -> 
     let rules = load_no()?;
     let list = known_models_for(agent);
     let eff_model = agy_with_effort(agent, model, effort);
-    if !model.is_empty() && own == Some(model) && eff_model == model {
+    if !model.is_empty() && !(agent == "grok" && model == "default") && own == Some(model) && eff_model == model {
         return check_own_in(&rules, agent, model, effort, &list);
     }
     may_start_person_in(&rules, agent, &eff_model, effort, &list, None)
@@ -1663,6 +1663,26 @@ mod tests {
             may_start_session(&pi_info, "pi", "openai/gpt-6", "", Some("openai/gpt-6"), None).unwrap().model,
             "openai/gpt-6"
         );
+        // Eighth reading: grok's "default" is treated as unnamed by both doors and last_used.
+        let grok_models = vec![
+            Model { id: "default".into(), label: "default".into(), ..Model::default() },
+            Model { id: "grok-def".into(), label: "Grok Def".into(), ..Model::default() },
+            Model { id: "grok-other".into(), label: "Grok Other".into(), ..Model::default() },
+        ];
+        std::fs::write(agy_cache.join("models-grok.json"), serde_json::to_vec(&grok_models).unwrap()).unwrap();
+        let grok_info = vec![AgentInfo { name: "grok".into(), installed: true, models: grok_models, ..Default::default() }];
+        std::fs::write(&agy_cfg, "\"grok:grok-def\" = \"never\"\n").unwrap();
+        assert!(matches!(
+            may_start_session(&grok_info, "grok", "default", "", Some("default"), Some("default")),
+            Err(No::Rule(ref e)) if e.starts_with("Name a model for grok")
+        ));
+        assert!(matches!(
+            may_switch("grok", "default", "", Some("default")),
+            Err(No::Rule(ref e)) if e.starts_with("Name a model for grok")
+        ));
+        std::fs::write(&agy_cfg, "").unwrap();
+        assert!(may_start_session(&grok_info, "grok", "default", "", Some("default"), Some("default")).is_ok());
+        assert!(may_switch("grok", "default", "", Some("default")).is_ok());
         // Restore rules for the remaining door checks.
         std::fs::write(
             &agy_cfg,
