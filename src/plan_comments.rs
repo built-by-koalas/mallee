@@ -205,7 +205,7 @@ fn a_start_beside_the_thread_waits_until_the_whole_plan_was_shown() {
         let (mut app, _tx) = app();
         let plan = |app: &mut App, n: u64, last: &str| {
             let text = (1..=60).map(|i| format!("- bed {i}")).chain([last.to_string()]).collect::<Vec<_>>().join("\n");
-            app.session.live.insert(n, Box::new(Turn { n, kind: "said".into(), plan: Some(text), ..Default::default() }));
+            app.session.live.insert(n, Box::new(Turn { n, kind: "said".into(), plan: Some(text.into()), ..Default::default() }));
             app.session.take(Msg::Recapped); // any news: the plan is read again
         };
         let draw = |app: &mut App, down: usize| {
