@@ -3557,10 +3557,8 @@ impl App {
             _ => if let KeyCode::Char(c) = key {
                 // a number answers, as in the Inbox: at once only where it can be nothing else ("10 minutes")
                 if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
-                    if own && !multi && self.question.paused.is_some() {
-                        // the words begun before are in the field at once: what is seen there is what goes
-                        self.question.type_words(&c.to_string());
-                    } else if own && !multi {
+                    // (words begun before stay aside, for when their own choice is taken)
+                    if own && !multi {
                         self.question.pick = Some(n as usize - 1);
                         self.question.digit = Some(c);
                     } else { self.answer(n.into()); }

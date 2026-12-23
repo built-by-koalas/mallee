@@ -611,10 +611,13 @@ fn a_number_marks_then_moves_or_goes_on_with_the_words_begun() {
         types(&mut app, "1 or");
         assert_eq!(field(&app), Some("1 or"));
         app.key(KeyCode::Esc.into());
-        // the first number shows what goes with it
+        // the words begun wait: a number is a choice as ever, and they don't go with it
         types(&mut app, "2");
-        assert_eq!(field(&app), Some("1 or2"));
+        assert_eq!((field(&app), app.question.pick), (None, Some(1)));
+        assert_eq!(app.question.paused.as_ref().map(|w| w.text.as_str()), Some("1 or"));
         assert!(!app.question.sending);
+        types(&mut app, "\n");
+        assert!(app.question.sending && app.answer_words.is_none(), "{:?}", app.question.error);
     });
 }
 
