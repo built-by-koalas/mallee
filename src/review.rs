@@ -2560,7 +2560,7 @@ impl Review {
                 KeyCode::Backspace => {
                     self.filter.pop();
                 }
-                KeyCode::Char(c) => self.filter.push(c),
+                KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => self.filter.push(c),
                 _ => {}
             }
             // the cursor kept on what is still shown: else the first file that is
@@ -5311,6 +5311,7 @@ mod tests {
         r.tree_room.set(false);
         r.filtering = true;
         assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        r.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
         assert_eq!(r.filter, "t");
         assert!(!r.tree_over && !r.tree_hidden);
 
