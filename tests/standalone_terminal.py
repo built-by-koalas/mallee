@@ -302,6 +302,20 @@ def at_its_limit(root):
     print("PASS  a codex at its limit is said to be, in its own words")
 
 
+def two_starts(root):
+    """Two tasks given at once, one codex idle: it takes one of them, and the other gets a codex of its own."""
+    home, sub = codex_there(root, "plain")
+    sub("start", "codex", "--name", "first", "Count the shelves")
+    assert "replied" in sub("wait", "first", "--timeout", "20").stdout
+    with ThreadPoolExecutor(2) as both: said = [s.stdout for s in both.map(lambda task: sub("start", "codex", task), ("Paint the sign", "Sweep the floor"))]
+    assert sum("was idle and took the task" in s for s in said) == 1, said
+    # (one still coming up is given its task by who waits for it)
+    sub("wait", "--timeout", "20")
+    told = (home / "told").read_text()
+    assert told.count("sent Paint the sign\n") == told.count("sent Sweep the floor\n") == 1, told
+    print("PASS  two tasks at once don't both go to one idle codex")
+
+
 def pictures(root):
     """A task naming pictures that are there is claude's argument, whole; with none there it is typed. Once, either way."""
     home, repo, _, agent = prepare(root)
@@ -787,5 +801,5 @@ def run_exercise():
 
 if __name__ == "__main__":
     ends_cleanly()
-    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, asked_before_enter, at_its_limit, pictures, late_prompt, gone_folder)), run_exercise]):
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, asked_before_enter, at_its_limit, two_starts, pictures, late_prompt, gone_folder)), run_exercise]):
         sys.exit(1)

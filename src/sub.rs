@@ -1069,7 +1069,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
-    if !new && !compare && mode != "plan" && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
+    if !new && !compare && mode != "plan" && let Some((p, _taken)) = subs(&mux::try_all_panes()?, root, false).into_iter().filter(|p| p.agent == *agent && (model.is_empty() || tag(&p.id, "model") == model))
+        // (by one start at a time, held until it is told: another at once would find it idle too)
+        .find_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p)).map(|lock| (p, lock))) {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
         tell(&p, &task)?;
