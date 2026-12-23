@@ -271,6 +271,17 @@ impl Phone {
     pub fn asks(&self, id: &str) -> bool { self.asked.iter().any(|a| a.id == json!(id)) }
 }
 
+/// The model and effort the browser chose, where the list and the person's rules allow them. The one the thread runs on may be
+/// one that no list has any more, and only its effort changes: just a "never" refuses that.
+fn wanted(s: &Session, to: &Value) -> Result<(String, String), Refusal> {
+    let own = !s.model.is_empty() && to["agent"] == json!(s.agent) && to["model"] == json!(s.model);
+    let effort = to["effort"].as_str().filter(|e| own && (e.is_empty() || s.agents.iter().any(|a| a.name == s.agent && a.installed && a.efforts.iter().any(|known| known == e))));
+    match effort {
+        Some(effort) => crate::models::may_start_session(&s.agents, &s.agent, &s.model, effort, Some(&s.model), None).map(|started| (started.model, effort.into())),
+        None => crate::serve::choice_no(&s.agents, to).map(|(_, model, effort)| (model, effort)),
+    }.map_err(crate::serve::not_offered)
+}
+
 struct Waiting { id: Value, thread: String, until: Instant, reads: u64 }
 
 /// So long at least a thread that isn't in the list is looked for: as a phone connects, its first readings follow each
@@ -473,7 +484,7 @@ impl Home {
         if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) { return changed("It runs on something else by now. Look again, then switch."); }
         let to = &p["to"];
         if to["agent"] != p["from"]["agent"] { return no("Another agent takes over with a message."); }
-        let (_, model, effort) = crate::serve::choice(&s.agents, to).map_err(|e| match e { Refusal::Message(why) => Refusal::NotSwitched("not_offered", why), e => e })?;
+        let (model, effort) = wanted(s, to)?;
         if model.is_empty() { return Err(Refusal::NotSwitched("not_offered", "Choose a model.".into())); }
         if s.state.background > 0 && p["ends_programs"] != true && crate::agents::typed_switch(&s.agent, &model, &effort).is_none() {
             return changed("Programs it left running would end with it. Look again, then switch.");
@@ -500,7 +511,7 @@ impl Home {
             // (not `changed`: to a page that means that mallee never had these words)
             return Err(Refusal::NotSwitched("gone", "This thread shows another model by now. Look again, then send this. Nothing was sent.".into()));
         }
-        let (_, model, effort) = crate::serve::choice(&s.agents, &p["with"]).map_err(|e| match e { Refusal::Message(why) => Refusal::NotSwitched("not_offered", why), e => e })?;
+        let (model, effort) = wanted(s, &p["with"])?;
         if model.is_empty() && !over { return Err(Refusal::NotSwitched("not_offered", "Choose a model.".into())); }
         if !crate::switching::plain(&model) || !crate::switching::plain(&effort) { return no("That is no model's name. Nothing was sent."); }
         Ok(Some((model, effort)))
@@ -1258,7 +1269,7 @@ mod tests {
         let but = |key: &str, v: Value| { let mut p = good.clone(); p[key] = v; p };
         assert_eq!(ask(&mut home, &mut s, 2, "say", good.clone())[0]["code"], "unsupported", "a phone's is refused, not said without it");
         home.web = true;
-        for (p, why) in [(but("with", choice("claude", "three")), "not_offered"), (but("with", choice("claude", "")), "not_offered"), (but("with", choice("claude", "--auto")), "unsupported"), (but("with", choice("codex", "two")), "not_offered"), (but("from", choice("claude", "two")), "gone"),
+        for (p, why) in [(but("with", choice("claude", "three")), "not_offered"), (but("with", choice("claude", "")), "not_offered"), (but("with", choice("claude", "--auto")), "not_offered"), (but("with", choice("codex", "two")), "not_offered"), (but("from", choice("claude", "two")), "gone"),
             (but("from", Value::Null), "gone"), (but("thread", json!("claude:b")), "gone"), (but("target", json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "a"})), "gone")] {
             assert_eq!(ask(&mut home, &mut s, 3, "say", p.clone())[0]["code"], why, "{p}");
         }

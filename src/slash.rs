@@ -404,8 +404,8 @@ mod tests {
     #[test]
     fn completes_commands_agents_models_and_efforts() {
         let agents = vec![
-            AgentInfo { name: "claude".into(), installed: true, models: vec![Model { id: "opus".into(), label: "Opus".into() }], efforts: vec!["high".into()], ..Default::default() },
-            AgentInfo { name: "pi".into(), installed: true, models: vec![Model { id: "anthropic/claude-sonnet-5".into(), label: "".into() }], ..Default::default() },
+            AgentInfo { name: "claude".into(), installed: true, models: vec![Model { id: "opus".into(), label: "Opus".into(), ..Default::default() }], efforts: vec!["high".into()], ..Default::default() },
+            AgentInfo { name: "pi".into(), installed: true, models: vec![Model { id: "anthropic/claude-sonnet-5".into(), label: "".into(), ..Default::default() }], ..Default::default() },
         ];
         let skills = vec![Skill { name: "craft".into(), about: "discipline".into() }];
         let labels = |input: &str| complete(input, "claude", "opus", &agents, &skills).into_iter().map(|i| i.label).collect::<Vec<_>>();

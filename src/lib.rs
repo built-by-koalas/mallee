@@ -44,6 +44,7 @@ mod start;
 pub mod kept;
 pub mod look;
 pub mod memory;
+pub mod models;
 pub mod notes;
 mod local_http;
 pub mod notes_page;

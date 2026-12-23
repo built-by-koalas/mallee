@@ -99,6 +99,15 @@ impl Home {
         if !self.watched || !self.read { return Err("Ask for the list of threads first.".into()); }
         let machine = p["machine"].as_str().ok_or("Choose a machine.")?;
         if machine != self.host {
+            if let (Some(a), Some(m)) = (p["agent"].as_str(), p["model"].as_str()) && !m.is_empty() {
+                let effort = p["effort"].as_str().unwrap_or("");
+                let rules = crate::models::load()?;
+                let target = crate::models::agy_with_effort(a, m, effort);
+                crate::models::allow_own_model(&rules, a, &target)?;
+                if a == "agy" && !effort.is_empty() && crate::agents::split_agy_effort(&target).is_none() {
+                    crate::models::allow_own_model(&rules, a, &format!("{target}-{effort}"))?;
+                }
+            }
             let link = self.links.iter().find(|l| l.name == machine).ok_or("Choose a listed machine.")?;
             if link.state == Reach::Old { return Err(Refusal::Unsupported(format!("Mallee on {machine} is older. Update it to start threads there."))); }
             let mut there = p.clone();
@@ -281,7 +290,7 @@ mod tests {
 
     #[test]
     fn koala_picks_the_agent_it_would_open_as() {
-        let agent = |name: &str, model: &str| AgentInfo { name: name.into(), installed: true, models: vec![crate::agents::Model { id: model.into(), label: String::new() }], ..Default::default() };
+        let agent = |name: &str, model: &str| AgentInfo { name: name.into(), installed: true, models: vec![crate::agents::Model { id: model.into(), label: String::new(), ..Default::default() }], ..Default::default() };
         let agents = [agent("claude", "opus"), agent("codex", "astra")];
         let p = json!({"agent": "", "model": "", "effort": ""});
         let picks = |last: Option<(&str, &str)>| serve::choice(&agents, &koalas(&p, last.map(|(a, m)| (a.into(), m.into())), &agents)).ok().map(|c| (c.0, c.1));
