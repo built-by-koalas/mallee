@@ -628,7 +628,8 @@ def helper_found(browser: Browser, m: Mallee, how: str) -> None:
     said = subprocess.run([tui_terminal.BIN, "sub", "list", "--all", "--json"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout
     assert {old, new} <= set(panes(m)), f"one was closed: open {panes(m)}, old {old}, new {new}"
     listed = {row["id"]: row["name"] for row in json.loads(said)}
-    assert listed.get(f"s{old[1:]}") == "gate" and f"s{new[1:]}" in listed, f"not both are the lead's: {said}"
+    assert listed.get(f"s{old[1:]}") == "gate" and f"s{new[1:]}" in listed, f"not both are listed: {said}"
+    assert [label(m, one, "parent") for one in (old, new)] == [lead, lead], f"not both are the lead's: {[label(m, one, 'parent') for one in (old, new)]}"
     with tab(m) as w:
         has = lambda e: e.get("event") == "home" and any((row.get("at") or "").endswith("#" + new) for row in e["threads"])
         try: home = next((e for e in reversed(w.events) if has(e)), None) or w.until(has, 15)
@@ -639,9 +640,21 @@ def helper_found(browser: Browser, m: Mallee, how: str) -> None:
     row = f"{program}-{new[1:]} {program}"
     t.expect("gate agy")
     t.expect(row)
-    stopped = subprocess.run([tui_terminal.BIN, "sub", "stop", f"s{new[1:]}"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    until(f"its Stop never closed it: {stopped.returncode} {stopped.stdout}", lambda: new not in panes(m), 15)
-    until("its row is still there", lambda: row not in whole(t), 15)
+    if end == "killed":   # as a person: Stop in the menu of its row in the list
+        if "PROJECTS" not in whole(t): t.keys("C-z", "e")   # (beside a lead's helpers the list is hidden at this width)
+        t.expect("PROJECTS")
+        t.expect(name := row.split()[0])
+        time.sleep(1)
+        y, x = next((y, line.index(name) + 2) for y, line in enumerate(whole(t).splitlines(), 1) if name in line[:32])
+        t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in f"\033[<2;{x};{y}M\033[<2;{x};{y}m".encode()))
+        t.expect("Delete\u2026")
+        time.sleep(1)   # (as a person: tmux 3.4 loses a press right after the other button)
+        t.click("Stop")
+        said = whole(t)
+    else: said = subprocess.run([tui_terminal.BIN, "sub", "stop", f"s{new[1:]}"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+    until(f"its Stop never closed it: {said}", lambda: new not in panes(m), 15)
+    # (in the list on the left, or among the lead's helpers on the right: what the lead was told can name it too)
+    until("its row is still there", lambda: not any(row.split()[0] in (line[:32] if end == "killed" else line[76:]) for line in whole(t).splitlines()), 15)
     assert old in panes(m) and lead in panes(m), f"another one was closed too: {panes(m)}"
     assert not any(WORDS in said for agent in ("agy", "codex") for rows in got(m, agent).values() for said in rows), f"told by itself: {got(m, 'agy')} {got(m, 'codex')}"
 

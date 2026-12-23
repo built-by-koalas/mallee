@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager
+import functools
 import http.client
 import json
 import os
@@ -24,7 +25,7 @@ from playwright.sync_api import Browser
 from phone_home import mux
 import phone_home
 from switch_ends import named
-from switch_terminal import ASKS_OPENCODE, RESTARTED, SWITCHED, changed, got, launched, panes, put_in, rests, screen, sends, shows_mode, typed, whole
+from switch_terminal import ASKS_OPENCODE, RESTARTED, SWITCHED, boxed, changed, feet, got, launched, panes, put_in, rests, screen, sends, shows_mode, typed, whole, writes
 import tui_terminal
 from tui_terminal import Terminal, ends_cleanly
 from web_harness import Mallee, main, until
@@ -32,6 +33,7 @@ from web_long import begins_in_terminal, once
 from web_pages import with_mallee
 
 Json = dict[str, Any]
+Play = Callable[..., None]
 
 # --- The names, as switch-web-calls.md has them. P2 settles them: they stand here and nowhere else
 SWITCH, FORK = "switch", "fork"
@@ -44,7 +46,7 @@ def to_hand(now: Json, to: Json, words: str, yes: bool = False) -> Json:
 PARTS = 5   # (of fifty rounds, side by side)
 UNSUPPORTED, RULES = "unsupported", 'config/mallee/models.toml'
 
-NEVER, LISTED = "shop-never", ("shop-one", "shop-two", "shop-never")
+NEVER, LISTED = "shop-never", ("shop-one", "shop-two", "shop-three", "shop-never")
 # switch_terminal's stand-in, that besides lists the shop's models and, with "slow" there, comes up only once that is gone; and stops at Escape or Ctrl-C
 SLOW = changed(SWITCHED,
     ('if sys.argv[1:2] == ["models"] or not os.isatty(0)', f'if sys.argv[1:2] == ["models"]: sys.exit(print("\\n".join({LISTED!r})))\nif not os.isatty(0)'),
@@ -58,8 +60,10 @@ SLOW = changed(SWITCHED,
 
 class Tab:
     """One window of the browser, without a page: its key, its stream, and what it asks."""
+    opened: list[Tab] = []
 
     def __init__(self, m: Mallee, name: str = ""):
+        Tab.opened.append(self)
         code = m.code().split("=", 1)[1]
         self.host, self.key, self.stream = m.host, "", ""
         self.rows: queue.Queue[Optional[Json]] = queue.Queue()
@@ -277,7 +281,8 @@ def phones_are_refused(browser: Browser, m: Mallee) -> None:
         finally: phone.close()
     assert len(launched(m)) == 1 and got(m, "agy")[pane] == ["Paint the gate, quick"], (launched(m), got(m, "agy"))
     with tab(m) as w:
-        state = w.open(thread)
+        w.open(thread)
+        state = settled(w)
         said = w.ask(*every_call(state, thread, chosen("agy", "shop-one"))[0])
         assert said.get("result", {}).get("at") == "now", said
         went(m, w, thread, "shop-one", 1)
@@ -307,7 +312,8 @@ def own_shell_lives(browser: Browser, m: Mallee) -> None:
     try:
         with tab(m) as w:
             w.lists(thread)
-            state = w.open(thread)
+            w.open(thread)
+            state = settled(w)
             for method, params in every_call(state, thread, chosen(agent, "shop-one")):
                 if method not in (SWITCH, "say"): continue
                 refused(said := w.ask(method, params), UNSUPPORTED)
@@ -327,7 +333,8 @@ def wrong_names(browser: Browser, m: Mallee) -> None:
     shop(m, "grok")
     (m.home / RULES).write_text("".join(f'"{agent}:{NEVER}" = "never, it is too dear"\n' for agent in ("agy", "grok")))
     with tab(m) as w:
-        state = w.open(thread)
+        w.open(thread)
+        state = settled(w)
         folder = w.ask("places", {})["result"]["machines"][0]
         project = folder["projects"][0]
         for name in (NEVER, "shop-nine", "-x", "--model", "shop one", "shop-one\nrm", "shop-one\r", "shop-one\x1b", "shop-one;ls"):
@@ -412,7 +419,8 @@ def pi_wants_a_second_yes(browser: Browser, m: Mallee) -> None:
     named(m, "pi")
     thread = begins_beside(m, "claude", "Rake the leaves, quick")
     with tab(m) as w:
-        state, before = w.open(thread), len(launched(m))
+        w.open(thread)
+        state, before = settled(w), len(launched(m))
         about = {"thread": thread, "target": state["target"]}
         refused(w.ask("say", about | to_hand(runs(state), chosen("pi", "shop-one"), "Water the beds, quick")), "never_asks")
         time.sleep(2)
@@ -462,35 +470,81 @@ def once_by_its_key(browser: Browser, m: Mallee) -> None:
             if method == SWITCH: went(m, w, thread, "shop-one", before)
 
 
+def tells_all(play: Play) -> Play:
+    """Red, it shows every window's last states and every agent's whole screen."""
+    @functools.wraps(play)
+    def played(browser: Browser, m: Mallee, *of: Any) -> None:
+        try: play(browser, m, *of)
+        except BaseException:
+            for w in Tab.opened: print("STATES", *(json.dumps(e) for e in [e for e in w.events if e.get("event") == "state"][-3:]), sep="\n", flush=True)
+            print("LAUNCHED", *launched(m), "TOLD", got(m, "agy"), "OPEN", panes(m), sep="\n", flush=True)
+            for pane in panes(m): print(f"SCREEN {pane}\n{screen(m, pane)}", flush=True)
+            raise
+    return played
+
+
+def terminals_own(model: str, feet: list[str]) -> list[str]:
+    """What the terminal says of its own /model: that it goes, or no. ("agy was switched to ... in the browser" comes by itself, also where
+    its Enter was lost)"""
+    return [one for one in feet if f"Switching agy to {model}" in one or re.search(r"[Nn]ot switched|is being switched|Another switch", one)]
+
+
+def one_went(starts: list[str], chose: dict[str, str], answers: dict[str, Json], feet: list[str]) -> str:
+    """Of two who chose, each another model: one start, on the model of one of them, and the other one was told no. Who it was."""
+    assert len(starts) == 1, f"{len(starts)} switches went through: {starts}"
+    winner = next((who for who, model in chose.items() if model in starts[0]), None)
+    assert winner, f"what was started nobody chose: {starts}, {chose}"
+    for who in chose:
+        if who == "terminal":
+            assert terminals_own(chose[who], feet), f"{winner} won, and the terminal said nothing of its own switch, so its Enter may be lost: {feet}"
+        elif who == winner: assert "result" in answers[who], f"{who}'s went through, and it was told {answers[who]}"
+        else: refused_now(answers[who])
+    return winner
+
+
+def refused_now(said: Json) -> None:
+    """Told no, and that nothing was done: `busy` too, for another switch is on its way."""
+    assert "error" in said and said.get("code") not in (None, "maybe"), f"it lost and wasn't told no: {said}"
+
+
+@tells_all
 def races(browser: Browser, m: Mallee, part: int) -> None:
-    """9. Fifty times, in five parts, two choose at the same moment, two windows in turn with the page and the terminal: one agent has the
-    conversation, and of two windows one is refused."""
+    """9. Fifty times, in five parts, two choose at the same moment, each another model: two windows, in turn with the page and the
+    terminal. Exactly one of the two switches goes through, the other one is told no, and one agent has the conversation."""
     t, pane, thread = begins(m, "agy")
-    cid = thread.split(":", 1)[1]
+    cid, won = thread.split(":", 1)[1], []
     with tab(m) as one, tab(m) as two:
         for n in range(part * 50 // PARTS, (part + 1) * 50 // PARTS):
-            before, models = len(launched(m)), ("shop-one", "shop-two")
-            state = one.open(thread, take=True)
-            now = runs(state)
-            other = next(model for model in models if model != now["model"])
-            at_once, answers = threading.Barrier(2), {}
+            before = len(launched(m))
+            one.open(thread, take=True)
+            state = settled(one, lambda e: (e.get("target") or {}).get("pane") in alive(m, cid) and not e["busy"])
+            now, second = runs(state), "two" if n % 2 else "terminal"
+            chose = dict(zip(("one", second), (model for model in LISTED[:3] if model != now["model"])))
+            at_once, answers, said = threading.Barrier(2), {}, []
             def asks(who: str, w: Tab) -> None:
                 at_once.wait()
                 if who == "two": w.ask("open", {"thread": thread, "take": True})
-                answers[who] = w.ask(SWITCH, {"thread": thread, "target": state["target"], **to_switch(now, chosen("agy", other))})
+                answers[who] = w.ask(SWITCH, {"thread": thread, "target": state["target"], **to_switch(now, chosen("agy", chose[who]))})
+            if second == "terminal": writes(t, f"/model {chose[second]}")
             def types() -> None:
                 at_once.wait()
-                t.keys("-l", f"/model {other}")
                 t.keys("Enter")
-            both = [threading.Thread(target=asks, args=("one", one)), threading.Thread(target=asks, args=("two", two)) if n % 2 else threading.Thread(target=types)]
+                said.extend(feet(t, 6))
+            both = [threading.Thread(target=asks, args=("one", one)), threading.Thread(target=asks, args=("two", two)) if second == "two" else threading.Thread(target=types)]
             for each in both: each.start()
             for each in both: each.join(130)
-            until("nobody switched", lambda: any("result" in said for said in answers.values()) or len(launched(m)) > before, 40)
+            until(f"round {n}: nobody switched: {answers}, {said}", lambda: len(launched(m)) > before, 40)
             until(f"round {n}: not one agent on it", lambda: len(alive(m, cid)) == 1, 40)
-            time.sleep(1.5)
-            starts = len(launched(m)) - before
-            assert len(alive(m, cid)) == 1 and starts == 1, f"round {n}: {starts} starts, alive {alive(m, cid)}, answers {answers}\n{launched(m)[before:]}"
-            if n % 2: assert sorted("result" in said for said in answers.values()) == [False, True], f"round {n}: {answers}"
+            time.sleep(3)   # (a second one would come by then)
+            assert len(alive(m, cid)) == 1, f"round {n}: alive {alive(m, cid)}"
+            try: won.append(one_went([row[2] for row in launched(m)[before:]], chose, answers, said))
+            except AssertionError as e: raise AssertionError(f"round {n}: {e}; chose {chose}, answers {answers}, the terminal said {said}") from None
+            if second == "terminal":
+                t.keys("C-u")   # (what was refused can stand in its box still)
+        first, rounds = len(launched(m)) - len(won), len(won)
+        time.sleep(10)   # (and none comes late, after the last round)
+        assert len(launched(m)) == first + rounds and first == 1 and len(alive(m, cid)) == 1, f"a late start: {launched(m)}, alive {alive(m, cid)}"
+    print(f"      won: {({who: won.count(who) for who in sorted(set(won))})}", flush=True)
 
 
 def file_is_private(browser: Browser, m: Mallee) -> None:
@@ -499,7 +553,8 @@ def file_is_private(browser: Browser, m: Mallee) -> None:
     shop(m, "claude", "agy")
     thread = begins_beside(m, "claude", "Rake the leaves, quick")
     with tab(m) as w:
-        state = w.open(thread)
+        w.open(thread)
+        state = settled(w)
         said = w.ask("say", {"thread": thread, "target": state["target"], **to_hand(runs(state), chosen("agy", "shop-one"), "Water the beds, quick")})
         assert "result" in said, said
         until("nobody took over", lambda: not_to(m, "claude", "Water the beds") and any("Water the beds" in " ".join(words) for words in got(m, "agy").values()), 60)
@@ -554,8 +609,8 @@ def first_words(browser: Browser, m: Mallee, how: str) -> None:
         time.sleep(3)
         new = launched(m)[-1][0]
         assert len(launched(m)) == before + 1 and sum("Water the beds, quick" in words for told in got(m, agent).values() for words in told) == 1, seen()
-        box = next((line for line in reversed(screen(m, new).splitlines()) if re.search("[❯›]", line)), "")
-        assert "Water the beds" not in box, f"they stand in its box still: {seen()}"
+        box = next((line for line in reversed(screen(m, new).splitlines()) if re.search("[❯›]", line)), None)
+        assert box is not None and "Water the beds" not in box, f"they stand in its box still, or it has none: {seen()}"
         assert not any(e.get("event") == "send_failed" for e in w.events), w.events[-6:]
         assert (pane in panes(m)) is False and not any("Water the beds" in words for told in got(m, "agy").values() for words in told), seen()
 
@@ -751,7 +806,7 @@ def keeps(thread: str, cut: Json, stays: str) -> Json:
 def only_one(m: Mallee, w: Tab, thread: str, stays: str, n: int, words: str = "And the fence, quick") -> None:
     """The hold is over: the page is with this one, and words reach it, once."""
     until(f"not {stays} alone", lambda: alive(m, thread.split(":", 1)[1]) == [stays])
-    state = w.told("state", lambda e: not e.get(CUT) and (e.get("target") or {}).get("pane") == stays and not e["busy"])
+    state = settled(w, lambda e: not e.get(CUT) and (e.get("target") or {}).get("pane") == stays and not e["busy"])
     said = w.ask("say", {"thread": thread, "target": state["target"], "text": words, "draft": "", "n": n})
     assert "result" in said, said
     until("words don't reach it", lambda: words in got(m, "agy")[stays])
@@ -884,6 +939,7 @@ def typed_there(m: Mallee, pane: str, words: str) -> None:
     mux(m.home, "send-keys", "-t", pane, "Enter")
 
 
+@tells_all
 def one_ends_itself(browser: Browser, m: Mallee, which: str) -> None:
     """21. One of the two ends: nobody has to choose any more, and a message goes to the other."""
     old, new, thread = two_have_it(m)
@@ -892,10 +948,57 @@ def one_ends_itself(browser: Browser, m: Mallee, which: str) -> None:
         w.open(thread)
         shown_two(w, old, new)
         mux(m.home, "kill-pane", "-t", gone)
-        if which == "old": w.open(thread)   # (the page was with that one)
+        if which == "old":   # (the page was with that one; how long opening it is refused: quick_ended)
+            until("it can't be opened any more", lambda: "result" in w.ask("open", {"thread": thread}), 10)
         only_one(m, w, thread, stays, 1)
 
 
+@tells_all
+def quick(browser: Browser, m: Mallee, when: str) -> None:
+    """A person who doesn't wait: right after a thread was opened, after a switch, after one of two agents ended, words or a switch go at
+    once with the state told last, and again until they are taken. Each no is a sure one, says why, and nothing of it is typed or started;
+    within 10 s it goes, once. What the person is told is printed, with the time and what the page had then."""
+    if when == "ended": old, new, thread = two_have_it(m)
+    else:
+        t, old, thread = begins(m, "agy")
+        ends_terminal(m, t)
+    cid, words, seen = thread.split(":", 1)[1], "And the fence, quick", []
+    with tab(m) as w:
+        w.open(thread)
+        if when == "ended":
+            shown_two(w, old, new)
+            mux(m.home, "kill-pane", "-t", old)
+            since = time.monotonic()
+            while "result" not in (said := w.ask("open", {"thread": thread})):
+                print(f"      opened again after {time.monotonic() - since:.2f} s: {said}", flush=True)
+                refused_now(said)
+                assert time.monotonic() - since < 10, f"can't be opened after 10 s: {said}"
+                time.sleep(.1)
+            print(f"      opened after {time.monotonic() - since:.2f} s", flush=True)
+        if when == "switched":
+            state = settled(w)
+            assert "result" in w.ask(SWITCH, {"thread": thread, "target": state["target"], **to_switch(runs(state), chosen("agy", "shop-one"))})
+            until("it was never switched", lambda: len(launched(m)) == 2 and len(alive(m, cid)) == 1, 40)
+        begun, starts, since = len(launched(m)), len(launched(m)), time.monotonic()
+        while True:
+            state = w.told("state")
+            if when == "opened_switch": said = w.ask(SWITCH, {"thread": thread, "target": state.get("target"), **to_switch(runs(state), chosen("agy", "shop-two"))})
+            else: said = w.ask("say", {"thread": thread, "target": state.get("target"), "text": words, "draft": "", "n": len(seen) + 1})
+            now = w.told("state")
+            seen.append((round(time.monotonic() - since, 2), said.get("code"), said.get("error", "taken")))
+            print(f"      {seen[-1]}\n        asked with {state.get('target')} {runs(state)}\n        told since {now.get('target')} {runs(now)}", flush=True)
+            if "result" in said: break
+            refused_now(said)
+            assert len(launched(m)) == starts and words not in json.dumps(got(m, "agy")), f"refused, and done all the same: {said}"
+            assert time.monotonic() - since < 10, f"still refused after 10 s: {seen}"
+            time.sleep(.1)
+        if when == "opened_switch": went(m, w, thread, "shop-two", begun)
+        else:
+            until("words don't reach it", lambda: words in json.dumps(got(m, "agy")), 20)
+            told_once(m, words)
+
+
+@tells_all
 def helper_kept(browser: Browser, m: Mallee, stays: str) -> None:
     """22. A helper with a helper of its own is switched in the terminal, which is killed as the new one comes up. Both are listed. The one
     that is kept has the name, the task, the lead and that helper."""
@@ -923,12 +1026,21 @@ def helper_kept(browser: Browser, m: Mallee, stays: str) -> None:
     new = launched(m)[-1][0]
     time.sleep(4)
     assert alive(m, cid) == sorted((old, new)), f"{launched(m)}, open {panes(m)}"
-    listed = subprocess.run([tui_terminal.BIN, "sub", "list", "--all", "--json"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout
-    assert all(re.search(rf"\b[s%]{pane[1:]}\b", listed) for pane in (old, new)), f"not both in the list: {listed}"
+    def listed() -> dict[str, str]:
+        said = subprocess.run([tui_terminal.BIN, "sub", "list", "--all", "--json"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout
+        return {row["id"]: label(m, "%" + row["id"][1:], "parent") for row in json.loads(said)}
     thread, one = f"agy:{cid}", {"old": old, "new": new}[stays]
     with tab(m) as w:
+        # one that was coming up as its mallee ended counts as starting for half a minute. Meanwhile the thread says that it is being
+        # switched, though nobody does it any more, and takes no message
         w.lists(thread)
         w.open(thread)
+        state = w.told("state", lambda e: (e.get("switch") or {}).get("at") == "going" and not e.get(CUT))
+        said = w.ask("say", {"thread": thread, "target": state["target"], "text": "Mow the lawn", "draft": "", "n": 1})
+        assert said.get("code") == "busy", f"in the half minute: {said}, {state['switch']}"
+        print(f"      in the half minute: {state['switch']}, a message: {said}", flush=True)
+        until(f"not both are the lead's: {listed()}", lambda: [listed().get("s" + pane[1:]) for pane in (old, new)] == [lead, lead], 45)
+        assert "Mow the lawn" not in json.dumps(got(m, "agy")), f"refused, and typed all the same: {got(m, 'agy')}"
         said = w.ask(KEEP, keeps(thread, shown_two(w, old, new), one))
         assert "result" in said, said
         until("the other one was never closed", lambda: alive(m, cid) == [one])
@@ -1022,9 +1134,6 @@ def the_frame(browser: Browser, m: Mallee) -> None:
     assert len(launched(m)) == 2, launched(m)
 
 
-Play = Callable[..., None]
-
-
 def each(play: Play, *of: Any) -> dict[str, Callable[[Browser], None]]:
     def one(what: Any) -> Callable[[Browser], None]: return with_mallee(lambda browser, m: play(browser, m, what))
     return {f"{play.__name__}_{what}": one(what) for what in of}
@@ -1039,5 +1148,6 @@ if __name__ == "__main__":
     main(once({play.__name__: with_mallee(play) for play in alone} | failed
               | each(still_asks, *RESTARTED) | each(ended_in_the_middle, "going", "begun", "closing", "replaced")
               | each(races, *range(PARTS)) | each(closed_at_any_moment, *range(PARTS)) | each(no_second_agent, "restart", "hand_over")
+              | each(quick, "opened", "opened_switch", "switched", "ended")
               | each(first_words, *(f"{agent}_{old}" for agent in ("claude", "codex") for old in ("rests", "ended")))
               | {name: scene for play in (person_chooses, one_ends_itself, helper_kept, stops_while_held) for name, scene in each(play, "old", "new").items()}))
