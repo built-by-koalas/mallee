@@ -1903,12 +1903,13 @@ impl Session {
         let owner = target.recipient.clone();
         // sent by itself, not by you as you say it
         let by_itself = matches!(held, Some(Held::Queued(..) | Held::News(_)));
+        let may = if matches!(held, Some(Held::News(_))) { crate::acts::may_report } else { crate::acts::may_go };
         let send = move || match (answer, question) {
             // Codex can draw its lock screen after the first prompt has settled.
             _ if agent == "codex" && codex_locked(&mux::capture(&pane)) => Err(CODEX_LOCKED.into()),
             (Some(n), Some(a)) => asks::pick(&pane, &agent, &a, n),
             (None, Some(a)) if owned => asks::reply(&pane, &agent, &a, &asks::Reply::Words(line)),
-            _ if by_itself => mux::say_if(&pane, &agent, owner.as_deref(), &line, crate::acts::may_go),
+            _ if by_itself => mux::say_if(&pane, &agent, owner.as_deref(), &line, may),
             _ => match owner {
                 Some(p) => mux::say_to(&p, &line),
                 None => mux::say(&pane, &agent, &line),
@@ -3499,7 +3500,7 @@ impl Session {
             return;
         }
         let parent = self.pane();
-        if crate::acts::held(&parent) { return self.retry = Some(Instant::now() + SOON); }
+        if crate::acts::why_no_report(&parent).is_some() { return self.retry = Some(Instant::now() + SOON); }
         let mut news: Vec<(String, String, String)> = std::mem::take(&mut self.sub_news).into_iter().filter(|(p, k, _)| sub::reported(p) != *k && mux::tagged(p, "parent") == parent).collect();
         // a question since answered in the sub's own chat (by you): said so, not asked again
         for (p, k, words) in &mut news {
