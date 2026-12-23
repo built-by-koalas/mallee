@@ -3088,6 +3088,8 @@ def draw():
     rule = "─" * 40
     text = box.decode(errors="ignore").replace("\n", "\r\n  ")
     os.write(1, ("\x1b[2J\x1b[H⏺ Done.\r\n%s\r\n❯ %s\r\n%s\r\n  ⏸ manual mode on" % (rule, text, rule)).encode())
+# (without this tmux doesn't say what is pasted, and each line of it is sent by itself)
+os.write(1, b"\x1b[?2004h")
 draw()
 if os.path.exists("dies"): signal.alarm(2)
 while True:
