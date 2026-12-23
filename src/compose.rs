@@ -10,41 +10,6 @@ pub struct Composer {
     pub at: usize,
     /// The paths of the images pasted in: [Image #n] stands for the nth.
     pub images: Vec<String>,
-    /// Notes, design frames and pull requests attached with @, said after the words.
-    pub attached: Vec<Attachment>,
-}
-
-/// Something attached with @: named in the message with the command that reads it, so the agent
-/// reads it itself, in full and as it is when it does.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Attachment {
-    Note { slug: String, title: String },
-    Frame { design: String, frame: String },
-    Pr { number: u64, title: String },
-}
-
-impl Attachment {
-    /// How a picker row or a chip names it.
-    pub fn label(&self) -> String {
-        match self {
-            Self::Note { slug, title } if title.is_empty() => slug.clone(),
-            Self::Note { title, .. } => title.clone(),
-            Self::Frame { design, frame } => format!("{design} › {frame}"),
-            Self::Pr { number, title } => format!("#{number} {title}"),
-        }
-    }
-
-    /// Its line in the message. The agent runs the command: names are quoted, as a shell takes them.
-    pub fn line(&self) -> String {
-        let q = mallee_driver::quote;
-        match self {
-            Self::Note { slug, .. } => format!("Attached note {slug}: read it with `mallee notes read {}`.", q(slug)),
-            Self::Frame { design, frame } => {
-                format!("Attached design frame {frame} of {design}: see it with `mallee design shot {} {}`.", q(design), q(frame))
-            }
-            Self::Pr { number, .. } => format!("Attached pull request #{number}: read it with `gh pr view {number}`."),
-        }
-    }
 }
 
 /// A thread's title without the lines its attachments added after your words; with no words, what the first one names.
@@ -62,29 +27,6 @@ pub fn title(asked: &str) -> &str {
         }
     }
     asked
-}
-
-/// Every note, design frame and open pull request a checkout can attach, in that order.
-/// Pull requests ask the forge (gh): read this off the main thread. A name goes into a command the agent
-/// runs, and a design's file can name a frame anything: only plain names, none that reads as a flag.
-pub fn attachable(root: &std::path::Path) -> Vec<Attachment> {
-    let plain = |name: &str| !name.starts_with('-') && crate::notes::checked(name).is_ok();
-    let mut out = vec![];
-    if let Some(dir) = crate::notes::repo_dir_in(root) {
-        let notes = crate::notes::read_files(&dir).unwrap_or_default();
-        out.extend(notes.into_iter().filter(|n| plain(&n.slug)).map(|n| Attachment::Note { slug: n.slug, title: n.title }));
-    }
-    // The design files as they are: no database is opened or made.
-    let designs = crate::design::repo_dir_in(root).filter(|d| d.is_dir());
-    let mut designs = designs.and_then(|d| crate::notes::files(&d, ".mled").ok()).unwrap_or_default();
-    designs.sort();
-    for (slug, html) in designs.into_iter().filter(|(slug, _)| plain(slug)) {
-        let frames = html.and_then(|h| crate::design::frames(&h).ok()).unwrap_or_default();
-        out.extend(frames.into_iter().filter(|f| plain(&f.name)).map(|f| Attachment::Frame { design: slug.clone(), frame: f.name }));
-    }
-    let prs = crate::review::Reviews::at(root).prs().unwrap_or_default();
-    out.extend(prs.into_iter().map(|p| Attachment::Pr { number: p.number, title: p.title }));
-    out
 }
 
 /// A path in a message, quoted (as a terminal quotes a file dropped on it) when it has spaces or would open the message,
@@ -166,17 +108,13 @@ impl Composer {
         self.images.push(path);
         self.insert(&format!("[Image #{}] ", self.images.len()));
     }
-    /// What is sent: each [Image #n] its image's path (`as_word`); then a line for each attachment.
+    /// What is sent: each [Image #n] its image's path (`as_word`).
     pub fn sent(self) -> String {
         let mut text = self.text;
         for (i, path) in self.images.iter().enumerate() {
             let tag = format!("[Image #{}]", i + 1);
             let first = text.trim_start().starts_with(&tag);
             text = text.replace(&tag, &as_word(path, first));
-        }
-        if !self.attached.is_empty() {
-            let lines: Vec<String> = self.attached.iter().map(Attachment::line).collect();
-            text = format!("{}\n\n{}", text.trim_end(), lines.join("\n")).trim_start_matches('\n').into();
         }
         text
     }
@@ -365,56 +303,6 @@ pub fn copy(text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn attachments_follow_the_words_each_with_the_command_that_reads_it() {
-        let mut c = Composer::default();
-        c.insert("Match this  \n");
-        c.attached = vec![
-            Attachment::Note { slug: "plan/app-parity".into(), title: "App parity".into() },
-            Attachment::Frame { design: "mac-simple".into(), frame: "new-agent".into() },
-            Attachment::Pr { number: 68, title: "Release 0.3.0".into() },
-        ];
-        assert_eq!(c.attached[0].label(), "App parity");
-        assert_eq!(c.attached[1].label(), "mac-simple › new-agent");
-        assert_eq!(c.attached[2].label(), "#68 Release 0.3.0");
-        assert_eq!(
-            c.sent(),
-            "Match this\n\n\
-             Attached note plan/app-parity: read it with `mallee notes read plan/app-parity`.\n\
-             Attached design frame new-agent of mac-simple: see it with `mallee design shot mac-simple new-agent`.\n\
-             Attached pull request #68: read it with `gh pr view 68`."
-        );
-        let alone = Composer { attached: vec![Attachment::Pr { number: 68, title: String::new() }], ..Default::default() };
-        let alone = alone.sent();
-        assert_eq!(alone, "Attached pull request #68: read it with `gh pr view 68`.");
-        // Their lines are not the thread's title, on one line or several.
-        assert_eq!(title(&alone), "Attached pull request #68");
-        assert_eq!(title("Read Attached note plan/relay: read it with `mallee notes read plan/relay`. Attached pull…"), "Read");
-        assert_eq!(title("Attached note to self. Attached note a: read it with `mallee notes read a`."), "Attached note to self.");
-        assert_eq!(title("Attached note taking: is it any good?"), "Attached note taking: is it any good?");
-        let odd = Attachment::Frame { design: "site".into(), frame: "a;$(id)".into() };
-        assert!(odd.line().ends_with("`mallee design shot site 'a;$(id)'`."), "{}", odd.line());
-    }
-
-    #[test]
-    fn a_checkout_attaches_its_notes_and_design_frames() {
-        let repo = tempfile::tempdir().unwrap();
-        assert!(std::process::Command::new("git").arg("init").arg("-q").arg(repo.path()).status().unwrap().success());
-        let notes = crate::notes::repo_dir_in(repo.path()).unwrap();
-        crate::notes::Notes::open(&notes).unwrap().write("plan/x", Some("Plan X".into()), None, "body".into(), None, "you", None).unwrap();
-        let designs = crate::design::repo_dir_in(repo.path()).unwrap();
-        // Written by hand: mallee's own command never sees these names.
-        std::fs::create_dir_all(&designs).unwrap();
-        let html = "<!--\n$(id) 10x10 at 0,0\na;id 10x10 at 0,0\n`id` 10x10 at 0,0\n--out=/x 10x10 at 0,0\n--help 10x10 at 0,0\nhome 10x10 at 0,0\n-->\n";
-        std::fs::write(designs.join("site.mled"), html).unwrap();
-        let found = attachable(repo.path());
-        assert_eq!(found.iter().filter(|a| matches!(a, Attachment::Frame { .. })).count(), 1, "{found:?}");
-        assert_eq!(found[..2], [
-            Attachment::Note { slug: "plan/x".into(), title: "Plan X".into() },
-            Attachment::Frame { design: "site".into(), frame: "home".into() },
-        ]);
-    }
 
     #[test]
     fn an_image_that_opens_the_message_or_has_spaces_is_sent_quoted() {

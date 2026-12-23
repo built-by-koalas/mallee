@@ -5,7 +5,7 @@ import "./find.css";
 const keysOf = (mac: boolean, switches: boolean): [string, [string, string][]][] => {
   const [alt, shift] = mac ? ["⌥", "⇧"] : ["Alt ", "Shift "];
   return [
-    ["Anywhere", [[mac ? "⌘K" : "Ctrl K", "find a thread, or words in one"], ["g i", "the Inbox"], ["g n", "the next one that waits"], ["?", "this list"]]],
+    ["Anywhere", [[mac ? "⌘K" : "Ctrl K", "find a thread, or words in one"], ["g i", "the Inbox"], ["g u", "the usage page"], ["g n", "the next one that waits"], ["?", "this list"]]],
     ["In the Inbox", [["o", "mark all read"]]],
     ["In a thread", [["g r", "review the changes"], [".", "this thread’s menu"], ...(switches ? [[mac ? "⌃P" : "Ctrl P", "agent, model, effort"] satisfies [string, string]] : [])]],
     ["Writing", [["Enter", "send"], [`${shift}Enter`, "a new line"], [`${alt}Enter`, "send when done"]]],

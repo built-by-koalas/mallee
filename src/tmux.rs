@@ -508,6 +508,12 @@ pub(crate) fn pi_edge(line: &str) -> bool {
         && line.trim_start_matches('─').trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c))
 }
 
+/// A background task as agy lists it: "● [15:01:15] npm run dev running".
+fn agy_task(line: &str) -> bool {
+    line.trim().strip_prefix("● [").and_then(|l| l.split_once("] ")).is_some_and(|(at, does)| does.ends_with(" running")
+        && at.len() == 8 && at.bytes().enumerate().all(|(i, b)| if matches!(i, 2 | 5) { b == b':' } else { b.is_ascii_digit() }))
+}
+
 // The first visible row may already be inside a clipped editor.
 pub(crate) fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usize>> {
     if agent == "opencode" {
@@ -536,8 +542,11 @@ pub(crate) fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usiz
         let width = text.len() - tail.len();
         (width >= 4 * dash.len_utf8() && plain_start(tail).trim().is_empty()).then_some((line.len() - text.len(), width, dash))
     };
-    let end = lines.iter().rposition(|l| border(l).is_some())?;
+    let mut end = lines.iter().rposition(|l| border(l).is_some())?;
     let bottom = border(lines[end]);
+    // agy lists its background tasks under its box, with a rule of their own under them: the box ends at the one over them
+    let over = lines[..end].iter().rposition(|l| border(l) == bottom).filter(|over| agent == "agy" && over + 1 < end && lines[over + 1..end].iter().all(|l| agy_task(l)));
+    if let Some(over) = over { end = over; }
     // (one that says "↑ 2 more" has part of the draft over it: no top, as without a spinner)
     // claude has a thread's name in it ("── garden ────"); a draft's own rows are set in
     let named = |l: &str| matches!(agent, "claude" | "codex") && plain_start(l).starts_with('─') && l.matches('─').count() >= 20;
@@ -548,6 +557,8 @@ pub(crate) fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usiz
     if matches!(agent, "pi" | "agy") && lines[..start.saturating_sub(1)].iter().any(|l| top(l)) {
         return None;
     }
+    // (such rows can be the end of a long draft: then no sign stands over them)
+    if over.is_some() && !lines[start].starts_with('>') { return None; }
     Some(start..end)
 }
 
@@ -905,6 +916,29 @@ mod tests {
         assert!(check_phone_prompt("pi", "────────\nprivate\n────\n \n────────").is_err());
         assert!(check_phone_prompt("pi", "────────\nprivate\n────────\n \n────────").is_err());
         assert!(check_phone_prompt("agy", "────────\n> private\n────────\n>\n────────").is_err());
+    }
+
+    /// As recorded from an agy with a task in the background; the words are made up.
+    #[test]
+    fn agys_box_is_read_with_its_background_tasks_under_it() {
+        let rule = "─".repeat(60);
+        let task = "  ● [15:01:15] npm run dev running        ";
+        let screen = |draft: &str, under: &[&str]| format!("  The gate is painted.\n\n{rule}\n{draft}\n{rule}\n{}\n{rule}\n? for shortcuts        \n", under.join("\n"));
+        let check = |screen: &str| check_phone_prompt("agy", screen);
+        for under in [&[task][..], &[task, "  ● [15:02:40] npm test -- --watch running"]] {
+            let (empty, typed) = (screen(">           ", under), screen("> Water the beds", under));
+            assert_eq!(check(&empty), Ok(()));
+            assert!(check(&typed).unwrap_err().starts_with("Finish or clear the draft"));
+            assert!(after_paste("agy", &empty, &typed, "Water the beds", false).is_some());
+            // a draft with such a rule in it, or whose first rows are out of sight, is never taken for an empty box
+            assert!(check(&screen(&format!("> private\n{rule}\n>"), under)).is_err());
+            assert!(check(&screen("the end of a long draft", under)).is_err());
+        }
+        // rows like that in the draft itself, and rows under the box that say something else
+        assert!(check(&format!("Done.\n{rule}\n> \n{task}\n{rule}\n? for shortcuts")).is_err());
+        assert!(check(&format!("Done.\n{rule}\n{task}\n{rule}\n? for shortcuts")).is_err());
+        assert!(check(&format!("> Paint it\n{rule}\nDone.\n{rule}\n{task}\n{rule}\n? for shortcuts")).is_err());
+        for other in ["  Allow this command?", "> ● [15:01:15] npm run dev running", "  ● [now] npm run dev running", "  ● [15:01:15] npm run dev failed"] { assert!(check(&screen(">", &[task, other])).is_err(), "{other}"); }
     }
 
     #[test]

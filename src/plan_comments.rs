@@ -44,6 +44,8 @@ pub(super) fn app() -> (App, mpsc::Sender<Msg>) {
     gives_plan(&mut app, 1);
     *app.plan_lines.borrow_mut() = vec!["Step one".into(), "Step two".into()];
     *app.plan_drawn.borrow_mut() = app.session.plan_and_text();
+    // (drawn whole, as it is short)
+    app.plan_seen.borrow_mut().whole = true;
     (app, tx)
 }
 
@@ -193,6 +195,38 @@ fn an_answer_of_your_own_is_not_made_a_comment_by_a_line_picked_before() {
         app.question.type_words("start over");
         app.submit_question();
         assert_eq!((app.plan_sent.is_none(), app.plan_words.as_deref(), app.plan_pick()), (true, None, Some("Step two")));
+    });
+}
+
+/// At rest too Start is only for a plan that was shown whole, however it was scrolled; another plan begins anew.
+#[test]
+fn a_start_beside_the_thread_waits_until_the_whole_plan_was_shown() {
+    alone("a_start_beside_the_thread_waits_until_the_whole_plan_was_shown", || {
+        let (mut app, _tx) = app();
+        let plan = |app: &mut App, n: u64, last: &str| {
+            let text = (1..=60).map(|i| format!("- bed {i}")).chain([last.to_string()]).collect::<Vec<_>>().join("\n");
+            app.session.live.insert(n, Box::new(Turn { n, kind: "said".into(), plan: Some(text.into()), ..Default::default() }));
+            app.session.take(Msg::Recapped); // any news: the plan is read again
+        };
+        let draw = |app: &mut App, down: usize| {
+            app.plan_scroll.set(down);
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+            t.draw(|f| view::draw(app, f)).unwrap();
+            app.plan_seen.borrow().whole
+        };
+        plan(&mut app, 5, "- the table");
+        assert!(!draw(&mut app, 0));
+        assert!(!draw(&mut app, 500), "its end alone, past what stands between");
+        click(&mut app, Hit::PlanStart);
+        assert_eq!(app.session.note, view::PLAN_UNSEEN);
+        assert!(app.session.plan_and_text().is_some_and(|(p, _)| !p.started));
+        assert!([10, 20, 30, 40, 50].into_iter().any(|down| draw(&mut app, down)));
+        assert!(draw(&mut app, 0), "read whole, it stays so");
+        app.session.note.clear();
+        click(&mut app, Hit::PlanStart);
+        assert_ne!(app.session.note, view::PLAN_UNSEEN);
+        plan(&mut app, 6, "- the shed");
+        assert!(!draw(&mut app, 500) && app.plan_scroll.get() == 0, "another plan, from its top");
     });
 }
 

@@ -73,6 +73,10 @@ pub enum HomeAction { Inbox, Resume, NewWorktree, Projects, Commands }
 
 const BEHIND: &str = "Open this review from its own thread to send its agent something";
 
+/// How much of the plan beside the thread was shown so far: of these words, laid out so wide, down to which row, and whether all of it.
+#[derive(Default)]
+pub struct PlanSeen { text: String, wide: u16, rows: usize, whole: bool }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     /// a sidebar menu's row: in its submenu, and which
@@ -1125,6 +1129,7 @@ struct App {
     plan_lines: std::cell::RefCell<Vec<String>>,
     /// the plan over its Start as it was drawn last, and its words
     plan_drawn: std::cell::RefCell<Option<(mallee::plan::Plan, String)>>,
+    plan_seen: std::cell::RefCell<PlanSeen>,
     memory_drawn: std::cell::RefCell<(PathBuf, Vec<(bool, memory::Fact)>)>,
     plan_line: Option<((u64, String), String)>,
     /// the line a comment on its way is on, picked again when it is not delivered
@@ -1341,6 +1346,7 @@ impl App {
             plan_scroll: std::cell::Cell::new(0),
             plan_lines: Default::default(),
             plan_drawn: Default::default(),
+            plan_seen: Default::default(),
             memory_drawn: Default::default(),
             plan_line: None,
             plan_sent: None,
@@ -2701,7 +2707,7 @@ impl App {
             let effort = effort.filter(|e| !stays || *e != self.session.effort);
             match model.filter(|_| !stays) {
                 Some(m) => self.session.switch_model(&m, effort.as_deref()),
-                None if effort.is_some() => self.session.switch_model(&self.session.model_to_be().to_string(), effort.as_deref()),
+                None if effort.is_some() => self.session.switch_effort(&self.session.model_to_be().to_string(), effort.as_deref().unwrap_or_default()),
                 None if self.switch_waits() => self.switch_back(),
                 None => {}
             }
@@ -3517,7 +3523,7 @@ impl App {
                     if model.is_empty() {
                         return self.session.note = "say a model first: /model <model> <effort>".into();
                     }
-                    return self.session.switch_model(&model, Some(effort));
+                    return self.session.switch_effort(&model, effort);
                 }
                 [name, rest @ ..] if !slash::builtins(&self.session.agent).iter().any(|(b, _)| b == name)
                     && self.session.skills.iter().any(|s| s.name == *name) => {
@@ -4687,7 +4693,7 @@ impl App {
     /// The words put in the field by themselves are there as they came, with nothing attached since.
     fn untouched(&self) -> bool {
         let input = &self.input;
-        self.put_back.as_ref().is_some_and(|w| (&w.text, &w.images, &w.attached) == (&input.text, &input.images, &input.attached))
+        self.put_back.as_ref().is_some_and(|w| (&w.text, &w.images) == (&input.text, &input.images))
     }
 
     /// A thread, or the page of a new one, opened: what was typed there and not sent is in the field again.
@@ -7101,6 +7107,7 @@ impl App {
             }
             Some(Hit::Stop) => self.open_stop(),
             // what you were writing kept, and the line it comments on
+            Some(Hit::PlanStart) if view::plan_shown(self).is_some() && !self.plan_seen.borrow().whole => self.session.note = view::PLAN_UNSEEN.into(),
             Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
                 (self.plan_sent, self.plan_words) = (None, None);
                 let drawn = self.plan_drawn.borrow().clone();
@@ -9490,7 +9497,7 @@ fn has_turn<'a>(draft: &drafts::Draft, input: &compose::Composer, mut turns: imp
 fn says(message: &str, words: &str) -> bool {
     let is = |said: &str| said.trim() == words.trim();
     is(message) || matches!(mallee::plan::said(message), Some(Said::Comment { words, .. } | Said::Asked(words)) if is(words))
-        || message.split_once(handoff::SAID).is_some_and(|(_, words)| is(words))
+        || handoff::said(message).is_some_and(is)
 }
 
 /// Whether a file in the reviews' folder is a review of `root`'s: a review (a pull request's

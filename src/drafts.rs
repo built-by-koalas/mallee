@@ -1,5 +1,5 @@
 //! A terminal owns one draft at a time. The OS releases its lock even on a forced exit.
-use crate::compose::{Attachment, Composer};
+use crate::compose::Composer;
 use std::{fs::{self, File}, io, os::unix::fs::MetadataExt, path::{Path, PathBuf}, sync::{Mutex, MutexGuard, PoisonError}};
 
 pub struct Draft {
@@ -281,116 +281,14 @@ fn write(scope: &Path, path: PathBuf, input: &Composer) -> io::Result<Draft> {
     Ok(Draft { scope: scope.into(), path, file })
 }
 
-/// What a thread of the desktop holds that its agent does not have, kept until it is sent or cleared.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct Unsent {
-    pub text: String,
-    /// The plan line the text comments on: the plan's version and file, which line, and its words.
-    pub line: Option<((u64, String), usize, String)>,
-    pub attached: Vec<Attachment>,
-    pub queue: Vec<String>,
-    /// Sent, and when (ms), with no turn seen for it yet.
-    pub pending: Vec<(String, i64)>,
-    /// What a thread on another machine was sent: its transcript is there, so only this has it here.
-    pub said: Vec<String>,
-    /// A quoted team post was left out: none is ever written here.
-    pub quoted: bool,
-    /// The words, in the queue and among those sent, that one was left out of.
-    pub short: Vec<String>,
-    /// Its agent, on another machine, was ended (`forget`): what it was sent is written here no more.
-    // ponytail: a file of just this mark stays for each; swept with old drafts, should they ever be
-    pub ended: bool,
-}
-
-impl Unsent {
-    fn file(agent: &str, conversation: &str) -> PathBuf {
-        use sha2::{Digest, Sha256};
-        let name = Sha256::digest(format!("{agent}\0{conversation}").as_bytes());
-        crate::config_file("desktop-drafts").join(crate::hex(&name))
-    }
-
-    /// What was kept by the first of these `old` names there is, from now on by `conversation`'s: moved, so that no
-    /// other thread finds it too. Nothing where that has its own.
-    pub fn adopt(agent: &str, old: &[&str], conversation: &str) {
-        let file = Self::file(agent, conversation);
-        if !file.exists() {
-            let _ = old.iter().any(|old| fs::rename(Self::file(agent, old), &file).is_ok());
-        }
-    }
-
-    pub fn read(agent: &str, conversation: &str) -> Self {
-        kept(&Self::file(agent, conversation))
-    }
-
-    pub fn write(&self, agent: &str, conversation: &str) -> io::Result<()> {
-        keep(&Self::file(agent, conversation), self)
-    }
-
-    /// What a thread on another machine is kept by, with no agent: its terminal here.
-    pub fn elsewhere(p: &crate::mux::Pane) -> String {
-        format!("{} on {} since {}", p.id, p.machine, p.since.unwrap_or(0))
-    }
-
-    /// Held while such a thread's file is read and written: its window and whoever ends it can be two programs.
-    fn alone() -> io::Result<File> {
-        let dir = crate::config_file("desktop-drafts");
-        fs::create_dir_all(&dir)?;
-        let dir = File::open(dir)?;
-        dir.lock()?;
-        Ok(dir)
-    }
-
-    /// `write`, by the window of a thread on another machine. Where `forget` marked it ended, what it was sent is not
-    /// written back: true. A file that is gone or can't be read says no such thing.
-    pub fn write_over(&mut self, agent: &str, conversation: &str) -> io::Result<bool> {
-        let _alone = Self::alone()?;
-        let ended = Self::read(agent, conversation).ended;
-        if ended { self.said.clear(); }
-        Self { ended, ..self.clone() }.write(agent, conversation).map(|()| ended)
-    }
-
-    /// The words a thread on another machine was sent leave the disk. Those it has not, or may not have, stay.
-    pub fn forget(p: &crate::mux::Pane) -> io::Result<()> {
-        let _alone = Self::alone()?;
-        let mut there = Self::read("", &Self::elsewhere(p));
-        if there == Self::default() { return Ok(()); }
-        there.said.clear();
-        there.ended = true;
-        there.write("", &Self::elsewhere(p))
-    }
-}
-
-/// What is written on a New thread page, of `koala`'s or a project, and the checkout it is for.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct NewThread {
-    pub koala: bool,
-    pub project: String,
-    pub cwd: String,
-    /// The branch of a worktree to make for it, or that a run is to make.
-    pub tree: Option<String>,
-    /// The factory workflow it starts, by where it is from and its id.
-    pub workflow: Option<(crate::factory::Origin, String)>,
-    pub text: String,
-    pub attached: Vec<Attachment>,
-}
-
-/// Where the desktop's New thread pages are kept, all of them.
-pub fn new_threads() -> PathBuf {
-    crate::config_file("desktop-drafts").join("new-threads")
-}
-
-/// The files of `keep` that could not be read: damaged, or written by a newer mallee.
+/// The files of `keep` that could not be read (damaged, or written by a newer mallee) nor moved aside: nothing is
+/// written over them.
 struct Unread {
-    /// Those that could not be moved aside: nothing is written over them.
     stuck: Vec<PathBuf>,
-    /// Where each is now, until the person is told.
-    untold: Vec<PathBuf>,
 }
 
 /// Held while one is read, moved or written, so that no reader moves aside what was just written.
-static UNREAD: Mutex<Unread> = Mutex::new(Unread { stuck: Vec::new(), untold: Vec::new() });
+static UNREAD: Mutex<Unread> = Mutex::new(Unread { stuck: Vec::new() });
 
 fn unread() -> MutexGuard<'static, Unread> {
     UNREAD.lock().unwrap_or_else(PoisonError::into_inner)
@@ -399,13 +297,10 @@ fn unread() -> MutexGuard<'static, Unread> {
 impl Unread {
     fn set_aside(&mut self, file: &Path) -> io::Result<()> {
         match move_aside(file) {
-            Ok(to) => self.untold.push(to),
+            Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
-                if !self.stuck.iter().any(|f| f == file) {
-                    self.stuck.push(file.into());
-                    self.untold.push(file.into());
-                }
+                if !self.stuck.iter().any(|f| f == file) { self.stuck.push(file.into()); }
                 return Err(e);
             }
         }
@@ -415,7 +310,7 @@ impl Unread {
 }
 
 /// To a name beside it that no file has.
-fn move_aside(file: &Path) -> io::Result<PathBuf> {
+fn move_aside(file: &Path) -> io::Result<()> {
     let mut n = 1;
     loop {
         let mut to = file.as_os_str().to_owned();
@@ -426,21 +321,10 @@ fn move_aside(file: &Path) -> io::Result<PathBuf> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
             Err(e) => return Err(e),
             Ok(_) => {
-                return match fs::rename(file, &to) {
-                    Ok(()) => Ok(to),
-                    Err(e) => {
-                        let _ = fs::remove_file(&to);
-                        Err(e)
-                    }
-                };
+                return fs::rename(file, &to).inspect_err(|_| drop(fs::remove_file(&to)));
             }
         }
     }
-}
-
-/// Where the files under `dir` are that could not be read, each told once.
-pub fn untold(dir: &Path) -> Vec<PathBuf> {
-    unread().untold.extract_if(.., |file| file.starts_with(dir)).collect()
 }
 
 /// What `keep` wrote there, or the default. A file that can't be read is moved aside, for what is kept next goes there.
@@ -483,7 +367,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_kept_file_that_cannot_be_read_is_moved_aside_and_told_once() -> io::Result<()> {
+    fn a_kept_file_that_cannot_be_read_is_moved_aside() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("words");
         let (first, second) = (dir.path().join("words.unread-1"), dir.path().join("words.unread-2"));
@@ -493,14 +377,10 @@ mod tests {
             keep(&file, &vec!["new".to_string()])?;
             assert_eq!(kept::<Vec<String>>(&file), ["new"]);
             assert_eq!(fs::read_to_string(aside)?, damaged);
-            assert_eq!(untold(dir.path()), [aside.clone()]);
-            assert!(untold(dir.path()).is_empty());
         }
         assert_eq!(fs::read_to_string(&first)?, "[\"first", "the earlier one is still there");
-        // One of an older mallee, without a field, and one of a newer, with another, are read.
-        fs::write(&file, r#"{"text":"old","later":1}"#)?;
-        assert_eq!(kept::<Unsent>(&file).text, "old");
-        assert!(kept::<Unsent>(&dir.path().join("none")) == Unsent::default() && untold(dir.path()).is_empty());
+        assert!(kept::<Vec<String>>(&dir.path().join("none")).is_empty());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 3, "one that isn't there takes no name");
         Ok(())
     }
 
@@ -511,9 +391,8 @@ mod tests {
         let file = dir.path().join("words");
         fs::create_dir(&file)?;
         for _ in 0..2 { assert!(kept::<Vec<String>>(&file).is_empty()); }
-        assert_eq!(untold(dir.path()), [file.clone()]);
         assert!(keep(&file, &vec!["new".to_string()]).is_err() && keep(&file, &Vec::<String>::new()).is_err());
-        assert!(file.is_dir() && untold(dir.path()).is_empty());
+        assert!(file.is_dir());
         assert_eq!(fs::read_dir(dir.path())?.count(), 1, "no name is left taken");
         // Once it is gone, words are kept again.
         fs::remove_dir(&file)?;

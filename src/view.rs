@@ -21,7 +21,19 @@ use crate::{App, Go, Hit, Overlay, grid};
 
 const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+/// The terminal's blue is 2.2 to 1 on black: this one where blue is words or the spinner.
+const BLUE: Color = Color::Rgb(157, 184, 255);
+/// An agent's colour for its name and what stands with it. Blue, magenta and red as terminals have them are
+/// under 4.5 to 1 on a dark ground, so the same hues lighter; the mark keeps the terminal's own (mark_color).
 pub fn color(agent: &str) -> Color {
+    match mallee::icons::of(agent).ansi {
+        4 => BLUE,
+        5 => Color::Rgb(240, 160, 240),
+        9 => Color::Rgb(255, 156, 156),
+        n => Color::Indexed(n),
+    }
+}
+pub(super) fn mark_color(agent: &str) -> Color {
     Color::Indexed(mallee::icons::of(agent).ansi)
 }
 pub(super) fn dim() -> Style {
@@ -1632,7 +1644,7 @@ fn your_text(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
 /// first line (the model is the bar's to say).
 pub(crate) fn agent_mark(who: &str) -> Span<'static> {
     if let Some(mark) = crate::review::mark(who) { return mark; }
-    Span::styled(mallee::icons::of(who).mark, Style::new().fg(color(who)).bold())
+    Span::styled(mallee::icons::of(who).mark, Style::new().fg(mark_color(who)).bold())
 }
 
 /// The agent's line: its logo and name, then what is known of its agent, its machine and when it began.
@@ -2014,7 +2026,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             "asked" if (!app.session.handed.is_empty() && t.text == app.session.handed) || is_handoff(&t.text) => {
                 handed = true;
                 // only what was said with it: the handoff itself is the rule above
-                if let Some((_, said)) = t.text.split_once(crate::handoff::SAID) {
+                if let Some(said) = crate::handoff::said(&t.text) {
                     out.push(Line::default());
                     yours(style, said, width, &mut out);
                 }
@@ -2060,7 +2072,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 // a command shows itself, as claude's tool line does; the status line says what it is doing
                 let (doing, command) = running(&t.text);
                 let (doing, command) = match command { Some(c) => (format!("$ {c}"), None), None => (doing, command) };
-                let mut spans = vec![Span::styled(format!("{SPINNING} "), Style::new().fg(Color::Blue)), Span::styled(doing, grey())];
+                let mut spans = vec![Span::styled(format!("{SPINNING} "), Style::new().fg(BLUE)), Span::styled(doing, grey())];
                 if let Some(at) = crate::types::seconds(&t.at) {
                     spans.push(Span::styled(format!("{SINCE}{at}"), dim()));
                 }
@@ -2196,7 +2208,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 out.push(Line::from(Span::raw(format!("{MINI}{r}"))));
             }
         } else {
-            out.push(Line::styled(SPINNING, Style::new().fg(Color::Blue)));
+            out.push(Line::styled(SPINNING, Style::new().fg(BLUE)));
         }
     }
     due.extend(subs.iter().filter(|s| open(s)));
@@ -2856,7 +2868,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         match &n.finding {
             Some(q) => (vec![key("/"), Span::from(q.clone())], vec![]),
             None => {
-                let mut l = vec![Span::styled("NORMAL", Style::new().fg(Color::Blue).bold()), word(&format!("  {}/{}", n.at.min(app.shown.len().saturating_sub(1)) + 1, app.shown.len()))];
+                let mut l = vec![Span::styled("NORMAL", Style::new().fg(BLUE).bold()), word(&format!("  {}/{}", n.at.min(app.shown.len().saturating_sub(1)) + 1, app.shown.len()))];
                 if n.anchor.is_some() {
                     l.push(word(&format!("  ·  {} chosen", n.chosen().1 - n.chosen().0 + 1)));
                 }
@@ -2869,7 +2881,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             }
         }
     } else if app.vim {
-        (vec![Span::styled(vim_mode(app).unwrap_or_default(), Style::new().fg(Color::Blue).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
+        (vec![Span::styled(vim_mode(app).unwrap_or_default(), Style::new().fg(BLUE).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
     } else if app.leader {
         (vec![key("ctrl-z"), word("  Projects & tools")], vec![])
     } else if app.overlay == Overlay::Timeline {
@@ -2893,9 +2905,9 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (said.into_iter().chain([key("enter"), word(enter), key("up down"), word(" pick   "), key("delete"), word(" takes it out   "), key("esc")]).collect(), vec![])
     } else if app.overlay == Overlay::Modes {
         let hints = if w < 38 {
-            vec![key("shift-tab"), word(" next  "), key("enter"), word(" pick  "), key("esc")]
+            vec![key("shift-tab"), word(" next  "), key("enter"), word(" choose  "), key("esc")]
         } else {
-            vec![key("shift-tab"), word(" next · "), key("enter"), word(" choose · "), key("esc"), word(" cancel")]
+            vec![key("shift-tab"), word(" next   "), key("enter"), word(" choose   "), key("esc"), word(" cancel")]
         };
         (hints, vec![])
     } else if app.overlay == Overlay::Ribbon {
@@ -3310,6 +3322,10 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     let (x, w) = if w < 58 { (x, w) } else { (x + 2, w - 4) };
     // (and the keys reach no more than what stands there)
     app.panel_shows.set(if inner < 5 || w < 12 { PanelShows::Nothing } else if inner < 8 { PanelShows::Choice } else { PanelShows::All });
+    // (what stands round it is only looked at: a click there closes the panel. A helper's Yes could be pressed under a box that
+    // hides what it asks)
+    let foot = if app.panel_shows.get() == PanelShows::Nothing { base } else { under };
+    app.hits.borrow_mut().retain(|(r, _)| !Rect::new(text, grid::RULE + 1, wide, foot.saturating_sub(grid::RULE + 1)).intersects(*r));
     if app.panel_shows.get() == PanelShows::Nothing {
         clear_menu(app, frame, x, base.saturating_sub(1), w, base + 1);
         put(frame, text, base, wide, Line::styled(PANEL_LOW, Style::new().fg(Color::Yellow)));
@@ -3319,9 +3335,6 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     clear_menu(app, frame, x, under, w, base + 1);
     let left = x.saturating_sub(2);
     let ground = Rect::new(left, under, w + 4, base + 2 - under).intersection(frame.area());
-    // (what stands round it is only looked at: a click there closes the panel. A helper's Yes could be pressed under a box that
-    // hides what it asks)
-    app.hits.borrow_mut().retain(|(r, _)| !Rect::new(text, grid::RULE + 1, wide, under.saturating_sub(grid::RULE + 1)).intersects(*r));
     let (x, w) = if floats { (x + (w - PANEL_WIDE) / 2, PANEL_WIDE) } else { (x, w) };
     clear_menu(app, frame, x, top, w, top + inner + 1);
     let left = x.saturating_sub(2);
@@ -3544,7 +3557,7 @@ fn timeline(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
         let asked = if head.asked.is_empty() {
             "(nothing said yet)"
         } else if is_handoff(&head.asked) {
-            head.asked.split_once(crate::handoff::SAID).map_or("↳ handed over", |(_, s)| s)
+            crate::handoff::said(&head.asked).unwrap_or("↳ handed over")
         } else {
             &head.asked
         };
@@ -4271,14 +4284,14 @@ fn mood(app: &App) -> (String, String, Color) {
             return ("ʕ•ᴥ•ʔ".into(), format!("No new output for {} · check Terminal", took(quiet as i64)), Color::Yellow);
         }
         if app.session.pending.is_some() && !app.session.state.working && app.session.hook != "busy" {
-            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.running_name()), Color::Blue);
+            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.running_name()), BLUE);
         }
         if let Some(t) = tool.filter(|t| app.session.pending.is_none() || t.n > app.session.sent_after) {
-            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", running(&t.text).0), Color::Blue);
+            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", running(&t.text).0), BLUE);
         }
         let live = &app.session.state.live;
         if crate::live::TOOL_VERBS.iter().any(|v| live.doing.starts_with(v)) {
-            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", live.doing), Color::Blue);
+            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", live.doing), BLUE);
         }
         if !live.writing.is_empty() && app.session.screen_moved.elapsed().as_secs() < 5 {
             return ("ʕ•ᴗ•ʔ".into(), format!("Writing reply{long}"), Color::Green);
@@ -4289,7 +4302,7 @@ fn mood(app: &App) -> (String, String, Color) {
         // the agent's own word for it where its screen says one (Synthesizing…), as it says it
         let what = if live.doing.is_empty() { "Working".to_string() } else { format!("{}…", live.doing) };
         let long = if live.detail.is_empty() { long } else { format!("{long}  ·  {}", live.detail.replace(" · ", "  ·  ")) };
-        return ("ʕ•ᴥ•ʔ".into(), format!("{what}{long}"), Color::Blue);
+        return ("ʕ•ᴥ•ʔ".into(), format!("{what}{long}"), BLUE);
     }
     if app.session.recap_writing {
         return (["ʕ•ᴥ•ʔ✎", "ʕ•ᴥ•ʔ ✎"][(ms / 500 % 2) as usize].into(), "writing the recap".into(), Color::Gray);
@@ -4448,10 +4461,10 @@ fn places_menu(app: &App, frame: &mut Frame) {
             let agent = wt.windows.iter().find(|x| x.kind == "agent").map(crate::places::Window::label).unwrap_or_default();
             let (state, sc) = match m.state(&wt.name, &mach) {
                 Some(("asks you", _)) => ("? asks you".to_string(), Color::Yellow),
-                Some(("working", _)) => (format!("{} working", spin()), Color::Blue),
+                Some(("working", _)) => (format!("{} working", spin()), BLUE),
                 Some(("done", _)) => ("✓ done".to_string(), Color::Green),
                 // (a machine away: what it did when last seen, not what it does)
-                _ if up && wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), Color::Blue),
+                _ if up && wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), BLUE),
                 _ => (String::new(), Color::DarkGray),
             };
             let mut line = vec![
@@ -5134,7 +5147,7 @@ pub(super) fn conversation_title(app: &App) -> Option<String> {
 /// What a turn asked, in a line, for a title: a handoff's own words (none when it said nothing with it).
 fn asked_words(t: &crate::types::Turn) -> Option<String> {
     if t.kind != "asked" { return None; }
-    let text = if is_handoff(&t.text) { t.text.split_once(crate::handoff::SAID)?.1 } else { &t.text };
+    let text = if is_handoff(&t.text) { crate::handoff::said(&t.text)? } else { &t.text };
     request_title(text)
 }
 
@@ -5177,6 +5190,9 @@ pub(super) fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
     let (title, said, body) = mallee::notes::shown(file).unwrap_or_else(|| (String::new(), String::new(), format!("{} is gone", file.display())));
     doc_side(app, frame, vec![], &title, &said, &body, None);
 }
+
+/// Why Start doesn't go yet, as a yes to a question doesn't.
+pub const PLAN_UNSEEN: &str = "Read to the end of the plan first, then Start.";
 
 /// The agent's plan for review beside the thread, as claude's own sidebar has it: the plan, Start under it.
 fn plan_side(app: &App, frame: &mut Frame, plan: &mallee::plan::Plan) {
@@ -5223,9 +5239,20 @@ fn doc_side(app: &App, frame: &mut Frame, mut head: Vec<Span<'static>>, title: &
     }
     let body = Paragraph::new(lines).wrap(Wrap { trim: false });
     let (rows, all) = (bottom.saturating_sub(7), body.line_count(w));
+    // (another plan begins at its top, whatever was read of the one before)
+    if pick && app.plan_seen.borrow().text != text {
+        *app.plan_seen.borrow_mut() = crate::PlanSeen { text: text.into(), ..Default::default() };
+        app.plan_scroll.set(0);
+    }
     let top = app.plan_scroll.get().min(all.saturating_sub(rows as usize));
     app.plan_scroll.set(top);
     let below = all.saturating_sub(top + rows as usize);
+    if pick && !covered(app, full.width) {
+        let seen = &mut *app.plan_seen.borrow_mut();
+        if seen.wide != w { (seen.wide, seen.rows) = (w, 0); }
+        if top <= seen.rows { seen.rows = seen.rows.max(top + rows as usize); }
+        seen.whole |= seen.rows >= all;
+    }
     frame.render_widget(body.scroll((top as u16, 0)), Rect { x, y: 4, width: w, height: rows });
     hit(app, x0 + 1, 3, side - 1, rows + 1, Hit::PlanBody);
     let mut row = 0;
@@ -5241,6 +5268,7 @@ fn doc_side(app: &App, frame: &mut Frame, mut head: Vec<Span<'static>>, title: &
     if let Some((label, act, hint)) = act {
         let on = app.plan_pick().map(|l| format!("comment on “{l}” below · click it to clear"));
         actions(app, frame, x, bottom.saturating_sub(1), label.chars().count() as u16, &[(label, act)]);
+        if !app.plan_seen.borrow().whole { put(frame, x, bottom.saturating_sub(1), label.chars().count() as u16, Line::styled(label.to_string(), dim())); }
         put(frame, x + label.chars().count() as u16 + 2, bottom.saturating_sub(1), w.saturating_sub(11), Line::styled(cut(on.as_deref().unwrap_or(hint), w.saturating_sub(11) as usize), dim()));
     }
 }
@@ -5314,7 +5342,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
             row.push(Span::styled(format!(" {}", model_name(&model)), dim()));
             put(frame, x, y, w as u16, Line::from(row));
             let now = if !shown { app.keys.hint("ctrl-left", "back to it") } else if app.session.working() { "working".into() } else { "at rest".into() };
-            put(frame, x, y + 1, w as u16, Line::from(vec![bar.clone(), Span::styled(now, if shown && app.session.working() { Style::new().fg(Color::Blue) } else { dim() })]));
+            put(frame, x, y + 1, w as u16, Line::from(vec![bar.clone(), Span::styled(now, if shown && app.session.working() { Style::new().fg(BLUE) } else { dim() })]));
             y += 2;
             // its subagents, while it is the one shown: each at work or done, a click opens its thread
             let subagents: Vec<&Turn> = if shown { app.session.before.iter().chain(app.session.live.values().map(|t| &**t)).filter(|t| t.kind == "sub").collect() } else { vec![] };
@@ -5378,7 +5406,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
             put(frame, x, y, w as u16, Line::from(head));
             let inner = w.saturating_sub(4);
             let mut rows: Vec<Line> = match t.state {
-                "working" => vec![Line::styled(cut(if t.doing.is_empty() { "working" } else { &t.doing }, inner), Style::new().fg(Color::Blue))],
+                "working" => vec![Line::styled(cut(if t.doing.is_empty() { "working" } else { &t.doing }, inner), Style::new().fg(BLUE))],
                 // its question, in two lines at most, and how to answer it
                 "asks" => {
                     let mut q = wrap(&format!("asks: {}", crate::sub::on_one_row(&t.said)), inner);
@@ -5595,7 +5623,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                         body.push(Line::from(cut(&said, inner)));
                     }
                     if let Some(doing) = d.map(|d| d.doing.clone()).filter(|s| !s.is_empty()) {
-                        body.push(Line::styled(format!("{} {}", spin(), cut(&doing, inner.saturating_sub(2))), Style::new().fg(Color::Blue)));
+                        body.push(Line::styled(format!("{} {}", spin(), cut(&doing, inner.saturating_sub(2))), Style::new().fg(BLUE)));
                     }
                     if !r.up {
                         body.push(Line::styled(format!("{} does not answer: its agent may still run there", r.machine), Style::new().fg(Color::Red)));
@@ -6427,10 +6455,10 @@ fn recent(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) {
     hs.sort_by(|a, b| app.pinned.contains(&b.id).cmp(&app.pinned.contains(&a.id)).then(b.active.cmp(&a.active)));
     put(frame, x, y, w, Line::from(vec![Span::styled("Recent here", Style::new().bold()), Span::styled(format!("   {}", app.keys.hint("ctrl-z p", "every project")), HOME_META)]));
     for (i, h) in hs.into_iter().take(room).enumerate() {
-        let status = if h.running { "run".to_string() } else { age(&h.active) };
-        let n = (w as usize).saturating_sub(10);
+        let status = if h.running { "running".to_string() } else { age(&h.active) };
+        let n = (w as usize).saturating_sub(13);
         let row = y + 1 + i as u16;
-        put(frame, x, row, w, Line::from(vec![agent_mark(&h.agent), Span::raw(" "), Span::styled(sidebar_field(h.title(), n), grey()), Span::styled(format!("  {status:>4}"), HOME_META)]));
+        put(frame, x, row, w, Line::from(vec![agent_mark(&h.agent), Span::raw(" "), Span::styled(sidebar_field(h.title(), n), grey()), Span::styled(format!("  {status:>7}"), HOME_META)]));
         app.recent.borrow_mut().push(h.id.clone());
         hit(app, x, row, w, 1, Hit::RecentThread(i));
     }
@@ -6592,7 +6620,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn home_text_clears_normal_text_contrast_on_the_captured_dark_background() {
+    fn agent_names_and_home_text_clear_normal_text_contrast_on_dark_backgrounds() {
         use super::{Color, HOME_TEXT, HOME_META, HOME_SELECTED, LINK};
         fn luminance(rgb: [u8; 3]) -> f64 {
             let [r, g, b] = rgb.map(|v| {
@@ -6606,8 +6634,26 @@ pub(crate) mod tests {
             Color::Indexed(n @ 16..=231) => [(n - 16) / 36, (n - 16) / 6 % 6, (n - 16) % 6]
                 .map(|v| if v == 0 { 0 } else { 55 + 40 * v }),
             Color::Rgb(r, g, b) => [r, g, b],
+            // the terminal's own, as xterm has them
+            Color::Indexed(2) => [0, 205, 0],
+            Color::Indexed(3) => [205, 205, 0],
+            Color::Indexed(6) => [0, 205, 205],
+            Color::Indexed(15) => [255; 3],
             _ => panic!("Use a measurable foreground, got {color:?}"),
         };
+        let ratio = |fg: Color, bg: [u8; 3]| (luminance(rgb(fg)) + 0.05) / (luminance(bg) + 0.05);
+        for agent in crate::mux::AGENTS.iter().chain(&["mallee", "someone"]) {
+            let fg = super::color(agent);
+            for bg in [[0; 3], rgb(super::SOLID_BACKGROUND)] {
+                assert!(ratio(fg, bg) >= 4.5, "{agent}: {fg:?} on {bg:?}");
+            }
+            // the ones mallee mixes itself read on a picked row too
+            if matches!(fg, Color::Rgb(..)) {
+                for bg in [HOME_SELECTED, super::YOURS, super::MENU_BG] {
+                    assert!(ratio(fg, rgb(bg)) >= 4.5, "{agent}: {fg:?} on {bg:?}");
+                }
+            }
+        }
         let dark = [0x30, 0x34, 0x38];
         for fg in [HOME_TEXT.fg.unwrap(), HOME_META.fg.unwrap(), LINK] {
             assert!((luminance(rgb(fg)) + 0.05) / (luminance(dark) + 0.05) >= 4.5);
@@ -6763,6 +6809,7 @@ pub(crate) mod tests {
         let asked = |t: &str| crate::types::Turn { kind: "asked".into(), text: t.into(), ..Default::default() };
         let handed = format!("Read /r/.git/mallee/handoffs/pi-1.md: it is our conversation so far.{}Add --csv too", crate::handoff::SAID);
         assert_eq!(super::asked_words(&asked(&handed)).as_deref(), Some("Add --csv too"));
+        assert_eq!(super::asked_words(&asked(&handed.replace('\n', "\r"))).as_deref(), Some("Add --csv too"), "pasted line breaks, kept as they came");
         assert_eq!(super::asked_words(&asked("Read /r/.git/mallee/handoffs/pi-1.md")), None);
         assert_eq!(super::asked_words(&asked("  fix it\nmore")).as_deref(), Some("fix it more"), "as the threads list has it");
         assert_eq!(super::asked_words(&asked("/model opus")), None);
@@ -7158,6 +7205,26 @@ pub(crate) mod tests {
         assert_eq!(rows("a東京", 2), ["a", "東", "京"]);
         // marks that are drawn count
         assert_eq!(rows("ab**cd`ef", 4), ["ab**", "cd`e", "f"]);
+    }
+
+    /// A narrow window has no room for the panel, but what stands over its line is only looked at all the same.
+    #[test]
+    fn nothing_behind_the_panel_takes_a_click_in_a_narrow_window_either() {
+        crate::plan_comments::alone("view::tests::nothing_behind_the_panel_takes_a_click_in_a_narrow_window_either", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            // (a draft of several rows, which has no room there either)
+            app.input.set("Paint the gate and then the fence");
+            app.open_ribbon();
+            for (w, room) in [(11, false), (60, true)] {
+                app.hits.borrow_mut().clear();
+                for y in 0..30 { super::hit(&app, 0, y, w, 1, Hit::Answer(0)); }
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, 30)).unwrap();
+                t.draw(|f| { super::panel(&app, f, 0, 28, w); }).unwrap();
+                assert_eq!(app.panel_shows.get() != super::PanelShows::Nothing, room, "{w}");
+                let left: Vec<_> = app.hits.borrow().iter().filter(|(_, h)| *h == Hit::Answer(0)).map(|(r, _)| r.y).collect();
+                assert!(left.iter().all(|y| *y <= super::grid::RULE || *y > 28), "{w}: {left:?}");
+            }
+        });
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { Go } from "../Go.tsx";
 import type { Link } from "../link.ts";
 import { Icon, Logo } from "../Marks.tsx";
 import type { Route } from "../route.ts";
@@ -200,6 +201,8 @@ export function Start({ agents, ask, up, go, os }: StartProps) {
               </div>
             </li>
           </ol>
+          {/* (on a phone this page stands in place of the list) */}
+          <Go class="link ws-usage" to={{ at: "usage" }}>Usage</Go>
         </div>
 
         <FolderDialog

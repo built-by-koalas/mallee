@@ -77,28 +77,6 @@ pub fn checked(slug: &str) -> Result<&str, String> {
     if ok { Ok(slug) } else { Err(format!("{slug:?} is no note name: words, numbers, - and _, folders by /")) }
 }
 
-/// A valid note slug made from a human title (lowercase words joined by -).
-pub fn slugify(title: &str) -> String {
-    let mut slug = String::new();
-    let mut sep = false;
-    for c in title.chars() {
-        if c.is_alphanumeric() {
-            if sep && !slug.is_empty() {
-                slug.push('-');
-            }
-            // İ lowers to i and a combining dot, which no slug may hold
-            slug.extend(c.to_lowercase().filter(|c| c.is_alphanumeric()));
-            sep = false;
-        } else {
-            sep = true;
-        }
-    }
-    // a file name holds 255 bytes: room for "-2", "-conflict-<machine>" and ".md"
-    slug.truncate(slug.floor_char_boundary(120));
-    slug.truncate(slug.trim_end_matches('-').len());
-    if slug.is_empty() { "note".into() } else { slug }
-}
-
 /// The body without a repeated leading `# <title>` heading.
 pub fn body_without_title<'a>(body: &'a str, title: &str) -> &'a str {
     if title.is_empty() {
@@ -1265,16 +1243,7 @@ mod tests {
     }
 
     #[test]
-    fn slugify_and_body_without_title_produce_clean_names_and_text() {
-        assert_eq!(slugify("Sharing a thread"), "sharing-a-thread");
-        assert_eq!(slugify("  Plan / v2: Notes! "), "plan-v2-notes");
-        assert_eq!(slugify("..."), "note");
-        assert_eq!(slugify("İzmir"), "izmir");
-        // a long title still names a file, cut between characters and not after a -
-        let long = slugify(&format!("{} 計画", "記".repeat(200)));
-        assert_eq!(long, "記".repeat(40));
-        assert_eq!(slugify(&format!("{} b", "a".repeat(119))), "a".repeat(119));
-        assert!(checked(&slugify("Sharing a thread")).is_ok());
+    fn a_body_without_its_title_loses_only_that_title() {
         assert_eq!(body_without_title("# Sharing a thread\n\nMaya has a fix.", "Sharing a thread"), "Maya has a fix.");
         assert_eq!(body_without_title("# Sharing a thread more\n\nMaya.", "Sharing a thread"), "# Sharing a thread more\n\nMaya.");
         assert_eq!(body_without_title("Maya has a fix.", "Sharing a thread"), "Maya has a fix.");

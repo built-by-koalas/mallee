@@ -1120,6 +1120,23 @@ const rules = {
     await above.getByRole("button", { name: "Take it back" }).click();
     await above.waitFor({ state: "detached" });
   },
+  async "what was typed stays in the box as the switch opens in the same moment, and the next letter comes behind it"() {
+    const p = await open("/t/till?sample=shop");
+    const [at, then] = await p.evaluate(async () => {
+      const e = document.querySelector(".box textarea");
+      const type = (text) => { e.value += text; e.dispatchEvent(new Event("input", { bubbles: true })); };
+      type("Also show it");
+      dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, cancelable: true }));
+      // (the panel is drawn, and the page isn't yet: its draw is a timer)
+      for (let i = 0; i < 20 && !document.querySelector(".box [role=dialog], .box dialog"); i++) await Promise.resolve();
+      const at = e.value;
+      type(" in the search");
+      return [at, e.value];
+    });
+    assert.deepEqual([at, then], ["Also show it", "Also show it in the search"]);
+    await p.waitForTimeout(300);
+    assert.equal(await p.locator(".box textarea").inputValue(), "Also show it in the search");
+  },
   async "Enter in the finder is for the row at the top alone, and held it doesn't go on to switch"() {
     const p = await open("/t/till?sample=shop");
     const panel = p.getByRole("dialog", { name: "Switch" });
@@ -1382,6 +1399,66 @@ const rules = {
     await p.getByRole("textbox", { name: "Find a model, command or thread" }).fill("sonn");
     await p.locator(".sw-row", { hasText: "Sonnet" }).waitFor();
     assert.equal(await p.locator(".sw kbd").isVisible(), false);
+  },
+  async "the list at 390 wide, light and dark: Inbox, Usage and Find together, each row 44 high, nothing cut off or on top of another"() {
+    const grounds = [];
+    for (const colorScheme of ["light", "dark"]) for (const kind of ["shop", "listed", "parity"]) {
+      const at = `${kind}, ${colorScheme}`;
+      const p = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme });
+      p.setDefaultTimeout(6000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/?sample=${kind}`);
+      await p.locator(".side h3", { hasText: "garden" }).waitFor();
+      if (kind === "listed") await p.locator(".side .thread", { hasText: "Oil the hinges" }).getByText("fedora").waitFor();
+      await p.waitForTimeout(400);
+      if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/list-${kind}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-390.png` });
+      const seen = await p.locator(".side").evaluate((side) => {
+        const text = (e) => e.textContent.trim().slice(0, 40);
+        const box = (e) => e.getBoundingClientRect();
+        const name = (row) => row.querySelector(".name");
+        const top = [...side.querySelectorAll(".part:first-child > .row")].map((row) => {
+          const { left, right, top, bottom, height } = box(row);
+          const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+          return { name: text(name(row)), height: Math.round(height), wide: Math.round(right - left), seen: top >= 0 && bottom <= innerHeight, pressed: row.contains(hit) };
+        });
+        const rows = [...side.querySelectorAll(".row")];
+        const low = [...rows, ...side.querySelectorAll(".foot button, .fold, .day-dots")].filter((e) => box(e).height < 43.5).map((e) => `${text(e) || e.ariaLabel}: ${box(e).height}`);
+        const out = [...side.querySelectorAll("*")].filter((e) => !e.closest("svg") && box(e).width > 0 && (box(e).left < -0.5 || box(e).right > innerWidth + 0.5)).map((e) => text(e) || e.className);
+        // Only a thread's own title may be too long for its row, and then the whole of it is told.
+        const cut = [...side.querySelectorAll(".name, .count, h2, h4, .elsewhere")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" && !(e.matches(".thread .name") && e.title !== "" && e.textContent.startsWith(e.title) && !e.title.endsWith("…"))).map(text);
+        /** What is drawn in a row, each with its place: words as far as they are seen, pictures, and the button at the end. */
+        const drawn = (row) => {
+          const all = [...row.querySelectorAll("svg, .logo, .koala, .day-dots")].filter((e) => !e.parentElement.closest("svg, .day-dots")).map((e) => ({ what: e.tagName, at: box(e) }));
+          const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            if (!n.data.trim() || n.parentElement.closest("svg")) continue;
+            const range = document.createRange(), ends = n.parentElement.closest(".name");
+            range.selectNodeContents(n);
+            for (const r of range.getClientRects()) all.push({ what: n.data.trim(), at: { left: r.left, right: ends ? Math.min(r.right, box(ends).right) : r.right, top: r.top, bottom: r.bottom } });
+          }
+          return all.filter(({ at }) => at.right - at.left > 1);
+        };
+        const touch = [], over = [];
+        let end = -Infinity;
+        for (const line of side.querySelectorAll(".line, .list .row:not(.line .row)")) {
+          const its = drawn(line), all = box(line);
+          if (all.top < end - 0.5) over.push(`${text(line)}: on the row before`);
+          end = all.bottom;
+          for (const [i, a] of its.entries()) {
+            if (a.at.top < all.top - 0.5 || a.at.bottom > all.bottom + 0.5) over.push(a.what);
+            for (const b of its.slice(i + 1)) if (Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 0.5 && Math.min(a.at.bottom, b.at.bottom) - Math.max(a.at.top, b.at.top) > 2) touch.push(`${a.what} | ${b.what}`);
+          }
+        }
+        const list = side.querySelector(".list");
+        return { top, whole: list.clientWidth, count: rows.length, faults: { low, out, cut, touch, over, sideways: Math.max(document.documentElement.scrollWidth - innerWidth, list.scrollWidth - list.clientWidth) }, ground: getComputedStyle(side).backgroundColor };
+      });
+      assert.deepEqual(seen.top, ["Inbox", "Usage", "Find"].map((name) => ({ name, height: 44, wide: seen.whole, seen: true, pressed: true })), at);
+      assert.ok(seen.count > 12, `${at}: only ${seen.count} rows looked at`);
+      assert.deepEqual(seen.faults, { low: [], out: [], cut: [], touch: [], over: [], sideways: 0 }, at);
+      grounds.push(seen.ground);
+      await p.close();
+    }
+    assert.deepEqual([new Set(grounds.slice(0, 3)).size, new Set(grounds.slice(3)).size, grounds[0] === grounds[3]], [1, 1, false], `light and dark: ${grounds.join(", ")}`);
   },
   async "to pi goes only with a second yes, which doesn't stay for another choice, and the message box says who gets it"() {
     const p = await open("/t/paths?sample=shop");

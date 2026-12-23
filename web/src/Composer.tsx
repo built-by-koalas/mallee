@@ -1,6 +1,6 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { mayWrite, type Box, type Desk } from "./desk.ts";
+import { mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
 import { Icon, Logo } from "./Marks.tsx";
@@ -56,7 +56,9 @@ function Fresh({ onPress, since, ...of }: { onPress: () => void; /** when they l
 const TAKING = "Taking it back. It may still be sent until Mallee answers.";
 const OFF = "Not taken back: not connected. It may still be sent.";
 
-export function Composer({ open, box, desk, ask, up, name, failed, switcher: made, ...around }: { open: Open; box: Box; desk: Desk; ask: Link["ask"]; up: boolean; name: string; /** its last turn failed */ failed: boolean; switcher?: Switcher | undefined } & Omit<Around, "go">) {
+export function Composer({ open, desk, ask, up, name, failed, switcher: made, ...around }: { open: Open; desk: Desk; ask: Link["ask"]; up: boolean; name: string; /** its last turn failed */ failed: boolean; switcher?: Switcher | undefined } & Omit<Around, "go">) {
+  // Read at each draw: this part can draw itself before the page does, and older words would take the place of those just typed.
+  const box = desk.box(open.thread);
   const go = useContext(Going);
   const real = useSwitcher(open, box, desk, ask, { ...around, go });
   const switcher = made ?? real;

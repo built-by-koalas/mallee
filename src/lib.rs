@@ -54,7 +54,6 @@ pub mod notes;
 mod local_http;
 pub mod notes_page;
 pub mod notes_view;
-pub mod notify;
 pub mod serve;
 pub mod web;
 pub mod places;

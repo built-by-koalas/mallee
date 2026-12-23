@@ -1397,13 +1397,21 @@ fn scan_lines(path: &Path, line: fn(&Value, &mut Ctx), start: u64, max_line: usi
     Ok((ctx, read))
 }
 
+/// Between a handoff's words and what the person says with them.
+pub const SAID: &str = "\n\nWhat I say now:\n\n";
+
+/// What the person said with a handoff, whatever line breaks the agent's file has: pasted ones can be kept there as carriage returns.
+pub fn said(text: &str) -> Option<&str> {
+    ["\n", "\r\n", "\r"].iter().find_map(|br| text.split_once(&SAID.replace('\n', br))).map(|(_, said)| said)
+}
+
 /// What names a thread from what was asked: one line of it; of a thread carried on from another
 /// (mallee sub start --from), its task, not what was carried; of one given mallee's memory first
 /// (agy), its task, not the memory.
 pub fn title(text: &str) -> String {
     let text = text.rsplit_once("\n\nYour task now: ").map_or(text, |x| x.1);
     // of one handed over by mallee ("Read …/mallee/handoffs/… first", then "What I say now:"), what was said with it
-    let text = if text.starts_with("Read ") && text.contains("/mallee/handoffs/") { text.split_once("\n\nWhat I say now:\n\n").map_or(text, |x| x.1) } else { text };
+    let text = if text.starts_with("Read ") && text.contains("/mallee/handoffs/") { said(text).unwrap_or(text) } else { text };
     let mut rest = text;
     if text.starts_with("Memory koala keeps:") {
         for part in text.split("\n\n") {
@@ -1985,7 +1993,11 @@ mod tests {
 mod homes_tests {
     #[test]
     fn a_handed_thread_is_named_by_what_was_said_with_it() {
-        assert_eq!(crate::title("Read /r/.git/mallee/handoffs/pi-1.md first: it is my conversation so far.\n\nWhat I say now:\n\nAdd a --csv flag"), "Add a --csv flag");
+        for br in ["\n", "\r\n", "\r"] {
+            let handed = format!("Read /r/.git/mallee/handoffs/pi-1.md first: it is my conversation so far.{}Add a --csv flag", crate::SAID).replace('\n', br);
+            assert_eq!((crate::said(&handed), crate::title(&handed).as_str()), (Some("Add a --csv flag"), "Add a --csv flag"), "{br:?}");
+        }
+        assert_eq!(crate::said("Read /r/.git/mallee/handoffs/pi-1.md first"), None);
     }
 
     #[test]

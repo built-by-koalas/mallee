@@ -35,7 +35,7 @@
   width: 34px;
   height: 34px;
   flex: none;
-  background: url("../../../desktop/icons/koala-small-idle.png") 0 0 / auto 68px;
+  background: url("../../../src/icons/koala-small-idle.png") 0 0 / auto 68px;
   image-rendering: pixelated;
   animation: ws-idle 18s infinite;
 }
@@ -503,4 +503,10 @@
   .ws-dlg li button {
     height: 46px;
   }
+}
+
+/* Only where the list isn't beside it, and can't be gone back to: on a phone, with no threads. */
+.ws-usage { display: none; }
+@media (max-width: 720px) {
+  [data-at="none"] .ws-usage { display: inline-flex; align-items: center; min-height: 44px; margin-top: 12px; }
 }

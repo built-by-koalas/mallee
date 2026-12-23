@@ -13,7 +13,6 @@ mod file;
 mod guard;
 mod proof;
 mod run;
-pub mod said;
 pub use carry::{carry, shown_line};
 pub use file::{Edited, edit, parse, save, to_text};
 pub use run::*;
@@ -25,7 +24,7 @@ pub const BUG_FIX: &str = include_str!("factory/bug_fix.toml");
 const REVIEW_TOML: &str = include_str!("factory/review_only.toml");
 /// The built-in workflow's id. It works with no project file.
 pub const REVIEW_ONLY: &str = "review_only";
-/// How a workflow that edits ends. Kept in runs and in what an approval is held to; `said` words it for the person.
+/// How a workflow that edits ends. Kept in runs and in what an approval is held to.
 const READY: &str = "Ready for PR";
 /// The owner that is the person who starts the run.
 pub const STARTER: &str = "starter";
@@ -218,7 +217,7 @@ pub struct Preview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     pub name: String,
-    /// `this computer` (`this Mac` in a run from before 0.4.2), or its name: `said::place` shows it
+    /// `this computer` (`this Mac` in a run from before 0.4.2), or its name: `carry::place` shows it
     pub label: String,
     /// None for this computer, and for a name not mapped yet (which is a gap)
     pub ssh: Option<String>,

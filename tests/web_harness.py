@@ -254,7 +254,7 @@ def sample() -> Iterator[Server]:
     """The page alone, from its source, with the made-up data of web/src/sample.ts. In a folder of its own, for vite takes
     one server for a project, and several of these can play side by side."""
     with tempfile.TemporaryDirectory(prefix=".sample-", dir=ROOT) as own:   # (there, so that links do for a copy)
-        for part in ("web", "src/icons", "desktop/icons"):
+        for part in ("web", "src/icons"):
             shutil.copytree(ROOT / part, Path(own) / part, symlinks=True, copy_function=os.link, ignore=shutil.ignore_patterns(".vite"))
         yield from served(Path(own) / "web")
 

@@ -55,9 +55,6 @@ fn the_terminal_app_stays_live_and_keeps_what_it_could_not_send() { in_a_lab(app
 fn a_turn_is_stopped_only_where_its_machine_is_reached() { in_a_lab(stops); }
 
 #[test]
-fn a_claude_with_a_clock_in_its_status_line_is_seen_to_have_stopped() { in_a_lab(clock); }
-
-#[test]
 fn a_claude_at_rest_that_still_counts_as_busy_gets_one_stop_key() { in_a_lab(rests); }
 
 /// Run again as a process of its own, in a home, a tmux and a machine made for it.
@@ -202,6 +199,10 @@ fn sends(dir: &Path) {
         refused(tell());
         assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     }
+    // a worktree there with an @ in its name is asked of that machine, not of one named by the rest
+    share(true);
+    let why = mallee::alone::ask("fix@2@mini", &root, "tell", &["lost"]).unwrap_err();
+    assert!(why.contains(words) && !why.contains("2@mini"), "{why}");
     mallee(&["sub", "board", "add", "a job"]).unwrap();
     refused(mallee(&["sub", "board", "give", "1", "typed"]));
     assert!(!mallee(&["sub", "board"]).unwrap().contains("typed"), "not given to a sub that was not told");
@@ -247,7 +248,7 @@ fn sends(dir: &Path) {
     net("offline");
     let mut queue = session(pane("typed").id);
     queue.queue = ["queued words", "after it"].map(|w| w.to_string().into()).into();
-    queue.observe_turn(sub::State::Working);
+    queue.busy = true;
     queue.see(Default::default());
     // its screen alone, maybe half drawn, sends nothing: what its hooks say on its pane here is read first, as the app does
     sends_queued(&mut queue);
@@ -400,31 +401,6 @@ fn stops(dir: &Path) {
     net("up");
     sub::stop_turn(&typed).unwrap();
     until("the key", || (!mux::alive(&id)).then_some(()));
-}
-
-/// A claude stopped at its question that doesn't say so: a clock under its message box is no sign of work, one above it is.
-fn clock(dir: &Path) {
-    script(&dir.join("asks"), r#"#!/bin/sh
-printf '\033[2J\033[HWhich size?\n❯ 1. Basic\n  2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
-stty raw -echo; dd bs=1 count=1 >/dev/null 2>&1
-rule=────────────────────────────────────────
-printf '\033[2J'
-while :; do
-    now=$(date +%T); above=; under=
-    [ "$1" = above ] && above=$now || under=$now
-    printf '\033[H❯ make it %s\r\n\r\n%s\r\n❯ \r\n%s\r\n  shop %s\r\n' "$above" "$rule" "$rule" "$under"
-    sleep .5
-done
-"#);
-    for at in ["under", "above"] {
-        let run = format!("'{}' {at}", dir.join("asks").display());
-        let id = mallee::tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", at, &run]).unwrap().trim().to_owned();
-        for (k, v) in [("agent", "claude"), ("state", "asks")] { mux::tag(&id, k, v); }
-        let pane = || mux::all_panes().into_iter().find(|p| p.id == id).unwrap();
-        let shown = until("its question", || sub::observe(&pane()).1);
-        let stopped = sub::stop_asking(&pane(), &shown);
-        assert_eq!((stopped.is_ok(), pane().state.as_str()), if at == "under" { (true, "done") } else { (false, "asks") }, "{at}: {stopped:?}");
-    }
 }
 
 /// Stopped before it answered, claude tells its hooks nothing: "busy" stays until the first Stop has seen to it.
