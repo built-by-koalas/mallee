@@ -174,6 +174,13 @@ fn a_number_pressed_twice_answers_not_the_agent_it_moved_you_to() {
         }
         // seen for a moment, it is answered
         ago(&app, 1000);
+        // (nor is one that only marks taken sooner, for Enter to send)
+        app.layout.questions.confirm = true;
+        app.dash_shown.borrow_mut().as_mut().unwrap().2 = std::time::Instant::now();
+        one(&mut app);
+        assert!(app.inbox_pick.is_none() && app.session.note == super::CHOOSE_ONE, "{}", app.session.note);
+        app.layout.questions.confirm = false;
+        ago(&app, 1000);
         one(&mut app);
         assert_eq!(sent(&app), [picked(&app).as_str()]);
     });

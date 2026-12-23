@@ -780,6 +780,16 @@ impl Question {
         (if a.ticked.is_empty() { self.pick.is_none() } else { self.ticks.is_none() }) && (self.words.is_none() || asks::takes_note(a))
     }
 
+    /// It hasn't stood here for a moment: a key or a click can be meant for what was here before, an agent's question
+    /// or none. Each such one begins the moment anew, so a key held down never counts.
+    fn too_soon(&mut self) -> bool {
+        if self.up.get().is_some_and(|t| t.elapsed() >= CLOSED) { return false; }
+        self.up.set(Some(Instant::now()));
+        (self.pick, self.ticks) = (None, None);
+        self.error = Some(CHOOSE_ONE.into());
+        true
+    }
+
     fn edited_checks(&self, a: &types::Asks) -> bool {
         self.ticks.as_ref().is_some_and(|checks| *checks != a.ticked)
     }
@@ -2155,14 +2165,19 @@ impl App {
         }
     }
 
-    /// (not to choices that haven't stood here for a moment, as those of the agent an answer moved you on to: `too_soon`)
-    fn send_inbox(&mut self, r: &DashRow, n: u64) {
+    /// The dashboard's choices haven't stood there for a moment, as those of the agent an answer moved you on to: `too_soon`.
+    fn dash_too_soon(&mut self, r: &DashRow) -> bool {
         let soon = self.dash_shown.borrow_mut().as_mut().is_none_or(|(_, _, since)| {
             let soon = since.elapsed() < CLOSED;
             if soon { *since = Instant::now(); }
             soon
         });
-        if soon { return self.session.note = if self.marks_first(r) { CHOOSE_ONE } else { EARLY }.into(); }
+        if soon { self.session.note = if self.marks_first(r) { CHOOSE_ONE } else { EARLY }.into(); }
+        soon
+    }
+
+    fn send_inbox(&mut self, r: &DashRow, n: u64) {
+        if self.dash_too_soon(r) { return; }
         self.session.note = match self.answer_row(&r.key, n) {
             Ok(()) => {
                 self.inbox_answered = Some(r.key.clone());
@@ -2273,7 +2288,7 @@ impl App {
                         return self.dash_key(KeyCode::Enter.into());
                     }
                     if self.marks_first(&r) {
-                        self.inbox_pick = Some((r.key, a, n));
+                        if !self.dash_too_soon(&r) { self.inbox_pick = Some((r.key, a, n)); }
                     } else { self.send_inbox(&r, n); }
                 } else if self.dash_shown.borrow().is_some() && self.shown_question().is_none() {
                     self.session.note = "The question changed. Review the choices again.".into();
@@ -3818,7 +3833,7 @@ impl App {
         if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
-        if self.too_soon() { return self.answer_words = None; }
+        if self.question.too_soon() { return self.answer_words = None; }
         if let asks::Reply::Choices(ns) = &answer {
             // claude's plan as it was drawn last, no other and none that came since
             if self.question.plan.borrow().as_deref() != self.session.plan_question().flatten() {
@@ -3840,17 +3855,6 @@ impl App {
         self.question.error = None;
         self.session.note.clear();
         self.session.answer(answer, self.question.ticks.clone());
-    }
-
-    /// The question hasn't stood here for a moment: a key or a click can be meant for what was here before, an agent's question
-    /// or none. Each such one begins the moment anew, so a key held down never counts.
-    fn too_soon(&mut self) -> bool {
-        let q = &mut self.question;
-        if q.up.get().is_some_and(|t| t.elapsed() >= CLOSED) { return false; }
-        q.up.set(Some(Instant::now()));
-        (q.pick, q.ticks) = (None, None);
-        q.error = Some(CHOOSE_ONE.into());
-        true
     }
 
     /// `was` stood in front till now. Gone by another's key, one pressed here just now can be meant for it: that key's mark came
@@ -3880,7 +3884,7 @@ impl App {
     }
 
     fn answer(&mut self, n: u64) {
-        if self.question.sending || n == 0 || self.session.state.asks.as_ref().is_none_or(|a| n as usize > a.options.len()) || self.too_soon() { return; }
+        if self.question.sending || n == 0 || self.session.state.asks.as_ref().is_none_or(|a| n as usize > a.options.len()) || self.question.too_soon() { return; }
         let Some(a) = self.session.state.asks.as_ref() else { return };
         let i = n as usize - 1;
         self.question.pick = Some(i);
@@ -4067,6 +4071,7 @@ impl App {
         if let Some(no) = self.there() {
             let action = self.keys.questions.action(key);
             match action.unwrap_or(KeyCode::Null) {
+                KeyCode::Up | KeyCode::Down if self.question.too_soon() => {}
                 KeyCode::Up => self.question.pick = Some(0),
                 KeyCode::Down if no.is_some() => self.question.pick = Some(1),
                 KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
@@ -4088,7 +4093,7 @@ impl App {
         self.question.follow.set(true);
         match action.unwrap_or(KeyCode::Null) {
             // (pressed for the message box as it came, one is no choice: Enter behind it would send that)
-            KeyCode::Up | KeyCode::Down if self.question.up.get().is_none_or(|t| t.elapsed() < CLOSED) => {}
+            KeyCode::Up | KeyCode::Down if self.question.too_soon() => {}
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
             KeyCode::Down => self.question.pick = Some((i + 1).min(a.options.len() - 1)),
             KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
@@ -4104,7 +4109,7 @@ impl App {
                 // beginning (type_words)
                 if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
                     // (words begun before stay aside, for when their own choice is taken)
-                    if self.too_soon() { (self.early, self.question.error) = (true, Some(EARLY.into())); }
+                    if self.question.too_soon() { (self.early, self.question.error) = (true, Some(EARLY.into())); }
                     else if own && !multi {
                         self.question.pick = Some(n as usize - 1);
                         digits.push(c);

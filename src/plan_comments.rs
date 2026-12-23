@@ -313,7 +313,7 @@ fn a_key_for_what_was_there_before_answers_no_question() {
                 way(&mut app);
                 assert!(!app.question.sending && app.question.error.as_deref() == said(name), "{plan} {name} {:?}", app.question.error);
                 // held down for two seconds
-                for _ in 0..if name == "arrow, enter" { 0 } else { 66 } {
+                for _ in 0..66 {
                     let up = app.question.up.get().unwrap();
                     app.question.up.set(Some(up - Duration::from_millis(30)));
                     way(&mut app);
