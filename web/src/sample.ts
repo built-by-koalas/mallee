@@ -1,10 +1,10 @@
 // A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
 import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
-import type { Calls, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
+import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -90,6 +90,116 @@ const PLACES: Places = {
     agents: [agent("claude", true, ["opus", "sonnet"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
+function reviewOf(thread: string | undefined): Changes {
+  if (thread === "shed") {
+    return { added: 0, removed: 0, files: 0, cut: false, stops: [] };
+  }
+  if (thread === "till") {
+    return {
+      added: 6,
+      removed: 2,
+      files: 3,
+      cut: true,
+      stops: [
+        {
+          title: "The whole change",
+          why: "Round receipt totals once at the end instead of per row.",
+          file: "",
+          added: 0,
+          removed: 0,
+          cut: false,
+          rows: [],
+        },
+        {
+          title: "Round till totals once",
+          why: "Avoids losing half a cent on each row of a long receipt.",
+          file: "src/till.ts",
+          added: 2,
+          removed: 1,
+          cut: false,
+          rows: [
+            { kind: "same", old: 11, new: 11, text: "export function total(rows: Row[]): Cents {" },
+            { kind: "del", old: 12, text: "\treturn rows.reduce((sum, r) => sum + round(r.price * r.count), 0);" },
+            { kind: "add", new: 12, text: "\t// Rounded once: a cent lost on each row is a till that never agrees with the drawer." },
+            { kind: "add", new: 13, text: "\treturn round(rows.reduce((sum, r) => sum + r.price * r.count, 0));" },
+            { kind: "same", old: 13, new: 14, text: "}" },
+            { kind: "skip", text: "25 lines without a change" },
+          ],
+        },
+        {
+          title: "Guard empty receipts",
+          why: "Keeps zero-item baskets at zero cents.",
+          file: "src/till.ts",
+          added: 1,
+          removed: 0,
+          cut: false,
+          rows: [
+            { kind: "same", old: 40, new: 41, text: "export function change(paid: Cents, due: Cents): Cents {" },
+            { kind: "add", new: 42, text: "  if (paid === 0 && due === 0) return 0;" },
+            { kind: "same", old: 41, new: 43, text: "  return paid - due;" },
+            { kind: "same", old: 42, new: 44, text: "}" },
+          ],
+        },
+        {
+          title: "till.test.ts",
+          why: "",
+          file: "src/till.test.ts",
+          added: 3,
+          removed: 1,
+          cut: false,
+          rows: [
+            { kind: "same", old: 40, new: 40, text: 'test("three at 0.335", () => {' },
+            { kind: "del", old: 41, text: "  expect(total([row(0.335, 3)])).toBe(1.02);" },
+            { kind: "add", new: 41, text: "  expect(total([row(0.335, 3)])).toBe(1.01);" },
+            { kind: "add", new: 42, text: "  expect(total([])).toBe(0);" },
+            { kind: "add", new: 43, text: "  expect(change(0, 0)).toBe(0);" },
+            { kind: "same", old: 42, new: 44, text: "});" },
+          ],
+        },
+        {
+          title: "receipt.png",
+          why: "",
+          file: "docs/receipt.png",
+          added: 0,
+          removed: 0,
+          cut: false,
+          rows: [],
+        },
+      ],
+    };
+  }
+  return {
+    added: 1,
+    removed: 0,
+    files: 1,
+    cut: false,
+    stops: [
+      {
+        title: "notes.md",
+        why: "",
+        file: "notes.md",
+        added: 1,
+        removed: 0,
+        cut: false,
+        rows: [
+          { kind: "same", old: 1, new: 1, text: "# Shop notes" },
+          { kind: "add", new: 2, text: "Keep the seed packets dry." },
+        ],
+      },
+    ],
+  };
+}
+
+/** Long enough to be scrolled; `more`: its agent changed two more files, which come above the others. */
+function growing(more: boolean): Changes {
+  const till = reviewOf("till");
+  const file = (name: string, lines: number): Changes["stops"][number] => ({
+    title: name, why: "", file: `src/${name}`, added: lines, removed: 0, cut: false,
+    rows: Array.from({ length: lines }, (_, i) => ({ kind: "add" as const, new: i + 1, text: `export const shelf${i + 1} = ${i + 1};` })),
+  });
+  const stops = [...(more ? [file("basket.ts", 40), file("crate.ts", 24)] : []), file("shelf.ts", 30), ...till.stops, file("window.ts", 60)];
+  return { ...till, files: more ? 7 : 5, stops };
+}
 
 function long(): Turn[] {
   return Array.from({ length: 5000 }, (_, i) => {
@@ -122,6 +232,8 @@ class Host {
   private takes = 0;
   private writing = "";
   private planned = false;
+  /** `changes`: its agent changed two more files */
+  private more = false;
   private readonly kind: Kind;
   private readonly hears: Hears;
 
@@ -226,7 +338,7 @@ class Host {
       sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
       ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),
-      ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }] }),
+      ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }, ...(this.more ? [{ path: "src/basket.ts", added: 40, removed: 0 }, { path: "src/crate.ts", added: 24, removed: 0 }] : [])] }),
       ...(this.kind === "cards" && { target: { pane: "%1", pid: 7, agent: "claude", conv: r.thread, machine: "macbook" } }),
       ...(asked && { asks: asked }),
       ...(card?.where !== undefined && card.asks.request !== undefined && { answered: { request: card.asks.request, where: card.where } }),
@@ -363,6 +475,10 @@ class Host {
     if (method === "open" && thread !== undefined) {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
       this.after(this.kind === "slow" ? 2500 : 60, () => this.tell(thread));
+    }
+    if (method === "review") {
+      if (this.kind === "changes" && !this.more) this.after(4000, () => ((this.more = true), this.state()));
+      return { result: this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
     await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));
     const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);

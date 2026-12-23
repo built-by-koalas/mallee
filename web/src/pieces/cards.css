@@ -64,6 +64,7 @@
   font-family: var(--mono);
   font-size: 13px;
   line-height: 20px;
+  tab-size: 4;
   min-width: 0;
 }
 
@@ -98,6 +99,11 @@
 
 .mc-gap {
   color: var(--t3);
+  font-size: 12px;
+}
+
+.mc-skip-text {
+  user-select: none;
 }
 
 .mc-num {

@@ -60,6 +60,74 @@ async function working() {
 }
 
 const rules = {
+  async "two more changed files come above the one being read, and it stays where it is"() {
+    for (const width of [1200, 800, 420]) {
+      const p = await browser.newPage({ viewport: { width, height: 700 } });
+      await p.goto(`${AT}/t/till/changes?sample=changes`);
+      await p.locator(".ch-card").first().waitFor();
+      const at = () => p.evaluate(() => document.getElementById("ch-file-src_2f_till_2e_ts").getBoundingClientRect().top);
+      await p.mouse.move(width / 2, 500);
+      for (let i = 0; i < 40 && (await at()) > 250; i++) { await p.mouse.wheel(0, 100); await p.waitForTimeout(20); }
+      await p.waitForTimeout(200);
+      const before = await at();
+      assert.ok(before <= 250 && (await p.locator(".ch-card").count()) === 6, `${width}: ${before}`);
+      await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 8);
+      await p.waitForTimeout(200);
+      assert.ok(Math.abs((await at()) - before) <= 1, `${width}: from ${before} to ${await at()}`);
+      assert.deepEqual(await p.evaluate(() => [scrollY, document.scrollingElement.scrollHeight - innerHeight]), [0, 0], `${width}`);
+      await p.close();
+    }
+  },
+  async "all words of the changes can be read, in light and dark"() {
+    for (const colorScheme of ["light", "dark"]) for (const at of ["till", "shed"]) {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme });
+      await p.goto(`${AT}/t/${at}/changes?sample=shop`);
+      await p.locator(at === "till" ? ".ch-card" : ".ch-empty-act").first().waitFor();
+      await p.waitForTimeout(400);
+      const seen = await p.locator(".main").evaluate((main) => {
+        const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+        const parts = (color) => { pen.clearRect(0, 0, 1, 1); pen.fillStyle = color; pen.fillRect(0, 0, 1, 1); const [r, g, b, a] = pen.getImageData(0, 0, 1, 1).data; return { rgb: [r, g, b], a: a / 255 }; };
+        const over = (top, a, under) => top.map((v, i) => v * a + under[i] * (1 - a));
+        const light = (rgb) => { const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const ground = (e) => { const { rgb, a } = parts(getComputedStyle(e).backgroundColor); return a === 1 || !e.parentElement ? rgb : over(rgb, a, ground(e.parentElement)); };
+        const words = [...main.querySelectorAll("*")].filter((e) => !e.closest(".hidden, .mc-sr, [aria-hidden=true]") && [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim()));
+        return words.map((e) => {
+          let { rgb, a } = parts(getComputedStyle(e).color);
+          for (let up = e; up; up = up.parentElement) a *= Number(getComputedStyle(up).opacity);
+          const under = ground(e);
+          const [one, two] = [light(over(rgb, a, under)), light(under)].sort((x, y) => y - x);
+          return { text: e.textContent.trim().slice(0, 40), contrast: Math.round((one + 0.05) / (two + 0.05) * 10) / 10 };
+        });
+      });
+      assert.ok(seen.length > 2, at);
+      assert.deepEqual(seen.filter((s) => !(s.contrast >= 4.5)), [], `${at}, ${colorScheme}`);
+      await p.close();
+    }
+  },
+  async "nothing that can be pressed moves as the changes come"() {
+    for (const width of [1280, 420]) for (const at of ["till", "shed"]) {
+      const p = await browser.newPage({ viewport: { width, height: 860 } });
+      await p.addInitScript(() => {
+        window.moved = [];
+        const were = new Map();
+        const look = () => {
+          for (const e of document.querySelectorAll(".main a, .main button")) {
+            const { x, y } = e.getBoundingClientRect();
+            const now = `${Math.round(x)} ${Math.round(y)}`;
+            if (were.has(e) && were.get(e) !== now) window.moved.push(`${e.textContent}: ${were.get(e)} to ${now}`);
+            were.set(e, now);
+          }
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      });
+      await p.goto(`${AT}/t/${at}/changes?sample=shop`);
+      await p.locator(at === "till" ? ".ch-card" : ".ch-empty-act").first().waitFor();
+      await p.waitForTimeout(1000);
+      assert.deepEqual(await p.evaluate(() => window.moved), [], `${at}, ${width}`);
+      await p.close();
+    }
+  },
   async "words are said once, and leave the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("Dress it");
