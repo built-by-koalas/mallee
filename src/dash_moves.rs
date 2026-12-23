@@ -467,6 +467,25 @@ fn claudes_plan_takes_no_yes_from_its_row() {
     });
 }
 
+/// /auto answers for its worktree's agent, but never one that works for a factory run.
+#[test]
+fn auto_leaves_an_agent_of_a_run_to_the_person() {
+    alone("auto_leaves_an_agent_of_a_run_to_the_person", || {
+        for run in ["0a1b2c3d", ""] {
+            let (mut app, tx) = dashboard();
+            let key = inbox_key("local", "/w/side", "%1");
+            let asks = Asks { prompt: Some("one".into()), text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
+            hear(&mut app, &tx, Msg::Details([(key.clone(), Detail { pane: "%1".into(), asks: Some(asks), ..Default::default() })].into()));
+            app.sidebar.panes.retain(|p| p.id != "%1");
+            app.sidebar.panes.push(mallee::mux::Pane { id: "%1".into(), agent: "claude".into(), factory: run.into(), ..Default::default() });
+            let row = app.dash_rows().into_iter().find(|r| r.key == key).unwrap();
+            app.auto.push(row.target);
+            app.auto_answer();
+            assert_eq!(app.sending_choice.is_empty(), !run.is_empty(), "{run}: {}", app.session.note);
+        }
+    });
+}
+
 /// On a line of its own: after the other sentence it is past the edge at 80 columns.
 #[test]
 fn auto_says_whole_that_claudes_plans_still_wait() {

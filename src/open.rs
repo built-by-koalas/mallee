@@ -821,6 +821,7 @@ impl Home {
         let (plan, text, version) = s.phone_plan().ok_or(Refusal::PlanChanged)?;
         if p["version"].as_str() != Some(&version) { return Err(Refusal::PlanChanged); }
         if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
+        if method == "plan-start" && crate::sub::by_an_agent() { return Err("Only the person can start a plan. Nothing was sent.".into()); }
         let mut reply = if method == "plan-start" {
             // (before any key)
             s.may_approve(false).map_err(|e| self.unpressed(&s.agent, e))?;

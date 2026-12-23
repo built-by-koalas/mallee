@@ -2182,7 +2182,7 @@ impl App {
         for t in self.auto.clone() {
             let Some(row) = self.dash_rows().into_iter().find(|r| !r.foreign && r.target == t) else { continue };
             let Some(a) = self.details.get(&row.key).and_then(|d| d.asks.as_ref()) else { continue };
-            if asks::manual_only(a) || mallee::plan::claudes(&row.agent, a) { continue; }
+            if asks::manual_only(a) || mallee::plan::claudes(&row.agent, a) || pages::factory::has(self, &row.pane) { continue; }
             let Some(i) = a.options.iter().position(|o| o.to_lowercase().starts_with("yes")) else { continue };
             let (text, n) = (a.text.clone(), i as u64 + 1);
             if self.answered.get(&t).is_some_and(|(q, at)| *q == text && at.elapsed() < Duration::from_secs(10)) {

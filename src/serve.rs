@@ -617,11 +617,11 @@ pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String,
     choice_no(agents, p).map_err(|e| Refusal::Message(e.to_string()))
 }
 
-fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
+pub(crate) fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
     let field = |key: &str| p[key].as_str().map(str::to_owned).ok_or_else(|| format!("Missing {key}"));
     let n = p["n"].as_u64().ok_or("Choose a numbered option")?;
-    crate::alone::run(&["inbox-answer".into(), dir.to_string_lossy().into_owned(), field("worktree")?,
-        field("pane")?, field("prompt")?, n.to_string()]).map(Value::String)
+    crate::alone::run_for(&["inbox-answer".into(), dir.to_string_lossy().into_owned(), field("worktree")?,
+        field("pane")?, field("prompt")?, n.to_string()], !crate::sub::by_an_agent()).map(Value::String)
 }
 
 fn read_answer(mut question: Asks, shown: &Value, p: &Value) -> Result<(Asks, crate::asks::Reply), String> {
@@ -759,6 +759,10 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             let shown = state(s)["asks"].take();
             if opened && p["question"].is_object() && !(crate::asks::unchanged(&p["question"], &shown) && crate::open::plan_as_read(s, &p["question"], &shown)) { return Err(Refusal::Changed); }
             let (expected, reply) = read_answer(a, &shown, p)?;
+            if crate::sub::by_an_agent() {
+                let pane = mux::all_panes().into_iter().find(|p| p.id == s.pane()).ok_or("The agent is no longer there. Nothing was sent.")?;
+                crate::sub::by_command(&pane, &expected, p["question"]["request"].as_str().filter(|_| !pane.stream.is_empty()), &reply)?;
+            }
             if opened {
                 let request = p["question"]["request"].as_str().ok_or("This question can only be answered on its own screen.")?;
                 // refusing is always open; for all else, what it lets run is known whole
