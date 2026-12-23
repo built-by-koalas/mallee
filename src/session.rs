@@ -2970,6 +2970,11 @@ impl Session {
     pub fn target(&self) -> Target {
         self.target.lock().unwrap().clone()
     }
+    /// What the agent is started on where no model is named: "" leaves it to the agent. Refused: a "never" could be meant.
+    pub fn unnamed(&self, agent: &str) -> Result<String, String> {
+        let last = self.last_model_for(agent);
+        crate::models::may_start_session(&self.agents, agent, "", "", None, last.as_deref()).map(|s| s.model).map_err(|e| e.to_string())
+    }
     fn last_model_for(&self, agent: &str) -> Option<String> {
         self.recent
             .iter()

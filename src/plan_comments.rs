@@ -2008,6 +2008,61 @@ fn typing_in_the_panel_finds_models_and_commands_and_keeps_the_row_in_hand() {
     });
 }
 
+/// The person's own rule stands first and "never" last; each says what it is for, and one that can't be chosen says why, before
+/// Enter does nothing.
+#[test]
+fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
+    alone("the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen", || {
+        use crate::{Go, Overlay};
+        let rules = mallee::session::config_file("models.toml");
+        std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
+        std::fs::write(&rules, "\"claude:opus\" = \"first choice for the shop\"\n\"claude:fable\" = \"never\"\n\"agy:neon-high\" = \"never\"\n").unwrap();
+        let (mut app, _tx) = app();
+        let agent = |name: &str, models: &[(&str, &str)]| mallee::agents::AgentInfo {
+            name: name.into(), installed: true,
+            models: models.iter().map(|(m, about)| mallee::agents::Model { id: m.to_string(), label: m.to_string(), about: about.to_string(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        app.session.agents = vec![agent("codex", &[("sol", "Fast.")]), agent("claude", &[("fable", ""), ("sonnet", "Everyday shop work."), ("opus", "Hard work.")]), agent("agy", &[("neon-low", ""), ("neon-high", "")])];
+        app.session.model = "sol".into();
+        app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert!(screen(&mut app).join("\n").contains("Fast."));
+        let names = |app: &App| app.ribbon_families().0.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        app.ribbon_to("claude", "opus");
+        assert_eq!(names(&app), ["", "opus", "sonnet", "fable"]);
+        assert!(screen(&mut app).join("\n").contains("your rule: first choice for the shop"));
+        app.key(KeyCode::Right.into());
+        assert!(screen(&mut app).join("\n").contains("Everyday shop work."));
+        app.key(KeyCode::Right.into());
+        assert_eq!(app.switch_line(), Some(Err("claude · fable: your rule: never".into())));
+        app.key(KeyCode::Enter.into());
+        assert!(app.overlay == Overlay::Ribbon && app.later.is_none());
+        // no model named: claude's own choice could be the one ruled out, so one is to be named, or the one used last is meant
+        app.ribbon_to("claude", "");
+        assert!(app.switch_line().is_some_and(|l| l.is_err()));
+        app.session.recent = vec![("claude".into(), "sonnet".into())];
+        app.read_catalog();
+        assert!(app.switch_line().is_some_and(|l| l.is_ok_and(|l| l.starts_with("claude takes over on sonnet with this message."))));
+        // one effort alone
+        app.ribbon_to("agy", "neon-high");
+        assert_eq!(app.switch_line(), Some(Err("agy · neon-high: your rule: never with high".into())));
+        app.ribbon_to("agy", "neon-low");
+        assert!(app.switch_line().is_some_and(|l| l.is_ok()));
+        // found by typing: grey, after the others, with the reason
+        for c in "claude".chars() { app.key(KeyCode::Char(c).into()); }
+        let models: Vec<_> = app.panel_found().into_iter().filter_map(|g| if let Go::Model(_, m) = g { Some(m) } else { None }).collect();
+        assert_eq!((models.len(), models.last().map(String::as_str)), (3, Some("fable")));
+        let rows = screen(&mut app).join("\n");
+        assert!(["Everyday shop work.", "your rule: first choice", "your rule: never"].iter().all(|s| rows.contains(s)), "{rows}");
+        // a file that can't be read: nothing is chosen, and it says why
+        app.key(KeyCode::Esc.into());
+        std::fs::write(&rules, "bad = [\n").unwrap();
+        app.open_ribbon();
+        app.ribbon_to("claude", "opus");
+        assert!(app.switch_line().is_some_and(|l| l.is_err_and(|l| l.contains("models.toml"))));
+    });
+}
+
 /// A switch chosen at work stands with what waits, with what it waits for, until it is taken back; one that failed says why,
 /// until that is put away. alt ↑ takes the message first, which stands nearer.
 #[test]
