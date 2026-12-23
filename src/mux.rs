@@ -2597,7 +2597,22 @@ while True:
             let labels = new.first().map(|(p, by)| (by.clone(), tagged(p, "model"), tagged(p, switching::MADE_FOR), tagged(p, "follower"), alive(p)));
             let again = matches!(switching::hand_over_with("h4", &over, "Go on", find), Err(NotSwitched::Gone(_)));
             let closed = !alive(&old);
+            // at rest: nobody is replaced, and never beside one who wakes it in that moment
+            shown("stays", "agy", AGY);
+            for p in all_panes().iter().filter(|p| p.agent == "claude") { close(&p.id); }
+            for name in ["argv", "told"] { std::fs::remove_file(dir.join(name)).unwrap(); }
+            let rests = Over { pane: String::new(), pid: 0, ..over.clone() };
+            let wakes = crate::open::held(&crate::config_file("phone-resumes"), "claude:x1").unwrap();
+            let beside = (matches!(switching::hand_over_with("h8", &rests, "Go on", find), Err(NotSwitched::Busy(_))), read_all("argv"));
+            drop(wakes);
+            let rested = switching::hand_over_with("h9", &rests, "Go on from rest", find);
+            for _ in 0..100 { if !read_all("told").is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+            let there: Vec<_> = all_panes().into_iter().filter(|p| p.agent == "claude" && p.alive != Some(false)).map(|p| (tagged(&p.id, "model"), tagged(&p.id, "handed"), tagged(&p.id, "follower"))).collect();
+            let rest = (read_all("argv").lines().count(), read_all("told").trim_end().ends_with("Go on from rest"));
             let _ = tmux::run(&["kill-server"]);
+            assert_eq!(beside, (true, String::new()));
+            assert!(matches!(&rested, Ok(HandedOver { unsaid: None, .. })), "{rested:?}");
+            assert_eq!((there, rest), (vec![("two".to_string(), String::new(), String::new())], (1, true)));
             assert_eq!(busy, (true, true));
             assert_eq!(lost, (true, Some((At::Failed, "h2".to_string()))));
             assert_eq!(untouched, (true, String::new(), String::new()));
