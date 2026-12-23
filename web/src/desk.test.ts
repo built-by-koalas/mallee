@@ -52,10 +52,10 @@ class Mallee {
 }
 
 const target = { pane: "%1", pid: 1, agent: "claude", conv: "c" };
-const open = (state: Partial<OpenState> = {}, asked: [n: number, text: string][] = []): Open => ({
+const open = (state: Partial<OpenState> = {}, asked: [n: number, text: string, kind?: string][] = []): Open => ({
   thread: "a", by: "a", view: 1, asked: false,
   state: { event: "state", thread: "a", agent: "claude", busy: false, stopping: false, interrupted: false, starting: false, sign_in: false, unconfirmed: false, ...state } as OpenState,
-  entries: asked.map(([n, text]) => ({ id: `${n}`, before: false, turn: read(JSON.stringify({ n, kind: "asked", text, at: `t${n}` })) })),
+  entries: asked.map(([n, text, kind = "asked"]) => ({ id: `${n}`, before: false, turn: read(JSON.stringify({ n, kind, text, at: `t${n}` })) })),
 });
 
 const memory = (): Memory => {
@@ -2328,4 +2328,33 @@ test("many that wait go one after another, and a list that comes late doesn't ma
   await pass(100);
   assert.deepEqual(mallee.of("say").map((p) => p["queued"]), ["q0", "q1", "q2", "q3"]);
   assert.deepEqual([desk.box("a").queue, desk.box("a").error, desk.box("a").told], [[], undefined, undefined]);
+});
+
+test("many that wait go one after another also where each turn is so short that nobody sees its agent at work", async (t) => {
+  for (const how of ["replied", "no reply yet", "stopped", "failed", "asks"]) {
+    const { desk, mallee, pass } = await setup(t);
+    const all = ["One", "Two", "Three", "Four"];
+    mallee.queue = all.map((text, i) => ({ id: `q${i}`, text }));
+    await desk.load("a");
+    mallee.said = { result: { through: 1 } };
+    desk.look(open({ target, busy: true }), false);
+    desk.look(open({ target }), false);
+    await pass(50);
+    const turns: [number, string, string?][] = [];
+    for (const [i, text] of all.entries()) {
+      turns.push([2 * i + 2, text]);
+      desk.look(open({ target }, turns), false);
+      await pass(50);
+      assert.equal(mallee.of("say").length, how === "replied" ? i + 1 : 1, "not before its reply");
+      if (how === "no reply yet") break;
+      turns.push([2 * i + 3, `Done: ${text}`, "said"]);
+      const state = how === "stopped" ? { interrupted: true } : how === "asks" ? { asks: read<NonNullable<OpenState["asks"]>>(`{"text":"?"}`) } : {};
+      desk.look(open({ target, ...state }, turns), how === "failed");
+      await pass(50);
+      if (how !== "replied") break;
+    }
+    await pass(1000);
+    assert.deepEqual([how, ...mallee.of("say").map((p) => p["queued"])], [how, ...(how === "replied" ? ["q0", "q1", "q2", "q3"] : ["q0"])]);
+    t.mock.timers.reset();
+  }
 });
