@@ -2158,7 +2158,7 @@ impl Session {
             // ponytail: with what is handed over to another agent it isn't looked at again: refused there, the conversation it goes
             // with would be lost. Better once that is held back for the next words
             let alone = self.hand_next.is_none() && self.withheld_context.is_none();
-            self.start_held = (alone && reply == crate::plan::Reply::Start).then_some(plan);
+            if reply == crate::plan::Reply::Start { self.start_held = alone.then_some(plan); }
             self.say(&words);
             return Ok(());
         }
@@ -5311,6 +5311,11 @@ mod tests {
             };
             assert_eq!(matches!(&came, Msg::SendFailed(_, why) if why == crate::plan::CHANGED), changed);
         }
+        // a comment said meanwhile goes with it, and it is looked at still
+        s.starting = Some(Starting { agent: "claude".into(), model: String::new(), effort: String::new(), words: Some(words.clone()), replaces: None, conv: None });
+        (s.plan_starting, s.start_held) = (None, Some(seen.0.clone()));
+        s.reply_plan(crate::plan::Reply::Comment { line: "Beds".into(), words: "Deeper".into() }).unwrap();
+        assert!(s.start_held.is_some() && s.starting.take().unwrap().words.is_some_and(|w| w.contains(&words) && w.contains("Deeper")));
         // along with a conversation handed over it goes whole, changed or not: that one stands in the same words
         s.withheld_context = Some("Read the file first.".into());
         (s.plan_starting, s.start_held) = (None, Some(seen.0.clone()));
