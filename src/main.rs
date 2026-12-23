@@ -2297,11 +2297,11 @@ impl App {
             let (a, m) = (self.session.agent.clone(), self.session.model.clone());
             self.session.used(&a, &m);
         } else if agent == self.session.agent {
-            if let Some(m) = model.filter(|m| *m != self.session.model) {
+            if let Some(m) = model.filter(|m| m != self.session.model_to_be()) {
                 self.session.switch_model(&m, None);
             }
         } else {
-            self.session.hand(&agent, model.as_deref(), None);
+            self.hand(&agent, model.as_deref(), None);
         }
     }
 
@@ -2579,11 +2579,14 @@ impl App {
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
             }
+            // (up, but not put in the old one's place: that was spoken to meanwhile)
+            let began = matches!(msg, Msg::Started(Ok(_)));
             let (starts, looked, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), matches!(msg, Msg::State(..)), self.session.pane());
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
             // (refused after its question had gone: there is nothing left to finish)
             let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
             let msg = self.session.take(msg);
+            if began && self.session.starting.is_none() && self.session.pane() == pane { self.return_draft(); }
             if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
             if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }
@@ -2829,7 +2832,7 @@ impl App {
         if self.queue_waits_for_you() && !self.unqueue(0) { return; }
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
-        if !command && self.session.state.asks.is_some() {
+        if !command && self.session.state.asks.is_some() && !self.session.leaves_limit() {
             // said where the note's place is the question's keys
             return self.question.error = Some("Answer the question before sending another message".into());
         }
@@ -3011,7 +3014,7 @@ impl App {
                     ["help" | "h"] => return self.help = Some(Help::default()),
                     // it ended here: its conversation goes to that one
                     ["agent" | "harness" | "switch", agent, rest @ ..] if self.session.disconnected() => {
-                        return self.session.hand(agent, rest.first().copied(), rest.get(1).copied());
+                        return self.hand(agent, rest.first().copied(), rest.get(1).copied());
                     }
                     ["agent" | "harness" | "switch", agent, rest @ ..] => {
                         self.session.agent = agent.to_string();
@@ -3053,15 +3056,15 @@ impl App {
                 ["own"] => return self.own_screen(),
                 ["help" | "h"] => return self.help = Some(Help::default()),
                 ["agent" | "harness" | "switch", agent, rest @ ..] => {
-                    return self.session.hand(agent, rest.first().copied(), rest.get(1).copied());
+                    return self.hand(agent, rest.first().copied(), rest.get(1).copied());
                 }
                 ["fork", rest @ ..] => return self.session.fork(rest.first().copied(), rest.get(1).copied(), rest.get(2).copied(), None),
                 ["model", model, rest @ ..] => return self.session.switch_model(model, rest.first().copied()),
                 ["effort", effort] => {
-                    let model = if self.session.model.is_empty() {
+                    let model = if self.session.model_to_be().is_empty() {
                         self.session.agents.iter().find(|a| a.name == self.session.agent).map(|a| a.model.clone()).unwrap_or_default()
                     } else {
-                        self.session.model.clone()
+                        self.session.model_to_be().to_string()
                     };
                     if model.is_empty() {
                         return self.session.note = "say a model first: /model <model> <effort>".into();
@@ -3121,6 +3124,9 @@ impl App {
         else if self.is_koala() { "koala" }
         else { &self.session.agent }
     }
+
+    /// Who works or asks in this thread now, by name (`Session::runs`).
+    fn running_name(&self) -> &str { if self.current_sub().is_none() && !self.is_koala() { self.session.runs() } else { self.agent_name() } }
 
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
@@ -3344,7 +3350,7 @@ impl App {
     /// card has two rows then: its own terminal (`pick` 0, the one in hand), and that no.
     pub(crate) fn there(&self) -> Option<Option<u64>> {
         let a = self.session.state.asks.as_ref()?;
-        asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
+        asks::unread(self.session.runs(), a).then(|| asks::no(self.session.runs(), a).filter(|_| a.prompt.is_some()))
     }
 
     /// At each step of the loop, and before each key. A choice made before it stood still is made anew; words of yours stay.
@@ -3399,7 +3405,7 @@ impl App {
         let (now, mark) = (self.session.state.asks.as_ref(), &self.session.state.moved_on);
         // the same one, drawn anew under another id: it is not gone. (An agy's id is its call's: another is another question,
         // and there the hold on the pane lets a second answer go)
-        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.agent != "agy" || was.prompt == now.prompt));
+        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.runs() != "agy" || was.prompt == now.prompt));
         if anew { return; }
         if let Some(was) = was && asks::by_another(mark) && *mark != self.marks.1 && (*mark != self.marks.0 || asks::marks(mark, was)) {
             self.closed = Some(Instant::now());
@@ -3481,7 +3487,7 @@ impl App {
             if self.question.on_plan && self.plan_pick().is_none() {
                 return self.question.error = Some("The plan changed. Pick its line again".into());
             }
-            if self.question.on_plan && mallee::plan::approval(&self.session.agent, a) {
+            if self.question.on_plan && mallee::plan::approval(self.session.runs(), a) {
                 let text = words.text.clone();
                 if let Some(reply) = self.plan_commented(&text) {
                     let sent = self.session.reply_plan(reply);
@@ -3526,10 +3532,17 @@ impl App {
         self.question.error = self.session.question_tab(i).err();
     }
 
-    /// The message box keeps the keys it had as a question came, until the card is given them.
+    /// Another agent picked. The keys an arrow gave the card before are the message box's again (`box_has_keys`).
+    fn hand(&mut self, agent: &str, model: Option<&str>, effort: Option<&str>) {
+        self.question.given = false;
+        self.session.hand(agent, model, effort);
+    }
+
+    /// The message box keeps the keys it had as a question came, until the card is given them. So it does where another agent
+    /// takes over from one at its limit: a message that begins with a number is no choice in that one's menu.
     fn box_has_keys(&self) -> bool {
         let q = &self.question;
-        self.session.state.asks.is_some() && !q.given && !q.sending && q.words.is_none() && (q.typing || !self.input.text.is_empty())
+        self.session.state.asks.is_some() && !q.given && !q.sending && q.words.is_none() && (q.typing || !self.input.text.is_empty() || self.session.leaves_limit())
     }
 
     /// Whether the question answered is the one on the screen; else nothing is sent, and its card says so.
@@ -3666,7 +3679,7 @@ impl App {
             self.session.note = BEHIND.into();
             return false;
         }
-        if self.session.state.asks.is_some() {
+        if self.session.state.asks.is_some() && !self.session.leaves_limit() {
             self.session.note = "Answer the question before sending another message".into();
             return false;
         }
@@ -6582,7 +6595,7 @@ impl App {
             Some(Hit::PlanLine(i)) => {
                 let line = self.plan_lines.borrow().get(i).cloned();
                 self.plan_line = if self.plan_pick() == line.as_deref() { None } else { self.session.plan().map(|p| p.key()).zip(line) };
-                if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(&self.session.agent, a)) {
+                if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(self.session.runs(), a)) {
                     if self.plan_line.is_some() { self.question.type_words(""); } else { self.question.back(); }
                     self.question.on_plan = self.plan_line.is_some();
                 }

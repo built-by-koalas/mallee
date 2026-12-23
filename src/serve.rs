@@ -345,7 +345,11 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
                 let disconnected = e == crate::session::CODEX_LOCKED || (s.home() && matches!(msg, Msg::Started(_)));
                 say(&mut out, &json!({"event": "send_failed", "error": e, "disconnected": disconnected}))?;
             }
-            if let Some(Msg::Recap(kind, Some(text))) = said.take(s, msg) {
+            // up, but not put in the old one's place, which was spoken to meanwhile: the words did not go
+            let (words, pane) = (matches!(msg, Msg::Started(Ok(_))) && s.starting.as_ref().is_some_and(|st| st.words.is_some()), s.pane());
+            let took = said.take(s, msg);
+            if words && s.starting.is_none() && s.pane() == pane { say(&mut out, &json!({"event": "send_failed", "error": s.note, "disconnected": false}))?; }
+            if let Some(Msg::Recap(kind, Some(text))) = took {
                 say(&mut out, &json!({"event": "recap", "kind": format!("{kind:?}").to_lowercase(), "text": text}))?;
             }
         }

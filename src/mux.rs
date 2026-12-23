@@ -1158,6 +1158,8 @@ mod tests {
         run.args(["--exact", &format!("mux::tests::{name}"), "--nocapture"]);
         for var in ["MALLEE_NO", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
         for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
+        // (programs a test puts there stand in for the real ones)
+        run.env("PATH", format!("{}:{}", home.path().join("bin").display(), std::env::var("PATH").unwrap()));
         let out = run.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
@@ -1178,6 +1180,8 @@ mod tests {
     fn resting(name: &str, draft: &str) -> Pane {
         let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
         let rule = "─".repeat(40);
+        // (its shell can be late to make it, and nothing typed is an empty file)
+        std::fs::write(dir.join(format!("typed-{name}")), "").unwrap();
         std::fs::write(dir.join(name), format!("\x1b[2J\x1b[H⏺ Done.\r\n{rule}\r\n❯ {draft}\r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
         let agent = format!("cd \"$MALLEE_NO\"; stty raw -echo; exec 3<&0; cat <&3 >typed-{name} & cat {name}; wait");
         let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &agent]).unwrap().trim().to_string();
@@ -1787,11 +1791,7 @@ esac
     fn a_switched_agent_leaves_no_moment_for_another_on_its_conversation() {
         apart("a_switched_agent_leaves_no_moment_for_another_on_its_conversation", || {
             let here = std::env::var("HOME").unwrap();
-            let [old, new, third] = ["old", "new", "third"].map(|name| {
-                let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "sleep 60"]).unwrap().trim().to_string();
-                for (k, v) in [("agent", "codex"), ("started", "1")] { tag(&pane, k, v); }
-                pane
-            });
+            let [old, new, third] = ["old", "new", "third"].map(|name| shown(name, "codex", "────────\n› \n────────"));
             tag(&old, "conv", "x1");
             let conv = Conversation { agent: "codex", id: "x1".into(), cwd: here.clone(), ..Default::default() };
             let (tx, rx) = std::sync::mpsc::channel();
@@ -1819,6 +1819,173 @@ esac
             assert!(turn.as_ref().is_err_and(|e| e.contains("is starting an agent")), "{turn:?}");
             assert_eq!(after, (false, "x1".into(), true), "{}", s.note);
             assert_eq!(kept, (false, "x1".into(), Some("And the plums".into())), "{}", s.note);
+        });
+    }
+
+    const AGY: &str = "Done.\n────────\n>\n────────\n? for shortcuts";
+
+    /// An agent mallee started at home, with this on its screen, in a session of its own.
+    fn shown(name: &str, agent: &str, screen: &str) -> String {
+        let here = std::env::var("HOME").unwrap();
+        let file = std::path::Path::new(&here).join(name);
+        std::fs::write(&file, screen).unwrap();
+        let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, &format!("cat '{}'; exec sleep 60", file.display())]).unwrap().trim().to_string();
+        for (k, v) in [("agent", agent), ("started", "1")] { tag(&pane, k, v); }
+        let last = screen.lines().last().unwrap();
+        for _ in 0..250 {
+            if capture(&pane).contains(last) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        pane
+    }
+
+    /// Closed for another in its place, an agent takes with it what is written in its own box and seen by nobody here.
+    #[test]
+    fn an_agent_is_closed_for_another_only_with_nothing_to_lose() {
+        apart("an_agent_is_closed_for_another_only_with_nothing_to_lose", || {
+            let look = |pane: &str| crate::sub::closable_now(pane, None);
+            let rule = "─".repeat(40);
+            let claude = |said: &str, words: &str| format!("⏺ {said}\n\n{rule}\n❯ {words}\n{rule}\n  ? for shortcuts");
+            let grok = |words: &str| format!("Done.\n╭──────╮\n│ ❯ {words} │\n╰── Grok 4.7 ─╯\nShift+Tab:mode");
+            let opencode = |words: &str| format!("Done.\n  ┃ {words}\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀");
+            let boxes: Vec<_> = [
+                ("claude", claude("Done.", ""), claude("Done.", "And the plums")),
+                ("codex", claude("Done.", "").replace('❯', "›"), claude("Done.", "And the plums").replace('❯', "›")),
+                ("agy", AGY.to_string(), AGY.replace('>', "> And the plums")),
+                ("grok", grok(""), grok("And the plums")),
+                ("opencode", opencode(""), opencode("And the plums")),
+            ].into_iter().map(|(agent, empty, written)| (agent, look(&shown(&format!("{agent}-empty"), agent, &empty)), look(&shown(&format!("{agent}-written"), agent, &written)))).collect();
+            // claude at its limit: its words alone, and the menu it shows under them. The same menu for anything else is a question
+            let unread = look(&shown("unread", "claude", "Done."));
+            let menu = "❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan\n\nEnter to confirm · Esc to cancel";
+            let words = "You've hit your limit · resets 4:59pm";
+            let box_of = |said: &str| claude(said, "");
+            let looks = [
+                // its hook says the turn failed
+                ("said", box_of(words), "failed", ""),
+                ("menu", format!("⏺ {words}\n\n{menu}"), "asks", ""),
+                // everything below can lose something
+                ("other", format!("⏺ Two ways to go on\n\n{menu}"), "asks", ""),
+                ("writes", format!("⏺ {words}\n\nDo you want to make this edit to plums.js?\n❯ 1. Yes\n  2. No\n\nEsc to cancel · Tab to amend"), "asks", ""),
+                ("permission", format!("⏺ {words}\n\n{menu}"), "asks", "one"),
+                ("tool", format!("⏺ Bash(curl shop)\n  ⎿  Error: rate limit reached\n\n✻ Working… (3s · esc to interrupt)\n\n{rule}\n❯ \n{rule}\n  ? for shortcuts"), "busy", ""),
+                ("busy", format!("⏺ {words}\n\n{menu}"), "busy", ""),
+            ].map(|(name, screen, state, permission)| {
+                let pane = shown(name, "claude", &screen);
+                tag(&pane, "state", state);
+                if !permission.is_empty() { tag(&pane, "permission", permission); }
+                (name, look(&pane))
+            });
+            // another process has just sent something there, its words not drawn yet
+            let pane = shown("sent", "claude", &format!("⏺ {words}\n\n{menu}"));
+            tag(&pane, "state", "asks");
+            tag(&pane, "acted", &anothers_message());
+            let sent = look(&pane);
+            // in the person's own tmux: a window beside mallee's, which is in front; then that agent's in front
+            tmux::run(&["new-session", "-d", "-s", "mine", "-x", "100", "-y", "20", "sleep 60"]).unwrap();
+            let agent = shown("moved", "agy", AGY);
+            tmux::run(&["move-window", "-d", "-s", "moved:", "-t", "mine:"]).unwrap();
+            tmux::run(&["new-session", "-d", "-s", "outside", "-x", "100", "-y", "24", "env -u TMUX tmux attach -t mine"]).unwrap();
+            for _ in 0..250 {
+                if tmux::run(&["list-clients", "-t", "mine"]).is_ok_and(|c| !c.trim().is_empty()) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let behind = look(&agent);
+            tmux::run(&["select-window", "-t", &agent]).unwrap();
+            let in_front = look(&agent);
+            let _ = tmux::run(&["kill-server"]);
+            for (agent, empty, written) in boxes {
+                assert_eq!(empty, Ok(()), "{agent}");
+                assert_eq!(written, Err(format!("Not switched: words may stand in {agent}'s own box. Finish or clear them there first.")));
+            }
+            assert!(unread.is_err(), "a box that can't be read counts as full");
+            for (name, look) in looks {
+                assert_eq!(look.is_ok(), matches!(name, "said" | "menu"), "at a limit, {name}: {look:?}");
+            }
+            assert_eq!(sent, Err(format!("Not switched: {}", crate::acts::JUST)));
+            assert_eq!(behind, Ok(()));
+            assert_eq!(in_front, Err(format!("Not switched: {}", tmux::OWN_SCREEN)));
+        });
+    }
+
+    /// The whole way: an agent in auto, handed over to opencode, that one started again for another model by the next mallee.
+    #[test]
+    fn opencode_after_an_agent_in_auto_asks_and_still_does_on_another_model() {
+        apart("opencode_after_an_agent_in_auto_asks_and_still_does_on_another_model", || {
+            use crate::session::{Msg, Session, Target};
+            let here = std::env::var("HOME").unwrap();
+            let bin = std::path::Path::new(&here).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            // (mallee's own looks into its conversations are no start)
+            let program = bin.join("opencode");
+            std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\necho \"$OPENCODE_CONFIG_CONTENT $*\" >> '{here}/started'\nprintf 'Done.\\n  ┃\\n  ┃\\n  ┃  Build · model\\n  ╹▀▀▀▀'\nexec sleep 60\n")).unwrap();
+            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let rule = "─".repeat(40);
+            let claude = shown("claude", "claude", &format!("⏺ Done.\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on"));
+            let session = |pane: &str, agent: &str| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let target = Target { pane: pane.into(), agent: agent.into(), ..Default::default() };
+                Session::new(here.clone().into(), agent.into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx)
+            };
+            let comes_up = |s: &mut Session| {
+                let was = s.pane();
+                while let Ok(msg) = s.rx.recv_timeout(std::time::Duration::from_secs(40)) {
+                    let up = matches!(msg, Msg::Started(_));
+                    s.take(msg);
+                    if up { break; }
+                }
+                assert_ne!(s.pane(), was, "{}", s.note);
+                (s.pane(), tagged(&s.pane(), "mode"))
+            };
+            let mut s = session(&claude, "claude");
+            s.hand("opencode", Some("one"), None);
+            s.say("go on");
+            let (pane, label) = comes_up(&mut s);
+            let mut s = session(&pane, "opencode");
+            s.conv = Some(Conversation { agent: "opencode", id: "ses_1".into(), cwd: here.clone(), ..Default::default() });
+            s.switch_model("two", None);
+            let (_, then) = comes_up(&mut s);
+            let _ = tmux::run(&["kill-server"]);
+            let started = std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap();
+            let lines: Vec<_> = started.lines().collect();
+            assert_eq!((lines.len(), label.as_str(), then.as_str()), (2, "ask", "ask"), "{started}");
+            for (line, model) in lines.iter().zip(["one", "two"]) {
+                assert!(line.contains(model) && line.contains(r#""resource":"shell:*""#) && !line.contains("--auto"), "{line}");
+            }
+        });
+    }
+
+    /// The new agent takes up to 30 s to come up, and the old one can be spoken to meanwhile.
+    #[test]
+    fn an_agent_that_went_to_work_during_its_switch_is_kept() {
+        apart("an_agent_that_went_to_work_during_its_switch_is_kept", || {
+            let here = std::env::var("HOME").unwrap();
+            let pane = |name: &str| shown(name, "agy", AGY);
+            let old = pane("old");
+            tag(&old, "conv", "x1");
+            let conv = Conversation { agent: "agy", id: "x1".into(), cwd: here.clone(), ..Default::default() };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = crate::session::Target { pane: old.clone(), agent: "agy".into(), ..Default::default() };
+            let mut s = crate::session::Session::new(here.clone().into(), "agy".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+            s.model = "one".into();
+            let mut switch = |name: &str| {
+                let new = pane(name);
+                s.starting = Some(crate::session::Starting { agent: "agy".into(), model: "two".into(), effort: String::new(), words: None, replaces: Some((old.clone(), String::new())), conv: Some(conv.clone()) });
+                s.started(Ok(new.clone()));
+                (alive(&old), alive(&new), s.model.clone(), s.note.clone(), crate::acts::held(&new))
+            };
+            tag(&old, "state", "busy");
+            let working = switch("first");
+            tag(&old, "state", "done");
+            tag(&old, "conv", "x2");
+            let elsewhere = switch("second");
+            tag(&old, "conv", "x1");
+            crate::acts::hold(&old);
+            let stopped = switch("third");
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(working, (true, false, "one".into(), "Not switched: The agent is at work.".into(), false));
+            assert_eq!(elsewhere, (true, false, "one".into(), "Not switched: the agent is in another conversation now.".into(), false));
+            assert_eq!(stopped, (false, true, "two".into(), "agy is on two".into(), true), "a Stop holds for the new one too");
         });
     }
 
