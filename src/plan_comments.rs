@@ -1850,6 +1850,9 @@ fn a_refusal_and_whose_turn_it_is_are_seen_while_the_agent_works() {
         app.session.switch_model("sonnet", Some("high"));
         assert_eq!((app.session.model.as_str(), app.session.effort.as_str(), app.session.model_to_be()), ("sonnet", "high", "sonnet"));
         hear(&mut app, &tx, Msg::SendFailed(0, "Not switched: The agent is at work.".into()));
+        // (as wide as it was drawn once, which the loop does before it lays the thread out)
+        screen(&mut app);
+        app.layout_thread();
         let rows = screen(&mut app);
         assert!(rows.iter().any(|r| r.contains("Not switched: The agent is at work.")), "{rows:#?}");
         let said = rows.iter().position(|r| r.contains("Counting them")).unwrap();

@@ -1172,6 +1172,8 @@ mod tests {
     fn resting(name: &str, draft: &str) -> Pane {
         let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
         let rule = "─".repeat(40);
+        // (its shell can be late to make it, and nothing typed is an empty file)
+        std::fs::write(dir.join(format!("typed-{name}")), "").unwrap();
         std::fs::write(dir.join(name), format!("\x1b[2J\x1b[H⏺ Done.\r\n{rule}\r\n❯ {draft}\r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
         let agent = format!("cd \"$MALLEE_NO\"; stty raw -echo; exec 3<&0; cat <&3 >typed-{name} & cat {name}; wait");
         let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &agent]).unwrap().trim().to_string();
