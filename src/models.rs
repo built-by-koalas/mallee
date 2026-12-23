@@ -13,6 +13,57 @@
 use serde::Serialize;
 use std::path::Path;
 
+/// Date when mallee's own model descriptions were last read from public docs.
+pub const ABOUT_ON: &str = "2026-12-23";
+
+const GEMINI_NEON_ABOUT: &str = "Hard work in many steps, finished fast.";
+const GEMINI_CARBON_ABOUT: &str = "Google's strongest at hard problems that need long thought.";
+const GEMINI_HELIUM_ABOUT: &str = "Fast: everyday tasks, also complex ones, and many at once.";
+const GEMINI_HYDROGEN_ABOUT: &str = "Quick, for everyday coding.";
+const ORCHESTRATOR_ABOUT: &str = "One model plans and reviews, a faster one does the steps.";
+
+/// mallee's approved descriptions (words.md, 23 December 2026) for models whose agent reports none.
+/// Used only when the agent gives no description of its own.
+const MALLEE_ABOUT: &[(&str, &str, &str)] = &[
+    // claude (short names and the four exact current full names only)
+    ("claude", "opus", "The usual first choice: coding and other work in several steps."),
+    ("claude", "sonnet", "Lighter tasks that are clearly described."),
+    ("claude", "haiku", "Fast, for simple tasks."),
+    ("claude", "fable", "The hardest and longest tasks."),
+    ("claude", "claude-opus-5-6", "The usual first choice: coding and other work in several steps."),
+    ("claude", "claude-sonnet-5-6", "Lighter tasks that are clearly described."),
+    ("claude", "claude-haiku-5-5", "Fast, for simple tasks."),
+    ("claude", "claude-fable-5-2", "The hardest and longest tasks."),
+    // agy (same sentence for every effort)
+    ("agy", "gemini-4-neon", GEMINI_NEON_ABOUT),
+    ("agy", "gemini-4-carbon", GEMINI_CARBON_ABOUT),
+    ("agy", "gemini-helium", GEMINI_HELIUM_ABOUT),
+    ("agy", "gemini-4-hydrogen", GEMINI_HYDROGEN_ABOUT),
+    ("agy", "gemini-pro-orchestrator-neon", ORCHESTRATOR_ABOUT),
+    ("agy", "gemini-pro-orchestrator", ORCHESTRATOR_ABOUT),
+    ("agy", "claude-opus-5-5", "Can plan and review in Orchestrator."),
+    ("agy", "claude-sonnet-5-5", "Can carry out the steps in Orchestrator."),
+    // grok (its own four plus the exact same four Gemini models)
+    ("grok", "grok-4.7", "Hard, long work; checks its own results."),
+    ("grok", "grok-4.6", "An older one. For most new work its maker advises 4.7."),
+    ("grok", "grok-4.5", "An older one. For most new work its maker advises 4.7."),
+    ("grok", "composer-2.5", "Everyday coding, where speed and cost matter most."),
+    ("grok", "gemini-4-neon", GEMINI_NEON_ABOUT),
+    ("grok", "gemini-4-carbon", GEMINI_CARBON_ABOUT),
+    ("grok", "gemini-helium", GEMINI_HELIUM_ABOUT),
+    ("grok", "gemini-4-hydrogen", GEMINI_HYDROGEN_ABOUT),
+];
+
+/// mallee's own description for `(agent, id)`, if approved in `MALLEE_ABOUT`.
+pub fn mallee_about(agent: &str, id: &str) -> Option<&'static str> {
+    let key = if agent == "agy" {
+        crate::agents::split_agy_effort(id).map_or(id, |(base, _)| base)
+    } else {
+        id
+    };
+    MALLEE_ABOUT.iter().find(|(a, m, _)| *a == agent && *m == key).map(|(_, _, text)| *text)
+}
+
 /// At most this many models are shown per agent in short listings (`mallee agents`, MCP `models`).
 pub const SHORT_LIMIT: usize = 6;
 
@@ -557,6 +608,13 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                         4
                     };
                     let secondary = recent_pos.unwrap_or(idx);
+                    let (about, about_from, about_on) = if !m.about.is_empty() {
+                        (m.about.clone(), m.about_from.clone(), m.about_on.clone())
+                    } else if let Some(text) = mallee_about(&a.name, &m.id) {
+                        (text.to_string(), "mallee".to_string(), ABOUT_ON.to_string())
+                    } else {
+                        (String::new(), String::new(), String::new())
+                    };
                     (
                         bucket,
                         secondary,
@@ -565,9 +623,9 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                             label: m.label.clone(),
                             efforts,
                             effort: m.effort.clone(),
-                            about: m.about.clone(),
-                            about_from: m.about_from.clone(),
-                            about_on: m.about_on.clone(),
+                            about,
+                            about_from,
+                            about_on,
                             context: m.context,
                             retires: m.retires.clone(),
                             default: m.default,
@@ -1009,6 +1067,66 @@ mod tests {
     }
 
     #[test]
+    fn mallee_words_fill_gaps_only_and_skip_unknown_or_older_versions() {
+        use crate::agents::{AgentInfo, Model};
+        // Approved sentences for claude short + exact current full names only.
+        assert_eq!(mallee_about("claude", "opus"), Some("The usual first choice: coding and other work in several steps."));
+        assert_eq!(mallee_about("claude", "claude-opus-5-6"), mallee_about("claude", "opus"));
+        assert_eq!(mallee_about("claude", "claude-sonnet-5-6"), mallee_about("claude", "sonnet"));
+        assert_eq!(mallee_about("claude", "claude-haiku-5-5"), mallee_about("claude", "haiku"));
+        assert_eq!(mallee_about("claude", "claude-fable-5-2"), mallee_about("claude", "fable"));
+        // Older claude full names and unknown models have no words.
+        assert_eq!(mallee_about("claude", "claude-opus-5-5"), None);
+        assert_eq!(mallee_about("claude", "claude-sonnet-5-5"), None);
+        assert_eq!(mallee_about("claude", "claude-haiku-4-5"), None);
+        assert_eq!(mallee_about("claude", "shop-unknown"), None);
+        // agy: same sentence across efforts; orchestrators and Claude 5.5 entries.
+        assert_eq!(mallee_about("agy", "gemini-4-carbon-high"), Some("Google's strongest at hard problems that need long thought."));
+        assert_eq!(mallee_about("agy", "gemini-4-carbon-low"), mallee_about("agy", "gemini-4-carbon"));
+        assert_eq!(mallee_about("agy", "gemini-pro-orchestrator-neon"), Some("One model plans and reviews, a faster one does the steps."));
+        assert_eq!(mallee_about("agy", "gemini-pro-orchestrator"), mallee_about("agy", "gemini-pro-orchestrator-neon"));
+        assert_eq!(mallee_about("agy", "claude-opus-5-5"), Some("Can plan and review in Orchestrator."));
+        assert_eq!(mallee_about("agy", "claude-sonnet-5-5"), Some("Can carry out the steps in Orchestrator."));
+        // grok: own four + exact same four Gemini models; other makers have none.
+        assert_eq!(mallee_about("grok", "grok-4.7"), Some("Hard, long work; checks its own results."));
+        assert_eq!(mallee_about("grok", "grok-4.6"), Some("An older one. For most new work its maker advises 4.7."));
+        assert_eq!(mallee_about("grok", "grok-4.5"), Some("An older one. For most new work its maker advises 4.7."));
+        assert_eq!(mallee_about("grok", "composer-2.5"), Some("Everyday coding, where speed and cost matter most."));
+        assert_eq!(mallee_about("grok", "gemini-4-neon"), mallee_about("agy", "gemini-4-neon"));
+        assert_eq!(mallee_about("grok", "gemini-4-argon"), None);
+        assert_eq!(mallee_about("grok", "claude-opus-5-5"), None);
+        // An agent's own words always win over mallee's.
+        let infos = vec![AgentInfo {
+            name: "claude".into(),
+            installed: true,
+            model: String::new(),
+            efforts: vec![],
+            models: vec![
+                Model {
+                    id: "opus".into(),
+                    label: "Opus".into(),
+                    about: "Agent's own words.".into(),
+                    about_from: "claude".into(),
+                    about_on: "2026-12-20".into(),
+                    ..Model::default()
+                },
+                Model { id: "haiku".into(), label: "Haiku".into(), ..Model::default() },
+                Model { id: "claude-opus-4-1".into(), label: "Old Opus".into(), ..Model::default() },
+            ],
+        }];
+        let cat = catalog(&infos, &[], &[]);
+        assert_eq!(cat[0].models[0].about, "Agent's own words.");
+        assert_eq!(cat[0].models[0].about_from, "claude");
+        assert_eq!(cat[0].models[1].about, "Fast, for simple tasks.");
+        assert_eq!((cat[0].models[1].about_from.as_str(), cat[0].models[1].about_on.as_str()), ("mallee", "2026-12-23"));
+        assert!(cat[0].models[2].about.is_empty());
+        assert!(cat[0].models[2].about_from.is_empty());
+        // No date in `mallee agents` text output.
+        let text = format_catalog(&cat, None, "", SHORT_LIMIT);
+        assert!(text.contains("Fast, for simple tasks.") && !text.contains("2026-12-23"));
+    }
+
+    #[test]
     fn catalog_orders_limits_and_keeps_json_fields() {
         use crate::agents::{AgentInfo, Model};
         let rules = parse_rules(
@@ -1078,9 +1196,14 @@ mod tests {
         assert!(json.get("until").is_none());
         assert_eq!(json["switches"], "typed");
         assert!(json["models"][2].get("efforts").is_none());
-        assert!(json["models"][2].get("about").is_none());
+        assert_eq!(json["models"][2]["about"], "Lighter tasks that are clearly described.");
+        assert_eq!(json["models"][2]["about_from"], "mallee");
+        assert_eq!(json["models"][2]["about_on"], "2026-12-23");
         assert!(json["models"][2].get("context").is_none());
         assert!(json["models"][2].get("why").is_none());
+        // No date in `mallee agents` text output.
+        assert!(!short.contains("2026-12-23") || short.contains("retires 2026-12-23"));
+        assert!(!full.contains("2026-12-23") || full.contains("retires 2026-12-23"));
         // agy splits efforts, strips label suffix, and removes only the never effort from efforts.
         let agy_rules = parse_rules(r#""agy:gemini-4-carbon-high" = "never""#).unwrap();
         let agy_info = vec![AgentInfo {
