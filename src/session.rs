@@ -1973,6 +1973,8 @@ impl Session {
     /// handed to the agent in hand, started with what is said next.
     pub fn take_up(&mut self, h: ConversationHead, hand_to_mine: bool) {
         self.withheld_context = None;
+        // (for this one alone, also where it isn't taken up)
+        let wakes_on = self.wakes_on.take();
         if hand_to_mine {
             if h.agent == self.agent {
                 return self.note = format!("it is {}'s already: enter takes it up", h.agent);
@@ -2018,7 +2020,7 @@ impl Session {
         }
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
         // (started from elsewhere since: what was said is for the chosen model, not for whatever that one is on)
-        if self.wakes_on.is_some() && runs { return self.note = "Its agent runs by now. Look at its model, then send this again.".into(); }
+        if wakes_on.is_some() && runs { return self.note = "Its agent runs by now. Look at its model, then send this again.".into(); }
         // said before the thread on screen is cleared for it
         if !runs && let Err(e) = mux::folder(&h.cwd) { return self.note = e; }
         if runs && (selected.is_empty() || self.phone_lease.is_none()) {
@@ -2053,7 +2055,7 @@ impl Session {
         self.note = format!("taking it up with {}…", h.agent);
         // (what was picked since it ended isn't known to fit: the choice from before is not put in its place)
         let picked = self.ended.is_some() && self.conv.as_ref().is_some_and(|c| c.id == h.conv.id) && (&self.model, &self.effort) != (&self.ended_on.0, &self.ended_on.1);
-        self.woken = match self.wakes_on.take() {
+        self.woken = match wakes_on {
             Some(to) => Some((String::new(), Ok(to))),
             None if picked => None,
             None => crate::switching::again_on(&h.conv),

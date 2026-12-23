@@ -2788,7 +2788,7 @@ while True:
                 s.take_up(crate::session::head(conv, &[]), false);
                 s
             };
-            let runs_there = { let s = chosen("ses_1"); (s.starting.is_none(), s.note) };
+            let runs_there = { let s = chosen("ses_1"); (s.starting.is_none() && s.wakes_on.is_none(), s.note) };
             let (had, there) = (starts(), all_panes().into_iter().map(|p| p.id).collect::<Vec<_>>());
             let woken = chosen("ses_9");
             let _ = woken.rx.recv_timeout(std::time::Duration::from_secs(10));
