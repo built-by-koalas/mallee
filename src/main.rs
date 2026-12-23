@@ -693,8 +693,6 @@ struct Question {
     /// its words have gone to the agent
     sent: bool,
     paused: Option<compose::Composer>,
-    /// the number typed that marks its choice, or begins words of your own
-    digit: Option<char>,
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
@@ -758,7 +756,6 @@ impl Question {
 
     fn back(&mut self) {
         self.on_plan = false;
-        self.digit = None;
         if let Some(field) = self.words.take() { self.paused = (!field.text.is_empty()).then_some(field); }
         self.error = None;
     }
@@ -766,7 +763,6 @@ impl Question {
     fn type_words(&mut self, text: &str) {
         let field = self.words.get_or_insert_with(|| self.paused.take().unwrap_or_default());
         self.error = None;
-        if let Some(c) = self.digit.take() { field.insert(&c.to_string()); }
         field.insert(text);
         self.refused = false;
     }
@@ -3341,7 +3337,6 @@ impl App {
         self.question.pick = Some(i);
         self.question.follow.set(true);
         self.question.error = None;
-        self.question.digit = None;
         if self.session.own_key() == Some(n.to_string()) {
             self.question.type_words("");
             self.question.on_plan = false;
@@ -3538,10 +3533,6 @@ impl App {
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
-        if let KeyCode::Char(c) = key && self.question.digit.is_some() && matches!(action, None | Some(KeyCode::Char(' '))) {
-            return self.question.type_words(&c.to_string());
-        }
-        self.question.digit = None;
         self.question.follow.set(true);
         match action.unwrap_or(KeyCode::Null) {
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
@@ -3555,13 +3546,10 @@ impl App {
             KeyCode::Backspace if multi => self.question.reset_checks(),
             KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
             _ => if let KeyCode::Char(c) = key {
-                // a number answers, as in the Inbox: at once only where it can be nothing else ("10 minutes")
+                // a number only chooses, and is never a word: beside words of your own Enter sends the choice
                 if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
                     // (words begun before stay aside, for when their own choice is taken)
-                    if own && !multi {
-                        self.question.pick = Some(n as usize - 1);
-                        self.question.digit = Some(c);
-                    } else { self.answer(n.into()); }
+                    if own && !multi { self.question.pick = Some(n as usize - 1); } else { self.answer(n.into()); }
                 }
                 else if own { self.question.type_words(&c.to_string()); }
                 // no field for words here: they are the message box's, and no digit or ↵ among them answers
@@ -6604,7 +6592,6 @@ impl App {
             Some(Hit::Submit) => self.submit_question(),
             Some(Hit::AnswerBack) if !self.question.sending => self.question.back(),
             Some(Hit::AddNote) if !self.question.sending && self.session.state.asks.as_ref().is_some_and(asks::takes_note) => {
-                self.question.digit = None;
                 self.question.follow.set(true);
                 self.question.type_words("");
             }

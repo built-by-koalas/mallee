@@ -601,20 +601,21 @@ fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
 }
 
 #[test]
-fn a_number_marks_then_moves_or_goes_on_with_the_words_begun() {
-    alone("a_number_marks_then_moves_or_goes_on_with_the_words_begun", || {
+fn a_number_only_chooses_and_is_never_a_word() {
+    alone("a_number_only_chooses_and_is_never_a_word", || {
         let (mut app, _tx) = app();
         app.keys = crate::keys::Keys::from("[questions]\ndown='j'\nup='k'").0;
         drawn(&mut app, suites("Which suite?"));
         types(&mut app, "1j");
-        assert_eq!((field(&app), app.question.pick, app.question.digit), (None, Some(1), None));
-        types(&mut app, "1 or");
-        assert_eq!(field(&app), Some("1 or"));
+        assert_eq!((field(&app), app.question.pick), (None, Some(1)));
+        // the third is words of your own: what is typed on is all of them
+        types(&mut app, "3only the beds");
+        assert_eq!(field(&app), Some("only the beds"));
         app.key(KeyCode::Esc.into());
         // the words begun wait: a number is a choice as ever, and they don't go with it
         types(&mut app, "2");
         assert_eq!((field(&app), app.question.pick), (None, Some(1)));
-        assert_eq!(app.question.paused.as_ref().map(|w| w.text.as_str()), Some("1 or"));
+        assert_eq!(app.question.paused.as_ref().map(|w| w.text.as_str()), Some("only the beds"));
         assert!(!app.question.sending);
         types(&mut app, "\n");
         assert!(app.question.sending && app.answer_words.is_none(), "{:?}", app.question.error);
