@@ -1957,7 +1957,7 @@ mod tests {
             std::env::set_current_dir(&shop).unwrap();
             let root = crate::sub::root().unwrap();
             let space = tmux::session(&root);
-            let [unclear, asks] = ["unclear", "asks"].map(|name| {
+            let [unclear, asks, silent] = ["unclear", "asks", "silent"].map(|name| {
                 let p = resting(name, "");
                 for (k, v) in [("name", name), ("space", space.as_str()), ("parent", "-")] { tag(&p.id, k, v); }
                 p
@@ -1966,14 +1966,22 @@ mod tests {
             for (k, v) in [("pending", "Mend the fence"), ("typed", "1")] { tag(&unclear.id, k, v); }
             tag(&asks.id, "state", "asks");
             let board = |words: &[&str]| crate::sub::run(&[&["board"][..], words].concat().iter().map(|w| w.to_string()).collect::<Vec<_>>());
-            let task = || crate::board::read(&crate::board::file(&root)).remove(0);
-            board(&["add", "Paint the gate"]).unwrap();
+            let all = || crate::board::read(&crate::board::file(&root));
+            let task = || all().remove(0);
+            for what in ["Paint the gate", "Count the pears"] { board(&["add", what]).unwrap(); }
             let before = task();
             let refused = board(&["give", "1", "unclear"]);
             let free = task();
             let given = board(&["give", "1", "asks"]);
             let (taken, kept) = (task(), tagged(&asks.id, "pending"));
+            // given once more to the one that has it, and refused: it was its before
+            tag(&asks.id, "typed", "1");
+            let again = (board(&["give", "1", "asks"]), task());
+            // typed there and never seen in its box: nobody knows, so nobody else gets it
+            let unsure = (board(&["give", "2", "silent"]), all().remove(1), typed("silent"));
             let _ = tmux::run(&["kill-server"]);
+            assert!(again.0.is_err() && again.1 == taken, "{again:?}");
+            assert!(unsure.0.as_ref().is_err_and(|e| crate::sub::maybe_sent(e)) && unsure.1.name == "silent" && unsure.2.contains("Count the pears"), "{unsure:?}");
             assert!(refused.as_ref().is_err_and(|e| e.contains("Not sent and not kept")), "{refused:?}");
             assert_eq!(free, before);
             assert!(given.is_ok() && taken.name == "asks" && kept.contains("Paint the gate"), "{given:?} {taken:?} {kept}");
