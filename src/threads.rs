@@ -413,16 +413,8 @@ fn asked(words: &[String], question: &str, found: &[serde_json::Value], model: &
     }
     let ask = format!("{sources}\n---\nThese are past conversations with coding agents that mention \"{}\". From them alone, answer: {question}\nSay which source each part of the answer comes from, as [source n] with its thread id. If they do not say, say so.", words.join(" "));
     let model = crate::models::may_start("claude", model, false)?.model;
-    let out = std::process::Command::new("claude")
-        .args(["-p", "--no-session-persistence", "--tools", "", "--model", &model])
-        .current_dir(std::env::temp_dir())
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .arg(ask)
-        .output()
-        .map_err(|e| format!("mallee thread search --ask: claude: {e}"))?;
-    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if said.is_empty() { Err(format!("claude did not answer: {}", String::from_utf8_lossy(&out.stderr).trim())) } else { Ok(said) }
+    let said = crate::recap::claude_says(&ask, &model, &[], std::time::Duration::from_secs(300)).map_err(|e| format!("claude did not answer: {e}"))?;
+    if said.is_empty() { Err("claude did not answer".into()) } else { Ok(said) }
 }
 
 /// How the agent that had a thread starts a copy of it in `cwd`, where it can: claude's in its own
@@ -484,6 +476,47 @@ mod tests {
     use super::*;
 
 
+
+    #[test]
+    fn a_conversation_goes_to_claude_by_its_input_and_never_on_its_command_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(home) = std::env::var_os("MALLEE_TOLD_TEST").map(std::path::PathBuf::from) else {
+            let home = tempfile::tempdir().unwrap();
+            let bin = home.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            // it keeps what every program can read of it, and what it is given
+            let claude = "#!/bin/sh\n[ \"$1\" = -p ] || exit 1\nps -ww -o args= -p $$ >> \"$HOME/line\"\ncat >> \"$HOME/input\"\necho 'The shop opens at nine.'\n";
+            std::fs::write(bin.join("claude"), claude).unwrap();
+            std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+            run.args(["--exact", std::thread::current().name().unwrap(), "--nocapture"]).current_dir(home.path());
+            for var in ["MALLEE_TOLD_TEST", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CODEX_HOME"] { run.env(var, home.path()); }
+            for var in ["CLAUDE_CONFIG_DIR", "TMUX", "TMUX_PANE"] { run.env_remove(var); }
+            run.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+            let out = run.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        let (id, words) = ("01a291a1-72c3-47f2-afca-e0f880ee42d8", "The kettle in the shop costs forty");
+        let dir = home.join(".claude/projects/-shop");
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = serde_json::json!({"type": "user", "uuid": "u1", "sessionId": id, "cwd": "/shop", "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": words}});
+        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+        let c = readers::list_all(&["/shop".to_string()]).into_iter().find(|c| c.id == id).unwrap();
+        // /memory and `mallee memory suggest`, then `mallee thread search --ask`
+        let ways: [&dyn Fn() -> String; 2] = [
+            &|| crate::memory::suggest(&c).unwrap().join("\n"),
+            &|| asked(&["kettle".into()], "What does it cost?", &[serde_json::json!({"cwd": "/shop", "session": id})], "haiku").unwrap(),
+        ];
+        for way in ways {
+            assert_eq!(way(), "The shop opens at nine.");
+            let kept = |name: &str| { let file = home.join(name); let text = std::fs::read_to_string(&file).unwrap(); std::fs::remove_file(file).unwrap(); text };
+            let (line, input) = (kept("line"), kept("input"));
+            assert!(line.contains("--no-session-persistence") && !line.contains("kettle"), "{line}");
+            assert!(input.contains(words), "{input}");
+        }
+    }
 
     #[test]
     fn a_fork_is_the_agents_own_where_it_can() {
