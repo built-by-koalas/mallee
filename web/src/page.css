@@ -258,7 +258,9 @@ th { font-weight: 600; }
   .steps > button, .more, .link, .mc-toggle { position: relative; }
   .steps > button::after, .more::after, .link::after, .mc-toggle::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; translate: 0 -50%; }
   .b.sq, .tic { width: 44px; }
-  .picks select { height: 44px; }
+  .picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .picks select { width: 100%; height: 44px; }
+  .picks > :last-child:nth-child(odd) { grid-column: 1 / -1; }
   .under .hint { display: none; }
   .under { flex-wrap: wrap; }
   .under .runs { flex: 1 0 auto; }
