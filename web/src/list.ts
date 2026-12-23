@@ -23,9 +23,9 @@ export interface List {
 const URGENT: readonly RowState[] = ["asks", "failed", "working", "unread", "idle"];
 const most = (states: RowState[]): RowState => URGENT.find((s) => states.includes(s)) ?? "idle";
 
-/** What a row and all under it want. A muted row only calls for a question. */
+/** What a row and all under it want. Mute clears only `unread`, matching src/sidebar.rs:724 and src/home.rs:118. */
 export const wants = (node: Node): RowState => {
-  const own: RowState = node.row.muted ? (node.row.state === "asks" ? "asks" : "idle") : node.row.state;
+  const own: RowState = node.row.muted && node.row.state === "unread" ? "idle" : node.row.state;
   return most([own, ...node.subs.map(wants)]);
 };
 
