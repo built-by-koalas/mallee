@@ -90,7 +90,9 @@ test("after an answer the next question opens that can be answered here, and nev
 
 test("the start page shows three that wait and says how many more, everyone at work, and five that are done", () => {
   const rows = (state: string, many: number) => Array.from({ length: many }, (_, i) => ({ thread: `${state}${i}`, state, since: i, active: i }) as Row);
-  const its = glance([...rows("asks", 5), ...rows("working", 7), ...rows("unread", 6), ...rows("idle", 2)]);
+  const its = glance([...rows("failed", 1), ...rows("asks", 5), ...rows("working", 7), ...rows("unread", 6), ...rows("idle", 2)]);
   assert.deepEqual([its.waiting.length, its.more, its.working.length, its.unread.length], [3, 2, 7, 5]);
   assert.equal(its.waiting[0]?.thread, "asks4");
+  assert.equal(its.failed.length, 1);
+  assert.equal(glance(rows("failed", 1)).failed.length, 1);
 });

@@ -8,7 +8,7 @@ import "./glance.css";
 
 /** The start page: what waits, who works and what was finished, each leading there. Nothing is answered here. */
 export function Glance({ threads, nowMs, host }: { threads: readonly Row[]; nowMs: number; host: string | undefined }): JSX.Element {
-  const { waiting, more, working, unread } = glance(threads);
+  const { waiting, more, failed, working, unread } = glance(threads);
   const part = (title: string, rows: Row[], { quiet, head = inboxHeadline, meta, after }: { quiet?: boolean; head?: (row: Row) => string; meta?: (row: Row) => string; after?: JSX.Element | false } = {}) => rows.length > 0 && (
     <section class={quiet ? "in-section gl-quiet" : "in-section"} aria-label={title}>
       <h2>{title}</h2>
@@ -25,12 +25,13 @@ export function Glance({ threads, nowMs, host }: { threads: readonly Row[]; nowM
       {after}
     </section>
   );
-  if (waiting.length + working.length + unread.length === 0) {
+  if (waiting.length + failed.length + working.length + unread.length === 0) {
     return <div class="gl-calm"><p>Nothing waits for you, and nobody is working.</p></div>;
   }
   return (
     <>
       {part("Waits for you", waiting, { after: more > 0 && <Go class="link gl-more" to={{ at: "inbox" }}>{more} more in the Inbox</Go> })}
+      {part("Ended early", failed)}
       {/* (its name is the headline already) */}
       {part("Working", working, { quiet: true, meta: (row) => [row.agent, row.project].filter(Boolean).join(" · ") })}
       {/* (its title first: what it said last can be the same words for two) */}

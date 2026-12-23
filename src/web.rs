@@ -48,7 +48,7 @@ const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = false;
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
-const OFF: &[&str] = &[];
+const OFF: &[&str] = &["back_look", "back_answer"];
 /// Everything on this computer, as the page names it: a place that is missing or empty must not mean it.
 pub(crate) const EVERYWHERE: &str = "everywhere";
 /// A line at least this often, by which the page knows that it is still connected.
@@ -393,7 +393,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 #[serde(rename_all = "snake_case")]
 enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer, Switch, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
-    StopLook, StopWork, StopClose, Lift }
+    StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
@@ -412,14 +412,14 @@ impl Call {
     fn does(self) -> Does {
         match self {
             Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Usage
-            | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook => Does::Reads,
+            | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook => Does::Reads,
             Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
             Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::Answer
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
             | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete
             | Call::Mode | Call::PlanStart | Call::PlanComment
-            | Call::StopWork | Call::StopClose | Call::Lift => Does::Acts,
+            | Call::StopWork | Call::StopClose | Call::Lift | Call::BackAnswer => Does::Acts,
         }
     }
 }
@@ -872,6 +872,20 @@ impl Server {
             // (the time of the press: before any lock or look)
             let who = crate::halt::Who::now();
             return match self.stops(method, p, who) { Ok(told) => json!({"result": told}), Err(no) => no };
+        }
+        // the offer after a restart: the same one the terminal asks, answered once
+        if method == "back_look" {
+            // (left out where there is none)
+            return json!({"result": crate::sub::back::offer().map_or_else(|| json!({}), |offer| json!({"offer": offer}))});
+        }
+        if method == "back_answer" {
+            // (the time of the press: before any lock or look)
+            let who = crate::halt::Who::now();
+            let Some(yes) = p["yes"].as_bool() else { return refused("Nothing was started.", "unsupported") };
+            return match crate::sub::back::answer(p["stamp"].as_str().unwrap_or(""), yes, who) {
+                Ok(said) => json!({"result": {"said": said}}),
+                Err(e) => refused(&e, "changed"),
+            };
         }
         if method == "usage" {
             return match ask_usage(p) {

@@ -504,7 +504,7 @@ def ends(root: Path):
     g.t.expect("waits")
     g.t.keys("C-x")
     g.t.expect("1 message stays waiting")
-    g.t.keys("Up", "Enter")
+    g.t.keys("Up", "Up", "Enter")
     queues = g.home / "config/mallee/terminal-queues"
     until(lambda: all(l.split(" ")[0] == "1" for l in g.agent("list-panes", "-a", "-F", "#{pane_dead} #{@mallee_agent}").splitlines() if l.endswith("claude")), "the agent's end")
     time.sleep(1)

@@ -1,6 +1,6 @@
 /* The modes, in a menu on the message box: /tmp/mac-design/web-full, "day-mode". */
-button.mode { cursor: pointer; }
-button.mode:hover { background: var(--hov); }
+.mode-tap { display: flex; flex: none; align-items: center; cursor: pointer; }
+.mode-tap:hover .mode { background: var(--hov); }
 .box:has(> .onbox) { position: relative; border-color: var(--line2); }
 .onbox { position: absolute; z-index: 5; left: -1px; bottom: calc(100% + 8px); max-height: min(440px, calc(100dvh - 200px)); overflow: hidden auto; padding: 6px 0; border: 1px solid var(--line2); border-radius: 12px; background: var(--pop); box-shadow: 0 16px 48px rgb(0 0 0 / .34); font-size: 13.5px; }
 .modes { width: min(480px, calc(100% + 2px)); }
@@ -22,7 +22,7 @@ button.mode:hover { background: var(--hov); }
 .modes-keep { margin-left: auto; }
 @media (max-width: 720px) {
   .modes { right: -1px; width: auto; }
-  button.mode { min-height: 44px; }
+  .mode-tap { min-height: 44px; }
   .modes-row { min-height: 44px; }
   .modes-foot > [aria-hidden] { display: none; }
   .modes-keep { margin-left: 0; }

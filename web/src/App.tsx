@@ -99,8 +99,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
         <Sidebar over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
-          {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
-            : route.at === "changes" && wide ? <Beside talk={<Page {...{ world, now, does, up }} thread={route.thread} />} files={<Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />} />
+          {route.at === "thread" || (route.at === "changes" && wide) ? <Beside talk={<Page {...{ world, now, does, up }} thread={route.thread} />} files={route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} /> : undefined} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
@@ -144,7 +143,7 @@ function useMedia(query: string): boolean {
 }
 
 /** The thread at the left, what it changed at the right. A file's name in the thread leads to it. */
-function Beside({ talk, files }: { talk: VNode; files: VNode }) {
+function Beside({ talk, files }: { talk: VNode; files: VNode | undefined }) {
   const right = useRef<HTMLDivElement>(null);
   const to = (said: string): void => {
     const card = [...right.current?.querySelectorAll<HTMLElement>(".ch-card") ?? []].find((c) => sameFile(said, c.getAttribute("aria-label") ?? ""));
@@ -152,12 +151,12 @@ function Beside({ talk, files }: { talk: VNode; files: VNode }) {
     card?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
   };
   return (
-    <div class="beside">
+    <div class={files ? "beside" : "beside alone"}>
       {/* (a name in the agent's own words is code) */}
-      <div class="beside-talk" onClick={(e) => { const code = e.target instanceof Element && e.target.closest("code"); if (code) to(code.textContent ?? ""); }}>
-        <FileLeads.Provider value={to}>{talk}</FileLeads.Provider>
+      <div class="beside-talk" onClick={(e) => { const code = files && e.target instanceof Element && e.target.closest("code"); if (code) to(code.textContent ?? ""); }}>
+        <FileLeads.Provider value={files && to}>{talk}</FileLeads.Provider>
       </div>
-      <div class="beside-files" ref={right}>{files}</div>
+      {files && <div class="beside-files" ref={right}>{files}</div>}
     </div>
   );
 }

@@ -5,7 +5,7 @@ import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
 BIN = str(Path(sys.argv[1]).resolve())
-ASK = "These were working. Go on?"
+ASK = "Go on? [y/N]"
 CONVS = {"lead": "01a291a1-72c3-47f2-afca-e0f880ee42d9", "painter": "01a291a1-72c3-47f2-afca-e0f880ee42d8"}
 
 with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp") as temp:
@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp") as temp:
     for d in (shop, bin, home / ".cache/mallee/driver"): d.mkdir(parents=True)
     for p in ("pi", "opencode", "agy", "grok"): (home / f".cache/mallee/driver/models-{p}.json").write_text("[]")
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=shop, check=True)
-    (bin / "claude").write_text(f"#!/bin/sh\necho \"$*\" >> {home}/started\nprintf '────────────\\n❯ \\n────────────\\n  ⏸ manual mode on\\n'\nexec cat >> {home}/typed\n")
+    (bin / "claude").write_text(f"#!/bin/sh\necho \"project=$MALLEE_KOALA_PROJECT $*\" >> {home}/started\nprintf '────────────\\n❯ \\n────────────\\n  ⏸ manual mode on\\n'\nexec cat >> {home}/typed\n")
     (bin / "claude").chmod(0o755)
     had = home / ".claude/projects" / "".join(c if c.isalnum() else "-" for c in str(shop))
     had.mkdir(parents=True)
@@ -35,6 +35,11 @@ with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp") as temp:
         raise AssertionError(f"{why}\n{screen()}")
 
     def screen(): return tmux("person.sock", "capture-pane", "-pt", "t", check=False)
+
+    def end_all():
+        """Every tmux server under the home: a mallee left running would go on noting."""
+        for sock in [p for p in home.rglob("*") if p.is_socket()] + [Path(f) for f in Path(str(home)).glob("tmux-*/*")]:
+            subprocess.run(["tmux", "-S", str(sock), "kill-server"], capture_output=True, check=False)
 
     def mallee():
         tmux("person.sock", "kill-server", check=False)
@@ -70,6 +75,8 @@ with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp") as temp:
         mallee()
         until("no question", lambda: "Go on? [y/N]" in screen())
         assert "agy and grok aren't in this list." in screen(), screen()
+        assert any(row.split()[:4] == ["Mind", "the", "shop", "claude"] for row in screen().splitlines()), screen()
+        assert screen().count("Go on?") == 1 and "These were working:" in screen(), screen()
         # words being typed as it opens
         tmux("person.sock", "send-keys", "-t", "t", "-l", "why not y")
         time.sleep(1.2)
@@ -88,5 +95,48 @@ with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp") as temp:
         assert CONVS["lead"] in rows[0] and CONVS["painter"] in rows[1], rows
         assert not (home / "typed").read_text().strip(), f"something was sent: {(home / 'typed').read_text()!r}"
         print("PASS the offer after a restart: typed words, No, then y")
+
+        # koala's own: started by mallee itself, from a word said to it
+        end_all()
+        (home / "config/mallee/working.json").unlink(missing_ok=True)
+        (home / "started").write_text("")
+        env["MALLEE_START"] = "koala"
+        mallee()
+        time.sleep(4)
+        tmux("person.sock", "send-keys", "-t", "t", "-l", "hello")
+        time.sleep(1)
+        tmux("person.sock", "send-keys", "-t", "t", "Enter")
+        def koala():
+            rows = tmux("agents.sock", "list-panes", "-a", "-F", "#{pane_id}|#{session_name}|#{@mallee_koala_project}|#{pane_current_path}", check=False).splitlines()
+            return next((row.split("|") for row in rows if row.split("|")[2]), None)
+        pane, session, project, cwd = until("mallee started no koala", koala)
+        time.sleep(2)
+        talk = home / ".claude/projects" / "".join(c if c.isalnum() else "-" for c in cwd)
+        talk.mkdir(parents=True, exist_ok=True)
+        conv = "01a291a1-72c3-47f2-afca-e0f880ee42da"
+        (talk / f"{conv}.jsonl").write_text(json.dumps({"type": "user", "uuid": "k", "sessionId": conv, "cwd": cwd, "timestamp": "2026-12-01T10:00:00.000Z",
+                                                          "message": {"role": "user", "content": "hello"}}) + "\n")
+        for k, v in {"conv": conv, "state": "busy"}.items(): tmux("agents.sock", "set-option", "-p", "-t", pane, "@mallee_" + k, v)
+        painter = tmux("agents.sock", "new-session", "-d", "-s", "painter", "-x", "100", "-y", "20", "-c", str(shop), "-P", "-F", "#{pane_id}", "claude")
+        for k, v in {"mallee": "1", "agent": "claude", "started": "1", "conv": CONVS["painter"], "state": "busy", "parent": pane, "name": "painter", "task": "Paint the shelf"}.items():
+            tmux("agents.sock", "set-option", "-p", "-t", painter, "@mallee_" + k, v)
+        until("koala and its helper weren't noted", lambda: working() == {conv, CONVS["painter"]})
+        end_all()
+        (home / "started").write_text("")
+        mallee()
+        until("no question for koala", lambda: ASK in screen())
+        assert [row.split()[0] for row in screen().splitlines() if "claude" in row] == ["koala", "painter"], screen()
+        if sys.argv[2:]: Path(sys.argv[2]).write_text(Path(sys.argv[2]).read_text() + "\n---\n" + screen())
+        time.sleep(1.2)
+        tmux("person.sock", "send-keys", "-t", "t", "y")
+        back = until("koala didn't come back", koala, 60)
+        until("its helper didn't come back", lambda: len((home / "started").read_text().splitlines()) == 2, 60)
+        time.sleep(5)
+        assert back[1:] == [session, project, cwd], f"it came back elsewhere: {back} was {[session, project, cwd]}"
+        rows = (home / "started").read_text().splitlines()
+        assert len(rows) == 2 and f"--resume {conv}" in rows[0] and rows[0].startswith(f"project={project} ") and CONVS["painter"] in rows[1], rows
+        parent = tmux("agents.sock", "list-panes", "-a", "-F", "#{@mallee_parent}|#{@mallee_name}").splitlines()
+        assert f"{back[0]}|painter" in parent, parent
+        print("PASS koala comes back as koala")
     finally:
-        for sock in ("person.sock", "agents.sock"): tmux(sock, "kill-server", check=False)
+        end_all()

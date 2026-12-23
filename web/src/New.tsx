@@ -74,7 +74,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           <h2>{name ? `What should we do in ${name}?` : "What should we do?"}</h2>
           {!home && <p class="lead">Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.</p>}
           <div class="box">
-            <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus={!home || matchMedia("(pointer: fine)").matches} onType={(text) => desk.type(NEW, text)} onEnter={start} />
+            <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus={!home} onType={(text) => desk.type(NEW, text)} onEnter={start} />
             <div class="under">
               <span class="hint">{!up ? "Not connected. Your words are kept." : box.text.trim() !== "" && !starting && "Enter starts, Shift+Enter makes a new line"}</span>
               <button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button>
@@ -102,7 +102,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
             )}
           </div>
           <div role="status">{both !== undefined && <p class="note bad">{both}</p>}</div>
-          {!home && at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${at.where || name} right away.`}</p>}
+          {(!home || at?.where === "") && at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${at.where || name} right away.`}</p>}
           {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}
           {!home && at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
           {!home && box.text === "" && !starting && (

@@ -65,7 +65,7 @@ export function Lines({ lines, of, can, at, setAt, change }: { lines: readonly L
       <div class="q-plan" ref={all} role="group" aria-label="The plan">
         {lines.map((l, i) => {
           const [mark, rest] = margin(l.text);
-          const says = <bdo dir="ltr">{mark !== "" && <span class="pl-mark">{mark}</span>}{l.fenced ? <Exact of={rest} /> : <Words of={rest} />}{"\n"}</bdo>;
+          const says = <bdo dir="ltr">{mark !== "" && !l.heading && <span class="pl-mark">{mark}</span>}{l.fenced ? <Exact of={rest} /> : <Words of={rest} />}{"\n"}</bdo>;
           const kind = `${l.heading ? "pl pl-head" : "pl"}${at === i ? " pl-on" : of.half.some((h) => h.at === i) ? " pl-half" : ""}`;
           const made = of.made.find((c) => c.at === i);
           return (
