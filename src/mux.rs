@@ -2255,7 +2255,7 @@ while True:
             let others = keep(&left, "c1", [&left, &old]).is_err() && alive(&half);
             // a terminal has the new one in hand as the old one is kept
             let mut window = shows(&half);
-            window.model = "two".into();
+            (window.model, window.effort) = ("two".into(), "high".into());
             window.queue.push("later".to_string().into());
             window.watch(false);
             keep(&left, "c1", [&left, &half]).unwrap();
@@ -2265,7 +2265,7 @@ while True:
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); window.take(msg); }
             }
             // (nobody knows here what the old one runs on: not the new one's name)
-            let goes_back = (window.pane() == left, ended, window.model.clone(), window.queue.len());
+            let goes_back = (window.pane() == left, ended, window.model.clone() + &window.effort, window.queue.len());
             window.target.lock().unwrap().pane.clear();
             let kept_old = (alive(&left), alive(&half), is(&left), switching::choice(&left).unwrap().is_none(), refuses(&left));
             // the new one, a helper whose lead and own helper go with it, left right before the old one was closed
