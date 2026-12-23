@@ -12,8 +12,9 @@ from typing import Any
 
 from playwright.sync_api import Browser
 
+from own_shell_terminal import WORDS, Shell, runs
 from phone_home import mux
-from switch_ends import Tab, tab
+from switch_ends import Tab, each, tab
 from switch_terminal import launched, panes, switching
 import tui_terminal
 from tui_terminal import ends_cleanly
@@ -220,7 +221,8 @@ def silent(browser: Browser, m: Mallee) -> None:
 
 
 def ended(browser: Browser, m: Mallee) -> None:
-    """Looked at, then ended with what it started, and only that: another's helper, or another look, ends nothing. A lead hears whose doing it was."""
+    """Looked at, then ended with what it started, and only that: with a helper more since the look, or words in its own box or waiting here,
+    nothing ends. What waits stays and starts nobody. A lead hears whose doing it was."""
     helper, late, other = m.agent("work", name="pears"), m.agent("work", name="late"), m.agent("Count the plums")
     tagged = lambda pane, key, value: mux(m.home, "set-option", "-p", "-t", pane, "@mallee_" + key, value)
     switching(m, "claude")   # (this one has a box that shows what is typed)
@@ -235,6 +237,8 @@ def ended(browser: Browser, m: Mallee) -> None:
     with tab(m) as w:
         w.lists(thread)
         until("its helper isn't seen", lambda: [h["name"] for h in asked(w, "thread_ends", thread=thread)["helpers"]] == ["pears"], 20)
+        # (it rests before it takes them too)
+        until("it never had its words", lambda: "Paint the gate, quick" in " ".join(f.read_text() for f in (m.home / ".claude/projects").rglob(f"{cid}.jsonl")), 10)
         until("it never rests", lambda: asked(w, "thread_ends", thread=thread)["agent"]["does"] == "rests", 20)
         look = asked(w, "thread_ends", thread=thread)
         assert look["end"] is True and look["helpers"][0]["works"] and look["delete"] is not True, look
@@ -248,6 +252,11 @@ def ended(browser: Browser, m: Mallee) -> None:
         mux(m.home, "send-keys", "-t", lead, "-l", "And the")
         until("words in its own box aren't seen", lambda: asked(w, "thread_ends", thread=thread).get("own_box"), 10)   # (named, and lost with it)
         refused(w, "thread_end", "changed", thread=thread, stamp=look["stamp"])
+        look = asked(w, "thread_ends", thread=thread)
+        # a message that waits, written since
+        asked(w, "queue", thread=thread, text="And the fence", target=w.open(thread)["target"])
+        refused(w, "thread_end", "changed", thread=thread, stamp=look["stamp"])
+        assert asked(w, "thread_ends", thread=thread)["waiting"] == 1 and {lead, helper, late} <= set(panes(m))
         waits = subprocess.Popen([tui_terminal.BIN, "sub", "wait", "pears", "--timeout", "40"], cwd=m.repo, env={**m.env, "TMUX_PANE": lead}, text=True, stdout=subprocess.PIPE)
         time.sleep(2)
         assert asked(w, "thread_end", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])["ended"] == 3
@@ -255,9 +264,31 @@ def ended(browser: Browser, m: Mallee) -> None:
         heard = waits.communicate(timeout=50)[0]
         assert "the person stopped it" in heard, heard
         look = asked(w, "thread_ends", thread=thread)
-        assert "agent" not in look and look["end"] is not True and look["delete"] is True, look
+        assert "agent" not in look and look["end"] is not True and look["delete"] is True and look["waiting"] == 1, look
+        time.sleep(5)
+        assert [one["text"] for one in asked(w, "kept", thread=thread)["queue"]] == ["And the fence"], "what waited is gone"
+        assert len(launched(m)) == 1, f"what waited started an agent: {launched(m)}"
+
+
+def in_shell(browser: Browser, m: Mallee, session: str) -> None:
+    """Begun by hand in a shell of the person's own: ended from the browser, it ends alone, and the shell takes a command again."""
+    other = m.agent("Count the plums")
+    switching(m, "claude")
+    s = Shell(m, session, "claude", WORDS)
+    thread = f"claude:{s.conv}"
+    with tab(m) as w:
+        w.lists(thread)
+        until("it can't be ended", lambda: (look := asked(w, "thread_ends", thread=thread))["end"] is True and look["agent"]["does"] == "rests", 20)
+        assert asked(w, "thread_end", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])["ended"] == 1
+        until("the agent runs on", lambda: not runs(s.pid) and not runs(s.its), 5)
+        time.sleep(2)   # (what goes with it goes in that time)
+        s.stays("after its end")
+        s.answers()
+        until("its thread still has an agent", lambda: "agent" not in asked(w, "thread_ends", thread=thread), 10)
+    s.let_go()
+    assert other in panes(m)
 
 
 if __name__ == "__main__":
     ends_cleanly()
-    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent, ended)})
+    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent, ended)} | each(in_shell, "mallee-own", "work"))
