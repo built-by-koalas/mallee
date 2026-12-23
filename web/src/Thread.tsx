@@ -115,6 +115,18 @@ function Log({ view, all, own, asks, draw, children }: {
   /** Somebody scrolled up since: both edges did. As the message box gets lower the browser moves only the upper one, and as
    *  that grows only the lower one goes up. */
   const rose = (e: Element): boolean => e.scrollTop < stood.current.top && e.scrollTop + e.clientHeight < stood.current.bottom && gap() > 1;
+  /** Somebody turned upwards: nothing the page does itself makes it follow again, only that they come to the end. */
+  const up = useRef(false);
+  /** At once, and not as the scroll is heard of: the follow would have put the thread back at its end by then. */
+  const rises = (e: Event): void => {
+    if (!box.current || box.current.scrollTop <= 0) return;
+    // (something in the thread that scrolls itself)
+    for (let at = e.target; at instanceof Element && at !== box.current; at = at.parentElement) if (at.scrollTop > 0) return;
+    up.current = true;
+    whole.current = false;
+    follows.current = false;
+    setAway(true);
+  };
   /** What is read, and where it stood, before others are drawn above it. */
   const place = useRef<{ at: Element; top: number } | undefined>(undefined);
   const [away, setAway] = useState(!follows.current);
@@ -142,6 +154,7 @@ function Log({ view, all, own, asks, draw, children }: {
   const toEnd = (): void => {
     follows.current = true;
     whole.current = true;
+    up.current = false;
     lands.current = true;
     setAway(false);
     setFirst(Math.max(0, all.length - PAGE));
@@ -165,7 +178,7 @@ function Log({ view, all, own, asks, draw, children }: {
     if (!(e.target instanceof Element) || !e.target.closest("button")) return;
     follows.current = false;
     requestAnimationFrame(() => {
-      follows.current ||= to === all.length && gap() <= 1;
+      follows.current ||= !up.current && to === all.length && gap() <= 1;
       setAway(!follows.current);
     });
   };
@@ -179,6 +192,7 @@ function Log({ view, all, own, asks, draw, children }: {
     if (!words) return;
     place.current = undefined;
     whole.current = false;
+    up.current = false;
     const top = box.current.scrollTop + words.getBoundingClientRect().top - box.current.getBoundingClientRect().top - (column.current ? shiftOf(column.current) : 0) - 16;
     const end = box.current.scrollHeight - box.current.clientHeight;
     box.current.scrollTop = Math.min(top, end);
@@ -193,8 +207,10 @@ function Log({ view, all, own, asks, draw, children }: {
   });
   useLayoutEffect(() => {
     if (!box.current) return;
-    if (place.current) box.current.scrollTop += place.current.at.getBoundingClientRect().top - place.current.top;
-    else if (follows.current) {
+    if (place.current) {
+      box.current.scrollTop += place.current.at.getBoundingClientRect().top - place.current.top;
+      stands(box.current);
+    } else if (follows.current) {
       goOn();
       // A window left open at the end lets go of what has long gone by.
       if (follows.current && all.length - from > 2 * PAGE) setFirst(all.length - PAGE);
@@ -210,7 +226,23 @@ function Log({ view, all, own, asks, draw, children }: {
     if (box.current) watch.observe(box.current);
     if (column.current) watch.observe(column.current);
     if (kept && !kept.follows) box.current?.scrollTo({ top: kept.top });
-    return () => watch.disconnect();
+    const ends = new AbortController();
+    const hears = { passive: true, signal: ends.signal };
+    let finger = 0;
+    box.current?.addEventListener("wheel", (e) => e.deltaY < 0 && !e.ctrlKey && rises(e), hears);
+    box.current?.addEventListener("touchstart", (e) => { finger = e.touches[0]?.clientY ?? 0; }, hears);
+    box.current?.addEventListener("touchmove", (e) => {
+      const y = e.touches[0]?.clientY ?? finger;
+      if (y > finger) rises(e);
+      finger = y;
+    }, hears);
+    box.current?.addEventListener("keydown", (e) => {
+      if (["PageUp", "ArrowUp", "Home"].includes(e.key) && !(e.target instanceof Element && e.target.matches("input, textarea, select"))) rises(e);
+    }, hears);
+    return () => {
+      watch.disconnect();
+      ends.abort();
+    };
   }, []);
 
   return (
@@ -227,7 +259,8 @@ function Log({ view, all, own, asks, draw, children }: {
           const risen = rose(e.currentTarget);
           if (risen) whole.current = false;
           // (one that follows goes on: this can be the page's own scroll, heard of as more has come already)
-          follows.current = to === all.length && (whole.current || (follows.current && !risen) || gap() <= 1 || (gap() < 40 && scrollTop > was.current));
+          follows.current = to === all.length && (up.current ? scrollTop > stood.current.top && gap() < 40 : whole.current || (follows.current && !risen) || gap() <= 1 || (gap() < 40 && scrollTop > was.current));
+          if (follows.current) up.current = false;
           const down = scrollTop > was.current;
           was.current = scrollTop;
           stands(e.currentTarget);

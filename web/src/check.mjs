@@ -32,6 +32,18 @@ const fromEnd = (p) => p.evaluate(() => {
   return Math.max(0, Math.floor(s.scrollHeight - new DOMMatrix(getComputedStyle(column).transform).m42 - s.scrollTop - s.clientHeight));
 });
 
+/** An agent writes, in a low window, and its end is followed. */
+async function writing() {
+  const p = await open("/t/window?sample=writes");
+  await p.setViewportSize({ width: 1280, height: 420 });
+  await box(p).fill("Tell me");
+  await box(p).press("Enter");
+  await p.locator("[data-writing]").waitFor();
+  await p.getByRole("button", { name: /To the latest/ }).click();
+  await p.waitForTimeout(300);
+  return p;
+}
+
 /** At the end of a long thread, six lines in the message box. `more`: the thread grows with a key, before a scroll is
  *  heard of. `far`: how far its end is, and how many buttons lead there. */
 async function manyLines() {
@@ -562,6 +574,65 @@ const rules = {
       assert.deepEqual(await p.evaluate(() => [document.documentElement.scrollHeight - innerHeight, scrollY]), [0, 0], `${path}, ${width} wide`);
       await p.close();
     }));
+  },
+  async "one turn upwards ends the following at once, by wheel, finger or key, whatever the page still does itself"() {
+    const ways = { wheel: 1, finger: 1, PageUp: 1, ArrowUp: 1, Home: 1, "wheel over something that scrolls itself": 0, "wheel down": 0, "finger up": 0, "ArrowUp in a field": 0 };
+    for (const [way, ends] of Object.entries(ways)) {
+      const p = await writing();
+      // Right after the page put itself at the end, so its own scroll is still to be heard of. Nothing scrolls here: as where the browser is late.
+      const got = await p.evaluate(async (way) => {
+        const s = document.querySelector(".log .scroll");
+        const column = s.querySelector(".column");
+        const inner = document.createElement("div");
+        inner.style.cssText = "height: 20px; overflow: auto";
+        inner.innerHTML = way.includes("field") ? "<textarea></textarea>" : "<p style='height: 90px'>x</p>";
+        column.firstElementChild.append(inner);
+        inner.scrollTop = 30;
+        const at = way.includes("itself") || way.includes("field") ? inner.firstElementChild : column.lastElementChild;
+        const before = s.scrollTop;
+        await new Promise((done) => {
+          const watch = new MutationObserver(() => { if (s.scrollTop > before) { watch.disconnect(); done(); } });
+          watch.observe(column, { subtree: true, childList: true, characterData: true });
+        });
+        const tell = (type, more) => at.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), more));
+        if (way.includes("wheel")) at.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: way.includes("down") ? 4 : -4 }));
+        else if (way.includes("finger")) {
+          tell("touchstart", { touches: [{ clientY: 100 }] });
+          tell("touchmove", { touches: [{ clientY: way.includes("up") ? 97 : 103 }] });
+        } else at.dispatchEvent(new KeyboardEvent("keydown", { key: way.split(" ")[0], bubbles: true }));
+        const from = [s.scrollTop, column.clientHeight];
+        await new Promise((done) => setTimeout(done, 700));
+        return { moved: s.scrollTop - from[0], grew: column.clientHeight - from[1], button: document.querySelectorAll("button.end").length };
+      }, way);
+      assert.ok(got.grew > 20, `${way}: the agent wrote on: ${JSON.stringify(got)}`);
+      assert.deepEqual([got.moved > 0, got.button], ends ? [false, 1] : [true, 0], `${way}: ${JSON.stringify(got)}`);
+      await p.close();
+    }
+  },
+  async "who turns the wheel up while the agent writes stays there: one small turn, or a quick row, until they go to the end"() {
+    for (const turns of [1, 8]) {
+      const p = await writing();
+      const top = () => p.locator(".log .scroll").evaluate((s) => s.scrollTop);
+      const latest = p.getByRole("button", { name: /To the latest/ });
+      await p.locator(".log .scroll").hover();
+      for (let i = 0; i < turns; i++) { await p.mouse.wheel(0, -12); await p.waitForTimeout(60); }
+      await latest.waitFor();
+      await p.waitForTimeout(300); // (a browser can scroll softly)
+      const there = await top();
+      for (let i = 0; i < 5; i++) { await p.waitForTimeout(120); assert.equal(await top(), there, `${turns} turns`); }
+      assert.ok(await fromEnd(p) > 20, `${turns} turns: ${await fromEnd(p)} from the end`);
+      await latest.click();
+      await p.waitForTimeout(500);
+      assert.deepEqual([await fromEnd(p) < 60, await latest.count()], [true, 0], `${turns} turns, and to the latest again`);
+      // Its agent done, who comes down to the end by themselves is at the end.
+      await p.locator(".log .scroll").hover();
+      await p.mouse.wheel(0, -60);
+      await latest.waitFor();
+      await p.locator("[data-writing]").waitFor({ state: "detached", timeout: 12000 });
+      for (let i = 0; i < 20 && await latest.count() > 0; i++) { await p.mouse.wheel(0, 300); await p.waitForTimeout(60); }
+      assert.deepEqual([await fromEnd(p), await latest.count()], [0, 0], `${turns} turns, down again`);
+      await p.close();
+    }
   },
   async "who scrolls up from the end isn't taken back, also where something is drawn before that is heard"() {
     const p = await open("/t/till?sample=long");
