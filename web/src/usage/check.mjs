@@ -143,6 +143,19 @@ const rules = {
     const p = await open();
     assert.equal(await color(p, "codex"), await color(p, "claude"), "41% isn't");
   },
+  async "the numbers stand on the line of their name, and the two parts of the page apart"() {
+    for (const look of LOOKS) {
+      const p = await open("usage", look);
+      await p.locator(".us-table").waitFor();
+      const off = await p.locator(".us-table tbody tr").evaluateAll((all) => all.map((row) => {
+        const mid = (e) => { const r = document.createRange(); r.selectNodeContents(e); const b = r.getBoundingClientRect(); return (b.top + b.bottom) / 2; };
+        return Math.abs(mid(row.querySelector(".us-row-btn")) - mid(row.lastElementChild));
+      }));
+      assert.ok(off.length === 6 && Math.max(...off) <= 2, `${look.viewport.width}: ${off}`);
+      const [limit, used] = [await p.locator(".us-lim").last().boundingBox(), await p.locator("#us-used").boundingBox()];
+      assert.ok(used.y - limit.y - limit.height >= 24, `${look.viewport.width}: ${used.y - limit.y - limit.height} px apart`);
+    }
+  },
   async "the sum is at API rates and no bill, the table adds up, and what has no price or isn't counted says so"() {
     const p = await open();
     await sum(p, "$217.44");
