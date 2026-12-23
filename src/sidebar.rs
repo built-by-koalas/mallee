@@ -1853,7 +1853,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let taken = if halt.is_some() { 1 + gap } else { 0 };
     let start = scroll(&rows, if app.left_at.is_some() { app.sidebar.start } else { 0 }, anchor, room.saturating_sub(gap + taken));
     // (it stays in sight where the list is scrolled past the projects' title)
-    let over = rows.iter().position(|r| matches!(r.item, Item::Projects | Item::Only(_))).unwrap_or(0).max(start);
+    let said_at = rows.iter().position(|r| matches!(r.item, Item::Projects | Item::Only(_))).unwrap_or(0).max(start);
     let mut said = false;
     app.sidebar.start = start;
     let search = app.keys.shown("ctrl-k");
@@ -1869,7 +1869,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         if i >= footer {
             y = bottom - (rows.len() - i) as u16;
         } else if y >= end { continue; }
-        if i == over && let Some((line, word)) = halt.take() {
+        if i == said_at && let Some((line, word)) = halt.take() {
             if i > start { y += gap as u16; }
             if y < end {
                 put(frame, x, y, w, line);
