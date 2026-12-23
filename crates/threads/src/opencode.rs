@@ -594,7 +594,7 @@ mod tests {
                 {"type": "text", "text": "done"}]}
         ]);
         let t = turns(messages.as_array().unwrap());
-        assert_eq!(summary(&t), Some(("fix it".into(), "done".into(), 1, "opencode-go/kimi-k3.1-pro".into())));
+        assert_eq!(summary(&t), Some(("fix it".into(), "done".into(), 1, "opencode-go/kimi-k3.1-pro".into(), 0)), "it gives no time with its model");
         let kinds: Vec<&str> = t.iter().map(|t| t.kind.as_str()).collect();
         assert_eq!(kinds, ["asked", "thought", "tool", "tool", "question", "answer", "tool", "commit", "tool", "tool", "said"]);
         assert_eq!(t.iter().map(|t| t.n).collect::<Vec<_>>(), (1..=11).collect::<Vec<_>>());
