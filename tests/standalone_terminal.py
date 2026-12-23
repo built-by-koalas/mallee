@@ -222,6 +222,58 @@ while read line; do echo "$line" >> "$HOME/told"; done
     print("PASS  a task that may have arrived is not given again by itself")
 
 
+def asked_before_enter(root):
+    """A codex that asks between a task's paste and its Enter: the task is kept, and sent once, by that Enter alone, after the answer."""
+    home, repo, _, _ = prepare(root)
+    agent = home / "bin/codex"
+    agent.write_text(r'''#!/usr/bin/env python3
+import os, tty
+from pathlib import Path
+told, box, asks, asked, sent, buf = Path.home() / "told", "", False, False, [], b""
+def note(what):
+    with told.open("a") as f: f.write(what + "\n")
+def draw():
+    rule = "─" * (os.get_terminal_size().columns - 1)
+    out = ["› " + s for s in sent]
+    if asks: out += ["  Hooks need review", "  1 hook is new or changed.", "", "› 1. Review hooks", "  2. Trust all and continue", "  3. Continue without trusting (hooks won't run)", "", "  enter confirm · esc skip"]
+    else: out += [rule, "› " + box, rule, "  GPT-6.3-Astra · ~/shop"]
+    os.write(1, ("\033[2J\033[H" + "\r\n".join(out)).encode())
+tty.setraw(0); os.write(1, b"\033[?2004h"); draw()
+while True:
+    buf += os.read(0, 65536)
+    while buf:
+        if buf.startswith(b"\033[200~"):
+            if b"\033[201~" not in buf: break
+            words, buf = buf[6:].split(b"\033[201~", 1)
+            box += words.decode(); note("pasted")
+            if not asked: asks = asked = True
+        elif asks and buf[:1] in b"3\r": note("answered " + repr(buf[:1])); asks, buf = False, buf[1:]
+        elif buf[:1] == b"\r":
+            if box: note("sent " + box); sent.append(box)
+            box, buf = "", buf[1:]
+        else: buf = buf[1:]
+    draw()
+''')
+    agent.chmod(0o700)
+    env = environment(home)
+    def sub(*args): return subprocess.run([BIN, "sub", *args], cwd=repo, env=env, capture_output=True, text=True, timeout=30)
+    said = sub("start", "codex", "--name", "trim", "Trim the API").stdout
+    assert "asks before it takes the task" in said and "may have its task" not in said, said
+    assert (home / "told").read_text() == "pasted\n"
+    if "--ask " in said:
+        said = sub("answer", "trim", "--ask", said.split("--ask ", 1)[1].split()[0], "3")
+        assert said.returncode == 0 and "given its task" in said.stdout, said
+    else:
+        # (a tmux that doesn't count what it draws: it is answered in its terminal, and who waits gives the Enter)
+        tmux = ["tmux", "-S", environment(home)["MALLEE_MUX_TMUX_SOCKET"]]
+        pane = next(l.split()[0] for l in subprocess.check_output([*tmux, "list-panes", "-a", "-F", "#{pane_id} #{@mallee_name}"], text=True).splitlines() if l.endswith(" trim"))
+        subprocess.run([*tmux, "send-keys", "-l", "-t", pane, "3"], check=True)
+    # nobody who looks at it later gives it again
+    sub("wait", "trim", "--timeout", "8")
+    assert (home / "told").read_text() == "pasted\nanswered b'3'\nsent Trim the API\n", (home / "told").read_text()
+    print("PASS  a task typed as a question came is sent once, after the answer")
+
+
 def pictures(root):
     """A task naming pictures that are there is claude's argument, whole; with none there it is typed. Once, either way."""
     home, repo, _, agent = prepare(root)
@@ -707,5 +759,5 @@ def run_exercise():
 
 if __name__ == "__main__":
     ends_cleanly()
-    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, pictures, late_prompt, gone_folder)), run_exercise]):
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, asked_before_enter, pictures, late_prompt, gone_folder)), run_exercise]):
         sys.exit(1)

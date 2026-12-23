@@ -273,7 +273,7 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
     let after = |pasted: bool, why: String| if pasted { partial(why) } else { why };
     // for the sender to know: the words are there and didn't go
-    let unsent = |why: String| partial(format!("Mallee didn't press Enter. {}", why.trim_end_matches("Nothing was sent.").trim_end()));
+    let unsent = |why: String| partial(format!("{NOT_ENTERED} {}", why.trim_end_matches("Nothing was sent.").trim_end()));
     check(None)?;
     for path in &images {
         paste(pane, path).map_err(|e| after(pasted, e))?;
@@ -297,6 +297,9 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl
         Err(e) => Err(partial(e)),
     }
 }
+
+/// In what is said of words that were typed and surely not sent.
+pub const NOT_ENTERED: &str = "Mallee didn't press Enter.";
 
 /// Presses Enter where `quiet` holds, looked at and done in one step: whether it was pressed. Failed, nobody knows.
 pub fn enter_if(pane: &str, quiet: &str) -> Result<bool, String> {

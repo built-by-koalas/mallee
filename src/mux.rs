@@ -827,6 +827,23 @@ pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
     say_to_locked(owner, text)
 }
 
+/// Sends words that were typed into the agent's box before, by the Enter they still wait for. False, and nothing pressed,
+/// where they don't stand there alone: someone sent or changed them, or the box can't be read.
+pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
+    let (pane, agent) = (&owner.id, &owner.agent);
+    let _input = input_lock(pane, agent)?;
+    let asked = try_asked(pane)?;
+    let screen = tmux::screen(pane, agent);
+    if !takes_words(Some(owner.current(&try_all_panes()?)?), agent, &screen) { return Err(format!("{NO_PROMPT} Nothing was sent.")); }
+    if tmux::pasted_alone(agent, &screen, words) != Some(true) { return Ok(false); }
+    crate::acts::mark(pane, crate::acts::Act::Began);
+    match enter_unless_asked(pane, &asked) {
+        Ok(true) => Ok(true),
+        Ok(false) => Err("The agent asks something now. Nothing was sent.".into()),
+        Err(e) => Err(format!("The task {} there. {e}", crate::remote::machine::MAYBE_SENT)),
+    }
+}
+
 fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text); }
