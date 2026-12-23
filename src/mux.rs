@@ -2107,6 +2107,8 @@ while True:
             // a terminal has the thread in hand, with a message that waits
             let mut window = shows(&old);
             window.queue.push("later".to_string().into());
+            // claude is picked there to take over, and nothing is said yet
+            window.hand("claude", Some("sonnet"), None);
             window.watch(false);
             // stopped, and two mallees see in the same moment that it rests
             crate::acts::hold(&old);
@@ -2121,7 +2123,18 @@ while True:
                 if window.pane() == new[0] { break; }
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); window.take(msg); }
             }
-            let window = (window.pane() == new[0], ended, window.model.clone(), window.queue.len(), window.target().epoch);
+            let names = [window.target().agent, window.agent.clone(), window.model.clone(), window.hand_next.as_ref().map(|h| h.was.1.clone()).unwrap_or_default()];
+            let window = (window.pane() == new[0], ended, window.queue.len());
+            // another mallee keeps it in hand: heard as an end is, so that words on their way are settled, and said as it is
+            tag(&new[0], "follower", &std::os::unix::process::parent_id().to_string());
+            let mut late = shows(&old);
+            late.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
+            late.goes_on_in(new[0].clone());
+            let told = late.rx.try_recv().unwrap();
+            let by_channel = matches!(told, crate::session::Msg::Ended(..));
+            late.take(told);
+            let late = (by_channel, late.pane(), late.note.clone());
+            tag(&new[0], "follower", &std::process::id().to_string());
             // whoever carried it out ended in the middle: both live, and nothing is closed however often it is looked at
             let cut = |n: u32| {
                 let (left, half) = (shown(&format!("left{n}"), "opencode", screen), shown(&format!("half{n}"), "opencode", screen));
@@ -2218,7 +2231,9 @@ while True:
             assert_eq!(stops, [Ok(()), Ok(())]);
             assert!(at_work && others);
             assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
-            assert_eq!((window.0, window.1, window.2.as_str(), window.3), (true, false, "two", 1));
+            assert_eq!(window, (true, false, 1));
+            assert_eq!(names, ["opencode", "claude", "sonnet", "two"]);
+            assert_eq!(late, (true, String::new(), "It goes on in another window of mallee.".to_string()));
             assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
             assert_eq!((listed, up), (2, Ok(())));
             assert_eq!(back, (true, true, false, true, true, true, true));

@@ -72,6 +72,9 @@ pub const CALLED_OFF: &str = "Cancelled before sending.";
 const AGAIN: Duration = Duration::from_secs(30);
 const SOON: Duration = Duration::from_secs(3);
 
+/// Its agent was started again by another mallee, which has it in hand.
+const ELSEWHERE: &str = "It goes on in another window of mallee.";
+
 pub enum Msg {
     /// One line for serve, or EOF when its caller closes stdin.
     Request(Option<String>),
@@ -1639,7 +1642,7 @@ pub struct Session {
     /// after a switch that was cut off: its id and the two agents, for a person to choose (`switching::keep`)
     pub cut: Option<(String, [crate::switching::Side; 2])>,
     /// another agent has the place of this thread's since then, and isn't free to be followed yet
-    replaced: Option<Instant>,
+    pub(crate) replaced: Option<Instant>,
     /// the last refusal, and when
     refused: Option<(String, Instant)>,
     /// an agent is being started (or reads what it was handed) since then: the baton runs
@@ -2781,8 +2784,9 @@ impl Session {
                 if self.stopped.is_none() || self.busy {
                     let not = if self.switch.take().is_some_and(|s| s.at == crate::switching::At::Waits) { "Not switched: " } else { "" };
                     self.note = format!("{not}{} ended · your next message goes on", self.agent);
-                    if !last.is_empty() { self.note += &format!(" · {last}"); }
+                    if last == ELSEWHERE { self.note = last; } else if !last.is_empty() { self.note += &format!(" · {last}"); }
                 }
+                self.replaced = None;
                 // A prompt waiting for trust or sign-in belonged only to the old pane.
                 self.first = None;
                 self.first_after = None;
@@ -3391,16 +3395,21 @@ impl Session {
 
     /// Started again by another mallee, or a waiting switch: the same conversation in another pane. What waits here goes on
     /// waiting, for that one.
-    fn goes_on_in(&mut self, new: String) {
+    pub(crate) fn goes_on_in(&mut self, new: String) {
         if !mux::claim(&new, None).unwrap_or(false) {
             // (whoever started it lets go of it in a moment)
-            if self.replaced.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(10) { return self.note = format!("Switching {}", self.agent); }
-            self.take(Msg::Ended(self.target().epoch, "It goes on in another window of mallee.".into()));
+            if self.replaced.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(10) { return self.note = format!("Switching {}", self.runs()); }
+            // (by the channel: who has words on their way there settles them as it hears this)
+            let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into()));
             return;
         }
         let conv = self.conv.clone();
         let done = crate::switching::read(&new).ok().flatten().filter(|s| s.at == crate::switching::At::Done);
+        // another agent may be picked to take over: the one followed there is still the one that runs
+        let runs = self.runs().to_string();
+        let picked = std::mem::replace(&mut self.agent, runs);
         self.retarget(new);
+        self.agent = picked;
         if let Some(c) = conv { self.found(head(c, &[])); }
         self.note.clear();
         if let Some(s) = done { self.is_on(s.model, Some(s.effort).filter(|e| !e.is_empty())); }
