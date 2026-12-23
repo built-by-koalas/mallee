@@ -146,15 +146,17 @@ def goes_on(browser: Browser, m: Mallee) -> None:
             home = next((e for e in reversed(w.events) if has(e)), None) or w.until(has)
             return next(r for r in home["threads"] if is_it(r))
         waits, works = row("asks")["thread"], row("working")["thread"]
-        asked(w, "mark", thread=works, archived=True)
-        until("it isn't archived", lambda: total(w, "archived") == 1, 8)
         refused(w, "mark", "failed", thread=waits, hidden=True)
+        # (the asking one first: once the other is told to be gone, both marks were read. A later `home` has only what changed)
+        before = len(w.events)
         asked(w, "mark", thread=waits, archived=True)
-        time.sleep(5)
-        assert asked(w, "thread_ends", thread=works)["agent"]["does"] == "works", "archived, it no longer works"
+        asked(w, "mark", thread=works, archived=True)
+        w.until(lambda e: e.get("event") == "home" and works in e.get("gone", []), 15)
+        assert not any(waits in e.get("gone", []) for e in w.events[before:]), "it asks, and is no longer in the list"
+        until("it isn't archived", lambda: total(w, "archived") == 1, 8)
         assert waits not in [r["thread"] for r in asked(w, "older", of="archived")["threads"]], "nobody sees that it asks"
-        last = next(e for e in reversed(w.events) if e.get("event") == "home")
-        assert waits in [r["thread"] for r in last["threads"]], "it asks, and is no longer in the list"
+        time.sleep(3)
+        assert asked(w, "thread_ends", thread=works)["agent"]["does"] == "works", "archived, it no longer works"
         print("      works:", works, " asks:", waits, flush=True)
         assert {pane, asks} <= set(panes(m)), f"archiving ended one: {panes(m)}"
 
