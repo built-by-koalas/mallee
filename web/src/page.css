@@ -107,8 +107,7 @@ summary::-webkit-details-marker { display: none; }
 .ways .hidden { flex: none; }
 .ways b { font-weight: 600; }
 .ways small { color: var(--t3); font-size: inherit; }
-.plain { margin: 0 4px; padding: 2px 10px; border: 1px solid var(--line2); border-radius: 6px; background: var(--hov); color: var(--t1); }
-.plain:hover { background: var(--sel); }
+.plain { margin: 0 4px; }
 /* First on its line, it begins where the words above it do. */
 .gone .plain:first-child, .sheet p > .plain:first-child { margin-left: 0; }
 /* What is there at once needs no word that it comes. */
@@ -180,12 +179,14 @@ th { font-weight: 600; }
 .note.bad, .bad { color: var(--delt); }
 .note button { margin-left: 6px; color: var(--tint-t); font-weight: 500; }
 .note button:disabled { color: var(--t3); }
-.b { display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 30px; padding: 0 12px; border-radius: 7px; background: var(--sel); font-weight: 500; white-space: nowrap; }
+/* One look for what is done beside the way forward. */
+.b, .plain { display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 30px; padding: 0 12px; border-radius: 7px; background: var(--sel); font-weight: 500; white-space: nowrap; }
+.b:not(.sq, .pri), .plain { color: var(--t1); }
 .b.pri { background: var(--pri); color: var(--on-pri); font-weight: 600; }
 .b.pri .icon { stroke: currentColor; }
-.b:disabled { color: var(--t3); cursor: default; }
+.b:disabled, .plain:disabled { color: var(--t3); cursor: default; }
 .b.pri:disabled { background: var(--sel); color: var(--t3); }
-.b:not(:disabled):hover { filter: brightness(1.08); }
+.b:not(:disabled):hover, .plain:not(:disabled):hover { filter: brightness(1.08); }
 .b.sq { width: 30px; padding: 0; }
 .b.sq .icon { stroke-width: 2.3; }
 .stop i { width: 10px; height: 10px; border-radius: 2.5px; background: currentColor; }
