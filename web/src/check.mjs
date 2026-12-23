@@ -576,7 +576,7 @@ const rules = {
     }));
   },
   async "one turn upwards ends the following at once, by wheel, finger or key, whatever the page still does itself"() {
-    const ways = { wheel: 1, finger: 1, PageUp: 1, ArrowUp: 1, Home: 1, "wheel over something that scrolls itself": 0, "wheel down": 0, "finger up": 0, "ArrowUp in a field": 0 };
+    const ways = { wheel: 1, finger: 1, PageUp: 1, ArrowUp: 1, Home: 1, "Shift+Space": 1, "wheel over something that scrolls itself": 0, "wheel down": 0, "wheel sideways": 0, "finger up": 0, "finger sideways": 0, "ArrowUp in a field": 0, "Shift+ArrowUp": 0 };
     for (const [way, ends] of Object.entries(ways)) {
       const p = await writing();
       // Right after the page put itself at the end, so its own scroll is still to be heard of. Nothing scrolls here: as where the browser is late.
@@ -595,11 +595,11 @@ const rules = {
           watch.observe(column, { subtree: true, childList: true, characterData: true });
         });
         const tell = (type, more) => at.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), more));
-        if (way.includes("wheel")) at.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: way.includes("down") ? 4 : -4 }));
+        if (way.includes("wheel")) at.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: way.includes("down") ? 4 : way.includes("sideways") ? -1 : -4, deltaX: way.includes("sideways") ? 30 : 0 }));
         else if (way.includes("finger")) {
-          tell("touchstart", { touches: [{ clientY: 100 }] });
-          tell("touchmove", { touches: [{ clientY: way.includes("up") ? 97 : 103 }] });
-        } else at.dispatchEvent(new KeyboardEvent("keydown", { key: way.split(" ")[0], bubbles: true }));
+          tell("touchstart", { touches: [{ clientX: 100, clientY: 100 }] });
+          for (let i = 1; i <= 6; i++) tell("touchmove", { touches: [way.includes("sideways") ? { clientX: 100 + 10 * i, clientY: 100 + i } : { clientX: 100, clientY: 100 + (way.includes("up") ? -i : i) }] });
+        } else at.dispatchEvent(new KeyboardEvent("keydown", { key: way.split(" ")[0].replace("Shift+", "").replace("Space", " "), shiftKey: way.includes("Shift"), bubbles: true }));
         const from = [s.scrollTop, column.clientHeight];
         await new Promise((done) => setTimeout(done, 700));
         return { moved: s.scrollTop - from[0], grew: column.clientHeight - from[1], button: document.querySelectorAll("button.end").length };
@@ -607,6 +607,24 @@ const rules = {
       assert.ok(got.grew > 20, `${way}: the agent wrote on: ${JSON.stringify(got)}`);
       assert.deepEqual([got.moved > 0, got.button], ends ? [false, 1] : [true, 0], `${way}: ${JSON.stringify(got)}`);
       await p.close();
+    }
+  },
+  async "a turn up that moved nothing is taken back by one down, by wheel, finger or key"() {
+    const p = await open("/t/till?sample=long");
+    const latest = p.locator("button.end");
+    await p.locator(".log .scroll").waitFor();
+    await p.waitForTimeout(400);
+    for (const way of ["wheel", "finger", "End", "PageDown", "ArrowDown", " "]) {
+      const turn = (up) => p.locator(".log .column").evaluate((at, [way, up]) => {
+        const touch = (type, clientY) => at.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: 9, clientY }] }));
+        if (up || way === "wheel") at.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: up ? -4 : 4 }));
+        else if (way === "finger") { touch("touchstart", 100); touch("touchmove", 90); }
+        else at.dispatchEvent(new KeyboardEvent("keydown", { key: way, bubbles: true }));
+      }, [way, up]);
+      await turn(true);
+      await latest.waitFor();
+      await turn(false);
+      await latest.waitFor({ state: "detached", timeout: 2000 });
     }
   },
   async "who turns the wheel up while the agent writes stays there: one small turn, or a quick row, until they go to the end"() {

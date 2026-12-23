@@ -118,14 +118,17 @@ function Log({ view, all, own, asks, draw, children }: {
   /** Somebody turned upwards: nothing the page does itself makes it follow again, only that they come to the end. */
   const up = useRef(false);
   /** At once, and not as the scroll is heard of: the follow would have put the thread back at its end by then. */
-  const rises = (e: Event): void => {
+  const turns = useRef((_: Event, _way: "up" | "down"): void => {});
+  turns.current = (e, way) => {
     if (!box.current || box.current.scrollTop <= 0) return;
+    // At the end nothing scrolls any more, so nothing else would tell that they came down again.
+    if (way === "down" ? !up.current || gap() > 1 || to < all.length : up.current) return;
     // (something in the thread that scrolls itself)
-    for (let at = e.target; at instanceof Element && at !== box.current; at = at.parentElement) if (at.scrollTop > 0) return;
-    up.current = true;
-    whole.current = false;
-    follows.current = false;
-    setAway(true);
+    if (way === "up") for (let at = e.target; at instanceof Element && at !== box.current; at = at.parentElement) if (at.scrollTop > 0) return;
+    up.current = way === "up";
+    if (up.current) whole.current = false;
+    follows.current = !up.current;
+    setAway(up.current);
   };
   /** What is read, and where it stood, before others are drawn above it. */
   const place = useRef<{ at: Element; top: number } | undefined>(undefined);
@@ -228,16 +231,23 @@ function Log({ view, all, own, asks, draw, children }: {
     if (kept && !kept.follows) box.current?.scrollTo({ top: kept.top });
     const ends = new AbortController();
     const hears = { passive: true, signal: ends.signal };
-    let finger = 0;
-    box.current?.addEventListener("wheel", (e) => e.deltaY < 0 && !e.ctrlKey && rises(e), hears);
-    box.current?.addEventListener("touchstart", (e) => { finger = e.touches[0]?.clientY ?? 0; }, hears);
+    // More up or down than sideways: a swipe over wide code has a pixel of both in it.
+    const turned = (e: Event, x: number, y: number): boolean => {
+      if (Math.abs(y) <= Math.abs(x)) return false;
+      turns.current(e, y < 0 ? "up" : "down");
+      return true;
+    };
+    let finger: Touch | undefined;
+    box.current?.addEventListener("wheel", (e) => !e.ctrlKey && turned(e, e.deltaX, e.deltaY), hears);
+    box.current?.addEventListener("touchstart", (e) => { finger = e.touches[0]; }, hears);
     box.current?.addEventListener("touchmove", (e) => {
-      const y = e.touches[0]?.clientY ?? finger;
-      if (y > finger) rises(e);
-      finger = y;
+      const now = e.touches[0];
+      if (!now || !finger || Math.abs(now.clientY - finger.clientY) < 4) return;
+      if (turned(e, now.clientX - finger.clientX, finger.clientY - now.clientY)) finger = now;
     }, hears);
     box.current?.addEventListener("keydown", (e) => {
-      if (["PageUp", "ArrowUp", "Home"].includes(e.key) && !(e.target instanceof Element && e.target.matches("input, textarea, select"))) rises(e);
+      const way = wayOf(e);
+      if (way) turns.current(e, way);
     }, hears);
     return () => {
       watch.disconnect();
@@ -281,6 +291,14 @@ function Log({ view, all, own, asks, draw, children }: {
       <p class="hidden" role="status">{asks !== undefined && to < all.length ? `${asks} asks you something, at the end of the conversation.` : ""}</p>
     </div>
   );
+}
+
+/** Where a key scrolls the thread to. With Shift the arrows and their like mark text. */
+function wayOf(e: KeyboardEvent): "up" | "down" | undefined {
+  if (e.target instanceof Element && e.target.matches("input, textarea, select")) return undefined;
+  if (e.key === " ") return e.target instanceof Element && e.target.matches("button, summary") ? undefined : e.shiftKey ? "up" : "down";
+  if (e.shiftKey) return undefined;
+  return ["PageUp", "ArrowUp", "Home"].includes(e.key) ? "up" : ["PageDown", "ArrowDown", "End"].includes(e.key) ? "down" : undefined;
 }
 
 interface BlockProps {
