@@ -115,5 +115,7 @@ export const CARDS: MadeUp[] = [
     asked(12, "Where should the button go?", ["In the menu", "Next to the search"], {}),
     { ...said(13, "Used ExitPlanMode", LONG), kind: "tool", name: "ExitPlanMode", status: "ok" },
   ] },
+  { thread: "ask-named-late", title: "Its id comes after all", asks: comes, then: { ms: 8000, asks: leave("r41", "npm test") } },
+  { thread: "ask-held-unnamed", title: "Held and without an id", asks: { ...comes, held: true } },
   { thread: "ask-deaf", title: "An agent that asks on", asks: which, deaf: true },
 ];
