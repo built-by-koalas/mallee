@@ -526,7 +526,7 @@ impl Notes {
 }
 
 /// A note as it goes between machines: what it says now, and what each of its versions said (by their text).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Carried {
     pub slug: String,
     pub title: String,
@@ -537,6 +537,10 @@ pub struct Carried {
     pub at: i64,
     /// each version's text, hashed: whether the other side's is one of them
     pub had: Vec<String>,
+    /// deleted there: only its name and what it had are said. Given only to a mallee that asks (`export --deleted`): one
+    /// from before would take it for a note.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 fn said(title: &str, summary: &str, body: &str, links: &str) -> String {
@@ -546,27 +550,44 @@ fn said(title: &str, summary: &str, body: &str, links: &str) -> String {
 impl Notes {
     /// Every note to send to another machine.
     pub fn export(&self) -> Result<Vec<Carried>, String> {
-        let mut out = Vec::new();
-        for n in self.list()? {
-            let mut q = self.db.prepare("SELECT title, summary, body, links FROM history WHERE slug = ?1").map_err(|e| e.to_string())?;
-            let had = q.query_map([&n.slug], |r| Ok(said(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?)))
-                .map_err(|e| e.to_string())?.flatten().collect();
-            out.push(Carried { slug: n.slug, title: n.title, summary: n.summary, body: n.body, links: n.links, by: n.by, at: n.at, had });
-        }
-        Ok(out)
+        self.list()?.into_iter().map(|n| {
+            let had = self.had(&n.slug)?;
+            Ok(Carried { slug: n.slug, title: n.title, summary: n.summary, body: n.body, links: n.links, by: n.by, at: n.at, had, deleted: false })
+        }).collect()
+    }
+
+    /// The notes deleted here, by name and what each had said.
+    pub fn deleted(&self) -> Result<Vec<Carried>, String> {
+        let mut q = self.db.prepare("SELECT slug FROM notes WHERE deleted = 1 ORDER BY slug").map_err(|e| e.to_string())?;
+        let slugs = q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<String>>>().map_err(|e| e.to_string())?;
+        slugs.into_iter().map(|slug| Ok(Carried { had: self.had(&slug)?, slug, deleted: true, ..Default::default() })).collect()
+    }
+
+    fn had(&self, slug: &str) -> Result<Vec<String>, String> {
+        let mut q = self.db.prepare("SELECT title, summary, body, links FROM history WHERE slug = ?1").map_err(|e| e.to_string())?;
+        let had = q.query_map([slug], |r| Ok(said(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?)))
+            .map_err(|e| e.to_string())?.flatten().collect();
+        Ok(had)
     }
 
     /// Another machine's notes taken in: one it has moved on from here is fast-forwarded; one moved on here
     /// is sent back; one changed on both keeps the newer, the other beside it as `<name>-conflict-<machine>`.
+    /// One deleted on one side stays deleted there, unless the other says something it never said there. Nothing is
+    /// deleted by this: a side that still has the note keeps it.
     /// What it says: the notes to write over there, and a line of what happened to each.
     pub fn merge(&mut self, theirs: Vec<Carried>, machine: &str) -> Result<(Vec<Carried>, Vec<String>), String> {
-        let ours = self.export()?;
+        let (gone_there, theirs): (Vec<_>, Vec<_>) = theirs.into_iter().partition(|t| t.deleted);
+        let (ours, gone_here) = (self.export()?, self.deleted()?);
         let (mut send, mut said_) = (Vec::new(), Vec::new());
         let now_of = |c: &Carried| said(&c.title, &c.summary, &c.body, &c.links.join("\n"));
         for t in &theirs {
             let take = |me: &mut Self, slug: &str, c: &Carried| me.write(slug, Some(c.title.clone()), Some(c.summary.clone()), c.body.clone(), Some(c.links.clone()), &format!("{}@{machine}", c.by.split('@').next().unwrap_or("")), None);
             match ours.iter().find(|o| o.slug == t.slug) {
-                None => { take(self, &t.slug, t)?; said_.push(format!("{} came from {machine}", t.slug)); }
+                None => match gone_here.iter().find(|g| g.slug == t.slug) {
+                    Some(g) if g.had.contains(&now_of(t)) => said_.push(format!("{} stays deleted here; {machine} still has it", t.slug)),
+                    Some(_) => { take(self, &t.slug, t)?; said_.push(format!("{} came back from {machine}: it was changed there", t.slug)); }
+                    None => { take(self, &t.slug, t)?; said_.push(format!("{} came from {machine}", t.slug)); }
+                },
                 Some(o) if now_of(o) == now_of(t) => {}
                 Some(o) if t.had.contains(&now_of(o)) => { take(self, &t.slug, t)?; said_.push(format!("{} brought up to {machine}'s", t.slug)); }
                 Some(o) if o.had.contains(&now_of(t)) => { send.push(o.clone()); said_.push(format!("{} sent to {machine}", t.slug)); }
@@ -586,7 +607,14 @@ impl Notes {
             }
         }
         let only_here: Vec<Carried> = self.export()?.into_iter().filter(|o| !theirs.iter().any(|t| t.slug == o.slug)).collect();
-        send.extend(only_here.into_iter().inspect(|o| said_.push(format!("{} sent to {machine}", o.slug))));
+        for o in only_here {
+            if gone_there.iter().any(|g| g.slug == o.slug && g.had.contains(&now_of(&o))) {
+                said_.push(format!("{} stays deleted on {machine}; it is still here", o.slug));
+            } else {
+                said_.push(format!("{} sent to {machine}", o.slug));
+                send.push(o);
+            }
+        }
         Ok((send, said_))
     }
 }
@@ -841,7 +869,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             println!("{} version {}: mallee notes read {}", n.slug, n.version, n.slug);
             Ok(())
         }
-        Some("export") => { print(&notes.export()?); Ok(()) }
+        Some("export") => {
+            let mut all = notes.export()?;
+            if args.iter().any(|a| a == "--deleted") { all.extend(notes.deleted()?); }
+            print(&all);
+            Ok(())
+        }
         Some("import") => {
             // another machine's notes, sent by its `mallee notes sync`: each written here as the newest
             let mut s = String::new();
@@ -883,7 +916,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 let out = c.wait_with_output().map_err(|e| e.to_string())?;
                 if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(format!("{machine}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
             };
-            let theirs: Vec<Carried> = serde_json::from_str(&run(on(&["export"])?, None)?).map_err(|e| format!("{machine} said no notes: {e}"))?;
+            let theirs: Vec<Carried> = serde_json::from_str(&run(on(&["export", "--deleted"])?, None)?).map_err(|e| format!("{machine} said no notes: {e}"))?;
             let (send, said_) = notes.merge(theirs, &machine)?;
             if !send.is_empty() {
                 let here = crate::places::host_name().unwrap_or_default();
@@ -1240,6 +1273,50 @@ mod tests {
         assert_eq!(b.read("plan-conflict-box").unwrap().unwrap().body, "four here");
         assert!(sync(&mut a, &mut b).is_empty());
         let _ = (std::fs::remove_dir_all(da), std::fs::remove_dir_all(db));
+    }
+
+    #[test]
+    fn a_deleted_note_stays_deleted_unless_the_other_machine_changed_it() {
+        let (da, db) = (dir("gone-mac"), dir("gone-box"));
+        // as `sync` from here: their export with what they deleted, and what is to be sent written there
+        let sync = |a: &Path, b: &Path| {
+            let (mut a, mut b) = (Notes::open(a).unwrap(), Notes::open(b).unwrap());
+            let theirs: Vec<Carried> = b.export().unwrap().into_iter().chain(b.deleted().unwrap()).collect();
+            let theirs = serde_json::from_str(&serde_json::to_string(&theirs).unwrap()).unwrap();
+            let (send, said) = a.merge(theirs, "box").unwrap();
+            for c in send { b.write(&c.slug, Some(c.title), Some(c.summary), c.body, Some(c.links), &c.by, None).unwrap(); }
+            said
+        };
+        let write = |d: &Path, slug: &str, body: &str| { Notes::open(d).unwrap().write(slug, None, None, body.into(), None, "you", None).unwrap(); };
+        let body = |d: &Path, slug: &str| Notes::open(d).unwrap().read(slug).unwrap().map(|n| n.body);
+        for slug in ["old-spec", "plan"] { write(&da, slug, "one"); }
+        sync(&da, &db);
+
+        // deleted here, as it was there: it doesn't come back, and nothing is deleted there. Said so each time.
+        fs::remove_file(da.join("old-spec.md")).unwrap();
+        for _ in 0..2 {
+            assert_eq!(sync(&da, &db), ["old-spec stays deleted here; box still has it"]);
+            assert_eq!((body(&da, "old-spec"), body(&db, "old-spec").as_deref()), (None, Some("one")));
+        }
+        // asked from the other side: not sent here either
+        assert_eq!(sync(&db, &da), ["old-spec stays deleted on box; it is still here"]);
+        assert_eq!((body(&da, "old-spec"), body(&db, "old-spec").as_deref()), (None, Some("one")));
+
+        // changed there since: it comes back, whichever side asks
+        write(&db, "old-spec", "two");
+        assert_eq!(sync(&da, &db), ["old-spec came back from box: it was changed there"]);
+        assert_eq!(body(&da, "old-spec").as_deref(), Some("two"));
+        fs::remove_file(da.join("plan.md")).unwrap();
+        assert_eq!(body(&da, "plan"), None);
+        write(&db, "plan", "two");
+        assert_eq!(sync(&db, &da), ["plan sent to box"]);
+        assert_eq!(body(&da, "plan").as_deref(), Some("two"));
+
+        // deleted on both: nothing to say. An older mallee, which doesn't ask, is told of no deleted note
+        for d in [&da, &db] { fs::remove_file(d.join("plan.md")).unwrap(); }
+        assert!(sync(&da, &db).is_empty());
+        assert!(!serde_json::to_string(&Notes::open(&da).unwrap().export().unwrap()).unwrap().contains("plan"));
+        let _ = (fs::remove_dir_all(da), fs::remove_dir_all(db));
     }
 
     #[test]

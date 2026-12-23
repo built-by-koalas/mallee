@@ -1962,6 +1962,45 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_task_of_the_board_that_was_neither_sent_nor_kept_is_free_again() {
+        apart("a_task_of_the_board_that_was_neither_sent_nor_kept_is_free_again", || {
+            let shop = std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join("shop");
+            std::fs::create_dir_all(&shop).unwrap();
+            std::env::set_current_dir(&shop).unwrap();
+            let root = crate::sub::root().unwrap();
+            let space = tmux::session(&root);
+            let [unclear, asks, silent] = ["unclear", "asks", "silent"].map(|name| {
+                let p = resting(name, "");
+                for (k, v) in [("name", name), ("space", space.as_str()), ("parent", "-")] { tag(&p.id, k, v); }
+                p
+            });
+            // whether it has the task before this one isn't clear: it gets no other. The second is kept for one that asks
+            for (k, v) in [("pending", "Mend the fence"), ("typed", "1")] { tag(&unclear.id, k, v); }
+            tag(&asks.id, "state", "asks");
+            let board = |words: &[&str]| crate::sub::run(&[&["board"][..], words].concat().iter().map(|w| w.to_string()).collect::<Vec<_>>());
+            let all = || crate::board::read(&crate::board::file(&root));
+            let task = || all().remove(0);
+            for what in ["Paint the gate", "Count the pears"] { board(&["add", what]).unwrap(); }
+            let before = task();
+            let refused = board(&["give", "1", "unclear"]);
+            let free = task();
+            let given = board(&["give", "1", "asks"]);
+            let (taken, kept) = (task(), tagged(&asks.id, "pending"));
+            // given once more to the one that has it, and refused: it was its before
+            tag(&asks.id, "typed", "1");
+            let again = (board(&["give", "1", "asks"]), task());
+            // typed there and never seen in its box: nobody knows, so nobody else gets it
+            let unsure = (board(&["give", "2", "silent"]), all().remove(1), typed("silent"));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(again.0.is_err() && again.1 == taken, "{again:?}");
+            assert!(unsure.0.as_ref().is_err_and(|e| crate::sub::maybe_sent(e)) && unsure.1.name == "silent" && unsure.2.contains("Count the pears"), "{unsure:?}");
+            assert!(refused.as_ref().is_err_and(|e| e.contains("Not sent and not kept")), "{refused:?}");
+            assert_eq!(free, before);
+            assert!(given.is_ok() && taken.name == "asks" && kept.contains("Paint the gate"), "{given:?} {taken:?} {kept}");
+        });
+    }
+
     /// A start that fails takes the task kept for its helper away (`sub::start`), mostly with the pane.
     #[test]
     fn a_second_task_is_not_lost_with_a_helper_that_does_not_come_up() {
@@ -2669,11 +2708,11 @@ esac
             let dir = hc_stands_in();
             let sent = || std::fs::read_to_string(dir.join("sent")).unwrap();
             std::fs::write(dir.join("state"), "asks").unwrap();
-            let said = say("t1", "claude", "go on");
+            let said = say("t1", "claude", "go on", Who::now());
             assert!(said.as_ref().is_err_and(|e| e.contains("Nothing was sent") && !crate::sub::maybe_sent(e)), "{said:?}");
             assert_eq!(sent(), "");
             std::fs::write(dir.join("state"), "done").unwrap();
-            assert_eq!((say("t1", "claude", "go on"), sent().as_str()), (Ok(()), "go on\n"));
+            assert_eq!((say("t1", "claude", "go on", Who::now()), sent().as_str()), (Ok(()), "go on\n"));
         });
     }
 
@@ -3305,7 +3344,7 @@ while True:
             tag(&half, "starting", &(crate::session::now() - 60).to_string());
             for _ in 0..3 { switching::carry_with(&left, find).unwrap(); }
             let both = (alive(&left), alive(&half), is(&left).map(|s| s.0));
-            let held = [&left, &half].map(|p| (say(p, "opencode", "more") == Err(switching::CUT.into()), switching::choose(p, switching::read(&left).unwrap().unwrap()).is_err(), crate::acts::may_report(&all_panes().into_iter().find(|q| q.id == **p).unwrap()).is_err()));
+            let held = [&left, &half].map(|p| (say(p, "opencode", "more", Who::now()) == Err(switching::CUT.into()), switching::choose(p, switching::read(&left).unwrap().unwrap()).is_err(), crate::acts::may_report(&all_panes().into_iter().find(|q| q.id == **p).unwrap()).is_err()));
             let (id, sides) = switching::choice(&half).unwrap().unwrap();
             // a terminal hears of it whichever of the two it has in hand
             let heard = [&left, &half].map(|p| {
