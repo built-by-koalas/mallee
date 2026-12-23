@@ -102,12 +102,13 @@ def ends(m: Mallee, s: Shell, way: str) -> None:
             return next(((line.index(s.agent) + 2, y) for y, line in enumerate(whole(t).splitlines(), 1) if s.agent in line.split("│")[0] and y > 3), None)
         if not at(): t.click("main checkout")
         until("it has no row", at, 15)
+        time.sleep(1)   # (tmux 3.4 loses a press that comes at once)
         found = at()
         assert found
         x, y = found
         t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in f"\033[<2;{x};{y}M\033[<2;{x};{y}m".encode()))
         t.expect("Delete…")
-        time.sleep(1)   # (tmux 3.4 loses a press that comes at once)
+        time.sleep(1)   # (here too)
         t.click("Stop")
         return
     t = shown(m)
@@ -122,6 +123,12 @@ def ends(m: Mallee, s: Shell, way: str) -> None:
 def ended(browser: Browser, m: Mallee, how: str) -> None:
     """Each way there is in the terminal: the agent ends, and nothing else of the person's."""
     way, session = how.split("_", 1)
+    if way == "row":
+        # (mallee's own must be another agent, to tell the rows apart, and has to run)
+        other = m.home / "bin/codex"
+        other.unlink(missing_ok=True)
+        other.write_text((m.home / "bin/claude").read_text())
+        other.chmod(0o755)
     mallees = m.agent("Count the pears", program="codex" if way == "row" else "claude")
     switching(m, "claude")
     s = Shell(m, session, "claude", "" if way == "row" else WORDS)
