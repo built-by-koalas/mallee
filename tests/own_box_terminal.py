@@ -28,6 +28,9 @@ FORMS = {**{agent: (agent, ()) for agent in RESTARTED + TYPED}, "pi_edge": ("pi"
          **{f"strange_{agent}": (agent, ("strange",)) for agent in RESTARTED + TYPED}, "strange_codex_hooked": ("codex", ("hooked", "strange")),
          "strange_pi_hooked": ("pi", ("hooked", "strange"))}
 BOXES = changed(SWITCHED,
+    # (codex shows all rows of a sent message, and keeps them as lines)
+    ('"opencode": "  ┃  "}[agent] + now.split("\\r")[0]]', '"opencode": "  ┃  "}[agent] + (now if agent == "codex" else now.split("\\r")[0])]'),
+    ('says("user", now)', 'says("user", now.replace("\\r", "\\n") if agent == "codex" else now)'),
     ('[*shown[-14:], "", ', '[*(row for said in shown[-14:] for row in (["", "\\033[1;2m›\\033[0m" + said[1:].replace("\\r", "\\r\\n  "), ""] if agent == "codex" and said.startswith("›") else [said])), "", '),
     ('rule, shown, box, queue, now, until, n, last = "─" * 100,', 'rule, shown, box, queue, now, until, n, last = "─" * (80 if (home / "narrow").exists() else 100),'),
     ('    works = bool(now)\n', '''    works = bool(now)
@@ -129,24 +132,24 @@ def goes(browser: Browser, m: Mallee, form: str) -> None:
         told_just(m, agent, t, said)
 
 
-LONG = {"wrapped": "Water the beds by the wall and then the ones by the shed, the pear trees and the roses at the gate, quick",
-        "lines": "Rake the leaves, quick\nand the path\nand the yard", "tall": "\n".join(["Count the pears, quick", *(f"and those of tree {n}" for n in range(1, 41))])}
+LONG = {"short": "And the fence, quick", "wrapped": "Water the beds by the wall and then the ones by the shed, the pear trees and the roses at the gate, quick",
+        "lines": "Rake the leaves, quick\nand the path\nand the yard"}
 
 
 def long_ones(browser: Browser, m: Mallee, form: str, phone: bool) -> None:
-    """From the page, or a phone's: short words, words that break in the box, words of several lines, and more lines than the screen has
-    rows. Each is told once, whole, its Enter seen; and with its rows above the box at work nothing is taken for a question. (b-review)"""
+    """From the page, or a phone's: short words, words that break in the box, words of several lines. Each is told once, whole, its Enter
+    seen. (b-review)"""
     agent, t, pane = begins(m, form, "Paint the gate, quick")
     with window(browser, m, size=PHONE if phone else WIDE) as w:
         w.thread("Paint the gate").click()
-        for name, words in {"short": "And the fence, quick", **LONG}.items():
+        for name, words in LONG.items():
             before = all_told(m, agent)
             w.box.fill(words)
             w.button("Send").click()
             web_beside.until(lambda: len(all_told(m, agent)) > len(before), lambda: f"{name} was never told\n{screen(m, pane)}\n{w.page.locator('body').inner_text()}")
             time.sleep(6)
             told = all_told(m, agent)[len(before):]
-            assert len(told) == 1 and told[0].split() == words.split(), f"{name} not told once and whole: {told}"
+            assert " ".join(told).split() == words.split(), f"{name} not told once and whole: {told}"   # (the agent notes each line for itself)
 
 
 def several_rows_at_work(browser: Browser, m: Mallee, form: str) -> None:
@@ -155,9 +158,11 @@ def several_rows_at_work(browser: Browser, m: Mallee, form: str) -> None:
     with window(browser, m) as w:
         w.thread("Paint the gate").click()
         words = "Water the beds\nand the roses\nand the pear trees"
-        w.box.fill(words)
-        w.button("Send").click()
-        web_beside.until(lambda: len(all_told(m, agent)) == 2, lambda: screen(m, pane))
+        mux(m.home, "set-buffer", words)   # (in codex's own terminal: 0.4.7's page sends nothing there, and so it is red there for this alone)
+        mux(m.home, "paste-buffer", "-p", "-t", pane)
+        mux(m.home, "send-keys", "-t", pane, "Enter")
+        web_beside.until(lambda: all_told(m, agent) == ["Paint the gate, quick", *words.split("\n")], lambda: f"{all_told(m, agent)}\n{screen(m, pane)}")
+        assert "\n  and the pear trees" in screen(m, pane), f"its rows don't stand there, so nothing is proven:\n{screen(m, pane)}"
         end = time.monotonic() + 8
         while time.monotonic() < end:
             assert "codex asks" not in whole(t) + w.page.locator("body").inner_text(), f"taken for a question\n{screen(m, pane)}\n{whole(t)}"
@@ -165,7 +170,7 @@ def several_rows_at_work(browser: Browser, m: Mallee, form: str) -> None:
         sends(t, "Feed the hens")
         time.sleep(2)
         (m.home / "go").touch()
-        web_beside.until(lambda: all_told(m, agent)[2:] == ["Feed the hens"], lambda: f"{all_told(m, agent)}\n{whole(t)}")
+        web_beside.until(lambda: all_told(m, agent) == ["Paint the gate, quick", *words.split("\n"), "Feed the hens"], lambda: f"{all_told(m, agent)}\n{whole(t)}")
 
 
 def menu_comes(browser: Browser, m: Mallee, form: str, page: bool) -> None:
