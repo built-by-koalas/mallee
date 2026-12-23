@@ -6,8 +6,10 @@ import {
   diffRowSign,
   fileEntries,
   fileList,
+  findingsNote,
   inPlace,
   fileParts,
+  openFindings,
   scrollDelta,
   showNote,
   toldOf,
@@ -107,4 +109,38 @@ test("a file without counted lines says what is known of it, never +0", () => {
   assert.equal(toldOf([part([])]), "changed");
   assert.equal(toldOf([part([{ kind: "same", old: 1, new: 1, text: "x" }, { kind: "skip", old: 2, new: 2, text: "9 unchanged lines" }])]), "unchanged");
   assert.equal(toldOf([part([]), part([], 2)]), "");
+});
+
+test("counts only open findings across all stops, including The whole change", () => {
+  const f = (id: string, state: "open" | "addressed" | "resolved") => ({ id, state });
+  const changes: Changes = {
+    added: 1,
+    removed: 0,
+    files: 1,
+    cut: false,
+    stops: [
+      { title: "The whole change", why: "", file: "", added: 0, removed: 0, cut: false, rows: [], findings: [f("t1", "open"), f("t2", "resolved")] },
+      { title: "till.ts", why: "", file: "src/till.ts", added: 1, removed: 0, cut: false, rows: [], findings: [f("t3", "open"), f("t4", "addressed"), f("t5", "open"), f("t3", "open")] },
+    ],
+  };
+  assert.equal(openFindings(changes), 3);
+  assert.equal(findingsNote(openFindings(changes)), "3 findings, in the terminal’s Review");
+  const wholeOnly: Changes = {
+    added: 0,
+    removed: 0,
+    files: 0,
+    cut: false,
+    stops: [{ title: "The whole change", why: "", file: "", added: 0, removed: 0, cut: false, rows: [], findings: [f("t1", "open")] }],
+  };
+  assert.equal(openFindings(wholeOnly), 1);
+  assert.equal(findingsNote(openFindings(wholeOnly)), "1 finding, in the terminal’s Review");
+  const settled: Changes = {
+    added: 1,
+    removed: 0,
+    files: 1,
+    cut: false,
+    stops: [{ title: "till.ts", why: "", file: "src/till.ts", added: 1, removed: 0, cut: false, rows: [], findings: [f("t2", "resolved"), f("t4", "addressed")] }],
+  };
+  assert.equal(openFindings(settled), 0);
+  assert.equal(findingsNote(openFindings(settled)), "");
 });

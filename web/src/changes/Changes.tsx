@@ -12,7 +12,9 @@ import {
   diffRowSign,
   fileEntries,
   fileList,
+  findingsNote,
   inPlace,
+  openFindings,
   scrollDelta,
   showNote,
   toldOf,
@@ -271,6 +273,9 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
     );
   }
 
+  const note = findingsNote(openFindings(changes));
+  const findingsLine = note !== "" ? <p class="ch-findings">{note}</p> : undefined;
+
   if (entries.length === 0 && changes.files === 0) {
     return (
       <>
@@ -281,6 +286,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
             <Go class="plain" to={{ at: "thread", thread }}>Back to the thread</Go>
           </p>
         </Empty>
+        <div role="status">{findingsLine}</div>
       </>
     );
   }
@@ -344,6 +350,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
       </div>
       {/* (at the lower edge: in sight wherever somebody reads, and nothing above it moves) */}
       <div role="status">
+        {findingsLine}
         {current.error !== undefined && (
           <div class="ch-band">
             <span>Could not refresh changes. Showing the previous list. </span>

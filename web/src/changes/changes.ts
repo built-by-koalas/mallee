@@ -127,6 +127,22 @@ export function scrollDelta(anchorTop: number, containerTop: number, savedOffset
   return anchorTop - containerTop - savedOffset;
 }
 
+/** Counts open review findings across all stops, including "The whole change". */
+export function openFindings(changes: Changes): number {
+  const seen = new Set<string>();
+  for (const stop of changes.stops) {
+    for (const f of stop.findings ?? []) {
+      if (f.state === "open") seen.add(f.id);
+    }
+  }
+  return seen.size;
+}
+
+export function findingsNote(count: number): string {
+  if (count <= 0) return "";
+  return `${count} finding${count === 1 ? "" : "s"}, in the terminal’s Review`;
+}
+
 export function diffRowNumber(row: DiffRow): number | undefined {
   if (row.kind === "skip") return undefined;
   if (row.kind === "del") return row.old;

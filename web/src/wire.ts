@@ -257,13 +257,27 @@ export interface Folder {
 }
 
 export interface DiffRow { kind: "same" | "add" | "del" | "skip"; old?: number; new?: number; text: string }
+export interface Finding {
+  id: string;
+  state: "open" | "addressed" | "resolved";
+}
 export interface Changes {
   added: number;
   removed: number;
   files: number;
   /** more lines were left out than its `skip` rows say */
   cut: boolean;
-  stops: { title: string; why: string; file: string; added: number; removed: number; rows: DiffRow[]; /** some of its lines, or all, aren't in `rows` */ cut: boolean }[];
+  stops: {
+    title: string;
+    why: string;
+    file: string;
+    added: number;
+    removed: number;
+    rows: DiffRow[];
+    /** some of its lines, or all, aren't in `rows` */
+    cut: boolean;
+    findings?: Finding[];
+  }[];
 }
 export interface Places {
   machines: {
