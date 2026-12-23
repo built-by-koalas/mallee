@@ -201,6 +201,8 @@ export class Desk {
   private names = new Map<ThreadId, ThreadId>();
   private timers = new Map<ThreadId, { timer: ReturnType<typeof setTimeout>; due: number }>();
   private saving = new Map<ThreadId, Promise<void>>();
+  /** Where a take-back is asked for a second time. */
+  private twice = new Set<ThreadId>();
   /** What mallee said as it couldn't read what is kept. */
   private unread = new Map<ThreadId, string>();
   /** What is said or put in the queue, until it is known whether mallee has it: before that no draft of its thread is
@@ -569,6 +571,7 @@ export class Desk {
       this.timers.delete(at);
       const now = this.at(at);
       if (this.going(now)) return wait < PAUSE || this.saving.has(now) ? this.save(now, PAUSE) : void this.saves(now, this.meanwhile(now));
+      if (this.saving.has(now) && this.kept(now).taking.length > 0) return wait < PAUSE || this.twice.has(now) ? this.save(now, PAUSE) : void this.beside(now);
       if (!this.known(now) && this.mine.has(now) && !this.loading.has(now)) void this.reads(now);
       else void this.write(at);
     }, wait);
@@ -618,8 +621,12 @@ export class Desk {
     return now;
   }
 
-  private goesBack(box: Kept): string[] {
-    return box.queue.filter((w) => box.taking.includes(w.id)).map((w) => w.text);
+  /** A take-back that has no answer yet keeps nothing else waiting: all goes once more, with what was typed since, and mallee
+   *  does it once. One at a time. */
+  private async beside(thread: ThreadId): Promise<void> {
+    this.twice.add(thread);
+    // (what comes after waits for this one, and no more for the first)
+    await this.saves(thread, this.writeAll(thread)).finally(() => this.twice.delete(thread));
   }
 
   /** What mallee lets go of as it saves a draft. */
@@ -649,15 +656,33 @@ export class Desk {
       const box = this.boxes.get(thread);
       if (!box || !this.known(thread) || !this.mine.has(thread) || this.going(thread)) return;
       const { done, taking } = box;
-      const back = this.goesBack(box);
+      const goes = box.queue.filter((w) => taking.includes(w.id));
       const own = this.unsent(box);
-      const text = words(own, ...back);
+      const text = words(own, ...goes.map((w) => w.text));
       const left = this.unanswered(thread);
       if (text === box.saved && box.asked.length === 0 && done.length === 0 && taking.length === 0 && left.length === 0) return;
-      const asked: Asked = { text, ...(back.length > 0 && { back, ids: taking }) };
+      const asked: Asked = { text, ...(goes.length > 0 && { back: goes.map((w) => w.text), ids: goes.map((w) => w.id) }) };
       const over = this.over(thread, box);
       this.set(thread, { asked: [...box.asked, asked] });
       const told = await this.ask("draft", { thread, text, over, ...this.leaves(box), ...(left.length > 0 && { left }), n: ++this.n });
+      const its = this.boxes.get(this.at(thread));
+      if (its && taking.length > 0 && its.asked.at(-1) !== asked) {
+        // (asked for again since: that one says how it stands. But that these are out of the queue is known)
+        const out = its.taking.filter((id) => taking.includes(id));
+        if ("error" in told || told.result !== true || out.length === 0) return;
+        const now = its.queue.filter((w) => out.includes(w.id));
+        // (nor do they go into the box once more with what has no answer yet)
+        const less = ({ text, back = [], ids = [] }: Asked): Asked => {
+          const rest = ids.flatMap((id, i) => (out.includes(id) ? [] : [{ id, words: back[i] ?? "" }]));
+          return { text, ...(rest.length > 0 && { back: rest.map((r) => r.words), ids: rest.map((r) => r.id) }) };
+        };
+        this.set(thread, { taking: its.taking.filter((id) => !out.includes(id)), text: words(its.text, ...now.map((w) => w.text)), queue: its.queue.filter((w) => !now.includes(w)), asked: its.asked.map(less) });
+        // The later one may never be answered: what is typed from here on doesn't wait for it, and mallee refuses it after a newer one.
+        this.saving.delete(this.at(thread));
+        this.twice.delete(this.at(thread));
+        this.save(thread, 0);
+        return;
+      }
       if ("error" in told) {
         const at = this.at(thread);
         if (nothingSent(told.code)) this.set(at, { asked: this.kept(at).asked.filter((a) => a !== asked) });
@@ -674,6 +699,8 @@ export class Desk {
       for (const { key } of left) this.doubtful.delete(key);
       this.forget(left.map((l) => l.key));
       const now = this.boxes.get(this.at(thread));
+      // (the answer to the one before can have put them into the box already)
+      const back = goes.filter((w) => now?.taking.includes(w.id)).map((w) => w.text);
       const rest = (all: readonly string[], these: readonly string[]): string[] => all.filter((k) => !these.includes(k));
       if (now && told.result !== true) {
         // Another window wrote meanwhile, or one that was to be taken back went: this is what is kept.
@@ -857,11 +884,15 @@ export class Desk {
     const box = this.kept(thread);
     const draft: Asked = { text: this.unsent(box) };
     this.set(thread, { asked: [...box.asked, draft] });
-    // (one due from before would be there right after these words, or before them, and stop them)
+    this.due(thread);
+    return draft;
+  }
+
+  /** All of the box goes with what is asked now. A save due from before would be there right after it, or before it, and stop it. */
+  private due(thread: ThreadId): void {
     const at = this.at(thread);
     clearTimeout(this.timers.get(at)?.timer);
     this.timers.delete(at);
-    return draft;
   }
 
   /** Each `say` and `queue` on its way, but for one in the place of another that still stands there. */
@@ -1001,6 +1032,8 @@ export class Desk {
       const box = this.kept(thread);
       if (!box.queue.some((w) => w.id === id) || box.taking.includes(id)) return;
       this.set(thread, { taking: [...box.taking, id] });
+      this.due(thread);
+      this.save(thread, PAUSE);
       await this.write(thread);
     });
   }

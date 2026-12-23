@@ -116,7 +116,9 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
   return (
     <>
       <Top title={title} back={{ at: "list", ...(row && !koala && { project: row.project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}</>}>
-        {total && total.added + total.removed > 0 && <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>}
+        {state?.review && (total && total.added + total.removed > 0
+          ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
+          : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
       </Top>
       {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={row?.state === "failed"} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}

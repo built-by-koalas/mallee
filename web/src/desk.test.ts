@@ -1856,3 +1856,117 @@ test("that it couldn't be read is said only until it is read (C47), and what els
   await desk.load("a");
   assert.deepEqual([desk.box("a").error, desk.box("a").sent[0]?.error], said);
 });
+
+test("one taken back, its save at once, late, unheard of or never there: all stands once, also typed since, and with the last save dropped", async (t) => {
+  const red: string[] = [];
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const count = (text: string, w: string): number => text.split("\n\n").filter((p) => p === w).length;
+  for (const when of ["at once", "answered late", "never answered", "arrives late", "never arrives", "lost"]) for (const closing of ["arrives", "dropped", "no"]) for (const typed of ["no", "soon", "after a second"]) for (const other of [false, true]) for (const went of [false, true]) for (const maybe of [false, true]) {
+    if (went && maybe) continue;
+    const mallee = new Mallee();
+    mallee.queue = [{ id: "q", text: "Waits", ...(maybe && { maybe: true as const, held: "?" }) }, { id: "r", text: "Rests" }];
+    const [there, told] = [later(), later()];
+    let first = true, shut = false;
+    const ask: Link["ask"] = async (m, params, key) => {
+      if (shut && closing === "dropped") return new Promise(() => {});
+      if (m !== "draft" || !("unqueue" in params) || !first || when === "at once") return mallee.ask(m, params, key);
+      first = false;
+      if (when === "lost") return { error: "Lost.", code: "maybe" } as never;
+      await there.answer;
+      const its = await mallee.ask(m, params, key);
+      await told.answer;
+      return its;
+    };
+    const desk = new Desk(ask, () => {}, memory());
+    const pass = async (ms: number): Promise<void> => { for (let i = 0; i < 10; i++) { await new Promise(setImmediate); t.mock.timers.tick(ms / 10); } await new Promise(setImmediate); };
+    const types = (w: string): void => { const now = desk.box("a").text; desk.type("a", now === "" ? w : `${now}\n\n${w}`); };
+    await desk.load("a");
+    types("Before");
+    if (went) mallee.keeps.queue = mallee.keeps.queue.filter((w) => w.id !== "q"); // its agent took it just now
+    if (went) mallee.keeps.sent = [{ key: "q", text: "Waits", seen: 1 }];
+    void desk.takeBack("a", "q");
+    await pass(20);
+    if (when === "answered late" || when === "never answered") { there.give({}); await pass(20); }
+    if (typed === "soon") types("Typed");
+    if (other) mallee.draft = mallee.draft === "" ? "Theirs" : `${mallee.draft}\n\nTheirs`;
+    await pass(1000);
+    if (typed === "after a second") { types("Typed"); await pass(1000); }
+    if (when === "answered late") { told.give({}); await pass(100); }
+    if (when === "arrives late" && closing === "no") { there.give({}); told.give({}); await pass(100); }
+    if (closing !== "no") { shut = true; desk.closes(); await pass(20); }
+    if (when === "arrives late" && closing !== "no") { there.give({}); await pass(20); }
+    await pass(closing === "no" ? 6000 : 20);
+    const kept = [mallee.draft, ...mallee.queue.map((w) => w.text), ...mallee.keeps.sent.map((s) => s.text)].join("\n\n");
+    const box = desk.box("a");
+    const seen = [box.text, ...box.queue.map((w) => w.text), ...box.sent.map((s) => s.text)].join("\n\n");
+    const all = ["Before", "Waits", "Rests", ...(typed === "no" ? [] : ["Typed"]), ...(other ? ["Theirs"] : [])];
+    const lost = all.filter((w) => count(kept, w) === 0 || (closing === "no" && w !== "Theirs" && count(seen, w) === 0)); // (theirs show with the next save)
+    const twice = all.filter((w) => count(kept, w) > 1 || (closing === "no" && count(seen, w) > 1));
+    const said = closing === "no" && !went && when !== "lost" ? box.error : undefined;
+    if (lost.length + twice.length > 0 || said) red.push(JSON.stringify({ when, closing, typed, other, went, maybe, lost, twice, said, kept }));
+  }
+  assert.deepEqual(red, []);
+});
+
+test("a take-back hangs, and another is taken back and a message sent after it: each is once with mallee as the window closes unheard", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  mallee.queue = [{ id: "q", text: "First" }, { id: "r", text: "Second" }];
+  let hung = false;
+  const ask: Link["ask"] = async (m, params, key) => {
+    if (hung || m !== "draft") return mallee.ask(m, params, key);
+    hung = true;
+    return new Promise(() => {});
+  };
+  const desk = new Desk(ask, () => {}, memory());
+  const pass = async (ms: number): Promise<void> => { for (let i = 0; i < 40; i++) { await new Promise(setImmediate); t.mock.timers.tick(ms / 40); } await new Promise(setImmediate); };
+  await desk.load("a");
+  void desk.takeBack("a", "q");
+  await pass(20);
+  void desk.takeBack("a", "r");
+  await pass(1200);
+  assert.deepEqual([mallee.draft, mallee.queue.map((w) => w.text)], ["First", ["Second"]]);
+  desk.type("a", `${desk.box("a").text}\n\nTyped`);
+  desk.send(open());
+  await pass(1200);
+  // (no last save)
+  assert.deepEqual(has(mallee), ["First", "Second", "Typed"]);
+});
+
+test("the first take-back is answered late and the one after it never: what is typed from then on is saved, and nothing stands twice", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const red: string[] = [];
+  for (const second of ["never there", "never answered"]) for (const two of [false, true]) for (const closing of ["arrives", "dropped", "no"]) {
+    const mallee = new Mallee();
+    mallee.queue = [{ id: "q", text: "Waits" }, { id: "r", text: "Rests" }];
+    const told = later();
+    let [drafts, shut] = [0, false];
+    const ask: Link["ask"] = async (m, params, key) => {
+      if (shut && closing === "dropped") return new Promise(() => {});
+      if (m !== "draft") return mallee.ask(m, params, key);
+      const nth = ++drafts;
+      if (nth === 2 && second === "never there") return new Promise(() => {});
+      const its = await mallee.ask(m, params, key);
+      if (nth === 1) await told.answer;
+      return nth === 2 ? new Promise(() => {}) : its;
+    };
+    const desk = new Desk(ask, () => {}, memory());
+    const pass = async (ms: number): Promise<void> => { for (let i = 0; i < 20; i++) { await new Promise(setImmediate); t.mock.timers.tick(ms / 20); } await new Promise(setImmediate); };
+    await desk.load("a");
+    void desk.takeBack("a", "q");
+    await pass(20);
+    if (two) void desk.takeBack("a", "r");
+    await pass(700);
+    assert.equal(drafts, 2);
+    told.give({});
+    await pass(20);
+    desk.type("a", `${desk.box("a").text}\n\nTyped`);
+    await pass(1200);
+    if (closing !== "no") { shut = true; desk.closes(); await pass(20); }
+    const box = desk.box("a");
+    const kept = [mallee.draft, ...mallee.queue.map((w) => w.text)].join("\n\n").split("\n\n").sort().join();
+    const seen = [box.text, ...box.queue.map((w) => w.text)].join("\n\n").split("\n\n").sort().join();
+    if (kept !== "Rests,Typed,Waits" || seen !== kept) red.push(JSON.stringify({ second, two, closing, kept, seen }));
+  }
+  assert.deepEqual(red, []);
+});

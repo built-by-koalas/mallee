@@ -1,7 +1,24 @@
+import type { JSX } from "preact";
+import { memo } from "preact/compat";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Go } from "../Go.tsx";
 import type { Link } from "../link.ts";
-import { Empty } from "../pieces/Empty.tsx";
+import { DiffGap, DiffLine, extOf, FileIcon, useScrollable } from "../pieces/Cards.tsx";
+import { Empty, Rows } from "../pieces/Empty.tsx";
 import { Top } from "../Top.tsx";
-import type { ThreadId } from "../wire.ts";
+import type { Changes as ChangesData, ThreadId } from "../wire.ts";
+import {
+  diffRowNumber,
+  diffRowSign,
+  fileEntries,
+  fileList,
+  inPlace,
+  scrollDelta,
+  showNote,
+  toldOf,
+  type FileEntry,
+} from "./changes.ts";
+import "./changes.css";
 
 export interface ChangesProps {
   /** It is the open thread: `ask("review", { thread })` answers for it. */
@@ -13,12 +30,314 @@ export interface ChangesProps {
   mark: string;
 }
 
-// answers-card's piece: what a thread changed, read only.
-export function Changes({ thread, title }: ChangesProps) {
+const FILES_PAGE = 40;
+const NONE: readonly FileEntry[] = [];
+
+interface ScrollAnchor {
+  id: string;
+  offset: number;
+}
+
+function CloseIcon(): JSX.Element {
   return (
-    <>
-      <Top title="Changes" who={title} back={{ at: "thread", thread }} />
-      <Empty title="No changes yet" />
-    </>
+    <svg class="ch-close-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
   );
 }
+
+function Counts(props: { added: number; removed: number; told?: string }): JSX.Element {
+  if (props.added + props.removed === 0) return <span class="ch-told">{props.told}</span>;
+  return (
+    <span class="ch-counts">
+      <span class="ch-addt">+{props.added}</span>
+      {props.removed > 0 && (
+        <>
+          {" "}
+          <span class="ch-delt">{"\u2212"}{props.removed}</span>
+        </>
+      )}
+    </span>
+  );
+}
+
+const FileCard = memo(function FileCard(props: { entry: FileEntry }): JSX.Element {
+  const { entry } = props;
+  const { ref: scrollRef, scrollable } = useScrollable();
+  const lang = extOf(entry.path);
+  const hasNote = showNote(entry);
+
+  return (
+    <div class="ch-card" id={entry.id} role="group" aria-label={entry.path}>
+      <header class="ch-card-head">
+        <FileIcon />
+        <h2 class="ch-card-title" tabIndex={-1}>{entry.path}</h2>
+        <Counts added={entry.added} removed={entry.removed} told={toldOf([entry])} />
+      </header>
+      {hasNote && (
+        <p class="ch-card-why">
+          <span class="ch-card-stop">{entry.title}</span>
+          {entry.why !== "" && ` \u2014 ${entry.why}`}
+        </p>
+      )}
+      {entry.rows.length === 0 ? (
+        <p class="ch-card-empty">{entry.gone ? "It is as it was before the changes." : entry.cut ? "Its lines aren’t shown here." : "No lines of it changed."}</p>
+      ) : (
+        <div
+          class="ch-scroll"
+          ref={scrollRef}
+          tabIndex={scrollable ? 0 : undefined}
+          role={scrollable ? "group" : undefined}
+          aria-label={scrollable ? `Lines in ${entry.path}` : undefined}
+        >
+          <div class="ch-rows">
+            {entry.rows.map((row, i) => {
+              if (row.kind === "skip") {
+                return <DiffGap key={i} text={row.text} />;
+              }
+              const n = diffRowNumber(row);
+              return (
+                <DiffLine
+                  key={i}
+                  sign={diffRowSign(row)}
+                  text={row.text}
+                  lang={lang}
+                  {...(n !== undefined && { n })}
+                />
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {entry.cut && entry.rows.length > 0 && <p class="ch-card-cut">Not all of its lines are shown.</p>}
+    </div>
+  );
+});
+
+/** What a thread changed, read only. Refreshes one request at a time when `mark` changes, keeping the reader's place. */
+export const Changes = memo(function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Element {
+  const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; entries?: readonly FileEntry[]; error?: string }>({ thread });
+  const [limit, setLimit] = useState(FILES_PAGE);
+  const inFlight = useRef(false);
+  const dirty = useRef(false);
+  const gen = useRef(0);
+  const upRef = useRef(up);
+  const hasChangesRef = useRef(false);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const anchor = useRef<ScrollAnchor | undefined>(undefined);
+  upRef.current = up;
+
+  const activeScroller = (): HTMLDivElement | null => {
+    const inner = scrollRef.current;
+    const outer = splitRef.current;
+    if (inner && getComputedStyle(inner).overflowY !== "visible") return inner;
+    return outer ?? inner;
+  };
+
+  const captureAnchor = (): void => {
+    const scroller = activeScroller();
+    anchor.current = undefined;
+    if (!scroller) return;
+    const top = scroller.getBoundingClientRect().top;
+    // (who looks at the list sees no row move: what is new comes below it)
+    const list = scroller.querySelector(".ch-files");
+    if (list && list.getBoundingClientRect().bottom > top) return;
+    // (one that begins in the upper half is being read; else the one that fills the view)
+    const cards = [...scroller.querySelectorAll<HTMLElement>(".ch-card[id]")].map((card) => ({ id: card.id, ...card.getBoundingClientRect().toJSON() as DOMRect }));
+    const held = cards.find((c) => c.top >= top && c.top < top + scroller.clientHeight / 2) ?? cards.find((c) => c.bottom > top);
+    if (held) anchor.current = { id: held.id, offset: held.top - top };
+  };
+
+  const load = useCallback((): void => {
+    if (inFlight.current) {
+      dirty.current = true;
+      return;
+    }
+    const currentGen = gen.current;
+    inFlight.current = true;
+    dirty.current = false;
+    void ask("review", { thread }).then((told) => {
+      if (gen.current !== currentGen) return;
+      inFlight.current = false;
+      if ("error" in told) {
+        setView((prev) => ({
+          thread,
+          ...(prev.thread === thread && prev.changes !== undefined && { changes: prev.changes, entries: prev.entries ?? [] }),
+          error: told.error,
+        }));
+      } else {
+        if (hasChangesRef.current) captureAnchor();
+        hasChangesRef.current = true;
+        setView((prev) => ({ thread, changes: told.result, entries: inPlace(prev.thread === thread ? (prev.entries ?? []) : [], fileEntries(told.result)) }));
+      }
+      if (dirty.current && upRef.current) load();
+    });
+  }, [ask, thread]);
+
+  useEffect(() => {
+    gen.current += 1;
+    inFlight.current = false;
+    dirty.current = false;
+    hasChangesRef.current = false;
+    anchor.current = undefined;
+    setView((prev) => (prev.thread === thread ? prev : { thread }));
+    setLimit(FILES_PAGE);
+    return () => {
+      gen.current += 1;
+      inFlight.current = false;
+      dirty.current = false;
+    };
+  }, [thread]);
+
+  useEffect(() => {
+    if (!up) return;
+    load();
+  }, [load, up, mark]);
+
+  const current: typeof view = view.thread === thread ? view : { thread };
+  const changes = current.changes;
+
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    anchor.current = undefined;
+    const scroller = activeScroller();
+    if (!saved || !scroller) return;
+    const el = document.getElementById(saved.id);
+    if (!el) return;
+    const top = scroller.getBoundingClientRect().top;
+    const delta = scrollDelta(el.getBoundingClientRect().top, top, saved.offset);
+    if (delta !== 0) scroller.scrollTop += delta;
+  }, [view]);
+
+  const entries = current.entries ?? NONE;
+  const files = useMemo(() => fileList(entries), [entries]);
+
+  const jumpTo = (id: string): void => {
+    const card = document.getElementById(id);
+    if (!card) return;
+    card.scrollIntoView({ block: "start" });
+    card.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+  };
+
+  const head = (
+    <Top title="Changes" who={title !== "" ? title : undefined} back={{ at: "thread", thread }}>
+      <Go class="ch-close" to={{ at: "thread", thread }}>
+        <CloseIcon />
+        <span class="ch-close-word">Close</span>
+        <span class="hidden"> the changes, back to the thread</span>
+      </Go>
+    </Top>
+  );
+
+  if (changes === undefined) {
+    if (current.error !== undefined) {
+      return (
+        <>
+          {head}
+          <Empty title="The changes can’t be read right now">
+            <p>{current.error || "mallee didn’t get an answer about the files."}</p>
+            <p class="ch-err-detail">The files are as the agent left them.</p>
+            <p class="ch-empty-act">
+              <button type="button" class="plain" onClick={load}>Try again</button>
+            </p>
+          </Empty>
+        </>
+      );
+    }
+    return (
+      <>
+        {head}
+        <div class="scroll" aria-busy="true">
+          <div class="ch-wide">
+            <Rows count={6} label="The changes are loading" />
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  if (entries.length === 0 && changes.files === 0) {
+    return (
+      <>
+        {head}
+        <Empty title="No changes to show">
+          <p>Nothing to show: no changes that aren’t committed.</p>
+          <p class="ch-empty-act">
+            <Go class="plain" to={{ at: "thread", thread }}>Back to the thread</Go>
+          </p>
+        </Empty>
+      </>
+    );
+  }
+
+  const visible = entries.slice(0, limit);
+  const remaining = entries.length - visible.length;
+  const fileCount = changes.files > 0 ? changes.files : files.length;
+
+  return (
+    <>
+      {head}
+      <div class="ch-split" ref={splitRef}>
+        <nav class="ch-files" aria-label="Changed files">
+          <p class="ch-files-head">
+            {`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}
+            <Counts added={changes.added} removed={changes.removed} />
+          </p>
+          <ul class="ch-files-list">
+            {files.map((file) => (
+              <li key={file.path}>
+                <button
+                  type="button"
+                  class="ch-file-btn"
+                  onClick={() => {
+                    const idx = entries.findIndex((e) => e.id === file.id);
+                    if (idx >= limit) setLimit(idx + 1);
+                    requestAnimationFrame(() => jumpTo(file.id));
+                  }}
+                >
+                  <FileIcon />
+                  <span class="ch-file-label">
+                    <span class="ch-file-base">{file.base}</span>{" "}
+                    {file.dir !== "" && <span class="ch-file-dir">{file.dir}</span>}
+                  </span>{" "}
+                  <Counts added={file.added} removed={file.removed} told={file.told} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <div class="scroll" ref={scrollRef} tabIndex={0} role="region" aria-label="Changed lines">
+          <div class="ch-wide">
+            {visible.map((entry) => (
+              <FileCard key={entry.id} entry={entry} />
+            ))}
+            {remaining > 0 && (
+              <p class="ch-more">
+                <button
+                  type="button"
+                  class="plain"
+                  onClick={() => setLimit((n) => n + FILES_PAGE)}
+                >
+                  {`Show ${Math.min(remaining, FILES_PAGE)} more file${Math.min(remaining, FILES_PAGE) === 1 ? "" : "s"}`}
+                </button>
+              </p>
+            )}
+            {changes.cut && (
+              <p class="ch-note">More lines were left out to keep this page quick.</p>
+            )}
+          </div>
+        </div>
+      </div>
+      {/* (at the lower edge: in sight wherever somebody reads, and nothing above it moves) */}
+      <div role="status">
+        {current.error !== undefined && (
+          <div class="ch-band">
+            <span>Could not refresh changes. Showing the previous list. </span>
+            <button type="button" class="plain" onClick={load}>Try again</button>
+          </div>
+        )}
+      </div>
+    </>
+  );
+});

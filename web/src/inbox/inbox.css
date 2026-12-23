@@ -116,10 +116,8 @@
   animation: none;
 }
 
-@media (prefers-color-scheme: light) {
-  .in-empty-koala .koala {
-    background-position-y: -34px;
-  }
+[data-theme="light"] .in-empty-koala .koala {
+  background-position-y: -34px;
 }
 
 @media (max-width: 720px) {
