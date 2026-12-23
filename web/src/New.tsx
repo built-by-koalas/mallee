@@ -21,6 +21,8 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   desk.startsBeside = undefined;
   const [chosen, choose] = useState<Partial<Where>>(beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
   const [looks, look] = useState(0);
+  // (of the copy that is made; empty: mallee names it after the words)
+  const [branch, setBranch] = useState(desk.undecided?.branch ?? "");
   useEffect(() => {
     let on = true;
     if (up) void ask("places", {}).then((t) => on && setTold("error" in t ? t.error : t.result));
@@ -42,10 +44,10 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
     // (what stands there now: Enter can come before the last key was drawn)
     const { text } = desk.box(NEW);
     if (!up || desk.begin.at === "starting" || text.trim() === "" || !(koala || at?.project) || !at?.agent) return;
-    const params: Start = { machine: at.machine, ...(!koala && at.project && { project: at.project.id, ...(at.where !== undefined && { worktree: at.where }) }), agent: at.agent.name, model: at.model, effort: at.effort, text };
+    const params: Start = { machine: at.machine, ...(!koala && at.project && { project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), ...(at.where === undefined && branch.trim() !== "" && { branch: branch.trim() }) }), agent: at.agent.name, model: at.model, effort: at.effort, text };
     // One nobody knows of goes again word for word, whatever the lists say by now, unless something else was picked or written.
     const { undecided: was } = desk;
-    if (was && same(text)) return props.onStart(was);
+    if (was && same(text) && (was.branch ?? "") === (params.branch ?? "")) return props.onStart(was);
     choose(whereOf(params)); // the list may bring another agent meanwhile: pressed again it has to be the same start
     props.onStart(params);
   };
@@ -96,6 +98,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
                 {at.agent && at.agent.models.length > 0 && <Pick label="Model" value={at.model} of={[["", at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
                 {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" value={at.effort} of={[["", "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
                 {!koala && <Pick label="Where it works" value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
+                {!koala && at.where === undefined && <label class="branch">New branch <input type="text" value={branch} readOnly={starting} placeholder="named after your words" autocapitalize="off" autocomplete="off" spellcheck={false} onInput={(e) => setBranch(e.currentTarget.value)} /></label>}
               </>
             )}
           </div>

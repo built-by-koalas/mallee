@@ -281,3 +281,7 @@ th { font-weight: 600; }
 .own { margin-top: 8px; }
 .own p { margin: 0; }
 .own blockquote { margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; user-select: text; color: var(--t1); }
+/* New thread's one written choice, under the others. */
+.picks .branch { display: flex; align-items: center; gap: 8px; padding-left: 10px; color: var(--t3); }
+.picks .branch input { min-width: 0; flex: 1; min-height: 30px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 7px; background: var(--bg); color: inherit; font: inherit; }
+@media (max-width: 720px) { .picks .branch { grid-column: 1 / -1; } .picks .branch input { min-height: 44px; font-size: 16px; } }
