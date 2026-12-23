@@ -1310,16 +1310,19 @@ impl App {
     pub(super) fn left_key(&mut self, key: KeyEvent) {
         let mut rows = self.left_rows();
         let mut at = rows.iter().position(|r| Some(&r.item) == self.left_at.as_ref());
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let plain = key.modifiers.is_empty();
         if at.is_none() {
-            // The cursor's row went away (archived, say): land on the selected row and still take the key.
+            // The cursor's row went away: land on the selected row, and only move or leave on this key.
             self.focus_left();
+            let moves = (plain && matches!(key.code, KeyCode::Down | KeyCode::Up | KeyCode::Char('g' | 'G' | '[' | ']' | 'q') | KeyCode::Esc))
+                || (ctrl && matches!(key.code, KeyCode::Char('l' | 'h')));
+            if !moves { return; }
             rows = self.left_rows();
             at = rows.iter().position(|r| Some(&r.item) == self.left_at.as_ref());
         }
         let Some(at) = at else { return };
         let row = &rows[at];
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let plain = key.modifiers.is_empty();
         let pickable = |r: &&Row| !matches!(r.item, Item::Projects | Item::Label);
         // Plain keys arrive as their keys.toml action (j as Down); only modified keys arrive as typed.
         match key.code {

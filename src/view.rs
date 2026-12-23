@@ -2927,7 +2927,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             let mut add = |label: String| {
                 if shown(&help) + shown(&label) + 3 <= w as usize { help.push_str(" · "); help.push_str(&label); }
             };
-            add(app.keys.hint("ctrl-l", "inbox"));
+            add(app.keys.hint(if app.right.is_some() || app.split_review() { "ctrl-z x" } else { "ctrl-l" }, "inbox"));
             if app.session.state.asks.as_ref().is_some_and(|a| app.question.edited_checks(a)) {
                 add(hint(KeyCode::Backspace, "reset"));
             }
@@ -3047,7 +3047,8 @@ fn resting(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
         let key = text.strip_suffix(label).unwrap_or_default().to_owned();
         vec![Span::styled(key, home_key()), Span::styled(label.to_owned(), HOME_META)]
     };
-    let mut inbox = key("ctrl-l", "inbox");
+    let aside = app.right.is_some() || app.split_review();
+    let mut inbox = key(if aside { "ctrl-z x" } else { "ctrl-l" }, "inbox");
     if waiting > 0 { inbox.push(Span::styled(format!(" ◆{waiting}"), Style::new().fg(Color::Yellow).bold())); }
     let usage = if app.layout.thread().context_meter && !app.koala_welcome() && let Some((used, of, cost)) = memory(app) { dial(used, of, cost) } else { vec![] };
     let jobs = app.jobs_status();
@@ -3061,7 +3062,7 @@ fn resting(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
             left.push((key("ctrl-z r", "reconnect"), Hit::Leader('r')));
         }
         if find { left.push((key(if app.input.text.is_empty() { "ctrl-k" } else { "prefix :" }, "find"), Hit::Palette)); }
-        left.push((inbox.clone(), Hit::Control('l')));
+        left.push((inbox.clone(), if aside { Hit::Leader('x') } else { Hit::Control('l') }));
         if !sidebar && step < 7 { left.push((key("ctrl-z e", "sidebar"), Hit::Leader('e'))); }
         if step < 3 && !focus.is_empty() { left.push((key("ctrl-z f", "show all"), Hit::Leader('f'))); }
         if step < 5 { left.push((key("ctrl-z", "more"), Hit::ShowKeys)); }
@@ -4749,7 +4750,7 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
     }
 }
 
-fn shortcut_rows(keys: &crate::keys::Keys, query: &str, w: u16) -> Vec<Line<'static>> {
+fn shortcut_rows(keys: &crate::keys::Keys, vim_keys: bool, query: &str, w: u16) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     let mut group = |title: &str, entries: &[(&'static str, &str)], direct: bool| {
         let start = rows.len();
@@ -4778,9 +4779,14 @@ fn shortcut_rows(keys: &crate::keys::Keys, query: &str, w: u16) -> Vec<Line<'sta
         ("Queue message", "alt-enter"), ("Recover queued message", "alt-up"), ("Mention file", "@"),
         ("Stop agent · empty draft", "esc"), ("Clear, stop or quit twice", "ctrl-c"),
     ], true);
-    group("Edit draft", &[("Clear draft", "ctrl-u"), ("Cut to line end", "ctrl-k"), ("Line start / end", "ctrl-a / ctrl-e"),
-        ("Move by word", "alt-left / alt-right"), ("Normal mode", "esc"), ("Insert text", "i / a / o"),
-        ("Visual selection", "v / V"), ("Undo / redo", "u / ctrl-r")], true);
+    let mut edit = vec![
+        ("Clear draft", "ctrl-u"), ("Cut to line end", "ctrl-k"), ("Line start / end", "ctrl-a / ctrl-e"),
+        ("Move by word", "alt-left / alt-right"),
+    ];
+    if vim_keys {
+        edit.extend([("Normal mode", "esc"), ("Insert text", "i / a / o"), ("Visual selection", "v / V"), ("Undo / redo", "u / ctrl-r")]);
+    }
+    group("Edit draft", &edit, true);
     let mut chord_group = |title: &str, chords: &crate::keys::Chords, tabs: bool, local: bool| {
         let entries = chords.help(local.then_some(keys));
         let mut entries: Vec<_> = entries.iter().map(|(a, b)| (*a, b.as_str())).collect();
@@ -4849,7 +4855,7 @@ fn hook_rows(status: &crate::hooks::Status, query: &str, width: usize) -> Vec<Li
     rows
 }
 
-pub(super) fn help(help: &mut crate::Help, keys: &crate::keys::Keys, frame: &mut Frame) {
+pub(super) fn help(help: &mut crate::Help, keys: &crate::keys::Keys, vim_keys: bool, frame: &mut Frame) {
     let area = frame.area();
     help.refresh = None;
     let (w, h) = (area.width.min(64), area.height.min(24));
@@ -4859,7 +4865,7 @@ pub(super) fn help(help: &mut crate::Help, keys: &crate::keys::Keys, frame: &mut
     let query = help.filter.to_lowercase();
     let (label, rows, hint) = match &help.hooks {
         Some(status) => ("Agent hooks", hook_rows(status, &query, w as usize - 4), keys.hint("enter", "refresh")),
-        None => ("Shortcuts", shortcut_rows(keys, &query, w), keys.hint("up / down", "scroll")),
+        None => ("Shortcuts", shortcut_rows(keys, vim_keys, &query, w), keys.hint("up / down", "scroll")),
     };
     help.page = (h - 4) as usize;
     if help.hooks.is_some() {

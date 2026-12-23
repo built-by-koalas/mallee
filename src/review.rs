@@ -2549,14 +2549,36 @@ impl Review {
             }
             return Out::Stay;
         }
-        // words being written: enter files them, esc lets them go
+        // words being written: arrows pick, enter opens the chosen file, esc lets them go
         if self.filtering {
             match key.code {
                 KeyCode::Esc => {
                     self.filtering = false;
                     self.filter.clear();
                 }
-                KeyCode::Enter => self.filtering = false,
+                KeyCode::Up => {
+                    self.tree_move(-1);
+                    return Out::Stay;
+                }
+                KeyCode::Down => {
+                    self.tree_move(1);
+                    return Out::Stay;
+                }
+                KeyCode::Enter => {
+                    self.filtering = false;
+                    let shown = self.tree().rows;
+                    match self.dir.clone() {
+                        Some(d) => {
+                            if !self.folded.remove(&d) { self.folded.insert(d); }
+                        }
+                        None if !shown.is_empty() => {
+                            self.tree_over = false;
+                            self.side = Side::Diff;
+                        }
+                        None => {}
+                    }
+                    return Out::Stay;
+                }
                 KeyCode::Backspace => {
                     self.filter.pop();
                 }
@@ -2571,6 +2593,7 @@ impl Review {
             };
             if !kept && let Some(i) = shown.iter().find_map(|e| e.file) {
                 self.file = i;
+                self.dir = None;
                 self.at = 0;
                 self.open_file();
             }
@@ -2598,7 +2621,9 @@ impl Review {
                 // shift or alt with enter: a new line in the words
                 KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => w.push('\n'),
                 // ⌃E: a finding becomes a change asked of the agent, and back
-                KeyCode::Char('e') if ctrl => self.mode = if self.mode == Mode::Ask { Mode::Comment } else { Mode::Ask },
+                KeyCode::Char('e') if ctrl && matches!(self.mode, Mode::Comment | Mode::Ask) => {
+                    self.mode = if self.mode == Mode::Ask { Mode::Comment } else { Mode::Ask };
+                }
                 // enter or ⌃S sends
                 KeyCode::Enter | KeyCode::Char('s') if key.code == KeyCode::Enter || ctrl => {
                     let words = self.writing.take().unwrap_or_default();
@@ -2693,9 +2718,13 @@ impl Review {
         let items_n = self.items().len();
         self.note.clear();
         match (self.side, pending, key.code) {
-            (Side::Files, _, KeyCode::Char('/')) => {
+            (_, _, KeyCode::Char('/')) if self.slug != "picture" => {
                 self.filtering = true;
                 self.filter.clear();
+                self.issues = false;
+                self.tree_hidden = false;
+                self.side = Side::Files;
+                self.tree_over = !self.tree_room.get();
             }
             (_, _, KeyCode::Esc) if !self.filter.is_empty() => self.filter.clear(),
             (_, _, KeyCode::Esc) if self.tree_over && self.side == Side::Files => {
@@ -5473,5 +5502,66 @@ mod tests {
         let line2 = all.iter().find(|s| s.contains('字')).expect("line 2 drawn");
         assert!(line2.contains('…'), "expected ellipsis on wide line 2: {line2:?}");
         assert!(line2.contains("◉ 問題あり"), "expected wide finding bubble on line 2: {line2:?}");
+    }
+
+    #[test]
+    fn ctrl_e_switches_only_a_new_comment_and_leaves_replies_alone() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        r.mode = Mode::Comment;
+        r.writing = Some("change this".into());
+        r.key(ctrl_e);
+        assert_eq!(r.mode, Mode::Ask);
+        r.key(ctrl_e);
+        assert_eq!(r.mode, Mode::Comment);
+
+        for mode in [
+            Mode::Reply("t1".into()),
+            Mode::WontFix("t1".into()),
+            Mode::SendBack("t1".into()),
+            Mode::Gate("tests".into()),
+        ] {
+            r.mode = mode.clone();
+            r.writing = Some("because so".into());
+            r.key(ctrl_e);
+            assert_eq!((&r.mode, r.writing.as_deref()), (&mode, Some("because so")));
+        }
+    }
+
+    #[test]
+    fn filtering_files_moves_with_arrows_opens_with_enter_and_starts_from_diff() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.browse = true;
+        r.side = Side::Diff;
+        r.tree_room.set(false);
+        r.files = ["src/alpha.rs", "src/beta.rs", "README.md"]
+            .map(|p| File { path: p.into(), ..Default::default() })
+            .to_vec();
+
+        // `/` from a file opens the filter and shows the file list
+        r.key(KeyEvent::from(KeyCode::Char('/')));
+        assert!(r.filtering && r.side == Side::Files && r.tree_over);
+
+        // Ctrl keys do not type letters into the filter
+        r.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert!(r.filter.is_empty());
+
+        for c in "rs".chars() {
+            r.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        assert_eq!(r.files[r.file].path, "src/alpha.rs");
+
+        // Down and Up move among the matching files while filtering
+        r.key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(r.files[r.file].path, "src/beta.rs");
+        r.key(KeyEvent::from(KeyCode::Up));
+        assert_eq!(r.files[r.file].path, "src/alpha.rs");
+        r.key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(r.files[r.file].path, "src/beta.rs");
+
+        // Enter ends the filter, dismisses the narrow overlay, and opens the chosen file
+        r.key(KeyEvent::from(KeyCode::Enter));
+        assert!(!r.filtering && !r.tree_over && r.side == Side::Diff);
+        assert_eq!(r.files[r.file].path, "src/beta.rs");
     }
 }

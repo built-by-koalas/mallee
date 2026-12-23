@@ -217,10 +217,10 @@ pub enum Overlay {
 const SPLIT_TERMINAL: &str = "Agent terminal in a split";
 /// ⌃K's commands: what each is called, and its keys as keys.toml writes them (or the command that does it).
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("Conversations here", "up"),
+    ("Conversations here", "ctrl-z l"),
     ("koala · runs your agents everywhere", ""),
     ("Show the plan", ""),
-    ("Read the thread", "esc"),
+    ("Read the thread", "ctrl-g"),
     ("Switch agent and model", "tab"),
     ("Mode", "shift-tab"),
     ("Next model", "f2"),
@@ -4416,6 +4416,10 @@ impl App {
     }
 
     fn edited(&mut self) {
+        if self.input.text.is_empty() && self.vim {
+            self.vim = false;
+            self.vim_ed.reset();
+        }
         if self.session.note.starts_with("Send or clear your queue") || self.session.note.starts_with("Finish or clear the command") || self.session.note.starts_with("Cannot switch · ") || self.session.note.starts_with("No saved draft") || self.session.note.starts_with("Draft recovered") || self.session.note.starts_with("Draft kept") || self.session.note.ends_with("brings it back") || self.session.note.contains("recover private draft") { self.session.note.clear(); }
         self.menu_shut = false;
         self.sub_card = None;
@@ -5046,7 +5050,7 @@ impl App {
         n.at = n.at.min(lines.len().saturating_sub(1));
         // ↵ or o on a fold (thinking, tool calls): opens it in place, or closes it again
         let fold = self.fold_at(n.at).map(|k| self.drawn_key(k));
-        if n.anchor.is_none() && matches!(key.code, KeyCode::Enter | KeyCode::Char('o')) && let Some(f) = fold {
+        if n.anchor.is_none() && n.finding.is_none() && matches!(key.code, KeyCode::Enter | KeyCode::Char('o')) && let Some(f) = fold {
             // a subagent's card: its thread, in place of this one
             if f.starts_with("sub|") {
                 self.open_row(&f);
@@ -5205,7 +5209,7 @@ impl App {
     fn vim_key(&mut self, key: KeyEvent) {
         use mallee::vim::{Did, Mode};
         let k = match key.code {
-            KeyCode::Enter => {
+            KeyCode::Enter if key.modifiers.is_empty() => {
                 self.vim = false;
                 self.vim_ed.reset();
                 return self.submit();
@@ -5217,7 +5221,7 @@ impl App {
                 return;
             }
             KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => "ctrl-r".to_string(),
-            KeyCode::Char(c) => c.to_string(),
+            KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => c.to_string(),
             KeyCode::Left | KeyCode::Backspace => "h".into(),
             KeyCode::Right => "l".into(),
             KeyCode::Up => "k".into(),
@@ -6785,25 +6789,27 @@ impl App {
         if self.tabs_listed() { return self.tab_list_key(key); }
         if self.stop.is_some() { return self.stop_key(key); }
         if std::mem::take(&mut self.prefix) {
-            // CSI u can report the base key plus Shift instead of the printed symbol.
-            let code = match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
-                (KeyCode::Char('5'), true) => KeyCode::Char('%'),
-                (KeyCode::Char(';'), true) => KeyCode::Char(':'),
-                (KeyCode::Char('\\'), true) => KeyCode::Char('|'),
-                (KeyCode::Char('\''), true) => KeyCode::Char('"'),
-                (KeyCode::Char(c), true) if c.is_ascii_lowercase() => KeyCode::Char(c.to_ascii_uppercase()),
-                _ => key.code,
-            };
-            if let Some(action) = self.keys.panes.action(code) { return self.pane_key(action); }
-            if matches!(code, KeyCode::Char('0'..='9')) { return self.pane_key(code); }
-            return;
-        }
-        if !self.leader && self.keys.starts_panes(key) {
+            if !self.keys.starts_panes(key) {
+                if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return; }
+                // CSI u can report the base key plus Shift instead of the printed symbol.
+                let code = match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
+                    (KeyCode::Char('5'), true) => KeyCode::Char('%'),
+                    (KeyCode::Char(';'), true) => KeyCode::Char(':'),
+                    (KeyCode::Char('\\'), true) => KeyCode::Char('|'),
+                    (KeyCode::Char('\''), true) => KeyCode::Char('"'),
+                    (KeyCode::Char(c), true) if c.is_ascii_lowercase() => KeyCode::Char(c.to_ascii_uppercase()),
+                    _ => key.code,
+                };
+                if let Some(action) = self.keys.panes.action(code) { return self.pane_key(action); }
+                if matches!(code, KeyCode::Char('0'..='9')) { return self.pane_key(code); }
+                return;
+            }
+        } else if !self.leader && self.keys.starts_panes(key) {
             self.prefix = true;
             return;
         }
         if !self.leader && self.keys.starts_workspace(key) && self.overlay == Overlay::None
-            && (self.left_at.is_some() || (self.right.is_some() || self.page.is_some() || self.nav.is_none() && !self.vim)
+            && (self.left_at.is_some() || (self.right.is_some() || self.page.is_some() || self.nav.is_none())
                 && (self.on_agent || self.review.as_ref().is_none_or(|r| r.writing.is_none() && !r.filtering))) {
             self.leader = true;
             return;
@@ -6831,11 +6837,12 @@ impl App {
             return self.key(key);
         }
         if self.leader {
+            self.leader = false;
+            if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return; }
             if let KeyCode::Char(c @ '1'..='9') = key.code { return self.leader_key(c); }
             if let Some(KeyCode::Char(c)) = self.keys.workspace.action(key.code) {
                 return self.leader_key(c);
             }
-            self.leader = false;
             return;
         }
         // an overlay over a file or diff tab has the keys, not the review behind it
@@ -6924,7 +6931,7 @@ impl App {
         }
         // beside a review, ⌃H ⌃L move between the panes as vim's windows (agent, tree, diff); ⌃H may come as backspace
         if let Some(r) = self.review.as_mut().filter(|_| !matches!(self.review_slide, Some((_, false)))) {
-            let left = (ctrl && key.code == KeyCode::Char('h')) || (key.code == KeyCode::Backspace && !key.modifiers.contains(KeyModifiers::SHIFT) && (!self.on_agent || self.input.text.is_empty()) && !r.writing.is_some() && !r.filtering);
+            let left = (ctrl && key.code == KeyCode::Char('h')) || (key.code == KeyCode::Backspace && !key.modifiers.contains(KeyModifiers::SHIFT) && !self.on_agent && !r.writing.is_some() && !r.filtering);
             let right = ctrl && key.code == KeyCode::Char('l');
             if left || right {
                 // the agent at the left, then the review's stream, then its files (as Delta has them)
@@ -7019,14 +7026,18 @@ impl App {
         }
         // (the key a note offers works also while vim or the thread's own question has the keys)
         if ctrl && matches!(key.code, KeyCode::Char('\\' | '4')) && self.overlay == Overlay::None && self.offered.is_some() { return self.offered_screen(); }
-        if self.vim {
-            // Tab has no use in it: the card's, as the card says
-            if key.code == KeyCode::Tab && key.modifiers.is_empty() && self.overlay == Overlay::None && !self.dash
-                && self.session.state.asks.is_none() && self.next_card() { return; }
-            return self.vim_key(key);
-        }
         if self.overlay != Overlay::None {
             return self.overlay_key(key);
+        }
+        if self.vim && !self.dash {
+            // Tab has no use in it: the card's, as the card says
+            if key.code == KeyCode::Tab && key.modifiers.is_empty()
+                && self.session.state.asks.is_none() && self.next_card() { return; }
+            let vim_takes = key == KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)
+                || (key.modifiers - KeyModifiers::SHIFT).is_empty()
+                    && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab | KeyCode::PageUp | KeyCode::PageDown | KeyCode::F(_))
+                    && !(key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT));
+            if vim_takes { return self.vim_key(key); }
         }
         if self.dash {
             if !self.dash_card && !ctrl {
@@ -7134,7 +7145,12 @@ impl App {
             // ⌃N: the card, or canvas (the thread a long note); the one chosen is kept for next time
             KeyCode::Char('n') if ctrl => self.toggle_canvas(),
             // ↩ sends, ⇧↩ a new line, in canvas as on the card (⌘↩ is the terminal's own: kitty's full screen)
-            KeyCode::Enter if menu.is_empty() && key.modifiers.contains(KeyModifiers::SHIFT) && !alt => self.input.insert("\n"),
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) && !alt => {
+                self.vim = false;
+                self.vim_ed.reset();
+                self.input.insert("\n");
+                self.edited();
+            }
             KeyCode::Enter if self.canvas_on() && menu.is_empty() && !alt => self.submit(),
             KeyCode::Char('p') if ctrl => {
                 if self.input.text.is_empty() && self.input.images.is_empty() {
@@ -7153,6 +7169,8 @@ impl App {
             KeyCode::Up if alt => self.take_back(),
             KeyCode::Enter if alt && self.own_command() => self.submit(),
             KeyCode::Enter if alt => {
+                self.vim = false;
+                self.vim_ed.reset();
                 let text = std::mem::take(&mut self.input).sent().trim().to_string();
                 if !text.is_empty() {
                     if self.session.working() {
@@ -8573,7 +8591,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
             if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(app, f); }
-            if let Some(help) = &mut app.help { view::help(help, &app.keys, f); }
+            if let Some(help) = &mut app.help { view::help(help, &app.keys, app.layout.vim_keys, f); }
             if let Some(edit) = &app.layout_edit { view::layout_editor(app, edit, f); }
             if let Some(address) = &app.address { browser::draw(address, &app.keys, f); }
             // In another host, paint only Mallee's own cells and leave its tmux settings alone.

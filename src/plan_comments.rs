@@ -1725,3 +1725,220 @@ fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {
         assert!(app.outgoing.is_none());
     });
 }
+
+#[test]
+fn shift_enter_adds_a_new_line_with_a_menu_open() {
+    alone("shift_enter_adds_a_new_line_with_a_menu_open", || {
+        let (mut app, _tx) = app();
+        *app.files.lock().unwrap() = vec!["seeds.txt".into()];
+        app.input.set("Check @seeds.txt");
+        assert!(!app.menu().is_empty());
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert_eq!(app.input.text, "Check @seeds.txt\n");
+        assert!(app.session.pending.is_none() && app.outgoing.is_none());
+
+        app.input.set("/help");
+        assert!(!app.menu().is_empty());
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert_eq!(app.input.text, "/help\n");
+        assert!(app.help.is_none());
+    });
+}
+
+#[test]
+fn vim_normal_mode_keeps_ctrl_chords_shift_enter_and_alt_enter() {
+    alone("vim_normal_mode_keeps_ctrl_chords_shift_enter_and_alt_enter", || {
+        let (mut app, _tx) = app();
+        app.layout.vim_keys = true;
+        app.input.set("one two three");
+        app.key(KeyCode::Esc.into());
+        assert!(app.vim);
+
+        // Ctrl+X runs open_stop instead of cutting a letter
+        app.key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        assert_eq!((app.input.text.as_str(), app.session.note.as_str()), ("one two three", "No agent is running here"));
+        app.session.note.clear();
+
+        // Ctrl+O toggles tools instead of opening a new line
+        let was_tools = app.unfold_tools;
+        app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert_eq!((app.unfold_tools, app.input.text.as_str()), (!was_tools, "one two three"));
+
+        // Ctrl+Z opens workspace leader instead of feeding 'z' to vim
+        app.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(app.leader);
+        app.leader = false;
+
+        // Ctrl+C clears the draft and keeps it for Ctrl+Z D recovery
+        app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(!app.vim && app.input.text.is_empty());
+        app.recover_draft();
+        assert_eq!(app.input.text, "one two three");
+
+        // Shift+Enter inserts a new line instead of sending
+        app.key(KeyCode::Esc.into());
+        assert!(app.vim);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert_eq!(app.input.text, "one two thre\ne");
+        assert!(app.session.pending.is_none() && app.outgoing.is_none());
+
+        // Alt+Enter queues while the agent works instead of sending at once
+        app.input.set("queued words");
+        app.session.busy = true;
+        app.key(KeyCode::Esc.into());
+        assert!(app.vim);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        assert!(!app.vim && app.input.text.is_empty());
+        assert_eq!(app.session.queue.len(), 1);
+        assert_eq!(app.session.queue[0].words, "queued words");
+
+        // Vim's own Ctrl+R redo still works in normal mode
+        app.session.busy = false;
+        app.input.set("hello");
+        app.key(KeyCode::Esc.into());
+        app.key(KeyCode::Char('x').into());
+        assert_eq!(app.input.text, "hell");
+        app.key(KeyCode::Char('u').into());
+        assert_eq!(app.input.text, "hello");
+        app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(app.input.text, "hell");
+    });
+}
+
+#[test]
+fn backspace_deletes_in_a_question_answer_beside_a_review() {
+    alone("backspace_deletes_in_a_question_answer_beside_a_review", || {
+        let (mut app, _tx) = app();
+        drawn(&mut app, suites("Which suite?"));
+        app.review = Some(crate::review::Review::new(app.session.root.clone(), "worktree"));
+        app.on_agent = true;
+        types(&mut app, "abc");
+        assert_eq!(field(&app), Some("abc"));
+        types(&mut app, "\u{8}\u{8}");
+        assert_eq!(field(&app), Some("a"));
+    });
+}
+
+#[test]
+fn a_sidebar_key_for_a_gone_row_never_acts_on_the_open_thread() {
+    alone("a_sidebar_key_for_a_gone_row_never_acts_on_the_open_thread", || {
+        let (mut app, _tx) = app();
+        let root = app.session.root.to_string_lossy().into_owned();
+        app.session.target.lock().unwrap().conversation = "open".into();
+        let mk = |id: &str| mallee::types::ConversationHead {
+            id: id.into(), agent: "codex".into(), cwd: root.clone(), asked: id.into(),
+            active: "2099-01-01T00:00:00Z".into(), ..Default::default()
+        };
+        app.session.heads = vec![mk("open"), mk("gone")];
+        app.left = true;
+        let open = crate::sidebar::Item::Thread { id: "open".into(), path: root.clone() };
+        let gone = crate::sidebar::Item::Thread { id: "gone".into(), path: root.clone() };
+        app.left_at = Some(gone.clone());
+        app.session.heads.retain(|h| h.id != "gone");
+
+        app.left_key(KeyCode::Char('a').into());
+        assert!(!app.archived.contains("open"));
+        assert_eq!(app.left_at.as_ref(), Some(&open));
+
+        // `.` on a vanished row only puts the cursor back, without opening the open thread's menu
+        app.left_at = Some(gone.clone());
+        app.left_key(KeyCode::Char('.').into());
+        assert!(app.sidebar.menu.is_none());
+        assert_eq!(app.left_at.as_ref(), Some(&open));
+
+        // movement keys still move on from the open thread
+        app.left_at = Some(gone);
+        app.left_key(KeyCode::Down.into());
+        assert_ne!(app.left_at.as_ref(), Some(&open));
+    });
+}
+
+#[test]
+fn searching_while_reading_on_a_fold_keeps_o_and_enter_for_the_search() {
+    alone("searching_while_reading_on_a_fold_keeps_o_and_enter_for_the_search", || {
+        let (mut app, _tx) = app();
+        app.session.clear_turns();
+        app.session.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), text: "Read seeds.txt".into(), status: "ok".into(), ..Default::default() }));
+        app.session.live.insert(2, Box::new(Turn { n: 2, kind: "said".into(), text: "found an error here".into(), ..Default::default() }));
+        (app.shown, app.folds) = view::lines(&app);
+        let fold_row = app.folds.first().expect("folded tool row").0;
+        app.enter_nav();
+        app.nav.as_mut().unwrap().at = fold_row;
+
+        types(&mut app, "/erro");
+        assert!(app.opened_folds.is_empty());
+        assert_eq!(app.nav.as_ref().and_then(|n| n.finding.as_deref()), Some("erro"));
+
+        types(&mut app, "\n");
+        assert!(app.opened_folds.is_empty());
+        assert_eq!(app.nav.as_ref().and_then(|n| n.finding.as_deref()), None);
+        let at = app.nav.as_ref().unwrap().at;
+        assert!(view::plain(&app.shown)[at].contains("error"));
+    });
+}
+
+#[test]
+fn ctrl_c_after_ctrl_z_cancels_and_double_prefix_sends_literal_key() {
+    alone("ctrl_c_after_ctrl_z_cancels_and_double_prefix_sends_literal_key", || {
+        let (mut app, _tx) = app();
+        let mode = app.layout.mode;
+        app.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(app.leader);
+        app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(!app.leader && app.layout.mode == mode);
+
+        // Ctrl+Q twice does not run pane numbers (display-panes)
+        app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        assert!(app.prefix);
+        app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        assert!(!app.prefix && app.session.note.is_empty());
+
+        // Ctrl+Q then Ctrl+C cancels cleanly without opening a tab
+        app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(!app.prefix && app.session.note.is_empty());
+
+        // Rebound prefix pressed twice sends the literal key to the composer
+        app.keys = crate::keys::Keys::from("prefix = \"ctrl-a\"").0;
+        app.input.set("hello");
+        assert_eq!(app.input.at, 5);
+        app.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert!(app.prefix && app.input.at == 5);
+        app.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert!(!app.prefix && app.input.at == 0);
+    });
+}
+
+#[test]
+fn help_and_status_line_name_the_keys_that_work() {
+    alone("help_and_status_line_name_the_keys_that_work", || {
+        assert!(crate::COMMANDS.contains(&("Conversations here", "ctrl-z l")));
+        assert!(crate::COMMANDS.contains(&("Read the thread", "ctrl-g")));
+
+        let render_help = |vim_keys: bool| {
+            let mut h = crate::Help { filter: "normal mode".into(), ..Default::default() };
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(64, 24)).unwrap();
+            t.draw(|f| view::help(&mut h, &crate::keys::Keys::default(), vim_keys, f)).unwrap();
+            t.backend().to_string()
+        };
+        assert!(!render_help(false).contains("Normal mode"));
+        assert!(render_help(true).contains("Normal mode"));
+
+        let render_bar = |app: &mut App| {
+            app.cols = 120;
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+            t.draw(|f| view::draw(app, f)).unwrap();
+            let b = t.backend().buffer();
+            (0..120).map(|x| b[(x, 31)].symbol()).collect::<String>()
+        };
+        let (mut app, _tx) = app();
+        assert!(render_bar(&mut app).contains("⌃L inbox"));
+        app.toggle_right();
+        let with_right = render_bar(&mut app);
+        assert!(with_right.contains("⌃Z X inbox") && !with_right.contains("⌃L inbox"), "{with_right:?}");
+        app.close_right();
+        app.review = Some(crate::review::Review::new(app.session.root.clone(), "worktree"));
+        let with_review = render_bar(&mut app);
+        assert!(with_review.contains("⌃Z X inbox") && !with_review.contains("⌃L inbox"), "{with_review:?}");
+    });
+}

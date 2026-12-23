@@ -10,13 +10,15 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 | --- | --- |
 | **Ctrl+K** | On an empty prompt: every command and conversation. From a file or a diff too |
 | **F1** | Search the shortcuts |
-| **Ctrl+L** | Inbox: what's waiting on you |
-| **Ctrl+R** | Review |
-| **Ctrl+W** | Every machine and its worktrees |
-| **Ctrl+N** | Switch Canvas and Chat |
-| **Ctrl+P** | The / menu |
+| **Ctrl+L** | Inbox: what's waiting on you (beside a review or the right sidebar, moves focus there; **Ctrl+Z** then **X** opens the Inbox) |
+| **Ctrl+R** | Review (on a thread) |
+| **Ctrl+W** | Every machine and its worktrees (on a thread) |
+| **Ctrl+N** | Switch Canvas and Chat (on a thread) |
+| **Ctrl+P** | The / menu (on a thread) |
 | **Ctrl+C** | Clear (**Ctrl+Z** then **D** brings it back), stop, or twice to leave |
 | **PgUp** **PgDn** | Scroll |
+
+On the Inbox, Notes and Worktrees pages, **Ctrl+R**, **Ctrl+W**, **Ctrl+N**, **Ctrl+P** and **Ctrl+X** do not apply; use **Esc** or **Ctrl+Z** there.
 
 ## Writing
 
@@ -96,7 +98,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **L** | Last tab |
 | **Enter** | Every tab of the thread: Enter goes to one, X closes it |
 | **G** | Browse files |
-| **T** | A shell beside the thread, with the keys in it; **F12** or a click goes back |
+| **Shift+T** | A shell beside the thread, with the keys in it; **F12** or a click goes back |
 | **Shift+X** | Close the thread's tab |
 | **0**–**9** | Tab by number |
 | **\|** or **%** | Split right with a shell |
