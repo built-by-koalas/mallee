@@ -1627,6 +1627,36 @@ esac
         });
     }
 
+    /// Two claudes without hooks, begun in one folder from a phone and never opened: each is one row, by its thread's name and
+    /// with its own pane, once that thread is written.
+    #[test]
+    fn an_agent_begun_from_a_phone_is_listed_once_by_its_thread() {
+        apart("an_agent_begun_from_a_phone_is_listed_once_by_its_thread", || {
+            let here = std::env::var("HOME").unwrap();
+            let says = std::path::Path::new(&here).join(".claude/sessions");
+            std::fs::create_dir_all(&says).unwrap();
+            let panes = ["c1", "c2"].map(|id| {
+                let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", id, "-c", &here, "exec sleep 60"]).unwrap().trim().to_string();
+                for (k, v) in [("agent", "claude"), ("started", "1"), ("since", "100")] { tag(&pane, k, v); }
+                std::fs::write(says.join(format!("{}.json", pid(&pane).unwrap())), serde_json::json!({"sessionId": id}).to_string()).unwrap();
+                pane
+            });
+            let saved = ["c1", "c2"].map(|id| Conversation { agent: "claude", id: id.into(), cwd: here.clone(), asked: id.into(), active: 200, ..Default::default() });
+            let mut sources = crate::catalog::Sources::default();
+            sources.look();
+            sources.name_begun(&saved[..1]);
+            let first = panes.each_ref().map(|p| tagged(p, "conv"));
+            sources.look();
+            sources.name_begun(&saved);
+            let mut rows: Vec<_> = sources.heads(saved.to_vec(), 0).into_iter().map(|h| (h.id, h.pane)).collect();
+            rows.sort();
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(first, ["c1", ""], "c2 is not written yet");
+            let [one, two] = panes;
+            assert_eq!(rows, [("c1".into(), one), ("c2".into(), two)]);
+        });
+    }
+
     /// While a model switch puts one agent in another's place, nobody else gets the turn to start one on that conversation.
     #[test]
     fn a_switched_agent_leaves_no_moment_for_another_on_its_conversation() {

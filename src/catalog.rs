@@ -77,6 +77,19 @@ impl Sources {
         self.states = self.panes.iter().map(|p| (p.id.clone(), if p.factory.is_empty() { sub::state(p) } else { sub::observe(p).0 })).collect();
     }
 
+    /// Labels each agent that mallee began, and that nothing names yet, with the thread its own process says it has: begun from
+    /// a phone or the desktop and never opened, it would be listed twice, and its named row as if at rest. Only once that thread is
+    /// written, for then its first message is in: a label that comes before would look like another agent to whoever sends it.
+    pub fn name_begun(&mut self, conversations: &[readers::Conversation]) {
+        for p in self.panes.iter_mut().filter(|p| p.managed && p.parent.is_empty() && p.machine.is_empty() && p.terminal.is_none()
+            && p.alive != Some(false) && p.conversation().is_empty()) {
+            if let Some(id) = crate::threads::session(&p.pid.to_string(), &p.agent) && conversations.iter().any(|c| c.agent == p.agent && c.id == id) {
+                mux::tag(&p.id, "conv", &id);
+                p.conv = id;
+            }
+        }
+    }
+
     pub fn heads(&self, conversations: Vec<readers::Conversation>, now: i64) -> Vec<ConversationHead> {
         self.heads_of(session::list_heads, conversations, now)
     }

@@ -2324,6 +2324,8 @@ impl App {
     fn offers_terminal(&mut self, c: &Conversation) -> bool {
         let mut panes = mux::all_panes();
         panes.retain(|p| !self.session.is_warm(p) && p.agent == c.agent && p.alive != Some(false) && p.in_directory(&c.cwd));
+        // (one labelled with it is joined, and of two nobody's to choose: `Session::take_up` looks, and says so)
+        if panes.iter().any(|p| mallee::session::matches_conversation(p, c)) { return false; }
         let Err(why) = mux::can_resume(c, &panes) else { return false };
         self.session.note = why;
         // (one that says it has it is joined by its thread, not by its terminal)

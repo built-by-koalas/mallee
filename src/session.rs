@@ -1726,6 +1726,14 @@ impl Session {
         // started it, since the last refresh.
         let mut panes = mux::all_panes();
         panes.retain(|p| p.agent == h.agent && p.in_directory(&h.conv.cwd) && p.alive != Some(false));
+        // a label nobody looked after since a /clear there: its agent has another by now, and this one's words are not for it
+        for p in panes.iter_mut().filter(|p| p.terminal.is_none() && p.conversation() == h.conv.id) {
+            let has = crate::koala::Target::of(p).conv;
+            if has != h.conv.id {
+                mux::tag(&p.id, "conv", &has);
+                p.conv = has;
+            }
+        }
         if panes.iter().any(|p| p.terminal.is_some() && p.agent_session.is_empty()) {
             link_terminals(&mut panes, &readers::list(&h.agent, std::slice::from_ref(&h.conv.cwd)));
         }
