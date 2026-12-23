@@ -112,11 +112,8 @@ export type Start = Calls["start"]["params"];
 export type Begin = { at: "idle" | "starting" } | { at: "failed" | "maybe"; error: string };
 const EMPTY: Kept = { text: "", sent: [], queue: [], worked: false, taking: [], done: [], asked: [], stale: false };
 const UNREAD = "Mallee can’t read what is kept for this thread now. Nothing was sent.";
-/** After the last key, until the draft is saved. */
+/** After a key, until the draft is saved, also while somebody types on: no more than this goes with a page that is left. */
 const PAUSE = 500;
-/** The same as words are on their way: long enough for `link` to have sent them a second time, for a draft that is there before
- *  them stops them. */
-const MEANWHILE = 700;
 /** An answer after so long can be to words that `link` sent a second time. */
 const TWICE = 500;
 /** Until words with no sign of them are said to have none. */
@@ -202,7 +199,7 @@ export class Desk {
   private boxes = new Map<ThreadId, Kept>();
   /** Ids that became others: what was asked under one is answered under the other. */
   private names = new Map<ThreadId, ThreadId>();
-  private timers = new Map<ThreadId, ReturnType<typeof setTimeout>>();
+  private timers = new Map<ThreadId, { timer: ReturnType<typeof setTimeout>; due: number }>();
   private saving = new Map<ThreadId, Promise<void>>();
   /** What is said or put in the queue, until it is known whether mallee has it: before that no draft of its thread is
    *  saved, for the one it has can be the only place with these words. */
@@ -525,7 +522,8 @@ export class Desk {
     if (saving) void this.saves(thread, saving);
     this.wasCalled(from, thread);
     if (!box) return;
-    clearTimeout(this.timers.get(from));
+    clearTimeout(this.timers.get(from)?.timer);
+    this.timers.delete(from);
     this.boxes.delete(from);
     this.set(thread, box);
     void this.reads(thread, true).then(() => box.worked && this.set(thread, { worked: true }));
@@ -552,13 +550,18 @@ export class Desk {
 
   private save(thread: ThreadId, wait: number): void {
     const at = this.at(thread);
-    clearTimeout(this.timers.get(at));
-    this.timers.set(at, setTimeout(() => {
+    const was = this.timers.get(at);
+    const due = Date.now() + wait;
+    if (was && was.due <= due) return;
+    clearTimeout(was?.timer);
+    const timer = setTimeout(() => {
+      this.timers.delete(at);
       const now = this.at(at);
-      if (this.going(now)) return wait < MEANWHILE || this.saving.has(now) ? this.save(now, MEANWHILE) : void this.saves(now, this.meanwhile(now));
+      if (this.going(now)) return wait < PAUSE || this.saving.has(now) ? this.save(now, PAUSE) : void this.saves(now, this.meanwhile(now));
       if (!this.known(now) && this.mine.has(now) && !this.loading.has(now)) void this.reads(now);
       else void this.write(at);
-    }, wait));
+    }, wait);
+    this.timers.set(at, { timer, due });
   }
 
   /** One at a time: an older draft must not arrive after a newer one. */
@@ -721,7 +724,7 @@ export class Desk {
     // (before it is heard that it is open too: mallee refuses its draft where another window has it)
     if (!(this.last?.open.refused && this.at(this.last.open.thread) === this.at(thread))) this.mine.add(this.at(thread));
     this.set(thread, { text, error: undefined }, typed);
-    this.save(thread, this.going(thread) ? MEANWHILE : PAUSE);
+    this.save(thread, PAUSE);
   }
 
   /** Noted at every key, for a window can be gone before its draft is saved, or its save may not arrive. */
@@ -821,10 +824,10 @@ export class Desk {
     return this.known(thread);
   }
 
-  /** The draft that goes with a `say` or `queue`: what is left. */
   /** It can have been sent twice, the second time long after: another window can have written before it came. */
   private late(thread: ThreadId, asked: number): void {
-    if (Date.now() - asked < TWICE) return;
+    // (another window that took the thread meanwhile keeps it: to read makes it this one's)
+    if (Date.now() - asked < TWICE || !this.mine.has(this.at(thread))) return;
     const { worked } = this.kept(thread);
     void this.reads(this.at(thread), true).then(() => {
       if (!worked) return;
@@ -838,10 +841,15 @@ export class Desk {
     return this.kept(thread).asked.at(-1) === draft ? { saved: draft.text, asked: [] } : {};
   }
 
+  /** The draft that goes with a `say` or `queue`: what is left. */
   private leavesDraft(thread: ThreadId): Asked {
     const box = this.kept(thread);
     const draft: Asked = { text: this.unsent(box) };
     this.set(thread, { asked: [...box.asked, draft] });
+    // (one due from before would be there right after these words, or before them, and stop them)
+    const at = this.at(thread);
+    clearTimeout(this.timers.get(at)?.timer);
+    this.timers.delete(at);
     return draft;
   }
 
