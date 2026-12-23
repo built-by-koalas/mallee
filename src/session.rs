@@ -1508,6 +1508,8 @@ pub struct Session {
     /// what was just sent, shown until the transcript has it
     pub pending: Option<String>,
     pub sent: Option<Instant>,
+    /// the words that went then; empty where it was no message (an answer, a command)
+    sent_words: String,
     /// what waits for the agent's turn to end (alt enter)
     pub queue: Vec<crate::drafts::Queued>,
     /// a turn ended and none has begun since: what waits may go
@@ -2207,6 +2209,7 @@ impl Session {
             self.pending = Some(text.to_string());
         }
         self.sent = Some(Instant::now());
+        self.sent_words = if answer.is_none() && !owned && !text.starts_with('/') { text.to_string() } else { String::new() };
         self.target.lock().unwrap().hurry = Some(Instant::now() + Duration::from_secs(5));
         crate::trace("sent");
         self.note.clear();
@@ -2286,6 +2289,7 @@ impl Session {
             withheld_context: None,
             pending: None,
             sent: None,
+            sent_words: String::new(),
             queue: Vec::new(),
             rested: false,
             said_at_end: Vec::new(),
@@ -2360,6 +2364,13 @@ impl Session {
                 }
                 self.unseen_turn |= last > 0 && !self.busy && self.pending.is_none() && turns.iter().any(|t| t.n > last && t.kind == "asked")
                     && self.stopped.is_none_or(|s| s.elapsed() > Duration::from_secs(2));
+                // Just after a send only a reply to it ends it: one of the turn before can come late, and with the
+                // hook's word of a very short turn missed, nobody would hear that it worked. (Its words at the end:
+                // several messages can become one turn.) A wrong guess lasts as long as SENT_GRACE.
+                let just_sent = !self.sent_words.is_empty() && self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
+                let (words, after) = (self.sent_words.trim().to_string(), self.sent_after);
+                let to_it = |t: &Turn| t.n > after && t.text.trim().ends_with(&words);
+                let mut replies = !just_sent || turns.first().and_then(|f| self.live.range(..f.n).rev().find(|(_, t)| t.kind == "asked")).is_some_and(|(_, t)| to_it(t));
                 // a whole transcript come (to an empty thread, or over its end read first): its map built at once,
                 // its nodes full. Put in one by one they were left half empty (11 MB of a long thread's)
                 let mut whole: Option<(Vec<(u64, Box<Turn>)>, BTreeMap<u64, Box<Turn>>)> = (turns.len() >= 256 && turns.len() > self.live.len())
@@ -2372,7 +2383,9 @@ impl Session {
                         if self.stopping.is_some() && self.steered && self.pending.is_some() { self.goes_on(); }
                         self.pending = None;
                     }
-                    if turn.kind != "asked" {
+                    if turn.kind == "asked" {
+                        replies = !just_sent || to_it(&turn);
+                    } else if replies {
                         self.sent = None; // it answered: the pane says the rest
                     }
                     // the model it ran on, as its reply says (an agent started on its own default names none);
@@ -4155,6 +4168,40 @@ mod tests {
         let _ = s.reply_plan(crate::plan::Reply::Start);
         s.take(Msg::SendFailed(0, "offline".into()));
         assert!(!s.plan_next, "the Start failed, not that message");
+    }
+
+    #[test]
+    fn just_after_a_send_only_a_reply_to_it_ends_it() {
+        let new = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx)
+        };
+        let turn = |n, kind: &str, text: &str| Turn { n, kind: kind.into(), text: text.into(), ..Default::default() };
+        // its hook, read once a second, missed the turn: it says done all the time
+        let works = |s: &mut Session, turns: Vec<Turn>| {
+            s.take(Msg::Turns(0, turns));
+            s.take(Msg::Pane(0, "done".into(), String::new()));
+            s.busy
+        };
+        // the turn before was typed in the agent's own terminal, and is read late
+        let mut s = new();
+        s.record_send("Sweep the shop", None, false);
+        assert!(works(&mut s, vec![turn(1, "asked", "Count the till"), turn(2, "said", "Forty.")]), "that was no reply to it");
+        assert!(!works(&mut s, vec![turn(3, "asked", "Sweep the shop"), turn(4, "said", "Swept.")]));
+        // the same words again: the reply to the first is none to the second
+        s.record_send("Sweep the shop", None, false);
+        assert!(works(&mut s, vec![turn(5, "tool", "Looked"), turn(6, "said", "All clean.")]));
+        // its turn first, its reply a moment later
+        assert!(works(&mut s, vec![turn(7, "asked", "Count the till\nSweep the shop")]));
+        assert!(!works(&mut s, vec![turn(8, "said", "Swept again.")]));
+        // the agent dropped a character: for that moment only
+        s.record_send("Lock the door", None, false);
+        assert!(works(&mut s, vec![turn(9, "asked", "Lock the dor"), turn(10, "said", "Locked.")]));
+        s.sent = Some(Instant::now() - SENT_GRACE);
+        assert!(!works(&mut s, vec![]));
+        // an answer has no turn of its own: any reply ends it
+        s.record_send("1", Some(1), false);
+        assert!(!works(&mut s, vec![turn(11, "said", "Done.")]));
     }
 
     #[test]
