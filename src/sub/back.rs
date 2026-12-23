@@ -20,11 +20,11 @@ struct Working {
 
 fn read(name: &str) -> Working { std::fs::read(session::config_file(name)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
 
-fn write(name: &str, w: &Working) {
+fn write(name: &str, w: &Working) -> bool {
     let to = session::config_file(name);
     let new = to.with_extension("new");
     // (renamed into place: a crash leaves the one before)
-    let _ = serde_json::to_vec(w).map_err(std::io::Error::from).and_then(|b| std::fs::write(&new, b)).and_then(|()| std::fs::rename(&new, &to));
+    serde_json::to_vec(w).map_err(std::io::Error::from).and_then(|b| std::fs::write(&new, b)).and_then(|()| std::fs::rename(&new, &to)).is_ok()
 }
 
 fn lock() -> Option<std::fs::File> {
@@ -73,7 +73,7 @@ pub fn note(panes: &[mux::Pane]) {
         let mut lost = read("lost.json");
         add(&mut lost.agents, std::mem::take(&mut before.agents));
         lost.unlisted |= before.unlisted;
-        write("lost.json", &lost);
+        let _ = write("lost.json", &lost);
     }
     let here = |p: &&mux::Pane| p.alive != Some(false) && p.factory.is_empty() && p.stream.is_empty() && p.machine.is_empty() && !p.conversation().is_empty() && !p.conversation().contains(['/', '.']);
     let at_work = |p: &&mux::Pane| matches!(State::word(&p.state), Some(State::Working | State::Waiting));
@@ -95,7 +95,7 @@ pub fn note(panes: &[mux::Pane]) {
         let cwd = if worktree.is_empty() { p.cwd.clone() } else { worktree };
         close::record(panes, p, &super::folder_of(p), p.conversation().to_string(), cwd)
     }).collect();
-    write("working.json", &Working { server, agents, unlisted });
+    let _ = write("working.json", &Working { server, agents, unlisted });
 }
 
 /// One that was ended on purpose is not offered.
@@ -106,24 +106,22 @@ pub(super) fn forget(conv: &str) {
         let mut w = read(name);
         let had = w.agents.len();
         w.agents.retain(|c| c.conv != conv);
-        if w.agents.len() != had { write(name, &w); }
+        if w.agents.len() != had { let _ = write(name, &w); }
     }
 }
 
-/// Those that were lost, leads first, given once: from here they are among the closed, for `mallee sub resume`.
-/// And whether an agy or grok was open then.
-pub(crate) fn take() -> (Vec<Closed>, bool) {
-    let Some(_lock) = lock() else { return (vec![], false) };
+/// Those that were lost, leads first, and whether an agy or grok was open then. They stay until answered; `lock` held.
+fn lost() -> (Vec<Closed>, bool) {
     let Working { agents: mut all, mut unlisted, .. } = read("lost.json");
     let working = read("working.json");
-    let stale = gone(&working.server);
-    if stale {
+    if gone(&working.server) {
         unlisted |= working.unlisted;
         add(&mut all, working.agents);
+        // (kept where it was until it stands in the other)
+        if write("lost.json", &Working { server: String::new(), agents: all.clone(), unlisted }) {
+            let _ = std::fs::remove_file(session::config_file("working.json"));
+        }
     }
-    all.retain(|c| close::keep(c).is_ok());
-    let _ = std::fs::remove_file(session::config_file("lost.json"));
-    if stale { let _ = std::fs::remove_file(session::config_file("working.json")); }
     let mut ordered: Vec<Closed> = vec![];
     while !all.is_empty() {
         let next = all.iter().position(|c| !all.iter().any(|l| l.conv == c.lead)).unwrap_or(0);
@@ -132,33 +130,70 @@ pub(crate) fn take() -> (Vec<Closed>, bool) {
     (ordered, unlisted)
 }
 
-/// Starts exactly those, by a person's yes; what became of each.
-pub(crate) fn go_on(shown: &[Closed]) -> Vec<String> {
-    shown.iter().map(|c| close::start(c, halt::Who::now()).unwrap_or_else(|e| e)).collect()
+/// Which list this is: an answer is to the one that was shown.
+fn stamp(lost: &[Closed]) -> String { lost.iter().map(|c| c.conv.as_str()).collect::<Vec<_>>().join(",") }
+
+#[derive(serde::Serialize)]
+pub(crate) struct Row { pub name: String, pub agent: String, pub task: String, pub folder: String }
+
+/// What is asked, the same in the terminal and the browser.
+#[derive(serde::Serialize)]
+pub(crate) struct Offer { pub stamp: String, pub rows: Vec<Row>, pub notes: Vec<String> }
+
+/// The offer that waits for an answer, if one does.
+pub(crate) fn offer() -> Option<Offer> {
+    let (lost, unlisted) = { let _lock = lock()?; lost() };
+    if lost.is_empty() { return None; }
+    let rows = lost.iter().map(|c| row(c, || close::conversation(&c.agent, &c.conv, &c.cwd).map(|t| t.asked).unwrap_or_default())).collect();
+    let mut notes = vec![];
+    if unlisted { notes.push("agy and grok aren't in this list.".into()); }
+    notes.push("They come back in their conversations and ask before they change anything. Nothing is sent to them.".into());
+    // (it has no such question to put: `agents::may`)
+    if lost.iter().any(|c| c.agent == "pi") { notes.push("pi asks for nothing: it changes things without asking.".into()); }
+    let everywhere = halt::all().iter().any(|h| h.place == halt::EVERYWHERE);
+    notes.extend(stopped(everywhere, lost.iter().filter_map(|c| halt::over(&c.cwd)).map(|h| plain(&halt::named(&h.place))).collect()));
+    Some(Offer { stamp: stamp(&lost), rows, notes })
+}
+
+/// The answer to the offer with that stamp, once, wherever it is given: what became of each that was started. Either
+/// way they are among the closed from here on, for `mallee sub resume`. An error: it was answered already, or changed.
+pub(crate) fn answer(shown: &str, yes: bool, who: halt::Who) -> Result<Vec<String>, String> {
+    let list = {
+        let _lock = lock().ok_or("The list couldn't be read. Nothing was started.")?;
+        let (list, _) = lost();
+        if list.is_empty() || stamp(&list) != shown { return Err("It was answered already, or the list changed. Nothing was started.".into()); }
+        if let Some(c) = list.iter().find(|c| close::keep(c).is_err()) { return Err(format!("{} couldn't be written down. Nothing was started.", plain(c.called()))); }
+        let _ = std::fs::remove_file(session::config_file("lost.json"));
+        list
+    };
+    if !yes { return Ok(vec![]); }
+    Ok(list.iter().map(|c| close::start(c, who).unwrap_or_else(|e| e)).collect())
 }
 
 /// As long as a sub's name can be.
 const NAME: usize = 16;
 
-/// One row each, in straight columns: name, agent, task, and the folder last. One without a name goes by its thread's
-/// `title`, cut to a name's width.
-fn rows(lost: &[Closed], title: impl Fn(&Closed) -> String) -> Vec<String> {
-    let name = |c: &Closed| {
-        let own = plain(c.called());
-        if !own.is_empty() { return own; }
-        let title = plain(&title(c));
-        match title.trim() {
+/// What a row says. One without a name goes by its thread's `title`, cut to a name's width.
+fn row(c: &Closed, title: impl FnOnce() -> String) -> Row {
+    let mut name = plain(c.called());
+    if name.is_empty() {
+        let title = plain(&title());
+        name = match title.trim() {
             "" => "no name".into(),
             t if t.chars().count() > NAME => t.chars().take(NAME - 1).chain(['…']).collect(),
             t => t.into(),
-        }
-    };
-    let cells: Vec<[String; 3]> = lost.iter().map(|c| [name(c), c.agent.clone(), plain(&c.task).chars().take(40).collect()]).collect();
-    let wide = |i: usize| cells.iter().map(|c| c[i].chars().count()).max().unwrap_or(0);
-    let (name, agent, task) = (wide(0), wide(1), wide(2));
-    cells.iter().zip(lost).map(|([n, a, t], c)| {
-        let t = if task == 0 { String::new() } else { format!("{t:<task$}  ") };
-        format!("  {n:<name$}  {a:<agent$}  {t}{}", plain(&c.cwd))
+        };
+    }
+    Row { name, agent: c.agent.clone(), task: plain(&c.task).chars().take(40).collect(), folder: plain(&c.cwd) }
+}
+
+/// One line each, in straight columns: name, agent, task, and the folder last.
+fn columns(rows: &[Row]) -> Vec<String> {
+    let wide = |of: fn(&Row) -> &String| rows.iter().map(|r| of(r).chars().count()).max().unwrap_or(0);
+    let (name, agent, task) = (wide(|r| &r.name), wide(|r| &r.agent), wide(|r| &r.task));
+    rows.iter().map(|r| {
+        let t = if task == 0 { String::new() } else { format!("{:<task$}  ", r.task) };
+        format!("  {:<name$}  {:<agent$}  {t}{}", r.name, r.agent, r.folder)
     }).collect()
 }
 
@@ -186,18 +221,23 @@ fn answers(key: &KeyEvent, stood: Duration) -> Option<bool> {
     }
 }
 
-/// Words being typed as it opens never answer: any key that is no answer has it stand anew.
-fn answer() -> bool {
-    if terminal::enable_raw_mode().is_err() { return false; }
+/// Words being typed as it opens never answer: any key that is no answer has it stand anew. None: `gone` said that it
+/// was answered elsewhere meanwhile.
+fn pressed(gone: impl Fn() -> bool) -> Option<bool> {
+    if terminal::enable_raw_mode().is_err() { return Some(false); }
     let mut drawn = Instant::now();
     let said = loop {
-        match event::read() {
-            Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match answers(&key, drawn.elapsed()) {
-                Some(said) => break said,
-                None => drawn = Instant::now(),
+        match event::poll(Duration::from_millis(500)) {
+            Ok(false) => if gone() { break None },
+            Ok(true) => match event::read() {
+                Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match answers(&key, drawn.elapsed()) {
+                    Some(said) => break Some(said),
+                    None => drawn = Instant::now(),
+                },
+                Err(_) => break Some(false),
+                _ => {}
             },
-            Err(_) => break false,
-            _ => {}
+            Err(_) => break Some(false),
         }
     };
     let _ = terminal::disable_raw_mode();
@@ -207,25 +247,22 @@ fn answer() -> bool {
 /// Asked in a person's terminal before mallee's screen, once. Anything but yes starts nothing.
 pub fn ask() {
     if halt::by_agent() || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() { return; }
-    let (lost, unlisted) = take();
-    if lost.is_empty() { return; }
+    let Some(offer) = offer() else { return };
     println!("These were working:");
-    for row in rows(&lost, |c| close::conversation(&c.agent, &c.conv, &c.cwd).map(|t| t.asked).unwrap_or_default()) { println!("{row}"); }
-    if unlisted { println!("agy and grok aren't in this list."); }
-    println!("They come back in their conversations and ask before they change anything. Nothing is sent to them.");
-    // (it has no such question to put: `agents::may`)
-    if lost.iter().any(|c| c.agent == "pi") { println!("pi asks for nothing: it changes things without asking."); }
-    let everywhere = halt::all().iter().any(|h| h.place == halt::EVERYWHERE);
-    let places = lost.iter().filter_map(|c| halt::over(&c.cwd)).map(|h| plain(&halt::named(&h.place))).collect();
-    if let Some(line) = stopped(everywhere, places) { println!("{line}"); }
+    for line in columns(&offer.rows) { println!("{line}"); }
+    for note in &offer.notes { println!("{note}"); }
     print!("Go on? [y/N] ");
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    let yes = answer();
+    let gone = || lock().is_some_and(|_lock| stamp(&lost().0) != offer.stamp);
+    let Some(yes) = pressed(gone) else {
+        let left = lock().is_some_and(|_lock| !lost().0.is_empty());
+        return println!("\n{}", if left { "The list changed. Nothing was started: mallee asks again next time." } else { "Answered elsewhere." });
+    };
     println!("{}", if yes { "y" } else { "n" });
-    if yes {
-        for line in go_on(&lost) { println!("{line}"); }
-    } else {
-        println!("Nothing was started. mallee sub resume lists them.");
+    match answer(&offer.stamp, yes, halt::Who::now()) {
+        Err(e) => println!("{e}"),
+        Ok(said) if yes => for line in said { println!("{line}"); },
+        Ok(_) => println!("Nothing was started. mallee sub resume lists them."),
     }
 }
 
@@ -243,10 +280,9 @@ fn only_a_server_that_surely_runs_no_more_is_gone() {
 fn the_list_stands_in_columns_and_a_stop_names_its_project() {
     let one = |name: &str, task: &str, cwd: &str| Closed { name: name.into(), agent: "claude".into(), task: task.into(), cwd: cwd.into(), ..Default::default() };
     let koala = Closed { root: session::config_file("agent").to_string_lossy().into_owned(), ..one("", "", "/home/agent") };
-    let lead = |conv: &str| Closed { conv: conv.into(), ..one("", "", "/shop") };
-    assert_eq!(rows(&[lead("a"), lead("b")], |c| if c.conv == "a" { "Mind the shop while I am out".into() } else { String::new() }),
-        ["  Mind the shop w…  claude  /shop", "  no name           claude  /shop"]);
-    assert_eq!(rows(&[koala, one("painter", "Paint the shelf", "/shop")], |_| String::new()),
+    let lead = |title: &str| row(&one("", "", "/shop"), || title.into());
+    assert_eq!(columns(&[lead("Mind the shop while I am out"), lead("")]), ["  Mind the shop w…  claude  /shop", "  no name           claude  /shop"]);
+    assert_eq!(columns(&[row(&koala, String::new), row(&one("painter", "Paint the shelf", "/shop"), String::new)]),
         ["  koala    claude                   /home/agent", "  painter  claude  Paint the shelf  /shop"]);
     assert_eq!(stopped(false, vec!["shop".into(), "shop".into()]).unwrap(), "The agents of shop are stopped: nothing goes to them until you lift that.");
     assert!(stopped(true, vec!["shop".into()]).unwrap().starts_with("All agents are") && stopped(false, vec![]).is_none());
