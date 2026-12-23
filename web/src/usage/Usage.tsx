@@ -6,6 +6,7 @@ import { Rows } from "../pieces/Empty.tsx";
 import { Top } from "../Top.tsx";
 import type { AgentName, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "../wire.ts";
 import {
+  agentSubtitle,
   BY_OPTIONS,
   cachedOf,
   DAY_OPTIONS,
@@ -13,7 +14,6 @@ import {
   fmtPricesDate,
   fmtTokens,
   fmtUsd,
-  hasMultipleAccounts,
   isCounting,
   isDayDisabled,
   isLimitHot,
@@ -28,7 +28,6 @@ import {
   totalTokens,
   USAGE_FULL_DAYS,
   usageStatusText,
-  withoutText,
   whyLabel,
   type UsageDays,
 } from "./usage.ts";
@@ -42,13 +41,13 @@ export interface UsageProps {
 
 const POLL_MS = 2000;
 
-function AgentNameCell({ name, account }: { name: AgentName; account?: string }): JSX.Element {
+function AgentNameCell({ name, subtitle }: { name: AgentName; subtitle?: string }): JSX.Element {
   return (
     <span class="us-agent">
       <Logo agent={name} />
       <span class="us-an">
         <span>{name}</span>
-        {account && <small>{account}</small>}
+        {subtitle && <small>{subtitle}</small>}
       </span>
     </span>
   );
@@ -61,24 +60,25 @@ function Limits({ agents, now }: { agents: readonly UsageAgent[]; now: Date }): 
       <div class="us-hdr"><h2 id="us-limits">Limits</h2></div>
       {ordered.map((agent) => {
         if (agent.limits.length === 0) {
+          const subtitle = agentSubtitle(agent);
           return (
             <div key={agent.name} class="us-lim">
-              <AgentNameCell name={agent.name} />
+              <AgentNameCell name={agent.name} {...(subtitle !== undefined && { subtitle })} />
               <span class="us-none">{whyLabel(agent.limits_why)}</span>
             </div>
           );
         }
-        const multi = hasMultipleAccounts(agent.limits);
+        const multi = new Set(agent.limits.map((l) => l.account ?? "")).size > 1;
         return agent.limits.map((lim, idx) => {
           const prev = idx > 0 ? agent.limits[idx - 1] : undefined;
           const same = prev !== undefined && (prev.account ?? "") === (lim.account ?? "");
           const pct = limitPercent(lim);
           const hot = isLimitHot(lim);
-          const account = multi && lim.account ? lim.account : undefined;
+          const subtitle = agentSubtitle(agent, lim.account, multi);
           const time = limitTimeText(lim, now);
           return (
             <div key={`${agent.name}-${lim.account ?? ""}-${lim.name}-${idx}`} class={`us-lim${hot ? " us-full" : ""}${same ? " us-same" : ""}`}>
-              {same ? <span class="us-agent" /> : <AgentNameCell name={agent.name} {...(account !== undefined && { account })} />}
+              {same ? <span class="us-agent" /> : <AgentNameCell name={agent.name} {...(subtitle !== undefined && { subtitle })} />}
               <span class="us-w">{lim.name}</span>
               {pct !== undefined ? (
                 <>
@@ -212,7 +212,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   const rows = data?.used ?? [];
   const totals = totalTokens(rows);
   const pricesDate = fmtPricesDate(data?.prices_of);
-  const without = withoutText(data?.no_price_for, data?.no_model);
+  const without = data?.without;
   const own = ownCostText(data?.own_cost);
   const byTitle = BY_OPTIONS.find((o) => o.value === by)?.label ?? "Agent";
   const status = data ? usageStatusText(counted30, data.as_of, now) : "";

@@ -70,10 +70,13 @@ export function sortAgents(agents: readonly UsageAgent[]): UsageAgent[] {
   });
 }
 
-/** True only when an agent reports more than one distinct account name. */
-export function hasMultipleAccounts(limits: readonly UsageLimit[]): boolean {
-  const seen = new Set(limits.map((l) => l.account ?? ""));
-  return seen.size > 1;
+/** Display subtitle under an agent name: account (when several) and/or plan name (`"plus"` -> `"Plus"`). */
+export function agentSubtitle(agent: UsageAgent, account?: string, showAccount = false): string | undefined {
+  const plan = agent.plans?.find((p) => (p.account ?? "") === (account ?? ""))?.name;
+  const parts: string[] = [];
+  if (showAccount && account) parts.push(account);
+  if (plan) parts.push(plan.slice(0, 1).toUpperCase() + plan.slice(1));
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 /** Known percentage (0..100), or `undefined` when not known. Never turns unknown into 0%. */
@@ -125,7 +128,7 @@ export function rowLabel(row: UsageUsed, by: UsageBy, now: Date): string {
     case "project":
       return row.project || "Other folders";
     case "model":
-      return row.model || "unnamed replies";
+      return row.model || "requests that name no model";
     case "day":
       return row.day ? fmtDayLabel(row.day, now) : "";
     case "thread":
@@ -140,16 +143,6 @@ export function rowDetail(row: UsageUsed): string {
     parts.push(row.subs === 1 ? "with 1 helper" : `with ${row.subs} helpers`);
   }
   return parts.join(" · ");
-}
-
-export function withoutText(ids: readonly string[] | undefined, noModel?: number): string | undefined {
-  const parts: string[] = [];
-  const named = ids?.filter((id) => id !== "") ?? [];
-  if (named.length > 0) parts.push(`Without ${named.join(", ")}: no price known.`);
-  if (noModel !== undefined && noModel > 0) {
-    parts.push(noModel === 1 ? "Without 1 request that names no model." : `Without ${noModel} requests that name no model.`);
-  }
-  return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
 export function ownCostText(costs: readonly UsageCost[] | undefined): string | undefined {

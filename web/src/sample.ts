@@ -698,6 +698,7 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAns
     },
     {
       name: "codex",
+      plans: [{ name: "plus" }],
       limits: [
         {
           name: "week",
@@ -770,6 +771,7 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAns
     agents,
     at_api_rates: usd(217.44),
     no_price_for: ["GLM 6"],
+    without: "Without GLM 6: no price known.",
     prices_of: "2026-12-23",
     own_cost: [
       { from: "opencode", usd: usd(6.62), replies: s(20) },

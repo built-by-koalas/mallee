@@ -472,7 +472,8 @@ export interface UsageLimit {
   from: string;
   as_of: string;
 }
-export interface UsageAgent { name: AgentName; limits: UsageLimit[]; limits_why?: UsageWhy }
+export interface UsagePlan { account?: string; name: string }
+export interface UsageAgent { name: AgentName; plans?: UsagePlan[]; limits: UsageLimit[]; limits_why?: UsageWhy }
 export interface UsageCost { usd: number; from: string; replies: number }
 export interface UsageUsed {
   agent?: AgentName;
@@ -509,6 +510,8 @@ export interface UsageAnswer {
   no_price_for?: string[];
   /** Requests without a model name (left out of `at_api_rates`). */
   no_model?: number;
+  /** Ready-made line under the API-rates sum; missing when there is nothing to leave out. */
+  without?: string;
   prices_of?: string;
   own_cost?: UsageCost[];
   used: UsageUsed[];

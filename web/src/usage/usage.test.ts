@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { UsageLimit } from "../wire.ts";
 import {
+  agentSubtitle,
   asOfText,
   fmtDayLabel,
   fmtPricesDate,
   fmtTokens,
-  hasMultipleAccounts,
   isCounting,
   isDayDisabled,
   isLimitHot,
@@ -20,7 +20,6 @@ import {
   sortAgents,
   totalTokens,
   usageStatusText,
-  withoutText,
 } from "./usage.ts";
 
 test("fmtTokens formats k and M cleanly", () => {
@@ -52,10 +51,12 @@ test("limitTimeText matches approved wording for resets, goes on and unknown end
   assert.equal(limitTimeText({ name: "week", reached: true, from: "t", as_of: sameDay }, now), "end not known");
 });
 
-test("hasMultipleAccounts shows account only when more than one exists", () => {
-  const l = (account?: string): UsageLimit => ({ name: "week", reached: false, from: "t", as_of: "2026-12-23T12:00:00Z", ...(account ? { account } : {}) });
-  assert.equal(hasMultipleAccounts([l(), l()]), false);
-  assert.equal(hasMultipleAccounts([l(), l("work")]), true);
+test("agentSubtitle formats account and plan name cleanly", () => {
+  assert.equal(agentSubtitle({ name: "codex", limits: [], plans: [{ name: "plus" }] }), "Plus");
+  assert.equal(agentSubtitle({ name: "claude", limits: [] }, "work", true), "work");
+  assert.equal(agentSubtitle({ name: "claude", limits: [] }, "work", false), undefined);
+  assert.equal(agentSubtitle({ name: "codex", limits: [], plans: [{ account: "work", name: "pro" }] }, "work", true), "work · Pro");
+  assert.equal(agentSubtitle({ name: "codex", limits: [], plans: [{ account: "work", name: "pro" }] }, "other", true), "other");
 });
 
 test("sortAgents follows approved order", () => {
@@ -75,13 +76,6 @@ test("totals, labels, prices date and footers match approved strings", () => {
   assert.equal(fmtDayLabel("2026-12-23", now), "Today");
   assert.equal(fmtDayLabel("2026-12-22", now), "Tue 22 Dec");
   assert.equal(fmtPricesDate("2026-12-23"), "23 Dec");
-  assert.equal(withoutText(["GLM 6"]), "Without GLM 6: no price known.");
-  assert.equal(withoutText(undefined, 1), "Without 1 request that names no model.");
-  assert.equal(withoutText([], 3), "Without 3 requests that name no model.");
-  assert.equal(withoutText(["GLM 6"], 3), "Without GLM 6: no price known. Without 3 requests that name no model.");
-  assert.equal(withoutText([""]), undefined);
-  assert.equal(withoutText([], 0), undefined);
-  assert.equal(withoutText([]), undefined);
   assert.equal(ownCostText([{ from: "opencode", usd: 6.62, replies: 4 }, { from: "pi", usd: 2.1, replies: 2 }]), "opencode $6.62, pi $2.10");
   assert.deepEqual(
     totalTokens([
@@ -91,7 +85,7 @@ test("totals, labels, prices date and footers match approved strings", () => {
     { input: 300, cached: 820, output: 70 },
   );
   assert.equal(rowLabel({ project: "", input: 0, output: 0, replies: 0 }, "project", now), "Other folders");
-  assert.equal(rowLabel({ model: "", input: 0, output: 0, replies: 0 }, "model", now), "unnamed replies");
+  assert.equal(rowLabel({ model: "", input: 0, output: 0, replies: 0 }, "model", now), "requests that name no model");
   assert.equal(rowDetail({ project: "shop", subs: 3, input: 0, output: 0, replies: 0 }), "shop · with 3 helpers");
 });
 
