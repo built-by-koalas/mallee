@@ -364,6 +364,7 @@ impl Target {
         if !empty || asks::may_ask(&self.agent, &screen) || live::sign_in(&screen) {
             return Err("Finish the current prompt in Terminal".into());
         }
+        mux::may_key(&self.pane, &self.agent)?;
         mux::under().press(&self.pane, command)
     }
 
