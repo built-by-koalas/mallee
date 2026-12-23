@@ -581,7 +581,7 @@ impl Server {
         };
         // (what is kept with it is no part of what is done)
         let mut what = ask.params.clone();
-        if let Some(what) = what.as_object_mut() { for k in ["draft", "over", "seen", "done", "n"] { what.remove(k); } }
+        if let Some(what) = what.as_object_mut() { for k in ["draft", "over", "seen", "done", "n", "again"] { what.remove(k); } }
         self.once(key, format!("{} {what}", ask.method), || self.act(ask, key))
     }
 
@@ -1390,6 +1390,15 @@ mod tests {
             drop(on_its_way);
         });
         assert_eq!(ask()["error"], STOPPED);
+    }
+
+    #[test]
+    fn a_message_the_page_repeats_is_the_same_one_whatever_its_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let say = |text: &str, again: Value| server.ask(&Ask { stream: "gone".into(), method: "say".into(), params: json!({"thread": "claude:c1", "text": text, "again": again}), key: Some("press-one".into()) })["code"].clone();
+        // (no such stream: each comes to nothing, but only another message is refused for its key)
+        assert_eq!([say("Fix the cart", Value::Null), say("Fix the cart", json!(500)), say("Then the search", json!(500))], ["stream", "stream", "changed"]);
     }
 
     #[test]

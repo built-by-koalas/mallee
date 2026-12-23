@@ -375,7 +375,8 @@ export interface Calls {
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
    *  One goes from each, whichever window says it, and none once something newer was said: else `went_on`.
    *  `again`: the same words surely didn't go before, and first left the box so long ago (ms; no time, for two clocks differ).
-   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived
+   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived;
+   *  but the page's own repeat of a `say`, under its key, has it too: the key alone says whether that one arrived
    *  `with`: without `target` alone: the same agent is started on this model for these words, and `from` is what the state said
    *  as it was chosen. Is that another by now, or runs its agent by now: `gone`, and nothing was sent.
    *  Another agent in `with`, with `target` or at rest: that one takes over with these words. Answered once they are typed, up to

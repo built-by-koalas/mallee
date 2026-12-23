@@ -388,9 +388,11 @@ impl Target {
     /// As `check_input`, for one who follows it beside a terminal: a refusal says that nothing was typed, and why.
     pub(crate) fn check_phone(&self) -> Result<(), crate::serve::Refusal> {
         self.check_unattached()?;
-        self.check_input().map_err(|_| if crate::koala::works_unsaid(self) {
-            crate::serve::Refusal::Busy(format!("{} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or from the terminal.", self.agent))
-        } else { crate::serve::Refusal::Gone })
+        self.check_input().map_err(|_| match crate::koala::there_unsaid(self) {
+            Some(true) => crate::serve::Refusal::Busy(format!("{0} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or in {0}'s own terminal.", self.agent)),
+            Some(false) => crate::serve::Refusal::Unsupported(format!("{0} is there, but Mallee can't tell whether it still shows this conversation. Nothing was sent. Send it in {0}'s own terminal.", self.agent)),
+            None => crate::serve::Refusal::Gone,
+        })
     }
 
     pub(crate) fn check_unattached(&self) -> Result<(), crate::serve::Refusal> {
@@ -2611,6 +2613,7 @@ impl Session {
     // The JSON stream needs the turns changed in a batch, including edits to older tool calls.
     pub(crate) fn take_with_changes(&mut self, msg: Msg, mut changed: impl FnMut(u64, Option<Turn>)) -> Option<Msg> {
         if matches!(msg, Msg::PlanReplied) { self.plan_replies -= 1; return None; }
+        let msg = match msg { Msg::Tabs(tabs, board) if tabs.is_empty() => Msg::Tabs(self.way_back(), board), msg => msg };
         self.plan_read.take();
         // from the agent as it was before a switch, too: Start can be pressed again
         if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
@@ -3455,6 +3458,15 @@ impl Session {
         };
         self.hand_next = Some(h);
         self.dirty = true;
+    }
+
+    /// The tabs where the watcher tells of none: with a sub in front that ended it has no agent to follow, and the main agent's
+    /// stays, to go back to, with that sub's own.
+    fn way_back(&self) -> Vec<sub::Tab> {
+        let front = self.ended.clone().unwrap_or_else(|| self.pane());
+        let Some(ended) = self.tabs.iter().skip(1).find(|t| t.pane == front) else { return Vec::new() };
+        let state = if self.ended.is_some() { "ended" } else { ended.state };
+        vec![self.tabs[0].clone(), sub::Tab { state, ..ended.clone() }]
     }
 
     /// The pane of the thread in hand, though its agent ended there; "" where there is none.
