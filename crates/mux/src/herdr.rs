@@ -517,13 +517,6 @@ fn option_label(name: &str) -> String {
     format!("mallee.opt.{}", name.trim_start_matches('@'))
 }
 
-/// Whether Herdr holds mallee's sessions on this computer: a space of the app's named mallee-<…>, or,
-/// with only hc, terminals laid out as mallee's (an address with a machine in it is another's).
-pub fn has_sessions() -> bool {
-    let h = Herdr { core_only: false };
-    h.spaces().iter().any(|s| s.name.starts_with("mallee-")) || h.core_terminals(&[]).iter().any(|t| !t.contains('/'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
