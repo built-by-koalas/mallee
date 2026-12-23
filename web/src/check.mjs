@@ -545,6 +545,24 @@ const rules = {
       await p.close();
     }
   },
+  async "the page is never higher than its window, and stays where it is as the wheel is turned on at the end"() {
+    for (const path of ["/t/till?sample=long", "/t/till?sample=asksLate", "/t/window?sample=shop", "/?sample=many", "/inbox?sample=many", "/new/shop?sample=shop", "/start?sample=empty"]) await Promise.all([1280, 390].map(async (width) => {
+      const p = await browser.newPage({ viewport: { width, height: 700 } });
+      await p.goto(`${AT}${path}`);
+      await p.locator(".main:visible, .side:visible").first().waitFor();
+      if (path.includes("asksLate")) await p.locator(".q").waitFor({ timeout: 9000 });
+      await p.waitForTimeout(400);
+      for (const e of await p.locator(".scroll:visible, .list:visible").all()) {
+        await e.evaluate((e) => { e.scrollTop = e.scrollHeight; });
+        await e.hover();
+        await p.mouse.wheel(0, 600);
+      }
+      await p.locator("body").press("End");
+      await p.waitForTimeout(150);
+      assert.deepEqual(await p.evaluate(() => [document.documentElement.scrollHeight - innerHeight, scrollY]), [0, 0], `${path}, ${width} wide`);
+      await p.close();
+    }));
+  },
   async "who scrolls up from the end isn't taken back, also where something is drawn before that is heard"() {
     const p = await open("/t/till?sample=long");
     await p.locator(".log .scroll").waitFor();
