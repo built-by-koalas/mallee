@@ -52,6 +52,9 @@ pub struct Answer {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Agent {
     pub name: String,
+    /// its plan's name, by account; none: it gives none
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<super::Plan>,
     pub limits: Vec<Limit>,
     /// why none is known, where none is
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,7 +279,7 @@ fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64
             "agy" | "grok" => Why::NotAsked,
             _ => Why::Never,
         };
-        Some(Agent { name: a.to_string(), limits_why: limits.is_empty().then_some(why), limits })
+        Some(Agent { name: a.to_string(), plans: super::plans(a), limits_why: limits.is_empty().then_some(why), limits })
     }).collect();
     let not_counted = ended(&kept()).into_iter().flat_map(|e| e.2).map(|(machine, n)| {
         NotCounted { machine, why: if n == 1 { "one of its files can't be read".into() } else { format!("{n} of its files can't be read") } }

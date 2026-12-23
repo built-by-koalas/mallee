@@ -127,6 +127,25 @@ fn kept_limits(file: &Path, agent: &str, homes: &[(String, PathBuf)]) -> Option<
     Some((at, limits))
 }
 
+/// The plan of one account, by the name its agent gives it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Plan {
+    /// "" the agent's usual one
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account: String,
+    pub name: String,
+}
+
+/// The plans an agent names in its files: codex alone does. Read when asked, never kept.
+fn plans(agent: &str) -> Vec<Plan> {
+    if agent != "codex" { return vec![]; }
+    homes(agent).into_iter().filter_map(|(account, home)| Some(Plan { account, name: plan_in(&files(&home.join("sessions"), now()))? })).collect()
+}
+
+/// By the newest of these files that names one.
+// ponytail: the twenty newest are looked into, for an older one may name a plan that is no more
+fn plan_in(files: &[(PathBuf, i64)]) -> Option<String> { files.iter().take(20).find_map(|f| read("codex", &f.0).plan.clone()) }
+
 fn from(agent: &str) -> &'static str { if agent == "codex" { "codex's session files" } else { "claude's session files" } }
 
 fn folder(agent: &str) -> Option<&'static str> {
@@ -256,6 +275,8 @@ struct Seen {
     ended: Option<i64>,
     /// the model that replied last
     model: String,
+    /// the plan's own name, as told last: "plus"
+    plan: Option<String>,
 }
 
 impl Seen {
@@ -321,6 +342,7 @@ fn codex_entry(e: &Value, at: i64, seen: &mut Seen) {
         let r = &p["rate_limits"];
         // another plan's or one model's says nothing of codex's own; after a refusal one with no windows comes ("premium")
         if r["limit_id"].as_str().is_some_and(|id| id != "codex") { return; }
+        if let Some(plan) = r["plan_type"].as_str() { seen.plan = Some(plan.into()); }
         for w in [&r["primary"], &r["secondary"]] {
             let Some(used) = w["used_percent"].as_f64() else { continue };
             seen.windows.push((at, Window { minutes: w["window_minutes"].as_i64().unwrap_or(0), used: Some(used), resets_at: w["resets_at"].as_i64() }));
@@ -503,6 +525,18 @@ mod tests {
         let words = json!({"timestamp": t(NOW - 8), "type": "response_item", "payload": {"type": "function_call_output", "output": refused(NOW - 8)[1].to_string()}});
         let l = said("codex", &[&[two, words]], NOW);
         assert_eq!(l.iter().map(|l| (l.name.as_str(), l.reached)).collect::<Vec<_>>(), [("5 hours", false), ("week", false)]);
+    }
+
+    #[test]
+    fn a_plan_is_named_by_the_newest_file_that_names_one() {
+        let dir = std::env::temp_dir().join(format!("mallee-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let told = |id: &str, plan: Value| json!({"timestamp": t(NOW - 9), "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": id, "plan_type": plan}}}).to_string() + "\n";
+        // the newest names none, and another limit's plan isn't codex's own
+        let files: Vec<_> = [told("codex", Value::Null) + &told("premium", json!("other")), told("codex", json!("plus")) + &told("codex", json!("pro")), told("codex", json!("free"))]
+            .into_iter().enumerate().map(|(i, text)| { let p = dir.join(format!("{i}.jsonl")); std::fs::write(&p, text).unwrap(); (p, NOW - i as i64) }).collect();
+        assert_eq!((plan_in(&files).as_deref(), plan_in(&files[..1])), (Some("pro"), None));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
