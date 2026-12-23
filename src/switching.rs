@@ -257,6 +257,8 @@ pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> 
         }
         sub::not_replaced(&old, &new)?;
         // (whoever has the other one in hand goes along to this one, as after any switch: `follows`)
+        // (on the same conversation, also where this one once had another's handed to it)
+        mux::untag(&old, "handed");
         if let Some(pid) = mux::pid(&new) { mux::tag(&old, "replaced", &format!("{new} {pid} {}", s.conv)); }
         mux::close(&new);
     }

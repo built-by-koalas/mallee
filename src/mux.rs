@@ -2527,11 +2527,12 @@ while True:
             crate::sub::replace(&here, &old, &new, "", None, 0).unwrap();
             let after = [crate::switching::follows(&old, "x1"), crate::switching::follows(&old, "x2")];
             let mut ended = false;
+            window.live_from = Some(crate::session::now());
             for _ in 0..100 {
                 if window.pane() == new { break; }
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, Msg::Ended(..)); window.take(msg); }
             }
-            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len());
+            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len(), window.live_from, window.note.contains("codex is no longer picked"));
             let shown: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
             // another one has it in hand: said as it is, and the next message starts nobody
             tag(&new, "follower", &std::os::unix::process::parent_id().to_string());
@@ -2541,10 +2542,23 @@ while True:
             late.take(told);
             late.say("And the search");
             let refused = matches!(late.rx.try_recv(), Ok(Msg::SendFailed(_, why)) if why.contains("Nothing was sent"));
-            let late = (refused, late.home(), late.starting.is_none());
+            let mut late = (refused, late.home(), late.starting.is_none());
+            // one started again on the same conversation is no such case: it is found as ever, whoever has it
+            let said = tagged(&new, "replaced");
+            untag(&new, "replaced");
+            let one = shown("one", "agy", AGY);
+            for (k, v) in [("conv", "x1"), ("replaced", said.as_str()), ("follower", tagged(&new, "follower").as_str())] { tag(&one, k, v); }
+            let mut again = shows();
+            again.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
+            again.goes_on_in(one);
+            let told = again.rx.try_recv().unwrap();
+            again.take(told);
+            again.say("And the search");
+            late.0 &= matches!(again.rx.try_recv(), Ok(Msg::SendFailed(_, why)) if why.contains("already has a chat open"));
+            late.2 &= again.starting.is_none();
             let _ = tmux::run(&["kill-server"]);
             assert_eq!((before, after), (None, [Some(new), None]));
-            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1));
+            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, true), "and nothing of the new conversation is hidden as old");
             let turn = |kind: &str, from: &str, to: &str| (kind.to_string(), from.to_string(), to.to_string());
             assert_eq!(shown, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
             assert_eq!(late, (true, true, true));
