@@ -245,6 +245,19 @@ fn pane_file(pane: &str, purpose: &str) -> Result<std::fs::File, String> {
         .open(dir.join(format!("{purpose}-{}", crate::hex(pane.as_bytes())))).map_err(|e| e.to_string())
 }
 
+/// The person themself ends the agent that runs there now: whoever started it hears that. In a file, for the pane goes.
+pub(crate) fn person_ends(p: &Pane) {
+    use std::io::Write;
+    if let Ok(mut file) = pane_file(&p.id, "ended-by-person") { let _ = file.set_len(0).and_then(|()| write!(file, "{}", p.pid)); }
+}
+
+/// Just now: in a shell of the person's own the next agent has the same pane and the same process, and can fail by itself.
+pub(crate) fn person_ended(p: &Pane) -> bool {
+    let file = crate::config_file("locks").join(format!("ended-by-person-{}", crate::hex(p.id.as_bytes())));
+    let just_now = || std::fs::metadata(&file).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().map_or(true, |ago| ago < std::time::Duration::from_secs(60)));
+    p.pid != 0 && just_now() && std::fs::read_to_string(&file).is_ok_and(|pid| pid == p.pid.to_string())
+}
+
 pub(crate) fn pane_lock(pane: &str, purpose: &str) -> Result<Option<std::fs::File>, String> {
     let file = pane_file(pane, purpose)?;
     match file.try_lock() {
@@ -3298,6 +3311,23 @@ while True:
             assert!(argv.contains("--model sonnet") && told.contains("/handoffs/") && told.trim_end().ends_with("Go on with the search"), "{argv} {told}");
             assert_eq!(labels, Some(("browser".into(), "sonnet".into(), String::new(), String::new(), true)));
             assert!(closed && again);
+        });
+    }
+
+    #[test]
+    fn one_that_the_person_just_ended_did_not_fail() {
+        // (in a home of its own: it writes)
+        apart("one_that_the_person_just_ended_did_not_fail", || {
+            let gone = Pane { id: "%99999993".into(), pid: 99_999_993, agent: "claude".into(), alive: Some(false), ..Default::default() };
+            assert_eq!(crate::sub::state(&gone), crate::sub::State::Failed);
+            person_ends(&gone);
+            assert_eq!(crate::sub::state(&gone), crate::sub::State::Idle);
+            // another process there, and one much later in the same shell
+            assert_eq!(crate::sub::state(&Pane { pid: 99_999_994, ..gone.clone() }), crate::sub::State::Failed);
+            let file = crate::config_file("locks").join(format!("ended-by-person-{}", crate::hex(gone.id.as_bytes())));
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(61)).unwrap();
+            assert_eq!(crate::sub::state(&gone), crate::sub::State::Failed);
+            std::fs::remove_file(file).unwrap();
         });
     }
 

@@ -1,6 +1,8 @@
 /** What mallee's server and this page say to each other. The server passes on the stream it gives a phone (`mallee
  *  connect --koala --sessions`, docs/commands.md), so a name here is the name there. Nothing else in the page reads JSON. */
 
+import type { FindCalls } from "./find/calls.ts";
+
 export type ThreadId = string;
 export type AgentName = "claude" | "codex" | "agy" | "grok" | "opencode" | "pi" | (string & {});
 export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
@@ -36,9 +38,9 @@ export interface Row {
   /** its agent runs */
   live: boolean;
   helpers: number;
-  /** pinned in the terminal: it stands first in its project */
+  /** pinned, here or in the terminal: it stands first in its project */
   pinned?: true;
-  /** muted in the terminal: it is never `unread`, and nothing calls for the person on its account but a question */
+  /** muted, here or in the terminal: it is never `unread`, and nothing calls for the person on its account but a question */
   muted?: true;
 }
 
@@ -92,6 +94,9 @@ export interface Turn {
   patch?: string;
   /** the patch is only its beginning: the lines added and removed in all */
   cut?: [number, number];
+  /** what the person added to these words. A sent message with files is known again by their ids, not by its words; and as with
+   *  words only by a turn after its own `through`, each turn for one message: the same picture can be sent twice */
+  added?: { id: string; name: string }[];
   /** of a thought */
   seconds?: number;
   /** Markdown */
@@ -324,10 +329,27 @@ export interface Places {
   }[];
 }
 
+/** A picture or a file that was added to a message: `POST /api/file` answers `{ result: Added }`, or an error with its code.
+ *  The body is its bytes, as `application/octet-stream`, 1 byte to 20 MB. Beside the key it has `x-mallee-stream`, the window's, and
+ *  `x-mallee-thread` and `x-mallee-name`, each by `encodeURIComponent`; the thread is the open one, or "new". Once it is answered it
+ *  stands in that thread's box: `kept` has it, and a `draft` needn't name it. Two at once in all, else `busy`: try that one
+ *  again. `big`: over 20 MB. `full`: no room */
+export interface Added {
+  id: string;
+  /** made harmless: this is what the agent reads */
+  name: string;
+  size: number;
+  /** of a picture */
+  type?: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  width?: number;
+  height?: number;
+}
+
 /** A message that waits for its agent. The server keeps it, so another window and the next start have it too. */
 export interface Waiting {
   id: string;
   text: string;
+  files?: Added[];
   /** why neither it nor any after it goes by itself: it may be there already, or half typed. Never sent again: the person
    *  looks, then takes it out (`unqueue`) or says it anew */
   held?: string;
@@ -341,6 +363,7 @@ export interface Sent {
   /** of the `say` or `start` they went with */
   key: string;
   text: string;
+  files?: Added[];
   /** the last turn the page had then */
   seen: number;
   /** sent for sure. Never told of words an agent was started for */
@@ -356,7 +379,7 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
-export interface Calls {
+export interface Calls extends FindCalls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
    *  or loaded again are still on their way there: after a second the page says "Still sending" */
@@ -451,6 +474,14 @@ export interface Calls {
   stop: { params: Record<string, never>; result: true };
   /** 4. The plan the open thread's agent gave last, whole */
   plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
+  /** What a `/` can go on with. `text` goes into the box and nothing is sent; without it, it needs the agent's own screen.
+   *  No `commands`: this agent can't be asked for them. `agent`: the one chosen in the box, else the thread's */
+  commands: { params: { thread: ThreadId; agent?: AgentName }; result: { agent: AgentName; commands?: { name: string; about: string; kind: "own" | "skill"; text?: string }[] } };
+  /** What an `@` can go on with: names of files in the thread's folder. `text` goes in place of the `@` and of `typed`, which is all
+   *  after it. One asked while another is on its way: that one is refused as `changed` */
+  names: { params: { thread: ThreadId; typed: string }; result: { names: { path: string; text: string; folder?: true; changed?: true }[] } };
+  /** Takes one out of the box. It is deleted, unless words that wait or went have it */
+  unadd: { params: { thread: ThreadId | "new"; id: string }; result: true };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
@@ -467,7 +498,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  switch, fork, take_back and keep. */
+ *  switch, fork, take_back, keep, rename, mark, thread_end and thread_delete. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =

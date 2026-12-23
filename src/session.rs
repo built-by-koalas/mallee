@@ -85,6 +85,10 @@ pub enum Msg {
     /// what the dashboard's reader read of each worktree here
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),
+    /// a thread as it was written when the person was asked whether to delete it: which look, and `kept::written`
+    Written(u64, Result<String, String>),
+    /// what came of the delete that was done beside the screen
+    Deleted(Result<(), String>),
     /// words said to a dashboard row's agent: which message, its target, and whether they were
     Told(u64, String, Result<(), String>),
     /// turns of the conversation followed under this epoch

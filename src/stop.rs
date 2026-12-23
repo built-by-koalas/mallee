@@ -130,7 +130,11 @@ impl App {
         }
         // what leaving the thread would lose is asked before anything ends
         if act == Act::Thread && front { self.keep_draft()?; }
-        if let sub::Stopped::Changed(now) = sub::stop_agent(pane, subs)? { return Ok(Some(now)); }
+        match sub::stop_agent(pane, subs)? {
+            sub::Stopped::All => {}
+            sub::Stopped::Changed(now) => return Ok(Some(now)),
+            sub::Stopped::Part(e) => return Err(e),
+        }
         if act == Act::Agent {
             self.session.note = match subs.len() {
                 0 => format!("Stopped {name}"),

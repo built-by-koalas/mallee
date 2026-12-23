@@ -3,6 +3,7 @@ import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { withAdded } from "./places.ts";
 import { comes, list, nothing } from "./list.ts";
+import { Laid, LIES } from "./find/find.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
@@ -10,6 +11,7 @@ import { apply, ask, close, endedEarly, find, refuse, type World } from "./world
 import { dresses } from "./looks.ts";
 import { drawn } from "./motion.ts";
 import { local, session } from "./store.ts";
+import { tells } from "./tells/browser.ts";
 import "./theme.css";
 import "./page.css";
 
@@ -62,6 +64,8 @@ class Page implements Does {
   /** The list waits a moment for the folders without a thread: what can be pressed must not move as they come. */
   private listed: "waits" | "soon" | "now" = "waits";
   private readonly came = nothing();
+  private readonly laid = new Laid();
+  private readonly tells = tells(() => this.world.open?.thread, (thread) => this.go({ at: "thread", thread }));
   private drawing = false;
   private went = false;
   private looked = "";
@@ -101,7 +105,14 @@ class Page implements Does {
 
   retry = (): void => this.link.retry();
 
-  ask = withAdded((method, params, key) => this.link.ask(method, params, key), () => this.world.host, ADDED);
+  ask = withAdded(async (method, params, key) => {
+    const told = await this.link.ask(method, params, key);
+    if (!("error" in told) && this.laid.lays(method, params, Date.now())) {
+      this.draw();
+      setTimeout(() => this.draw(), LIES + 100);
+    }
+    return told;
+  }, () => this.world.host, ADDED);
 
   open = (thread: ThreadId, take: boolean): void => {
     this.world = ask(this.world, thread);
@@ -182,6 +193,7 @@ class Page implements Does {
     const was = this.world.open?.thread;
     const had = was !== undefined && find(this.world.threads, was) !== undefined;
     this.world = apply(this.world, line);
+    if (line.event === "home") this.tells.hears(this.world.threads ?? [], this.world.host);
     if (this.listed === "waits" && this.world.threads) {
       this.listed = "soon";
       setTimeout(() => {
@@ -252,9 +264,11 @@ class Page implements Does {
   /** At once. `went`: to another page. It can be in the middle of a send, which goes on whatever goes wrong here. */
   private shows(went = false): void {
     try {
-      const listed = this.listed === "now" ? this.world.threads : undefined;
+      const threads = this.world.threads && this.laid.over(this.world.threads, Date.now());
+      const world = threads ? { ...this.world, threads } : this.world;
+      const listed = this.listed === "now" ? threads : undefined;
       if (listed) comes(this.came, list(listed, new Date(), this.projects));
-      const shown: Shown = { world: this.world, status: this.status, route: this.route, projects: this.projects, listed, came: this.came, now: Date.now() };
+      const shown: Shown = { world, status: this.status, route: this.route, projects: this.projects, listed, came: this.came, now: Date.now() };
       document.title = titleOf(shown);
       drawn(() => render(<App {...shown} does={this} />, this.root), went);
       this.focus();
