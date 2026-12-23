@@ -1189,7 +1189,7 @@ const rules = {
     assert.equal(await p.evaluate(() => document.activeElement?.closest("label")?.textContent), "Sonnet", "the keyboard is where it was");
     await panel.focus(); // (as after a click in Safari)
     await p.keyboard.press("Enter");
-    await p.locator(".sw-chosen").getByText("Switch to Sonnet · high").waitFor();
+    await p.locator(".sw-chosen").getByText("Switches to Sonnet · high").waitFor();
     await p.keyboard.press("Control+p");
     await panel.getByRole("textbox").fill("some");
     const top = await panel.locator(".sw-row:has(kbd)").innerText();
@@ -1278,7 +1278,7 @@ const rules = {
   async "a switch that waits or failed, chosen in any window, stands over the message box and can be put away"() {
     const p = await open("/t/till?sample=switching");
     const line = p.locator(".sw-chosen");
-    await line.getByText("Switch to sonnet · high").waitFor();
+    await line.getByText("Switches to sonnet · high").waitFor();
     await line.getByText("when claude is done, or stopped").waitFor();
     await box(p).fill("Then the window");
     await p.getByRole("button", { name: "Send when done" }).click();
