@@ -2070,7 +2070,10 @@ while True:
                 id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
             };
             let mut refused = 0;
+            // (as if the three seconds were over in which what was typed last counts as a turn)
+            let later = || untag(&pane, "acted");
             for n in 0..5 {
+                later();
                 let job = switching::choose(&pane, chosen(format!("s{n}"), &format!("model{n}"), "high", ("opus", "high"))).unwrap().expect("it rests");
                 refused += u32::from(say(&pane, "claude", &format!("words{n}")).is_err_and(|e| crate::acts::passes(&e)));
                 let runs = std::thread::spawn(move || job.run());
@@ -2081,8 +2084,18 @@ while True:
                 runs.join().unwrap();
             }
             let last = switching::read(&pane).unwrap().map(|s| (s.id, s.at));
+            // right behind a message of this very process, before the agent shows any work: a model waits, however often it is
+            // looked at, and another agent is refused, for that one never waits
+            crate::acts::mark(&pane, crate::acts::Act::Began);
+            let behind = switching::choose(&pane, chosen("m".into(), "haiku", "", ("opus", "high"))).unwrap().is_none();
+            for _ in 0..3 { switching::carry_with(&pane, |_, _, _| None).unwrap(); }
+            let behind = (behind, switching::read(&pane).unwrap().map(|s| (s.id, s.at)));
+            switching::take_back(&pane, "m").unwrap();
+            let handed = switching::choose(&pane, Switch { agent: "codex".into(), ..chosen("a".into(), "", "", ("opus", "high")) }).err();
+            later();
             // the effort alone; a switch at work waits, one from before it is given up for it; and one with words in the box isn't begun
             switching::choose(&pane, chosen("e".into(), "opus", "low", ("opus", "high"))).unwrap().unwrap().run();
+            later();
             // from the browser both are typed, though it thinks that this one runs already
             switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("opus", "low")) }).unwrap().unwrap().run();
             tag(&pane, "state", "busy");
@@ -2093,10 +2106,14 @@ while True:
             let (tx, rx) = std::sync::mpsc::channel();
             let target = crate::session::Target { pane: pane.clone(), agent: "claude".into(), conversation: "t1".into(), ..Default::default() };
             let mut window = crate::session::Session::new(dir.clone(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
-            (window.model, window.effort, window.busy) = ("opus".into(), "low".into(), true);
-            window.switch_model("haiku", None);
-            let from_terminal = (0..100).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); switching::read(&pane).unwrap() })
-                .map(|s| { let _ = switching::take_back(&pane, &s.id); (s.at, s.model, s.effort, s.was) });
+            (window.model, window.effort) = ("opus".into(), "low".into());
+            // (at work, or with a message on its way that no turn is seen of yet)
+            let from_terminal = [(true, None), (false, Some("words".to_string()))].map(|(busy, pending)| {
+                (window.busy, window.pending) = (busy, pending);
+                window.switch_model("haiku", None);
+                (0..100).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); switching::read(&pane).unwrap() })
+                    .map(|s| { let _ = switching::take_back(&pane, &s.id); (s.at, s.model, s.effort, s.was) })
+            });
             tag(&pane, "state", "done");
             tmux::run(&["send-keys", "-t", &pane, "-l", "half a thought"]).unwrap();
             for _ in 0..100 {
@@ -2114,7 +2131,9 @@ while True:
             assert_eq!(lines.lines().collect::<Vec<_>>(), said);
             assert_eq!((refused, last), (5, Some(("s4".into(), At::Done))));
             assert_eq!((waits, other, back), ([true; 2], true, true));
-            assert_eq!(from_terminal, Some((At::Waits, "haiku".into(), "low".into(), ("opus".into(), "low".into()))));
+            assert_eq!(behind, (true, Some(("m".into(), At::Waits))));
+            assert!(matches!(handed, Some(crate::session::NotSwitched::Busy(_))), "{handed:?}");
+            for waits in from_terminal { assert_eq!(waits, Some((At::Waits, "haiku".into(), "low".into(), ("opus".into(), "low".into())))); }
             assert!(matches!(draft, Some(crate::session::NotSwitched::Draft(_))), "{draft:?}");
             assert_eq!(kept, Ok(None));
         });

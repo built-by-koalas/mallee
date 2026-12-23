@@ -3649,7 +3649,9 @@ impl Session {
 
     /// `try_switch`, a refusal said in the note.
     pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
-        if self.working() && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, effort); }
+        // (a message on its way to an agent that is there is a turn as well, before it is seen at work)
+        let told = self.pending.is_some() && self.starting.is_none() && self.first.is_none() && self.state.asks.is_none();
+        if (self.working() || told) && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, effort); }
         if let Err(why) = self.try_switch(model, effort) { self.refuse(why.to_string()); }
     }
 
