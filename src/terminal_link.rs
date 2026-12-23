@@ -95,8 +95,10 @@ fn its(all: &[Process], shell: u32, agent: &str, taken: Option<u32>) -> Option<V
     // (without a shell the pane's own process is the agent)
     let taken = taken.or_else(|| root.is(agent).then_some(root.group))?;
     let job: Vec<_> = all.iter().filter(|p| p.group == taken).collect();
-    // (closed and begun again there, it says so only with its first hook: that one runs)
-    if job.is_empty() { return (!with_its_own(all, root).iter().any(|p| p.is(agent))).then(Vec::new); }
+    let below = with_its_own(all, root);
+    // The job is over: nothing of it is the shell's any more, nor in front. What the agent had started can run on in it, as a
+    // server does. (Closed and begun again there, it says so only with its first hook: that one runs)
+    if root.front != taken && !job.iter().any(|p| p.is(agent) || below.contains(p)) { return (!below.iter().any(|p| p.is(agent))).then(Vec::new); }
     let agents: Vec<_> = job.iter().copied().filter(|p| p.is(agent)).collect();
     let mut first = agents.iter().copied().filter(|p| !agents.iter().any(|q| q.pid == p.parent));
     let (Some(one), None) = (first.next(), first.next()) else { return None };
@@ -227,6 +229,11 @@ mod tests {
         // it is gone, or gone and begun again in the same shell, in front or laid aside: that one runs
         assert_eq!((of(&all, "codex", Some(99)), of(&all, "claude", Some(99))), (Some(vec![]), None));
         assert_eq!(of(&table(&["10 1 10 10 Ss+ | -zsh", "30 10 30 10 T | node /usr/bin/codex"]), "codex", Some(20)), None);
+        // it ended and left a program it had started, while the shell runs another; and what it isn't sure of: that program is in
+        // front, a script that began the agent goes on, or another one was begun there
+        let gone = |shell: &str, more: &str| of(&table(&[shell, "22 1 20 20 S | node /shop/server.js", more]), "claude", Some(20));
+        assert_eq!(gone("10 1 10 30 Ss | -bash", "30 10 30 30 S+ | sleep 985"), Some(vec![]));
+        assert_eq!((gone("10 1 10 20 Ss | -bash", "31 1 31 -1 S | cat"), gone("10 1 10 30 Ss | -bash", "20 10 20 30 T | bash ./work.sh"), gone("10 1 10 30 Ss | -bash", "30 10 30 30 S+ | claude")), (None, None, None));
         // claude by its version, and another program that begins with a digit
         let named = |runs: &str| of(&table(&["10 1 10 20 Ss | -zsh", &format!("20 10 20 20 S+ | {runs}")]), "claude", Some(20));
         assert_eq!((named("/opt/claude/2.1.7 --resume"), named("7z x shop.7z")), (Some(vec![20]), None));
