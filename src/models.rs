@@ -1520,7 +1520,9 @@ mod tests {
         ];
         assert!(may_start_in(&opus_never, "claude", "best", &claude_full, false).is_err());
         assert!(may_start_in(&opus_never, "claude", "opusplan", &claude_full, false).is_err());
-        assert!(may_start_in(&load().unwrap(), "claude", "opusplan", &claude_full, false).is_ok());
+        // (it plans on opus, which the rules here refuse by its full name; one on fable alone leaves it)
+        assert!(may_start_in(&load().unwrap(), "claude", "opusplan", &claude_full, false).is_err());
+        assert!(may_start_in(&star_fable, "claude", "opusplan", &claude_full, false).is_ok());
         // recap respects haiku never rule without running claude.
         assert!(crate::recap::write_text(crate::recap::Kind::Whole, "shop text".into()).is_none());
         // Rule 10: unnamed start on claude with no remembered model refuses with "Name a model" and sends SendFailed.
@@ -2333,7 +2335,13 @@ mod tests {
                 }
             }
         });
-        std::fs::write(codex_dir.join("rollout-shop.jsonl"), format!("{entry}\n")).unwrap();
+        // (a full window alone is no limit reached: codex refused a turn at it)
+        let refused = serde_json::json!({
+            "timestamp": crate::types::rfc3339(now - 5),
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "error": {"codex_error_info": "usage_limit_exceeded"}}
+        });
+        std::fs::write(codex_dir.join("rollout-shop.jsonl"), format!("{entry}\n{refused}\n")).unwrap();
         let claude_dir = home.join(".claude/projects/-shop");
         std::fs::create_dir_all(&claude_dir).unwrap();
         let claude_entry = serde_json::json!({
