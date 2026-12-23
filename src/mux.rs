@@ -2842,8 +2842,8 @@ while True:
             (kept_by.model, kept_by.effort) = ("two".into(), "high".into());
             kept_by.queue.push("later".to_string().into());
             kept_by.watch(false);
-            // (mallee wrote on it which conversation it has when it was opened or first seen)
-            tag(&left, "conv", "ses_1");
+            // (it says its conversation itself; no window ever wrote that on it)
+            tag(&left, "session", "ses_1");
             keep(&left, "c1", [&left, &half]).unwrap();
             let mut ended = false;
             for _ in 0..100 {
