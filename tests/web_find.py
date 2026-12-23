@@ -259,11 +259,12 @@ def ended(browser: Browser, m: Mallee) -> None:
         assert asked(w, "thread_ends", thread=thread)["waiting"] == 1 and {lead, helper, late} <= set(panes(m))
         waits = subprocess.Popen([tui_terminal.BIN, "sub", "wait", "pears", "--timeout", "40"], cwd=m.repo, env={**m.env, "TMUX_PANE": lead}, text=True, stdout=subprocess.PIPE)
         time.sleep(2)
-        assert asked(w, "thread_end", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])["ended"] == 3
+        shown = asked(w, "thread_ends", thread=thread)["stamp"]
+        assert asked(w, "thread_end", thread=thread, stamp=shown)["ended"] == 3
         assert not {lead, helper, late} & set(panes(m)) and other in panes(m), panes(m)
         heard = waits.communicate(timeout=50)[0]
         assert "the person stopped it" in heard, heard
-        assert w.ask("thread_end", {"thread": thread, "stamp": look["stamp"]}).get("error") == "Nothing runs in it."
+        assert w.ask("thread_end", {"thread": thread, "stamp": shown}).get("error") == "Nothing runs in it."
         look = asked(w, "thread_ends", thread=thread)
         assert "agent" not in look and look["end"] is not True and look["delete"] is True and look["waiting"] == 1, look
         time.sleep(5)
@@ -285,7 +286,7 @@ def in_shell(browser: Browser, m: Mallee, how: str) -> None:
         until("it can't be ended", lambda: (look := asked(w, "thread_ends", thread=thread))["end"] is True and look["agent"]["does"] == "rests", 20)
         said = w.ask("thread_end", {"thread": thread, "stamp": asked(w, "thread_ends", thread=thread)["stamp"]})
         if deaf:
-            assert "result" not in said and said.get("code") in (None, "maybe") and "claude still runs" in said["error"], said
+            assert "result" not in said and said.get("code") == "maybe" and "claude still runs" in said["error"], said
             s.stays("after an end that it didn't hear")
             assert runs(s.pid) and asked(w, "thread_ends", thread=thread)["agent"]["name"] == "claude", "it was killed, or let go"
             return
