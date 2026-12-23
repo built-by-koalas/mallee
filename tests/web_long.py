@@ -517,6 +517,13 @@ def says(role, text):
         rows = [dict(role=role, message=dict(content=[dict(type="text", text="<user_query>" + text + "</user_query>" if role == "user" else text)]))]
         if first: write(host / "sessions" / cid / "meta.json", json.dumps(dict(title=text)), "w")
     write(log, "".join(json.dumps(row) + "\n" for row in rows))
+    holds()
+def holds():
+    # the real codex has its transcript open from its first message, or from when it takes it up, until it ends: mallee asks for that
+    global transcript
+    if agent == "codex" and log.exists() and (not transcript or transcript.name != str(log)): transcript = open(log, "a")
+transcript = None
+if old: holds()
 def tell(**tags):
     # what mallee's hooks say on its pane (that the real ones do is codex_done's and pi_done's to show); agy and grok have none
     if (home / "hooked").exists() and agent in ("claude", "codex", "pi"):
@@ -596,6 +603,8 @@ while True:
             log = place(cid)
             opened()
             continue
+        if now.startswith("/edit ") and agent == "codex":   # an earlier message said anew: the same thread in a new file, and the old one is closed
+            log, now = log.with_name(f"rollout-2026-12-23T00-00-01-{cid}_{cid}1.jsonl"), now[6:]
         shown = [*(row for row in shown if "Welcome" not in row), {"claude": "❯ ", "codex": "› ", "agy": "> ", "grok": "  ❯ ", "pi": " ", "opencode": "  ┃  "}[agent] + now]
         says("user", now)
         tell(session=cid, state="busy")
@@ -956,6 +965,32 @@ def pi_without_hooks_is_not_told(browser: Browser, m: Mallee) -> None:
         web_beside.until(lambda: "Done with it." in str(mux(m.home, "capture-pane", "-pt", pane)), lambda: "it never ended")
         w.wait(10)
         expect(inbox(w)).to_contain_text("Nothing waits for you")
+
+
+def edited_there(browser: Browser, m: Mallee, where: str) -> None:
+    """codex without hooks, begun in the browser; in its own screen an earlier message is said anew. It goes on in a new file then, and
+    nobody has the old one open, whose row stands in the list still. Written to there: refused, and no second codex on that thread."""
+    m.agent("Count the pears")
+    plain(m, "codex")
+    (m.home / "go").touch()
+    with window(browser, m) as w:
+        w.open("Count the pears")
+        begins(w, "codex", "Paint the gate")
+        w.until("the first message never came", lambda: list(got(m, "codex").values()) == [["Paint the gate"]])
+        w.wait(3)
+        w.open("Count the pears")
+        [[pane, _]] = of_agent(m, "codex")
+        mux(m.home, "send-keys", "-t", pane, "-l", "/edit Pick the plums")
+        mux(m.home, "send-keys", "-t", pane, "Enter")
+        w.until("it never went on in a new file", lambda: len(list((m.home / ".codex/sessions").rglob("*.jsonl"))) == 2)
+        w.wait(4)
+        t = writes_in(m, w, where, "Paint the gate", "And the fence")
+        w.wait(8)
+        shows = says_in(t) if t else " ".join(w.page.get_by_role("main").inner_text().split())
+        print(f"      starts {of_agent(m, 'codex')}, told {got(m, 'codex')}\n      HEARD {shows[-330:]!r}", flush=True)
+        assert len(of_agent(m, "codex")) == 1, f"a second codex was started on the same thread: {of_agent(m, 'codex')}"
+        assert got(m, "codex") == {pane: ["Paint the gate", "/edit Pick the plums"]}, got(m, "codex")
+        refused(shows)
 
 
 def everyday(browser: Browser, m: Mallee, agent: str, hooks: bool, since: bool, where: str) -> None:
@@ -1940,6 +1975,7 @@ if __name__ == "__main__":
          | {name: scene for name, scene in (for_each(begun_there) | for_each(begun_there_rests)).items() if name.endswith("_browser")}
          | once({name: scene for name, scene in (for_each(begun_there) | for_each(begun_there_rests)).items() if name.endswith("_terminal")}
                 | for_each(begun_there_hooked, ("claude", "codex", "pi")) | for_each(begun_in_terminal)
+                | {f"edited_there_codex_{where}": with_mallee(lambda browser, m, where=where: edited_there(browser, m, where)) for where in ("browser", "terminal")}
                 | {f"begun_on_the_phone_{'rests_' if rests else ''}{agent}": with_mallee(lambda browser, m, agent=agent, rests=rests: begun_on_the_phone(browser, m, agent, rests))
                    for rests in (False, True) for agent in ("claude", "codex", "pi", "agy", "grok", "opencode")}
                 | for_each(resumed_beside) | for_each(resumed_beside_silent) | for_each(after_clear, ("claude", "agy", "grok", "opencode"), ("browser", "terminal", "phone"))
