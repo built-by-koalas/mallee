@@ -707,6 +707,14 @@ fn controls(app: &App, width: u16) -> (Vec<Span<'static>>, u16) {
     (spans, mode_w)
 }
 
+/// The mode, first in `controls`, goes when they have no `room` with it.
+fn mode_gives_way(spans: &mut Vec<Span<'static>>, mode_w: &mut u16, room: u16) {
+    if *mode_w > 0 && spans.iter().map(Span::width).sum::<usize>() > room as usize {
+        spans.drain(..2);
+        *mode_w = 0;
+    }
+}
+
 /// The clear cell after a sign: Ghostty stretches a sign over a plain space, up to the name, not over a no-break one.
 pub(crate) const CLEAR: &str = "\u{a0}";
 
@@ -3157,7 +3165,11 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
     let idle = left.is_empty() && right.is_empty();
     if app.session.state.asks.is_none() && app.nav.is_none() && app.overlay == Overlay::None && menu.is_empty() && !app.vim {
         if idle { return resting(app, frame, x, y, w); }
-        let (spans, mode_w) = controls(app, w);
+        let (mut spans, mut mode_w) = controls(app, w);
+        // a note is said whole before the mode is
+        if left.len() == 1 && left[0].content == app.session.note.as_str() {
+            mode_gives_way(&mut spans, &mut mode_w, w.saturating_sub(width(&left) + width(&right) + 6));
+        }
         let cw = width(&spans);
         if cw + width(&right) + least + 6 <= w {
             let at = x + w - cw;
@@ -6727,6 +6739,17 @@ pub(crate) mod tests {
         static THREAD: std::sync::LazyLock<crate::tui::Thread> = std::sync::LazyLock::new(Default::default);
         super::Content { chat: false, thread: &THREAD, copy: "Y" }
     }
+    #[test]
+    fn the_mode_gives_way_to_a_note_that_has_no_room_beside_it() {
+        use super::Span;
+        for (room, kept) in [(17, "manual   claude"), (14, "claude")] {
+            let (mut spans, mut mode_w) = (vec![Span::raw("manual"), Span::raw("   "), Span::raw("claude")], 9);
+            super::mode_gives_way(&mut spans, &mut mode_w, room);
+            assert_eq!(spans.iter().map(|s| s.content.as_ref()).collect::<String>(), kept);
+            assert_eq!(mode_w, if room == 17 { 9 } else { 0 });
+        }
+    }
+
     #[test]
     fn home_counts_only_machines_that_were_checked() {
         use super::machine_status;

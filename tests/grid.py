@@ -73,6 +73,10 @@ class Shot:
                 koala = False; seen.add("projects")
                 self.want(self.first(y, 0, w) == 1 and row[w - 2] == "≡", "PROJECTS not at column 1, or no ≡ at the right", y)
                 self.want(not self.words(y - 1, 0, w).strip(), "no blank row over PROJECTS", y)
+            elif re.match(r"(● \d+ at work|■ .+ is stopped|■ All stopped) ", words):    # over the projects
+                self.want((row[2], row[3] != " ") == (" ", True) and row[1] in "●■", "the stop's mark not at 1 and its words at 3", y)
+                self.want(words.endswith(("stop all", "lift")), "no stop all or lift at the right", y)
+                self.want("projects" not in seen, "the stop's row under the projects", y)
             elif logo:
                 at = logo[0]; seen.add("logo")
                 self.want(at in ((4, 7) if koala else (4, 7, 10)) and logo == [at, at + 1], f"a logo at {logo}", y)
