@@ -558,13 +558,15 @@ def stopped_here(g):
     until(lambda: "Interrupted" in g.agent("capture-pane", "-pt", "%0"), "the stop")
 
     def goes(may=w.goes_on):
-        if may(): w.do("say", thread=w.thread, target=w.state["target"], queued=queued)
+        if may(): told.append(w.do("say", thread=w.thread, target=w.state["target"], queued=queued))
         return "then the reeds" in g.told()
 
+    told = []
     end = time.monotonic() + 5
     while time.monotonic() < end:
         assert not goes(w.rests), f"stopped in the terminal, and the browser's went: {g.told()}"
         time.sleep(.2)
+    assert "held" in [t.get("code") for t in told], f"mallee never held it back, so this shows nothing: {told[-5:]}"
     assert g.keys()[len(before):] in (b"\x03", b"\x1b"), g.keys()[len(before):]
     [waits] = w.do("kept", thread=w.thread)["result"]["queue"]
     assert not waits.get("held"), waits
