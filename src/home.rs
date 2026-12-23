@@ -420,6 +420,7 @@ fn read(project: PathBuf, host: String, marks: bool, front: Arc<Mutex<String>>, 
             let front = front.lock().unwrap().clone();
             let Sources { panes, states, .. } = &mut sources;
             crate::acts::turns(panes, &front, |p| states.get(&p.id).copied());
+            crate::sub::back::note(panes);
             // a pane with no transcript yet has no time of its own: 0, and the time it was first seen below
             let heads = sources.every_head(conversations, 0);
             let home = crate::tmux::session(&sources.home);

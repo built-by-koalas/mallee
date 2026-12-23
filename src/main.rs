@@ -8698,6 +8698,8 @@ fn run() -> Result<(), String> {
     let start = std::env::var("MALLEE_START");
     let koala_first = start.as_deref() != Ok("here");
     let local_thread = args.thread.is_some() && start.as_deref() != Ok("koala");
+    // before anything is started: what a restart took is offered, once
+    sub::back::ask();
     let opened_in = if koala_first && !(args.here || args.dash || args.agent.is_some() || local_thread || args.new || args.say.is_some()) {
         Some(enter_koala()?)
     } else {
