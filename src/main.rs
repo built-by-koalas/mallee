@@ -9793,7 +9793,8 @@ mod tests {
         crate::plan_comments::alone("tests::the_panel_stands_whole_on_both_sides_of_each_width_where_its_place_changes", || {
             use ratatui::{Terminal, backend::TestBackend, crossterm::event::{KeyCode, KeyEvent, KeyModifiers}};
             let (mut app, _tx) = crate::plan_comments::app();
-            app.left = false;
+            // no sidebar at either side: a plan has one of its own
+            (app.left, app.plan_closed) = (false, app.session.plan().map(|p| p.key()));
             app.input.set("keep this message");
             app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
             // (the longest row there is, with its key)

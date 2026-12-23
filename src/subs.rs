@@ -1119,8 +1119,11 @@ while True:
             app.sidebar.panes = vec![pane];
             app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
             app.sub_answer.insert("%docs".into(), (question.key(), 1));
+            // (its Send stands there only while the card has the keys)
+            app.sub_card = Some(("%docs".into(), question.key()));
+            // no sidebar at either side: a plan has one of its own
+            (app.left, app.plan_closed) = (false, app.session.plan().map(|p| p.key()));
             app.session.live.insert(1, Box::new(Turn { n: 1, kind: "said".into(), text: "a line\n\n".repeat(60), ..Default::default() }));
-            app.left = false;
             app.input.set("keep my draft");
             (app.cols, app.reading) = (140, 74);
             app.layout_thread();
@@ -1134,12 +1137,17 @@ while True:
                 app.hits.borrow().iter().find(|(_, h)| ids.contains(h)).map(|(r, _)| *r)
             };
             draw(&mut app);
-            let (pick, send) = (of_the_card(&app, "pick|").unwrap(), of_the_card(&app, "send|").unwrap());
+            let (pick, send) = (of_the_card(&app, "pick|").expect("its choices"), of_the_card(&app, "send|").expect("its Send"));
+            assert!(!app.sub_sends.borrow().is_empty(), "a click there would send the yes");
             let opens = |app: &mut App| {
                 app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
                 assert!(app.overlay == crate::Overlay::Ribbon, "{}", app.session.note);
                 let screen = draw(app);
-                (0..40).rev().find(|&y| screen[(22, y)].symbol() == "╰").expect("the box in the middle")
+                let end = (0..40).rev().find(|&y| screen[(22, y)].symbol() == "╰").expect("the box in the middle");
+                // (the card is drawn there: else nothing could be pressed anyway)
+                let row = |y: u16| (0..140).map(|x| screen[(x, y)].symbol()).collect::<String>();
+                assert!((end + 1..36).any(|y| row(y).contains(SEND)), "its Send isn't under the box");
+                end
             };
             let end = opens(&mut app);
             assert!(end < send.y, "its Send stands under the box: {end} {send:?}");
