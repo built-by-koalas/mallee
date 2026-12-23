@@ -884,7 +884,7 @@ impl Sidebar {
             }
         } else {
             let key = |k: String| Span::styled(k, Style::new().fg(accent()).bold());
-            let bound = |binding| key(app.keys.hint(binding, ""));
+            let bound = |binding| key(app.keys.hint(binding, "").trim_end().to_owned());
             let mut spans = vec![key("1–4".into()), Span::styled(" section  ", dim())];
             if w >= 36 { spans.extend([bound("enter"), Span::styled(" open  ", dim())]); }
             spans.extend([bound("esc"), Span::styled(" back", dim())]);
