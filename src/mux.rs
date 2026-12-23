@@ -2114,6 +2114,7 @@ while True:
             let asks = (is(&old), starts());
             tag(&old, "state", "done");
             // a terminal has the thread in hand, with a message that waits
+            let was_pid = u64::from(pid(&old).unwrap());
             let mut window = shows(&old);
             window.queue.push("later".to_string().into());
             // claude is picked there to take over, and nothing is said yet
@@ -2126,6 +2127,9 @@ while True:
             let after = (alive(&old), starts(), new.iter().map(|p| is(p)).collect::<Vec<_>>());
             let goes = (tagged(&new[0], "conv"), crate::acts::held(&new[0]), tagged(&new[0], "follower"));
             let project = (tagged(&new[0], "koala_project"), std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap(), tagged(&new[0], switching::MADE_FOR));
+            // and so do messages that wait in the browser for just that one
+            let goes = |conv: &str, was: &str| switching::took_over((&new[0], u64::from(pid(&new[0]).unwrap())), (was, was_pid), conv);
+            let queued = [goes("ses_1", &old), goes("", &old), goes("ses_2", &old), goes("ses_1", &new[0]), switching::took_over((&new[0], 1), (&old, was_pid), "ses_1")];
             // that terminal goes along, and never says that the agent ended
             let mut ended = false;
             for _ in 0..100 {
@@ -2252,6 +2256,7 @@ while True:
             assert_eq!(heard, [true, true]);
             assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
             assert_eq!(window, (true, false, 1));
+            assert_eq!(queued, [true, true, false, false, false]);
             assert_eq!(names, ["opencode", "claude", "sonnet", "two"]);
             assert_eq!(late, (true, String::new(), "It goes on in another window of mallee.".to_string()));
             assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));

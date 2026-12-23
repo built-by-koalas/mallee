@@ -392,7 +392,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "asks" | "failed" | "cut" | "rule" | "limit" | "not_offered" | "never_asks" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
 }
 
 fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }

@@ -197,6 +197,7 @@ const words = (...parts: string[]): string => parts.filter((p) => p.trim() !== "
 /** Whether nothing was sent, for sure. All of them stand here: a new one has to be thought about. */
 const SURE: Record<Code, boolean> = {
   gone: true, changed: true, occupied: true, busy: true, own_screen: true, draft: true, unsaved: true, another_turn: true, held: true, unsure: true, went_on: true, command: true, not_started: true, unsupported: true, stream: true,
+  asks: true, failed: true, cut: true, rule: true, limit: true, not_offered: true, never_asks: true,
   key: false, maybe: false, answered: false,
 };
 /** Refused before mallee had the words at all. With the others it has them as not sent, for any window. */
@@ -228,6 +229,8 @@ const lastOf = (open: Open): number => open.entries?.findLast((e) => !e.before)?
 function rests(open: Open, pressed = false): Target | undefined {
   const s = open.state;
   if (!s || open.asked || open.refused || s.busy || s.stopping || (s.interrupted && !pressed) || s.starting || s.sign_in || s.asks || s.pending !== undefined) return undefined;
+  // (the switch goes first. One that failed holds what waited, till the person sends it to the agent as it is)
+  if (s.cut || (s.switch && !(pressed && s.switch.at === "failed"))) return undefined;
   return s.target;
 }
 

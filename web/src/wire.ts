@@ -155,6 +155,17 @@ export interface Question {
 export interface ChangedFile { path: string; added?: number; removed?: number }
 
 /** The open thread, besides its turns. Whole each time. */
+export interface Choice { agent: AgentName; model: string; effort: string }
+
+/** One of two agents on the same conversation. `model` and `effort` are "" where they aren't known */
+export interface Side extends Choice {
+  pane: string;
+  pid: number;
+  works: boolean;
+  /** last active, milliseconds since 1970. Missing: not known */
+  acted?: number;
+}
+
 export interface OpenState {
   event: "state";
   /** missing while none is open */
@@ -190,6 +201,12 @@ export interface OpenState {
    *  `elsewhere` through mallee but not there (a phone, a command, this page or another). Missing where nobody knows: on the
    *  agent's own screen, taken back, or its agent ended. It can be of a question long gone: go by `request` */
   answered?: { request: string; where: "terminal" | "elsewhere" };
+  /** a switch to another model that isn't done yet, by whichever window or terminal it was chosen. While it is there no waiting
+   *  message goes by itself; `failed` stays until it is put away. Never beside `cut` */
+  switch?: { id: string; to: Choice; at: "waits" | "going" | "failed"; error?: string };
+  /** a switch was cut off in the middle, and two agents have this conversation: the one that was there, then the one that was
+   *  to take over. Neither gets a word until a person chose which one stays */
+  cut?: { id: string; sides: [Side, Side] };
   /** missing at rest: a message then starts its agent again on this conversation */
   target?: Target;
   helpers?: Row[];
@@ -426,6 +443,20 @@ export type Code =
   | "busy"
   /** its own screen is open in the terminal, and has to be closed there first. Nothing was sent. A waiting message is held */
   | "own_screen"
+  /** a question is open: to be answered first. Nothing was sent */
+  | "asks"
+  /** a switch: surely not done, and `error` says why */
+  | "failed"
+  /** two agents have this conversation: a person chooses first which one stays (`cut` in the state). Nothing was sent */
+  | "cut"
+  /** the person's own rules don't allow this model */
+  | "rule"
+  /** its agent is at a limit */
+  | "limit"
+  /** no such model, or none it can go on with */
+  | "not_offered"
+  /** this agent never asks before it does something: that needs a yes of its own */
+  | "never_asks"
   /** words stand in the agent's own box in the terminal: to be sent or cleared there first. Nothing was sent. A waiting
    *  message is held */
   | "draft"

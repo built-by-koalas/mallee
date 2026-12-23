@@ -433,6 +433,16 @@ pub(crate) fn may_type(pane: &str, by: Option<&Held>) -> Result<(), String> {
     }
 }
 
+/// Whether the agent in `now` was started again in the place of this one, on its conversation: what waited for this one is
+/// for that. `conv` is "" where it had no name yet as that was written.
+// ponytail: one step. Replaced twice before the words went, they are held and the person looks
+pub(crate) fn took_over(now: (&str, u64), was: (&str, u64), conv: &str) -> bool {
+    let said = mux::tagged(now.0, "replaced");
+    let mut said = said.split(' ');
+    said.next() == Some(was.0) && said.next() == Some(was.1.to_string().as_str()) && said.next().is_some_and(|c| !c.is_empty() && (conv.is_empty() || c == conv))
+        && mux::pid(now.0).map(u64::from) == Some(now.1)
+}
+
 /// Before one of two agents is replaced by a third: the other one would be left with the conversation, and nobody chose.
 pub(crate) fn not_cut(pane: &str) -> Result<(), String> {
     if matches!(stands(pane)?, Stands::Cut { .. }) { Err(CUT.into()) } else { Ok(()) }

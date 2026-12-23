@@ -114,6 +114,13 @@ impl To {
     fn is(&self, now: &Self) -> bool {
         (&self.pane, self.pid, &self.agent) == (&now.pane, now.pid, &now.agent) && (self.conv.is_empty() || self.conv == now.conv)
     }
+
+    /// The same agent on the same conversation, started again for another model.
+    fn goes_on_as(&self, now: &Self) -> bool {
+        self.agent == now.agent && (self.conv.is_empty() || self.conv == now.conv)
+            && now.pane.strip_prefix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            && crate::switching::took_over((&now.pane, now.pid), (&self.pane, self.pid), &self.conv)
+    }
 }
 
 const AN_EARLIER_START: &str = "This was written before Mallee was started again. Look before you send it.";
@@ -305,7 +312,7 @@ impl Words {
             let Some(w) = k.queue.first_mut().filter(|w| w.id == id && w.held.is_none()) else {
                 return changed("This message doesn't wait any more, or not as the first. Nothing was sent.");
             };
-            let why = if w.run != self.run { AN_EARLIER_START } else if !To::read(target).is_some_and(|now| w.to.is(&now)) { ANOTHER_AGENT } else { MAY_BE_THERE };
+            let why = if w.run != self.run { AN_EARLIER_START } else if !To::read(target).is_some_and(|now| w.to.is(&now) || w.to.goes_on_as(&now)) { ANOTHER_AGENT } else { MAY_BE_THERE };
             w.held = Some(why.into());
             w.maybe = why == MAY_BE_THERE;
             remember(&mut k.past, key);

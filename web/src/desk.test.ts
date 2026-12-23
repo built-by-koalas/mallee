@@ -233,6 +233,23 @@ test("nothing that waits goes by itself after a stop, a failed turn, a question,
   assert.equal(mallee.of("say").length, 0);
 });
 
+test("what waits lets a switch go first, by a press too; where that failed or two agents are left it goes only by a press, or not at all", async (t) => {
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }] });
+  const to = { agent: "claude", model: "opus", effort: "" };
+  const at = (at: "waits" | "going" | "failed"): Partial<OpenState> => ({ switch: { id: "s1", to, at } });
+  const side = { ...to, pane: "%1", pid: 1, works: false };
+  const states: Partial<OpenState>[] = [at("waits"), at("going"), at("failed"), { cut: { id: "s1", sides: [side, side] } }];
+  for (const state of states) {
+    desk.look(open({ target, busy: true }));
+    desk.look(open({ target, ...state }));
+    await pass(1000);
+    if (state.switch?.at !== "failed") await desk.next(open({ target, ...state }));
+  }
+  assert.deepEqual([mallee.of("say").length, desk.box("a").queue.length], [0, 1]);
+  await desk.next(open({ target, ...at("failed") }));
+  assert.equal(mallee.of("say").length, 1);
+});
+
 test("a draft from before and words written already are both kept, also under a new name", async (t) => {
   const { desk, mallee, pass } = await setup(t);
   mallee.draft = "from yesterday";
@@ -287,7 +304,7 @@ test("A1: the first words of a new thread don't come back into the box once they
 });
 
 test("A2: only where mallee surely sent nothing is it said so", async (t) => {
-  for (const [code, at] of [[undefined, "maybe"], ["maybe", "maybe"], ["busy", "failed"], ["draft", "failed"], ["held", "failed"], ["own_screen", "failed"], ["changed", "failed"], ["stream", "failed"]] as const) {
+  for (const [code, at] of [[undefined, "maybe"], ["maybe", "maybe"], ["busy", "failed"], ["draft", "failed"], ["held", "failed"], ["own_screen", "failed"], ["asks", "failed"], ["failed", "failed"], ["cut", "failed"], ["changed", "failed"], ["stream", "failed"]] as const) {
     const { desk, pass } = await setup(t, { said: { error: "The prompt changed after paste.", ...(code && { code }) } });
     desk.type("a", "one");
     desk.send(open({ target }));
