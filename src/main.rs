@@ -3130,10 +3130,14 @@ impl App {
             return self.session.note = "What you took back is still here: send it with /next or /all, or clear it first".into();
         }
         if self.queue_waits_for_you() {
-            let other = self.session.queue.first().filter(|q| Self::for_another(q, &self.session.agent)).map(|q| q.to.clone());
+            let other = self.session.queue.first().filter(|q| self.to_be_read_first(q)).map(|q| q.to.clone());
             if !self.unqueue(0) { return; }
             // (in the box again, to be read before it goes)
-            if let Some(to) = other { return self.session.note = format!("Written for {to} · {}", self.keys.hint("enter", &format!("sends it to {} all the same", self.session.agent))); }
+            if let Some(to) = other {
+                let words = self.input.text.clone();
+                if self.not_started_yet(&words) { return; }
+                return self.session.note = format!("Written for {to} · {}", self.keys.hint("enter", &format!("sends it to {} all the same", self.session.agent)));
+            }
         }
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
@@ -3341,6 +3345,7 @@ impl App {
                 ["quit" | "q" | "exit"] => return self.quit = true,
                 ["stop"] => return self.stop_all(),
                 ["clear" | "new"] => {
+                    if self.not_started_yet(text) { return; }
                     // a new conversation: the screen is cleared at once, and the
                     // one left is not shown again while the agent still has it
                     let t = self.session.target();
@@ -3378,6 +3383,7 @@ impl App {
                 }
                 [name, rest @ ..] if !slash::builtins(&self.session.agent).iter().any(|(b, _)| b == name)
                     && self.session.skills.iter().any(|s| s.name == *name) => {
+                        if self.not_started_yet(text) { return; }
                         let line = slash::call_skill(&self.session.agent, name, &rest.join(" "));
                         return self.send(&line);
                     }
@@ -4030,6 +4036,16 @@ impl App {
     pub(crate) fn plan_pick(&self) -> Option<&str> {
         let (plan, line) = self.plan_line.as_ref()?;
         view::plan_shown(self).filter(|now| now.key() == *plan).map(|_| line.as_str())
+    }
+
+    /// Another agent is picked and starts with the next message: a command typed to an agent would go to the one that still
+    /// runs. It is in the box again, and nothing was sent or cleared.
+    fn not_started_yet(&mut self, typed: &str) -> bool {
+        let Some(from) = self.session.hand_next.as_ref().map(|h| h.from.clone()) else { return false };
+        self.input.set(typed);
+        self.edited();
+        self.session.note = format!("{} hasn't started yet: write it a message first, or /harness {from} goes back.", self.session.agent);
+        true
     }
 
     fn send(&mut self, text: &str) {
@@ -4720,8 +4736,13 @@ impl App {
     }
 
     /// A command that waits belongs to the agent it was written for: after a hand-over /clear would throw away what was
-    /// handed over. By itself it goes to the agent that runs, by Enter to the one picked.
-    pub fn for_another(q: &drafts::Queued, agent: &str) -> bool { !q.to.is_empty() && q.to != agent }
+    /// handed over. By itself it goes to the agent that runs.
+    fn for_another(q: &drafts::Queued, agent: &str) -> bool { !q.to.is_empty() && q.to != agent }
+
+    /// Enter puts it in the box first: a command for another agent, or while the one picked hasn't started yet.
+    pub fn to_be_read_first(&self, q: &drafts::Queued) -> bool {
+        Self::for_another(q, &self.session.agent) || !q.to.is_empty() && self.session.hand_next.is_some()
+    }
 
     fn session_settles(&mut self) {
         self.session.settle();
@@ -4743,9 +4764,7 @@ impl App {
         // (what stands behind it was written to come after it, and waits too)
         let runs = self.session.runs();
         if Self::for_another(&q, runs) {
-            // (another one picked, Enter hands over to that)
-            let does = if Self::for_another(&q, &self.session.agent) { "takes it back".into() } else { format!("sends it to {}", q.to) };
-            return self.session.note = format!("{} was written for {} and is not sent to {runs} · {}", q.words, q.to, self.keys.hint("enter", &does));
+            return self.session.note = format!("{} was written for {} and is not sent to {runs} · {}", q.words, q.to, self.keys.hint("enter", "takes it back"));
         }
         if t.agent == "opencode" && (t.conversation.is_empty() || mux::tagged(&t.pane, "session") != t.conversation) {
             return self.session.note = format!("opencode does not say which conversation it is in · {}", self.keys.hint("enter", "sends what waits"));

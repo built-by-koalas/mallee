@@ -1935,7 +1935,15 @@ fn a_command_that_waits_does_not_go_to_the_agent_that_took_over() {
         app.session.rested = true;
         app.send_queued();
         assert!(app.session.queue.len() == 1 && app.outgoing.is_none());
-        assert!(app.session.note.starts_with("/clear was written for codex and is not sent to claude") && app.session.note.ends_with("sends it to codex"), "{}", app.session.note);
+        assert!(app.session.note.starts_with("/clear was written for codex and is not sent to claude") && app.session.note.ends_with("takes it back"), "{}", app.session.note);
+        // Enter puts it in the box; typed, it would go to the one that still runs, and is refused: nothing is sent or cleared
+        let turns = app.session.before.len();
+        for _ in 0..2 {
+            app.submit();
+            assert_eq!((app.input.text.as_str(), app.session.queue.len(), app.session.before.len()), ("/clear", 0, turns));
+            assert!(app.session.hand_next.is_some() && app.session.cleared_from.is_none() && !app.session.sending());
+            assert_eq!(app.session.note, "codex hasn't started yet: write it a message first, or /harness claude goes back.");
+        }
     });
 }
 

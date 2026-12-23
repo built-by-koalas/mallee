@@ -718,9 +718,9 @@ fn chips(app: &App) -> Vec<Line<'static>> {
         .map(|(i, q)| {
             Line::from(vec![
                 Span::styled("( ", Style::new().fg(Color::Indexed(240))),
-                Span::styled(if App::for_another(q, &app.session.agent) { format!("waits, written for {}  ", q.to) } else { "waits  ".into() }, dim()),
+                Span::styled(if app.to_be_read_first(q) { format!("waits, written for {}  ", q.to) } else { "waits  ".into() }, dim()),
                 Span::styled(q.words.clone(), grey().add_modifier(Modifier::ITALIC)),
-                Span::styled(if i == 0 && app.queue_waits_for_you() { format!("  {} · alt ↑ ", app.keys.hint("enter", if App::for_another(q, &app.session.agent) { "takes it back" } else { "sends" })) } else { "  alt ↑ ".into() }, dim()),
+                Span::styled(if i == 0 && app.queue_waits_for_you() { format!("  {} · alt ↑ ", app.keys.hint("enter", if app.to_be_read_first(q) { "takes it back" } else { "sends" })) } else { "  alt ↑ ".into() }, dim()),
                 Span::styled(")", Style::new().fg(Color::Indexed(240))),
             ])
         })
