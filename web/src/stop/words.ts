@@ -5,24 +5,13 @@ export type Looked = StopCalls["stop_look"]["result"];
 const n = (many: number, one: string, more = `${one}s`): string => `${many} ${many === 1 ? one : more}`;
 const and = (all: string[]): string => (all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
 
-const sum = (all: (number | undefined)[]): number | undefined => (all.some((a) => a !== undefined) ? all.reduce<number>((s, a) => s + (a ?? 0), 0) : undefined);
-
-/** The numbers of one place; of everything they are those of all projects together. */
-export function of(looked: Looked, place: string): Omit<Stops, "place" | "name"> | undefined {
-  if (place !== EVERYWHERE) return looked.projects.find((p) => p.place === place);
-  const all = looked.projects;
-  const [messages, tasks, runs, drafts, stopped, goes_on] = (["messages", "tasks", "runs", "drafts", "stopped", "goes_on"] as const).map((of) => sum(all.map((p) => p[of])));
-  return {
-    agents: all.reduce((s, p) => s + p.agents, 0), works: all.reduce((s, p) => s + p.works, 0), asks: all.flatMap((p) => p.asks),
-    ...(messages !== undefined && { messages }), ...(tasks !== undefined && { tasks }), ...(runs !== undefined && { runs }), ...(drafts !== undefined && { drafts }), ...(goes_on !== undefined && { goes_on }), ...(stopped !== undefined && { stopped }),
-  };
-}
+export const of = (looked: Looked, place: string): Stops | undefined => looked.places.find((p) => p.place === place);
 
 /** Who works there, for the head of the question. */
 export function atWork(looked: Looked, place: string, name: string): string {
   const works = of(looked, place)?.works ?? 0;
   if (place !== EVERYWHERE) return works === 0 ? `No agent works in ${name}.` : `${n(works, "agent works", "agents work")} in ${name}.`;
-  const busy = looked.projects.filter((p) => p.works > 0);
+  const busy = looked.places.filter((p) => p.place !== EVERYWHERE && p.works > 0);
   return works === 0 ? "No agent works on this computer." : `${n(works, "agent works", "agents work")} in ${n(busy.length, "project")}: ${busy.map((p) => `${p.name} ${p.works}`).join(", ")}.`;
 }
 
@@ -53,7 +42,7 @@ function far({ machines = [] }: Looked, place: string): string[] {
 }
 
 export function closing(looked: Looked, place: string, name: string): { title: string; says: string[]; loses?: string } {
-  const its = of(looked, place) ?? { agents: 0, works: 0, asks: [] };
+  const its: Partial<Stops> & Pick<Stops, "agents" | "works" | "asks"> = of(looked, place) ?? { agents: 0, works: 0, asks: [] };
   const lost = [waiting(its), its.drafts ? `words in ${n(its.drafts, "message box", "message boxes")}` : undefined].filter((l) => l !== undefined);
   const where = place === EVERYWHERE ? "on this computer" : `in ${name}`;
   return {

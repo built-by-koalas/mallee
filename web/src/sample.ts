@@ -427,7 +427,8 @@ class Host {
   private stops(method: string, params: { place?: string }): { result: unknown } {
     const rows = this.rows.filter((r) => r.state === "working" || r.state === "asks");
     if (method === "stop_look") {
-      return { result: { stamp: "s1", here: "shop", projects: [{ place: "shop", name: "shop", agents: this.rows.length, works: rows.filter((r) => r.state === "working").length, asks: rows.filter((r) => r.state === "asks").map((r) => ({ thread: r.thread, name: r.title })), messages: 2, tasks: 1, runs: 0, drafts: 0, goes_on: this.halts.length, stopped: this.halts.length }] } };
+      const shop = { place: "shop", name: "shop", stamp: "s1", agents: this.rows.length, works: rows.filter((r) => r.state === "working").length, asks: rows.filter((r) => r.state === "asks").map((r) => ({ thread: r.thread, name: r.title })), messages: 2, tasks: 1, runs: 0, drafts: 0, goes_on: this.halts.length, stopped: this.halts.length };
+      return { result: { here: "shop", places: [{ ...shop, place: EVERYWHERE, name: "", stamp: "s0" }, shop] } };
     }
     const all = params.place === EVERYWHERE;
     if (method === "lift") this.halts = this.halts.filter((h) => h.place !== params.place);

@@ -56,7 +56,7 @@ export class Stopping {
       return this.to({ ...now, at: "stuck", says: [says, told.error].filter(Boolean).join(" ") });
     }
     const looked = told.result;
-    const known = now.place === EVERYWHERE || looked.projects.some((p) => p.place === now.place);
+    const known = now.place === EVERYWHERE || looked.places.some((p) => p.place === now.place);
     this.shows({ ...now, looked, place: (now.step === "lift" || known) && now.place !== undefined ? now.place : looked.here ?? EVERYWHERE });
   }
 
@@ -94,7 +94,7 @@ export class Stopping {
       return left.length === 0 || `The stop is lifted here. ${left.join(" ")}`;
     }
     if (what === "close") {
-      const told: Told<"stop_close"> = await this.ask("stop_close", { place, stamp: looked?.stamp ?? "" }, key);
+      const told: Told<"stop_close"> = await this.ask("stop_close", { place, stamp: looked?.places.find((p) => p.place === place)?.stamp ?? "" }, key);
       if ("error" in told) return this.failed(told, "whether all of them were closed");
       const left = told.result.left;
       if (left.length === 0) return true;

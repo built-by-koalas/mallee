@@ -94,12 +94,12 @@ export function StopDialog({ first, thread, stopped, ask, canEnd, onEnd, onNote,
   };
   const can = at === "asks";
   const goes = at === "does";
-  const name = place === undefined ? "" : looked?.projects.find((p) => p.place === place)?.name ?? halt?.name ?? "this project";
+  const name = place === undefined ? "" : looked?.places.find((p) => p.place === place)?.name ?? halt?.name ?? "this project";
   const its_ = looked && place !== undefined ? of(looked, place) : undefined;
   const close = step === "close" && looked && place !== undefined ? closing(looked, place, name) : undefined;
   const title = step === "stop" ? "Stop all agents" : step === "lift" ? "Lift the stop?" : step === "late" ? now.late?.title ?? "" : close?.title ?? "";
   const places = step === "lift" ? halts.map((h) => ({ place: h.place, name: h.place === EVERYWHERE ? "Everything" : h.name ?? "A project" }))
-    : [...(looked?.here !== undefined ? looked.projects.filter((p) => p.place === looked.here) : []), { place: EVERYWHERE, name: "Everything on this computer" }];
+    : [...(looked?.here !== undefined ? looked.places.filter((p) => p.place === looked.here) : []), { place: EVERYWHERE, name: "Everything on this computer" }];
   const status = at === "looks" ? "Looking what runs…" : !goes ? "" : step === "close" ? "Closing…" : step === "lift" ? "Lifting…" : "Stopping. This can take 10 seconds, and longer with other machines.";
   const [one] = now.late?.who ?? [];
   const end = now.late?.who.length === 1 && one?.thread !== undefined && canEnd(one.thread) ? { thread: one.thread, name: one.name } : undefined;

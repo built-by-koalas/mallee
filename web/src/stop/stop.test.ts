@@ -4,11 +4,12 @@ import { EVERYWHERE, type StopAsk, type Stops } from "./calls.ts";
 import { Stopping, type Stands } from "./stopping.ts";
 import { atWork, closing, late, lifting, of, sought, stands, stopping, type Looked } from "./words.ts";
 
-const shop: Stops = { place: "p1", name: "shop", agents: 5, works: 3, asks: [{ name: "Prices as whole cents" }], messages: 2, tasks: 1, runs: 1, drafts: 1, goes_on: 2, stopped: 3 };
-const garden: Stops = { place: "p2", name: "garden", agents: 1, works: 1, asks: [] };
-const looked: Looked = { stamp: "s1", here: "p1", projects: [shop, garden], machines: [{ name: "attic", works: 2 }, { name: "barn", why: "It can’t be reached." }] };
+const shop: Stops = { place: "p1", name: "shop", stamp: "s1", agents: 5, works: 3, asks: [{ name: "Prices as whole cents" }], messages: 2, tasks: 1, runs: 1, drafts: 1, goes_on: 2, stopped: 3 };
+const garden: Stops = { place: "p2", name: "garden", stamp: "s2", agents: 1, works: 1, asks: [] };
+const all: Stops = { place: EVERYWHERE, name: "", stamp: "s0", agents: 6, works: 4, asks: shop.asks, messages: 2 };
+const looked: Looked = { here: "p1", places: [all, shop, garden], machines: [{ name: "attic", works: 2 }, { name: "barn", why: "It can’t be reached." }] };
 
-test("everything is all projects together, and the sentences say what waits", () => {
+test("everything is a place of its own, and the sentences say what waits", () => {
   assert.equal(of(looked, EVERYWHERE)?.agents, 6);
   assert.equal(of(looked, EVERYWHERE)?.messages, 2);
   assert.equal(atWork(looked, EVERYWHERE, ""), "4 agents work in 2 projects: shop 3, garden 1.");
