@@ -148,7 +148,7 @@ const rules = {
   },
   async "its id comes after the card sent the person to the terminal: it opens, and is answered here"() {
     const p = await open("Its id comes after all");
-    await p.locator(".q-why", { hasText: "own terminal" }).waitFor({ timeout: 8000 });
+    await p.locator(".q-why", { hasText: "Answer this one in claude’s own terminal." }).waitFor({ timeout: 8000 });
     await send(p).waitFor();
     assert.equal(await p.locator(".q-noted, .q-why").count(), 0);
     await p.waitForTimeout(STILL);
@@ -257,7 +257,7 @@ const rules = {
       const p = await open(name);
       assert.equal(await p.locator(".q-option input:enabled").count(), 0);
       assert.equal(await send(p).count(), 0);
-      assert.match(await p.locator(".q-why").innerText(), /own window/);
+      assert.match(await p.locator(".q-why").innerText(), /own terminal/);
     }
   },
 };
@@ -507,7 +507,7 @@ Object.assign(rules, {
   },
   async "a plan that comes after its question is shown, and can be answered then"() {
     const p = await open("A plan that comes late", {}, "&plans");
-    await p.locator(".q-why", { hasText: "own window" }).waitFor();
+    await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
     assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
     await p.locator(".q-plan", { hasText: "Add the rows first" }).waitFor();
     await p.waitForTimeout(STILL);
@@ -573,7 +573,7 @@ Object.assign(rules, {
     assert.deepEqual(await answers(p), [{ to: "r11", n: [2] }]);
     for (const name of ["A plan of another version", "A plan that isn’t there"]) {
       p = await open(name, {}, "&plans");
-      await p.locator(".q-why", { hasText: "own window" }).waitFor();
+      await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
       assert.equal(await p.locator(".q-plan, .q-option input:enabled, .q-send").count(), 0);
     }
   },
