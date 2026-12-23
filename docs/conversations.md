@@ -40,8 +40,8 @@ A model at its limit can't be chosen in the panel until the limit is over.
 
 When an agent asks something, the question appears in the conversation with its choices.
 
-- A new question comes with nothing chosen, and **Enter** alone doesn't answer it. **↑** **↓** or a click choose, then **Enter** sends; a number answers at once, but only when the question has stood there for a moment. Where you can also type your own answer, the number marks the choice and **Enter** sends it; type on ("10 minutes") and it is your answer.
-- On a checklist, **Space** ticks options. **Enter** continues once you have ticked or unticked something. If you want none of them, tick one and untick it. **Backspace** resets them.
+- A new question comes with nothing chosen, and **Enter** alone doesn't answer it. **↑** **↓** choose, then **Enter** sends. A click answers at once, and so does a number, but only when the question has stood there for a moment. Where you can also type your own answer, the number marks the choice and **Enter** sends it; type on ("10 minutes") and it is your answer.
+- On a checklist, **Space** ticks options, then **Enter** continues. At least one has to be ticked. **Backspace** resets them.
 - To write your own answer, pick the write-in field and type.
 - Codex questions that offer **Add note**: highlight a choice, press **Tab**, type the note, **Enter**.
 
