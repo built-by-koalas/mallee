@@ -192,6 +192,67 @@ pub(crate) fn names(new: &str, model: &str, effort: &str, browser: Option<bool>)
     if let Some(browser) = browser { mux::tag(new, "handed", if browser { "browser" } else { "1" }); }
 }
 
+/// What the person chose through mallee, on the pane of the agent it was given to: an ended one is started again on it. What the
+/// pane says it runs on isn't enough: an agent that starts a helper names that too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Chosen { agent: String, conv: String, model: String, effort: String, at: i64 }
+
+const CHOSEN: &str = "chosen";
+
+pub(crate) fn chosen(pane: &str, agent: &str, conv: &str, model: &str, effort: &str) {
+    if conv.is_empty() || model.is_empty() { return mux::untag(pane, CHOSEN); }
+    let c = Chosen { agent: agent.into(), conv: conv.into(), model: model.into(), effort: effort.into(), at: crate::session::now() };
+    if let Ok(said) = serde_json::to_string(&c) { mux::tag(pane, CHOSEN, &said); }
+}
+
+/// Started with it, the agent didn't come up: the next try names nothing.
+pub(crate) fn unchosen(pane: &str) { mux::untag(pane, CHOSEN); }
+
+/// An ended agent's pane, and the model and effort to start it on again; or why what was chosen isn't sent. None: nothing was chosen
+/// there, or it isn't sure that this still holds.
+pub(crate) fn again_on(conv: &readers::Conversation) -> Option<(String, Result<(String, String), String>)> {
+    let (pane, c) = last_chosen(&mux::all_panes(), conv, |pane| mux::tagged(pane, CHOSEN))?;
+    let (model, effort) = holds(&c, &readers::read_end(conv, 256 * 1024))?;
+    // (as one newly chosen, by the lists mallee has: no agent is run for them)
+    let agents = agents::known();
+    let started = crate::models::may_start_session(&agents, conv.agent, &model, &effort, None, None);
+    Some((pane, offered(&agents, conv.agent, &model, &effort, started)))
+}
+
+/// The one that had this conversation last, if the person chose something there.
+fn last_chosen(panes: &[mux::Pane], conv: &readers::Conversation, said: impl Fn(&str) -> String) -> Option<(String, Chosen)> {
+    let p = panes.iter().filter(|p| p.agent == conv.agent && p.alive == Some(false) && p.ssh.is_empty() && p.conversation() == conv.id)
+        .max_by_key(|p| p.id.trim_start_matches('%').parse::<u64>().ok())?;
+    let c: Chosen = serde_json::from_str(&said(&p.id)).ok()?;
+    (c.agent == conv.agent && c.conv == conv.id).then(|| (p.id.clone(), c))
+}
+
+/// What of it holds, by what the conversation says since: another model's reply takes all of it back. An effort stands in no reply;
+/// claude alone writes down what was typed into it, so with another agent it holds only until the next reply.
+fn holds(c: &Chosen, turns: &[readers::Turn]) -> Option<(String, String)> {
+    let at = |t: &readers::Turn| crate::types::seconds(&t.at);
+    let (last, model) = turns.iter().rev().find_map(|t| t.usage.as_ref().filter(|u| !u.model.is_empty() && !u.model.starts_with('<')).map(|u| (t, &u.model)))?;
+    let typed = turns.iter().any(|t| t.kind == "command" && ["/model", "/effort", "/config"].iter().any(|c| t.text.starts_with(c)) && at(t).is_none_or(|at| at > c.at));
+    if typed { return None; }
+    if at(last)? <= c.at { return Some((c.model.clone(), c.effort.clone())); }
+    if !sub::same_model(&c.agent, &c.model, model) { return None; }
+    // (read back to before it was chosen, or a command can stand further up)
+    let seen = c.agent == "claude" && turns.iter().find_map(at).is_some_and(|first| first <= c.at);
+    Some((c.model.clone(), if seen { c.effort.clone() } else { String::new() }))
+}
+
+fn offered(agents: &[agents::AgentInfo], agent: &str, model: &str, effort: &str, started: Result<crate::models::Started, crate::models::No>) -> Result<(String, String), String> {
+    let on = if effort.is_empty() { model.to_string() } else { format!("{model} · {effort}") };
+    let not = |why: String| format!("{agent} started again without {on}: {why}");
+    let started = started.map_err(|no| not(no.to_string()))?;
+    let info = agents.iter().find(|a| a.name == agent);
+    let listed = info.and_then(|a| a.models.iter().find(|m| m.id == started.model));
+    if !started.checked { return Err(not("it isn't in the list of models now.".into())); }
+    let efforts = listed.and_then(|m| m.efforts.as_ref()).or(info.map(|a| &a.efforts));
+    if !effort.is_empty() && !efforts.is_some_and(|all| all.iter().any(|e| e == effort)) { return Err(not("that effort isn't offered now.".into())); }
+    Ok((started.model, effort.to_string()))
+}
+
 /// The living agent that was started for this switch.
 fn started_for(id: &str) -> Result<Option<String>, String> {
     Ok(mux::by_label(MADE_FOR)?.into_iter().find(|(pane, of)| of == id && mux::alive(pane)).map(|(pane, _)| pane))
@@ -793,4 +854,68 @@ pub(crate) fn failed(pane: &str) -> Option<Switch> { read(pane).ok().flatten().f
 /// A person's message went after it failed. (one chosen since stays)
 pub(crate) fn seen(pane: &str) {
     if failed(pane).is_some() && let Ok(Some(_held)) = Held::take(pane) && failed(pane).is_some() { let _ = write(pane, None); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{may_start_effort_in, parse_rules};
+
+    fn opus(effort: &str) -> Chosen { Chosen { agent: "claude".into(), conv: "c1".into(), model: "opus".into(), effort: effort.into(), at: 100 } }
+
+    /// Only what the person chose on the pane that had this very conversation last.
+    #[test]
+    fn an_ended_agent_is_started_again_only_on_what_was_chosen_for_it() {
+        let conv = readers::Conversation { agent: "claude", id: "c1".into(), ..Default::default() };
+        let pane = |id: &str, alive: bool| mux::Pane { id: id.into(), agent: "claude".into(), conv: "c1".into(), alive: Some(alive), model: "opus".into(), effort: "high".into(), model_at: 100, ..Default::default() };
+        let said = |c: &Chosen| serde_json::to_string(c).unwrap();
+        let on = |panes: &[mux::Pane], label: String| last_chosen(panes, &conv, |id| if id == "%9" { label.clone() } else { String::new() });
+        assert_eq!(on(&[pane("%9", false)], said(&opus("high"))), Some(("%9".into(), opus("high"))));
+        // what an agent named as it started this helper; the label of another conversation, or of another agent
+        assert_eq!(on(&[pane("%9", false)], String::new()), None);
+        assert_eq!(on(&[pane("%9", false)], said(&Chosen { conv: "c2".into(), ..opus("high") })), None);
+        assert_eq!(on(&[pane("%9", false)], said(&Chosen { agent: "codex".into(), ..opus("high") })), None);
+        assert_eq!(on(&[mux::Pane { conv: "c2".into(), ..pane("%9", false) }], said(&opus("high"))), None);
+        // one that runs, and one that had the conversation since, with nothing chosen
+        assert_eq!(on(&[pane("%9", true)], said(&opus("high"))), None);
+        assert_eq!(on(&[pane("%10", false), pane("%9", false)], said(&opus("high"))), None);
+    }
+
+    #[test]
+    fn what_was_chosen_holds_until_something_else_is_seen() {
+        let at = |s: u32| format!("1970-01-01T00:{:02}:{:02}.000Z", s / 60, s % 60);
+        let reply = |s: u32, model: &str| readers::Turn { kind: "said".into(), at: at(s), usage: Some(Box::new(readers::Usage { model: model.into(), ..Default::default() })), ..Default::default() };
+        let typed = |s: u32, text: &str| readers::Turn { kind: "command".into(), at: at(s), text: text.into(), ..Default::default() };
+        let on = |effort: &str| Some(("opus".to_string(), effort.to_string()));
+        let before = || reply(90, "claude-sonnet-5-6");
+        assert_eq!(holds(&opus("high"), &[before()]), on("high"));
+        // mallee's own lines, and replies of the model chosen by its whole name
+        assert_eq!(holds(&opus("high"), &[before(), typed(99, "/model opus"), typed(100, "/effort high"), reply(120, "claude-opus-5-6")]), on("high"));
+        // changed in claude itself: seen by a reply, or by what was typed there
+        assert_eq!(holds(&opus("high"), &[before(), reply(120, "claude-sonnet-5-6")]), None);
+        for line in ["/model", "/effort low", "/config"] { assert_eq!(holds(&opus("high"), &[before(), typed(110, line), reply(120, "claude-opus-5-6")]), None, "{line}"); }
+        // not read back far enough, or an agent that doesn't write down what was typed: the effort can't be told
+        assert_eq!(holds(&opus("high"), &[reply(120, "claude-opus-5-6")]), on(""));
+        let codex = Chosen { agent: "codex".into(), model: "gpt-6-luna".into(), ..opus("high") };
+        assert_eq!(holds(&codex, &[reply(90, "gpt-6-luna"), reply(120, "gpt-6-luna")]), Some(("gpt-6-luna".into(), String::new())));
+        // no reply says a model, or not when
+        assert_eq!(holds(&opus("high"), &[typed(99, "/model opus")]), None);
+        assert_eq!(holds(&opus("high"), &[readers::Turn { at: String::new(), ..reply(120, "claude-opus-5-6") }]), None);
+    }
+
+    #[test]
+    fn a_choice_no_longer_allowed_or_offered_is_said_and_not_sent() {
+        let model = |id: &str| agents::Model { id: id.into(), label: id.into(), ..Default::default() };
+        let shop = |models: Vec<agents::Model>| [agents::AgentInfo { name: "claude".into(), models, efforts: vec!["low".into(), "high".into()], model: String::new(), installed: true }];
+        let asks = |rules: &str, agents: &[agents::AgentInfo], effort: &str|
+            offered(agents, "claude", "opus", effort, may_start_effort_in(&parse_rules(rules).unwrap(), "claude", "opus", effort, &agents[0].models, false));
+        let all = shop(vec![model("opus"), model("sonnet")]);
+        assert_eq!(asks("", &all, "high"), Ok(("opus".into(), "high".into())));
+        assert_eq!(asks("", &all, ""), Ok(("opus".into(), String::new())));
+        for (agents, effort) in [(&shop(vec![model("sonnet")]), "high"), (&shop(vec![]), "high"), (&all, "max")] {
+            let why = asks("", agents, effort).unwrap_err();
+            assert!(why.starts_with(&format!("claude started again without opus · {effort}: ")), "{why}");
+        }
+        assert!(asks(r#""claude:*opus*" = "never""#, &all, "high").is_err());
+    }
 }

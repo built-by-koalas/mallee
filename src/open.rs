@@ -725,7 +725,9 @@ impl Home {
             session.wakes_on = chosen;
             let mut pane = None;
             let typed = std::cell::Cell::new(false);
+            let mut unnamed = None;
             let result = delivery::resume(&mut session, &head, &mut pane, |s, p| {
+                unnamed = s.refusal().map(String::from);
                 let mut say = |words: &str| {
                     typed.set(true);
                     s.say(words);
@@ -737,6 +739,8 @@ impl Home {
                 }
             });
             let _ = tx.send(Msg::Home(News::Resumed(key, pane, result.map_err(|e| (e, typed.get())))));
+            // (after it: the thread is there again by then)
+            if let Some(why) = unnamed { let _ = tx.send(Msg::Failed(why)); }
         });
         Ok(json!({"through": s.live.keys().next_back().copied().unwrap_or(0)}))
     }

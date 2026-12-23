@@ -989,7 +989,7 @@ fn replied_on(agent: &str, said: &str, now: i64) -> Option<(String, i64)> {
 }
 
 /// Whether a reply on `said` is one of the model marked: claude's short names stand for a family, with its window ("opus[1m]").
-fn same_model(agent: &str, marked: &str, said: &str) -> bool {
+pub(crate) fn same_model(agent: &str, marked: &str, said: &str) -> bool {
     let bare = |m: &str| m.split('[').next().unwrap_or(m).rsplit('/').next().unwrap_or(m).to_string();
     let (marked, said) = (bare(marked), bare(said));
     marked == said || agent == "claude" && crate::models::claude_families(&marked).iter().any(|family| said.contains(family))

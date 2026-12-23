@@ -35,6 +35,9 @@ LISTED = ("shop-one", "shop-two", "shop-never")
 SLOW = changed(SWITCHED,
     ('if sys.argv[1:2] == ["models"] or not os.isatty(0)', f'if sys.argv[1:2] == ["models"]: sys.exit(print("\\n".join({LISTED!r})))\nif not os.isatty(0)'),
     ('if old and (home / "fails").exists()', 'while (home / "slow").exists(): time.sleep(.05)\nif old and (home / "fails").exists()'),
+    # ("says": the model that its replies name, as the real one's do)
+    ('sessionId=cid, cwd=cwd, timestamp=stamp(), message=dict(role=role,', 'sessionId=cid, cwd=cwd, timestamp=stamp(), message=dict(role=role, '
+     '**(dict(model=(home / "says").read_text(), usage=dict(input_tokens=1, output_tokens=1)) if role != "user" and (home / "says").exists() else {}),'),
     ('        elif part.startswith("\\033"): pass\n', '''        elif part in ("\\033", "\\x03") and now:
             shown, now = [*shown, "  Interrupted"], ""
             write(home / "stopped", pane + "\\n")
@@ -443,7 +446,9 @@ def runs_on(m: Mallee, pane: str) -> tuple[str, str]: return label(m, pane, "mod
 
 def same_again(browser: Browser, m: Mallee, how: str) -> None:
     """The model alone, then the effort alone: its pane says both ("marked"). Ended, and written to ("started"): it is started once more,
-    on its conversation, with both."""
+    on its conversation, with both; also after a reply on them ("replied"). One by another model, changed in claude itself: with neither
+    ("changed")."""
+    (m.home / "says").write_text("claude-sonnet-5-6")
     t, pane, thread = begins(m, "claude")
     sends(t, "/model opus")
     until("the model was never marked", lambda: runs_on(m, pane)[0] == "opus")
@@ -453,6 +458,11 @@ def same_again(browser: Browser, m: Mallee, how: str) -> None:
     assert runs_on(m, pane) == ("opus", "high") and typed(m)[0] == "/model opus" and typed(m)[-1] == "/effort high", f"{runs_on(m, pane)} {typed(m)}"
     if how == "marked": return
     time.sleep(2)
+    if how in ("replied", "changed"):
+        (m.home / "says").write_text("claude-opus-5-6" if how == "replied" else "claude-haiku-5-5")
+        sends(t, "Rake the leaves, quick")
+        until("it never took the words", lambda: "Rake the leaves, quick" in got(m, "claude").get(pane, []))
+        rests(m, "claude", pane, t)
     os.kill(int(str(mux(m.home, "display", "-pt", pane, "#{pane_pid}"))), signal.SIGKILL)
     t.expect("your next message goes on")
     before = launched(m)
@@ -461,7 +471,8 @@ def same_again(browser: Browser, m: Mallee, how: str) -> None:
     time.sleep(3)
     now = launched(m)
     assert len(now) == len(before) + 1 and f"claude:{now[-1][1]}" == thread, f"not once more on its conversation: {now}"
-    assert "--model opus" in now[-1][2] and "--effort high" in now[-1][2], f"started again without what it was on: {now[-1][2]}"
+    if how == "changed": assert "--model" not in now[-1][2] and "--effort" not in now[-1][2], f"started on what isn't sure: {now[-1][2]}"
+    else: assert "--model opus" in now[-1][2] and "--effort high" in now[-1][2], f"started again without what it was on: {now[-1][2]}"
 
 
 def own_effort_kept(browser: Browser, m: Mallee) -> None:
@@ -639,7 +650,7 @@ def helper_found(browser: Browser, m: Mallee, how: str) -> None:
 
 if __name__ == "__main__":
     ends_cleanly()
-    main(once(each(same_again, "marked", "started") | each(never_comes_up, "model", "hand_over") | each(slow_but_up, "model", "hand_over") | each(works_meanwhile, "pi", "claude")
+    main(once(each(same_again, "marked", "started", "replied", "changed") | each(never_comes_up, "model", "hand_over") | each(slow_but_up, "model", "hand_over") | each(works_meanwhile, "pi", "claude")
               | each(helper_found, *(f"{way}_{end}" for way in ("model", "hand_over") for end in ("killed", "quit")))
               | each(refused_beside, "codex", "pi", "agy") | each(pi_picked_twice, "asks", "auto", "fork")
               | {play.__name__: with_mallee(play) for play in (own_effort_kept, file_is_the_persons, left_for_another, ended_row_clicked, main_ended_too)}

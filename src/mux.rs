@@ -2590,9 +2590,13 @@ while True:
             // from the browser too only what changed is typed
             switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("haiku", "low")) }).unwrap().unwrap().run();
             let both = marks();
+            // (what a person chose, for this conversation: kept apart from the marks, which an agent's start sets as well)
+            let chose = || serde_json::from_str::<serde_json::Value>(&tagged(&pane, "chosen")).map(|c| [&c["agent"], &c["conv"], &c["model"], &c["effort"]].map(|v| v.as_str().unwrap_or("").to_string())).unwrap_or_default();
+            assert_eq!(chose(), ["claude", "t1", "opus", ""], "the effort was the one it had, and not typed");
             later();
             switching::choose(&pane, chosen("q".into(), "claude-shop-asks", "", ("opus", "low"))).unwrap().unwrap().run();
             let asked = (capture(&pane).contains("Switch the model?"), marks());
+            assert_eq!(chose(), ["claude", "t1", "opus", ""], "asked about, it isn't switched yet");
             tmux::run(&["send-keys", "-t", &pane, "Escape"]).unwrap();
             for _ in 0..250 {
                 if capture(&pane).contains("manual mode on") { break; }
