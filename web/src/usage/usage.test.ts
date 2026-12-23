@@ -72,6 +72,13 @@ test("a day further off than the next five is said by its date, and so is one th
   assert.equal(says(new Date(2027, 0, 20, 1, 0), new Date(2026, 11, 22, 10, 40)), "resets 20 Jan, as of 22 Dec 10:40");
 });
 
+test("a limit read off agy's own screen says when it goes on, and no 'as of'", () => {
+  const now = new Date(2026, 11, 23, 12, 0);
+  const menu = { name: "limit", reached: true, models: ["Gemini Neon"], from: "agy's own screen", as_of: now.toISOString() };
+  assert.equal(limitTimeText({ ...menu, resets_at: new Date(2026, 11, 27, 18, 40).toISOString() }, now), "goes on Sun 18:40");
+  assert.equal(limitTimeText(menu, now), "end not known");
+});
+
 test("an answer stands only under the days and the grouping it is of", () => {
   const answer = { days: 30, by: ["agent" as const] };
   assert.deepEqual(fitsChoice(answer, 30, "agent"), { sum: true, rows: true });
