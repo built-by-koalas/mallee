@@ -23,6 +23,15 @@ const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
 const project = (p) => p.getByLabel("Project").evaluate((e) => e.selectedOptions[0].textContent);
 
+/** How far the end of the thread is, seen from outside: not by the column, as the page itself reckons. The rest of a glide
+ *  doesn't count, but one that lasts is as bad as a wrong place. */
+const fromEnd = (p) => p.evaluate(() => {
+  const s = document.querySelector(".log .scroll");
+  const column = s.querySelector(".column");
+  if (column.getAnimations().some((a) => a.effect.getTiming().duration > 300)) return 9999;
+  return Math.max(0, Math.floor(s.scrollHeight - new DOMMatrix(getComputedStyle(column).transform).m42 - s.scrollTop - s.clientHeight));
+});
+
 /** At the end of a long thread, six lines in the message box. `more`: the thread grows with a key, before a scroll is
  *  heard of. `far`: how far its end is, and how many buttons lead there. */
 async function manyLines() {
@@ -37,11 +46,7 @@ async function manyLines() {
     words.value = text ?? `${words.value}x`;
     words.dispatchEvent(new Event("input", { bubbles: true }));
   }, text);
-  const far = () => p.evaluate(() => {
-    const s = document.querySelector(".log .scroll");
-    // (by the column: scrollHeight counts the rest of a glide too, on a slow computer)
-    return [Math.max(0, Math.floor(s.querySelector(".column").clientHeight - s.scrollTop - s.clientHeight)), document.querySelectorAll("button.end").length];
-  });
+  const far = async () => [await fromEnd(p), await p.locator("button.end").count()];
   return Object.assign(p, { more, far });
 }
 
@@ -330,7 +335,7 @@ const rules = {
       return { ...out, words };
     });
     assert.ok(got.words > 390 && got.back === 0 && got.hidden === 0, JSON.stringify(got));
-    console.log("      ", JSON.stringify(got));
+    console.log("      ", JSON.stringify(got), got.frames < 150 ? "(too few frames: evenness and jumps NOT judged)" : "");
     // (a computer that draws seldom draws more at once, and further on)
     assert.ok((got.most <= 16 && got.jump < 60) || got.frames < 150, JSON.stringify(got));
   },
@@ -389,11 +394,11 @@ const rules = {
     await p.locator("[data-writing]").waitFor();
     const latest = p.getByRole("button", { name: /To the latest/ });
     await latest.click();
-    const gap = () => p.evaluate(() => { const s = document.querySelector(".log .scroll"); return s.querySelector(".column").clientHeight - s.scrollTop - s.clientHeight; });
     assert.equal(await p.evaluate(() => document.activeElement.className), "scroll", "the button's keyboard");
     for (let i = 0; i < 8; i++) {
       await p.waitForTimeout(200);
-      assert.ok(await gap() < 60 && await latest.count() === 0, `${await gap()} from the end`);
+      const gap = await fromEnd(p);
+      assert.ok(gap < 60 && await latest.count() === 0, `${gap} from the end`);
     }
     await p.locator(".log .scroll").hover();
     await p.mouse.wheel(0, -120);
