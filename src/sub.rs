@@ -660,9 +660,6 @@ pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String>
     may_end(live)?;
     for s in subs.iter().rev() { end_agent(s).map_err(|e| format!("{}: {e}", if s.name.is_empty() { &s.agent } else { &s.name }))?; }
     end_agent(live)?;
-    // each asks its machine, which can take seconds: not on the caller's time
-    let ended: Vec<_> = subs.iter().copied().chain([live]).cloned().collect();
-    std::thread::spawn(move || ended.iter().for_each(forget));
     Ok(Stopped::All)
 }
 
@@ -1547,9 +1544,7 @@ pub fn end(root: &str, p: &mux::Pane) -> Result<String, String> {
     // its tags go with its pane: read first
     let (wt, base, on, machine) = (tag(&p.id, "worktree"), tag(&p.id, "base"), tag(&p.id, "ssh"), tag(&p.id, "machine"));
     end_agent(p).map_err(|e| format!("Not stopped: {} {e}", if p.name.is_empty() { &p.agent } else { &p.name }))?;
-    let stopped = format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine));
-    forget(p);
-    Ok(stopped)
+    Ok(format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine)))
 }
 
 /// What git says in a folder, trimmed; "" when it fails.

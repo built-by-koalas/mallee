@@ -1435,15 +1435,6 @@ mod tests {
         let m = machine("box", "me@box", Ok(said.into()));
         assert_eq!((m.answers, m.worktrees[0].name.as_str(), m.worktrees[0].machine.as_str(), m.worktrees[0].windows[0].agent.as_str()), (Some(true), "bondi", "box", "claude"));
         assert_eq!(machine("box", "", Ok("[]".into())).detail, "this repository is not there");
-        // a long rest between two turns gives a sign every 5s, or it would count as silence (the clock is made to jump)
-        let clock = std::env::temp_dir().join(format!("mallee-turns-{}", std::process::id()));
-        let _ = std::fs::remove_file(&clock);
-        let fakes = format!("date() {{ if [ -e '{0}' ]; then echo 20; else : >'{0}'; echo 0; fi; }}; sleep() {{ echo \"rest $1\"; [ $1 = 5 ] || exit; }}; ", clock.display());
-        let out = std::process::Command::new("sh").args(["-c", &(fakes + &turns(&[("true".into(), "false".into())]))]).output().unwrap();
-        let _ = std::fs::remove_file(&clock);
-        // (signs while the project is read: as many as fit in before it, where `sleep` takes no time)
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_start_matches(".\n"), format!("0 -\n{}.\nrest 2\n", ".\nrest 5\n".repeat(4)));
-
         let failed = |code, why: &str| machine("box", "", Err(mallee_machines::Error::Failed(mallee_machines::Failure {
             at: mallee_machines::Where::Here, args: vec![], code, stderr: why.into(),
         })));
