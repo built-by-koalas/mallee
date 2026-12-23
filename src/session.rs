@@ -2534,8 +2534,8 @@ impl Session {
                     // the model it ran on, as its reply says (an agent started on its own default names none);
                     // only a reply since the model was last chosen: older ones say the one before
                     let since_chosen = types::seconds(&turn.at).is_none_or(|at| at >= self.model_chosen);
-                    if let Some(m) = turn.usage.as_ref().map(|u| u.model.clone()).filter(|m| since_chosen && !m.is_empty() && !m.starts_with('<') && model_name(m) != model_name(&self.model)) {
-                        self.model = m;
+                    if let Some(m) = turn.usage.as_ref().map(|u| u.model.clone()).filter(|m| since_chosen && !m.is_empty() && !m.starts_with('<') && model_name(m) != model_name(self.runs_on().0)) {
+                        *self.runs_on().0 = m;
                     }
                     if turn.kind == "said" {
                         crate::trace("reply read");
@@ -2582,9 +2582,9 @@ impl Session {
                 *self.edit_before() = before;
                 self.dirty = true;
             }
-            Msg::Model(e, model) if e == epoch && model != self.model => {
-                self.model = model;
-                let (agent, model) = (self.agent.clone(), self.model.clone());
+            Msg::Model(e, model) if e == epoch && model != *self.runs_on().0 => {
+                self.runs_on().0.clone_from(&model);
+                let agent = self.runs().to_string();
                 self.used(&agent, &model);
             }
             Msg::Switched(e, model, effort) if e == epoch => {
@@ -2844,6 +2844,15 @@ impl Session {
         }
     }
 
+    /// The model and effort of the agent that `runs`: news of it says nothing of the one picked to take over.
+    fn runs_on(&mut self) -> (&mut String, &mut String) {
+        match (&mut self.hand_next, &mut self.hand_was) {
+            (Some(h), _) => (&mut h.was.1, &mut h.was.2),
+            (None, Some(was)) if self.starting.is_some() => (&mut was.1, &mut was.2),
+            _ => (&mut self.model, &mut self.effort),
+        }
+    }
+
     /// Another agent takes over with the next message, and the one that runs only asks what to do about its limit: that
     /// question doesn't stand in the way of the message, for nothing is typed there.
     pub fn leaves_limit(&self) -> bool {
@@ -2946,9 +2955,9 @@ impl Session {
         let had = !self.target().conversation.is_empty() && self.cleared_from.is_none();
         self.cleared_from = None;
         if !head.model.is_empty() {
-            self.model = head.model.clone();
+            self.runs_on().0.clone_from(&head.model);
         }
-        let (agent, model) = (self.agent.clone(), self.model.clone());
+        let (agent, model) = (self.runs().to_string(), self.runs_on().0.clone());
         self.used(&agent, &model);
         if had {
             self.band(self.agent.clone(), "a new conversation");
@@ -2963,7 +2972,7 @@ impl Session {
         // (its pane is labelled with it already, by poll that found it)
         // taken up afresh (mallee started again, or joined it): what came before a handoff it began with is
         // read back by the follower, after its own turns, each agent's with the band it changed hands on
-        let earlier_of = self.before.is_empty().then(|| (self.agent.clone(), self.root.to_string_lossy().into_owned()));
+        let earlier_of = self.before.is_empty().then(|| (self.runs().to_string(), self.root.to_string_lossy().into_owned()));
         self.named.clear();
         self.follower = Some(follow(epoch, head.conv.clone(), earlier_of, self.tx.clone(), self.preview));
         self.conv = Some(head.conv);
@@ -3444,17 +3453,18 @@ impl Session {
     /// The model to go on from: the one on its way to the agent, else the one it is on.
     pub fn model_to_be(&self) -> &str {
         let epoch = self.target().epoch;
-        self.model_next.as_ref().filter(|(e, _)| *e == epoch).map_or(&self.model, |(_, model)| model)
+        // (on its way to the one that runs, not to one picked to take over)
+        self.model_next.as_ref().filter(|(e, _)| *e == epoch && self.runs() == self.agent).map_or(&self.model, |(_, model)| model)
     }
 
     /// The agent goes on with this model now, and this effort if one was named.
     fn is_on(&mut self, model: String, effort: Option<String>) {
-        self.note = format!("{} is on {model}{}", self.agent, effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default());
+        self.note = format!("{} is on {model}{}", self.runs(), effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default());
         self.model_chosen = now();
-        if let Some(effort) = effort { self.effort = effort; }
-        let agent = self.agent.clone();
+        if let Some(effort) = effort { *self.runs_on().1 = effort; }
+        let agent = self.runs().to_string();
         self.used(&agent, &model);
-        self.model = model;
+        *self.runs_on().0 = model;
         self.dirty = true;
     }
 
