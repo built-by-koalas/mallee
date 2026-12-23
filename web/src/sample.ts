@@ -716,7 +716,7 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAns
     asked
       ? { name: "grok", limits: [{ name: "week", used_percent: 40, reached: false, from: "grok", as_of: asOf }] }
       : { name: "grok", limits: [], limits_why: "not asked yet" },
-    { name: "opencode", limits: [], limits_why: "doesn't say" },
+    { name: "opencode", limits: [], limits_why: "not asked yet" },
     { name: "pi", limits: [], limits_why: "doesn't say" },
   ];
   const scale = days === 1 ? 1 / 30 : days === 7 ? 1 / 3.6 : 1;
