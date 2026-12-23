@@ -3,15 +3,14 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Field } from "../Composer.tsx";
 import { counts } from "../letters.ts";
 import { Icon } from "../Marks.tsx";
-import { aside, begun, makes, margin, takesOut, types, type Comment, type Comments, type Line } from "./comments.ts";
+import { aside, begun, makes, margin, room, takesOut, types, type Comment, type Comments, type Line } from "./comments.ts";
 import { Exact } from "./Exact.tsx";
 import "./lines.css";
 
-/** `can`: comments can be written. All of the plan stands there as it was written, not as Markdown: that leaves out where a
+/** `can`: comments can be written. `at`: the line whose box is open. All of the plan stands there as it was written, not as Markdown: that leaves out where a
  *  link leads, or what stands behind a fence. */
-export function Lines({ lines, of, can, change }: { lines: readonly Line[]; of: Comments; can: boolean; change: (to: (was: Comments) => Comments) => void }) {
+export function Lines({ lines, of, can, at, setAt, change }: { lines: readonly Line[]; of: Comments; can: boolean; at: number | undefined; setAt: (at: number | undefined) => void; change: (to: (was: Comments) => Comments) => void }) {
   const all = useRef<HTMLDivElement>(null);
-  const [at, setAt] = useState<number | undefined>(undefined);
   // One stop for the Tab key: the arrows go on from there.
   const [stop, setStop] = useState<number | undefined>(undefined);
   const first = lines.findIndex((l) => l.takes);
@@ -24,7 +23,7 @@ export function Lines({ lines, of, can, change }: { lines: readonly Line[]; of: 
     back.current = undefined;
   });
   const opens = (i: number): void => {
-    if (!can || !lines[i]?.takes) return;
+    if (!can || !lines[i]?.takes || !room(of, i)) return;
     if (at !== undefined && at !== i) change((was) => aside(was, at));
     setStop(i);
     setAt(i);
@@ -53,8 +52,8 @@ export function Lines({ lines, of, can, change }: { lines: readonly Line[]; of: 
   const chip = (c: Comment, i?: number) => (
     <div class="pl-note pl-made">
       <span class="cut" title={c.words}><Exact of={c.words} /></span>
-      {i !== undefined && can && <button type="button" class="link" onClick={() => opens(i)}>Change</button>}
-      {can && <button type="button" class="tic" aria-label="Take it out" title="Take it out" onClick={() => shuts((was) => takesOut(was, c), i ?? tab)}><Icon of="close" /></button>}
+      {i !== undefined && can && <button type="button" class="link" aria-label={`Change: ${margin(c.line)[1]}`} onClick={() => opens(i)}>Change</button>}
+      {can && <button type="button" class="tic" aria-label={`Take it out: ${margin(c.line)[1]}`} title="Take it out" onClick={() => shuts((was) => takesOut(was, c), i ?? tab)}><Icon of="close" /></button>}
     </div>
   );
   const gone = [...of.made, ...of.half].filter((c) => c.at === undefined);
@@ -64,7 +63,7 @@ export function Lines({ lines, of, can, change }: { lines: readonly Line[]; of: 
         {lines.map((l, i) => {
           const [mark, rest] = margin(l.text);
           const says = <bdo dir="ltr">{mark !== "" && <span class="pl-mark">{mark}</span>}<Exact of={rest} />{"\n"}</bdo>;
-          const kind = `${l.heading ? "pl pl-head" : "pl"}${at === i ? " pl-on" : ""}`;
+          const kind = `${l.heading ? "pl pl-head" : "pl"}${at === i ? " pl-on" : of.half.some((h) => h.at === i) ? " pl-half" : ""}`;
           const made = of.made.find((c) => c.at === i);
           return (
             <div key={i}>

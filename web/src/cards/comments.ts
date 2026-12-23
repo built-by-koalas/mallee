@@ -13,7 +13,8 @@ export interface Comments {
 }
 export interface Line {
   text: string;
-  /** its number among the plan's steps, by which mallee tells two of the same words apart */
+  /** its number among the plan's steps, by which mallee tells two of the same words apart. (Any other line that stands twice has
+   *  none, and its comment goes with its words alone) */
   n?: number;
   heading: boolean;
   /** a comment can stand on it */
@@ -75,7 +76,16 @@ export function makes(c: Comments, at: number): Comments {
 export const aside = (c: Comments, at: number): Comments =>
   ({ ...c, half: c.half.filter((h) => h.at !== at || (h.words.trim() !== "" && h.words !== c.made.find((m) => m.at === at)?.words)) });
 
-export const takesOut = (c: Comments, which: Comment): Comments => ({ ...c, made: c.made.filter((m) => m !== which), half: c.half.filter((h) => h !== which) });
+/** (told by what it says: on another plan each is made anew) */
+export function takesOut(c: Comments, which: Comment): Comments {
+  const other = (o: Comment): boolean => o.at !== which.at || o.line !== which.line || o.words !== which.words;
+  return { ...c, made: c.made.filter(other), half: c.half.filter(other) };
+}
+
+/** So many go in one message. (`COMMENTS` in src/open.rs) */
+export const MOST = 20;
+/** Whether this line can take one: always the one it has. */
+export const room = (c: Comments, at: number): boolean => c.made.some((m) => m.at === at) || c.made.filter((m) => m.at !== undefined).length < MOST;
 
 type OnPlan = Calls["plan_comment"]["params"]["comments"];
 /** Those that go, in the order of the plan. */

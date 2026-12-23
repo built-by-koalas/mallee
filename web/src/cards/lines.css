@@ -7,6 +7,8 @@
 .pl-takes:hover { background: var(--hov); }
 .pl-takes:focus-visible { outline-offset: -2px; }
 .pl-on, .pl-on:hover { background: var(--tint-s); box-shadow: inset 2px 0 var(--tint); }
+/* Words were begun on it, and put aside. */
+.pl-half { box-shadow: inset 2px 0 var(--wait); }
 .pl-note { margin: 6px 18px 10px 42px; }
 .pl-made { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 14px; border: 1px solid var(--line2); border-radius: 8px; background: var(--bg); color: var(--t2); font-size: 13px; line-height: 20px; }
 .pl-made .cut { flex: 1; }

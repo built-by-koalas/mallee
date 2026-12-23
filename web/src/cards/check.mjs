@@ -696,9 +696,27 @@ Object.assign(rules, {
     await p.getByText("This line is gone: “1. Add the rows first”").waitFor();
     await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
     assert.equal(await p.evaluate(() => (window.answers ?? []).length), 0);
+    // (each by one press, as the first thing after the change)
+    await p.getByRole("button", { name: "Take it out: Add the rows first" }).click();
+    await p.locator(".pl-gone").waitFor({ state: "detached" });
     await p.reload();
     await p.locator(".pl-made", { hasText: "Up" }).waitFor();
-    await p.locator(".pl-made", { hasText: "All of them" }).waitFor();
+    assert.equal(await p.locator(".pl-made").count(), 1);
+  },
+  async "comments don't go while one is still being written, neither the old words of it nor the others"() {
+    const p = await open("A plan to agree to");
+    const field = p.getByRole("textbox", { name: "Your comment on this line" });
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await field.fill("Up");
+    await field.press("Enter");
+    await p.getByRole("button", { name: "Change: Round the total" }).click();
+    await field.fill("Down");
+    await p.getByRole("button", { name: "Send 1 comment" }).click();
+    await p.locator("#q-hint", { hasText: "Nothing was sent: a comment is still being written." }).waitFor();
+    assert.equal(await p.evaluate(() => (window.answers ?? []).length), 0);
+    await p.getByRole("button", { name: /^Comment/ }).click();
+    await p.getByRole("button", { name: "Send 1 comment" }).click();
+    await p.locator(".q-sent", { hasText: "Down" }).waitFor();
   },
   async "comments nobody knows of are said to be that, and stay"() {
     const p = await open("A comment nobody knows of");

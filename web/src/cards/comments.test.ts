@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aside, begun, going, linesOf, makes, margin, onto, readKept, takesOut, types, went, type Comments } from "./comments.ts";
+import { aside, begun, going, linesOf, makes, margin, MOST, onto, room, readKept, takesOut, types, went, type Comments } from "./comments.ts";
 
 const step = (n: number, line: string) => ({ n, line, text: line.slice(3) });
 const PLAN = "## Beds\n\n1. Dig\n2. Water\n```\n1. Dig\n```\n- By hand\n2. Water";
@@ -47,9 +47,15 @@ test("on another plan a comment stays with its line, or says that it is gone, an
   const gone = now.made[2];
   assert.ok(gone);
   assert.equal(takesOut(now, gone).made.length, 2);
+  assert.equal(takesOut(onto(c, "v2", next), gone).made.length, 2, "also where they were put on the new plan once more");
   assert.equal(onto(c, "v1", next), c, "the same plan");
   const both = onto(types(on(empty, 2, "Deeper"), 2, "1. Dig", "Deeper and wi"), "v2", next);
   assert.deepEqual([both.made[0]?.at, both.half[0]?.at], [1, 1]);
+});
+
+test("no more are written than go in one message", () => {
+  const made = Array.from({ length: MOST }, (_, at) => ({ at, line: `${at}`, words: "x" }));
+  assert.deepEqual([room({ ...empty, made }, 3), room({ ...empty, made }, MOST), room({ ...empty, made: made.slice(1) }, MOST)], [true, false, true]);
 });
 
 test("what the browser kept is taken only where it is comments", () => {

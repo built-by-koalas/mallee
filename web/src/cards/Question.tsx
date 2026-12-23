@@ -10,7 +10,7 @@ import { allows, blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, only
 import type { OpenState, Question, ThreadId } from "../wire.ts";
 import { answeredAt, flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
 import { spoken, title, who } from "./aloud.ts";
-import { comments, going, keep, linesOf, onto, renamed, went, type Comments } from "./comments.ts";
+import { begun, comments, going, keep, linesOf, MOST, onto, renamed, went, type Comments } from "./comments.ts";
 import { Exact } from "./Exact.tsx";
 import { Lines } from "./Lines.tsx";
 import { planFor, type Given } from "./plan.ts";
@@ -178,6 +178,11 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
     anew(undefined);
   };
   const goes = on ? going(on, lines) : [];
+  /** The line that is written on, in this version of the plan. */
+  const [writes, setWrites] = useState<{ version: string; at: number } | undefined>(undefined);
+  const line = writes?.version === version ? writes?.at : undefined;
+  /** What stands in the open box isn't in yet: it, or what it changes, would be left out. */
+  const [unsaid, setUnsaid] = useState(false);
   const says = goes.length > 0;
 
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
@@ -318,6 +323,7 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
     held.current = false;
     const mine = draft(thread);
     if (repeat || !up || !state.target || version === undefined || !on || !mine || mine.id !== d.id || mine.flies) return;
+    if (line !== undefined && begun(on, line).trim() !== (on.made.find((m) => m.at === line)?.words ?? "")) return setUnsaid(true);
     const key = crypto.randomUUID();
     change(thread, () => flies(mine, key));
     void ask("plan_comment", { thread, target: state.target, version, comments: goes }, key).then((was) => {
@@ -354,7 +360,7 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
           <h2 id="q-title" class={inbox && "hidden"} ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
           {under !== "" && <p class="q-text"><Exact of={under} /></p>}
           {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
-          {q.plan && plan && on && <Lines key={version} lines={lines} of={on} can={!none && !d.flies} change={say} />}
+          {q.plan && plan && on && <Lines key={version} lines={lines} of={on} can={!none && !d.flies} at={line} setAt={(at) => { setUnsaid(false); setWrites(at === undefined || version === undefined ? undefined : { version, at }); }} change={say} />}
           {q.command !== undefined && (
             <div class={folded ? "q-command q-folded" : "q-command"}>
               <pre role="group" tabIndex={0} aria-label="The command"><bdo dir="ltr"><Exact of={q.command} /></bdo></pre>
@@ -409,7 +415,9 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
             <button type="button" key="comments" class="q-comments" aria-disabled={!up || d.flies !== undefined} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
               {d.flies ? "Sending…" : goes.length === 1 ? "Send 1 comment" : `Send ${goes.length} comments`}
             </button>
-            <span id="q-hint">{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself." : <><Exact of={who(q)} /> makes the plan again.<span class="q-wide"> Take your comments out to answer it instead.</span></>}</span>
+            <span id="q-hint" role={unsaid ? "alert" : undefined}>{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself."
+              : unsaid ? "Nothing was sent: a comment is still being written. Press Comment, or put it aside."
+              : goes.length >= MOST ? `No more than ${MOST} go at once.` : <><Exact of={who(q)} /> makes the plan again.<span class="q-wide"> Take your comments out to answer it instead.</span></>}</span>
             {inbox?.there}
           </div>
         ) : (

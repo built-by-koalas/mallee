@@ -29,7 +29,10 @@ export function useModes(open: Open, ask: Link["ask"], up: boolean): Moding | un
   const [flies, setFlies] = useState(false);
   // (`is`: said of that mode, and no longer true in another one)
   const [note, setNote] = useState<{ says: string; is?: string } | undefined>(undefined);
-  if (!state?.modes || state.modes.length === 0 || state.mode === "") return undefined;
+  const can = state?.modes !== undefined && state.modes.length > 0 && state.mode !== "";
+  // Gone for a moment, as its screen doesn't say the mode: it doesn't open again by itself, over someone who writes.
+  useLayoutEffect(() => { if (!can) setShown(false); }, [can]);
+  if (!can || !state?.modes) return undefined;
   const { modes, target, agent } = state;
   const put = async (to: ModeOf, from: string): Promise<void> => {
     if (flies || !target) return;
