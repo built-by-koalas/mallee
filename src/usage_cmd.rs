@@ -255,11 +255,20 @@ fn render_table(ans: &Answer, claude_hint: Option<&str>, now: i64, offset: impl 
     let mut limit_rows: Vec<(String, String)> = Vec::new();
     for agent in ordered_agents(&ans.agents) {
         if agent.limits.is_empty() {
-            let mut why = agent.limits_why.clone().unwrap_or_else(|| "not known yet".into());
-            if let Some(failed) = &agent.ask_failed {
-                why.push_str(&format!(" ({failed})"));
+            if let Some(says) = &agent.says {
+                let name = plan_of(agent, "").map_or_else(|| agent.name.clone(), |p| format!("{} {p}", agent.name));
+                let line = match &agent.ask_failed {
+                    Some(failed) => format!("{says} · {failed}"),
+                    None => says.clone(),
+                };
+                limit_rows.push((name, line));
+            } else {
+                let mut why = agent.limits_why.clone().unwrap_or_else(|| "not known yet".into());
+                if let Some(failed) = &agent.ask_failed {
+                    why.push_str(&format!(" ({failed})"));
+                }
+                limit_rows.push((agent.name.clone(), why));
             }
-            limit_rows.push((agent.name.clone(), why));
             if agent.name == "claude" && let Some(hint) = claude_hint {
                 limit_rows.push((String::new(), hint.to_string()));
             }
@@ -378,20 +387,30 @@ mod tests {
             by: vec![By::Model],
             counted: None,
             agents: vec![
-                Agent { name: "claude".into(), plans: vec![], limits: vec![], limits_why: Some("not known yet".into()), ask_failed: None },
-                Agent { name: "pi".into(), plans: vec![], limits: vec![], limits_why: Some("doesn't say".into()), ask_failed: None },
+                Agent { name: "claude".into(), plans: vec![], limits: vec![], limits_why: Some("not known yet".into()), says: None, ask_failed: None },
+                Agent { name: "pi".into(), plans: vec![], limits: vec![], limits_why: Some("doesn't say".into()), says: None, ask_failed: None },
                 Agent {
                     name: "codex".into(),
                     plans: vec![usage::Plan { account: String::new(), name: "plus".into() }],
                     limits: vec![Limit { name: "week".into(), used_percent: Some(41.0), resets_at: Some(now + 86_400), reached: false, models: vec![], account: String::new(), from: "codex's session files", as_of: now }],
                     limits_why: None,
+                    says: None,
                     ask_failed: None,
+                },
+                Agent {
+                    name: "grok".into(),
+                    plans: vec![usage::Plan { account: String::new(), name: "Shopper".into() }],
+                    limits: vec![],
+                    limits_why: None,
+                    says: Some("grok says: Weekly limit: 7% · resets December 27, 09:30 · as of 12:04".into()),
+                    ask_failed: Some("asked 12:10: didn't answer".into()),
                 },
                 Agent {
                     name: "agy".into(),
                     plans: vec![],
                     limits: vec![],
                     limits_why: Some("asked 10:40, out of date · ask again".into()),
+                    says: None,
                     ask_failed: Some("asked 12:10: didn't answer".into()),
                 },
             ],
@@ -413,8 +432,10 @@ mod tests {
         let claude_at = lines.iter().position(|l| l.starts_with("claude")).unwrap();
         assert_eq!(lines[claude_at + 1].trim(), hint);
         assert!(!render_table(&ans, None, now, utc, false).contains(hint));
-        assert!(table.contains("codex     Plus: week 41%, resets"));
-        assert!(table.contains("agy       asked 10:40, out of date · ask again (asked 12:10: didn't answer)"));
+        assert!(table.contains("codex         Plus: week 41%, resets"));
+        assert!(table.contains("grok Shopper  grok says: Weekly limit: 7% · resets December 27, 09:30 · as of 12:04 · asked 12:10: didn't answer"));
+        assert!(table.contains("agy           asked 10:40, out of date · ask again (asked 12:10: didn't answer)"));
+        assert!(!table.contains("used") && !table.contains("left"));
         assert!(table.contains(usage::NO_MODEL));
         assert!(table.contains("no price known"));
         assert!(table.contains("Without glm-6, requests that name no model: no price known."));
