@@ -753,6 +753,7 @@ def number(root: Path):
     for typed in (True, False):
         g.t.keys("C-l")
         g.t.expect("something else…")
+        time.sleep(1)  # (a choice counts once the question has stood there for 0.7 s)
         before = len(answers(g))
         if typed: g.t.keys("2")
         else: g.t.click("Integration")

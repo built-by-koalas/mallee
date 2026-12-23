@@ -1772,7 +1772,8 @@ fn of_a_run(p: &mux::Pane) -> Result<bool, String> {
 /// Whether an agent runs this process, or a factory run: what it sends is a command's, whichever way it takes.
 pub(crate) fn by_an_agent() -> bool {
     let pane = me();
-    mux::factory_run().is_some() || !pane.is_empty() && mux::all_panes().iter().any(|p| p.id == pane && !p.agent.is_empty())
+    // (in a terminal of tmux's whose list can't be read: an agent, for a person must not be guessed)
+    mux::factory_run().is_some() || !pane.is_empty() && mux::try_all_panes().map_or(true, |all| all.iter().any(|p| p.id == pane && !p.agent.is_empty()))
 }
 
 fn asks_for_plan(p: &mux::Pane, a: &Asks, request: Option<&str>) -> bool {

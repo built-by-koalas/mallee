@@ -39,11 +39,13 @@ def in_pane(m: Mallee, pane: str, words: str) -> None:
 
 def same_again(browser: Browser, m: Mallee, agent: str, still: float) -> None:
     """In one conversation: it asks, Esc in its own terminal, the same words again, it asks the same. The window stood still meanwhile,
-    `still` seconds in all, with Enter pressed on the first question."""
+    `still` seconds in all, with a choice made in the first question and Enter pressed on it."""
     plain(m, agent)
     t = begins_in_terminal(m, agent, ASKS, stay=True)
     t.expect("asks you")
     time.sleep(5)
+    t.keys("Down")   # (chosen before: Enter alone would send nothing anyway)
+    time.sleep(1)
     [[pane, _]] = of_agent(m, agent)
     with frozen(t):
         began = time.monotonic()
@@ -90,15 +92,15 @@ def much_to_draw(m: Mallee, pane: str) -> None:
 
 
 def asked_and_pressed(m: Mallee, t: Terminal, pane: str, presses: int) -> list[str]:
-    """One question, answered in mallee's terminal by Enter; told to choose again, by its number each 3 s until it goes; what the window said to each that didn't."""
+    """One question, answered in mallee's terminal by its number, each 3 s until it goes; what the window said to each that didn't."""
     before = len(keys(m))
     web_beside.until(lambda: "asks you" not in right_of(t), lambda: "the question before still stands:\n" + t.tmux("capture-pane", "-pt", t.target))
     in_pane(m, pane, ASKS)
     web_beside.until(lambda: "asks you" in right_of(t), lambda: t.tmux("capture-pane", "-pt", t.target))
     time.sleep(random.uniform(1.5, 3))   # (as a person looks)
     refused: list[str] = []
-    for n in range(presses):
-        t.keys("1" if n else "Enter")   # (told to choose again, Enter alone rightly sends nothing)
+    for _ in range(presses):
+        t.keys("1")   # (Enter alone rightly sends nothing)
         end = time.monotonic() + 3
         said = ""
         while len(keys(m)) == before and time.monotonic() < end:

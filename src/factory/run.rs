@@ -576,7 +576,9 @@ pub fn has_agent(dir: &Path, pane: &str) -> Result<bool, String> {
     for entry in entries {
         let store = Store { dir: entry.map_err(|e| e.to_string())?.path() };
         // (one that is being made has no record yet, and no agent)
-        if store.dir.join("run.json").exists() && names(&store.read()?, pane) { return Ok(true); }
+        if !store.dir.join("run.json").exists() { continue; }
+        let run = store.read().map_err(|e| format!("run {}: {e}", store.dir.file_name().unwrap_or_default().to_string_lossy()))?;
+        if names(&run, pane) { return Ok(true); }
     }
     Ok(false)
 }
