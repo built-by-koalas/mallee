@@ -508,7 +508,9 @@ pub(crate) fn session_request(s: &mut Session, method: &str, p: &Value) -> Resul
 /// (per agent `usable`, `why`, `until`, `switches`, `more`; per model `rule`, `usable`, `why`,
 /// `until`, `efforts`), keeping `AgentInfo`'s existing fields and `missing` for uninstalled ones.
 pub(crate) fn catalog_agents(agents: &[agents::AgentInfo], machine: &str, recent: &[(String, String)]) -> Value {
-    let mut told = json!(crate::models::catalog_now(agents, recent));
+    let mut entries = crate::models::catalog_now(agents, recent);
+    crate::models::mark_limits(&mut entries);
+    let mut told = json!(entries);
     say_missing(&mut told, machine);
     told
 }
@@ -1363,6 +1365,8 @@ mod tests {
                 .env("MALLEE_SERVE_CATALOG_TEST", "1")
                 .env("HOME", home.path())
                 .env("XDG_CONFIG_HOME", home.path())
+                .env_remove("CODEX_HOME")
+                .env_remove("CLAUDE_CONFIG_DIR")
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
