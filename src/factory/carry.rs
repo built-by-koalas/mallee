@@ -386,8 +386,8 @@ pub(super) fn refresh(store: &Store) -> Result<Run, String> {
 }
 
 /// The person's answer, applied. `ask` was live and offers `pick`.
-pub(super) fn answered(run: &mut Run, ask: &Ask, pick: Pick, reason: String) {
-    run.answered.push(Answered { key: ask.key.clone(), title: ask.title.clone(), pick, reason: reason.clone(), at: now(), bound: ask.bound.clone() });
+pub(super) fn answered(run: &mut Run, ask: &Ask, pick: Pick, reason: String, from: Screen) {
+    run.answered.push(Answered { key: ask.key.clone(), title: ask.title.clone(), pick, reason: reason.clone(), at: now(), from: Some(from), bound: ask.bound.clone() });
     run.ask = None;
     run.state = if run.at.is_some() { RunState::Working } else { RunState::Preparing };
     let to = run.index().and_then(|i| run.setup.workflow.steps[i].on_fail.clone());

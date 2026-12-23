@@ -591,8 +591,8 @@ pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String,
 fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
     let field = |key: &str| p[key].as_str().map(str::to_owned).ok_or_else(|| format!("Missing {key}"));
     let n = p["n"].as_u64().ok_or("Choose a numbered option")?;
-    crate::alone::run(&["inbox-answer".into(), dir.to_string_lossy().into_owned(), field("worktree")?,
-        field("pane")?, field("prompt")?, n.to_string()]).map(Value::String)
+    crate::alone::run_for(&["inbox-answer".into(), dir.to_string_lossy().into_owned(), field("worktree")?,
+        field("pane")?, field("prompt")?, n.to_string()], true).map(Value::String)
 }
 
 fn read_answer(mut question: Asks, shown: &Value, p: &Value) -> Result<(Asks, crate::asks::Reply), String> {

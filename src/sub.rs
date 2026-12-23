@@ -1730,8 +1730,48 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
             asks::Reply::cli(&words.join(" "), &a)?
         }
     };
+    by_command(&p, &a, request.as_deref(), &reply)?;
     println!("{}", answer_to(&p, &a, request.as_deref(), reply)?);
     Ok(())
+}
+
+/// Why this answer isn't a command's to give, for agents run commands: whatever an agent of a factory run asks, and a yes
+/// to a plan. A plan's no goes, where it is sure to be one. The person's own screens don't come by here.
+/// ponytail: it stops mistakes and shortcuts, not an agent that sets out to get around it (docs/commands.md, Factory).
+pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: &asks::Reply) -> Result<(), String> {
+    if of_a_run(p) { return Err("An agent of a factory run asks this. Only the person can answer it, in mallee: open the Inbox. Nothing was sent.".into()); }
+    if !asks_for_plan(p, a, request) { return Ok(()); }
+    let no = match reply {
+        asks::Reply::Choices(ns) => !ns.is_empty() && ns.iter().all(|&n| (n as usize).checked_sub(1).and_then(|i| a.options.get(i)).is_some_and(|o| says_no(o) || o.starts_with("Tell Claude what to change"))),
+        // where it takes words of one's own, they are what to change
+        asks::Reply::Words(w) if request.is_some() => !a.options.iter().any(|o| o.eq_ignore_ascii_case(w.trim()) && !says_no(o)),
+        asks::Reply::Words(_) => asks::own_key(a, &p.agent).is_some(),
+        asks::Reply::Note(..) => false,
+    };
+    if no { Ok(()) } else { Err("Only the person can say yes to a plan, in mallee: open the Inbox. A command can send it back. Nothing was sent.".into()) }
+}
+
+/// Whether it works for a factory run, by its mark, the run's own record, or whoever started it: an agent can take a mark
+/// off its pane. One sign is enough.
+fn of_a_run(p: &mux::Pane) -> bool {
+    let panes = mux::all_panes();
+    let mut at = Some(p);
+    for _ in 0..8 {
+        let Some(p) = at else { break };
+        let recorded = || [&p.worktree, &p.cwd].iter().filter(|d| !d.is_empty())
+            .any(|d| crate::factory::runs(std::path::Path::new(d.as_str())).is_ok_and(|all| all.iter().any(|r| crate::factory::names(r, &p.id))));
+        if !p.factory.is_empty() || recorded() { return true; }
+        at = panes.iter().find(|q| !p.parent.is_empty() && q.id == p.parent);
+    }
+    false
+}
+
+fn asks_for_plan(p: &mux::Pane, a: &Asks, request: Option<&str>) -> bool {
+    match request {
+        // (one that is no longer asked is refused as it is answered)
+        Some(id) => crate::headless::pending(std::path::Path::new(&p.stream)).is_some_and(|now| now.id == id && now.tool == "ExitPlanMode"),
+        None => crate::plan::wants_yes(&p.agent, a),
+    }
 }
 
 /// Deliver to the sub that asked, including a task it was holding for approval.
@@ -1857,7 +1897,8 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
     let how = if a.ticked.is_empty() { "<number | words of your own>" } else { "<numbers…> (several taken together: each is ticked, then sent)" };
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
-    let who = if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
+    if !p.factory.is_empty() { return format!("{}\n{}\nanswer it: only the person can, in mallee's Inbox: it works for a factory run", a.text, opts.join("\n")); }
+    let who = if asks_for_plan(p, a, request) { "a plan: only the person can say yes, in mallee's Inbox. You can send it back" } else if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
     let to = asks::shown_id(&p.id, &p.agent, a, request).map_or_else(|| "in its own terminal, for another in the same words can't be told from it".into(),
         |id| format!("mallee sub answer {target} --ask {id} {how}"));
     format!("{}\n{}\nanswer it ({who}): {to}", a.text, opts.join("\n"))
@@ -2909,6 +2950,41 @@ mod tests {
         pane.alive = Some(false);
         let now = observe(&{ let mut live = pane.clone(); live.alive = Some(true); live }).1.unwrap();
         assert!(still_asks(&pane, &now, vec![]).is_err());
+    }
+
+    #[test]
+    fn a_command_gives_no_yes_to_a_plan_and_answers_no_agent_of_a_run() {
+        use asks::Reply::{Choices, Note, Words};
+        let pane = |agent: &str| mux::Pane { id: "no such pane".into(), agent: agent.into(), ..Default::default() };
+        let ask = |text: &str, options: &[&str], own: &str| Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), own: own.into(), ..Default::default() };
+        let goes = |p: &mux::Pane, a: &Asks, reply: asks::Reply| by_command(p, a, None, &reply).is_ok();
+        let claude = ask("Would you like to proceed?", &["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"], "");
+        assert!([1, 2, 4].iter().all(|&n| !goes(&pane("claude"), &claude, Choices(vec![n]))) && !goes(&pane("claude"), &claude, Note(2, "x".into())));
+        assert!(goes(&pane("claude"), &claude, Choices(vec![3])) && goes(&pane("claude"), &claude, Words("smaller steps".into())));
+        // in options nobody knows: whatever isn't plainly a no is refused
+        let other = ask("Would you like to proceed?", &["Go", "No, keep planning"], "");
+        assert!(!goes(&pane("claude"), &other, Choices(vec![1])) && goes(&pane("claude"), &other, Choices(vec![2])) && !goes(&pane("claude"), &other, Words("go on".into())));
+        let codex = ask("Implement this plan?", &["Yes, implement this plan", "No, stay in Plan mode"], "");
+        assert!(!goes(&pane("codex"), &codex, Choices(vec![1])) && goes(&pane("codex"), &codex, Choices(vec![2])) && !goes(&pane("codex"), &codex, Words("yes".into())));
+        let grok = ask(mallee_driver::asks::GROK_PLAN, &["Approve and build", "Quit the plan"], "s");
+        assert!(!goes(&pane("grok"), &grok, Choices(vec![1])) && goes(&pane("grok"), &grok, Words("why?".into())));
+        // a question about its task is answered as before, but not for an agent of a run
+        let task = ask("Which suite?", &["Unit", "All"], "");
+        assert!(goes(&pane("claude"), &task, Choices(vec![1])));
+        let run = mux::Pane { factory: "0a1b2c3d".into(), ..pane("claude") };
+        assert!(!goes(&run, &task, Choices(vec![1])) && said_asks("tests", &run, &task, None).contains("only the person can"));
+
+        // one driven headless, whose plan is asked for as a tool: its yes is a word too
+        let tmp = tempfile::tempdir().unwrap();
+        let request = |tool: &str| std::fs::write(tmp.path().join("out.jsonl"), serde_json::json!({"type": "control_request", "request_id": "r1", "request":
+            {"subtype": "can_use_tool", "tool_name": tool, "input": {"plan": "Dig"}}}).to_string()).unwrap();
+        let p = mux::Pane { stream: tmp.path().to_string_lossy().into_owned(), ..pane("claude") };
+        let goes = |reply: asks::Reply| by_command(&p, &crate::headless::asks(&crate::headless::pending(tmp.path()).unwrap()), Some("r1"), &reply).is_ok();
+        request("ExitPlanMode");
+        assert!(!goes(Choices(vec![1])) && !goes(Words("Yes".into())) && !goes(Words(" yes ".into())));
+        assert!(goes(Choices(vec![2])) && goes(Words("smaller steps".into())));
+        request("Bash");
+        assert!(goes(Choices(vec![1])), "a lead still answers for its helper's command");
     }
 
     #[test]

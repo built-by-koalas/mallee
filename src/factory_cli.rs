@@ -1,6 +1,6 @@
 //! `mallee factory`: the library's factory calls at the command line.
 use clap::{Args, Parser, Subcommand};
-use mallee::factory::{self, AskKey, AttemptState, Evidence, Input, Listing, Origin, Pick, Preview, Purpose, Run, RunState};
+use mallee::factory::{self, AttemptState, Evidence, Input, Listing, Origin, Preview, Purpose, Run, RunState};
 use mallee_review::Open;
 use std::path::Path;
 
@@ -28,14 +28,9 @@ enum Does {
     Show { run: Option<String>, #[arg(long)] json: bool },
     /// Show a run, and carry it on if its process died
     Open { run: String, #[arg(long)] json: bool },
-    /// Answer a run's question, by the key it shows
-    Answer {
-        key: AskKey,
-        /// approve, send_back, yes, no, allow, again or stop
-        option: Pick,
-        #[arg(long, default_value = "")] reason: String,
-        #[arg(long)] json: bool,
-    },
+    /// Answers nothing: a run's question is the person's, in mallee's Inbox
+    #[command(hide = true)]
+    Answer { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] _words: Vec<String> },
     /// Stop a run and keep its work
     Stop { run: String, #[arg(long)] json: bool },
     /// The process that carries a run. Mallee starts it
@@ -112,7 +107,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Does::Open { run, json } => shown(&factory::open(&dir, &run)?, json),
-        Does::Answer { key, option, reason, json } => shown(&factory::answer(&dir, &key, option, &reason).map_err(|e| e.to_string())?, json),
+        Does::Answer { .. } => Err("Only you can answer this, in mallee: open the Inbox. Nothing was sent.".into()),
         Does::Stop { run, json } => shown(&factory::stop(&dir, &run)?, json),
         Does::Carry { run } => factory::carry(&dir, &run),
     }
@@ -182,10 +177,9 @@ fn print_run(r: &Run) {
         if !a.bound.is_empty() { println!("About {}", a.bound.join(", ")); }
         if let Some(diff) = &a.diff { println!("\n{diff}\n"); }
         for o in &a.options {
-            let word = serde_json::to_value(o.pick).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-            println!("  {word}: {}. {}{}{}", o.label, o.consequence, if o.needs_reason { " (needs --reason)" } else { "" }, if Some(o.pick) == a.recommend { " (recommended)" } else { "" });
+            println!("  {}. {}{}{}", o.label, o.consequence, if o.needs_reason { " (needs a reason)" } else { "" }, if Some(o.pick) == a.recommend { " (recommended)" } else { "" });
         }
-        println!("mallee factory answer {} <option>", a.key);
+        println!("Only the person answers this, in mallee: open the Inbox");
     }
     if let Some(d) = &r.pr_draft { println!("\nPull request text, to copy:\n\n{d}"); }
 }

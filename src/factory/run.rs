@@ -276,10 +276,18 @@ pub struct Answered {
     pub pick: Pick,
     pub reason: String,
     pub at: i64,
+    /// where mallee was told so: a note, not a proof of who it was. None in runs from before 0.6.0
+    #[serde(default)]
+    pub from: Option<Screen>,
     /// what the question was about: its `Ask::bound`
     #[serde(default)]
     pub bound: Vec<String>,
 }
+
+/// The person's own screen an answer was given on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Screen { Terminal }
 
 /// Why an answer was not taken. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -529,6 +537,11 @@ pub fn runs(dir: &Path) -> Result<Vec<Run>, String> {
     Ok(all)
 }
 
+/// Whether the run's own record has this pane as one of its agents', whatever the pane says of itself.
+pub fn names(run: &Run, pane: &str) -> bool {
+    !run.state.over() && run.steps.iter().flat_map(|s| &s.attempts).any(|a| a.sub.as_ref().is_some_and(|s| s.pane.as_deref() == Some(pane)))
+}
+
 /// A run as it is now. Reads files only.
 pub fn show(dir: &Path, id: &str) -> Result<Run, String> {
     let store = Store::at(dir, id)?;
@@ -544,8 +557,8 @@ pub fn open(dir: &Path, id: &str) -> Result<Run, String> {
     show(dir, id)
 }
 
-/// Answer the question `key` names, if it is still the one asked.
-pub fn answer(dir: &Path, key: &AskKey, pick: Pick, reason: &str) -> Result<Run, AnswerError> {
+/// Answer the question `key` names, if it is still the one asked. For a screen of the person's own: no command calls it.
+pub fn answer(dir: &Path, key: &AskKey, pick: Pick, reason: &str, from: Screen) -> Result<Run, AnswerError> {
     if crate::mux::factory_run().is_some() { return Err(AnswerError::Other("An agent of a run cannot answer for the person. Nothing was sent".into())); }
     let store = Store::at(dir, &key.run).map_err(AnswerError::Other)?;
     let run = store.read().map_err(AnswerError::Other)?;
@@ -559,7 +572,7 @@ pub fn answer(dir: &Path, key: &AskKey, pick: Pick, reason: &str) -> Result<Run,
         let option = ask.options.iter().find(|o| o.pick == pick).ok_or_else(|| AnswerError::Other("This question has no such option. Nothing was sent".into()))?;
         let reason = super::proof::redact(reason.trim());
         if option.needs_reason && reason.is_empty() { return Err(AnswerError::Other(format!("Say why, to {}. Nothing was sent", option.label.to_lowercase()))); }
-        super::carry::answered(r, &ask, pick, reason);
+        super::carry::answered(r, &ask, pick, reason, from);
         Ok(())
     })
 }

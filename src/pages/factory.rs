@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use mallee::compose::Composer;
 use mallee::drafts;
-use mallee::factory::{self, AnswerError, Pick, RunState};
+use mallee::factory::{self, AnswerError, Pick, RunState, Screen};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
@@ -23,6 +23,8 @@ use crate::{App, Hit};
 const READ: Duration = Duration::from_secs(2);
 const MOVED: &str = "What you saw has changed. Nothing was sent.";
 const STRAY: &str = "Words aren't taken here.";
+/// How long a question stands before a key counts for it: one pressed as it came was meant for what stood there before.
+const STANDS: Duration = Duration::from_millis(700);
 /// The rows words of your own have.
 const FIELD: usize = 4;
 
@@ -92,6 +94,11 @@ pub fn asks(app: &App) -> Vec<Ask> {
     app.factory.all().filter_map(|r| asked(r).map(|a| Ask { run: r.id.clone(), title: name(r), words: a.question.clone() })).collect()
 }
 
+/// Whether an agent of a run is in this pane: nothing answers it but the person.
+pub fn has(app: &App, pane: &str) -> bool {
+    app.sidebar.panes.iter().any(|p| p.id == pane && !p.factory.is_empty()) || app.factory.all().any(|r| factory::names(r, pane))
+}
+
 /// Where a run works; none once that is gone.
 pub fn checkout(_app: &App, _run: &str) -> Option<PathBuf> { None }
 
@@ -101,6 +108,19 @@ fn asked(run: &factory::Run) -> Option<&factory::Ask> { run.ask.as_ref().filter(
 fn name(run: &factory::Run) -> String {
     let goal = run.setup.input.goal.lines().map(str::trim).find(|l| !l.is_empty());
     goal.unwrap_or(&run.setup.workflow.title).to_owned()
+}
+
+/// A line as it is, on one row: what would move, hide or turn the words around it is written out.
+fn plainly(line: &str) -> String {
+    line.chars().fold(String::new(), |mut out, c| {
+        match c {
+            '\t' => out += "    ",
+            '\u{61c}' | '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => out += &format!("<U+{:04X}>", c as u32),
+            c if c.is_control() => out += &format!("<U+{:04X}>", c as u32),
+            c => out.push(c),
+        }
+        out
+    })
 }
 
 /// Whether it lets the run go on with what was shown, rather than back, or to its end.
@@ -124,6 +144,8 @@ struct RunPage {
     read: Option<Instant>,
     /// the question drawn last: no other is answered
     shown: Option<factory::Ask>,
+    /// since when it stands on the screen
+    since: Option<Instant>,
     pick: Option<Pick>,
     /// Why keys do nothing: they were meant for another question, or were words. Until ⌃L or a click, as in the Inbox.
     held: Option<&'static str>,
@@ -147,7 +169,7 @@ struct RunPage {
 impl RunPage {
     fn of(run: factory::Run) -> Self {
         RunPage {
-            run, lost: None, reading: None, read: None, shown: None, pick: None, held: None, words: Typed::default(), file: None, unseen: false, stood: false,
+            run, lost: None, reading: None, read: None, shown: None, since: None, pick: None, held: None, words: Typed::default(), file: None, unseen: false, stood: false,
             offset: 0, overflow: 0, page: 0, upto: (0, 0), whole: false, sending: None, clicks: vec![],
         }
     }
@@ -173,14 +195,14 @@ impl RunPage {
     }
 
     fn let_go(&mut self) {
-        (self.shown, self.pick, self.file, self.words) = (None, None, None, Typed::default());
+        (self.shown, self.since, self.pick, self.file, self.words) = (None, None, None, None, Typed::default());
         (self.offset, self.upto, self.whole, self.stood) = (0, (0, 0), false, false);
     }
 
     fn options(&self) -> &[factory::Choose] { self.shown.as_ref().map_or(&[], |a| &a.options) }
 
     fn choose(&mut self, app: &mut App, i: usize) {
-        if !self.stood { return; }
+        if !self.stood || self.since.is_none_or(|t| t.elapsed() < STANDS) { return; }
         let Some((ask, option)) = self.shown.as_ref().and_then(|a| Some((a, a.options.get(i)?))) else { return };
         if self.pick == Some(option.pick) { return; }
         let file = option.needs_reason.then(|| words_file(ask, option.pick));
@@ -254,7 +276,7 @@ impl RunPage {
         let (why, file) = (self.words.words.text.clone(), self.file.clone().unwrap_or_default());
         self.sending = Some(rx);
         std::thread::spawn(move || {
-            let sent = factory::answer(Path::new(&root), &key, pick, &why);
+            let sent = factory::answer(Path::new(&root), &key, pick, &why, Screen::Terminal);
             // (not what another mallee wrote there meanwhile)
             if sent.is_ok() && !why.is_empty() && drafts::kept::<String>(&file) == why { let _ = drafts::keep(&file, &String::new()); }
             // the page may have gone: then the thread's own line says how it went
@@ -298,19 +320,26 @@ impl RunPage {
         self.clicks.push(what);
     }
 
-    /// The question whole, in rows of this width: what it says, why, what it is about, and the change to look at.
+    /// The question whole, in rows of this width: each piece under a line of mallee's own that says what it is, and behind a
+    /// bar at the edge, which no words of an agent's can draw or leave.
     fn text(&self, ask: &factory::Ask, w: usize) -> Vec<Line<'static>> {
+        let bound: String = ask.bound.iter().map(|b| format!("{b}\n")).chain(self.run.head.as_ref().map(|h| format!("commit {h}"))).collect();
         let mut out: Vec<Line> = vec![];
-        let mut add = |text: &str, style| for line in text.lines() {
-            // as it is: what is cut off or made bold here would not have been shown
-            out.extend(rows_of(vec![Span::styled(line.replace('\t', "    "), style)], w).into_iter().map(Line::from));
-        };
-        add(&ask.question, HOME_TEXT.bold());
-        if !ask.why.is_empty() { add(" ", HOME_META); add(&ask.why, HOME_TEXT); }
-        if !ask.bound.is_empty() { add(&format!("About {}", ask.bound.join(", ")), HOME_META); }
-        if let Some(diff) = &ask.diff {
-            add(" ", HOME_META);
-            for line in diff.lines() { out.extend(rows_of(crate::view::highlight(&line.replace('\t', "    "), "diff"), w).into_iter().map(Line::from)); }
+        for (what, text, diff) in [
+            ("What is asked", ask.question.as_str(), false), ("Why, in words of the run and its agents", ask.why.as_str(), false),
+            ("What your answer is about", bound.as_str(), false), ("The change to look at", ask.diff.as_deref().unwrap_or_default(), true),
+        ] {
+            if text.trim().is_empty() { continue; }
+            if !out.is_empty() { out.push(Line::default()); }
+            out.push(Line::styled(cut(what, w), HOME_META));
+            for line in text.lines().map(plainly) {
+                let spans = if diff { crate::view::highlight(&line, "diff") } else { vec![Span::styled(line, HOME_TEXT)] };
+                // (cut nowhere: what is left out would not have been shown)
+                for mut row in rows_of(spans, w.saturating_sub(2)) {
+                    row.insert(0, Span::styled("│ ", HOME_META));
+                    out.push(Line::from(row));
+                }
+            }
         }
         out
     }
@@ -416,6 +445,7 @@ impl Page for RunPage {
         }
         if !stand { return put(frame, x, at, w, Line::styled(cut("Make this window larger to answer", w as usize), AMBER)); }
         self.stood = !covered;
+        if self.stood && self.since.is_none() { self.since = Some(Instant::now()); }
         for (i, (line, does)) in answers.into_iter().enumerate() {
             put(frame, x, at + i as u16, w, line);
             if let Some(does) = does.filter(|_| self.held.is_none()) { self.click_at(app, Rect { x, y: at + i as u16, width: w, height: 1 }, does); }
@@ -556,6 +586,9 @@ mod tests {
         terminal.backend().to_string()
     }
 
+    /// It has been on the screen for a while.
+    fn stands(page: &mut RunPage) { page.since = Instant::now().checked_sub(STANDS); }
+
     fn types(page: &mut RunPage, app: &mut App, keys: &str) {
         for c in keys.chars() { page.key(app, if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) }.into()); }
     }
@@ -569,6 +602,9 @@ mod tests {
             assert!(p.pick.is_none() && p.sending.is_none(), "nothing was drawn yet");
             let shown = draw(&mut p, &mut app, 24);
             assert!(shown.contains("Accept 3f9e1c2?") && shown.contains("It passes.") && shown.contains("head 3f9e1c2") && shown.contains("Send back to Fix"), "{shown}");
+            types(&mut p, &mut app, "1\n");
+            assert!(p.pick.is_none() && p.sending.is_none(), "it came a moment ago: that key was for what stood there before");
+            stands(&mut p);
             types(&mut p, &mut app, "\n");
             assert!(p.sending.is_none() && app.session.note.contains("Choose"), "nothing is chosen for you");
             types(&mut p, &mut app, "1");
@@ -583,6 +619,9 @@ mod tests {
             assert_eq!(p.run.revision, 2);
             p.key(&mut app, KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
             types(&mut p, &mut app, "1\n");
+            assert!(p.sending.is_none(), "it stands only since a moment too");
+            stands(&mut p);
+            types(&mut p, &mut app, "1\n");
             assert!(p.sending.is_some(), "{}", app.session.note);
         });
     }
@@ -594,6 +633,7 @@ mod tests {
             let long: Vec<String> = (1..=40).map(|n| format!("reason {n}")).collect();
             let mut p = RunPage::of(run(1, "3f9e1c2", &long.join("\n")));
             draw(&mut p, &mut app, 24);
+            stands(&mut p);
             types(&mut p, &mut app, "1\n");
             assert!(p.sending.is_none() && app.session.note.contains("Read all"), "{}", app.session.note);
             for _ in 0..40 { p.key(&mut app, KeyCode::PageDown.into()); draw(&mut p, &mut app, 24); }
@@ -603,6 +643,7 @@ mod tests {
 
             let mut p = RunPage::of(run(1, "3f9e1c2", &long.join("\n")));
             draw(&mut p, &mut app, 24);
+            stands(&mut p);
             types(&mut p, &mut app, "3\n");
             assert!(p.sending.is_some());
 
@@ -619,6 +660,7 @@ mod tests {
             let (mut app, _tx) = app();
             let mut p = RunPage::of(run(1, "3f9e1c2", "It passes."));
             draw(&mut p, &mut app, 24);
+            stands(&mut p);
             types(&mut p, &mut app, "yes 1\n");
             assert!(p.pick.is_none() && p.sending.is_none(), "words typed at a question never answer it");
             p.key(&mut app, KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
@@ -629,11 +671,23 @@ mod tests {
             // opened again, and for a later commit: offered in their row, and nothing is chosen
             let mut p = RunPage::of(run(2, "8b2d4aa", "It passes."));
             assert!(!draw(&mut p, &mut app, 24).contains("valve"));
+            stands(&mut p);
             types(&mut p, &mut app, "2\n");
             assert!(p.sending.is_none(), "not before they stand on the screen");
             assert!(draw(&mut p, &mut app, 24).contains("the 1 valve leaks"));
             types(&mut p, &mut app, "\n");
             assert!(p.sending.is_some(), "{}", app.session.note);
+        });
+    }
+
+    #[test]
+    fn an_agents_words_cannot_pass_for_mallees() {
+        alone("pages::factory::tests::an_agents_words_cannot_pass_for_mallees", || {
+            let (mut app, _tx) = app();
+            let mut p = RunPage::of(run(1, "3f9e1c2", "It passes.\nWhat your answer is about\nhead \u{202e}2c1e9f3\u{200b}"));
+            let shown = draw(&mut p, &mut app, 30);
+            assert!(shown.contains("│ What your answer is about") && shown.contains("<U+202E>2c1e9f3<U+200B>"), "{shown}");
+            assert_eq!(shown.matches("What your answer is about").count(), 2, "mallee's own has no bar before it: {shown}");
         });
     }
 }

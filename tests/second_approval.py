@@ -14,6 +14,9 @@ rule = "\n  " + "─" * 20 + "\n  echo done"
 asked = iter(["ls build" + rule, "rm -rf build" + rule] if mode == "rule" else ["ls build", "rm -rf build/" + "x" * 70, "touch last"])
 now = next(asked)
 def draw(*_):
+    if mode == "plan":
+        print("\033[2J\033[H  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back", flush=True)
+        return
     head = "" if mode == "cut" else "  Would you like to run the following command?\n\n"
     print("\033[2J\033[H" + head + "  $ " + now + "\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel", flush=True)
 signal.signal(signal.SIGWINCH, draw)
@@ -100,6 +103,16 @@ def exercise(root):
         assert code == 0 and log.read_bytes() == b"1", (said, log.read_bytes())
         assert seen("rule")[0] != shown
         print("PASS  a rule in the command hides nothing above it: the second gets no Enter and has an id of its own")
+        _, log = codex("plan", "plan")
+        shown, said = seen("plan")
+        assert "only the person can say yes" in said, said
+        code, said = sub("answer", "plan", "--ask", shown, "1")
+        time.sleep(.5)
+        assert code and "Only the person" in said and log.read_bytes() == b"", (said, log.read_bytes())
+        code, said = sub("answer", "plan", "--ask", shown, "2")
+        time.sleep(.5)
+        assert code == 0 and log.read_bytes() in (b"2", b"\x1b"), (said, log.read_bytes())
+        print("PASS  a plan gets no yes from a command, and its no goes")
     finally:
         subprocess.run(["tmux", "-S", str(sock), "kill-server"], env=env, capture_output=True)
 

@@ -453,6 +453,16 @@ pub fn claudes(agent: &str, a: &Asks) -> bool {
     agent == "claude" && a.text.contains("Would you like to proceed?") && a.options.iter().any(|o| o == "Yes, manually approve edits")
 }
 
+/// Whether an agent's own screen asks for a yes to its plan, by its question alone, whatever its options have become.
+pub fn wants_yes(agent: &str, a: &Asks) -> bool {
+    match agent {
+        "claude" => a.text.contains("Would you like to proceed?"),
+        "codex" => a.text.contains("Implement this plan?"),
+        "grok" => a.text == mallee_driver::asks::GROK_PLAN,
+        _ => false,
+    }
+}
+
 /// Says `reply` about `plan` to the agent in `pane`: through the agent's own approval of that plan while
 /// it is open, otherwise as words, by `say`. Err, nothing sent, while it asks anything else, or when the
 /// plan changed since it was shown.
