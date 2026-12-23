@@ -4,12 +4,14 @@
 mod ask;
 mod asked;
 mod count;
+mod line;
 mod prices;
 mod printed;
 pub use ask::{ASKED, ask_all, ask_all_aside, asking};
 pub use asked::{Failed, keep_asked, size_asked};
 pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, Used, answer, counting, so_far};
 pub use printed::printed;
+pub use line::{holds, keep_line};
 
 use crate::{Value, homes, rfc3339, seconds};
 use serde::{Deserialize, Serialize, Serializer};
@@ -136,7 +138,9 @@ fn kept_limits(file: &Path, agent: &str, homes: &[(String, PathBuf)]) -> Option<
     if whose != of(homes) { return None; }
     let limits = kept.into_iter().filter_map(|(account, name, used_percent, resets_at, reached, models, as_of)| {
         let account = homes.iter().find(|h| count::hash(&h.0) == account)?.0.clone();
-        Some(Limit { name, used_percent, resets_at, reached, models, account, from: from(agent), as_of })
+        // (a refusal tells claude's files no percent)
+        let from = if agent == "claude" && !reached { LINE } else { from(agent) };
+        Some(Limit { name, used_percent, resets_at, reached, models, account, from, as_of })
     }).collect();
     Some((at, limits))
 }
@@ -160,6 +164,8 @@ fn plans(agent: &str) -> Vec<Plan> {
 // ponytail: the twenty newest are looked into, for an older one may name a plan that is no more
 fn plan_in(files: &[(PathBuf, i64)]) -> Option<String> { files.iter().take(20).find_map(|f| read("codex", &f.0).plan.clone()) }
 
+const LINE: &str = "claude's status line";
+
 fn from(agent: &str) -> &'static str { match agent { "codex" => "codex's session files", "pi" => "pi's session files", _ => "claude's session files" } }
 
 fn folder(agent: &str) -> Option<&'static str> {
@@ -172,6 +178,7 @@ fn limits_in(agent: &str, homes: &[(String, PathBuf)], now: i64) -> Vec<Limit> {
         let files = files(&home.join(folder), now);
         let mut all = if agent == "codex" { codex(&files, now) } else { refusals(agent, &files, now) };
         all.retain(|l| l.resets_at.is_none_or(|at| now < at + SAME));
+        if agent == "claude" { line::beside(&mut all, account, now); }
         for l in &mut all { l.account.clone_from(account); }
         all
     }).collect()

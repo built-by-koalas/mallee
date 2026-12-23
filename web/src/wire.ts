@@ -519,6 +519,8 @@ export interface UsageAnswer {
   agents: UsageAgent[];
   /** "Ask all" is on its way: ask `usage` again until it is false */
   asking?: boolean;
+  /** Said under claude's limits, as it is: how to have them before they are reached */
+  claude_hint?: string;
   at_api_rates?: number;
   no_price_for?: string[];
   /** Requests without a model name (left out of `at_api_rates`). */
