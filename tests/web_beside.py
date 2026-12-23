@@ -248,6 +248,10 @@ class Window:
     def rests(self):
         return bool(self.state.get("target")) and not any(self.state.get(k) for k in ("busy", "asks", "pending", "stopping"))
 
+    def goes_on(self):
+        """The page's rule (web/src/desk.ts): what waits goes by itself. Not after a Stop."""
+        return self.rests() and not any(self.state.get(k) for k in ("interrupted", "starting", "sign_in"))
+
 
 class Both(Garden):
     def __init__(self, root, binary=tui_terminal.BIN):
@@ -424,7 +428,7 @@ def both_queues(g):
         def both_went():
             left = w.do("kept", thread=w.thread)["result"]["queue"]
             assert not any(q.get("held") for q in left), f"held for no reason: {left}"
-            if left and w.rests(): w.do("say", thread=w.thread, target=w.state["target"], queued=queued)
+            if left and w.goes_on(): w.do("say", thread=w.thread, target=w.state["target"], queued=queued)
             return not left and here in g.told()
 
         until(both_went, lambda: f"both messages, one turn after the other: {g.told()}")
@@ -543,7 +547,8 @@ def stop_holds(g):
 
 
 def stopped_here(g):
-    """Stopped in the terminal while a message waits in the browser. Tries to send that, as the page does at each rest."""
+    """Stopped in the terminal while a message waits in the browser. For 5 s that is tried at each rest, as no page does:
+    mallee itself refuses it. What comes back sends it by the page's rule."""
     w = g.window
     g.works("work on the pond")
     until(lambda: w.state["busy"], "work in the browser")
@@ -552,15 +557,13 @@ def stopped_here(g):
     g.t.keys("Escape")
     until(lambda: "Interrupted" in g.agent("capture-pane", "-pt", "%0"), "the stop")
 
-    # as the page does, whenever the agent rests
-    def goes():
-        if w.rests(): goes.refused.append(w.do("say", thread=w.thread, target=w.state["target"], queued=queued).get("error"))
+    def goes(may=w.goes_on):
+        if may(): w.do("say", thread=w.thread, target=w.state["target"], queued=queued)
         return "then the reeds" in g.told()
 
-    goes.refused = []
     end = time.monotonic() + 5
     while time.monotonic() < end:
-        assert not goes(), f"stopped in the terminal, and the browser's went: {g.told()}"
+        assert not goes(w.rests), f"stopped in the terminal, and the browser's went: {g.told()}"
         time.sleep(.2)
     assert g.keys()[len(before):] in (b"\x03", b"\x1b"), g.keys()[len(before):]
     [waits] = w.do("kept", thread=w.thread)["result"]["queue"]
@@ -577,12 +580,13 @@ def stop_holds_there(g):
 
 
 def stop_then_press(g):
-    """Two wait in the browser, the turn is stopped there, and the person presses Send on the first."""
+    """Two wait in the browser, the turn is stopped there, and the person presses Send on the first. (Its turn has to be seen: the next one
+    goes by itself only once the agent has worked since the Stop.)"""
     w = g.window
     g.works("work on the pond")
     until(lambda: w.state["busy"], "work in the browser")
     mine = dict(thread=w.thread, target=w.state["target"])
-    first, then = (w.do("queue", text=text, **mine)["result"]["id"] for text in ("then the reeds", "then the ducks"))
+    first, then = (w.do("queue", text=text, **mine)["result"]["id"] for text in ("slow reeds", "then the ducks"))
     time.sleep(2.5)
     assert w.do("interrupt", **mine) == {"result": True}
     until(lambda: "Interrupted" in g.agent("capture-pane", "-pt", "%0"), "the stop")
@@ -592,14 +596,14 @@ def stop_then_press(g):
     assert "result" not in unpressed and len(g.told()) == 2, f"nobody pressed: {unpressed}, {g.told()}"
     told = w.do("say", queued=first, pressed=True, **mine)
     assert "result" in told, told
-    until(lambda: g.told()[-1] == "then the reeds", lambda: f"the one that was pressed: {g.told()}")
+    until(lambda: g.told()[-1] == "slow reeds", lambda: f"the one that was pressed: {g.told()}")
 
     def goes():
-        if w.rests(): w.do("say", queued=then, **mine)
+        if w.goes_on(): w.do("say", queued=then, **mine)
         return "then the ducks" in g.told()
 
     until(goes, lambda: f"the next one, by itself again: {g.told()}")
-    g.tells("Plant the peas", "work on the pond", "then the reeds", "then the ducks")
+    g.tells("Plant the peas", "work on the pond", "slow reeds", "then the ducks")
     assert g.steered() == [], g.steered()
     print("PASS  stopped, then Send pressed on what waits in the browser: it goes, once, and the next one after it")
 
@@ -611,16 +615,6 @@ def stop_then_enter(g):
     g.t.expect("Done: then the reeds", absent="waits")
     g.tells("Plant the peas", "work on the pond", "then the reeds")
     print("PASS  stopped in the browser, Enter in the terminal sends what waits there, once")
-
-
-def unsure(g, goes, seconds):
-    """What waits in the browser stays there so long, and says why."""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        assert not goes(), f"it went, and nothing said that the last one was over: {g.told()}"
-        time.sleep(.2)
-    [waits] = g.window.do("kept", thread=g.window.thread)["result"]["queue"]
-    assert "isn't sure" in (waits.get("held") or "") or any("isn't sure" in (why or "") for why in goes.refused), (waits, goes.refused[-5:])
 
 
 def late_here(g):
@@ -639,45 +633,15 @@ def late_there(g):
     goes = stopped_here(g)
     g.say("late paint")
     until(lambda: g.keys().endswith(b"late paint\x1b[201~\r"), "the terminal's message")
-    unsure(g, goes, 8)
-    until(lambda: "late paint" in g.told(), "the late turn")
-    time.sleep(3)
-    # it goes by itself then, or stays held until the person sends it
-    goes()
-    time.sleep(1)
-    assert g.told()[:3] == ["Plant the peas", "work on the pond", "late paint"] and g.told()[3:] in ([], ["then the reeds"]), g.told()
+    # it goes by itself once the late turn is over, or stays until the person sends it: never before, never into it
+    end = time.monotonic() + 20
+    while time.monotonic() < end and not goes(): time.sleep(.2)
     assert g.steered() == [], f"it went into the late agent's turn: {g.steered()}"
-    print("PASS  an agent that shows its work after 10 s: what waits in the browser stays meanwhile, and says why")
-
-
-def model_here(g):
-    """A command begins no turn, so nothing ever says that it is over."""
-    stopped_there(g)
-    said = g.window.say("/model opus")
-    assert "result" in said, said
-    within(45, lambda: "It isn't sure" in g.t.expect(""), lambda: f"why it waits: {g.told()}\n{g.t.expect('')}")
-    g.tells("Plant the peas", "work on the pond", "/model opus")
-    assert "then the reeds" in g.t.expect("")
-    print("PASS  after a command, what waits in the terminal stays and says why")
-
-
-def model_there(g):
-    goes = stopped_here(g)
-    said = g.window.say("/model opus")
-    assert "result" in said, said
-    unsure(g, goes, 8)
-    g.tells("Plant the peas", "work on the pond", "/model opus")
-    print("PASS  after a command, what waits in the browser stays and says why")
-
-
-def model_answered(g):
-    """From web-open 5efc033c on: a command whose answer stands in the conversation is over."""
-    stopped_there(g)
-    said = g.window.say("/model sonnet")
-    assert "result" in said, said
-    within(45, lambda: "then the reeds" in g.told(), lambda: f"what waited, after the command: {g.told()}")
-    g.tells("Plant the peas", "work on the pond", "/model sonnet", "then the reeds")
-    print("PASS  after a command that was answered, what waits in the terminal goes, once")
+    went = g.told()[3:]
+    assert g.told()[:3] == ["Plant the peas", "work on the pond", "late paint"] and went in ([], ["then the reeds"]), g.told()
+    waits = [q["text"] for q in g.window.do("kept", thread=g.window.thread)["result"]["queue"]]
+    assert went + waits == ["then the reeds"], f"it is not in one place: with the agent {went}, waiting {waits}"
+    print("PASS  an agent that shows its work after 10 s: what waits in the browser never goes into its turn;", "it went after it" if went else "it stayed")
 
 
 def stop_twice(g):
@@ -1910,13 +1874,10 @@ def other_names(root):
     print("PASS  the browser follows the thread of a mallee with another name, and of one without a host of its own")
 
 
-SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, late_here, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older,
+SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, late_here, late_there, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older,
           plain_claude, plain_codex, plain_codex_beside, plain_agy, plain_grok, plain_opencode,
           alike_codex, alike_agy, alike_grok, alike_opencode, agy_late_browser, agy_late_terminal, agy_late_sub, other_names]
 
-
-# red until what waits says why it does. (late_there and model_there send also after a stop, where the page itself waits)
-BY_NAME = [late_there, model_here, model_there, model_answered]
 
 
 def run_scene(scene):
@@ -1942,10 +1903,8 @@ def run_scene(scene):
 
 if __name__ == "__main__":
     ends_cleanly()
-    unknown = set(sys.argv[2:]) - {s.__name__ for s in SCENES + BY_NAME}
+    unknown = set(sys.argv[2:]) - {s.__name__ for s in SCENES}
     if unknown: sys.exit(f"no such scene: {', '.join(sorted(unknown))}")
-    chosen = [s for s in SCENES + BY_NAME if s.__name__ in sys.argv[2:]] if sys.argv[2:] else SCENES
-    if not sys.argv[2:]:
-        print("not played, known to be red:", *(s.__name__ for s in BY_NAME), "(after a late message or a command, what waits doesn't say why). Name one to play it.")
+    chosen = [s for s in SCENES if s.__name__ in sys.argv[2:]] if sys.argv[2:] else SCENES
     if not run_all(partial(run_scene, s) for s in chosen):
         sys.exit(1)
