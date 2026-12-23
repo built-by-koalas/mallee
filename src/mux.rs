@@ -2728,6 +2728,8 @@ while True:
             window.hand("claude", Some("sonnet"), None);
             window.watch(false);
             // and a window of the browser has it open
+            // (as mallee's plugin in opencode does: a page knows an opencode's conversation by that alone)
+            tag(&old, "session", "ses_1");
             let mut tab = shows(&old);
             tab.sessions = true;
             let conv = Conversation { agent: "opencode", id: "ses_1".into(), cwd: here.clone(), file: std::path::Path::new(&here).join("ses_1"), ..Default::default() };
@@ -2896,37 +2898,42 @@ while True:
             switching::carry_with(&typed, find).unwrap();
             let typed = is(&typed);
             let _ = tmux::run(&["kill-server"]);
-            assert_eq!(busy, Some((At::Waits, None)));
-            assert_eq!(asks, (Some((At::Waits, Some(Why::Asks))), 0));
-            assert_eq!(after, (0, false, 1, vec![Some((At::Done, None))]));
-            assert_eq!(goes, ("ses_1".into(), true, String::new()));
-            assert_eq!(project, ("/shop".into(), "x/shop\n".into(), String::new()));
-            assert_eq!(comes, (switching::GOING.into(), switching::GOING.into(), true));
-            assert_eq!((both, held), ((true, true, Some(At::Going)), [(true, true, true); 2]));
-            assert_eq!((sides.0.as_str(), sides.1.map(|s| (s.1, s.2, s.3))), ("c1", [(String::new(), false, true), ("two".into(), false, true)]));
-            assert_eq!(stops, [Ok(()), Ok(())]);
-            assert!(at_work && others);
-            assert_eq!(heard, [true, true]);
-            assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
-            assert_eq!(window, (true, false, 1, "opencode is on two".into()));
-            assert_eq!(queued, [true, true, false, false, false]);
-            assert_eq!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
-            assert_eq!(runs_there, (true, "Its agent runs by now. Look at its model, then send this again.".to_string()));
-            assert_eq!(woken, ("taking it up with opencode…".to_string(), true));
-            assert_eq!(names, ["opencode", "claude", "sonnet", "two"]);
-            assert_eq!(late, (true, true, String::new(), "It goes on in another window of mallee.".to_string()));
-            assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
-            assert_eq!((listed, up), (2, Ok(())));
-            assert_eq!(back, (true, true, false, true, true, true, true));
-            assert_eq!(blank, (true, true, true, false));
-            assert_eq!(kept_new, (false, true, Some(At::Done), [true; 3], true));
-            assert_eq!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
-            assert_eq!(ends, 2, "the thread that was woken, and nothing for any of the rest");
-            assert_eq!(free, 50);
-            assert_eq!(goes_back, (true, false, String::new(), 1));
-            assert!(matches!(far, Some(crate::session::NotSwitched::Unsupported(_))), "{far:?}");
-            assert!(matches!(streamed, Some(crate::session::NotSwitched::Unsupported(_))), "{streamed:?}");
-            assert_eq!(typed, Some((At::Failed, Some(Why::Maybe))));
+            // (all that differs is said at once, for a play takes its time)
+            let mut wrong: Vec<String> = Vec::new();
+            macro_rules! same { ($got:expr, $wants:expr) => { match (&$got, &$wants) { (got, wants) => if *got != *wants { wrong.push(format!("{}: got {got:?}, wants {wants:?}", stringify!($got))); } } } }
+            same!(busy, Some((At::Waits, None)));
+            same!(asks, (Some((At::Waits, Some(Why::Asks))), 0));
+            same!(after, (0, false, 1, vec![Some((At::Done, None))]));
+            same!(goes, ("ses_1".into(), true, String::new()));
+            same!(project, ("/shop".into(), "x/shop\n".into(), String::new()));
+            same!(comes, (switching::GOING.into(), switching::GOING.into(), true));
+            same!((both, held), ((true, true, Some(At::Going)), [(true, true, true); 2]));
+            same!((sides.0.as_str(), sides.1.map(|s| (s.1, s.2, s.3))), ("c1", [(String::new(), false, true), ("two".into(), false, true)]));
+            same!(stops, [Ok(()), Ok(())]);
+            same!((at_work, others), (true, true));
+            same!(heard, [true, true]);
+            same!(third, (Err(switching::CUT.into()), (true, true, true), true));
+            same!(window, (true, false, 1, "opencode is on two".into()));
+            same!(queued, [true, true, false, false, false]);
+            same!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
+            same!(runs_there, (true, "Its agent runs by now. Look at its model, then send this again.".to_string()));
+            same!(woken, ("taking it up with opencode…".to_string(), true));
+            same!(names, ["opencode", "claude", "sonnet", "two"]);
+            same!(late, (true, true, String::new(), "It goes on in another window of mallee.".to_string()));
+            same!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
+            same!((listed, up), (2, Ok(())));
+            same!(back, (true, true, false, true, true, true, true));
+            same!(blank, (true, true, true, false));
+            same!(kept_new, (false, true, Some(At::Done), [true; 3], true));
+            same!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
+            // (the thread that was woken, and nothing for any of the rest)
+            same!(ends, 2);
+            same!(free, 50);
+            same!(goes_back, (true, false, String::new(), 1));
+            if !matches!(far, Some(crate::session::NotSwitched::Unsupported(_))) { wrong.push(format!("far: {far:?}")); }
+            if !matches!(streamed, Some(crate::session::NotSwitched::Unsupported(_))) { wrong.push(format!("streamed: {streamed:?}")); }
+            same!(typed, Some((At::Failed, Some(Why::Maybe))));
+            assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
         });
     }
 
