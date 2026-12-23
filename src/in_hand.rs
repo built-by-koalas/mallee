@@ -248,26 +248,34 @@ fn of_two_mallees_that_write_at_once_neither_loses_its_thread() {
     assert_eq!(kept::<Vec<Thread>>(&file).len(), THREADS);
 }
 
-/// The sub in front ends, and its row stands a moment longer: back is the main agent, not round to the last row, which is that sub.
+/// The sub in front ends: back is the main agent, not the sub beside it nor round to the last, whatever was heard of the end
+/// by then, and still once the watcher, which has no agent to follow any more, tells of no tabs.
 #[cfg(test)]
 #[test]
 fn back_from_a_sub_that_ended_is_the_main_agent() {
+    use mallee::session::Msg;
     crate::plan_comments::alone("back_from_a_sub_that_ended_is_the_main_agent", || {
         let tmux = |args: &[&str]| String::from_utf8(std::process::Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
         let main = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]);
-        let sub = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "sleep 60"]);
-        let (mut app, tx) = crate::plan_comments::app();
-        app.session.tabs = [&main, &sub].map(|pane| mallee::sub::Tab { pane: pane.clone(), agent: "codex".into(), ..Default::default() }).into();
-        app.to_tab(1);
-        let before = app.session.pane();
-        tmux(&["kill-pane", "-t", &sub]);
-        let epoch = app.session.target().epoch;
-        crate::plan_comments::hear(&mut app, &tx, mallee::session::Msg::Ended(epoch, String::new()));
-        let ended = app.session.pane();
-        app.step_tab(-1);
-        let (now, note) = (app.session.pane(), app.session.note.clone());
+        let came = ["", "ended", "ended tabs", "tabs ended", "ended tabs tabs"].map(|heard| {
+            let subs = [(); 2].map(|()| tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "sleep 60"]));
+            let (mut app, tx) = crate::plan_comments::app();
+            app.session.tabs = [&main, &subs[0], &subs[1]].map(|pane| mallee::sub::Tab { pane: pane.clone(), agent: "codex".into(), ..Default::default() }).into();
+            app.to_tab(2);
+            let before = app.session.pane() == subs[1];
+            tmux(&["kill-pane", "-t", &subs[1]]);
+            let epoch = app.session.target().epoch;
+            for what in heard.split_whitespace() {
+                crate::plan_comments::hear(&mut app, &tx, if what == "ended" { Msg::Ended(epoch, String::new()) } else { Msg::Tabs(vec![], vec![]) });
+            }
+            app.step_tab(-1);
+            let back = app.session.pane();
+            // the main agent has no other: no tabs then
+            crate::plan_comments::hear(&mut app, &tx, Msg::Tabs(vec![], vec![]));
+            (heard, before, back, app.session.tabs.len())
+        });
         tmux(&["kill-server"]);
-        assert_eq!((before, ended.as_str(), now), (sub, "", main), "{note}");
+        for (heard, before, back, tabs) in came { assert_eq!((before, back.as_str(), tabs), (true, main.as_str(), 0), "heard: {heard}"); }
     });
 }
 
