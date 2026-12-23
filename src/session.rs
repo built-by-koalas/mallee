@@ -3185,6 +3185,8 @@ impl Session {
 
     /// The agent started again on its conversation with argv, in place of its pane.
     fn again(&mut self, argv: Vec<String>, model: &str, effort: &str, conv: Conversation, turn: std::fs::File) {
+        // (ended: what was chosen for it is kept as it comes up, as with one taken up)
+        if self.home() { self.woken = Some((String::new(), Ok((model.into(), effort.into())))); }
         self.launch_next(Starting {
             agent: self.agent.clone(),
             model: model.into(),

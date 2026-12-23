@@ -3213,8 +3213,12 @@ while True:
             let (pane, label) = comes_up(&mut s);
             let mut s = session(&pane, "opencode");
             s.conv = Some(Conversation { agent: "opencode", id: "ses_1".into(), cwd: here.clone(), ..Default::default() });
+            s.effort = "high".into();
             s.switch_model("two", None);
             let (_, then) = comes_up(&mut s);
+            // kept with the thread, for its next start; without an effort, which opencode doesn't take
+            let kept = crate::kept::values("chosen").into_iter().find(|(id, _)| id == "ses_1").map(|(_, said)| said).unwrap_or_default();
+            assert!(kept.contains(r#""model":"two""#) && kept.contains(r#""effort":"""#), "{kept}");
             let _ = tmux::run(&["kill-server"]);
             let started = std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap();
             let lines: Vec<_> = started.lines().collect();
