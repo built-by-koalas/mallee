@@ -173,6 +173,8 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
+| `mallee sub close <name>` | End a sub but keep its worktree and conversation. It must be at rest, with no helpers of its own. A sub on another machine, or a headless one, can’t be closed yet |
+| `mallee sub resume [<name>]` | Take a closed sub up again on its conversation; without a name, list them. Nothing is sent to it. An agent sees and resumes only its own |
 | `mallee sub model <agent:model> <name>… \| --all \| --from <agent:model>` | Switch subs of that kind to the model; each keeps its conversation. Where claude then asks "Switch model?", mallee answers yes for you; not while all agents are stopped |
 | `mallee sub pass <from> <to> "<note>"` | Hand one's reply to another |
 | `mallee sub board [add \| give \| take \| done]` | Share tasks between you and your subs |
