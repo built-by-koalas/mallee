@@ -193,16 +193,27 @@ pub(crate) fn names(new: &str, model: &str, effort: &str, browser: Option<bool>)
 }
 
 /// What the person chose through mallee, on the pane of the agent it was given to: an ended one is started again on it. What the
-/// pane says it runs on isn't enough: an agent that starts a helper names that too.
+/// pane says it runs on isn't enough: an agent that starts a helper names that too. The model was typed `at`, the effort `effort_at`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Chosen { agent: String, conv: String, model: String, effort: String, at: i64 }
+struct Chosen { agent: String, conv: String, model: String, effort: String, at: i64, effort_at: i64 }
 
 const CHOSEN: &str = "chosen";
 
-pub(crate) fn chosen(pane: &str, agent: &str, conv: &str, model: &str, effort: &str) {
-    if conv.is_empty() || model.is_empty() { return mux::untag(pane, CHOSEN); }
-    let c = Chosen { agent: agent.into(), conv: conv.into(), model: model.into(), effort: effort.into(), at: crate::session::now() };
-    if let Ok(said) = serde_json::to_string(&c) { mux::tag(pane, CHOSEN, &said); }
+/// `alone`: only the effort was typed, for an agent thought to be on this model.
+pub(crate) fn chosen(pane: &str, agent: &str, conv: &str, model: &str, effort: &str, alone: bool) {
+    let at = crate::session::now();
+    let new = Chosen { agent: agent.into(), conv: conv.into(), model: model.into(), effort: effort.into(), at, effort_at: at };
+    let had = || serde_json::from_str(&mux::tagged(pane, CHOSEN)).ok();
+    match (if alone { effort_alone(new, had()) } else { Some(new) }).filter(|c| !c.conv.is_empty() && !c.model.is_empty()).map(|c| serde_json::to_string(&c)) {
+        Some(Ok(said)) => mux::tag(pane, CHOSEN, &said),
+        _ => mux::untag(pane, CHOSEN),
+    }
+}
+
+/// The model stays the one chosen before, from when it was. Where none was, or another one, nothing is known to be chosen.
+fn effort_alone(new: Chosen, had: Option<Chosen>) -> Option<Chosen> {
+    let had = had.filter(|had| had.agent == new.agent && had.conv == new.conv && sub::same_model(&new.agent, &had.model, &new.model))?;
+    Some(Chosen { model: had.model, at: had.at, ..new })
 }
 
 /// Started with it, the agent didn't come up: the next try names nothing.
@@ -232,11 +243,12 @@ fn last_chosen(panes: &[mux::Pane], conv: &readers::Conversation, said: impl Fn(
 fn holds(c: &Chosen, turns: &[readers::Turn]) -> Option<(String, String)> {
     let at = |t: &readers::Turn| crate::types::seconds(&t.at);
     let (last, model) = turns.iter().rev().find_map(|t| t.usage.as_ref().filter(|u| !u.model.is_empty() && !u.model.starts_with('<')).map(|u| (t, &u.model)))?;
-    let typed = turns.iter().any(|t| t.kind == "command" && ["/model", "/effort", "/config"].iter().any(|c| t.text.starts_with(c)) && at(t).is_none_or(|at| at > c.at));
-    if typed { return None; }
-    if at(last)? <= c.at { return Some((c.model.clone(), c.effort.clone())); }
-    if !sub::same_model(&c.agent, &c.model, model) { return None; }
-    Some((c.model.clone(), String::new()))
+    // (mallee's own line for an effort chosen after the model)
+    let own = |t: &readers::Turn| t.text == format!("/effort {}", c.effort) && at(t).is_some_and(|at| at <= c.effort_at);
+    let typed = turns.iter().any(|t| t.kind == "command" && ["/model", "/effort", "/config"].iter().any(|c| t.text.starts_with(c)) && at(t).is_none_or(|at| at > c.at) && !own(t));
+    let replied = at(last)?;
+    if typed || replied > c.at && !sub::same_model(&c.agent, &c.model, model) { return None; }
+    Some((c.model.clone(), if replied <= c.effort_at { c.effort.clone() } else { String::new() }))
 }
 
 fn offered(agents: &[agents::AgentInfo], agent: &str, model: &str, effort: &str, started: Result<crate::models::Started, crate::models::No>) -> Result<(String, String), String> {
@@ -859,7 +871,7 @@ mod tests {
     use super::*;
     use crate::models::{may_start_effort_in, parse_rules};
 
-    fn opus(effort: &str) -> Chosen { Chosen { agent: "claude".into(), conv: "c1".into(), model: "opus".into(), effort: effort.into(), at: 100 } }
+    fn opus(effort: &str) -> Chosen { Chosen { agent: "claude".into(), conv: "c1".into(), model: "opus".into(), effort: effort.into(), at: 100, effort_at: 100 } }
 
     /// Only what the person chose on the pane that had this very conversation last.
     #[test]
@@ -899,9 +911,26 @@ mod tests {
         }
         let codex = Chosen { agent: "codex".into(), model: "gpt-6-luna".into(), ..opus("high") };
         assert_eq!(holds(&codex, &[reply(90, "gpt-6-luna"), reply(120, "gpt-6-luna")]), Some(("gpt-6-luna".into(), String::new())));
+        // the effort chosen later, alone: the model counts from its own time, and mallee's own line takes nothing back
+        let later = Chosen { effort_at: 130, ..opus("high") };
+        assert_eq!(holds(&later, &[before(), reply(120, "claude-opus-5-6"), typed(130, "/effort high")]), on("high"));
+        assert_eq!(holds(&later, &[before(), typed(130, "/effort high"), reply(140, "claude-opus-5-6")]), on(""));
+        for line in ["/model sonnet", "/effort low"] { assert_eq!(holds(&later, &[before(), typed(110, line), typed(130, "/effort high")]), None, "{line}"); }
+        assert_eq!(holds(&later, &[before(), typed(130, "/effort high"), typed(135, "/effort high")]), None);
         // no reply says a model, or not when
         assert_eq!(holds(&opus("high"), &[typed(99, "/model opus")]), None);
         assert_eq!(holds(&opus("high"), &[readers::Turn { at: String::new(), ..reply(120, "claude-opus-5-6") }]), None);
+    }
+
+    #[test]
+    fn an_effort_chosen_alone_chooses_no_model() {
+        let new = |model: &str| Chosen { model: model.into(), at: 130, effort_at: 130, ..opus("low") };
+        assert_eq!(effort_alone(new("opus"), None), None);
+        // the model chosen before keeps its name and its time, also where the window has its whole name from a reply
+        for model in ["opus", "claude-opus-5-6"] { assert_eq!(effort_alone(new(model), Some(opus("high"))), Some(Chosen { effort_at: 130, ..opus("low") })); }
+        assert_eq!(effort_alone(new("sonnet"), Some(opus("high"))), None);
+        assert_eq!(effort_alone(new("opus"), Some(Chosen { conv: "c2".into(), ..opus("high") })), None);
+        assert_eq!(effort_alone(new("opus"), Some(Chosen { agent: "pi".into(), ..opus("high") })), None);
     }
 
     #[test]

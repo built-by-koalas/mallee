@@ -1627,11 +1627,12 @@ impl std::fmt::Display for NotSwitched {
 /// Typed and taken, with no question about it on a screen that can be read: the pane says from now what its agent runs on.
 /// Whoever opens the thread next goes by that, and what a helper is started again on, till a later reply names another.
 // ponytail: refused without a question, or asked about later than this look, the mark is wrong until that reply
-pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str) {
+/// `alone`: of the two only the effort was typed.
+pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str, alone: bool) {
     let screen = mux::capture(&t.pane);
     if !screen.trim().is_empty() && !asks::may_ask(&t.agent, &screen) {
         crate::switching::names(&t.pane, model, effort, None);
-        crate::switching::chosen(&t.pane, &t.agent, &t.conversation, model, effort);
+        crate::switching::chosen(&t.pane, &t.agent, &t.conversation, model, effort, alone);
     }
 }
 
@@ -1642,7 +1643,8 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &st
     let effort = if effort == was.1 { "" } else { effort };
     let mut lines = agents::typed_switch(&t.agent, model, effort).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
     // (the effort alone)
-    if model == was.0 && lines.len() > 1 { lines.remove(0); }
+    let alone = model == was.0 && lines.len() > 1;
+    if alone { lines.remove(0); }
     mux::wait_started(&t.pane, || false).map_err(NotSwitched::Busy)?;
     // (an effort named right after a model waits for that one)
     let _input = mux::queued_input(&t.pane).map_err(NotSwitched::Failed)?;
@@ -1652,12 +1654,12 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &st
             // (the model may be there, and the effort not)
             .map_err(|e| {
                 // (the model went, and its effort didn't)
-                if n > 0 { mark_switched(t, model, ""); }
+                if n > 0 { mark_switched(t, model, "", alone); }
                 if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) }
             })?;
     }
     thread::sleep(Duration::from_millis(300));
-    mark_switched(t, model, effort);
+    mark_switched(t, model, effort, alone);
     Ok(())
 }
 
@@ -4432,7 +4434,7 @@ impl Session {
             // A resumed thread bypasses look(). Keep its title and turns out of other panes.
             mux::tag(&self.pane(), "conv", &c.id);
             // (it may end again)
-            if let Some((_, Ok((model, effort)))) = &woken { crate::switching::chosen(&pane, &self.agent, &c.id, model, effort); }
+            if let Some((_, Ok((model, effort)))) = &woken { crate::switching::chosen(&pane, &self.agent, &c.id, model, effort, false); }
             let head = head(c, &[]);
             self.found(head);
         }
