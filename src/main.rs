@@ -2272,7 +2272,7 @@ impl App {
             if let Some(m) = model.as_deref() {
                 match models::may_start_session(&self.session.agents, &agent, m, "", None, None) {
                     Ok(started) => model = Some(started.model),
-                    Err(e) => return self.session.note = e,
+                    Err(e) => return self.session.note = e.to_string(),
                 }
             }
             self.session.skills = slash::skills(&agent, &self.session.root);

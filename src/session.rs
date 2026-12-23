@@ -2839,7 +2839,7 @@ impl Session {
         let current = same.then_some(was_model.as_str());
         let model = match crate::models::may_start_session(&self.agents, &to, &model, &effort, current, last.as_deref()) {
             Ok(started) => started.model,
-            Err(e) => return self.note = e,
+            Err(e) => return self.note = e.to_string(),
         };
         let h = match self.hand_next.take() {
             Some(mut h) => {
@@ -2950,7 +2950,7 @@ impl Session {
         let last = self.last_model_for(agent);
         let model = match crate::models::may_start_session(&self.agents, agent, model.unwrap_or(""), effort.unwrap_or(""), None, last.as_deref()) {
             Ok(started) => (!started.model.is_empty()).then_some(started.model),
-            Err(e) => return self.note = e,
+            Err(e) => return self.note = e.to_string(),
         };
         let h = match self.hand_next.take() {
             // switched again before saying anything: the same conversation, another agent
@@ -3259,8 +3259,9 @@ impl Session {
                 }
             }
             Err(e) => {
-                self.note = e.clone();
-                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
+                let msg = e.to_string();
+                self.note = msg.clone();
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, msg));
                 return;
             }
         }
@@ -3295,7 +3296,20 @@ impl Session {
         argv
     }
 
-    /// The ribbon's models of an agent: first "" (none named: the agent's own
+    /// Effective effort after `switch_model`: for `agy`, when no effort was named, keep the id's own
+/// ending rather than carrying an older effort beside it.
+pub(crate) fn switch_effort_now(agent: &str, model: &str, effort: Option<&str>, current_effort: &str) -> String {
+    if agent == "agy" {
+        effort
+            .map(String::from)
+            .or_else(|| agents::split_agy_effort(model).map(|(_, e)| e.to_string()))
+            .unwrap_or_else(|| current_effort.to_string())
+    } else {
+        effort.map_or_else(|| current_effort.to_string(), String::from)
+    }
+}
+
+/// The ribbon's models of an agent: first "" (none named: the agent's own
     /// default, as its settings say), then those it lists.
     /// On the ribbon, what is typed narrows them, the closest first.
     /// The agents column's rows: each agent, the one shown with its subagents under it.
@@ -3341,12 +3355,13 @@ impl Session {
             if self.working() { return self.note = format!("{} is at work: esc stops it, then switch its model", self.agent); }
             if self.state.asks.is_some() { return self.note = "Answer the question first, then switch the model".into(); }
         }
-        let started = match crate::models::may_start_session(&self.agents, &self.agent, model, effort.unwrap_or(&self.effort), Some(&self.model), None) {
+        let req_effort = if self.agent == "agy" { effort.unwrap_or("") } else { effort.unwrap_or(&self.effort) };
+        let started = match crate::models::may_start_session(&self.agents, &self.agent, model, req_effort, Some(&self.model), None) {
             Ok(s) => s,
-            Err(e) => return self.note = e,
+            Err(e) => return self.note = e.to_string(),
         };
         let model = started.model.as_str();
-        let effort_now = effort.map_or(self.effort.clone(), String::from);
+        let effort_now = switch_effort_now(&self.agent, model, effort, &self.effort);
         match agents::typed_switch(&self.agent, model, effort.unwrap_or("")) {
             Some(lines) => {
                 let t = self.target();
@@ -3844,9 +3859,10 @@ impl Session {
                 }
             }
             Err(e) => {
+                let msg = e.to_string();
                 self.hand_next = Some(h);
-                self.note = e.clone();
-                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
+                self.note = msg.clone();
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, msg));
                 return;
             }
         }

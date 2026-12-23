@@ -500,24 +500,35 @@ pub(crate) fn composer(agents: &[agents::AgentInfo], machine: &str, folder: &std
     json!({"machine": machine, "agents": told})
 }
 
-/// The agent, model and effort a phone chose, of those it was told.
-pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String, String, String), Refusal> {
-    let name = p["agent"].as_str().ok_or("Choose an agent.")?;
-    let agent = agents.iter().find(|a| a.name == name && a.installed).ok_or("Choose an installed agent.")?;
-    let model = p["model"].as_str().ok_or("Choose a model.")?;
-    let effort = p["effort"].as_str().ok_or("Choose an effort.")?;
+/// The agent, model and effort a phone chose, of those it was told, preserving refusal kind [`crate::models::No`].
+pub(crate) fn choice_no(agents: &[agents::AgentInfo], p: &Value) -> Result<(String, String, String), crate::models::No> {
+    use crate::models::No;
+    let name = p["agent"].as_str().ok_or_else(|| No::NotOffered("Choose an agent.".into()))?;
+    let agent = agents
+        .iter()
+        .find(|a| a.name == name && a.installed)
+        .ok_or_else(|| No::NotOffered("Choose an installed agent.".into()))?;
+    let model = p["model"].as_str().ok_or_else(|| No::NotOffered("Choose a model.".into()))?;
+    let effort = p["effort"].as_str().ok_or_else(|| No::NotOffered("Choose an effort.".into()))?;
     if !model.is_empty()
         && !agent.models.iter().any(|m| {
             m.id == model || (name == "agy" && agents::split_agy_effort(&m.id).is_some_and(|(b, _)| b == model))
         })
     {
-        return Err("Choose a listed model.".into());
+        return Err(No::NotOffered("Choose a listed model.".into()));
     }
-    if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) { return Err("Choose a listed effort.".into()); }
-    let rules = crate::models::load()?;
+    if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) {
+        return Err(No::NotOffered("Choose a listed effort.".into()));
+    }
+    let rules = crate::models::load().map_err(No::Rule)?;
     let last = crate::session::last_chosen().filter(|(a, m)| a == &name && !m.is_empty()).map(|(_, m)| m);
     let started = crate::models::may_start_person_in(&rules, &name, &model, effort, &agent.models, last.as_deref())?;
     Ok((name.into(), started.model, effort.into()))
+}
+
+/// The agent, model and effort a phone chose, of those it was told.
+pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String, String, String), Refusal> {
+    choice_no(agents, p).map_err(|e| Refusal::Message(e.to_string()))
 }
 
 fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
@@ -630,7 +641,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         "mode" => s.take_mode(text("mode").ok_or("mode: no mode")?),
         "model" if s.koala_project.is_some() && s.home() && s.starting.is_none() && s.conv.is_none() => {
             let model = text("model").ok_or("model: no model")?;
-            let started = crate::models::may_start_session(&s.agents, &s.agent, model, text("effort").unwrap_or(&s.effort), None, None)?;
+            let started = crate::models::may_start_session(&s.agents, &s.agent, model, text("effort").unwrap_or(&s.effort), None, None).map_err(String::from)?;
             s.model = started.model;
             if let Some(effort) = text("effort") { s.effort = effort.into(); }
         }
