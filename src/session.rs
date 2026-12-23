@@ -160,6 +160,8 @@ pub enum Msg {
     Unsent(u64, u32, Held, String),
     /// a reply about a plan is no longer on its way; what came of it was said before
     PlanReplied,
+    /// the held Start of this plan (its key) went or was refused, and isn't tried again: said before that is
+    StartSettled((u64, String)),
     InterruptFailed(u64, Instant, String),
     /// Where a carried conversation went.
     Made(String),
@@ -2301,6 +2303,7 @@ impl Session {
         }
         let line = text.to_string();
         let start = self.start_held.clone().filter(|p| text.contains(&p.words(&crate::plan::Reply::Start)));
+        let key = start.as_ref().map(crate::plan::Plan::key);
         let seen = move || if start.is_none_or(|p| p.current()) { Ok(()) } else { Err(crate::plan::CHANGED.to_string()) };
         let (tx, target, sent_at) = (self.tx.clone(), self.target(), crate::acts::now());
         // (first words are for an agent this mallee started itself, up by now)
@@ -2333,14 +2336,16 @@ impl Session {
         let replying = Replying(tx.clone());
         thread::spawn(move || {
             let _replying = replying;
+            let settled = || if let Some(key) = &key { let _ = tx.send(Msg::StartSettled(key.clone())); };
             if let Err(e) = waiting.map_or(Ok(()), |w| w.goes(&at)).and_then(|()| seen()).and_then(|()| target.check_input()).and_then(|_| send()) {
                 let _ = tx.send(match held {
                     // (some of it typed: it is on its screen, not to be typed again)
                     // (stopped, or a Start of a plan that changed since, it isn't tried again by itself)
                     Some(held) if !sub::maybe_sent(&e) && e != crate::acts::STOPPED_FIRST && e != crate::plan::CHANGED => Msg::Unsent(target.epoch, nth, held, e),
-                    _ => Msg::SendFailed(target.epoch, e),
+                    _ => { settled(); Msg::SendFailed(target.epoch, e) }
                 });
             } else {
+                settled();
                 if !by_itself { crate::acts::goes_on(&target.pane, sent_at); }
                 if let Some(Held::News(news)) = held { for (pane, key, _) in news { mux::tag(&pane, "reported", &key); } }
                 let _ = tx.send(Msg::Delivered(target.epoch));
@@ -2794,7 +2799,8 @@ impl Session {
         self.plan_read.take();
         // from the agent as it was before a switch, too: Start can be pressed again
         if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
-        if matches!(msg, Msg::SendFailed(..) | Msg::Delivered(_)) { self.start_held = None; }
+        // (not at any message's result: one sent earlier can be heard while a Start is held, which then went unlooked at)
+        if let Msg::StartSettled(key) = &msg { self.start_held.take_if(|p| p.key() == *key); return None; }
         let epoch = self.target().epoch;
         // a look at the agent's screen, its pane or its tabs that says what is known already lays nothing out
         // again: three times a second they laid a long thread out whole. (settle says when being at work changes.)
@@ -5307,13 +5313,17 @@ mod tests {
         for (text, secs, changed) in [("# Beds and the table", 1_700_000_005, false), ("# Beds and the table", 1_700_000_010, true), ("# Beds, no table", 1_700_000_015, true)] {
             write(text, secs);
             s.start_held = Some(seen.0.clone());
+            // what came of a message sent before it is heard only now
+            s.take(if changed { Msg::SendFailed(0, "offline".into()) } else { Msg::Delivered(0) });
             s.send_held(&words, Some(Held::First(words.clone())));
             let came = loop {
                 let msg = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                if matches!(msg, Msg::StartSettled(_)) { s.take(msg); continue; }
                 if matches!(msg, Msg::SendFailed(..) | Msg::Unsent(..)) { break msg; }
             };
             let why = match &came { Msg::SendFailed(_, why) => format!("failed: {why}"), Msg::Unsent(_, _, _, why) => format!("unsent: {why}"), _ => String::new() };
             assert_eq!(matches!(&came, Msg::SendFailed(_, why) if why == crate::plan::CHANGED), changed, "{text} {secs}: {why}");
+            assert_eq!(s.start_held.is_none(), changed, "to be tried again, it is looked at again");
         }
         // a comment said meanwhile goes with it, and it is looked at still
         s.starting = Some(Starting { agent: "claude".into(), model: String::new(), effort: String::new(), words: Some(words.clone()), replaces: None, conv: None });
