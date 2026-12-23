@@ -1300,7 +1300,7 @@ const rules = {
     await stop(p).click();
     await stop(p).waitFor({ state: "detached" });
     await p.keyboard.press("Control+p");
-    await row("Fork to a helper").getByText("write its task in the message box first; both work in the same folder").waitFor();
+    await row("Fork to a helper").getByText("Write its task in the message box first. Both work in the same folder.").waitFor();
     assert.equal(await row("Compact").getAttribute("aria-disabled"), null);
     await p.keyboard.press("Escape");
     await box(p).fill("Count the bags");
@@ -1314,7 +1314,7 @@ const rules = {
     await p.keyboard.press("Control+p");
     await row("New conversation").click();
     await p.waitForURL(/\/new\/shop/);
-    await p.getByText("The thread before stays in the list with its messages").waitFor();
+    await p.getByText("The old thread stays in the list, with claude in it. The new one knows nothing of it.").waitFor();
     assert.deepEqual([await p.getByLabel("Agent", { exact: true }).inputValue(), await p.getByLabel("Where it works").inputValue()], ["claude", "copy"]);
   },
   async "in a narrow window all buttons under the message stand together at the right"() {

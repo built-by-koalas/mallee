@@ -94,7 +94,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
             )}
           </div>
           {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : at.where === "" ? `Changes show up in ${name} right away.` : "The thread before works in that copy too."}</p>}
-          {beside && <p class="note">The thread before stays in the list with its messages, and {beside.agent} stays there. Nothing said there is known here.</p>}
+          {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}
           {at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
           {box.text === "" && !starting && (
             <div class="ideas">

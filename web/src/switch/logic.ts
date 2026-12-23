@@ -217,7 +217,7 @@ export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
     { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" ? not : at !== "works" && { says: at === "stops" ? `${agent} is stopping` : `${agent} isn’t working`, off: true as const }) },
     { act: "compact", label: "Compact", ...(at === "works" && closed === undefined ? (none ?? { says: `when ${agent} is done` }) : (not ?? none)) },
     { act: "fresh", label: "New conversation", ...(doing === "fresh" ? goes : (not ?? none)) },
-    { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : (not ?? none ?? { says: `${empty ? "write its task in the message box first; " : ""}both work in the same folder`, ...(empty && { off: true as const }) })) },
+    { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : (not ?? none ?? { ...(empty ? { says: "Write its task in the message box first. Both work in the same folder.", off: true as const } : { says: "both work in the same folder" }) })) },
     { act: "review", label: "Review changes" },
     { act: "usage", label: "Usage", ...(usage !== undefined && { says: usage }) },
     { act: "commands", label: `${agent}’s commands and skills`, says: "/" },
