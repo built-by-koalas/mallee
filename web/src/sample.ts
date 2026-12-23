@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -388,6 +388,25 @@ class Host {
       be({ state: "working", since: now(), live: true, doing: "Reading" });
     });
     if (this.kind === "writes") return this.write(add, be, n + 1), { through };
+    if (this.kind === "echoReplyIdleFirst" || this.kind === "echoReplyTurnFirst") {
+      // As a finished agent's screen behaves (hunt-parity fault 2): plain wrapped screen text,
+      // Markdown in the turn, `busy: false` and the turn 500 ms apart in either order, and `writing` kept after both.
+      const idleFirst = this.kind === "echoReplyIdleFirst";
+      this.after(500, () => {
+        this.writing = "Done. See\ntill.ts";
+        this.state();
+      });
+      this.after(1000, () => {
+        if (idleFirst) be({ state: "idle", doing: "" });
+        else add(turn(n + 1, "said", "**Done.** See `till.ts`"));
+      });
+      this.after(1500, () => {
+        if (idleFirst) add(turn(n + 1, "said", "**Done.** See `till.ts`"));
+        else be({ state: "idle", doing: "" });
+      });
+      this.after(1800, () => this.state());
+      return { through };
+    }
     this.after(3000, () => {
       if (this.stopped || mine !== this.takes) return;
       add(turn(n + 1, "said", `Done: ${text}`));

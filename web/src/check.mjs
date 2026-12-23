@@ -870,6 +870,51 @@ const rules = {
     const end = await walk(0, 1);
     assert.ok(end.end <= 1 && end.rest && end.most <= 130, JSON.stringify(end));
   },
+  async "a finished reply stands once in every frame, in either order, with Markdown and writing still sent"() {
+    for (const kind of ["echoReplyIdleFirst", "echoReplyTurnFirst"]) {
+      const p = await open(`/t/window?sample=${kind}`);
+      await p.evaluate(() => {
+        const seen = { started: false, bad: [], stop: () => {} };
+        const count = () => {
+          const re = /Done\.\s*See\s*till\.ts/;
+          const w = [...document.querySelectorAll("[data-writing]")].filter((e) => re.test(e.textContent ?? "")).length;
+          const t = [...document.querySelectorAll(".prose")].filter((e) => !e.closest("[data-writing]") && re.test(e.textContent ?? "")).length;
+          return { w, t, total: w + t };
+        };
+        const look = (where) => {
+          const c = count();
+          if (c.total > 0) seen.started = true;
+          if (seen.started && c.total !== 1) seen.bad.push({ where, ...c });
+        };
+        const watch = new MutationObserver(() => look("mutation"));
+        watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+        let on = true;
+        const tick = () => {
+          if (!on) return;
+          look("frame");
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        seen.stop = () => { on = false; watch.disconnect(); };
+        window.__replySeen = { seen, count };
+      });
+      await box(p).fill("Tell me the status");
+      await box(p).press("Enter");
+      await p.locator("[data-writing]").waitFor();
+      await stop(p).waitFor({ state: "detached" });
+      await p.locator(".prose:not([data-writing] .prose)").filter({ hasText: "Done." }).filter({ hasText: "till.ts" }).waitFor();
+      // Past the trailing state() at 1800 ms that still carries `writing`.
+      await p.waitForTimeout(1000);
+      const result = await p.evaluate(() => {
+        window.__replySeen.seen.stop();
+        return { started: window.__replySeen.seen.started, bad: window.__replySeen.seen.bad, end: window.__replySeen.count() };
+      });
+      assert.equal(result.started, true, kind);
+      assert.deepEqual(result.bad, [], `${kind}: ${JSON.stringify(result.bad)}`);
+      assert.deepEqual(result.end, { w: 0, t: 1, total: 1 }, `${kind}: ${JSON.stringify(result.end)}`);
+      await p.close();
+    }
+  },
 };
 
 const only = process.argv[2] ?? "";

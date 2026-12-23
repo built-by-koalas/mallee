@@ -1,6 +1,7 @@
 // A conversation as the page shows it: turns gathered into blocks, and what a folded block says.
 // The same rules as the desktop app's (desktop/src/thread.rs, src/transcript.rs).
-import type { AgentName, Turn } from "./wire.ts";
+import { pieces, type Inline } from "./markdown.ts";
+import type { AgentName, OpenState, Turn } from "./wire.ts";
 import type { Entry } from "./world.ts";
 
 export type Kind = "person" | "prose" | "tools" | "edit" | "command" | "thought" | "helpers" | "news" | "question" | "marker";
@@ -198,4 +199,64 @@ export function isStopNote(note: string | undefined): boolean {
 export function stopNote(note: string | undefined, agent: AgentName): string | undefined {
   if (!isStopNote(note)) return undefined;
   return `${agent} hasn’t stopped yet. Press Stop again, or open this thread in mallee in the terminal.`;
+}
+
+const normWords = (text: string): string => text.trim().split(/\s+/).filter(Boolean).join(" ");
+
+const inlineText = (parts: readonly Inline[]): string => parts.map((p) => p.text).join("");
+
+/** Plain words without Markdown marks or line breaks, so screen text matches a Markdown turn. */
+export function plainWords(text: string): string {
+  const out: string[] = [];
+  for (const piece of pieces(text)) {
+    switch (piece.kind) {
+      case "text":
+      case "heading":
+      case "item":
+      case "quote":
+        out.push(inlineText(piece.of));
+        break;
+      case "code":
+        out.push(piece.text);
+        break;
+      case "table":
+        out.push(piece.head.map(inlineText).join(" "));
+        for (const row of piece.rows) out.push(row.map(inlineText).join(" "));
+        break;
+      case "gap":
+        break;
+    }
+  }
+  return normWords(out.join(" "));
+}
+
+/** Strip leading lines of `writing` that only echo what was just sent (`src/view.rs` `not_echo`). */
+function notEcho(writing: string, sent: string): string {
+  const lines = writing.split(/\r?\n/);
+  const echoed = (line: string): boolean => {
+    const w = normWords(line);
+    // A short line like "Done." may appear in what was asked and still be the reply.
+    return w === "" || (w.length >= 8 && sent.includes(w));
+  };
+  const from = lines.findIndex((line) => !echoed(line));
+  return from < 0 ? "" : lines.slice(from).join("\n");
+}
+
+/** What to show as the live reply being written:
+ *  kept until the current turn's `said` turn already holds those plain words (even when `busy: false` comes first,
+ *  or after an interruption with no `said` turn), never shown when empty, while signing in, or when it only echoes
+ *  what was just sent, and never compared against an earlier turn's reply before the latest `asked` turn. */
+export function writingOf(state: OpenState, entries: readonly Entry[], extraSent = ""): string | undefined {
+  if (state.sign_in || !state.writing) return undefined;
+  const current = entries.filter((e) => !e.before);
+  const lastAskedIdx = current.findLastIndex((e) => e.turn.kind === "asked" && e.turn.text.trim() !== "");
+  const lastAsked = lastAskedIdx >= 0 ? (current[lastAskedIdx]?.turn.text ?? "") : "";
+  const sent = normWords(`${state.pending ?? ""} ${extraSent} ${lastAsked}`);
+  const text = notEcho(state.writing, sent);
+  if (text === "") return undefined;
+  const writeWords = plainWords(text);
+  if (writeWords === "") return undefined;
+  const lastSaid = current.slice(lastAskedIdx + 1).findLast((e) => e.turn.kind === "said");
+  if (lastSaid && plainWords(lastSaid.turn.text).startsWith(writeWords)) return undefined;
+  return text;
 }

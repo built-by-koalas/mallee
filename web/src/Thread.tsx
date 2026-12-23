@@ -13,7 +13,7 @@ import { Plan } from "./cards/Plan.tsx";
 import { QuestionCard } from "./cards/Question.tsx";
 import type { Link } from "./link.ts";
 import type { AgentName, Turn } from "./wire.ts";
-import { blocks, command, fileOf, label, marker, sameBlock, stopNote, summary, type Block } from "./words.ts";
+import { blocks, command, fileOf, label, marker, sameBlock, stopNote, summary, writingOf, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
 
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
@@ -35,12 +35,13 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   }
   const last = all.at(-1);
   const folder = state?.cwd ?? "";
+  const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
     <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
-      {state?.writing && <Writing text={state.writing} />}
+      {writing !== undefined && <Writing text={writing} />}
       {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
       {state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
       {failed && state?.busy === false && !open.refused && (
