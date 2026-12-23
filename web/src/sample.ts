@@ -152,8 +152,9 @@ class Host {
     }
     // A linked machine answers later still.
     if (this.kind === "folders") {
+      this.rows.push(row("pane", "Oil the hinges", { machine: "fedora" })); // (open in a pane here, so it is there at once)
       this.after(2000, () => {
-        this.rows = [...this.rows, row("f1", "Sweep the attic", { machine: "fedora", project: "attic" }), row("f2", "Count the crates", { machine: "fedora", state: "unread" })];
+        this.rows = [...this.rows, row("@fedora/f1", "Sweep the attic", { machine: "fedora", project: "attic" }), row("@fedora/f2", "Count the crates", { machine: "fedora", state: "unread" })];
         this.home();
       });
     }

@@ -64,7 +64,7 @@ function Its({ project, open, host, anew }: { project: Project; open: ThreadId |
           </div>
         )
       ))}
-      {project.name !== "" && <Go class="row thread new" to={{ at: "new", project: project.name }} current={anew && "page"}><Icon of="plus" /><span class="name">New thread</span></Go>}
+      {project.name !== "" && !project.again && <Go class="row thread new" to={{ at: "new", project: project.name }} current={anew && "page"}><Icon of="plus" /><span class="name">New thread</span></Go>}
     </section>
   );
 }
