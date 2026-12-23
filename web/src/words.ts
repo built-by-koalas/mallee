@@ -1,7 +1,7 @@
 // A conversation as the page shows it: turns gathered into blocks, and what a folded block says.
 // The same rules as src/transcript.rs.
 import { pieces, type Inline } from "./markdown.ts";
-import type { AgentName, OpenState, Turn } from "./wire.ts";
+import type { AgentName, OpenState, Turn, Row } from "./wire.ts";
 import type { Entry } from "./world.ts";
 
 export type Kind = "person" | "prose" | "tools" | "edit" | "command" | "thought" | "helpers" | "news" | "question" | "marker";
@@ -55,6 +55,10 @@ function kindOf(t: Turn): Kind | undefined {
       return "marker";
   }
 }
+
+/** Of these helpers, the ones that mallee's news names: each line of it begins "[<tag>] <name> <agent> ". */
+export const toldOf = (news: string, helpers: readonly Row[]): Row[] =>
+  helpers.filter((h) => h.name !== "" && news.split("\n").some((line) => line.startsWith("[") && line.includes(`] ${h.name} ${h.agent} `)));
 
 export function blocks(entries: readonly Entry[]): Block[] {
   const all: { id: string; kind: Kind; turns: Turn[] }[] = [];

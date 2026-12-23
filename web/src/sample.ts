@@ -88,6 +88,7 @@ const SEEDS: Turn[] = [
 const words = (id: string): Turn[] => [
   turn(1, "asked", `Go on with ${id}.`),
   turn(2, "tool", "Ran ls", { note: "ls -la\nwc -l *", status: "error", output: "ls: beds: no such folder", lines: 1 }),
+  ...(id === "k" ? [turn(4, "asked", "[mallee] what your subs came to, while you were at rest:\n\n[s2] price-check claude replied:\nTwo prices were wrong.")] : []),
   turn(3, "said", `There is no folder of that name here. Nothing was changed.${id === "window" ? "\n\n```sh\nmkdir beds\nls beds\n```" : ""}`),
 ];
 
@@ -445,7 +446,7 @@ class Host {
     const modes = MODES[r.agent];
     const state: OpenState = {
       event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
-      agent: r.agent, model: r.model, effort: r.effort, mode: this.kind === "modes" ? this.modes.get(r.thread) ?? "" : this.kind === "planRests" && r.thread === "window" ? "plan" : r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
+      agent: r.agent, helpers: this.rows.filter((h) => h.parent === r.thread), model: r.model, effort: r.effort, mode: this.kind === "modes" ? this.modes.get(r.thread) ?? "" : this.kind === "planRests" && r.thread === "window" ? "plan" : r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
       sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
       ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),

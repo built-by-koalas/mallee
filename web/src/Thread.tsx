@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { memo } from "preact/compat";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { follow, shiftOf, usePaced } from "./motion.ts";
@@ -13,8 +14,9 @@ import { Plan } from "./cards/Plan.tsx";
 import { QuestionCard } from "./cards/Question.tsx";
 import { RestPlan } from "./cards/Rest.tsx";
 import type { Link } from "./link.ts";
-import type { AgentName, Turn } from "./wire.ts";
-import { blocks, command, fileOf, label, marker, sameBlock, stopNote, summary, writingOf, type Block } from "./words.ts";
+import { Go } from "./Go.tsx";
+import type { AgentName, Row, Turn } from "./wire.ts";
+import { blocks, command, fileOf, label, marker, sameBlock, stopNote, summary, toldOf, writingOf, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
 
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
@@ -38,6 +40,7 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   const folder = state?.cwd ?? "";
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
+    <Helpers.Provider value={state?.helpers ?? []}>
     <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
@@ -55,6 +58,20 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
         </div>
       )}
     </Log>
+    </Helpers.Provider>
+  );
+}
+
+/** The open thread's helpers, which have threads of their own. */
+const Helpers = createContext<readonly Row[]>([]);
+
+function News({ text }: { text: string }) {
+  const told = toldOf(text, useContext(Helpers));
+  return (
+    <>
+      <Fold says={{ parts: [{ text: "News from a helper", name: false }], failed: 0 }}><Markdown text={text.split("\n").slice(1).join("\n") || text} /></Fold>
+      {told.length > 0 && <p class="told">{told.map((h) => <Go key={h.thread} class="more" to={{ at: "thread", thread: h.thread }}>Open {h.name}</Go>)}</p>}
+    </>
   );
 }
 
@@ -329,7 +346,7 @@ const BlockView = memo(
       case "thought":
         return <Fold says={summary(block.turns, folder)}><Markdown text={t.text} /></Fold>;
       case "news":
-        return <Fold says={{ parts: [{ text: "News from a helper", name: false }], failed: 0 }}><Markdown text={t.text.split("\n").slice(1).join("\n") || t.text} /></Fold>;
+        return <News text={t.text} />;
       case "helpers":
         return <ul class="helpers">{block.turns.map((h) => <Helper key={h.n} turn={h} live={live} />)}</ul>;
       case "question":

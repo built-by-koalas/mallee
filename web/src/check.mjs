@@ -897,6 +897,12 @@ const rules = {
       await p.close();
     }
   },
+  async "news from a helper leads to its thread"() {
+    const p = await open("/t/k?sample=shop");
+    await p.getByRole("link", { name: "Open price-check" }).click();
+    await p.waitForURL(/\/t\/k2/);
+    await p.close();
+  },
   async "a block of code is copied whole with one press, and says so"() {
     const p = await open("/t/window?sample=shop");
     await p.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
