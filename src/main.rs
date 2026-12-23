@@ -3236,6 +3236,7 @@ impl App {
             // said where the note's place is the question's keys
             return self.question.error = Some("Answer the question before sending another message".into());
         }
+        let mut left = false;
         if !command && !self.input.text.trim().is_empty() {
             let in_vain = self.session.waits_in_vain();
             if self.outgoing.is_some() && self.session.pending.is_some() && !in_vain {
@@ -3248,7 +3249,7 @@ impl App {
             // That one is never sent again by itself: it stays on the disk as sent, to recover, until its turn is seen.
             if in_vain && self.outgoing.take().is_some() {
                 self.session.pending = None;
-                self.session.note = format!("Delivery unconfirmed · {}", self.keys.hint("ctrl-z d", "recover private draft"));
+                left = true;
             }
             self.outgoing_new = self.session.target().conversation.is_empty();
             self.outgoing = self.draft.take().map(|mut d| {
@@ -3507,6 +3508,10 @@ impl App {
                 (self.plan_sent, self.plan_words) = (None, None);
                 self.session.say(text)
             }
+        }
+        // (said now: what is sent clears the line)
+        if left && self.session.note.is_empty() {
+            self.session.note = format!("Delivery unconfirmed · {}", self.keys.hint("ctrl-z d", "recover private draft"));
         }
         if asked && self.session.state.asks.is_none() {
             self.question = Question::default();
