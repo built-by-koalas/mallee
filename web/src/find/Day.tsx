@@ -66,7 +66,8 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
   }, [renames]);
 
   const latest = useRef<(e: KeyboardEvent) => void>(() => {});
-  const g = useRef(0);
+  // (0 is when the page was loaded: a letter right after that isn't one after a "g")
+  const g = useRef(-Infinity);
   latest.current = (e) => {
     if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
     const writes = e.target instanceof Element && e.target.closest("textarea, select, [contenteditable], .sw, input:not([type=radio], [type=checkbox])") !== null;

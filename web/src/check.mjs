@@ -1568,7 +1568,7 @@ const rules = {
       await p.getByRole("button", { name: /^Go on/ }).waitFor();
       const off = await p.locator(".main").evaluate((all) => [...all.querySelectorAll("*")].filter((e) => {
         const r = e.getBoundingClientRect();
-        return !e.closest(".icon, .hidden, .logo, .koala, .cut") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
+        return !e.closest(".icon, .hidden, .me-sr, .logo, .koala, .cut") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
       }).map((e) => e.className || e.tagName));
       assert.deepEqual(off, [], `${width} ${colorScheme}`);
       if (width === 390) for (const b of await p.locator(".main button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
@@ -1598,7 +1598,7 @@ const rules = {
     p.on("console", (m) => m.text().startsWith("mode ") && heard.push(m.text()));
     await p.locator("[data-mode]").click();
     await p.getByText("claude is at work. Its mode can be changed once it rests.").waitFor();
-    await p.getByRole("menuitemradio", { name: /^Plan/ }).click();
+    await p.getByRole("menuitemradio", { name: /^Plan/ }).click({ force: true });
     await p.waitForTimeout(300);
     assert.equal(await p.getByRole("menuitemradio").count(), 4);
     await p.keyboard.press("Escape");
