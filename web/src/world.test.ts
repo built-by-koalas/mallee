@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { read, type FromServer } from "./wire.ts";
-import { apply, ask, close, find, refuse, type World, unasked } from "./world.ts";
+import { apply, ask, close, endedEarly, find, refuse, type World, unasked, whyWaits } from "./world.ts";
 
 const after = (world: World, ...lines: object[]): World => lines.reduce<World>((w, line) => apply(w, read<FromServer>(JSON.stringify(line))), world);
 const turn = (n: number, text: string, before = false): object => ({ event: "turn", turn: { n, kind: "said", text }, ...(before && { before }) });
@@ -118,4 +118,14 @@ test("home keeps machines counts and removing a row from threads leaves the open
   assert.equal(w.open?.state?.title, "Dress the window");
   w = after(w, home([], { changes: true }));
   assert.equal(w.machines, undefined);
+});
+
+test("what waits says that the last turn failed, also of an archived thread that is in no list", () => {
+  const says = (w: World, holds?: string) => w.open && whyWaits(w.open, endedEarly(w.open, find(w.threads, "a")) === true, holds);
+  const archived = after(opened("a"), home([]));
+  assert.equal(says(after(archived, stateOf("a", { failed: true }))), "Its last turn failed: it waits until you send something");
+  assert.equal(says(after(archived, stateOf("a", { failed: true })), "At its limit: resets 4:59pm"), "At its limit: resets 4:59pm");
+  assert.equal(says(after(archived, stateOf("a", { failed: false }))), "Waits for you");
+  // a mallee whose state doesn't know: the list says it
+  assert.equal(says(after(opened("a"), home([{ thread: "a", state: "failed" }]), stateOf("a", {}))), "Its last turn failed: it waits until you send something");
 });

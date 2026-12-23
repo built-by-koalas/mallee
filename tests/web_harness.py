@@ -137,6 +137,11 @@ class Between(Server):
         super().__init__(f"127.0.0.1:{self.door.getsockname()[1]}", m.code)
         threading.Thread(target=self.serve, daemon=True).start()
 
+    def ends(self) -> None:
+        """mallee ends without a word, and nobody answers at the page's address. (Its own port can be another scene's mallee's at once.)"""
+        self.door.shutdown(socket.SHUT_RDWR)
+        self.m.kill()
+
     def hold(self, what: Optional[Literal["answer", "request"]]) -> None:
         """The next take-back. What was held before is let go: a browser has six connections to one address, no more."""
         for page in self.held:
@@ -230,6 +235,7 @@ def between(m: Mallee) -> Iterator[Between]:
     finally:
         b.door.close()
         b.mend()
+        b.hold(None)
     assert not b.fell, "the proxy dropped a call:\n" + b.fell[0]
 
 
@@ -347,7 +353,8 @@ class Window:
 
 
 def loads(page: Page, server: Server, url: str) -> None:
-    """WebKit has not loaded a page within 30 s now and then, nobody knows why: then what is known at that moment is told."""
+    """A browser has six connections to one address, and one that waits for the answer to a `keepalive` request stays taken
+    after its tab has closed (WebKit, Chromium): with six taken no page loads. So what is taken is told when one doesn't."""
     try: page.goto(url)
     except Error as e:
         if "Timeout" not in str(e): raise
@@ -356,7 +363,7 @@ def loads(page: Page, server: Server, url: str) -> None:
         except OSError as no: answer = repr(no)
         lines = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
         held = [line[3] for line in lines if line[2].endswith(f":{port:04X}")]   # (01: open, 08: the other end closed it)
-        raise AssertionError(f"{e}\nasked beside it, the server answers {answer}; connections to it, by state: { {state: held.count(state) for state in set(held)} }; the page: {page.url}, load {os.getloadavg()[0]:.0f}") from e
+        raise AssertionError(f"{e}\nasked beside it, the server answers {answer}; connections to it, by state: { {state: held.count(state) for state in set(held)} }; held by the proxy: {len(server.held) if isinstance(server, Between) else 'none here'}; the page: {page.url}, load {os.getloadavg()[0]:.0f}") from e
 
 
 @contextmanager

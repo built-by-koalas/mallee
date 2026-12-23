@@ -3,8 +3,8 @@ import { test, type TestContext } from "node:test";
 import { Desk, goesFrom, type Memory } from "./desk.ts";
 import { Keeps } from "./keeps.ts";
 import type { Link } from "./link.ts";
-import { read, type Calls, type OpenState, type Waiting } from "./wire.ts";
-import type { Open } from "./world.ts";
+import { read, type Calls, type FromServer, type OpenState, type Waiting } from "./wire.ts";
+import { apply, ask, endedEarly, find, type Open, type World } from "./world.ts";
 
 /** A mallee that writes down what it was asked, and answers as it is told to. */
 class Mallee {
@@ -1435,6 +1435,29 @@ test("words given back where a thread is gone are called unsent only if that is 
   assert.deepEqual(desk.unsaid("a"), { text: "Count the till\n\nAnd the shelves", sure: false }, "sent, and no sign of it");
 });
 
+for (const [what, threads, failed, sent] of [
+  ["archived, in no list, it fails", [], true, 0],
+  ["its row still says that it works", [{ thread: "a", state: "working" }], true, 0],
+  ["its state doesn't know, its row does", [{ thread: "a", state: "failed" }], undefined, 0],
+  ["new, in no list yet, it is done", [], false, 1],
+  ["new, in no list yet, and nobody says that it failed", [], undefined, 1],
+] as const) test(`what waits as the open thread comes to rest (${what}): ${sent} sent`, async (t) => {
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "Then the prices" }] });
+  let world: World = ask({}, "a");
+  const hear = (line: object): void => {
+    world = apply(world, read<FromServer>(JSON.stringify(line)));
+    if (world.open) desk.look(world.open, endedEarly(world.open, find(world.threads, world.open.thread)));
+  };
+  hear({ event: "home", host: "macbook", threads });
+  hear({ event: "opened", thread: "a" });
+  hear({ event: "reset", count: 0 });
+  hear({ ...open({ target, busy: true }).state, ...(failed !== undefined && { failed: false }) });
+  hear({ ...open({ target }).state, ...(failed !== undefined && { failed }) });
+  await pass(1000);
+  assert.equal(mallee.of("say").length, sent);
+  assert.equal(desk.box("a").queue.length, 1 - sent, "it waits, or it went");
+});
+
 test("one that waits and may be half typed isn't called unsent", async (t) => {
   const { desk } = await setup(t, { queue: [{ id: "q1", text: "Then the prices", held: "It may be half typed." }] });
   assert.deepEqual(desk.unsaid("a"), { text: "Then the prices", sure: false });
@@ -2224,4 +2247,85 @@ test("taken back while it is on its way into the queue, which is refused: it is 
   await pass(100);
   const box = desk.box("a");
   assert.deepEqual([box.text, box.queue, box.takes, box.told, mallee.of("kept").length], ["Later", [], [], undefined, reads]);
+});
+
+for (const pressed of [false, true]) for (const [how, told, box, queue] of [
+  ["sent by another window", MAYBE, "Own", []],
+  ["sent by the same call before, whose answer was lost", MAYBE, "Own", []],
+  ["being sent by that call", undefined, "Own", ["Later"]],
+  ["taken back by another window", undefined, "Own\n\nLater", []],
+  ["not the first any more", "It wasn’t sent now, and still waits.", "Own", ["Before it", "Later"]],
+] as const) test(`one that waits is refused as it goes (${how}${pressed ? ", pressed" : ", by itself"}): never that nothing was sent, and only who pressed is told`, async (t) => {
+  const { mallee, pass, line, window } = await windows(t);
+  mallee.draft = "Own";
+  mallee.queue = [{ id: "q1", text: "Later" }];
+  const desk = window();
+  await desk.load("a");
+  mallee.keeps.kept();
+  mallee.said = { error: "This message doesn't wait any more, or not as the first. Nothing was sent.", code: "changed" };
+  if (how === "taken back by another window") mallee.keeps.save({ thread: "a", text: "Own\n\nLater", unqueue: ["q1"], over: ["Own"] });
+  else mallee.queue = how === "being sent by that call" ? [{ id: "q1", text: "Later", held: "It may be there.", maybe: true }] : how === "not the first any more" ? [{ id: "q0", text: "Before it" }, { id: "q1", text: "Later" }] : [];
+  // (the line is slow: until what is kept was read nothing is said)
+  line["kept"] = "never";
+  if (pressed) void desk.next(open({ target }));
+  else {
+    desk.look(open({ target, busy: true }), false);
+    desk.look(open({ target }), false);
+  }
+  await pass(100);
+  assert.equal(mallee.of("say").length, 1);
+  assert.deepEqual([desk.box("a").told, desk.box("a").error], [undefined, undefined]);
+  line["kept"] = undefined;
+  await desk.load("a");
+  await pass(6000);
+  const now = desk.box("a");
+  assert.deepEqual([now.told, now.error, now.text, now.queue.map((w) => w.text), now.sent.length], [pressed ? told : undefined, undefined, box, queue, 0]);
+  assert.equal(mallee.of("say").length, 1, "nor does it go again by itself");
+});
+
+test("one that waits doesn't go for another reason: who pressed is told, and what went by itself says nothing", async (t) => {
+  for (const pressed of [false, true]) {
+    const { desk, mallee, pass } = await setup(t);
+    mallee.queue = [{ id: "q1", text: "Later" }];
+    await desk.load("a");
+    mallee.said = { error: "Its agent has ended.", code: "gone" };
+    if (pressed) void desk.next(open({ target }));
+    else {
+      desk.look(open({ target, busy: true }), false);
+      desk.look(open({ target }), false);
+    }
+    await pass(100);
+    const box = desk.box("a");
+    assert.deepEqual([mallee.of("say").length, box.error, box.queue.map((w) => w.text)], [1, pressed ? "Its agent has ended." : undefined, ["Later"]]);
+    t.mock.timers.reset();
+  }
+});
+
+test("many that wait go one after another, and a list that comes late doesn't make one go again", async (t) => {
+  const { mallee, pass } = await setup(t);
+  const all = ["One", "Two", "Three", "Four"];
+  mallee.queue = all.map((text, i) => ({ id: `q${i}`, text }));
+  // each list is read as it is asked for, and comes only after the next one was sent
+  const lists: (() => void)[] = [];
+  const desk = new Desk(async (method, params, key) => {
+    const told = await mallee.ask(method, params, key);
+    if (method === "kept" && mallee.of("say").length > 0) await new Promise<void>((done) => lists.push(done));
+    return told;
+  }, () => {}, memory());
+  await desk.load("a");
+  mallee.said = { result: { through: 1 } };
+  const turns: [number, string][] = [];
+  for (let i = 0; i < 8; i++) {
+    desk.look(open({ target, busy: true }, turns), false);
+    desk.look(open({ target }, turns), false);
+    await pass(20);
+    const says = mallee.of("say").length;
+    if (says > turns.length && turns.length < all.length) turns.push([says + 1, all[turns.length] ?? ""]);
+    if (lists.length > 1) lists.shift()?.();
+    await pass(20);
+  }
+  for (const done of lists) done();
+  await pass(100);
+  assert.deepEqual(mallee.of("say").map((p) => p["queued"]), ["q0", "q1", "q2", "q3"]);
+  assert.deepEqual([desk.box("a").queue, desk.box("a").error, desk.box("a").told], [[], undefined, undefined]);
 });

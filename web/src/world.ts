@@ -152,6 +152,14 @@ export function close(world: World): World {
   return rest;
 }
 
+/** Whether the open thread's agent ended before it was done: as its state says, and by its row in the list only where that
+ *  doesn't know. Missing: nobody knows. */
+export const endedEarly = (open: Open, row: Row | undefined): boolean | undefined => open.state?.failed ?? (row && row.state === "failed");
+
+/** What stands at the first that waits, its agent at rest: `holds`, mallee's own reason, where it said one. `failed`: `endedEarly`. */
+export const whyWaits = (open: Open, failed: boolean, holds: string | undefined): string =>
+  holds ?? (open.state?.interrupted ? "Stopped: it waits until you send something" : failed ? "Its last turn failed: it waits until you send something" : "Waits for you");
+
 export function find(threads: readonly Row[] | undefined, id: ThreadId): Row | undefined {
   return threads?.find((t) => t.thread === id || t.was === id);
 }

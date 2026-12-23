@@ -2,7 +2,7 @@
 //! machine's is that machine's own stream, passed on with its ids and names made this list's.
 use crate::{
     Msg, asks, delivery,
-    home::{HOST, Home, Link, News, Reach, Row, Thread, Word},
+    home::{HOST, Home, Link, News, Reach, Row, State, Thread, Word},
     koala, mux,
     job::Job,
     serve::{Refusal, session_request},
@@ -77,6 +77,9 @@ impl Opened {
         }
         state["cwd"] = json!(tilde(folder));
         state["helpers"] = json!(self.helpers);
+        // (its hook's word comes in the same line as that it no longer works: the list is up to 2 s behind it, and doesn't
+        // have every thread. With no hook to go by, at rest or its agent gone, what was last seen of it)
+        state["failed"] = json!(if s.hook.is_empty() { row.state == State::Failed } else { sub::State::word(&s.hook) == Some(sub::State::Failed) });
         // (its program alone: a job's arguments are kept nowhere, they can hold a secret)
         if let Some(jobs) = &self.jobs {
             state["jobs"] = jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started})).collect();
@@ -944,6 +947,32 @@ mod tests {
         assert_eq!((state["thread"].as_str(), state["title"].as_str(), state["asks"]["text"].as_str()), (Some("claude:a"), Some("Fix it"), Some("Which bed first?")));
         assert_eq!(home.changed().unwrap()["threads"], json!([]), "neither is listed");
         assert_eq!(ask(&mut home, &mut s, 2, "open", json!({"thread": "claude:b"})), [json!({"id": 2, "result": true})]);
+    }
+
+    #[test]
+    fn an_open_threads_state_says_that_its_agent_failed_as_it_stops_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read, home.reads) = (true, true, 1);
+        home.threads = vec![Thread { away: true, ..at_rest("a", dir.path()) }];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        let says = |s: &Session| { let state = crate::serve::state(s); (state["busy"].as_bool(), state["failed"].as_bool()) };
+        let hook = |s: &mut Session, word: &str| { let epoch = s.target().epoch; s.take(Msg::Pane(epoch, word.into(), String::new())); };
+        assert_eq!(home.changed().unwrap()["threads"], json!([]), "archived, it is in no list");
+        hook(&mut s, "busy");
+        assert_eq!(says(&s), (Some(true), Some(false)));
+        // before the list was read again
+        hook(&mut s, "failed");
+        assert_eq!(says(&s), (Some(false), Some(true)));
+        hook(&mut s, "busy");
+        assert_eq!(says(&s), (Some(true), Some(false)));
+        hook(&mut s, "done");
+        assert_eq!(says(&s), (Some(false), Some(false)));
+        // its agent gone, no hook speaks: what was last seen of it
+        hook(&mut s, "");
+        home.threads[0].row.state = State::Failed;
+        home.refresh(&mut s);
+        assert_eq!(says(&s).1, Some(true));
     }
 
     #[test]

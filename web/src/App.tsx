@@ -19,7 +19,7 @@ import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
 import type { Row, ThreadId } from "./wire.ts";
-import { find, type Open, type World, unasked } from "./world.ts";
+import { endedEarly, find, type Open, type World, unasked } from "./world.ts";
 
 export interface Shown {
   world: World;
@@ -89,11 +89,16 @@ export function App({ world, status, route, projects, listed, came, now, does }:
 }
 
 /** For a screen reader, in a place that is always there: what the open thread's agent does. A question is read by its card. */
-function hears({ state, asked }: Open, row: Row | undefined): string {
+function hears(open: Open, row: Row | undefined): string {
+  const { state, asked } = open;
   if (!state || asked || state.asks) return "";
   const name = row?.koala ? "koala" : state.agent;
   if (state.busy) return `${name} is working`;
-  return state.interrupted ? `${name} was stopped` : row?.state === "failed" ? `${name} ended before it was done` : row?.state === "asks" ? "" : `${name} is done`;
+  if (state.interrupted) return `${name} was stopped`;
+  // Where nobody knows how it ended, nothing is claimed.
+  const early = endedEarly(open, row);
+  if (early === undefined) return "";
+  return early ? `${name} ended before it was done` : row?.state === "asks" ? "" : `${name} is done`;
 }
 
 function Choose({ world }: { world: World }) {
@@ -121,9 +126,9 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
       </Top>
-      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={row?.state === "failed"} />}
+      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
-      {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} box={does.desk.box(open.thread)} desk={does.desk} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={row?.state === "failed"} />}
+      {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} box={does.desk.box(open.thread)} desk={does.desk} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
     </>
   );
 }
@@ -143,7 +148,7 @@ const shut = (open: Open): string | undefined => (open.refused?.code === "gone" 
 function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?: boolean }) {
   const code = open.refused?.code;
   const [title, why, button] =
-    code === "gone" ? ["This thread isn’t there any more", open.refused?.error || "Mallee couldn’t open this thread.", undefined]
+    code === "gone" ? ["This thread isn’t there any more", "Its conversation can’t be found on this computer any more.", "Try again"]
     : open.refused?.taken ? ["This thread is open on your phone or in another app", "Close it there to go on here.", "Try again"]
     : code === "occupied" ? ["This thread is open in another window", "Only one of them can follow it at a time.", "Use it here"]
     : ["This thread can’t be shown now", open.refused?.error, "Try again"];
@@ -155,7 +160,7 @@ function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?
         <Lands><h2 tabIndex={-1}>{title}</h2></Lands>
         <p class="lead">{why}</p>
         <Unsaid of={does.desk.unsaid(open.thread)} />
-        <Go class="b" to={{ at: "new" }}>New thread</Go>
+        <p>{act} <Go class="b" to={{ at: "new" }}>New thread</Go></p>
       </div>
     );
   }

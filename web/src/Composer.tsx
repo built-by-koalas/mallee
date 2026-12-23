@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { mayWrite, type Box, type Desk } from "./desk.ts";
 import { Icon, Logo } from "./Marks.tsx";
 import { modeOf } from "./modes.ts";
-import type { Open } from "./world.ts";
+import { whyWaits, type Open } from "./world.ts";
 
 /** Where words are written: as high as they are. Enter is what `enter` makes of it, and Shift+Enter a new line. */
 export function Field(props: { text: string; label: string; hint: string; rows?: number; still?: boolean; focus?: boolean; onType: (text: string) => void; onEnter: (alt: boolean) => void }) {
@@ -116,7 +116,7 @@ export function Composer({ open, box, desk, up, name, failed }: { open: Open; bo
             <li key={w.id}>
               <Icon of="stack" />
               <span class="cut" title={w.text}>{w.text}</span>
-              {takes(w.id) ? <span class="why late">{w.held === undefined ? TAKING : `Taking it back. ${w.held}`}</span> : off(w.id) && w.held === undefined ? <span class="why">{OFF}</span> : <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? (box.holds ?? (state?.interrupted ? "Stopped: it waits until you send something" : failed ? "Its last turn failed: it waits until you send something" : "Waits for you")) : "Waits for the one before")}</span>}
+              {takes(w.id) ? <span class="why late">{w.held === undefined ? TAKING : `Taking it back. ${w.held}`}</span> : off(w.id) && w.held === undefined ? <span class="why">{OFF}</span> : <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? whyWaits(open, failed, box.holds) : "Waits for the one before")}</span>}
               {w === next && w.held === undefined && !works && !takes(w.id) && <button class="b" disabled={!may || !state?.target} onClick={() => void desk.next(open)}>Send now</button>}
               <button class="tic" aria-label="Take it back into the message box" title="Take it back" disabled={takes(w.id)} onClick={() => void desk.takeBack(thread, w.id)}><Icon of="close" /></button>
             </li>

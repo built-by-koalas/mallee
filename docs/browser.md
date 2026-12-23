@@ -49,6 +49,7 @@ Sometimes it waits for you:
 - **The agent finished while no window had the thread open, or it ended early.** Press **Send now** beside the message.
 - **You pressed Stop.** The message waits until you press **Send now** or send something else; then it follows.
 - **You used `/model` in the terminal.** The message may need **Send now** too.
+- **The agent's turn was very short.** The page may not have seen it at work, and the message stays. Press **Send now**.
 - **Mallee in the browser was stopped and opened again, or the agent was started anew.** The message says so. Take it back with the **×**, look at it, and send it again.
 
 What you write and don't send is kept, also when you close the window.
@@ -71,7 +72,7 @@ These are in the terminal app:
 - Searching your threads, and opening older ones the list doesn't show
 - Renaming, pinning and archiving threads
 - Changing the model, effort or mode of a thread that has begun
-- Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send these to the agent: it says so, and you keep your words. The agent's own commands, such as `/compact`, you can type; there is no menu for them.
+- Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send these to the agent: it says so, and you keep your words. A skill of your own with the same name can't be called from the browser either. The agent's own commands, such as `/compact`, you can type; there is no menu for them.
 - Naming a file with **@** from a menu
 - Answering in the Inbox. In the browser it takes you to the thread, and you answer there.
 - Worktrees and stacks
@@ -96,6 +97,9 @@ These are in the terminal app:
 
 **Firefox on Ubuntu shows an error first**
 : Ubuntu's own Firefox is a snap, and it can't read the file mallee opens it with. Open the address that `mallee web` prints in the terminal.
+
+**A new tab stays empty in Safari**
+: Load it again. If that happens often, use Chrome.
 
 **"Go on in the new page"**
 : Mallee was started again, or the address was used already. Run `mallee web`; your browser opens a new page, and you can close the old one. If you had written something, the old page shows it with **Copy the words**.

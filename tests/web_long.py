@@ -192,6 +192,8 @@ class Line(Server):
         self.at: tuple[str, str] | None = None
         self.down = False
         self.cut_at = ""
+        self.go = threading.Event()   # that call is held until this is set
+        self.go.set()
         self.door = socket.create_server(("127.0.0.1", 0))
         super().__init__(f"127.0.0.1:{self.door.getsockname()[1]}", m.code)
         threading.Thread(target=self.serve, daemon=True).start()
@@ -217,7 +219,12 @@ class Line(Server):
             if asked.startswith(b"POST /api/do "):
                 said = json.loads(asked.split(b"\r\n\r\n", 1)[1])
                 method = "unqueue" if said["params"].get("unqueue") else said["method"]
+            if method == self.act: self.go.wait(20)
             when = self.at[1] if self.at and self.at[0] == method else ""
+            if when == "refused":
+                self.at, said = None, b'{"error":"The disk is full.","code":"unsaved"}'
+                page.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s" % (len(said), said))
+                return
             if when == "before": self.breaks(f"{method} never arrived"); return
             with socket.create_connection(("127.0.0.1", int(self.there.split(":")[1]))) as there:
                 self.reached |= method == self.act
@@ -236,11 +243,11 @@ class Line(Server):
 
 
 def shown(w: Window, words: str) -> dict[str, Any]:
-    """Where the page shows these words now: in the box, among what waits, or beside the box as not surely sent; and what it
+    """Where the page shows these words now: how often in the box, among what waits, or beside the box as not surely sent; and what it
     says: in their row, in the notes, and anywhere that something was not sent."""
     return dict(w.page.evaluate("""(x) => { const all = (these, text) => [...document.querySelectorAll(these)].filter((e) => text(e).split("\\n").includes(x));
         const row = all(".queue li .cut", (e) => e.textContent), told = document.querySelectorAll(".dock .note");
-        return { box: all(".dock textarea", (e) => e.value).length, waits: row.length, beside: all(".person:has(.note)", (e) => e.innerText).length,
+        return { box: [...document.querySelectorAll(".dock textarea")].flatMap((e) => e.value.split("\\n")).filter((l) => l === x).length, waits: row.length, beside: all(".person:has(.note)", (e) => e.innerText).length,
             row: row[0]?.closest("li").innerText.replaceAll("\\n", " ") ?? "", notes: [...told].map((e) => e.innerText).join(" "),
             unsent: /[^\\n]*(?<!perhaps )(nothing was|not|n[’']t) sent[^\\n]*/i.exec(document.querySelector("main")?.innerText ?? "")?.[0] ?? "" } }""", words))
 
@@ -304,6 +311,7 @@ def line_lost(browser: Browser, m: Mallee, act: str) -> None:
                     # (the page itself comes back up to 5 s after the line: it tries again after ever longer waits)
                     old = lasts("not connected", not line.down and says("taken back: not connected"))
                     for bad, what in ((gone and now["box"], "the agent has it, and it stands in the box"),
+                                      (now["box"] > 1, "it stands in the box more than once"),
                                       (waiting and back and (now["box"] or not now["waits"]), "shown as taken back, and mallee has not answered"),
                                       (waiting and back and line.reached and (now["unsent"] or says("(not|n[’']t) taken back|still waits")), "mallee has the take-back and its answer is lost, and the page says that nothing came of it"),
                                       (nowhere > .5, "shown as sent, and neither has mallee answered nor has the agent got it"),
@@ -346,7 +354,58 @@ def line_lost_as_it_is_sent(browser: Browser, m: Mallee) -> None: line_lost(brow
 def line_lost_as_it_is_taken_back(browser: Browser, m: Mallee) -> None: line_lost(browser, m, "unqueue")
 
 
+def taken_back_on_its_way_in(browser: Browser, m: Mallee) -> None:
+    """A message is taken back before mallee has answered that it waits. Then that is refused, comes late, or the line is lost
+    before or after it: the words are in one place, and once there."""
+    reds = []
+    for n, (when, own) in enumerate((when, own) for when in ("refused", "late", "before", "after") for own in ("", "Own words")):
+        title, words = f"Count the pears for {n}", f"And the plums {n}"
+        pane = m.agent(title)
+        types(m, pane, "work")
+        line = Line(m, "queue")
+        try:
+            with window(browser, line) as w:
+                w.open(title)
+                takes(w)
+                w.box.fill(words)
+                w.wait(.8)
+                line.at = ("queue", when)
+                line.go.clear()
+                w.button("Send when done").click()
+                expect(w.page.get_by_role("list", name="Waiting to be sent")).to_contain_text(words)
+                if own: w.box.fill(own)
+                w.wait(.8)   # (a button that came just now takes no press yet)
+                w.button("Take it back into the message box").click()
+                w.wait(.2)
+                line.go.set()
+                twice: list[str] = []
+                def wait(secs: float, real: Callable[[float], None] = w.wait) -> None:
+                    now = shown(w, words)
+                    if now["box"] > 1 and not twice: twice.append(f"it stands in the box more than once: {w.box.input_value()!r}")
+                    real(secs)
+                w.wait = wait   # type: ignore[method-assign]
+                for _ in range(10): w.wait(.1)
+                line.down = False
+                how = f"{when}{', with own words in the box' if own else ''}"
+                try:
+                    in_one_place(m, pane, w, None, words, True)
+                    if own: once_in_the_box(w, own)
+                    assert not twice, twice[0]
+                    assert when == "late" or line.at is None, "the call never came, so nothing was refused or lost"
+                    # (the agent works on until long after the line is back: there is time to take it back)
+                    assert not m.words(pane).count(words), "the take-back was forgotten: the agent has it"
+                    print(f"      {how}: once, with the person", flush=True)
+                except AssertionError as e:
+                    reds.append(f"{how}: {' '.join(t for t in twice if t != str(e))} {e}")
+                    print(f"      RED {reds[-1][:600]}", flush=True)
+        finally:
+            line.go.set()
+            line.door.close()
+            line.down = True
+    assert not reds, "\n".join(reds)
+
+
 if __name__ == "__main__":
     ends_cleanly()
     main({s.__name__: s for s in (long_question, late_there, model_there)}
-         | {s.__name__: with_mallee(s) for s in (line_lost_as_it_is_sent, line_lost_as_it_is_taken_back)})
+         | {s.__name__: with_mallee(s) for s in (line_lost_as_it_is_sent, line_lost_as_it_is_taken_back, taken_back_on_its_way_in)})
