@@ -137,17 +137,16 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
 
   const captureAnchor = (): void => {
     const scroller = activeScroller();
+    anchor.current = undefined;
     if (!scroller) return;
     const top = scroller.getBoundingClientRect().top;
-    const cards = scroller.querySelectorAll<HTMLElement>(".ch-card[id]");
-    for (const card of cards) {
-      const rect = card.getBoundingClientRect();
-      if (rect.bottom > top) {
-        anchor.current = { id: card.id, offset: rect.top - top };
-        return;
-      }
-    }
-    anchor.current = undefined;
+    // (who looks at the list sees no row move: what is new comes below it)
+    const list = scroller.querySelector(".ch-files");
+    if (list && list.getBoundingClientRect().bottom > top) return;
+    // (one that begins in the upper half is being read; else the one that fills the view)
+    const cards = [...scroller.querySelectorAll<HTMLElement>(".ch-card[id]")].map((card) => ({ id: card.id, ...card.getBoundingClientRect().toJSON() as DOMRect }));
+    const held = cards.find((c) => c.top >= top && c.top < top + scroller.clientHeight / 2) ?? cards.find((c) => c.bottom > top);
+    if (held) anchor.current = { id: held.id, offset: held.top - top };
   };
 
   const load = useCallback((): void => {
@@ -161,8 +160,6 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
     void ask("review", { thread }).then((told) => {
       if (gen.current !== currentGen) return;
       inFlight.current = false;
-      // (that it failed stands above the lines, and goes again)
-      if (hasChangesRef.current) captureAnchor();
       if ("error" in told) {
         setView((prev) => ({
           thread,
@@ -170,6 +167,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
           error: told.error,
         }));
       } else {
+        if (hasChangesRef.current) captureAnchor();
         hasChangesRef.current = true;
         setView((prev) => ({ thread, changes: told.result, entries: inPlace(prev.thread === thread ? (prev.entries ?? []) : [], fileEntries(told.result)) }));
       }
@@ -238,8 +236,8 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
         <>
           {head}
           <Empty title="The changes can’t be read right now">
-            <p>mallee didn’t get an answer about the files. Nothing is lost, they are as the agent left them.</p>
-            {current.error !== "" && <p class="ch-err-detail">{current.error}</p>}
+            <p>{current.error || "mallee didn’t get an answer about the files."}</p>
+            <p class="ch-err-detail">The files are as the agent left them.</p>
             <p class="ch-empty-act">
               <button type="button" class="plain" onClick={load}>Try again</button>
             </p>
@@ -300,9 +298,9 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
                 >
                   <FileIcon />
                   <span class="ch-file-label">
-                    <span class="ch-file-base">{file.base}</span>
+                    <span class="ch-file-base">{file.base}</span>{" "}
                     {file.dir !== "" && <span class="ch-file-dir">{file.dir}</span>}
-                  </span>
+                  </span>{" "}
                   <Counts added={file.added} removed={file.removed} told={file.told} />
                 </button>
               </li>
@@ -311,12 +309,6 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
         </nav>
         <div class="scroll" ref={scrollRef} tabIndex={0} role="region" aria-label="Changed lines">
           <div class="ch-wide">
-            {current.error !== undefined && (
-              <div class="ch-band" role="status">
-                <span>Could not refresh changes. Showing the previous list. </span>
-                <button type="button" class="plain" onClick={load}>Try again</button>
-              </div>
-            )}
             {visible.map((entry) => (
               <FileCard key={entry.id} entry={entry} />
             ))}
@@ -336,6 +328,15 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
             )}
           </div>
         </div>
+      </div>
+      {/* (at the lower edge: in sight wherever somebody reads, and nothing above it moves) */}
+      <div role="status">
+        {current.error !== undefined && (
+          <div class="ch-band">
+            <span>Could not refresh changes. Showing the previous list. </span>
+            <button type="button" class="plain" onClick={load}>Try again</button>
+          </div>
+        )}
       </div>
     </>
   );

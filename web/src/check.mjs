@@ -61,16 +61,17 @@ async function working() {
 
 const rules = {
   async "while the changes are open no row of the files moves: a new one comes below, one that is gone stays, and opened again all are in their places"() {
-    for (const width of [1200, 390]) {
+    for (const width of [1200, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changes`);
       await p.locator(".ch-file-btn").first().waitFor();
-      const rows = () => p.locator(".ch-file-btn").evaluateAll((all) => all.map((e) => [e.querySelector(".ch-file-base").textContent, e.offsetTop, e.offsetHeight]));
+      const rows = () => p.locator(".ch-file-btn").evaluateAll((all) => all.map((e) => [e.querySelector(".ch-file-base").textContent, Math.round(e.getBoundingClientRect().top), e.offsetHeight]));
       const before = await rows();
       assert.deepEqual(before.map(([name]) => name), ["shelf.ts", "till.ts", "till.test.ts", "receipt.png", "window.ts"]);
       const png = p.locator(".ch-file-btn", { hasText: "receipt.png" });
       assert.match(await png.innerText(), /changed$/);
       await p.waitForFunction(() => document.querySelectorAll(".ch-file-btn").length === 7);
+      await p.waitForTimeout(200);
       const after = await rows();
       assert.deepEqual(after.slice(0, 5), before);
       assert.deepEqual(after.slice(5).map(([name]) => name), ["basket.ts", "crate.ts"]);
@@ -80,6 +81,32 @@ const rules = {
       await p.locator(".nums").click();
       await p.locator(".ch-file-btn").first().waitFor();
       assert.deepEqual((await rows()).map(([name]) => name), ["basket.ts", "crate.ts", "shelf.ts", "till.ts", "till.test.ts", "window.ts"]);
+      await p.close();
+    }
+  },
+  async "the way to the changes is there where there is something to read, also with no counts, and a file's button has its words apart"() {
+    let p = await open("/t/window?sample=shop");
+    await p.getByRole("link", { name: "Changes", exact: true }).click();
+    await p.locator(".ch-card").first().waitFor();
+    p = await open("/t/labels?sample=shop");
+    assert.equal(await p.locator(".nums").count(), 0);
+    p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await p.goto(`${AT}/t/till/changes?sample=shop`);
+    await p.getByRole("button", { name: "till.ts src +3 −1", exact: true }).waitFor();
+  },
+  async "one of more than 40 changed files that is being read stays, as two others come"() {
+    for (const width of [1200, 420]) {
+      const p = await browser.newPage({ viewport: { width, height: 700 } });
+      await p.goto(`${AT}/t/till/changes?sample=changesMany`);
+      const card = p.locator(".ch-card", { hasText: "src/m38.ts" });
+      await card.waitFor();
+      await card.evaluate((e) => e.scrollIntoView({ block: "start" }));
+      await p.waitForTimeout(100);
+      const before = (await card.boundingBox()).y;
+      await p.locator(".ch-files-head", { hasText: "47 files" }).waitFor({ state: "attached" });
+      await p.waitForTimeout(200);
+      assert.equal(await card.count(), 1, `${width}: not drawn any more`);
+      assert.ok(Math.abs((await card.boundingBox()).y - before) <= 1, `${width}: from ${before} to ${(await card.boundingBox()).y}`);
       await p.close();
     }
   },
@@ -97,12 +124,16 @@ const rules = {
     await p.locator(".ch-split").evaluate((e) => e.scrollTo(0, 850));
     await p.waitForTimeout(200);
     const before = await at();
-    await p.getByText("Could not refresh changes.").waitFor({ state: "attached" });
+    const failed = p.getByText("Could not refresh changes.");
+    await failed.waitFor();
     await p.waitForTimeout(100);
+    const line = await failed.boundingBox();
+    assert.ok(line.y > 0 && line.y + line.height <= 700, `told out of sight, at ${line.y}`);
     assert.ok(Math.abs((await at()) - before) <= 1, `failed again: from ${before} to ${await at()}`);
     assert.equal(await p.locator(".ch-card").count(), 6);
-    await again.evaluate((e) => e.click());
+    await again.click();
     await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 8);
+    assert.ok(Math.abs((await at()) - before) <= 1, `and as it was read: from ${before} to ${await at()}`);
     assert.equal(await p.getByText("Could not refresh changes.").count(), 0);
     await p.goto(`${AT}/t/shed/changes?sample=shop`);
     assert.ok((await p.locator(".ch-empty-act a").boundingBox()).height >= 44);

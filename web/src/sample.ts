@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -202,6 +202,12 @@ function growing(more: boolean): Changes {
   return { ...till, files: more ? 6 : 5, stops };
 }
 
+/** More files than are drawn at once. */
+function manyFiles(more: boolean): Changes {
+  const names = [...(more ? ["a0.ts", "a1.ts"] : []), ...Array.from({ length: 45 }, (_, i) => `m${i}.ts`)];
+  return { added: names.length, removed: 0, files: names.length, cut: false, stops: names.map((name) => ({ title: name, why: "", file: `src/${name}`, added: 1, removed: 0, cut: false, rows: [{ kind: "add", new: 1, text: name }] })) };
+}
+
 function long(): Turn[] {
   return Array.from({ length: 5000 }, (_, i) => {
     const k = i % 5;
@@ -341,6 +347,8 @@ class Host {
       sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
       ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),
+      // (the window's: a review is kept, and nothing is counted)
+      ...((r.thread === "till" || r.thread === "window") && { review: true }),
       ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }, ...(this.more ? [{ path: "src/basket.ts", added: 40, removed: 0 }, { path: "src/crate.ts", added: 24, removed: 0 }] : [])] }),
       ...(this.kind === "cards" && { target: { pane: "%1", pid: 7, agent: "claude", conv: r.thread, machine: "macbook" } }),
       ...(asked && { asks: asked }),
@@ -482,9 +490,10 @@ class Host {
     if (method === "review") {
       this.reviews++;
       const fails = this.kind === "changesFail";
+      const many = this.kind === "changesMany";
       if (fails && this.reviews % 2 === 1) return { error: "Git didn’t answer." };
-      if ((fails || this.kind === "changes") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
-      return { result: fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
+      if ((fails || many || this.kind === "changes") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
+      return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
     await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));
     const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);
