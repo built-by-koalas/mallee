@@ -594,6 +594,7 @@ def typed_while_taking_back(browser: Browser, m: Mallee) -> None:
                     gone = way == "as it goes" and words not in box
                     reds.append(f"{how}: {'gone from the box BEFORE it was left; ' if gone else ''}{e}\nbefore it the box: {box!r}, sessionStorage: {noted}")
                     print(f"      {how}: RED", flush=True)
+                b.hold(None)   # (what it held is let go before the next tab opens: see `loads`)
     assert not reds, f"MALLEE_TEST_SEED={seed}, {len(reds)} of {len(rounds)} red\n" + "\n".join(reds)
 
 
@@ -1293,10 +1294,10 @@ def begins_with_no_project(browser: Browser, m: Mallee) -> None:
 def says_that_it_is_gone(browser: Browser, m: Mallee) -> None:
     """mallee web ends without a word: the page says so and keeps what is there. Its agents go on."""
     pane = m.agent("Count the pears")
-    with window(browser, m) as w:
+    with between(m) as b, window(browser, b) as w:
         w.open("Count the pears")
         expect(w.conversation).to_contain_text("Reply to Count the pears")
-        m.kill()
+        b.ends()
         expect(w.page.get_by_role("status").filter(has_text="Connection lost")).to_be_visible(timeout=20_000)
         expect(w.conversation).to_contain_text("Reply to Count the pears")
     types(m, pane, "And the plums")
@@ -1306,10 +1307,10 @@ def says_that_it_is_gone(browser: Browser, m: Mallee) -> None:
 def keeps_what_is_typed(browser: Browser, m: Mallee) -> None:
     """Without a connection Enter sends nothing and the words stay."""
     pane = m.agent("Count the pears")
-    with window(browser, m) as w:
+    with between(m) as b, window(browser, b) as w:
         w.open("Count the pears")
         w.box.fill("Half a wor")
-        m.kill()
+        b.ends()
         expect(w.page.get_by_role("status").filter(has_text="Connection lost")).to_be_visible(timeout=20_000)
         w.box.press("Enter")
         expect(w.box).to_have_value("Half a wor")
@@ -1389,6 +1390,7 @@ def reads_changes(browser: Browser, m: Mallee) -> None:
     with between(m) as b, window(browser, b) as w:
         # every word of the page, also one that stands there for a moment
         w.page.context.add_init_script("""window.none = 0; new MutationObserver(() => { if (/No changes/.test(document.body?.innerText ?? "")) window.none++; }).observe(document, { subtree: true, childList: true, characterData: true });""")
+        expect(w.page.get_by_role("navigation", name="Threads")).to_contain_text("Water the beds")   # (its key is kept by then)
         w.page.reload()
         w.open("Water the beds")
         takes(w)
