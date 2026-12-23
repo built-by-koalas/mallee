@@ -357,6 +357,10 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
                 "to": p.get("to").filter(|to| !to.is_null()).map(choice), "never_asks": p["never_asks"] == true})
         }
         "take_back" => json!({"thread": p["thread"], "target": target(), "id": p["id"]}),
+        "plan_start" => json!({"thread": p["thread"], "target": target(), "version": p["version"]}),
+        // (one more than may be sent: too many are refused, not cut)
+        "plan_comment" => json!({"thread": p["thread"], "target": target(), "version": p["version"],
+            "comments": p["comments"].as_array().into_iter().flatten().take(crate::open::COMMENTS + 1).map(|c| json!({"n": c["n"], "line": c["line"], "words": c["words"]})).collect::<Vec<_>>()}),
         "mode" => json!({"thread": p["thread"], "target": target(), "from": p["from"], "to": p["to"], "never_asks": p["never_asks"] == true}),
         "keep" => json!({"thread": p["thread"], "id": p["id"], "pane": p["pane"],
             "sides": p["sides"].as_array().into_iter().flatten().take(3).map(|s| json!({"pane": s["pane"], "pid": s["pid"]})).collect::<Vec<_>>()}),
@@ -431,11 +435,12 @@ fn answers(shown: &Value, p: &Value) -> Result<(), Value> {
     Ok(())
 }
 
-/// Plans aren't approved in the browser yet: whatever is one, or isn't known to be none, gets no yes there. By the agent's
-/// tool, never by the words of its choices. A mallee on another machine may be older and not say it.
-// To turn plans on, this lets `plan` with a `plan_version` through, in one step with PLANS in web/src/cards/Question.tsx
+/// A plan gets its yes only by the version the window was shown, which the child compares with file and transcript once more.
+/// Whatever else is one, or isn't known to be none, gets no yes in the browser. By the agent's tool, never by the words of its
+/// choices. A mallee on another machine may be older and not say it.
 fn may_be_a_plan(shown: &Value) -> bool {
-    shown["plan"] == true || shown["no_plan"] == false || shown["kind"] == "question" && shown["no_plan"] != true
+    if shown["plan"] == true { return !shown["plan_version"].is_string(); }
+    shown["no_plan"] == false || shown["kind"] == "question" && shown["no_plan"] != true
 }
 
 fn refused(error: &str, code: &str) -> Value { json!({"error": error, "code": code}) }
@@ -583,7 +588,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep" | "mode") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep" | "mode" | "plan_start" | "plan_comment") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -732,6 +737,9 @@ impl Server {
                 if let Err(why) = self.may_answer(&stream, thread, p) { return why; }
                 stream.ask(method, params, None, true)
             }
+            // (by the names they have for a phone)
+            "plan_start" => stream.ask("plan-start", params, None, true),
+            "plan_comment" => stream.ask("plan-comment", params, None, true),
             _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "mode")),
         }
     }
@@ -1529,7 +1537,7 @@ mod tests {
         let tool = part(&[("no_plan", json!(false))]);
         assert_eq!((code(&tool, &tool, 1).as_deref(), code(&tool, &tool, 2)), (Some("unsupported"), None), "a stream's plan takes a no");
         let plan = part(&[("kind", json!("question")), ("plan", json!(true)), ("plan_version", json!("v1")), ("deny", Value::Null)]);
-        assert_eq!(code(&plan, &plan, 1).as_deref(), Some("unsupported"), "plans are off");
+        assert_eq!(code(&plan, &plan, 1), None, "the version it was shown");
         let (mut other, mut unknown) = (plan.clone(), plan.clone());
         other["plan_version"] = json!("v2");
         assert_eq!(code(&other, &plan, 1).as_deref(), Some("changed"));
@@ -1593,6 +1601,10 @@ mod tests {
         let sides = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
         assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
             json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": sides}));
-        for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
+        assert_eq!(passed("plan_start", &json!({"version": "v1", "text": "x"})).unwrap(), json!({"thread": null, "target": null, "version": "v1"}));
+        let comment = json!({"line": "2. Water", "words": "Twice", "n": 2});
+        assert_eq!(passed("plan_comment", &json!({"version": "v1", "comments": [{"line": "2. Water", "words": "Twice", "n": 2, "file": "/x"}]})).unwrap(),
+            json!({"thread": null, "target": null, "version": "v1", "comments": [comment]}));
+        for method in ["fix", "plan-start", "plan-comment", "select", "new", "quit", "watch", "inbox-answer", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
     }
 }

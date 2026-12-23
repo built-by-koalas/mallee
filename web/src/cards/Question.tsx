@@ -23,8 +23,6 @@ export interface QuestionProps {
   up: boolean;
 }
 
-/** Off in every built page until b-review says yes: a plan is approved in its agent's own window. The made-up data turns it on. */
-const PLANS = import.meta.env.DEV && new URLSearchParams(location.search).has("plans");
 if (import.meta.env.DEV && new URLSearchParams(location.search).has("tall")) allows.tall = true;
 /** So long a new question takes no choice: a click meant for what stood there before must not land on an answer. */
 const OPENS = 300;
@@ -151,7 +149,7 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
 
   /** The plan it asks about, of this version and no other. `text` missing: it can't be shown. */
   const [read, setRead] = useState<{ version: string; text: string | undefined }>();
-  const version = PLANS && q.plan ? q.plan_version : undefined;
+  const version = q.plan ? q.plan_version : undefined;
   const plan = read !== undefined && read.version === version ? read.text : undefined;
   useEffect(() => {
     if (version === undefined || !up || plan !== undefined) return;
