@@ -1277,16 +1277,12 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
         };
         let mut first = true;
         let (mut named, mut refused) = (String::new(), None);
+        let (mut limit, mut looked) = (None, Instant::now());
         while !stopped.load(Ordering::Relaxed) {
             if first {
                 trace("reading");
             }
             let fresh = follower.changes();
-            if refused != follower.refused() {
-                refused = follower.refused();
-                let until = refused.map(|at| (at, crate::acts::until(&agent, &id)));
-                if tx.send(Msg::Refused(epoch, until)).is_err() { return; }
-            }
             if follower.title() != named {
                 named = follower.title().to_string();
                 if tx.send(Msg::Named(epoch, named.clone())).is_err() {
@@ -1304,6 +1300,15 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
                 }
                 if let Some((agent, root, from)) = before {
                     let _ = tx.send(Msg::Before(epoch, history(from, &agent, &root, 0)));
+                }
+            }
+            // (after the turns: until when can take a look through the week's files. Asked again, for that time comes)
+            if refused != follower.refused() || refused.is_some() && looked.elapsed() >= Duration::from_secs(60) {
+                (refused, looked) = (follower.refused(), Instant::now());
+                let until = refused.map(|at| (at, crate::acts::until(&agent, &id)));
+                if until != limit {
+                    limit.clone_from(&until);
+                    if tx.send(Msg::Refused(epoch, until)).is_err() { return; }
                 }
             }
             if stopped.load(Ordering::Relaxed) {

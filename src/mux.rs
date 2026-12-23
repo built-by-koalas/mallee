@@ -1311,7 +1311,7 @@ mod tests {
             // its last turn failed, on the screen in words nobody knows; the thread is new at the limit another was told of
             let lead = |name: &'static str| {
                 let p = resting(name, "");
-                for (k, v) in [("agent", "codex"), ("state", "failed"), ("conv", name)] { tag(&p.id, k, v); }
+                for (k, v) in [("agent", "codex"), ("state", "failed"), ("conv", name), ("session", name)] { tag(&p.id, k, v); }
                 p
             };
             file("other", told(60, now + 9000) + &ended(59));
@@ -1320,12 +1320,23 @@ mod tests {
             let at_work = lead("own");
             tag(&at_work.id, "state", "busy");
             let looks = || {
-                let mut p = vec![Pane { agent: "codex".into(), state: "busy".into(), conv: "own".into(), alive: Some(true), ..at_work.clone() }];
+                let mut p = vec![Pane { agent: "codex".into(), state: "busy".into(), agent_session: "own".into(), alive: Some(true), ..at_work.clone() }];
                 let state = crate::sub::state(&p[0]);
                 crate::acts::limits(&mut p);
                 (state, p.remove(0).limit)
             };
             let refused = looks();
+            // every way in for what no person sends this moment: the queue in front, the browser's and any other, a report, `mallee sub ask`
+            let listed = || all_panes().into_iter().find(|p| p.id == at_work.id).unwrap();
+            let ways: [fn(&Pane) -> Result<(), String>; 3] = [crate::acts::may_go, crate::acts::may_go_unseen, crate::acts::may_report];
+            let mut refusals = ways.map(|may| say_if(&at_work.id, "codex", None, "WORDS", may)).to_vec();
+            refusals.push(crate::sub::tell(&listed(), "WORDS"));
+            let nothing = typed("own");
+            // told to its lead at the second look, once, also after a Stop
+            tag(&at_work.id, "acted", &format!("{}000 1 stopped", now + 1));
+            let mut watch = crate::sub::Watch::default();
+            let told = [(); 3].map(|()| watch.step("/shop", &listed(), "own").map(|(key, _)| key));
+            tag(&at_work.id, "state", "busy");
             tag(&at_work.id, "sent", &now.to_string());
             let sent_since = looks();
             let _ = tmux::run(&["kill-pane", "-t", &at_work.id]);
@@ -1346,12 +1357,17 @@ mod tests {
                 if capture(&p.id).contains("resets Mon") { break; }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            for (k, v) in [("state", "failed"), ("conv", "late")] { tag(&p.id, k, v); }
+            for (k, v) in [("state", "failed"), ("conv", "late"), ("session", "late")] { tag(&p.id, k, v); }
             let held = crate::acts::why_held(&p.id);
+            let past = crate::acts::limited(&Pane { agent_session: "late".into(), ..p.clone() });
             draws_words(&p, "late", 3);
             let late = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
             let _ = tmux::run(&["kill-server"]);
             assert!(refused.0 == crate::sub::State::Failed && refused.1.starts_with("limit reached: goes on "), "{refused:?}");
+            assert!(refusals.iter().all(|r| r.as_ref().is_err_and(|e| e.contains("t its limit"))), "{refusals:?}");
+            assert_eq!(nothing, "");
+            assert!(told[0].is_none() && told[1].as_ref().is_some_and(|k| k.ends_with(":limit")) && told[2] == told[1], "{told:?}");
+            assert_eq!(past.as_deref(), Some("it can go on now"));
             assert_eq!(sent_since, (crate::sub::State::Working, String::new()));
             assert!(held.is_some_and(|w| w.contains("resets Mon 3pm")));
             assert!(late.is_ok(), "{late:?}");

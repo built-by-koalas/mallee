@@ -82,8 +82,8 @@ pub(crate) fn went_since(pane: &str, words: &str, age: u64) -> bool {
 
 fn last(pane: &str) -> Option<Mark> { Mark::read(&mux::tagged(pane, "acted")) }
 
-/// When mallee last did something to it, in seconds since 1970.
-pub(crate) fn last_at(pane: &str) -> Option<i64> { last(pane).map(|m| (m.at / 1000) as i64) }
+/// When mallee last sent it something, in seconds since 1970; a Stop is nothing sent.
+pub(crate) fn last_at(pane: &str) -> Option<i64> { last(pane).filter(|m| m.act != Act::Stopped).map(|m| (m.at / 1000) as i64) }
 
 /// A person pressed Stop, whatever comes of it: nothing goes by itself to this agent until one sends something. Written
 /// before the wait for the lock, for a turn that ends meanwhile would let the next message go.
@@ -121,36 +121,61 @@ fn hold_of(pane: &str) -> Option<Hold> {
     if stopped(pane) { return Some(Hold::Stopped); }
     let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
-    if !failed { return None; }
-    // in other words than those known, or none: its file says it
-    Some(match usage::refused(&agent, &mux::tagged(pane, "conv"), 5) {
-        Some(usage::Refused::Until(l)) => Hold::Limit(format!("It {}.", goes_on(&l))),
+    // in other words than those known, or none: its file says it, also where its hooks go on saying that it works
+    let conversation = conversation(pane);
+    if !failed && refused_at(pane, &agent, &conversation).is_none() { return None; }
+    Some(match usage::refused(&agent, &conversation, 5) {
+        Some(usage::Refused::Until(l)) => Hold::Limit(format!("It {}.", when(&l))),
         _ => Hold::Failed,
     })
 }
 
-fn goes_on(l: &usage::Limit) -> String {
-    l.resets_at.map_or("doesn't say until when".into(), |at| format!("goes on {}", crate::readers::clock(at, crate::session::now(), crate::readers::offset)))
+/// As `Pane::conversation`, of one that isn't listed.
+fn conversation(pane: &str) -> String {
+    let session = mux::tagged(pane, "session");
+    if session.is_empty() { mux::tagged(pane, "conv") } else { session }
+}
+
+/// When its last turn was refused at its limit, by its file, with nothing sent since.
+// ponytail: a command (/model) typed by mallee counts as sent, though it begins no turn: then its hooks and its screen alone say
+// how it does, until the next refusal. Typed into its own window after one, it is at its limit until its file has the new turn
+fn refused_at(pane: &str, agent: &str, conversation: &str) -> Option<i64> {
+    let at = usage::turn_refused(agent, conversation)?;
+    // (another machine's files aren't here)
+    if !mux::tagged(pane, "machine").is_empty() { return None; }
+    let sent = last_at(pane).max(mux::tagged(pane, "sent").parse().ok());
+    sent.is_none_or(|sent| at >= sent).then_some(at)
+}
+
+/// For what an agent sends to another (`mallee sub ask`): not to one that its file says is at its limit until a time known.
+/// A person's own words go to it all the same: they may have bought more.
+pub(crate) fn may_ask(p: &mux::Pane) -> Result<(), String> {
+    if refused_at(&p.id, &p.agent, p.conversation()).is_none() { return Ok(()); }
+    match usage::refused(&p.agent, p.conversation(), 5) {
+        Some(usage::Refused::Until(l)) if l.resets_at.is_some() => Err(format!("At its limit. It {}. Nothing was sent.", when(&l))),
+        _ => Ok(()),
+    }
+}
+
+fn when(l: &usage::Limit) -> String {
+    l.resets_at.map_or(UNKNOWN.into(), |at| format!("goes on {}", crate::readers::clock(at, crate::session::now(), crate::readers::offset)))
 }
 
 /// When it goes on, of an agent whose last turn was refused at its limit.
 pub(crate) fn until(agent: &str, conversation: &str) -> String {
     match usage::refused(agent, conversation, 60) {
-        Some(usage::Refused::Until(l)) => goes_on(&l),
-        _ => "it can go on now".into(),
+        Some(usage::Refused::Until(l)) => when(&l),
+        Some(usage::Refused::Over) => "it can go on now".into(),
+        None => UNKNOWN.into(),
     }
 }
 
+const UNKNOWN: &str = "doesn't say until when";
+
 /// `until`, where its file says that its last turn ended so and nothing was sent since, whatever its hooks and its screen still
 /// say. For every list: nobody need have it open.
-// ponytail: typed into its own window again after a refusal, it is said to be at its limit until its file has the new turn
 pub fn limited(p: &mux::Pane) -> Option<String> {
-    // (another machine's files aren't here)
-    if !p.machine.is_empty() { return None; }
-    let at = usage::turn_refused(&p.agent, p.conversation())?;
-    let sent = last_at(&p.id).max(mux::tagged(&p.id, "sent").parse().ok());
-    if sent.is_some_and(|sent| at < sent) { return None; }
-    Some(until(&p.agent, p.conversation()))
+    refused_at(&p.id, &p.agent, p.conversation()).map(|_| until(&p.agent, p.conversation()))
 }
 
 /// The agents listed as at work or failed that are at their limit, marked so. Off the screen's thread.
@@ -239,7 +264,7 @@ fn limit_over(pane: &str, words: &str) -> bool {
     // (how far this machine is from UTC, which std doesn't say)
     let zone = std::process::Command::new("date").arg("+%z").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     // ("resets Mon 3pm", or no time at all: its file has it to the second)
-    resets(words, &zone, from).map_or_else(|| usage::refused(&mux::tagged(pane, "agent"), &mux::tagged(pane, "conv"), 5) == Some(usage::Refused::Over), |at| now >= at)
+    resets(words, &zone, from).map_or_else(|| usage::refused(&mux::tagged(pane, "agent"), &conversation(pane), 5) == Some(usage::Refused::Over), |at| now >= at)
 }
 
 /// When a limit is over by its agent's words ("try again at Dec 26th, 2026 4:59 PM", "resets 4:59pm", "resets Dec 26 at

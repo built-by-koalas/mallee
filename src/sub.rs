@@ -623,9 +623,10 @@ pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
+            crate::acts::may_ask(p)?;
             crate::headless::say(std::path::Path::new(s), words)?;
         }
-        _ => mux::say_to(p, words)?,
+        _ => mux::say_if(&p.id, &p.agent, Some(p), words, crate::acts::may_ask)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
@@ -705,6 +706,8 @@ pub fn maybe_sent(e: &str) -> bool {
 
 /// Told now, or held for when its machine is back.
 fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
+    // (not held: nobody looks for the end of its limit)
+    crate::acts::may_ask(p)?;
     tell(p, task).map_err(|e| {
         if maybe_sent(&e) { return e; }
         // its first task stands in its box: joined to that, neither would be known there again
@@ -1119,7 +1122,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let compare = group.is_some();
     if !new && !compare && mode != "plan" && let Some((p, _taken)) = subs(&mux::try_all_panes()?, root, false).into_iter().filter(|p| p.agent == *agent && (model.is_empty() || tag(&p.id, "model") == model))
         // (by one start at a time, held until it is told: another at once would find it idle too)
-        .find_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p)).map(|lock| (p, lock))) {
+        .find_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p) && crate::acts::may_ask(&p).is_ok()).map(|lock| (p, lock))) {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
         tell(&p, &task)?;
@@ -2164,6 +2167,8 @@ impl Watch {
         if !matches!(phase, Phase::Asks(..)) {
             self.asked.clear();
         }
+        let now_limited = matches!(phase, Phase::Limit(_)) && crate::acts::limited(p).is_some();
+        let twice = std::mem::replace(&mut self.limited, now_limited) && now_limited;
         match &phase {
             Phase::Working(doing) => {
                 (self.worked, self.resting, self.state, self.doing) = (true, None, "working", doing.clone());
@@ -2228,7 +2233,7 @@ impl Watch {
             }
             // (told something this moment, the screen can still show the turn before's, and so can its file. One that
             // draws on, as if at work, is never still: two looks then)
-            Phase::Limit(_) if self.moved.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) && !std::mem::replace(&mut self.limited, crate::acts::limited(p).is_some()) => None,
+            Phase::Limit(_) if self.moved.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) && !twice => None,
             Phase::Limit(why) => {
                 // on its pane, as claude's hook says it: every queue asks there. (without hooks nothing would take it off again)
                 if tag(&p.id, "state") == "busy" { mux::tag(&p.id, "state", "failed"); }
