@@ -1258,7 +1258,7 @@ mod tests {
             let fork = crate::threads::Fork { lead: lead.id.clone(), conv: "t1".into(), folder: dir.to_string_lossy().into_owned(), agent: "claude".into(), model: "opus".into(), effort: String::new(), mode: "ask".into() };
             let keys = dir.join("keys");
             let words = "--new\nsay \"no\"";
-            let press = |key: &str| crate::threads::fork_with(&mallee, &keys, key, &fork, words);
+            let press = &|key: &str| crate::threads::fork_with(&mallee, &keys, key, &fork, words);
             std::fs::write(dir.join("fails"), "").unwrap();
             let failed = press("first-key");
             std::fs::remove_file(dir.join("fails")).unwrap();
@@ -1272,7 +1272,20 @@ mod tests {
             tag(&new.id, "press", "other-key");
             let found = press("other-key");
             let (told, args) = (std::fs::read_to_string(dir.join("told")).unwrap(), std::fs::read_to_string(dir.join("args")).unwrap());
+            // pressed in two windows at the same moment, each with a key of its own: one is started, and is the answer to both
+            std::fs::remove_file(dir.join("dies")).unwrap();
+            let runs = || std::fs::read_to_string(dir.join("args")).unwrap().lines().count();
+            let before = runs();
+            tag(&new.id, "starting", &crate::session::now().to_string());
+            let both = std::thread::scope(|t| ["window-one", "window-two"].map(|key| t.spawn(move || press(key))).map(|w| w.join().unwrap()));
+            let one = runs() - before;
+            // once it is up, the same again is another; a press that had its answer keeps that
+            untag(&new.id, "starting");
+            let again = (press("window-two"), press("window-one"), runs() - before, press("window-three"), runs() - before);
             let _ = tmux::run(&["kill-server"]);
+            let same = || Ok("claude:t2".to_string());
+            assert_eq!((both, one), ([same(), same()], 1));
+            assert_eq!(again, (same(), same(), 1, same(), 2));
             assert_eq!(failed, Err("no such model".into()));
             assert_eq!(forks, [Ok("claude:t2".into()), Ok("claude:t2".into())]);
             assert!(matches!(unsure, Err(crate::serve::Refusal::Maybe(_))), "{unsure:?}");

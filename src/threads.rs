@@ -105,13 +105,39 @@ pub(crate) fn forked(keys: &std::path::Path, key: &str) -> Option<Result<String,
     }
 }
 
+/// Pressed in two windows, a fork has two keys. These words of this thread are forked by one at a time: the lock, and the helper that
+/// is still coming up with them, which is the answer to a second press. Once it is up, the same again is a person's own wish.
+fn on_its_way(keys: &std::path::Path, key: &str, fork: &Fork, words: &str) -> Result<(std::fs::File, Option<Result<String, Refusal>>), String> {
+    use std::{hash::{DefaultHasher, Hash, Hasher}, io::{Read, Seek, Write}};
+    let failed = |e: std::io::Error| format!("{}: {e}", keys.display());
+    let mut which = DefaultHasher::new();
+    (&fork.conv, words).hash(&mut which);
+    let mut file = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(keys.join(format!("same-{:016x}", which.finish()))).map_err(failed)?;
+    let waits = file.try_lock().is_err();
+    if waits { file.lock().map_err(failed)?; }
+    let mut first = String::new();
+    file.read_to_string(&mut first).map_err(failed)?;
+    if !first.is_empty() && first != key {
+        let starts = |p: &crate::mux::Pane| crate::mux::starting(&p.id) || !crate::mux::tagged(&p.id, "pending").is_empty();
+        // (it came up while this one waited: pressed before that)
+        if (waits || pressed(&first)?.is_some_and(|p| p.alive != Some(false) && starts(&p))) && let Some(known) = forked(keys, &first) {
+            return Ok((file, Some(known)));
+        }
+    }
+    file.rewind().and_then(|()| file.set_len(0)).and_then(|()| file.write_all(key.as_bytes())).map_err(failed)?;
+    Ok((file, None))
+}
+
 /// By a program of its own: that one is in the thread's folder and under its agent, and goes on if this one ends.
 pub(crate) fn fork_with(mallee: &std::path::Path, keys: &std::path::Path, key: &str, fork: &Fork, words: &str) -> Result<String, Refusal> {
     use std::{io::Write, process::{Command, Stdio}};
     let maybe = || Refusal::Maybe("It may have been forked. Look for it in the list before you do it again.".into());
     let folder = || if std::path::Path::new(&fork.folder).is_dir() { Ok(fork.folder.clone()) } else { Err("Its folder is gone. Nothing was started.".into()) };
     if let Some(known) = forked(keys, key) { return known; }
+    let (_one, first) = on_its_way(keys, key, fork, words)?;
     crate::start::once(keys, key, folder, |folder| {
+        // (kept under this key too: asked again, it is the same one)
+        if let Some(first) = first { return first; }
         let mut run = Command::new(mallee);
         run.args(["thread", "fork", &fork.conv, "--agent", &fork.agent, "--for-press", key]);
         for (option, value) in [("--model", &fork.model), ("--effort", &fork.effort), ("--mode", &fork.mode)] {
