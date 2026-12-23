@@ -3053,11 +3053,20 @@ while True:
             let busy = switch(&works);
             let half = switch(&resting("half", "half a thought"));
             switch(&resting("rests", ""));
+            // the effort alone: no model is typed with it, for the person can have set another in claude itself
+            let own = resting("own", "");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = Target { pane: own.id.clone(), agent: "claude".into(), ..Default::default() };
+            let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+            s.model = "opus".into();
+            s.switch_effort("opus", "high");
+            s.rx.recv_timeout(std::time::Duration::from_secs(40)).unwrap();
             let _ = tmux::run(&["kill-server"]);
             assert!(matches!(&busy, Msg::NotSwitched(_, _, _, NotSwitched::Busy(e)) if e.contains("at work")));
             assert!(matches!(&half, Msg::NotSwitched(_, _, _, NotSwitched::Draft(_))));
             assert_eq!((typed("works"), typed("half")), (String::new(), String::new()));
             assert!(typed("rests").contains("/model opus"), "{}", typed("rests"));
+            assert!(typed("own").contains("/effort high") && !typed("own").contains("/model"), "{} {}", typed("own"), s.note);
         });
     }
 

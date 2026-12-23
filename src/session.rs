@@ -3908,6 +3908,14 @@ impl Session {
         if let Err(why) = self.try_switch(model, effort) { self.refuse(why.to_string()); }
     }
 
+    /// The effort alone was chosen, for the agent thought to be on this `model`: the person can have set another in its own screen,
+    /// so none is typed. One on its way to it goes along.
+    pub fn switch_effort(&mut self, model: &str, effort: &str) {
+        let alone = model == self.model;
+        if (self.working() || self.told()) && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, Some(effort)); }
+        if let Err(why) = self.try_to(model, Some(effort), alone) { self.refuse(why.to_string()); }
+    }
+
     /// A message is on its way to the agent that is there: a turn as well, before it is seen at work.
     pub fn told(&self) -> bool {
         self.pending.is_some() && self.starting.is_none() && self.first.is_none() && self.state.asks.is_none() && !self.home() && self.hand_next.is_none()
@@ -3945,7 +3953,10 @@ impl Session {
     /// Switches the agent in hand to another model: typed into it where it
     /// takes that, else it is started again on its conversation with it.
     /// Only at rest, for every agent. The name shown stays the one it runs on until it goes on with the other.
-    pub fn try_switch(&mut self, model: &str, effort: Option<&str>) -> Result<Switch, NotSwitched> {
+    pub fn try_switch(&mut self, model: &str, effort: Option<&str>) -> Result<Switch, NotSwitched> { self.try_to(model, effort, false) }
+
+    /// `alone`: nobody chose the model, only the effort.
+    fn try_to(&mut self, model: &str, effort: Option<&str>, alone: bool) -> Result<Switch, NotSwitched> {
         use NotSwitched::*;
         // (one that takes over with the next message isn't there yet: nothing is typed into the one that is)
         if self.hand_next.is_some() {
@@ -3970,7 +3981,8 @@ impl Session {
             self.model_next = Some((t.epoch, model.clone()));
             self.model_chosen = now();
             thread::spawn(move || {
-                let _ = tx.send(match type_switch(&t, &model, effort.as_deref().unwrap_or(""), ("", ""), None) {
+                let was = if alone { model.as_str() } else { "" };
+                let _ = tx.send(match type_switch(&t, &model, effort.as_deref().unwrap_or(""), (was, ""), None) {
                     Ok(()) => Msg::Switched(t.epoch, model, effort),
                     Err(why) => Msg::NotSwitched(t.epoch, t.agent.clone(), model, why),
                 });

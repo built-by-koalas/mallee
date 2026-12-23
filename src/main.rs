@@ -2671,7 +2671,7 @@ impl App {
             let effort = effort.filter(|e| !stays || *e != self.session.effort);
             match model.filter(|_| !stays) {
                 Some(m) => self.session.switch_model(&m, effort.as_deref()),
-                None if effort.is_some() => self.session.switch_model(&self.session.model_to_be().to_string(), effort.as_deref()),
+                None if effort.is_some() => self.session.switch_effort(&self.session.model_to_be().to_string(), effort.as_deref().unwrap_or_default()),
                 None if self.switch_waits() => self.switch_back(),
                 None => {}
             }
@@ -3481,7 +3481,7 @@ impl App {
                     if model.is_empty() {
                         return self.session.note = "say a model first: /model <model> <effort>".into();
                     }
-                    return self.session.switch_model(&model, Some(effort));
+                    return self.session.switch_effort(&model, effort);
                 }
                 [name, rest @ ..] if !slash::builtins(&self.session.agent).iter().any(|(b, _)| b == name)
                     && self.session.skills.iter().any(|s| s.name == *name) => {
