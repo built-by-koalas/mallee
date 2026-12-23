@@ -1072,9 +1072,12 @@ impl App {
         let koala_space = tmux::session(&config_file("agent").to_string_lossy());
         let mut selected = false;
         let rowless = rowless(&state.panes, &self.archived, &target);
+        let hand = self.session.in_hand();
         for p in state.panes.iter().filter(|p| !rowless.contains_key(p.id.as_str())) {
             let current = p.id == target.pane;
-            let history = heads.remove(&(p.agent.as_str(), thread_in(p, &target)));
+            // (the agent in hand ended: its pane can be as it was read before its conversation was known)
+            let id = Some(thread_in(p, &target)).filter(|id| !id.is_empty() || p.id != hand).unwrap_or(&target.conversation);
+            let history = heads.remove(&(p.agent.as_str(), id));
             let source = history.map(|(i, h)| (i, h.cwd.as_str())).or_else(|| spaces.get(&p.session).copied());
             let mut t = Thread::live(p, history.map(|(_, h)| Thread::history(h, self.pinned.contains(&h.id))));
             let path = if !p.worktree.is_empty() { &p.worktree } else { source.map_or(&*here, |(_, path)| path) };
@@ -2280,6 +2283,19 @@ mod tests {
             out
         };
         assert_eq!(shown(&app), [r#"1 Agent("%2")"#, r#"0 Agent("%5")"#]);
+    }
+
+    #[test]
+    fn an_agent_that_ended_has_one_row_though_its_pane_was_read_before_its_conversation_was_known() {
+        let mut app = crate::sizes::app("sidebar");
+        app.sidebar.nested(&["%1"]);
+        let threads = |app: &App| app.left_tree().1.iter().flat_map(|p| &p.threads).map(|t| t.row.label.clone()).collect::<Vec<_>>();
+        let before = threads(&app);
+        assert_eq!(before.len(), 1, "{before:?}");
+        app.session.conv = Some(mallee::readers::Conversation { agent: "codex", id: "c1".into(), ..Default::default() });
+        app.session.take(mallee::session::Msg::Ended(0, String::new()));
+        assert!(app.session.target().pane.is_empty());
+        assert_eq!(threads(&app), before);
     }
 
     #[test]
