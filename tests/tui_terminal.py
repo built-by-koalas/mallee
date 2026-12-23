@@ -74,6 +74,16 @@ class Terminal:
         self.tmux("load-buffer", "-", data=text)
         self.tmux("paste-buffer", "-p", "-t", self.target)
 
+    def refused(self, key: str, why: str, nothing_sent):
+        """A key that sends nothing, pressed till it says why: for a moment after an answer it says that this one is on its way."""
+        for _ in range(12):
+            self.keys(key)
+            time.sleep(.5)
+            assert nothing_sent(), self.expect("")
+            screen = self.expect("")
+            if why in screen: return
+        raise AssertionError(f"{key} never said {why!r}\n{screen}")
+
     def click(self, label: str, just_before=lambda: None):
         screen = self.expect(label)
         if label.startswith(("Send ", "Next ·", "Don't run")):
@@ -327,9 +337,9 @@ time.sleep(60)
     t.click("Next · 1")
     t.expect("Review answers")
     time.sleep(1)
-    t.keys("F4")
+    received = (repo / "received").read_bytes()
     # (said so while a draft stands there)
-    t.expect("Your words are in the message box")
+    t.refused("F4", "Your words are in the message box", lambda: (repo / "received").read_bytes() == received)
     t.keys("1", "F4")
     t.expect("next draft")
     wait_state("done")
