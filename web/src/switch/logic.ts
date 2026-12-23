@@ -56,6 +56,8 @@ export interface Now {
   closed?: string;
   /** a message is on its way to it */
   sending?: true;
+  /** nothing stands in the message box: a helper has to be told what to do */
+  empty?: true;
   /** a new conversation or a fork was asked for, and no answer is there yet: a second press would make a second one */
   doing?: "fresh" | "fork";
 }
@@ -196,7 +198,7 @@ export interface RowOf { act: Act; label: string; says?: string; off?: true }
 /** What can be done with the conversation, and beside it why not now. Always the same rows: a turn that ends or begins as
  *  somebody presses must not put another one under the pointer. */
 export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
-  const { runs: { agent }, at, closed, sending, doing } = now;
+  const { runs: { agent }, at, closed, sending, doing, empty } = now;
   const first =
     closed !== undefined ? "only in the terminal"
     : at === "works" ? `stop ${agent} first`
@@ -212,10 +214,10 @@ export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
   const none = its === undefined ? undefined : { says: its, off: true as const };
   const goes = { says: "on its way", off: true as const };
   return [
-    { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" ? not : at !== "works" && { says: `${agent} isn’t working`, off: true as const }) },
+    { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" ? not : at !== "works" && { says: at === "stops" ? `${agent} is stopping` : `${agent} isn’t working`, off: true as const }) },
     { act: "compact", label: "Compact", ...(at === "works" && closed === undefined ? (none ?? { says: `when ${agent} is done` }) : (not ?? none)) },
     { act: "fresh", label: "New conversation", ...(doing === "fresh" ? goes : (not ?? none)) },
-    { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : not ?? { says: "both work in the same folder" }) },
+    { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : (not ?? none ?? { says: `${empty ? "write its task in the message box first; " : ""}both work in the same folder`, ...(empty && { off: true as const }) })) },
     { act: "review", label: "Review changes" },
     { act: "usage", label: "Usage", ...(usage !== undefined && { says: usage }) },
     { act: "commands", label: `${agent}’s commands and skills`, says: "/" },

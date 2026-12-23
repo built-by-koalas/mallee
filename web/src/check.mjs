@@ -1293,6 +1293,30 @@ const rules = {
     await line.getByRole("button", { name: "Close" }).click();
     await line.waitFor({ state: "detached" });
   },
+  async "from a real thread a fork takes the words along, and a new conversation begins where the thread works, once each"() {
+    const p = await open("/t/till?sample=listed");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    const row = (name) => panel.getByRole("button", { name: new RegExp(`^${name}`) });
+    await stop(p).click();
+    await stop(p).waitFor({ state: "detached" });
+    await p.keyboard.press("Control+p");
+    await row("Fork to a helper").getByText("write its task in the message box first; both work in the same folder").waitFor();
+    assert.equal(await row("Compact").getAttribute("aria-disabled"), null);
+    await p.keyboard.press("Escape");
+    await box(p).fill("Count the bags");
+    await p.keyboard.press("Control+p");
+    await row("Fork to a helper").click();
+    await p.waitForURL(/\/t\/new/);
+    await p.locator(".person", { hasText: "Count the bags" }).waitFor();
+    await p.goBack();
+    await p.waitForURL(/\/t\/till/);
+    assert.equal(await box(p).inputValue(), "", "the helper has them");
+    await p.keyboard.press("Control+p");
+    await row("New conversation").click();
+    await p.waitForURL(/\/new\/shop/);
+    await p.getByText("The thread before stays in the list with its messages").waitFor();
+    assert.deepEqual([await p.getByLabel("Agent", { exact: true }).inputValue(), await p.getByLabel("Where it works").inputValue()], ["claude", "copy"]);
+  },
   async "in a narrow window all buttons under the message stand together at the right"() {
     const p = await open("/t/till?sample=shop");
     await p.setViewportSize({ width: 390, height: 844 });

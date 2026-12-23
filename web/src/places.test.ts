@@ -28,6 +28,10 @@ test("a model the agent hasn't is its own, and the work is in a copy unless pick
   const at = places(told(["shop"]), "macbook", "shop", [], { model: "other", effort: "low" });
   assert.deepEqual([at.model, at.effort, at.where], ["", "low", undefined]);
   assert.equal(places(told(["shop"]), "macbook", "shop", [], { own: false }).where, "");
+  const copies = told(["shop", "garden"]);
+  copies.machines[0]!.projects[0]!.worktrees = [{ name: "", branch: "main" }, { name: "till", branch: "till" }];
+  const where = (project: string, more: object) => places(copies, "macbook", project, [], more).where;
+  assert.deepEqual([where("shop", { own: true, worktree: "till" }), where("garden", { own: true, worktree: "till" }), where("shop", { own: true, worktree: "gone" }), where("shop", { own: false, worktree: "" })], ["till", undefined, undefined, ""], "a copy that is there, and never another project's");
 });
 
 test("one that is signed in comes before one that isn't, and those that aren't there are named", () => {

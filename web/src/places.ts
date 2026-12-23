@@ -11,6 +11,8 @@ export interface Where {
   effort: string;
   /** In a copy of its own, not in the folder itself. */
   own: boolean;
+  /** In this copy, which is there already: before `own`, where the project has it. */
+  worktree?: string;
 }
 
 type Machine = Places["machines"][number];
@@ -25,8 +27,8 @@ export interface Chosen {
   agent?: Agent;
   model: string;
   effort: string;
-  /** Missing: a copy of its own. "": the folder itself. */
-  where?: "";
+  /** Missing: a copy of its own. "": the folder itself. Else the copy of that name. */
+  where?: string;
 }
 
 /** What `add` answered counts as a project until `places` has it too: that list is read anew only every few seconds.
@@ -81,6 +83,6 @@ export function places(told: Places, host: string | undefined, name: string | un
     ...(project && { project }), ...(agent && { agent }),
     model: agent?.models.some((m) => m.id === picked.model) ? (picked.model ?? "") : "",
     effort: agent?.efforts.includes(picked.effort ?? "") ? (picked.effort ?? "") : "",
-    ...(picked.own === false && { where: "" as const }),
+    ...(picked.worktree && project?.worktrees.some((w) => w.name === picked.worktree) ? { where: picked.worktree } : picked.own === false && { where: "" }),
   };
 }
