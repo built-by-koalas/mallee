@@ -60,11 +60,11 @@ test("of two agents none is kept while the other works, and the press names both
 });
 
 test("the list is offered as models-list tells it, and not at all by a mallee that doesn't say how an agent is switched", () => {
-  const today_ = { name: "claude", installed: true, model: "opus", models: [{ id: "opus", label: "Opus" }], efforts: ["high"] };
+  const today_ = { name: "claude", installed: true, model: "opus", models: [{ id: "opus", label: "Opus" }], efforts: ["low", "high"] };
   assert.deepEqual(offered([today_]), []);
-  const listed = { ...today_, switches: "typed" as const, usable: true, more: 2, models: [{ id: "opus", label: "Opus", usable: true, efforts: ["high"] }, { id: "fable", label: "Fable", usable: false, why: "your rule: never" }] };
+  const listed = { ...today_, switches: "typed" as const, usable: true, more: 2, models: [{ id: "opus", label: "Opus", usable: true, efforts: ["high"] }, { id: "fable", label: "Fable", usable: false, why: "your rule: never" }, { id: "haiku", label: "Haiku", usable: true, efforts: [] }] };
   const [claude] = offered([listed]);
-  assert.deepEqual([claude?.usable, claude?.more, claude?.models.map((m) => [m.id, m.usable, m.efforts])], [true, 2, [["opus", true, ["high"]], ["fable", false, []]]]);
+  assert.deepEqual([claude?.usable, claude?.more, claude?.models.map((m) => [m.id, m.usable, m.efforts])], [true, 2, [["opus", true, ["high"]], ["fable", false, ["low", "high"]], ["haiku", true, []]]], "a model's own, else its agent's");
   assert.deepEqual([offered([{ ...listed, installed: false }]), offered([{ ...listed, signed_in: false }])[0]?.why], [[], "not signed in"]);
 });
 
