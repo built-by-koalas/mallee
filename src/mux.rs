@@ -1128,7 +1128,7 @@ const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal
 
 /// Why its screen takes no words now.
 fn no_prompt(agent: &str, screen: &str) -> String {
-    if mallee_threads::usage::menu_stands(agent, screen) { format!("{agent} is {}. Check Terminal.", crate::sub::AT_LIMIT) } else { NO_PROMPT.into() }
+    if mallee_threads::usage::menu_stands(agent, screen) { format!("{agent} is {}. Look at its screen in the terminal.", crate::sub::AT_LIMIT) } else { NO_PROMPT.into() }
 }
 
 /// Whether words typed on this screen are a message: at a question, the Enter after them would take its marked choice.
@@ -1150,6 +1150,7 @@ pub(crate) fn try_asked(pane: &str) -> Result<(String, bool), String> { Ok((try_
 // ponytail: elsewhere than in tmux there is no such step
 pub(crate) fn enter_unless_asked(pane: &str, before: &(String, bool)) -> Result<bool, String> {
     if under() != Mux::Tmux { return keys(pane, &["Enter"]).map(|()| true); }
+    may_key(pane, &tagged(pane, "agent"))?;
     mallee_mux::tmux::enter_if(pane, &not_asked_since(before))
 }
 
@@ -1233,7 +1234,7 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: 
         return Err(partial("The prompt changed after paste.".into()));
     }
     ready().map_err(partial)?;
-    mux.keys(pane, &["Enter"]).map_err(partial)
+    keys(pane, &["Enter"]).map_err(partial)
 }
 
 /// Ends the terminal and its program.
@@ -1320,6 +1321,7 @@ mod tests {
         let menu = "Quota limit reached  (Google AI Pro)\n\n> Upgrade your plan\n  Not now\n\nKeyboard: ↑/↓ Navigate  enter Select  esc Close\n\n  auto · Gemini 4 Neon · high\n";
         // (its day long past, or a month ago: the menu stands there still)
         for day in ["Jan 2 at 6:40 AM", "Jun 30 at 6:40 AM", "Nov 23 at 6:40 AM"] { assert!(!takes_words(None, "agy", &format!("{limit}{}", menu.replace("  Not now", &format!("  Not now\n  Wait until quota resets {day}")))), "{day}"); }
+        assert_eq!(no_prompt("agy", &format!("{limit}{menu}")), "agy is at its limit. Look at its screen in the terminal.");
         assert!(!takes_words(None, "agy", &format!("{limit}{menu}")) && takes_words(None, "agy", &format!("{limit}? for shortcuts        auto · Gemini 4 Neon · high\n")));
     }
 
@@ -1627,7 +1629,8 @@ mod tests {
             // sent a moment ago, as when a lead stops it: the menu came instead of a turn
             crate::acts::mark(&p.id, crate::acts::Act::Began);
             let told = crate::sub::tell(&listed(), "WORDS");
-            let keys = [crate::sub::interrupt(&listed()), crate::acts::stop(&p.id, "agy"), super::keys(&p.id, &["Escape"]), super::keys(&p.id, &["C-c"])];
+            let keys = [crate::sub::interrupt(&listed()), crate::acts::stop(&p.id, "agy"), super::keys(&p.id, &["Escape"]), super::keys(&p.id, &["C-c"]),
+                enter_unless_asked(&p.id, &(String::new(), false)).map(|_| ())];
             let held = crate::acts::why_held(&p.id);
             draws("Wait until quota resets soon", "low");
             let unknown = says();

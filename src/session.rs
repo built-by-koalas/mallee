@@ -2409,6 +2409,8 @@ impl Session {
                 // the call it stopped at still stands above, as if it did that
                 && !screen.trim().is_empty() && (steer || limited || refused || interrupted || !detail_of(&self.agent, screen).working)
                 && !asks::may_ask(self.runs(), screen)
+                // (its box stands above the menu, and looks empty)
+                && !mallee_threads::usage::menu_stands(&self.agent, screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
         // the question just answered can still be what was last read: the screen looked at now says whether it is there
@@ -2416,6 +2418,7 @@ impl Session {
         if (self.busy && !steer && !limited) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
             return Err(Busy(CHECK.into()));
         }
+        mux::may_key(&target.pane, &self.agent).map_err(Busy)?;
         let read = || tmux::screen(&target.pane, &self.agent);
         if let Some(request) = permission.as_ref().filter(|_| ready(&read())) { thread::sleep(mux::undrawn(request)); }
         let empty = |screen: &str| tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok();
