@@ -30,7 +30,7 @@ def row(w: Window, name: str) -> Locator: return panel(w).get_by_role("button", 
 def runs(w: Window) -> Locator:
     """The agent and its model under the message box, which opens the panel."""
     return w.page.get_by_title("Switch (Ctrl+P)")
-def waiting(w: Window) -> Locator: return w.page.get_by_text(re.compile("^Switch to "))
+def waiting(w: Window) -> Locator: return w.page.get_by_text(re.compile("^Switch(es|ing) to "))
 
 
 def opened(w: Window) -> Locator:
@@ -59,7 +59,9 @@ def takes_model(m: Mallee) -> None:
     It is in `words` all the same, for its place among the messages. The agents beside it are web-both's (switch_terminal.py)."""
     file = m.home / "bin/claude"
     file.write_text(changed(file.read_text(),
-        ('model="opus"', "model=model"),
+        ('if "--resume" in sys.argv else', 'if "--resume" in sys.argv and "--fork-session" not in sys.argv else'),   # (a fork is a conversation of its own)
+        # (each line has its time, and an answer the model that gave it: by both mallee tells whether a switch came later)
+        ('message=dict(role=role, model="opus", content=content)', 'timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), message=dict(role=role, **dict(model=model) if role == "assistant" else {}, content=content)'),
         ("todo = []\n", 'todo, model = [], "opus"\n'),
         # (stopped, it calls the next words a turn: a command is none, and its state stays as it stands)
         ('                tag("state", "busy")\n                return typed.decode()', '                if not typed.startswith((b"/model ", b"/effort ")): tag("state", "busy")\n                return typed.decode()'),
@@ -593,12 +595,16 @@ def two_windows_name_the_last_one(browser: Browser, m: Mallee) -> None:
         chosen(first, "sonnet")
         press(first).click()
         first.until("it was not switched", lambda: switches(m, pane) == ["/model sonnet"])
+        expect(runs(first)).to_contain_text(named("sonnet"))
+        first.wait(3)   # (taken over in the very moment of a switch, a window can still name the model before: told to its author)
         second.open("Fix the till")
         second.button("Use it here").click()
         expect(runs(second)).to_contain_text(named("sonnet"))
         chosen(second, "haiku")
         press(second).click()
         second.until("it was not switched again", lambda: switches(m, pane) == ["/model sonnet", "/model haiku"])
+        expect(runs(second)).to_contain_text(named("haiku"))
+        second.wait(3)
         first.button("Use it here").click()
         expect(runs(first)).to_contain_text(named("haiku"))
         first.wait(2)
