@@ -166,6 +166,7 @@ const rules = {
     await gone.goto(`${AT}/t/nope?sample=gone`);
     await gone.getByRole("heading", { name: "This thread isn’t there any more" }).waitFor();
     await gone.getByText("Its conversation can’t be found on this computer any more.").waitFor();
+    await gone.getByRole("button", { name: "Try again" }).waitFor();
     await gone.close();
   },
   async "sidebar shows older and put-away counts, pinned threads first, and muted threads only call for a question"() {
