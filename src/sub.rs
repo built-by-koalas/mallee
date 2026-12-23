@@ -517,8 +517,8 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             remember_board(&p.id, root);
             drop(claim);
             assign(p, &t.what)?;
-            tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
-            println!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name);
+            let kept = tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
+            println!("{}", kept.unwrap_or_else(|| format!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name)));
         }
         "take" => {
             let me = me();
@@ -703,7 +703,7 @@ fn keep(pane: &str, task: &str) -> Result<(), String> {
 /// machine offline or an agent not up yet keeps it; by one mallee at a time, so it is told once. That it is being given
 /// is noted first: a mallee killed at it may have typed it, and then nobody types it again unseen. Typed and surely not
 /// sent (`typed`: a question came before the Enter), it is kept too, and only that Enter is given, never the words again.
-fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
+pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let Some(_giving) = mux::pane_lock(&p.id, "held")? else { return Ok(()) };
     if tag(&p.id, "pending") != task { return Ok(()); }
     // one still coming up shows no question either: a claude or pi has to show its prompt
@@ -759,20 +759,43 @@ pub fn maybe_sent(e: &str) -> bool {
     e.contains(crate::remote::machine::MAYBE_SENT)
 }
 
-/// Told now, or held for when its machine is back.
-fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
+/// Told now, or held for when its machine is back. After the task before it, never while that one is being given: that one is
+/// settled whole (`give_held`), and what was joined to it meanwhile would go with it, though its lead was told it is kept.
+/// What to say of one that is kept: no failure, or its lead would give it again.
+pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, String> {
     // (not held: nobody looks for the end of its limit)
     crate::acts::may_ask(p)?;
-    tell(p, task).map_err(|e| {
-        if maybe_sent(&e) { return e; }
-        // its first task stands in its box: joined to that, neither would be known there again
-        if !tag(&p.id, "typed").is_empty() { return e; }
-        let held = tag(&p.id, "pending");
+    // one that doesn't come up loses all that is kept for it, mostly with its pane (`start`): nothing is joined there before that is known
+    mux::wait_started(&p.id, || false)?;
+    let unsettled = || format!("Not sent and not kept: it isn't clear yet whether {0} has the task before this one. Look there (mallee sub read {0}), then give this one again.", p.name);
+    let began = Instant::now();
+    // (who gives one looks at its box for some 5 seconds before its Enter, and as long after it)
+    let _giving = loop {
+        if let Some(lock) = mux::pane_lock(&p.id, "held")? { break lock; }
+        if began.elapsed() > Duration::from_secs(20) { return Err(unsettled()); }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // read anew: its hook can have named its conversation while it was waited for. One that ended is given nothing any more,
+    // though its pane can stand there still
+    let there = || mux::try_all_panes()?.into_iter().find(|now| (&now.id, now.pid, &now.agent) == (&p.id, p.pid, &p.agent) && now.alive.unwrap_or_else(|| mux::alive(&now.id)))
+        .ok_or_else(|| format!("Not sent and not kept: {} isn't running any more.", p.name));
+    let p = &there()?;
+    // (tmux not answering is no empty label: the task before it would be written over)
+    let held = mux::try_tagged(&p.id, "pending")?;
+    if !held.is_empty() {
+        // it stands in its box, or a mallee was killed at it: joined to that, neither would be known there again
+        if ["typed", "giving"].iter().any(|k| !tag(&p.id, k).is_empty()) { return Err(unsettled()); }
+        keep(&p.id, &format!("{held}\n\n{task}"))?;
+        return Ok(Some(format!("Kept, not sent yet: {} gets the task before this one first, then this one. Don't give it again.", p.name)));
+    }
+    tell(p, task).map(|()| None).or_else(|e| {
+        if maybe_sent(&e) { return Err(e); }
+        there()?;
         // left by a mallee killed once that task was settled: not of this one
-        if held.is_empty() { mux::untag(&p.id, "giving"); }
-        match keep(&p.id, &if held.is_empty() { task.to_string() } else { format!("{held}\n\n{task}") }) {
-            Ok(()) => format!("{e} {} is given it once it can be.", p.name),
-            Err(lost) => format!("{e} {lost}"),
+        mux::untag(&p.id, "giving");
+        match keep(&p.id, task) {
+            Ok(()) => Ok(Some(format!("Kept, not sent yet: {} is given it once it can be. Don't give it again.", p.name))),
+            Err(lost) => Err(format!("{e} {lost}")),
         }
     })
 }
@@ -1742,7 +1765,7 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
             return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, p, &a, None)));
         }
         give_held(p, &pending).map_err(|e| after_answer(asks::taken(&p.id), ANSWER_WENT, "Its task was not sent yet.", e))?;
-        return Ok(format!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name));
+        return Ok(format!("{} {} answered{}; mallee sub wait {}", p.name, p.agent, if tag(&p.id, "pending").is_empty() { ", and given its task" } else { "" }, p.name));
     }
     // (whether it has its task is as unsure as before)
     let unsure = tag(&p.id, "reported") == format!("{}:unsure", tag(&p.id, "sent"));
