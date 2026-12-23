@@ -950,6 +950,11 @@ const rules = {
     await p.waitForFunction(() => document.querySelector("textarea").value === "/compact ");
     await p.close();
   },
+  async "a reply that ends with a plan can be copied too"() {
+    const p = await open("/t/k2?sample=shop");
+    await p.getByRole("button", { name: "Copy reply" }).waitFor();
+    await p.close();
+  },
   async "a whole reply is copied with one press"() {
     const q = await open("/t/window?sample=shop");
     await q.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
@@ -967,7 +972,7 @@ const rules = {
   async "a block of code is copied whole with one press, and says so"() {
     const p = await open("/t/window?sample=shop");
     await p.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
-    await p.locator(".prose .pre").getByRole("button", { name: "Copy" }).click();
+    await p.locator(".prose .pre").getByRole("button", { name: "Copy code", exact: true }).click();
     await p.locator(".prose .pre").getByRole("button", { name: "Copied" }).waitFor();
     assert.equal(await p.evaluate(() => window.copied), "mkdir beds\nls beds");
     await p.close();

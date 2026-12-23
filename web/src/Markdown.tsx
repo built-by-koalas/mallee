@@ -29,7 +29,7 @@ export const Markdown = memo(function Markdown({ text, reply }: { text: string; 
                 <pre tabIndex={0}>
                   <code>{p.text.split("\n").map((line, k) => <Fragment key={k}><CodeLine text={line} lang={p.lang} />{"\n"}</Fragment>)}</code>
                 </pre>
-                <Copy text={p.text} says="Copy" look="more" />
+                <Copy text={p.text} says="Copy" named="Copy code" look="more" />
               </div>
             );
           case "table":
