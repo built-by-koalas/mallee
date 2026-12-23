@@ -905,7 +905,10 @@ const rules = {
     for (const way of ["wheel", "finger", "End", "PageDown", "ArrowDown", " "]) {
       const turn = (up) => p.locator(".log .column").evaluate((at, [way, up]) => {
         const touch = (type, clientY) => at.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: 9, clientY }] }));
-        if (up || way === "wheel") at.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: up ? -4 : 4 }));
+        // (WebKit scrolls for a wheel that a script sends too, unless it is called off: nothing may move here)
+        const wheel = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: up ? -4 : 4 });
+        wheel.preventDefault();
+        if (up || way === "wheel") at.dispatchEvent(wheel);
         else if (way === "finger") { touch("touchstart", 100); touch("touchmove", 90); }
         else at.dispatchEvent(new KeyboardEvent("keydown", { key: way, bubbles: true }));
       }, [way, up]);
@@ -936,6 +939,7 @@ const rules = {
       await latest.waitFor();
       await p.locator("[data-writing]").waitFor({ state: "detached", timeout: 12000 });
       for (let i = 0; i < 20 && await latest.count() > 0; i++) { await p.mouse.wheel(0, 300); await p.waitForTimeout(60); }
+      await p.waitForTimeout(500); // (a soft scroll is still under way as the button goes)
       assert.deepEqual([await fromEnd(p), await latest.count()], [0, 0], `${turns} turns, down again`);
       await p.close();
     }
