@@ -25,7 +25,11 @@ fn tools() -> Value {
         {"name": "note", "description": "Read one note that notes listed: its text, its version (to write it with --base), what it is about, and its open comments.",
          "inputSchema": {"type": "object", "required": ["name"], "properties": {
             "name": {"type": "string", "description": "Its name, as notes gave it."},
-            "mine": {"type": "boolean", "description": "One of the person's notes everywhere."}}}}
+            "mine": {"type": "boolean", "description": "One of the person's notes everywhere."}}}},
+        {"name": "models", "description": "List the coding agents installed here and their models, with descriptions and the person's rules from models.toml (at most 6 models per agent unless agent or words narrows it). Use this before starting a sub with mallee sub start. Rules in models.toml are the person's; do not edit them.",
+         "inputSchema": {"type": "object", "properties": {
+            "agent": {"type": "string", "description": "One agent's name (claude, codex, pi, opencode, agy, grok) to list all of its models."},
+            "words": {"type": "string", "description": "Words a model id, label, description or rule should say."}}}}
     ])
 }
 
@@ -61,6 +65,18 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
             let all = if words.is_empty() { notes.list()? } else { notes.search(&words)? };
             if all.is_empty() { return Ok("no notes".into()); }
             Ok(all.iter().map(|n| format!("{}  v{}  {}{}\n", n.slug, n.version, n.title, if n.summary.is_empty() { String::new() } else { format!(": {}", n.summary) })).collect())
+        }
+        "models" => {
+            let agent = s("agent");
+            let only = (!agent.is_empty()).then_some(agent.as_str());
+            if let Some(name) = only && !crate::agents::AGENTS.contains(&name) {
+                return Err(format!("no agent {name} (one of {})", crate::agents::AGENTS.join(", ")));
+            }
+            let all = crate::agents::all();
+            let rules = crate::models::load()?;
+            let entries = crate::models::catalog(&all, &rules, &[]);
+            let text = crate::models::format_catalog(&entries, only, &s("words"), crate::models::SHORT_LIMIT);
+            Ok(if text.is_empty() { "no matching models".into() } else { text })
         }
         _ => Err(format!("no tool called {name}")),
     }
@@ -168,7 +184,10 @@ mod tests {
         assert_eq!(a["result"]["protocolVersion"], "2025-06-18");
         assert!(answer(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none(), "a notification is answered nothing");
         let names: Vec<_> = answer(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
-        assert_eq!(names, ["recall", "conversation", "notes", "note"]);
+        assert_eq!(names, ["recall", "conversation", "notes", "note", "models"]);
+        let bad_agent = answer(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"models","arguments":{"agent":"shop"}}}"#).unwrap();
+        assert_eq!(bad_agent["result"]["isError"], true);
+        assert!(bad_agent["result"]["content"][0]["text"].as_str().unwrap().contains("no agent shop"));
         let a = answer(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"recall","arguments":{"text":"  "}}}"#).unwrap();
         assert_eq!(a["result"]["isError"], true);
         assert_eq!(answer(r#"{"jsonrpc":"2.0","id":4,"method":"nope"}"#).unwrap()["error"]["code"], -32601);
