@@ -839,7 +839,9 @@ def hookless_part(home, repo, phone, lead):
     # and nothing said to that thread from the phone starts a second agent on it
     panes = mux(home, "list-panes", "-aF", "#{pane_id}")
     assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
-    assert "doesn't say which conversation it shows" in phone.ask("say", thread=thread, text="And the plums").get("error", ""), phone.events[-1]
+    refused = phone.ask("say", thread=thread, text="And the plums")
+    # (the code says that nothing was typed: without one the browser can't know)
+    assert "doesn't say which conversation it shows" in refused.get("error", "") and refused.get("code") == "busy", refused
     assert mux(home, "list-panes", "-aF", "#{pane_id}") == panes
     (home / "opencode-silent").unlink()
     mux(home, "kill-pane", "-t", unsure)
