@@ -116,6 +116,15 @@ pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Tas
     Ok(t)
 }
 
+/// As it was before `take`, for a task that was neither sent to its sub nor kept for it. Not where it changed since: done, or
+/// handed on with its sub.
+pub(crate) fn put_back(file: &Path, was: Task, taken: &Task) -> Result<(), String> {
+    let mut tasks = read(file);
+    let Some(t) = tasks.iter_mut().find(|t| **t == *taken) else { return Ok(()) };
+    *t = was;
+    write(file, &tasks)
+}
+
 /// Transfer current work only. Completed tasks still credit the original agent.
 pub(crate) fn handoff(files: &[PathBuf], old: &Pane, new: &Pane) -> Result<(), String> {
     let mut moved: Vec<(&Path, Vec<Task>)> = Vec::new();
@@ -185,11 +194,18 @@ mod tests {
         assert_eq!(take(&f, None, "s25", &panes).unwrap().n, 1, "the first to do");
         panes[0].name = "cleanup".into();
         assert_eq!(take(&f, Some(1), "s26", &panes).unwrap_err(), "task 1 is cleanup's already");
+        let was = read(&f).remove(1);
+        let taken = take(&f, None, "s26", &panes).unwrap();
+        put_back(&f, was.clone(), &taken).unwrap();
+        assert_eq!(read(&f)[1], was);
         assert_eq!(take(&f, None, "s26", &panes).unwrap().n, 2);
         assert!(take(&f, None, "s27", &panes).is_err(), "none waits");
         done(&f, 1, "one Ctx now").unwrap();
         let tasks = read(&f);
         assert_eq!(tasks.iter().map(mark).collect::<Vec<_>>(), ["✓", "◆"]);
+        // (done meanwhile, it stays so)
+        put_back(&f, Task { n: 1, ..Task::default() }, &Task { done: false, came_to: String::new(), ..tasks[0].clone() }).unwrap();
+        assert_eq!(read(&f), tasks);
         assert!(said(&tasks, &panes).contains("one Ctx now"));
         assert!(said(&tasks, &panes).contains("cleanup codex"));
         assert!(said(&tasks, &[]).contains("refactor (last) codex"));
