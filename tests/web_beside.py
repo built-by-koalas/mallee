@@ -335,7 +335,8 @@ def one_answer(g):
         until(lambda: len(answers(g)) > chosen, "an answer")
         time.sleep(1.5)
         got = g.keys()[len(before):]
-        assert told.get("result") is True or told.get("code") == "changed", (apart, told)
+        # ("answered": the terminal's key has gone, and the agent hasn't taken it yet. That these words leave the page is web_long's)
+        assert told.get("result") is True or told.get("code") in ("changed", "answered"), (apart, told)
         assert got == (b"2" if "result" in told else b"1"), (apart, got, told)
         assert len(answers(g)) == chosen + 1, answers(g)
         until(lambda: not g.window.state.get("asks"), "the card's end in the browser")
