@@ -1448,6 +1448,34 @@ const rules = {
     await p.keyboard.press("Control+p");
     assert.deepEqual([await p.locator("[data-switch]").count(), await panel.count()], [0, 0]);
   },
+  async "End asks first, with what ends and what stays, and names the agent that was looked at; Delete comes once nothing runs"() {
+    const p = await open("/t/till?sample=shop");
+    const asks = p.getByRole("alertdialog");
+    const menu = (thread) => p.locator(`.side [data-menu="${thread}"]`).click();
+    await menu("till");
+    assert.equal(await p.getByRole("menuitem", { name: /^Delete/ }).count(), 0);
+    await p.keyboard.press("x");
+    for (const says of ["It is working right now: that stops.", "The helper it started ends too: till-review (working).", "Words may stand in claude’s own box. They would be lost.", "What it started in the background is asked to end too."]) await asks.getByText(says).waitFor();
+    assert.equal(await p.evaluate(() => document.activeElement.textContent), "Cancel");
+    // (pressed as soon as it can be)
+    await asks.getByRole("button", { name: "End claude", exact: true }).click();
+    await p.getByText("claude has ended in “Round the till’s totals once, at the end”, with its helper.").waitFor();
+    assert.equal(await asks.count(), 0);
+    await menu("till");
+    assert.equal(await p.getByRole("menuitem", { name: /^End/ }).count(), 0);
+    await p.keyboard.press("d");
+    await asks.getByText("Its file moves to mallee’s own bin on this computer").waitFor();
+    await p.keyboard.press("Escape");
+    // Its row says codex, and claude has taken it over since. Esc ends nobody.
+    await menu("seeds");
+    await p.keyboard.press("x");
+    await asks.getByRole("heading", { name: "End claude in “Seed packets by season”?" }).waitFor();
+    await asks.getByRole("button", { name: "End claude", exact: true }).waitFor();
+    await p.keyboard.press("Escape");
+    await asks.waitFor({ state: "detached" });
+    await menu("seeds");
+    await p.getByRole("menuitem", { name: /^End/ }).waitFor();
+  },
 };
 
 const only = process.argv[2] ?? "";

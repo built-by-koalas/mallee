@@ -4,7 +4,7 @@ import type { Act, Item } from "./menu.ts";
 import { Over, step } from "./Over.tsx";
 import "./find.css";
 
-const ICONS = { rename: "pencil", pin: "pin", mute: "bell", hide: "unseen", archive: "box", delete: "close" } as const satisfies Record<Act, string>;
+const ICONS = { rename: "pencil", pin: "pin", mute: "bell", hide: "unseen", archive: "box", end: "stop", delete: "close" } as const satisfies Record<Act, string>;
 
 /** `at`: the button it belongs to. In a narrow window it is a sheet from below. */
 export function Menu({ items, name, at, letters, onAct, onClose }: { items: readonly Item[]; name: string; at: DOMRect; /** the letters press them */ letters: boolean; onAct: (act: Act) => void; onClose: () => void }) {

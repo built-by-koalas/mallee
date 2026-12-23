@@ -87,8 +87,8 @@ export async function look(ask: FindAsk, words: string, wanted: () => boolean, t
   } while (sought.at === "looks");
 }
 
-/** What mallee said yes to lies over its list for so long: it looks only every two seconds, and tells only what changed for it. */
-const LIES = 3000;
+/** What mallee said yes to lies over its list for so long: it looks only every two seconds, tells only what changed for it, and a line can be slow. */
+export const LIES = 5000;
 
 export class Laid {
   /** By thread and what of it: Undo takes the place of what it undoes. */

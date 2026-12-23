@@ -1,13 +1,14 @@
 import { createContext, type ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { lettersOn, setLetters as keepLetters } from "../letters.ts";
 import { nameOf } from "../list.ts";
 import { Icon, Logo } from "../Marks.tsx";
 import type { Route } from "../route.ts";
 import { resolveOs } from "../start/logic.ts";
-import { local } from "../store.ts";
+import { Tell } from "../tells/Tell.tsx";
 import type { Row, ThreadId } from "../wire.ts";
 import type { FindAsk, Mark } from "./calls.ts";
-import { Delete } from "./Delete.tsx";
+import { Delete, End } from "./Delete.tsx";
 import { Find } from "./Find.tsx";
 import { Keys } from "./Keys.tsx";
 import { heard, itemsOf, markOf, nextWaits, type Act } from "./menu.ts";
@@ -21,24 +22,22 @@ interface Keeping {
   renames: { thread: ThreadId; where: Where } | undefined;
   find: () => void;
   keys: () => void;
+  tell: () => void;
   menu: (row: Row, at: Element) => void;
   rename: (row: Row, name: string) => Promise<string | undefined>;
   renamed: () => void;
 }
 const Here = createContext<Keeping | undefined>(undefined);
 
-/** One-letter keys, kept for this browser. */
-const LETTERS = "mallee-letters";
-
 const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
   [...document.querySelectorAll<HTMLElement>("[data-menu]")].find((el) => el.dataset["menu"] === thread && el.checkVisibility());
 
 /** Finding a thread, the menu of each, and the keys, around the whole page. */
 export function Day({ ask, rows, host, open, switches, up, go, children }: { ask: FindAsk; rows: readonly Row[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
-  const [over, setOver] = useState<"find" | "keys" | { row: Row; at: Element; deletes?: true }>();
+  const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; asks?: "end" | "delete" }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();
   const [note, setNote] = useState<{ says: string; undo?: () => void }>();
-  const [letters, setLetters] = useState(() => local.get(LETTERS) !== "off");
+  const [letters, setLetters] = useState(lettersOn);
   const mac = resolveOs(undefined); // (the computer the browser is on, not mallee's)
   const close = (): void => setOver(undefined);
   // (an answer can come long after the press, with another thread open)
@@ -53,7 +52,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     });
   };
   const act = (what: Act, row: Row, at: Element): void => {
-    if (what === "delete") return setOver({ row, at, deletes: true });
+    if (what === "delete" || what === "end") return setOver({ row, at, asks: what });
     close();
     if (what === "rename") setRenames({ thread: row.thread, where: at.closest(".side") ? "list" : "top" });
     else mark(row, markOf(what, row), what === "hide" ? { hidden: false } : what === "archive" ? { archived: false } : undefined);
@@ -90,14 +89,21 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
   };
   useEffect(() => {
     const key = (e: KeyboardEvent): void => latest.current(e);
-    addEventListener("keydown", key);
-    return () => removeEventListener("keydown", key);
+    // (before the page's own parts: the "n" after a "g" is not the review's)
+    addEventListener("keydown", key, true);
+    return () => removeEventListener("keydown", key, true);
   }, []);
 
+  /** One that was asked about is done. Another question can stand there by now. */
+  const done = (row: Row, says: string): void => {
+    setOver((is) => (typeof is === "object" && is.row.thread === row.thread ? undefined : is));
+    setNote({ says });
+  };
   const keeping: Keeping = {
     mac: mac === "mac", host, renames,
     find: () => setOver("find"),
     keys: () => setOver("keys"),
+    tell: () => setOver("tell"),
     menu: (row, at) => setOver({ row, at }),
     rename: async (row, name) => {
       const told = await ask("rename", { thread: row.thread, name }, crypto.randomUUID());
@@ -109,23 +115,33 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     <Here.Provider value={keeping}>
       {children}
       {over === "find" && <Find rows={rows ?? []} others={rows?.some((r) => r.machine !== host) ?? false} open={open} ask={ask} up={up} onClose={close} />}
-      {over === "keys" && <Keys mac={mac === "mac"} switches={switches} letters={letters} onLetters={(on) => { local.set(LETTERS, on ? "" : "off"); setLetters(on); }} onClose={close} />}
-      {typeof over === "object" && over.deletes && (
+      {over === "tell" && <Tell onClose={close} />}
+      {over === "keys" && <Keys mac={mac === "mac"} switches={switches} letters={letters} onLetters={(on) => { keepLetters(on); setLetters(on); }} onClose={close} />}
+      {typeof over === "object" && over.asks === "delete" && (
         <Delete
           key={`delete ${over.row.thread}`}
           row={over.row}
           ask={ask}
           onArchive={() => act("archive", over.row, over.at)}
-          onDeleted={(kept) => {
-            setOver((is) => (typeof is === "object" && is.row.thread === over.row.thread ? undefined : is));
-            setNote({ says: `“${nameOf(over.row)}” is deleted. Its file is in ${kept}` });
+          onDone={({ kept }) => {
+            done(over.row, `“${nameOf(over.row)}” is deleted. Its file is in ${kept}`);
             if (now.current === over.row.thread) go({ at: "list" });
           }}
           onLate={(says) => setNote({ says })}
           onClose={close}
         />
       )}
-      {typeof over === "object" && !over.deletes && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
+      {typeof over === "object" && over.asks === "end" && (
+        <End
+          key={`end ${over.row.thread}`}
+          row={over.row}
+          ask={ask}
+          onDone={({ ended }, shown) => done(over.row, `${shown?.agent?.name ?? over.row.agent} has ended in “${nameOf(over.row)}”${ended === 1 ? "" : ended === 2 ? ", with its helper" : `, with its ${ended - 1} helpers`}.`)}
+          onLate={(says) => setNote({ says })}
+          onClose={close}
+        />
+      )}
+      {typeof over === "object" && !over.asks && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
       <div class="day-note" role="status">
         {note && <><span>{note.says}</span>{note.undo && <button type="button" class="link" onClick={note.undo}>Undo</button>}<button type="button" class="tic" aria-label="Close" onClick={() => setNote(undefined)}><Icon of="close" /></button></>}
       </div>
@@ -143,6 +159,12 @@ export function FindRow() {
 export function KeysButton() {
   const here = useContext(Here);
   return here ? <button type="button" class="tic day-keys" aria-label="Keys" title="Keys" aria-haspopup="dialog" onClick={here.keys}><Icon of="keys" /></button> : null;
+}
+
+/** Beside it. */
+export function TellButton() {
+  const here = useContext(Here);
+  return here ? <button type="button" class="tic" aria-label="Tell me" title="Tell me when an agent asks" aria-haspopup="dialog" onClick={here.tell}><Icon of="bell" /></button> : null;
 }
 
 /** "…" on a thread's row, and in a narrow window at the head of its page. Nothing where nothing can be done with it. */

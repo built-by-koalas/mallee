@@ -293,6 +293,12 @@ class Host {
       this.home();
       return was;
     },
+    runs: (thread) => {
+      const under = (id: string): Row[] => this.rows.filter((r) => r.parent === id && r.live).flatMap((r) => [r, ...under(r.thread)]);
+      const agent = this.rows.find((r) => r.thread === thread && r.live);
+      return { ...(agent && { agent }), helpers: under(thread) };
+    },
+    ends: (thread) => this.changes(thread, { ended: true }),
     back: (its) => { this.rows = [...this.rows, row(its.thread, its.title, { agent: its.agent, active: its.active })]; this.home(); },
   });
   private readonly kind: Kind;
@@ -384,11 +390,11 @@ class Host {
   }
 
   /** (`false` is a mark that is missing in the list) */
-  private changes(thread: string, { pinned, muted, title }: { pinned?: boolean; muted?: boolean; title?: string }): void {
+  private changes(thread: string, { pinned, muted, title, ended }: { pinned?: boolean; muted?: boolean; title?: string; ended?: true }): void {
     this.rows = this.rows.map((r) => {
       if (r.thread !== thread) return r;
       const { pinned: wasPinned, muted: wasMuted, ...rest } = r;
-      return { ...rest, ...(title !== undefined && { title }), ...((pinned ?? wasPinned) && { pinned: true as const }), ...((muted ?? wasMuted) && { muted: true as const }) };
+      return { ...rest, ...(title !== undefined && { title }), ...((pinned ?? wasPinned) && { pinned: true as const }), ...((muted ?? wasMuted) && { muted: true as const }), ...(ended && { live: false, state: "idle" as const, doing: "" }) };
     });
     this.home();
   }
@@ -635,7 +641,7 @@ class Host {
   async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
     if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
     const thread = "thread" in params ? params.thread : undefined;
-    if (method === "older" || method === "search" || method === "rename" || method === "mark" || method === "thread_ends" || method === "thread_delete") return (await this.finds(method, params as never)) as Told<M>;
+    if (method === "older" || method === "search" || method === "rename" || method === "mark" || method === "thread_ends" || method === "thread_end" || method === "thread_delete") return (await this.finds(method, params as never)) as Told<M>;
     if (method === "read") {
       this.rows = this.rows.map((r) => (r.thread === thread && r.state === "unread" ? { ...r, state: "idle" } : r));
       this.after(50, () => this.home());

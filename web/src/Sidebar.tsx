@@ -1,7 +1,7 @@
 import { Fragment } from "preact";
 import { useState } from "preact/hooks";
 import { holds, list, nameOf, olderOn, parts, wants, type Came, type Node, type Project } from "./list.ts";
-import { Dots, FindRow, KeysButton, Named } from "./find/Day.tsx";
+import { Dots, FindRow, KeysButton, Named, TellButton } from "./find/Day.tsx";
 import { turnList, turnTheme } from "./looks.ts";
 import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
@@ -51,6 +51,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
       </div>
       <div class="foot">
         <KeysButton />
+        <TellButton />
         <button type="button" class="tic" aria-label="Light or dark" title="Light or dark" onClick={turnTheme}><Icon of="sun" /></button>
       </div>
     </nav>
