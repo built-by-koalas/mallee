@@ -161,7 +161,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 println!("{}", if all { "no subs" } else { "no subs here (mallee sub list --all: every folder's)" });
             }
             for p in mine {
-                let model = tag(&p.id, "model");
+                let model = model_now(&p);
                 let kind = if model.is_empty() { p.agent.clone() } else { format!("{}:{model}", p.agent) };
                 let task: String = p.task.chars().take(40).collect();
                 let wt = &p.worktree;
@@ -474,7 +474,7 @@ fn models(root: &str, rest: &[String]) -> Result<(), String> {
         [all] if all == "--all" => subs(&panes, root, false).into_iter().map(Ok).collect(),
         [from, of] if from == "--from" => {
             let (a, m) = kind_and_model(of)?;
-            subs(&panes, root, false).into_iter().filter(|p| p.agent == a && same_model(a, m, &p.model)).map(Ok).collect()
+            subs(&panes, root, false).into_iter().filter(|p| p.agent == a && same_model(a, m, &model_now(p))).map(Ok).collect()
         }
         [_, ..] if !who.iter().any(|w| w.starts_with('-')) => {
             // an agent changes only its own helpers; a person any that is named
@@ -516,7 +516,7 @@ const GO_ON: &str = "Your turn was cut off to switch your model. Go on with what
 fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
     if p.agent != agent || observe(p).0 != State::Working { return switch_model(p, agent, model).0; }
     // (nothing is interrupted for a switch that can't be)
-    let can = crate::halt::asked(&p.id).map(drop).and_then(|()| crate::models::may_switch(agent, model, "", Some(&p.model)).map(drop).map_err(|e| e.to_string())).and_then(|()| interrupt(p));
+    let can = crate::halt::asked(&p.id).map(drop).and_then(|()| crate::models::may_switch(agent, model, "", Some(&model_now(p))).map(drop).map_err(|e| e.to_string())).and_then(|()| interrupt(p));
     if let Err(why) = can { return format!("not changed: {why}"); }
     let mut tries = 0;
     let (said, pane) = loop {
@@ -557,6 +557,18 @@ pub(crate) fn held_model(root: &str, lead: &str, agent: &str, named: &str) -> Re
 }
 
 /// One helper switched, and what came of it.
+/// The model it is on: the one noted for its pane, or a later reply's where claude's transcript says another, as the list of
+/// threads has it (`catalog`). Switched by hand in its own window, nothing is noted.
+pub(crate) fn model_now(p: &mux::Pane) -> String {
+    let conv = crate::koala::Target::of(p).conv;
+    if p.agent == "claude" && !conv.is_empty()
+        && let Some(mut c) = readers::find(Some("claude"), &[p.folder().to_string(), mux::cwd(&p.id)], &conv) {
+        readers::claude::refresh(&mut c);
+        if !c.model.is_empty() && !p.marks_after(c.model_at) && !same_model("claude", &p.model, &c.model) { return c.model; }
+    }
+    p.model.clone()
+}
+
 /// With the pane that has the helper after it.
 pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> (String, String) {
     use crate::switching::{self, At, Switch};
@@ -567,7 +579,7 @@ pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> (String, 
     if let Err(why) = crate::halt::asked(&p.id) { return not(why); }
     let id = match session_id() { Ok(id) => id, Err(e) => return not(e) };
     let switch = Switch { id, pid: 0, conv: crate::koala::Target::of(p).conv, model: model.into(), effort: String::new(),
-        was: (p.model.clone(), p.effort.clone()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new() };
+        was: (model_now(p), p.effort.clone()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new() };
     let job = match switching::choose(&p.id, switch) {
         Ok(Some(job)) => job,
         Ok(None) => return here("after this turn"),

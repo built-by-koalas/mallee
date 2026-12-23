@@ -3188,6 +3188,26 @@ while True:
     }
 
     #[test]
+    fn a_switched_claude_is_listed_on_the_model_it_replies_with() {
+        apart("a_switched_claude_is_listed_on_the_model_it_replies_with", || {
+            let here = std::env::var("MALLEE_NO").unwrap();
+            let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "-c", &here, "exec sleep 60"]).unwrap().trim().to_string();
+            for (k, v) in [("agent", "claude"), ("started", "1"), ("session", "t1"), ("model", "claude-opus-5-6"), ("model_at", "1")] { tag(&pane, k, v); }
+            let it = || all_panes().into_iter().find(|p| p.id == pane).unwrap();
+            let before = crate::sub::model_now(&it());
+            let home = crate::readers::claude::dirs_of(&it().cwd).remove(0);
+            std::fs::create_dir_all(&home).unwrap();
+            let at = crate::readers::rfc3339(crate::session::now() + 5);
+            let line = |kind: &str| serde_json::json!({"type": kind, "sessionId": "t1", "uuid": kind, "timestamp": at, "cwd": it().cwd,
+                "message": {"role": kind, "id": "m1", "model": "claude-sonnet-5-6", "content": [{"type": "text", "text": "Count the plums"}], "usage": {"input_tokens": 1, "output_tokens": 1}}}).to_string();
+            std::fs::write(home.join("t1.jsonl"), format!("{}\n{}\n", line("user"), line("assistant"))).unwrap();
+            let after = crate::sub::model_now(&it());
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((before.as_str(), after.as_str()), ("claude-opus-5-6", "claude-sonnet-5-6"));
+        });
+    }
+
+    #[test]
     fn helpers_started_after_and_new_get_that_model_and_no_other() {
         apart("helpers_started_after_and_new_get_that_model_and_no_other", || {
             let root = format!("/shop-{}", std::process::id());
