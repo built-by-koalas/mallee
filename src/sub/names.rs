@@ -68,7 +68,7 @@ pub(crate) fn legacy(p: &Pane) -> String {
     suffix(&stem(&p.task, &p.branch, &p.agent), &tail)
 }
 
-pub(super) fn lock() -> Result<File, String> {
+pub(crate) fn lock() -> Result<File, String> {
     // Clients of a named server can have different HOME and XDG settings.
     let socket = mux::under().socket().map(std::path::PathBuf::from);
     let dir = match socket.filter(|p| p.is_absolute()) {

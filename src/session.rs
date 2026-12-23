@@ -3657,7 +3657,15 @@ impl Session {
         }
         let result = result.and_then(|pane| {
             if let Some((old, _)) = &s.replaces {
-                sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model).inspect_err(|_| mux::close(&pane))?;
+                let replace = || {
+                    // till the new one says the conversation in the old one's place, nobody else starts an agent on it.
+                    // (without it where another keeps it for long: failed now, the switch would lose what was said meanwhile)
+                    let _turn = s.conv.is_some().then(mux::start_turn).and_then(Result::ok);
+                    sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model)?;
+                    if let Some(c) = &s.conv { mux::tag(&pane, "conv", &c.id); }
+                    Ok::<_, String>(())
+                };
+                replace().inspect_err(|_| mux::close(&pane))?;
             }
             Ok(pane)
         });
